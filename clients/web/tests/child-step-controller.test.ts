@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { encodeBase64url } from "../src/protocol/jws";
 import type { SessionViewOpened, HistoryRequest, HistoryPage } from "../src/management/session-protocol";
 import { ChildStepController } from "../src/workbench/child-step-controller";
+import { SessionViewDisplay } from "../src/management/session-view-display";
 import { extractChildStepDescriptor, hasUnverifiedChildHint, type ChildStepDescriptor } from "../src/views/subagent-step";
 import { ViewContentStore } from "../src/views/content-store";
 import type { ViewDataFrame } from "../src/views/binary";
@@ -328,5 +329,103 @@ describe("ChildStepController cascading tree state and routing", () => {
     expect(waitDescriptor?.childSessionIds).toEqual(["root%201:subagent:w1"]);
     expect(hasUnverifiedChildHint(store, items[2]!)).toBe(false);
     store.dispose();
+  });
+
+  it("preserves childStepPort across SessionViewDisplay staging rebind for post-rebind segments", () => {
+    const doc = new FakeDocument() as unknown as Document;
+    const mountStep = vi.fn((owner: Document, _descriptor: ChildStepDescriptor) => ({
+      element: owner.createElement("div"),
+      update: vi.fn(),
+      dispose: vi.fn(),
+    }));
+    const initialOpened: SessionViewOpened = {
+      ...makeOpened(ID1),
+      page: undefined,
+    };
+    const reboundOpened: SessionViewOpened = {
+      ...makeOpened(ID2),
+      page: undefined,
+    };
+    const display = new SessionViewDisplay(doc, initialOpened, {
+      credit: vi.fn(),
+      detach: vi.fn(),
+      childStepPort: {
+        mountStep,
+      },
+    });
+    expect(
+      display.beginStagingRebind(reboundOpened, {
+        credit: vi.fn(),
+        detach: vi.fn(),
+      }),
+    ).toBe(true);
+    display.acceptStagedFrame({
+      type: "data",
+      streamId: ID2,
+      packetSequence: 1n,
+      recordId: 1n,
+      byteOffset: 0n,
+      totalLength: 0n,
+      kind: "snapshot_end",
+      last: true,
+      payload: new Uint8Array(),
+    });
+
+    const rawBytes = new TextEncoder().encode(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "root 1",
+          update: {
+            sessionUpdate: "subagent_update",
+            sessionId: "root%201:subagent:w1",
+            title: "Worker 1",
+            state: { state: "idle" },
+          },
+        },
+      }),
+    );
+    const rawStr = new TextDecoder().decode(rawBytes);
+    const projBytes = fixtureItem(
+      1n,
+      1n,
+      1n,
+      1n,
+      {
+        name: { knowledge: "known", raw: fixtureRef(1n, rawStr, '"root%201:subagent:w1"') },
+        title: { knowledge: "known", raw: fixtureRef(1n, rawStr, '"Worker 1"') },
+      },
+      "subagent",
+    ).bytes();
+
+    display.accept({
+      type: "data",
+      streamId: ID2,
+      packetSequence: 2n,
+      recordId: 1n,
+      byteOffset: 0n,
+      totalLength: BigInt(rawBytes.length),
+      kind: "original_raw",
+      last: true,
+      payload: rawBytes,
+    });
+    display.accept({
+      type: "data",
+      streamId: ID2,
+      packetSequence: 3n,
+      recordId: 2n,
+      byteOffset: 0n,
+      totalLength: BigInt(projBytes.length),
+      kind: "item_projection",
+      last: true,
+      payload: projBytes,
+    });
+
+    expect(mountStep).toHaveBeenCalledTimes(1);
+    expect(mountStep.mock.calls[0]?.[1]?.childSessionIds).toEqual([
+      "root%201:subagent:w1",
+    ]);
+    display.dispose();
   });
 });

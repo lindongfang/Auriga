@@ -262,13 +262,16 @@ impl<R: RetainedRaw> IndexedJournal<R> {
                 None
             }
         } else {
-            if envelope.kind == StructuredItemKind::Tool
-                && !envelope.candidate_subagent_refs.is_empty()
+            if matches!(
+                envelope.kind,
+                StructuredItemKind::Tool | StructuredItemKind::Delegation
+            ) && !envelope.candidate_subagent_refs.is_empty()
             {
                 if matches_known_subagent(&self.known_subagents, &envelope.candidate_subagent_refs)
                 {
                     effective_kind = StructuredItemKind::Delegation;
                 } else {
+                    effective_kind = StructuredItemKind::Tool;
                     self.pending_delegations.insert(
                         (segment.as_entity_id(), anchor.0),
                         envelope.candidate_subagent_refs,
@@ -276,7 +279,10 @@ impl<R: RetainedRaw> IndexedJournal<R> {
                 }
             } else if let Some(worker) = self.workers.get(anchor.0)
                 && worker.latest_kind == StructuredItemKind::Delegation
-                && envelope.kind == StructuredItemKind::Tool
+                && matches!(
+                    envelope.kind,
+                    StructuredItemKind::Tool | StructuredItemKind::Delegation
+                )
             {
                 effective_kind = StructuredItemKind::Delegation;
             }

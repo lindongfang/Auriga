@@ -2025,3 +2025,335 @@ async fn ast_013_wss_cold_restart_offline_and_explicit_sync_matrix() {
     sock2.close(None).await.unwrap();
     node2.shutdown(None).await.unwrap();
 }
+
+#[tokio::test]
+async fn ast_b1_cached_later_page_preserves_collab_delegation_from_earlier_subagent_update() {
+    use crate::adapters::acp::{RawMessage, Version};
+    use crate::transcript_cache::CapabilityProfile;
+
+    let f = new_ast_fixture(
+        "ast-b1-cache",
+        &serde_json::json!({ "scenario": "no_subagents" }),
+    );
+    let start = || {
+        NodeProcessOwner::begin(
+            &tokio::runtime::Handle::current(),
+            f.area.config(free_address()),
+            Arc::new(FakeProtector::default()),
+        )
+    };
+    let owner1 = start();
+    let node1 = owner1.ready().await.unwrap();
+    let (id, key, sel) = f.install_profile(&node1, 2, 16).await;
+    let mut sock1 = authenticate_socket(
+        valid_management_socket(&f.area, node1.listen_addr()).await,
+        &key,
+        &id,
+        node_public_key(&node1),
+    )
+    .await;
+    let (target_id, root_sid) = f
+        .create_and_bind_target(&node1, &mut sock1, &key, &id, &sel)
+        .await;
+    let child_w1 = subagent_sid(&root_sid, "w1");
+    let grand_w2 = subagent_sid(&child_w1, "w2");
+    let probe1 = live_source_probe(&node1, sel.source).await;
+    node1
+        .storage
+        .as_ref()
+        .unwrap()
+        .request_registry()
+        .native_dispatch_repository()
+        .record_session_parent(
+            &seed_parent_proof(&probe1, sel.source, &root_sid, &child_w1, 1),
+            &RegistryDeadline::new(tokio::time::Instant::now() + Duration::from_secs(10)),
+        )
+        .await
+        .unwrap();
+
+    // Case 1 (start > 1): Turn 1 announces subagent_update(w1), Turn 12 emits follow-up CollabAgent call-2.
+    let root_key = NativeSessionKey::from_config(Some(sel.source), &root_sid).unwrap();
+    let mut root_frames = Vec::new();
+    let mut seq = 1_u64;
+    for t in 1..=12_u64 {
+        let u = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": root_sid,
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "messageId": format!("b1-root-u-{t}"),
+                    "content": { "type": "text", "text": format!("root-u-{t}") }
+                }
+            }
+        });
+        root_frames.push((
+            RawMessage::parse(serde_json::to_vec(&u).unwrap()).unwrap(),
+            seq,
+        ));
+        seq += 1;
+        if t == 1 {
+            let sub = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": root_sid,
+                    "update": {
+                        "sessionUpdate": "subagent_update",
+                        "sessionId": child_w1,
+                        "title": "Worker One",
+                        "state": { "state": "running" }
+                    }
+                }
+            });
+            root_frames.push((
+                RawMessage::parse(serde_json::to_vec(&sub).unwrap()).unwrap(),
+                seq,
+            ));
+            seq += 1;
+        }
+        if t == 12 {
+            let followup = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": root_sid,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-2-followup",
+                        "title": "sendInput worker-1",
+                        "kind": "execute",
+                        "status": "completed",
+                        "rawInput": { "receiverThreadIds": ["w1"], "prompt": "Later page step" }
+                    }
+                }
+            });
+            root_frames.push((
+                RawMessage::parse(serde_json::to_vec(&followup).unwrap()).unwrap(),
+                seq,
+            ));
+            seq += 1;
+        }
+        let a = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": root_sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": format!("b1-root-a-{t}"),
+                    "content": { "type": "text", "text": format!("root-a-{t}") }
+                }
+            }
+        });
+        root_frames.push((
+            RawMessage::parse(serde_json::to_vec(&a).unwrap()).unwrap(),
+            seq,
+        ));
+        seq += 1;
+    }
+
+    // Case 2 (end < i64::MAX): Child Turn 1 has CollabAgent call-early referencing w2 before Turn 4 subagent_update(grand_w2).
+    let child_key = NativeSessionKey::from_config(Some(sel.source), &child_w1).unwrap();
+    let mut child_frames = Vec::new();
+    let mut cseq = 1_u64;
+    for t in 1..=6_u64 {
+        let u = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": child_w1,
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "messageId": format!("b1-child-u-{t}"),
+                    "content": { "type": "text", "text": format!("child-u-{t}") }
+                }
+            }
+        });
+        child_frames.push((
+            RawMessage::parse(serde_json::to_vec(&u).unwrap()).unwrap(),
+            cseq,
+        ));
+        cseq += 1;
+        if t == 1 {
+            let early = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": child_w1,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-early-out-of-order",
+                        "title": "spawnAgent w2",
+                        "kind": "execute",
+                        "status": "completed",
+                        "rawInput": { "receiverThreadIds": ["w2"], "prompt": "Early step" }
+                    }
+                }
+            });
+            child_frames.push((
+                RawMessage::parse(serde_json::to_vec(&early).unwrap()).unwrap(),
+                cseq,
+            ));
+            cseq += 1;
+        }
+        if t == 4 {
+            let sub = serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": child_w1,
+                    "update": {
+                        "sessionUpdate": "subagent_update",
+                        "sessionId": grand_w2,
+                        "title": "Grandchild W2",
+                        "state": { "state": "idle" }
+                    }
+                }
+            });
+            child_frames.push((
+                RawMessage::parse(serde_json::to_vec(&sub).unwrap()).unwrap(),
+                cseq,
+            ));
+            cseq += 1;
+        }
+        let a = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": child_w1,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": format!("b1-child-a-{t}"),
+                    "content": { "type": "text", "text": format!("child-a-{t}") }
+                }
+            }
+        });
+        child_frames.push((
+            RawMessage::parse(serde_json::to_vec(&a).unwrap()).unwrap(),
+            cseq,
+        ));
+        cseq += 1;
+    }
+
+    let store1 = node1
+        .session_services
+        .as_ref()
+        .unwrap()
+        .transcript_cache
+        .store();
+    store1
+        .replace_with_replay(
+            &root_key,
+            Version::V2,
+            CapabilityProfile::ReplayCapable,
+            root_frames,
+        )
+        .await
+        .unwrap();
+    store1
+        .replace_with_replay(
+            &child_key,
+            Version::V2,
+            CapabilityProfile::ReplayCapable,
+            child_frames,
+        )
+        .await
+        .unwrap();
+    sock1.close(None).await.unwrap();
+    node1.shutdown(None).await.unwrap();
+    drop(owner1);
+
+    // Cold node with failSpawn=true: all reads must come purely from transcript-cache.sqlite3.
+    std::fs::write(
+        &f.cfg_path,
+        serde_json::json!({ "failSpawn": true }).to_string(),
+    )
+    .unwrap();
+    let owner2 = start();
+    let node2 = owner2.ready().await.unwrap();
+    let mut sock2 = authenticate_socket(
+        valid_management_socket(&f.area, node2.listen_addr()).await,
+        &key,
+        &id,
+        node_public_key(&node2),
+    )
+    .await;
+
+    let root_home = send_command_wait(
+        &mut sock2,
+        "history.page",
+        serde_json::json!({
+            "target": { "kind": "target", "targetId": target_id.encode() },
+            "turns": "5",
+            "mode": { "kind": "first" }
+        }),
+    )
+    .await;
+    assert_eq!(root_home["ok"], true, "root cached home page: {root_home}");
+    assert_eq!(root_home["result"]["page"]["source"], "transcript_cache");
+    let r_stream =
+        Id128::parse_base64url(root_home["result"]["streamId"].as_str().unwrap()).unwrap();
+    let r_drained = read_until_snapshot_end(&mut sock2, r_stream).await;
+    assert_eq!(
+        r_drained
+            .projections
+            .iter()
+            .filter(|p| p["kind"] == "subagent")
+            .count(),
+        0,
+        "Turn 1 subagent_update seed must not leak into Turns 8..12: {:?}",
+        r_drained.projections
+    );
+    assert_eq!(
+        r_drained
+            .projections
+            .iter()
+            .filter(|p| p["kind"] == "delegation")
+            .count(),
+        1,
+        "Turn 12 CollabAgent follow-up on cached page must stay Delegation: {:?}",
+        r_drained.projections
+    );
+
+    let child_page = send_command_wait(
+        &mut sock2,
+        "history.page",
+        serde_json::json!({
+            "target": { "kind": "target", "targetId": target_id.encode() },
+            "child": child_w1,
+            "parent": root_sid,
+            "turns": "2",
+            "mode": { "kind": "first" }
+        }),
+    )
+    .await;
+    assert_eq!(child_page["ok"], true, "child cached page 1: {child_page}");
+    let c_stream =
+        Id128::parse_base64url(child_page["result"]["streamId"].as_str().unwrap()).unwrap();
+    let c_drained = read_until_snapshot_end(&mut sock2, c_stream).await;
+    assert_eq!(
+        c_drained
+            .projections
+            .iter()
+            .filter(|p| p["kind"] == "subagent")
+            .count(),
+        0,
+        "Turn 4 subagent_update seed must not leak onto Turns 1..2: {:?}",
+        c_drained.projections
+    );
+    assert_eq!(
+        c_drained
+            .projections
+            .iter()
+            .filter(|p| p["kind"] == "delegation")
+            .count(),
+        1,
+        "Turn 1 CollabAgent preceding Turn 4 subagent_update must promote to Delegation: {:?}",
+        c_drained.projections
+    );
+
+    sock2.close(None).await.unwrap();
+    node2.shutdown(None).await.unwrap();
+}

@@ -247,7 +247,10 @@ export class SessionViewDisplay {
     this.element.dataset.streamId = staging.opened.streamId;
     this.#assembler = staging.assembler;
     this.#store = staging.store;
-    this.#transport = staging.transport;
+    this.#transport =
+      staging.transport.childStepPort === undefined && this.#transport.childStepPort !== undefined
+        ? { ...staging.transport, childStepPort: this.#transport.childStepPort }
+        : staging.transport;
     this.#accepting = true;
     this.#detached = false;
     this.#started = true;
