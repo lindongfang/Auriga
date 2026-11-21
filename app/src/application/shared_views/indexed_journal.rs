@@ -9,7 +9,7 @@ use crate::domain::{
     shared_view_log::{AppendLog, LogSnapshot},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, RwLock},
 };
 
@@ -31,6 +31,7 @@ pub struct ProjectionEnvelope {
     pub fields: [FieldChange; TOOL_FIELD_COUNT],
     pub projection: ProjectionState,
     pub failure: Option<ViewError>,
+    pub candidate_subagent_refs: Vec<Arc<str>>,
     pub(crate) observation: super::read_observation::ReadObservation,
 }
 impl ProjectionEnvelope {
@@ -42,6 +43,7 @@ impl ProjectionEnvelope {
             fields: [FieldChange::Keep; TOOL_FIELD_COUNT],
             projection: ProjectionState::PartialKnownStructure,
             failure: None,
+            candidate_subagent_refs: Vec::new(),
             observation: super::read_observation::ReadObservation::unavailable(),
         }
     }
@@ -77,6 +79,8 @@ struct AnchorWorker {
     fields: [ProjectedField; TOOL_FIELD_COUNT],
     content: AppendLog<RawFieldReference>,
     content_start: usize,
+    latest_raw: RawRecordId,
+    latest_kind: StructuredItemKind,
 }
 pub struct IndexedJournal<R> {
     epoch: ViewEpoch,
@@ -85,6 +89,8 @@ pub struct IndexedJournal<R> {
     anchors: AppendLog<AnchorPublication>,
     workers: Vec<AnchorWorker>,
     identities: HashMap<(crate::domain::EntityId, ContentIdentity), AnchorId>,
+    known_subagents: HashSet<Arc<str>>,
+    pending_delegations: HashMap<(crate::domain::EntityId, usize), Vec<Arc<str>>>,
     projection: ProjectionState,
     versions: AppendLog<ProjectionVersion>,
 }
@@ -117,6 +123,8 @@ impl<R: RetainedRaw> IndexedJournal<R> {
             anchors: AppendLog::new()?,
             workers: Vec::new(),
             identities: HashMap::new(),
+            known_subagents: HashSet::new(),
+            pending_delegations: HashMap::new(),
             projection: ProjectionState::Available,
             versions: AppendLog::new()?,
         })
@@ -217,6 +225,8 @@ impl<R: RetainedRaw> IndexedJournal<R> {
             let namespace = envelope.identity.as_ref().map(|id| match id {
                 ContentIdentity::Message(_) => 1,
                 ContentIdentity::Tool(_) => 2,
+                ContentIdentity::Subagent(_) => 3,
+                ContentIdentity::Delegation(_) => 4,
             });
             let position = self.anchors.append(AnchorPublication {
                 segment,
@@ -234,16 +244,50 @@ impl<R: RetainedRaw> IndexedJournal<R> {
                 fields: std::array::from_fn(|_| ProjectedField::unknown()),
                 content,
                 content_start: 0,
+                latest_raw: raw,
+                latest_kind: envelope.kind,
             });
-            if let Some(id) = envelope.identity {
-                self.identities.insert((segment.as_entity_id(), id), anchor);
+            if let Some(id) = &envelope.identity {
+                self.identities
+                    .insert((segment.as_entity_id(), id.clone()), anchor);
             }
             anchor
+        };
+        let mut effective_kind = envelope.kind;
+        let subagent_identity = if envelope.kind == StructuredItemKind::Subagent {
+            if let Some(ContentIdentity::Subagent(child_id)) = envelope.identity {
+                self.known_subagents.insert(Arc::clone(&child_id));
+                Some(child_id)
+            } else {
+                None
+            }
+        } else {
+            if envelope.kind == StructuredItemKind::Tool
+                && !envelope.candidate_subagent_refs.is_empty()
+            {
+                if matches_known_subagent(&self.known_subagents, &envelope.candidate_subagent_refs)
+                {
+                    effective_kind = StructuredItemKind::Delegation;
+                } else {
+                    self.pending_delegations.insert(
+                        (segment.as_entity_id(), anchor.0),
+                        envelope.candidate_subagent_refs,
+                    );
+                }
+            } else if let Some(worker) = self.workers.get(anchor.0)
+                && worker.latest_kind == StructuredItemKind::Delegation
+                && envelope.kind == StructuredItemKind::Tool
+            {
+                effective_kind = StructuredItemKind::Delegation;
+            }
+            None
         };
         let worker = self
             .workers
             .get_mut(anchor.0)
             .ok_or(ViewError::ProjectionFailure)?;
+        worker.latest_raw = raw;
+        worker.latest_kind = effective_kind;
         for (index, change) in envelope.fields.into_iter().enumerate() {
             let FieldChange::Set {
                 knowledge,
@@ -296,7 +340,7 @@ impl<R: RetainedRaw> IndexedJournal<R> {
             segment,
             revision,
             raw,
-            kind: envelope.kind,
+            kind: effective_kind,
             fields: worker.fields.clone(),
         })?;
         let published = worker.versions.snapshot()?;
@@ -310,8 +354,103 @@ impl<R: RetainedRaw> IndexedJournal<R> {
             .versions
             .write()
             .map_err(|_| ViewError::ReadFailure)? = published;
+        if let Some(child_id) = subagent_identity {
+            self.upgrade_pending_delegations(segment, revision, &child_id)?;
+        }
         Ok(())
     }
+
+    fn upgrade_pending_delegations(
+        &mut self,
+        segment: ViewEpoch,
+        revision: u64,
+        child_id: &str,
+    ) -> Result<(), ViewError> {
+        let seg_id = segment.as_entity_id();
+        let ready: Vec<(crate::domain::EntityId, usize)> = self
+            .pending_delegations
+            .iter()
+            .filter(|((s, _), refs)| *s == seg_id && matches_subagent_refs(child_id, refs))
+            .map(|(k, _)| *k)
+            .collect();
+        for key in ready {
+            self.pending_delegations.remove(&key);
+            let anchor = AnchorId(key.1);
+            let Some(worker) = self.workers.get_mut(anchor.0) else {
+                continue;
+            };
+            if worker.latest_kind == StructuredItemKind::Delegation {
+                continue;
+            }
+            worker.latest_kind = StructuredItemKind::Delegation;
+            let version_position = worker.versions.append(ProjectedItemVersion {
+                segment,
+                revision,
+                raw: worker.latest_raw,
+                kind: StructuredItemKind::Delegation,
+                fields: worker.fields.clone(),
+            })?;
+            let published = worker.versions.snapshot()?;
+            self.versions.append(ProjectionVersion {
+                anchor,
+                first_position: worker.publication.first_revision,
+                version: published.get(version_position)?,
+            })?;
+            *worker
+                .publication
+                .versions
+                .write()
+                .map_err(|_| ViewError::ReadFailure)? = published;
+        }
+        Ok(())
+    }
+}
+
+fn percent_decode_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+const fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn matches_subagent_refs(known_child: &str, refs: &[Arc<str>]) -> bool {
+    let tail_decoded = known_child
+        .rsplit_once(":subagent:")
+        .map(|(_, tail)| (tail, percent_decode_component(tail)));
+    refs.iter().any(|candidate| {
+        let c = candidate.as_ref();
+        c == known_child
+            || tail_decoded
+                .as_ref()
+                .is_some_and(|(raw_tail, decoded)| c == *raw_tail || c == decoded.as_str())
+    })
+}
+
+fn matches_known_subagent(known: &HashSet<Arc<str>>, refs: &[Arc<str>]) -> bool {
+    known
+        .iter()
+        .any(|known_child| matches_subagent_refs(known_child.as_ref(), refs))
 }
 impl<R: RetainedRaw> JournalSnapshot<R> {
     pub(crate) fn item(&self, index: usize) -> Result<Arc<ProjectedItemVersion>, ViewError> {

@@ -358,3 +358,124 @@ async fn freshness_ambiguous_marker_advances_no_cell_and_missing_metadata_is_unc
     fixture.ack.acknowledge(lease).expect("ack");
     fixture.stop().await;
 }
+
+#[tokio::test]
+async fn ast_wp2_red_v2_replay_child_frames_stay_during_replay_in_same_cut() {
+    let mut fixture = Fixture::new(Version::V2).await;
+    let id = fixture.read_request("root", true).await;
+    let mut announce = update("root", "subagent_update");
+    announce["params"]["update"]["sessionId"] = json!("root:subagent:w1");
+    let mut child_user = update("root:subagent:w1", "user_message_chunk");
+    child_user["params"]["update"]["messageId"] = json!("cm-1");
+    let frames = [
+        announce,
+        child_user,
+        update("root", "replay_complete"),
+        update("root", "state_update"),
+        json!({"jsonrpc":"2.0","id":id.json(),"result":{}}),
+    ];
+    fixture.feed(&frames).await;
+
+    let announce_lease = fixture.next().await.expect("announce lease");
+    assert_update(
+        &announce_lease,
+        UpdateFreshness::History,
+        UpdateOrigin::DuringReplay,
+    );
+    fixture
+        .ack
+        .acknowledge(announce_lease)
+        .expect("ack announce");
+
+    let child_lease = fixture.next().await.expect("child replay frame lease");
+    assert_update(
+        &child_lease,
+        UpdateFreshness::History,
+        UpdateOrigin::DuringReplay,
+    );
+    assert_eq!(
+        child_lease.received().view_read_context(),
+        ViewReadContextKind::UniqueReceiptWindow
+    );
+    fixture.ack.acknowledge(child_lease).expect("ack child");
+
+    let complete_lease = fixture.next().await.expect("replay_complete lease");
+    assert_update(
+        &complete_lease,
+        UpdateFreshness::History,
+        UpdateOrigin::DuringReplay,
+    );
+    fixture
+        .ack
+        .acknowledge(complete_lease)
+        .expect("ack replay_complete");
+
+    let state_lease = fixture.next().await.expect("state_update lease");
+    assert_update(
+        &state_lease,
+        UpdateFreshness::Current,
+        UpdateOrigin::DuringReplay,
+    );
+    fixture.ack.acknowledge(state_lease).expect("ack state");
+
+    let resp = fixture.next().await.expect("replay result");
+    fixture.ack.acknowledge(resp).expect("ack result");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn ast_wp4_v2_composite_child_frames_before_subagent_update_stay_during_replay() {
+    let mut fixture = Fixture::new(Version::V2).await;
+    let id = fixture.read_request("root 1", true).await;
+    let mut early_child = update("root%201:subagent:w1", "agent_message_chunk");
+    early_child["params"]["update"]["messageId"] = json!("cm-early");
+    let mut announce = update("root 1", "subagent_update");
+    announce["params"]["update"]["sessionId"] = json!("root%201:subagent:w1");
+    let frames = [
+        early_child,
+        announce,
+        update("root 1", "replay_complete"),
+        update("root 1", "state_update"),
+        json!({"jsonrpc":"2.0","id":id.json(),"result":{}}),
+    ];
+    fixture.feed(&frames).await;
+
+    let early_lease = fixture.next().await.expect("early child lease");
+    assert_update(
+        &early_lease,
+        UpdateFreshness::History,
+        UpdateOrigin::DuringReplay,
+    );
+    assert_eq!(
+        early_lease.received().view_read_context(),
+        ViewReadContextKind::UniqueReceiptWindow
+    );
+    fixture
+        .ack
+        .acknowledge(early_lease)
+        .expect("ack early child");
+
+    let announce_lease = fixture.next().await.expect("announce lease");
+    assert_update(
+        &announce_lease,
+        UpdateFreshness::History,
+        UpdateOrigin::DuringReplay,
+    );
+    fixture
+        .ack
+        .acknowledge(announce_lease)
+        .expect("ack announce");
+
+    let complete_lease = fixture.next().await.expect("replay_complete lease");
+    fixture
+        .ack
+        .acknowledge(complete_lease)
+        .expect("ack replay_complete");
+
+    let state_lease = fixture.next().await.expect("state_update lease");
+    fixture.ack.acknowledge(state_lease).expect("ack state");
+
+    let resp = fixture.next().await.expect("replay result");
+    fixture.ack.acknowledge(resp).expect("ack result");
+    fixture.stop().await;
+}

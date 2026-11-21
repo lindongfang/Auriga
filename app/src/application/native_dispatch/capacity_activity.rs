@@ -168,6 +168,21 @@ impl CapacityActivity {
         self.tree.root_for(session)
     }
 
+    pub(super) fn reconcile_root_tree(
+        &mut self,
+        root: &str,
+        observed_edges: &[(Arc<str>, Arc<str>)],
+        removed_descendants: &[&str],
+    ) -> Result<(), super::DispatchError> {
+        self.tree.reconcile_root_tree(root, observed_edges)?;
+        for child in removed_descendants {
+            self.sessions.remove(*child);
+            self.unowned.remove(*child);
+        }
+        self.unowned.retain(|session| !self.tree.contains(session));
+        Ok(())
+    }
+
     pub(super) fn invalidate_candidate(
         &mut self,
         session: &str,

@@ -187,6 +187,13 @@ impl Strategy {
     pub const fn version(&self) -> Version {
         self.negotiated.version
     }
+    #[must_use]
+    pub(crate) fn standard_subagents_enabled(&self) -> bool {
+        self.version() == Version::V2
+            && !self
+                .child_history_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+    }
     pub(super) fn request(
         &self,
         method: &'static str,
@@ -672,6 +679,19 @@ pub(super) fn initialize(scope: ConnectionScope, offer: Version) -> Result<Reque
         ],
         None,
     )?;
+    let meta = raw::object(
+        [(
+            super::child_history::KEY,
+            &raw::literal(r#"{"version":1}"#)?,
+        )],
+        None,
+    )?;
+    let empty_subagents = raw::literal("{}")?;
+    let client_capabilities = if offer == Version::V1 {
+        raw::object([("_meta", &meta)], None)?
+    } else {
+        raw::object([("subagents", &empty_subagents), ("_meta", &meta)], None)?
+    };
     let fields = [
         (
             "protocolVersion",
@@ -683,19 +703,7 @@ pub(super) fn initialize(scope: ConnectionScope, offer: Version) -> Result<Reque
             } else {
                 "capabilities"
             },
-            raw::object(
-                [(
-                    "_meta",
-                    &raw::object(
-                        [(
-                            super::child_history::KEY,
-                            &raw::literal(r#"{"version":1}"#)?,
-                        )],
-                        None,
-                    )?,
-                )],
-                None,
-            )?,
+            client_capabilities,
         ),
         (
             if offer == Version::V1 {

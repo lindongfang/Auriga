@@ -804,3 +804,53 @@ fn history_page_protocol_rejects_unknown_fields_and_invalid_numbers() {
         }
     }
 }
+
+#[test]
+fn ast_wp1_red_history_page_accepts_parent_with_child_and_rejects_orphan_parent() {
+    let target = serde_json::json!({"kind":"target","targetId":ID});
+    let with_parent = serde_json::json!({
+        "target": target,
+        "child": "root:subagent:child-1",
+        "parent": "root",
+        "turns": "5",
+        "mode": {"kind": "first"}
+    });
+    let encoded_in = envelope("history.page", &with_parent.to_string());
+    let parsed = parse_session_command(encoded_in.as_bytes())
+        .expect("history.page with both child and parent must be accepted");
+    assert_eq!(
+        serde_json::from_str::<Value>(&encode_session_command(&parsed).unwrap()).unwrap(),
+        serde_json::from_str::<Value>(&encoded_in).unwrap()
+    );
+
+    for bad in [
+        serde_json::json!({
+            "target": target,
+            "parent": "root",
+            "mode": {"kind": "first"}
+        }),
+        serde_json::json!({
+            "target": target,
+            "child": "child-1",
+            "parent": "",
+            "mode": {"kind": "first"}
+        }),
+        serde_json::json!({
+            "target": target,
+            "child": "child-1",
+            "parent": "bad\nparent",
+            "mode": {"kind": "first"}
+        }),
+        serde_json::json!({
+            "target": target,
+            "child": "child-1",
+            "parent": "bad\0parent",
+            "mode": {"kind": "first"}
+        }),
+    ] {
+        assert!(
+            parse_session_command(envelope("history.page", &bad.to_string()).as_bytes()).is_err(),
+            "invalid parent combination must be rejected: {bad}"
+        );
+    }
+}

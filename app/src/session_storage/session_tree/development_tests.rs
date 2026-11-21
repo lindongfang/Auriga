@@ -741,3 +741,30 @@ async fn session_tree_upgrade_preserves_existing_capacity_history() {
 
 #[path = "tree_sql_acceptance.rs"]
 mod independent_acceptance;
+
+#[tokio::test]
+async fn ast_wp2_red_resolve_session_tree_immediate_parent_vs_grandparent_and_sibling() {
+    let fixture = Fixture::new().await;
+    fixture.root(100, "root").await;
+    let repo = fixture.repository();
+    repo.record_session_parent(&fixture.proof("root", "parent-a"), &deadline())
+        .await
+        .expect("root -> parent-a");
+    repo.record_session_parent(&fixture.proof("root", "parent-b"), &deadline())
+        .await
+        .expect("root -> parent-b");
+    repo.record_session_parent(&fixture.proof("parent-a", "child-a1"), &deadline())
+        .await
+        .expect("parent-a -> child-a1");
+
+    let resolved = repo
+        .resolve_session_tree(&native("child-a1"), &deadline())
+        .await
+        .expect("resolve child-a1");
+    assert_eq!(resolved.root.as_ref(), Some(&native("root")));
+    assert_eq!(resolved.ancestors.first(), Some(&native("parent-a")));
+    // Attempting a sibling or grandparent edge check: immediate parent is parent-a, never root or parent-b
+    assert_ne!(resolved.ancestors.first(), Some(&native("root")));
+    assert_ne!(resolved.ancestors.first(), Some(&native("parent-b")));
+    fixture.close().await;
+}

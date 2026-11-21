@@ -42,6 +42,30 @@ pub(crate) struct TargetSnapshot<R> {
     pub descriptor: ViewDescriptor,
     pub segments: SegmentSnapshot,
 }
+impl<R> TargetSnapshot<R> {
+    /// Returns whether the target's principal replay segment completed without subsequent staleness
+    /// or failure, even if post-response live updates later appended an unassociated live segment.
+    pub(crate) fn principal_replay_complete(&self) -> bool {
+        if self.descriptor.read_mode() == ReadMode::ReplayComplete {
+            return true;
+        }
+        if self.descriptor.failure().is_some() || self.descriptor.freshness() == Freshness::Stale {
+            return false;
+        }
+        self.segments
+            .metadata(0, self.descriptor.revision().as_u64())
+            .is_ok_and(|principal| {
+                principal.epoch == self.descriptor.view_epoch()
+                    && principal.read == self.descriptor.read_epoch()
+                    && principal.descriptor.mode == ReadMode::ReplayComplete
+                    && principal.completion.is_some()
+                    && principal.descriptor.failure.is_none()
+                    && principal.descriptor.freshness != Freshness::Stale
+                    && principal.limitation.is_none()
+                    && principal.descriptor.join != JoinState::UnassociatedSegments
+            })
+    }
+}
 impl<R> Clone for TargetSnapshot<R> {
     fn clone(&self) -> Self {
         Self {
@@ -1697,5 +1721,132 @@ impl<S: Clone + Eq + Send + Sync + 'static, R: RetainedRaw> Worker<S, R> {
             original.failure_evidence = Some(marker.evidence);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod principal_replay_complete_tests {
+    use super::*;
+    use crate::application::shared_views::read_observation::{ReadContextKind, ReadObservation};
+
+    #[derive(Clone)]
+    struct DummyRaw {
+        observation: ReadObservation,
+    }
+    impl RetainedRaw for DummyRaw {
+        fn len(&self) -> usize {
+            0
+        }
+        fn bytes(&self) -> &[u8] {
+            &[]
+        }
+    }
+
+    struct DummyProjector;
+    impl ViewProjector<DummyRaw> for DummyProjector {
+        fn inspect(&self, raw: &DummyRaw) -> ProjectionEnvelope {
+            let mut env = ProjectionEnvelope::unknown(Some("root".into()));
+            env.observation = raw.observation.clone();
+            env
+        }
+    }
+
+    #[tokio::test]
+    async fn principal_replay_complete_survives_post_response_live_segment() {
+        use super::super::read_observation::{ReadWindow, ReadWindowKind};
+
+        let source = NativeSourceId(EntityId::from_bytes([11; 16]));
+        let key = NativeSessionKey::from_config(Some(source.0), "root").expect("key");
+        let (mut producer, consumer, probe) = super::super::ingress::source_ingress(());
+        let (owner, mut worker) = SharedViewOwner::prepare_source(
+            (),
+            source,
+            consumer,
+            probe,
+            Arc::new(DummyProjector),
+            NonZeroUsize::new(1).expect("nz"),
+            Handle::current(),
+        )
+        .expect("prepare");
+        let views = owner.handle();
+
+        let read = ReadEpoch::fresh().expect("read epoch");
+        let rpc = super::super::read_control::RpcScalar::Integer(1);
+        let prefix = views
+            .core
+            .probe
+            .track_prefix(super::super::read_prefix::ReadPrefixIdentity {
+                rpc: rpc.clone(),
+                session: key.native_id().into(),
+                cell: 1,
+            })
+            .expect("prefix");
+        producer
+            .bind_read_route(key.clone(), Some(read), Some(rpc.clone()))
+            .expect("bind");
+        let replay_ctx = ReadObservation {
+            kind: ReadContextKind::UniqueReceiptWindow,
+            window: Some(ReadWindow {
+                rpc: rpc.clone(),
+                session: key.native_id().into(),
+                kind: ReadWindowKind::Replay,
+                receipt_cell: 1,
+            }),
+            session: Some(key.native_id().into()),
+            response: Some(rpc),
+        };
+        producer
+            .retain(
+                &(),
+                1,
+                1,
+                DummyRaw {
+                    observation: replay_ctx.clone(),
+                },
+                replay_ctx.clone(),
+            )
+            .expect("retain response record");
+        prefix.response(1);
+        producer
+            .complete_read(key.clone(), read, 1, 1, prefix)
+            .expect("complete");
+        // Post-response live update (+0ms OutsideReadWindow) arrives in the same batch.
+        let mut live_ctx = ReadObservation::unavailable();
+        live_ctx.kind = ReadContextKind::OutsideReadWindow;
+        producer
+            .retain(
+                &(),
+                2,
+                2,
+                DummyRaw {
+                    observation: live_ctx.clone(),
+                },
+                live_ctx.clone(),
+            )
+            .expect("retain live record");
+
+        let entries = worker.worker.consumer.detach().expect("detach");
+        for entry in entries {
+            worker.worker.revision += 1;
+            match entry {
+                SourceEntry::Raw(frame) => {
+                    let seq = frame.sequence;
+                    worker.worker.record(frame).expect("record");
+                    let ctx = if seq == 1 { &replay_ctx } else { &live_ctx };
+                    worker.worker.consumer.processed(seq, Ok(()), ctx);
+                }
+                other => {
+                    let mut failure = None;
+                    worker.worker.apply_control_entry(other, &mut failure);
+                    assert!(failure.is_none(), "unexpected control failure: {failure:?}");
+                }
+            }
+        }
+
+        let target = views.core.target(&key).expect("target");
+        let snapshot = target.snapshot.read().expect("snapshot").clone();
+        assert_eq!(snapshot.descriptor.read_mode(), ReadMode::ReplayIncomplete);
+        assert_eq!(snapshot.descriptor.read_epoch(), Some(read));
+        assert!(snapshot.principal_replay_complete());
     }
 }

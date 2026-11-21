@@ -42,6 +42,7 @@ struct CompletedReplay {
     version: crate::adapters::acp::Version,
     profile: crate::transcript_cache::CapabilityProfile,
     frames: Vec<(u64, crate::adapters::acp::RawMessage)>,
+    tree: Option<super::ReplayedTreeFrames>,
 }
 
 struct ReplayReceivedOutcomes {
@@ -82,6 +83,10 @@ struct ReplayState {
     marked: bool,
     proof: Option<Arc<ReadCompletionProof<ConnectionScope, RetainedAcpRaw>>>,
     replay_frames: Vec<(u64, crate::adapters::acp::RawMessage)>,
+    child_order: Vec<NativeSessionKey>,
+    child_frames:
+        std::collections::HashMap<NativeSessionKey, Vec<(u64, crate::adapters::acp::RawMessage)>>,
+    observed_edges: Vec<(NativeSessionKey, NativeSessionKey)>,
 }
 pub(super) struct ReplayFence {
     child: bool,
@@ -577,6 +582,9 @@ impl AcpSourceViews {
                 marked: false,
                 proof: None,
                 replay_frames: Vec::new(),
+                child_order: Vec::new(),
+                child_frames: std::collections::HashMap::new(),
+                observed_edges: Vec::new(),
             }),
             ticket: Mutex::new(None),
             task: Mutex::new(None),
@@ -608,13 +616,18 @@ impl AcpSourceViews {
     }
     pub(super) fn capture_replay_received(&self, event: &Received) -> Result<(), ViewError> {
         let strategy_info = self.source.connection().ok().and_then(|conn| {
-            conn.strategy()
-                .map(|s| (s.version(), super::capability_profile_from_strategy(&s)))
+            conn.strategy().map(|s| {
+                (
+                    s.version(),
+                    super::capability_profile_from_strategy(&s),
+                    s.standard_subagents_enabled(),
+                )
+            })
         });
         let outcomes = self.collect_replay_received_outcomes(event, strategy_info)?;
         let captured = outcomes.captured;
         if let Some(tap) = &self.transcript_tap {
-            if let Some((version, profile)) = strategy_info
+            if let Some((version, profile, _)) = strategy_info
                 && let Incoming::Update {
                     event: update_event,
                     origin:
@@ -630,7 +643,13 @@ impl AcpSourceViews {
                 tap.on_live_update(&key, version, profile, event.sequence(), raw);
             }
             for item in outcomes.completed_replays {
-                tap.on_replay_completed(&item.key, item.version, item.profile, item.frames);
+                tap.on_replay_completed(
+                    &item.key,
+                    item.version,
+                    item.profile,
+                    item.frames,
+                    item.tree,
+                );
             }
             for key in outcomes.remote_missing_keys {
                 tap.on_replay_remote_missing(&key);
@@ -642,32 +661,120 @@ impl AcpSourceViews {
         captured
     }
 
+    fn collect_operation_replay_frame(
+        source_id: crate::domain::EntityId,
+        standard_subagents: bool,
+        operation_key: &NativeSessionKey,
+        state: &mut ReplayState,
+        event: &Received,
+    ) {
+        if state.marked {
+            return;
+        }
+        let Incoming::Update {
+            event: update_event,
+            origin: crate::adapters::acp::UpdateOrigin::DuringReplay,
+            raw,
+        } = event.incoming()
+        else {
+            return;
+        };
+        if update_event.session().as_str() == operation_key.native_id() {
+            state.replay_frames.push((event.sequence(), raw.clone()));
+            if standard_subagents
+                && let Some(child_key) = extract_subagent_child(source_id, update_event, raw)
+                && child_key != *operation_key
+            {
+                record_replay_edge(state, operation_key, child_key);
+            }
+        } else if standard_subagents
+            && let Ok(msg_key) =
+                NativeSessionKey::from_config(Some(source_id), update_event.session().as_str())
+        {
+            if !state.child_frames.contains_key(&msg_key) {
+                let parent_key =
+                    if crate::adapters::acp::transport::reader::is_composite_subagent_of(
+                        operation_key.native_id(),
+                        msg_key.native_id(),
+                    ) {
+                        Some(operation_key.clone())
+                    } else {
+                        state
+                            .child_order
+                            .iter()
+                            .find(|known| {
+                                crate::adapters::acp::transport::reader::is_composite_subagent_of(
+                                    known.native_id(),
+                                    msg_key.native_id(),
+                                )
+                            })
+                            .cloned()
+                    };
+                if let Some(parent_key) = parent_key {
+                    record_replay_edge(state, &parent_key, msg_key.clone());
+                }
+            }
+            if let Some(frames) = state.child_frames.get_mut(&msg_key) {
+                frames.push((event.sequence(), raw.clone()));
+                if let Some(grandchild_key) = extract_subagent_child(source_id, update_event, raw)
+                    && grandchild_key != msg_key
+                    && grandchild_key != *operation_key
+                {
+                    record_replay_edge(state, &msg_key, grandchild_key);
+                }
+            }
+        }
+    }
+
+    fn take_replayed_tree(
+        state: &mut ReplayState,
+        standard_subagents: bool,
+    ) -> Option<super::ReplayedTreeFrames> {
+        standard_subagents.then(|| {
+            let child_order = std::mem::take(&mut state.child_order);
+            let mut child_map = std::mem::take(&mut state.child_frames);
+            let observed_edges = std::mem::take(&mut state.observed_edges);
+            let child_replays = child_order
+                .into_iter()
+                .filter_map(|child_key| {
+                    child_map
+                        .remove(&child_key)
+                        .map(|frames| (child_key, frames))
+                })
+                .collect();
+            super::ReplayedTreeFrames {
+                child_replays,
+                observed_edges,
+            }
+        })
+    }
+
     fn collect_replay_received_outcomes(
         &self,
         event: &Received,
         strategy_info: Option<(
             crate::adapters::acp::Version,
             crate::transcript_cache::CapabilityProfile,
+            bool,
         )>,
     ) -> Result<ReplayReceivedOutcomes, ViewError> {
         let mut completed_replays = Vec::new();
         let mut remote_missing_keys = Vec::new();
+        let standard_subagents = strategy_info.is_some_and(|(_, _, enabled)| enabled);
+        let source_id = self.pre.metadata().source_id;
         let mut operations = self.operations.lock().map_err(|_| ViewError::ReadFailure)?;
         let mut capture = self.capture.lock().map_err(|_| ViewError::ReadFailure)?;
         let captured = capture.capture_received(event);
         operations.retain(|operation| operation.strong_count() != 0);
         for operation in operations.iter().filter_map(Weak::upgrade) {
             let mut state = operation.state.lock().map_err(|_| ViewError::ReadFailure)?;
-            if !state.marked
-                && let Incoming::Update {
-                    event: update_event,
-                    origin: crate::adapters::acp::UpdateOrigin::DuringReplay,
-                    raw,
-                } = event.incoming()
-                && update_event.session().as_str() == operation.key.native_id()
-            {
-                state.replay_frames.push((event.sequence(), raw.clone()));
-            }
+            Self::collect_operation_replay_frame(
+                source_id,
+                standard_subagents,
+                &operation.key,
+                &mut state,
+                event,
+            );
             let observed = state.read.observe_received(event)?;
             if observed && !state.marked && state.read.response_boundary().is_some() {
                 let boundary = state
@@ -687,13 +794,15 @@ impl AcpSourceViews {
                     Ok(_) => {
                         state.marked = true;
                         self.clear_hybrid_preloaded(&operation.key);
-                        if let Some((version, profile)) = strategy_info {
+                        if let Some((version, profile, _)) = strategy_info {
                             let frames = std::mem::take(&mut state.replay_frames);
+                            let tree = Self::take_replayed_tree(&mut state, standard_subagents);
                             completed_replays.push(CompletedReplay {
                                 key: operation.key.clone(),
                                 version,
                                 profile,
                                 frames,
+                                tree,
                             });
                         }
                     }
@@ -766,5 +875,162 @@ impl AcpSourceViews {
         if let Ok(views) = self.views() {
             views.core.changed.notify_waiters();
         }
+    }
+}
+
+fn extract_subagent_child(
+    source_id: crate::domain::EntityId,
+    event: &crate::adapters::acp::SessionEvent,
+    raw: &crate::adapters::acp::RawMessage,
+) -> Option<NativeSessionKey> {
+    let crate::adapters::acp::SessionEvent::Other { kind, .. } = event else {
+        return None;
+    };
+    if kind.as_ref() != "subagent_update" {
+        return None;
+    }
+    let params = raw.field("params").ok().flatten()?;
+    let update = params.object()?.get("update").ok().flatten()?;
+    let child_id = update
+        .object()?
+        .get("sessionId")
+        .ok()
+        .flatten()?
+        .string()
+        .ok()?;
+    NativeSessionKey::from_config(Some(source_id), &child_id).ok()
+}
+
+fn record_replay_edge(state: &mut ReplayState, parent: &NativeSessionKey, child: NativeSessionKey) {
+    if let Some(existing) = state.observed_edges.iter_mut().find(|(_, c)| *c == child) {
+        existing.0 = parent.clone();
+    } else {
+        state.observed_edges.push((parent.clone(), child.clone()));
+    }
+    if !state.child_frames.contains_key(&child) {
+        state.child_order.push(child.clone());
+        state.child_frames.insert(child, Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::acp::{
+        shared_view_projection::AcpViewProjector,
+        test_support::{Allow, RpcJson, TestClient, parse_session},
+    };
+    use crate::application::shared_views::SharedViewOwner;
+    use serde_json::json;
+    use std::{num::NonZeroUsize, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn collect_operation_replay_frame_enrolls_early_composite_child_frames() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (local, peer) = tokio::io::duplex(65536);
+        let (r, w) = tokio::io::split(local);
+        let (pr, mut pw) = tokio::io::split(peer);
+        let mut peer_reader = BufReader::new(pr);
+        let mut client = TestClient::new(r, w);
+
+        let init_id = client
+            .initialize(crate::adapters::acp::Version::V2, deadline)
+            .await
+            .expect("init");
+        let mut line = String::new();
+        peer_reader.read_line(&mut line).await.expect("read init");
+        let init_reply = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": init_id.json(),
+            "result": {
+                "protocolVersion": 2,
+                "info": {"name": "fixture", "version": "fixed"},
+                "capabilities": {"session": {"resume": {}}, "subagents": {"supported": true}}
+            }
+        }))
+        .expect("encode");
+        pw.write_all(&init_reply).await.expect("write");
+        pw.write_all(b"\n").await.expect("nl");
+        client.next_received(deadline).await.expect("init ack");
+
+        let strategy = client.strategy().expect("strategy").clone();
+        let req = strategy
+            .replay(parse_session(&json!("root 1")).expect("sid"), "C:/fixture")
+            .expect("replay req");
+        let res = client
+            .connection
+            .reserve_request(req, ResponseDeadline::At(deadline))
+            .expect("reserve");
+        let (_, consumer, ingress) =
+            crate::application::shared_views::ingress::source_ingress(client.connection.scope());
+        let source_id = crate::domain::EntityId::from_bytes([9; 16]);
+        let root_key = NativeSessionKey::from_config(Some(source_id), "root 1").expect("root");
+        let child_key =
+            NativeSessionKey::from_config(Some(source_id), "root%201:subagent:w1").expect("child");
+        let read_epoch = ReadEpoch::fresh().expect("read epoch");
+        let view_read = AcpReplayRead::from_reservation(
+            &res,
+            &client.connection.scope(),
+            ingress.clone(),
+            client.connection.clone(),
+            read_epoch,
+        )
+        .expect("view read");
+        let frame = res.encode().expect("encode");
+        let ticket = client
+            .connection
+            .enqueue(res, frame, Arc::new(Allow), deadline)
+            .expect("enqueue");
+        assert_eq!(ticket.wait().await, WriteReport::Written);
+        line.clear();
+        peer_reader.read_line(&mut line).await.expect("read replay");
+
+        let (_owner, _worker) = SharedViewOwner::prepare_source(
+            client.connection.scope(),
+            crate::domain::native::NativeSourceId(source_id),
+            consumer,
+            ingress,
+            Arc::new(AcpViewProjector::new(client.connection.clone())),
+            NonZeroUsize::new(1).expect("nz"),
+            tokio::runtime::Handle::current(),
+        )
+        .expect("owner");
+
+        let frames = concat!(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root%201:subagent:w1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"early child"}}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"subagent_update","sessionId":"root%201:subagent:w1","state":{"state":"idle"}}}}"#,
+            "\n"
+        );
+        pw.write_all(frames.as_bytes()).await.expect("write frames");
+
+        let ev1 = client.next_received(deadline).await.expect("early child");
+        let ev2 = client
+            .next_received(deadline)
+            .await
+            .expect("subagent update");
+        let mut state = ReplayState {
+            read: view_read,
+            marked: false,
+            proof: None,
+            replay_frames: Vec::new(),
+            child_order: Vec::new(),
+            child_frames: std::collections::HashMap::new(),
+            observed_edges: Vec::new(),
+        };
+        AcpSourceViews::collect_operation_replay_frame(
+            source_id, true, &root_key, &mut state, &ev1,
+        );
+        AcpSourceViews::collect_operation_replay_frame(
+            source_id, true, &root_key, &mut state, &ev2,
+        );
+        let tree = AcpSourceViews::take_replayed_tree(&mut state, true).expect("tree");
+        assert_eq!(tree.observed_edges, vec![(root_key, child_key.clone())]);
+        assert_eq!(tree.child_replays.len(), 1);
+        assert_eq!(tree.child_replays[0].0, child_key);
+        assert_eq!(tree.child_replays[0].1.len(), 1);
+        drop(pw);
+        client.shutdown(deadline).await.expect("shutdown");
     }
 }

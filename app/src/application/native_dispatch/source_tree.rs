@@ -62,6 +62,7 @@ where
         };
         if let Some(root) = root {
             Self::seal_late_child(source, &root, &child)?;
+            let _ = source.view_attachment.bind_target(&child);
         }
         let pending = {
             let mut inventory = source
@@ -204,6 +205,132 @@ where
             self.persist_tree_observation(source, &observation).await?;
         }
         Ok(())
+    }
+
+    pub(super) async fn flush_source_tree_observations(
+        &self,
+        source_id: super::EntityId,
+    ) -> Result<(), DispatchError> {
+        let matching: Vec<Arc<SourceSlot<P, L>>> = {
+            let sources = self.sources.lock().map_err(|_| DispatchError::Stopped)?;
+            sources
+                .iter()
+                .filter(|slot| {
+                    slot.pre.metadata().source_id == source_id
+                        && !slot.pre.authority.closed.load(Ordering::Acquire)
+                })
+                .cloned()
+                .collect()
+        };
+        for slot in matching {
+            self.reconcile_tree_observations(&slot).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn reconcile_replayed_tree(
+        &self,
+        root: &NativeSessionKey,
+        observed_edges: &[(NativeSessionKey, NativeSessionKey)],
+    ) -> Result<Vec<NativeSessionKey>, DispatchError> {
+        let source = {
+            let sources = self.sources.lock().map_err(|_| DispatchError::Stopped)?;
+            sources
+                .iter()
+                .find(|slot| {
+                    slot.pre.metadata().source_id == root.source().0
+                        && !slot.pre.authority.closed.load(Ordering::Acquire)
+                        && (slot.capacity.lock().is_ok_and(|c| c.contains_key(root))
+                            || slot.targets.lock().is_ok_and(|t| t.contains_key(root))
+                            || slot
+                                .external_reads
+                                .lock()
+                                .is_ok_and(|e| e.contains_key(root)))
+                })
+                .cloned()
+        };
+        let Some(source) = source else {
+            return Ok(Vec::new());
+        };
+        let mut proofs = Vec::with_capacity(observed_edges.len());
+        let mut mem_edges = Vec::with_capacity(observed_edges.len());
+        for (idx, (parent, child)) in observed_edges.iter().enumerate() {
+            if parent.source() != root.source() || child.source() != root.source() {
+                return Err(DispatchError::SessionTreeUnverified);
+            }
+            let seq = u64::try_from(idx + 1).map_err(|_| DispatchError::LengthUnrepresentable)?;
+            let mut digest = Sha256::new();
+            digest.update(b"acp-remote-replay-parent-v1");
+            digest.update(source.pre.metadata().source_id.encode().as_bytes());
+            digest.update(seq.to_be_bytes());
+            digest.update(parent.native_id().as_bytes());
+            digest.update(child.native_id().as_bytes());
+            proofs.push(SessionParentProof {
+                source: source.pre.clone(),
+                parent: parent.clone(),
+                child: child.clone(),
+                sequence: seq,
+                receipt: seq,
+                fingerprint: digest.finalize().into(),
+                observed_at_ms: self.clock.unix_millis(),
+            });
+            mem_edges.push((
+                std::sync::Arc::from(parent.native_id()),
+                std::sync::Arc::from(child.native_id()),
+            ));
+        }
+        let removed = self
+            .repository
+            .reconcile_session_tree(root, &proofs, &self.deadline()?)
+            .await?;
+        let removed_set: std::collections::HashSet<&str> =
+            removed.iter().map(NativeSessionKey::native_id).collect();
+        let removed_refs: Vec<&str> = removed.iter().map(NativeSessionKey::native_id).collect();
+        {
+            let mut activity = source
+                .capacity_activity
+                .lock()
+                .map_err(|_| DispatchError::Stopped)?;
+            activity.verify_root(root.native_id())?;
+            activity.reconcile_root_tree(root.native_id(), &mem_edges, &removed_refs)?;
+        }
+        {
+            let mut inventory = source
+                .tree_observations
+                .lock()
+                .map_err(|_| DispatchError::Stopped)?;
+            let dropped_pending = inventory
+                .iter()
+                .filter(|entry| {
+                    !entry.stored.load(Ordering::Acquire)
+                        && (removed_set.contains(entry.proof.child.native_id())
+                            || proofs.iter().any(|p| {
+                                p.child == entry.proof.child && p.parent != entry.proof.parent
+                            }))
+                })
+                .count();
+            inventory.retain(|entry| {
+                !removed_set.contains(entry.proof.child.native_id())
+                    && !proofs
+                        .iter()
+                        .any(|p| p.child == entry.proof.child && p.parent != entry.proof.parent)
+            });
+            drop(inventory);
+            if dropped_pending > 0 {
+                source
+                    .pre
+                    .authority
+                    .required
+                    .fetch_sub(dropped_pending, Ordering::AcqRel);
+            }
+        }
+        for child in &removed {
+            source.view_attachment.seal_target(child);
+        }
+        for (_, child) in observed_edges {
+            let _ = source.view_attachment.bind_target(child);
+        }
+        Ok(removed)
     }
 
     pub(super) fn install_tree_path(

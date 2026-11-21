@@ -158,15 +158,14 @@ where
         let Some(generation) = retained.generation.as_ref() else {
             return Ok(OriginalReadProgress::Pending);
         };
-        let descriptor = retained
-            .snapshot
-            .insert(Arc::clone(
-                &*generation
-                    .snapshot
-                    .read()
-                    .map_err(|_| ViewError::ReadFailure)?,
-            ))
-            .descriptor;
+        let snapshot = retained.snapshot.insert(Arc::clone(
+            &*generation
+                .snapshot
+                .read()
+                .map_err(|_| ViewError::ReadFailure)?,
+        ));
+        let descriptor = snapshot.descriptor;
+        let replay_complete = snapshot.principal_replay_complete();
         let epoch = descriptor.view_epoch();
         let confirmed =
             status.read_mode() == ReadMode::ReplayComplete && request.confirms_view(epoch);
@@ -181,9 +180,7 @@ where
         {
             return Ok(OriginalReadProgress::Pending);
         }
-        if status.read_mode() == ReadMode::ReplayComplete
-            && descriptor.read_mode() != ReadMode::ReplayComplete
-        {
+        if status.read_mode() == ReadMode::ReplayComplete && !replay_complete {
             return Ok(OriginalReadProgress::Pending);
         }
         if !generation.send.current()? {
@@ -191,10 +188,10 @@ where
         }
         self.check_original_handle(client, handle)?;
         Ok(match (status.read_mode(), descriptor.read_mode()) {
-            (ReadMode::ReplayComplete, ReadMode::ReplayComplete) if confirmed_current => {
+            (ReadMode::ReplayComplete, _) if replay_complete && confirmed_current => {
                 OriginalReadProgress::ConfirmedCurrent { read, epoch }
             }
-            (ReadMode::ReplayComplete, ReadMode::ReplayComplete) if confirmed_follower => {
+            (ReadMode::ReplayComplete, _) if replay_complete && confirmed_follower => {
                 OriginalReadProgress::Complete {
                     read,
                     epoch: handle.descriptor.view_epoch(),
@@ -203,7 +200,7 @@ where
             (ReadMode::Replaying, ReadMode::Replaying) => {
                 OriginalReadProgress::CandidateReady { read, epoch }
             }
-            (ReadMode::ReplayComplete, ReadMode::ReplayComplete) => {
+            (ReadMode::ReplayComplete, _) if replay_complete => {
                 OriginalReadProgress::Complete { read, epoch }
             }
             _ => OriginalReadProgress::Pending,

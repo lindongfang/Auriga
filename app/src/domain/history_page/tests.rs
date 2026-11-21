@@ -306,3 +306,56 @@ fn history_page_cursor_authentication_precedes_scope_and_generation() {
         Err(PageError::InvalidCursor)
     );
 }
+
+#[test]
+fn ast_wp1_fingerprint_with_parent_preserves_none_and_isolates_parent_scope() {
+    use super::cursor::fingerprint_with_parent;
+
+    let identity = NodeIdentity::for_test([9; 32]);
+    let base_none = fingerprint("source", &[b"source", "会话".as_bytes()], Some("子"));
+    assert_eq!(
+        fingerprint_with_parent("source", &[b"source", "会话".as_bytes()], Some("子"), None),
+        base_none
+    );
+    let with_p1 = fingerprint_with_parent(
+        "source",
+        &[b"source", "会话".as_bytes()],
+        Some("子"),
+        Some("p1"),
+    );
+    let with_p2 = fingerprint_with_parent(
+        "source",
+        &[b"source", "会话".as_bytes()],
+        Some("子"),
+        Some("p2"),
+    );
+    assert_ne!(with_p1, base_none);
+    assert_ne!(with_p1, with_p2);
+
+    let scope_p1 = CursorScope {
+        target: with_p1,
+        direction: Direction::Newer,
+        size: PageSize(10),
+    };
+    let generation = Generation::Cache([11; 16]);
+    let wire = scope_p1.issue(generation, 1, |m| identity.sign(m));
+    assert_eq!(
+        scope_p1.verify(generation, &wire, identity.public_key()),
+        Ok(1)
+    );
+    for foreign in [
+        CursorScope {
+            target: base_none,
+            ..scope_p1
+        },
+        CursorScope {
+            target: with_p2,
+            ..scope_p1
+        },
+    ] {
+        assert_eq!(
+            foreign.verify(generation, &wire, identity.public_key()),
+            Err(PageError::InvalidCursor)
+        );
+    }
+}

@@ -169,12 +169,16 @@ where
         permission: &SourcePermissionSlot<P>,
         slot: &ApprovalSlot<P>,
     ) -> Result<(), ApprovalRejection> {
+        let in_root_tree = actor.native.native_id() == &*permission.session
+            || source.capacity_activity.lock().is_ok_and(|activity| {
+                activity.root_for(&permission.session).as_deref() == Some(actor.native.native_id())
+            });
         if !actor
             .owner
             .matches(&self.native.core.repository.approval_owner_scope())
             || actor.target != Self::association_target(slot)?
             || actor.native.source().0 != source.pre.metadata().source_id
-            || actor.native.native_id() != &*permission.session
+            || !in_root_tree
         {
             return Err(ApprovalRejection::InvalidActor);
         }

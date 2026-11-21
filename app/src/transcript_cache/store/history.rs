@@ -273,14 +273,19 @@ async fn page_records(
             after = checked_ordinal(rec.ordinal)?;
             if start > 1 || end < i64::MAX {
                 let env = projector.inspect(&rec.raw);
-                if let Some(ContentIdentity::Tool(id)) = env.identity {
+                if let Some(
+                    id @ (ContentIdentity::Tool(_)
+                    | ContentIdentity::Subagent(_)
+                    | ContentIdentity::Delegation(_)),
+                ) = env.identity
+                {
                     tools.insert((env.session, id));
                 }
             }
             records.push(rec);
         }
     }
-    // Seed an earlier tool identity in the private projector so an in-page patch
+    // Seed an earlier tool/subagent/delegation identity in the private projector so an in-page patch
     // retains its original anchor. The reader skips these seed records and anchors.
     let mut prior_tool_anchors = Vec::new();
     let mut before = 0;
@@ -292,7 +297,11 @@ async fn page_records(
         for rec in chunk {
             before = checked_ordinal(rec.ordinal)?;
             let env = projector.inspect(&rec.raw);
-            if let Some(ContentIdentity::Tool(id)) = env.identity
+            if let Some(
+                id @ (ContentIdentity::Tool(_)
+                | ContentIdentity::Subagent(_)
+                | ContentIdentity::Delegation(_)),
+            ) = env.identity
                 && tools.remove(&(env.session, id))
             {
                 prior_tool_anchors.push(rec);
@@ -307,7 +316,11 @@ async fn page_records(
         for rec in chunk {
             after = checked_ordinal(rec.ordinal)?;
             let env = projector.inspect(&rec.raw);
-            if let Some(ContentIdentity::Tool(id)) = env.identity
+            if let Some(
+                id @ (ContentIdentity::Tool(_)
+                | ContentIdentity::Subagent(_)
+                | ContentIdentity::Delegation(_)),
+            ) = env.identity
                 && tools.contains(&(env.session, id))
             {
                 tool_updates.push(rec);

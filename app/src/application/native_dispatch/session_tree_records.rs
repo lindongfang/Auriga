@@ -66,6 +66,13 @@ pub trait SessionTreeRepository: Send + Sync + 'static {
         root: &'a NativeSessionKey,
         deadline: &'a RegistryDeadline,
     ) -> BoxFuture<'a, Result<Vec<SessionTreePath>, DispatchError>>;
+
+    fn reconcile_session_tree<'a>(
+        &'a self,
+        root: &'a NativeSessionKey,
+        edges: &'a [SessionParentProof],
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<Vec<NativeSessionKey>, DispatchError>>;
 }
 
 #[cfg(test)]

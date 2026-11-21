@@ -1,4 +1,4 @@
-import { historyShape, historyOpenPage } from "./history";
+import { assertValidHistoryPayload, historyShape, historyOpenPage } from "./history";
 import {
   parseStrictJsonObject,
   type JsonValue,
@@ -216,6 +216,7 @@ export function parseSessionCommand(input: string): SessionCommand {
     const payload = isOptionalShapeSpec(shapeSpec)
       ? closedWithOptional(envelope.payload, shapeSpec.required, shapeSpec.optional)
       : closed(envelope.payload, shapeSpec);
+    if (envelope.action === "history.page") assertValidHistoryPayload(envelope.payload);
     // The action selects the exact closed shape before this discriminated union is built.
     return Object.freeze({ ...envelope, payload }) as SessionCommand;
   } catch (error) {

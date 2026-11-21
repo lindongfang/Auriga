@@ -211,7 +211,7 @@ pub struct NativeReadRequest {
     job: Arc<ReadJob>,
 }
 impl NativeReadRequest {
-    pub(super) fn confirms_view(&self, epoch: ViewEpoch) -> bool {
+    pub(crate) fn confirms_view(&self, epoch: ViewEpoch) -> bool {
         self.job.confirmed.get() == Some(&epoch)
     }
     #[must_use]

@@ -7,6 +7,7 @@ import { ViewRecordAssembler } from "../views/records";
 import { ViewContentStore } from "../views/content-store";
 import { decodeProjectionRecord } from "../views/projection";
 import { createStructuredTimeline, type StructuredTimeline } from "../views/timeline";
+import type { TimelineChildStepPort } from "../views/subagent-step";
 import { createRawInspector, type RawInspector } from "../views/raw-inspector";
 import { RawJsonDocument } from "../views/raw-json";
 import { readSessionViewStatus } from "./session-view-status";
@@ -21,6 +22,7 @@ export interface ViewDisplayTransport {
   readFailed?(reason: string): void;
   reopenRequested?(fullHistory?: boolean): void;
   retrySyncRequested?(): void | Promise<void>;
+  readonly childStepPort?: TimelineChildStepPort;
 }
 
 interface StagingRebindState {
@@ -335,8 +337,13 @@ export class SessionViewDisplay {
       if (position < group.start || (group.end !== undefined && position >= group.end)) continue;
       const key = segment + "/" + group.start;
       if (this.#timelines.has(key)) continue;
-      const timeline = createStructuredTimeline(this.#owner, this.#store, segment,
-        position => position >= group.start && (group.end === undefined || position < group.end));
+      const timeline = createStructuredTimeline(
+        this.#owner,
+        this.#store,
+        segment,
+        position => position >= group.start && (group.end === undefined || position < group.end),
+        ...(this.#transport.childStepPort !== undefined ? [this.#transport.childStepPort] : []),
+      );
       this.#timelines.set(key, timeline);
       group.host.append(timeline.element);
     }
@@ -345,7 +352,13 @@ export class SessionViewDisplay {
   private timelineFor(segment: string, store: ViewContentStore): StructuredTimeline {
     const previous = this.#timelines.get(segment);
     if (previous !== undefined) return previous;
-    const timeline = createStructuredTimeline(this.#owner, store, segment);
+    const timeline = createStructuredTimeline(
+      this.#owner,
+      store,
+      segment,
+      undefined,
+      ...(this.#transport.childStepPort !== undefined ? [this.#transport.childStepPort] : []),
+    );
     timeline.element.setAttribute("aria-label", `来源分段 ${segment}`);
     this.#timelines.set(segment, timeline);
     this.#segments.append(timeline.element);

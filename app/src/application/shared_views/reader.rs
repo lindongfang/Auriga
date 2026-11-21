@@ -335,6 +335,7 @@ struct ReadHandle {
     target: NativeSessionKey,
     stream: ReadTransferStream,
     descriptor: ViewDescriptor,
+    principal_replay_complete: bool,
     data: Weak<dyn Any + Send + Sync>,
     close: watch::Sender<bool>,
     service: Arc<()>,
@@ -736,6 +737,10 @@ impl OpenedView {
         }
         descriptor
     }
+    #[must_use]
+    pub(crate) fn principal_replay_complete(&self) -> bool {
+        self.handle.principal_replay_complete
+    }
     #[cfg(all(windows, any(test, feature = "shared-view-acceptance-fixtures")))]
     pub(crate) fn stream(&self) -> LocalViewStream {
         self.handle.stream.local()
@@ -1015,6 +1020,7 @@ where
         let generation = generation.take().ok_or(ViewError::ReadFailure)?;
         let snapshot = snapshot.take().ok_or(ViewError::ReadFailure)?;
         let descriptor = snapshot.descriptor;
+        let principal_replay_complete = snapshot.principal_replay_complete();
         #[cfg(all(windows, any(test, feature = "shared-view-acceptance-fixtures")))]
         stream.install_hooks(Arc::new(ReaderIoHooks {
             controller: self.views.core.controller.clone(),
@@ -1093,6 +1099,7 @@ where
             target: target.clone(),
             stream: stream.clone(),
             descriptor,
+            principal_replay_complete,
             data: Arc::downgrade(&erased),
             close,
             service: Arc::clone(&self.identity),
@@ -1353,15 +1360,14 @@ where
                     .current
                     .read()
                     .map_err(|_| ViewError::ReadFailure)?;
-                let descriptor = current
+                let snapshot = current
                     .snapshot
                     .read()
-                    .map_err(|_| ViewError::ReadFailure)?
-                    .descriptor;
+                    .map_err(|_| ViewError::ReadFailure)?;
+                let descriptor = snapshot.descriptor;
                 if descriptor.source_stamp() != previous.handle.descriptor.source_stamp()
                     || descriptor.read_epoch() != Some(expected_epoch)
-                    || descriptor.read_mode()
-                        != crate::domain::shared_view::ReadMode::ReplayComplete
+                    || !snapshot.principal_replay_complete()
                     || descriptor.view_epoch() == previous.handle.descriptor.view_epoch()
                 {
                     return Err(ViewError::StaleCursor);

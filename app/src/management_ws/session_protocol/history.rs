@@ -3,7 +3,7 @@ use super::{
     bounded_non_empty_text, closed, closed_with_optional, decimal, id, object, source_selection,
     text,
 };
-use crate::domain::history_page::{Direction, PageSize, cursor::fingerprint};
+use crate::domain::history_page::{Direction, PageSize, cursor::fingerprint_with_parent};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(
@@ -23,12 +23,19 @@ pub enum HistoryTarget {
 impl HistoryTarget {
     #[must_use]
     pub fn fingerprint(&self, child: Option<&str>) -> [u8; 16] {
+        self.fingerprint_with_parent(child, None)
+    }
+
+    #[must_use]
+    pub fn fingerprint_with_parent(&self, child: Option<&str>, parent: Option<&str>) -> [u8; 16] {
         match self {
-            Self::Target { target_id } => fingerprint("target", &[target_id.as_bytes()], child),
+            Self::Target { target_id } => {
+                fingerprint_with_parent("target", &[target_id.as_bytes()], child, parent)
+            }
             Self::Source {
                 selection: s,
                 native_session_id,
-            } => fingerprint(
+            } => fingerprint_with_parent(
                 "source",
                 &[
                     s.source_id.as_bytes(),
@@ -40,6 +47,7 @@ impl HistoryTarget {
                     native_session_id.as_bytes(),
                 ],
                 child,
+                parent,
             ),
         }
     }
@@ -69,6 +77,8 @@ pub struct HistoryPageInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub turns: Option<PageSize>,
     pub mode: HistoryMode,
 }
@@ -91,7 +101,7 @@ pub(super) fn parse_options(value: &Value) -> Result<PageOptions, SessionProtoco
 }
 
 pub(super) fn parse_page(p: &Map<String, Value>) -> Result<HistoryPageInput, SessionProtocolError> {
-    closed_with_optional(p, &["target", "mode"], &["turns", "child"])?;
+    closed_with_optional(p, &["target", "mode"], &["turns", "child", "parent"])?;
     let t = object(p.get("target"))?;
     let target = match text(t.get("kind"))? {
         "target" => {
@@ -140,13 +150,28 @@ pub(super) fn parse_page(p: &Map<String, Value>) -> Result<HistoryPageInput, Ses
         }
         _ => return Err(SessionProtocolError::InvalidCommand),
     };
+    let child = p
+        .get("child")
+        .map(|v| bounded_non_empty_text(Some(v), true))
+        .transpose()?;
+    let parent = p
+        .get("parent")
+        .map(|v| bounded_non_empty_text(Some(v), true))
+        .transpose()?;
+    if parent
+        .as_ref()
+        .is_some_and(|s| s.chars().any(char::is_control))
+    {
+        return Err(SessionProtocolError::InvalidCommand);
+    }
+    if parent.is_some() && child.is_none() {
+        return Err(SessionProtocolError::InvalidCommand);
+    }
     Ok(HistoryPageInput {
         target,
         mode,
         turns: p.get("turns").map(turns).transpose()?,
-        child: p
-            .get("child")
-            .map(|v| bounded_non_empty_text(Some(v), true))
-            .transpose()?,
+        child,
+        parent,
     })
 }

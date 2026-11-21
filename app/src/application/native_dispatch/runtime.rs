@@ -552,10 +552,37 @@ where
             {
                 return false;
             }
-            source.targets.lock().is_ok_and(|targets| {
+            let direct = source.targets.lock().is_ok_and(|targets| {
                 targets.get(key).is_some_and(|resource| {
                     !resource.pre.authority.closed.load(Ordering::Acquire)
                         && !resource.pre.authority.releasing.load(Ordering::Acquire)
+                })
+            });
+            if direct {
+                return true;
+            }
+            let root = source
+                .pre
+                .metadata()
+                .source_id
+                .eq(&key.source().0)
+                .then(|| {
+                    source
+                        .capacity_activity
+                        .lock()
+                        .ok()
+                        .and_then(|activity| activity.root_for(key.native_id()))
+                })
+                .flatten()
+                .and_then(|root_id| {
+                    NativeSessionKey::from_config(Some(key.source().0), &root_id).ok()
+                });
+            root.is_some_and(|root_key| {
+                source.targets.lock().is_ok_and(|targets| {
+                    targets.get(&root_key).is_some_and(|resource| {
+                        !resource.pre.authority.closed.load(Ordering::Acquire)
+                            && !resource.pre.authority.releasing.load(Ordering::Acquire)
+                    })
                 })
             })
         })
@@ -568,17 +595,39 @@ where
             {
                 return None;
             }
-            let has_loaded = source.targets.lock().is_ok_and(|targets| {
-                targets.get(key).is_some_and(|resource| {
-                    !resource.pre.authority.closed.load(Ordering::Acquire)
-                        && !resource.pre.authority.releasing.load(Ordering::Acquire)
-                        && resource.loaded.get().is_some()
+            let root_key = source
+                .pre
+                .metadata()
+                .source_id
+                .eq(&key.source().0)
+                .then(|| {
+                    source
+                        .capacity_activity
+                        .lock()
+                        .ok()
+                        .and_then(|activity| activity.root_for(key.native_id()))
                 })
+                .flatten()
+                .and_then(|root_id| {
+                    NativeSessionKey::from_config(Some(key.source().0), &root_id).ok()
+                });
+            let has_loaded = source.targets.lock().is_ok_and(|targets| {
+                let target_active = |candidate: &NativeSessionKey| {
+                    targets.get(candidate).is_some_and(|resource| {
+                        !resource.pre.authority.closed.load(Ordering::Acquire)
+                            && !resource.pre.authority.releasing.load(Ordering::Acquire)
+                            && resource.loaded.get().is_some()
+                    })
+                };
+                target_active(key) || root_key.as_ref().is_some_and(target_active)
             });
             let has_external = source.external_reads.lock().is_ok_and(|externals| {
-                externals
-                    .get(key)
-                    .is_some_and(|cap| cap.require_current().is_ok())
+                let ext_active = |candidate: &NativeSessionKey| {
+                    externals
+                        .get(candidate)
+                        .is_some_and(|cap| cap.require_current().is_ok())
+                };
+                ext_active(key) || root_key.as_ref().is_some_and(ext_active)
             });
             if has_loaded || has_external {
                 source.source.get().cloned()

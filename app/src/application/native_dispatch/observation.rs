@@ -759,7 +759,9 @@ where
         if let Some(wire) = wire
             && let Some(observation) = self.protocol.capacity_observation(lease, wire)?
         {
-            if let super::CapacityUpdate::Child { session: child, .. } = &observation.update {
+            if observation.origin != super::ObservationOrigin::DuringReplay
+                && let super::CapacityUpdate::Child { session: child, .. } = &observation.update
+            {
                 self.accept_tree_observation(
                     source,
                     &observation.session,

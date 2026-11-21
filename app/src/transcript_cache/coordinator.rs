@@ -3,7 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -16,7 +16,9 @@ use tokio::{
 use crate::{
     adapters::acp::{
         ConnectionScope, RawMessage, Version,
-        native_views::{AcpReadService, AcpSocketReadService, AcpTranscriptTap},
+        native_views::{
+            AcpReadService, AcpSocketReadService, AcpTranscriptTap, ReplayedTreeFrames,
+        },
         shared_view_capture::RetainedAcpRaw,
         shared_view_projection::AcpViewProjector,
     },
@@ -44,6 +46,14 @@ use super::{
 };
 
 type ProtectedCheckFn = Arc<dyn Fn(&NativeSessionKey) -> bool + Send + Sync>;
+pub type ReplayedTreeReconciler = Arc<
+    dyn Fn(
+            NativeSessionKey,
+            Vec<(NativeSessionKey, NativeSessionKey)>,
+        ) -> BoxFuture<'static, Result<Vec<NativeSessionKey>, ViewError>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RevalidationOutcome {
@@ -134,7 +144,9 @@ pub struct TranscriptCacheCoordinator {
     store: Arc<TranscriptCacheStore>,
     writer: TranscriptCacheWriter,
     runtime: Handle,
+    self_ref: OnceLock<Weak<Self>>,
     protected_hook: Mutex<Option<ProtectedCheckFn>>,
+    replayed_tree_reconciler: Mutex<Option<ReplayedTreeReconciler>>,
     active_cached: Mutex<Vec<Weak<CachedStreamRecord>>>,
     hybrid_sessions: Mutex<HashSet<NativeSessionKey>>,
     remote_missing: Mutex<HashSet<NativeSessionKey>>,
@@ -151,7 +163,9 @@ impl TranscriptCacheCoordinator {
             store: Arc::clone(store),
             writer,
             runtime,
+            self_ref: OnceLock::new(),
             protected_hook: Mutex::new(None),
+            replayed_tree_reconciler: Mutex::new(None),
             active_cached: Mutex::new(Vec::new()),
             hybrid_sessions: Mutex::new(HashSet::new()),
             remote_missing: Mutex::new(HashSet::new()),
@@ -159,6 +173,7 @@ impl TranscriptCacheCoordinator {
             pending_replays: Arc::new(Mutex::new(HashMap::new())),
             inflight_revalidations: AsyncMutex::new(HashMap::new()),
         });
+        let _ = coordinator.self_ref.set(Arc::downgrade(&coordinator));
         let port: Arc<dyn ProtectedSessionsPort> = coordinator.clone();
         store.set_protected_sessions(port);
         coordinator
@@ -180,6 +195,14 @@ impl TranscriptCacheCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = Some(check);
+    }
+
+    pub fn install_replayed_tree_reconciler(&self, reconciler: ReplayedTreeReconciler) {
+        let mut guard = self
+            .replayed_tree_reconciler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(reconciler);
     }
 
     #[must_use]
@@ -648,6 +671,7 @@ impl AcpTranscriptTap for TranscriptCacheCoordinator {
         version: Version,
         profile: CapabilityProfile,
         frames: Vec<(u64, RawMessage)>,
+        tree: Option<ReplayedTreeFrames>,
     ) {
         if let Ok(mut map) = self.source_capabilities.lock() {
             map.insert(key.source(), (version, profile));
@@ -668,6 +692,12 @@ impl AcpTranscriptTap for TranscriptCacheCoordinator {
         let key_owned = key.clone();
         let pending_map = Arc::clone(&self.pending_replays);
         let cached_records = self.matching_cached_records(key);
+        let reconciler = self
+            .replayed_tree_reconciler
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let self_weak = self.self_ref.get().cloned();
         let converted: Vec<(RawMessage, u64)> =
             frames.into_iter().map(|(seq, raw)| (raw, seq)).collect();
         self.runtime.spawn(async move {
@@ -686,6 +716,34 @@ impl AcpTranscriptTap for TranscriptCacheCoordinator {
                     }
                 }
             } else {
+                if let Some(tree) = tree {
+                    for (child_key, child_frames) in tree.child_replays {
+                        if let Some(coord) = self_weak.as_ref().and_then(Weak::upgrade) {
+                            if let Ok(mut set) = coord.hybrid_sessions.lock() {
+                                set.remove(&child_key);
+                            }
+                            if let Ok(mut set) = coord.remote_missing.lock() {
+                                set.remove(&child_key);
+                            }
+                        }
+                        let child_converted: Vec<(RawMessage, u64)> =
+                            child_frames.into_iter().map(|(seq, raw)| (raw, seq)).collect();
+                        if let Err(error) = store
+                            .replace_with_replay(&child_key, version, profile, child_converted)
+                            .await
+                        {
+                            tracing::warn!(%error, "child transcript cache replay persistence failed");
+                        }
+                    }
+                    if let Some(reconciler) = reconciler
+                        && let Ok(removed) = reconciler(key_owned.clone(), tree.observed_edges).await
+                        && let Some(coord) = self_weak.as_ref().and_then(Weak::upgrade)
+                    {
+                        for removed_key in removed {
+                            let _ = coord.purge_deleted_native_session(&removed_key).await;
+                        }
+                    }
+                }
                 let _ = store.enforce_retention_and_budget(None).await;
             }
             if let Ok(mut pending) = pending_map.lock()

@@ -436,6 +436,12 @@ where
             .lock()
             .map_err(|_| ApprovalRejection::NecessaryStorageUnavailable)?
             .clone();
+        if association.as_ref().is_some_and(|a| {
+            a.metadata().kind
+                == crate::domain::approval_records::StoredAssociationKind::RegisteredSession
+        }) {
+            let _ = self.reconcile_tree_observations(source).await;
+        }
         let observed = self
             .repository
             .observe_approval(&slot.request, association.as_deref(), &d)

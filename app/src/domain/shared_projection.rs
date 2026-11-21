@@ -33,6 +33,8 @@ pub enum StructuredItemKind {
     Tool,
     Message,
     State,
+    Subagent,
+    Delegation,
     UnknownStructured,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -73,11 +73,16 @@ struct AdmittedSocketNativeView {
     target: NativeSessionKey,
     reader: Arc<AcpSocketReadService>,
 }
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Tracks orthogonal socket loaded, replay completion, hybrid preloaded, and live frame flags"
+)]
 struct LiveViewCandidate<R> {
     reader: Arc<R>,
     is_loaded: bool,
     replay_complete: bool,
     hybrid_preloaded: bool,
+    has_live_frames: bool,
 }
 trait NativeViewAdmission: Send + Sync {
     fn admit<'a>(
@@ -116,6 +121,7 @@ trait SocketNativeViewAdmission: Send + Sync {
         parent: &'a NativeSessionKey,
         child: &'a str,
         root: Option<&'a NativeSessionKey>,
+        explicit_parent: Option<&'a str>,
     ) -> BoxReadFuture<'a, Result<NativeSessionKey, ViewError>>;
     fn admit_socket<'a>(
         &'a self,
@@ -378,10 +384,18 @@ where
         return None;
     }
     let reader = get_reader(&attachment).ok()?;
-    let replay_complete = pub_target
-        .snapshot
-        .read()
-        .is_ok_and(|snap| snap.descriptor.read_mode() == ReadMode::ReplayComplete);
+    let (replay_complete, has_live_frames) = pub_target.snapshot.read().map_or((false, false), |snap| {
+        let complete = snap.principal_replay_complete();
+        let has_live = (0..snap.raw.len()).any(|idx| {
+            snap.raw.get(idx).is_ok_and(|record| {
+                record.envelope.observation.window.as_ref().is_none_or(|w| {
+                    w.kind
+                        != crate::application::shared_views::read_observation::ReadWindowKind::Replay
+                })
+            })
+        });
+        (complete, has_live)
+    });
     let is_loaded = native.is_session_slot_active(key);
     let hybrid_preloaded = attachment.is_hybrid_preloaded(key);
     Some(LiveViewCandidate {
@@ -389,6 +403,7 @@ where
         is_loaded,
         replay_complete,
         hybrid_preloaded,
+        has_live_frames,
     })
 }
 async fn execute_replay_revalidation<F>(
@@ -503,7 +518,7 @@ async fn try_open_live_socket_read(
         } else {
             live.reader.open(client, key, reason).await?
         };
-        let replay_complete = read.descriptor().read_mode() == ReadMode::ReplayComplete;
+        let replay_complete = read.principal_replay_complete();
         let status = tc.live_status(key, hybrid, replay_complete);
         return Ok((
             Some(NativeSocketViewRead {
@@ -873,10 +888,11 @@ where
         parent: &'a NativeSessionKey,
         child: &'a str,
         root: Option<&'a NativeSessionKey>,
+        explicit_parent: Option<&'a str>,
     ) -> BoxReadFuture<'a, Result<NativeSessionKey, ViewError>> {
         Box::pin(async move {
             self.native
-                .verify_history_child(parent, child, root)
+                .verify_history_child(parent, child, root, explicit_parent)
                 .await
                 .map_err(|error| match error {
                     DispatchError::SessionTreeUnverified => ViewError::InvalidTarget,
@@ -1238,6 +1254,18 @@ where
     native
         .install_view_factory(factory)
         .map_err(|_| DispatchError::RequiredStateUnavailable)?;
+    if let Some(cache) = transcript_cache.as_ref() {
+        let runtime_handle = native.clone();
+        cache.install_replayed_tree_reconciler(Arc::new(move |root, edges| {
+            let runtime_handle = runtime_handle.clone();
+            Box::pin(async move {
+                runtime_handle
+                    .reconcile_replayed_tree(&root, &edges)
+                    .await
+                    .map_err(dispatch_error)
+            })
+        }));
+    }
     let admission = Arc::new(TypedNativeViewAdmission {
         queue: queue.clone(),
         native: native.clone(),
@@ -1545,7 +1573,7 @@ impl NodeNativeViewsService {
             .open(client, &admitted.target, reason)
             .await?;
         let live_status = self.transcript_cache.as_ref().map(|tc| {
-            let replay_complete = read.descriptor().read_mode() == ReadMode::ReplayComplete;
+            let replay_complete = read.principal_replay_complete();
             let hybrid = tc.is_hybrid_resumed(&admitted.target);
             tc.live_status(&admitted.target, hybrid, replay_complete)
         });
@@ -1786,7 +1814,7 @@ impl NativeSocketViewRead {
         if self
             .history
             .as_ref()
-            .is_some_and(|h| h.request.open.is_none())
+            .is_some_and(|h| h.request.open.is_none() && !h.live_tail)
         {
             return Err(ViewError::InvalidStage);
         }
@@ -1813,7 +1841,7 @@ impl NativeSocketViewRead {
                 let rebound = self.reader.rebind_same_read(client, &self.read).await?;
                 let (read, _) = rebound.into_parts();
                 let next_status = status.map(|mut prev| {
-                    if read.descriptor().read_mode() == ReadMode::ReplayComplete {
+                    if read.principal_replay_complete() {
                         prev.transcript_source = TranscriptSource::Live;
                         prev.sync_state = TranscriptSyncState::Synced;
                         prev.capability_boundary = TranscriptCapabilityBoundary::ReplayCapable;
@@ -1845,7 +1873,7 @@ impl NativeSocketViewRead {
                     let hybrid = (live.hybrid_preloaded
                         || coordinator.is_hybrid_resumed(handle.key()))
                         && !live.replay_complete;
-                    let replay_complete = read.descriptor().read_mode() == ReadMode::ReplayComplete;
+                    let replay_complete = read.principal_replay_complete();
                     let status = coordinator.live_status(handle.key(), hybrid, replay_complete);
                     return Ok(Self {
                         read,
@@ -1882,7 +1910,7 @@ impl NativeSocketViewRead {
                     }
                 };
                 let read = reader.open_current(client, &live_target).await?;
-                let replay_complete = read.descriptor().read_mode() == ReadMode::ReplayComplete;
+                let replay_complete = read.principal_replay_complete();
                 let hybrid = coordinator.is_hybrid_resumed(&live_target) && !replay_complete;
                 let status = coordinator.live_status(&live_target, hybrid, replay_complete);
                 Ok(Self {

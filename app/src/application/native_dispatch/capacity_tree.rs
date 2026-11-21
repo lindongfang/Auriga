@@ -87,6 +87,38 @@ impl CapacityTree {
             .filter(|root| self.roots.contains(*root))
             .cloned()
     }
+
+    pub(super) fn reconcile_root_tree(
+        &mut self,
+        root: &str,
+        observed_edges: &[(Arc<str>, Arc<str>)],
+    ) -> Result<(), DispatchError> {
+        let stale: Vec<Arc<str>> = self
+            .parents
+            .keys()
+            .filter(|child| self.root_for(child).as_deref() == Some(root))
+            .cloned()
+            .collect();
+        for (parent, child) in observed_edges {
+            if parent.as_ref() == child.as_ref() || self.roots.contains(child.as_ref()) {
+                return Err(DispatchError::SessionTreeUnverified);
+            }
+            if !observed_edges.iter().any(|(_, c)| c == child) {
+                continue;
+            }
+            let _ = &parent;
+        }
+        for child in stale {
+            self.parents.remove(&child);
+        }
+        for (parent, child) in observed_edges {
+            if self.parents.get(child).is_some_and(|old| old != parent) {
+                self.parents.remove(child);
+            }
+            self.associate(parent, child)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

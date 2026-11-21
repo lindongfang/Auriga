@@ -415,7 +415,24 @@ where
             let native =
                 NativeSessionKey::from_config(Some(source_metadata.source_id), &slot.session)
                     .map_err(|_| DispatchError::InvalidTarget)?;
-            if let Some(target) = self.queue.target_for_native(&native)? {
+            let resolved_target = if let Some(target) = self.queue.target_for_native(&native)? {
+                Some(target)
+            } else {
+                let root_native_id = source
+                    .capacity_activity
+                    .lock()
+                    .map_err(|_| DispatchError::Stopped)?
+                    .root_for(native.native_id());
+                if let Some(root_id) = root_native_id {
+                    let root_key =
+                        NativeSessionKey::from_config(Some(source_metadata.source_id), &root_id)
+                            .map_err(|_| DispatchError::InvalidTarget)?;
+                    self.queue.target_for_native(&root_key)?
+                } else {
+                    None
+                }
+            };
+            if let Some(target) = resolved_target {
                 let fingerprint = digest_data(
                     b"acpr-approval-registered-session-v1\0",
                     &[&fingerprint, target.encode().as_bytes()],
@@ -506,6 +523,12 @@ where
             Ok(value) => value.clone(),
             Err(_) => return,
         };
+        if association
+            .as_ref()
+            .is_some_and(|a| a.metadata.kind == StoredAssociationKind::RegisteredSession)
+        {
+            let _ = self.reconcile_tree_observations(source).await;
+        }
         let result = match self.deadline() {
             Ok(deadline) => {
                 self.repository

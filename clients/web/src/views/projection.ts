@@ -11,7 +11,8 @@ export type ProjectionField = (typeof PROJECTION_FIELDS)[number];
 export type ProjectionKnowledge =
   | "unknown" | "known" | "knownAbsent" | "knownEmpty" | "partial"
   | "uninterpreted" | "deferred";
-export type ProjectionKind = "tool" | "message" | "state" | "unknownStructured";
+export type ProjectionKind =
+  | "tool" | "message" | "state" | "unknownStructured" | "subagent" | "delegation";
 export interface ProjectionRawReference {
   readonly rawRecordId: bigint;
   readonly byteStart: bigint;
@@ -53,7 +54,9 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const KNOWLEDGE: readonly string[] = [
   "unknown", "known", "knownAbsent", "knownEmpty", "partial", "uninterpreted", "deferred",
 ];
-const KINDS: readonly string[] = ["tool", "message", "state", "unknownStructured"];
+const KINDS: readonly string[] = [
+  "tool", "message", "state", "unknownStructured", "subagent", "delegation",
+];
 
 function invalidJson(): never {
   throw new ViewDecodeError("invalid_json");

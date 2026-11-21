@@ -144,4 +144,12 @@ describe("platform projection metadata and collection", () => {
     expect(Object.isFrozen(collection.items())).toBe(true);
     expect(collection.items()).not.toBe(collection.items());
   });
+
+  it("decodes subagent and delegation projection kinds while keeping PROJECTION_FIELDS length 9", () => {
+    expect(PROJECTION_FIELDS).toHaveLength(9);
+    const subagent = decode(payload({ anchorId: "10", firstPosition: "11", kind: "subagent" }));
+    const delegation = decode(payload({ anchorId: "11", firstPosition: "12", kind: "delegation" }));
+    expect(subagent.kind).toBe("subagent");
+    expect(delegation.kind).toBe("delegation");
+  });
 });
