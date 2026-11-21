@@ -1,6 +1,6 @@
 # Agent 会话树（`deliver-agent-session-tree`）实施计划
 
-本文为 OpenSpec 变更 `deliver-agent-session-tree` 的编码前实施计划，依据 [proposal.md](proposal.md)、[specs/agent-session-tree/spec.md](specs/agent-session-tree/spec.md)、[design.md](design.md) 与独立编写的 [tests.md](tests.md) 制定，并受 [docs/hard-rules.md](../../../docs/hard-rules.md) 与 [docs/pitfalls.md](../../../docs/pitfalls.md) 约束。
+本文为 OpenSpec 变更 `deliver-agent-session-tree` 的编码前实施计划，依据 [proposal.md](proposal.md)、[specs/agent-session-tree/spec.md](specs/agent-session-tree/spec.md)、[design.md](design.md) 与独立编写的 [tests.md](tests.md) 制定，并受 [docs/hard-rules.md](../../../../docs/hard-rules.md) 与 [docs/pitfalls.md](../../../../docs/pitfalls.md) 约束。
 
 ## Execution Model
 
@@ -10,7 +10,7 @@
   - `transcript-cache.sqlite3`（Schema v2）：`TranscriptCacheCoordinator` 实现物理隔离展示快照库、轮次索引 `transcript_turns`、延迟索引、30 天滑动保留与 10 GiB 上限清理及 `replace_with_replay` / `purge_deleted_native_session`。
   - 管理协议：`HistoryPageInput`（`target` / `child` / `turns` / `mode`）与 P-256 签名 `PageCursor`。
   - 控制权协调：`SessionControlCoordinator` 管理根目标 `controllerClientId` / `controlEpoch` 接管状态。
-  - **实测 ACP v2 与 `codex-acp 2.5.0` 基线**：当前 [strategy.rs](../../../app/src/adapters/acp/strategy.rs#L233-L269) 在 `Version::V1` 发 `session/load`、在 `Version::V2` 发 **`session/resume` + `replayFrom: {"type":"start"}`**；工作区 `@agentclientprotocol/codex-acp` `2.5.0` 在 `toV1ClientCapabilitiesView` 中会丢弃请求中的 `capabilities.subagents`，而在 V2 下默认启用 `StandardSubagentEventRouter`，在实时执行与 `session/resume` 重放（`streamStandardHistory`）期间输出 `subagent_update`（复合 ID `${encodeURIComponent(root)}:subagent:${encodeURIComponent(threadId)}`）、子会话标准 `user_message_chunk`/`agent_message_chunk`/`tool_call_update`/`state_update` 以及父侧 `CollabAgentReporter`/`SubagentActivityReporter` 委派工具更新；不支持私有 `_io.github.lindongfang.acp-remote/child-history`。
+  - **实测 ACP v2 与 `codex-acp 2.5.0` 基线**：当前 [strategy.rs](../../../../app/src/adapters/acp/strategy.rs#L233-L269) 在 `Version::V1` 发 `session/load`、在 `Version::V2` 发 **`session/resume` + `replayFrom: {"type":"start"}`**；工作区 `@agentclientprotocol/codex-acp` `2.5.0` 在 `toV1ClientCapabilitiesView` 中会丢弃请求中的 `capabilities.subagents`，而在 V2 下默认启用 `StandardSubagentEventRouter`，在实时执行与 `session/resume` 重放（`streamStandardHistory`）期间输出 `subagent_update`（复合 ID `${encodeURIComponent(root)}:subagent:${encodeURIComponent(threadId)}`）、子会话标准 `user_message_chunk`/`agent_message_chunk`/`tool_call_update`/`state_update` 以及父侧 `CollabAgentReporter`/`SubagentActivityReporter` 委派工具更新；不支持私有 `_io.github.lindongfang.acp-remote/child-history`。
 
 ## Parallel Assessment
 

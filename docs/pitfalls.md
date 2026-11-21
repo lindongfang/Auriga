@@ -27,3 +27,21 @@
 - 修复 commit：未提交工作区；`capacity_l6_real_boundary.rs` 使用专用检查，绑定原操作、成员、来源与代际，拒绝其他未协调操作，并核对新活动结束后的接收及候选计时。L6-ENTRY001 保留旧调用链、受控 Red 和 3 项本地回归。
 - Done right: 复用状态检查前核对它的历史前提；从撤回或失败状态继续运行时，验证原记录和新的资格，不通过删除历史或放宽首次检查来绕过。
 - Seen 1× (2026-11-17)
+
+**重放响应后同批次 `+0ms` 实时通知会将快照顶层 `read_mode` 降为 `ReplayIncomplete`**
+- 现象与后果：`codex-acp 2.5.0` 在 `session/resume` 连续恢复期间会在重放响应同一 stdout 批次尾部紧随发出 `+0ms` 实时 `subagent_update`，且复合子帧（`${encodeURIComponent(root)}:subagent:${encodeURIComponent(threadId)}`）可能先于父 `subagent_update` 到达；这导致 `TargetSnapshot` 顶层 `descriptor.mode` 被 `JoinState::UnassociatedSegments` 翻转为 `ReplayIncomplete`，即便 `publications[0]`（主读取视角）已完整重放，也误阻断后续基于完整重放的分支判定。
+- 修复 commit：`e40e735dbb5cfd8a601a9752243fa6857ada2dd2`；在 `app/src/application/shared_views/source.rs`、`app/src/application/shared_views/reader.rs`、`app/src/application/shared_views/reader/original_read.rs`、`app/src/adapters/acp/native_views.rs` 与 `app/src/node/native_views.rs` 引入并统一使用 `principal_replay_complete()` 判断主视角重放完成度，并在 `app/src/adapters/acp/transport/reader.rs` 与 `app/src/adapters/acp/native_views/replay.rs` 通过 `is_composite_subagent_of` 提前将前置复合子帧纳入重放窗口。
+- Done right: 判定主会话是否完成标准重放时以主读取发布（`principal_replay_complete()`）为依据，不将同批尾随或未及关联的边缘扩展通知降格视为主重放失败；重放窗口匹配必须覆及先到的标准复合子会话标识。
+- Seen 1× (2026-11-22)
+
+**异步父子边落库与 `0ms` 子会话权限请求到达存在归属竞态**
+- 现象与后果：ACP 对端发出 `subagent_update` 建立子关系后若紧接着（`0ms` 间隔）发出该子会话的 `session/request_permission`，`source_tree` 经后台任务异步写入 `node_session_parents` 可能尚未提交，导致审批目录或请求归属反查找不到所属根目标而丢单或误拒。
+- 修复 commit：`e40e735dbb5cfd8a601a9752243fa6857ada2dd2`；在 `app/src/application/native_dispatch/source_tree.rs` 提供 `reconcile_tree_observations` / `flush_source_tree_observations` 在途落库刷新屏障，并在 `app/src/application/native_dispatch/approval_inventory.rs`、`app/src/application/native_dispatch/approval_association.rs`、`app/src/application/native_dispatch/approval_repair.rs` 与 `app/src/application/native_dispatch/read_source.rs` 于查询 `node_session_parents` 前显式等待对应建边落库完成。
+- Done right: 凡是将拓扑/关系边异步落库又随后依赖 SQLite 查询完成鉴权、子关系校对或审批路由的链路，必须在读路径显式等待该边在途写操作刷新屏障，并通过 `0ms` 连发真实节点测试覆盖竞态窗口。
+- Seen 1× (2026-11-22)
+
+**转录缓存按页切片仅回溯页内同锚点会遗漏跨页 `subagent_update` 身份种子**
+- 现象与后果：`app/src/transcript_cache/store/history.rs::page_records` 从展示快照按页构造回放流时，若仅回捞页内工具/委派锚点同身份的早期记录，当 `subagent_update` 发生在较早轮次（`< start`）或跨序轮次（`> end`）而跟进 `CollabAgent` 委派 `tool_call` 落在当前查询页内时，私有 `IndexedJournal` 会因缺失可靠 `Subagent` 种子而将该委派卡片退化投影为普通 `Tool`。
+- 修复 commit：`f6ac88f771c06ce307738efa271e7044d4838005`；`app/src/transcript_cache/store/history.rs::page_records` 对存在候选委派的查询页追加跨页 `Subagent` 种子，将 `< start` 种子置入 `prior_tool_anchors` 并严格将 `> end` 种子置入 `tool_updates` 末尾，既恢复 `known_subagents` 识别，又避免未来页 `Subagent` 锚点误漏入当前页或破坏 `first_revision < floor` 窗口不变量。
+- Done right: 从持久快照切片重建局部重放上下文时，跨条目状态提升所依赖的前置/跨序身份声明必须作为种子锚点注入重建流，且 `< start` 与 `> end` 种子须严格分置于各自重放边界槽位。
+- Seen 1× (2026-11-22)
