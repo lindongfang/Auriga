@@ -19,7 +19,7 @@
 
 - 以[重设计 §4.1–§4.4、§6–§7.3、§10.2.5](../../../docs/architecture/overview.md)与 `openspec/specs/` 长期规格为依据；采用新架构、不兼容旧系统。
 - 基础执行链保留实际暴露的结构化子 Agent 载荷；不建立厂商私有读取器、不建立无期限永久聊天档案、不拼回快照文本冒充子会话原生上下文。
-- 首期限定 Windows 节点 + Web，App 后续；当前处于需求与设计定义阶段，`tests/plan/tasks` 在正式启动本变更时基于真实代码树生成。
+- 首期限定 Windows 节点 + Web，App 后续；当前基于 `v2`（`cbd8bd36`）正式启动实施（2026-11-21），在编码前按当前真实代码树补齐 `tests/plan/tasks` 并通过独立复核门禁。
 
 ### 本 change 的成功判据
 
@@ -52,5 +52,6 @@
 
 - **混合展示快照与原生权威（Q-001 / TC-001）**：子会话模型上下文与原生事实以 Harness 为权威；已观测子历史在物理隔离的展示快照库有效期内支持零子进程离线展开，显式原生同步时按最新 Harness 关系刷新快照代际，不创建厂商专用读取器或无期限永久档案。
 - **关系展示、加载归属与根树控制继承（SR-003 / SR-004 / CT-001）**：仅有关系或摘要时保留父步骤展示；完整分页展开复用 `history-navigation`；实际子目标原生加载遵循 `session-resource-policy` 主树名额规则，写控制与子级权限审批严格继承根主会话控制权状态。
-- **父步骤内分页交互**：子会话作为父会话中的一步原位展开、不跳转独立子页；展开区域正序分页（前端传参、默认 10 轮），父会话倒序分页。
+- **父步骤内分页交互**：子会话作为父会话中的一步原位展开、不跳转独立子页；展开区域正序分页（前端传参、默认 10 轮，支持多层级联展开），父会话倒序分页；同一子会话的多次委托保留为各自独立的父步骤卡片。
+- **2026-11-21 启动核对（基线 `cbd8bd36`）**：已核实 `@agentclientprotocol/codex-acp` `2.5.0` 在 ACP v2 协商 `capabilities.subagents` 后以标准 `subagent_update` + 独立子 `sessionId`（含 `session/load` 重放 `streamStandardHistory`）输出子会话历史，且不实现私有 `child-history` RPC；既有 `node_session_parents`、`history.page`、`transcript-cache.sqlite3` 与 `SessionControlCoordinator` 均已就位，可按增量方案直接收敛闭环。
 - **术语与 ADR 复核**：复用 [领域术语表](../../GLOSSARY.md) 中展示快照库、会话控制权接管、重放读取代际与原生会话身份定义，无新增独立 ADR。
