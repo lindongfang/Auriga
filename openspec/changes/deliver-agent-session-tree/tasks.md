@@ -5,12 +5,12 @@
 
 ## 1. Implementation
 
-- [ ] 1.1 WP1 协议协商、结构投影、轮次分类与 `history.page` 游标扩展
-  - 执行对应 Red Checks（重复委派覆盖、`session_message` 未切分、带 `parent` 游标跨用、V1 越权），完成 Rust 协议与领域单测并验证 `AST-003`、`AST-004`、`AST-005`、`AST-006` 全绿。
-- [ ] 1.2 WP2 严格直属父子校验证明、根重放子事件缓冲与快照对账清理、根树控制与容量继承
-  - 执行对应 Red Checks（显式 `parent` 跨级/兄弟冒充、重放缺失子成员快照残留、只读端或旧控制者子审批放行），实现并验证 `node_session_parents` 直属校验、零开销本地快照离线展开（0 进程 / 0 槽位 / 不重置 30m 闲置 / 不续期 30d TTL）、`reconcile_replayed_tree` 与 `!child_history_enabled` 保护、以及 `SessionControlState` 全链路继承；验证 `AST-007`、`AST-008`、`AST-009`、`AST-010`、`AST-011`、`AST-012`、`AST-013` 全绿。
-- [ ] 1.3 WP3 Web Layer 0–3 分层子步骤卡片、原位正序多级展开与结构守卫
-  - 执行对应 Red Checks（原位展开污染父分页、嵌套收起残留或 DOM 顺序破坏），完成 `views/subagent-step.ts`、`management/session-protocol/history.ts`、`workbench/child-step-controller.ts` 及相关控制器/样式与实现文档同步；运行 Vitest、`npm run check:web`、真实 Edge `clients/web/qa/timeline/browser.mjs` 及 `testing/probes/deliver-agent-session-tree/web-structure.py`，验证 `AST-002`、`AST-014` 全绿且 `FIXTURE-SHA256.md` 六文件零改动。
+- [ ] 1.1 WP1 ACP v2 `capabilities.subagents` 与 `session/resume` 协议边界、`Subagent` 原地更新与重复 `CollabAgent` / 委派独立锚定、复合子 ID 归一化、`TurnIndexer` 与 `history.page` 游标域
+  - 执行对应 Red Checks（V1 越权、同委派状态分裂或多次 `toolCallId` 委派覆盖、缺失用户帧/扩展分类异常、带 `parent` 游标跨用），完成 Rust 协议与领域单测并验证 `AST-003`、`AST-004`、`AST-005`、`AST-006` 全绿。
+- [ ] 1.2 WP2 严格直属 `parent` 与同源跨树防火墙、`transport` 重放子帧窗口归类、`reconcile_replayed_tree` 四端清理、实时子流 `SharedViews` 绑定、零开销离线展开与全链条根树 `SessionControlState`/建边屏障
+  - 执行对应 Red Checks（显式 `parent` 跨级/兄弟/同源跨树冒充、重放期子帧误标 `Live`/`Current`、重放缺失子成员在 SQLite/`CapacityTree`/`SourceSlot`/快照残留、建边与子审批竞态或只读/过期控制者子审批放行、父忙碌期拒读实时子流），验证 `AST-007`–`AST-013` 与既有 `HN-*`/`SCT-*`/`STC-*`/`CP-*` 全绿。
+- [ ] 1.3 WP3 Web Layer 0–3 分层子步骤卡片、多流并发与多层原位正序展开、`childControls` 兼容与结构守卫
+  - 执行对应 Red Checks（原位展开污染父分页、嵌套或并发多流卸载残留、`rawNotice`/`rawHost` DOM 顺序破坏、`shared-view-controller.ts` 超 650 行），完成 `views/subagent-step.ts`、`management/session-protocol/history.ts`、`workbench/child-step-controller.ts`（含 `shared-view-controller.ts` 轻薄委托）及实现文档同步；运行 Vitest、`npm run check:web`、真实 Edge `clients/web/qa/timeline/browser.mjs` 及 `testing/probes/deliver-agent-session-tree/web-structure.py`，验证 `AST-002`、`AST-014` 全绿且 `FIXTURE-SHA256.md` 六文件零改动。
 - [ ] 1.4 WP4 双端受控 HTTPS/WSS 浏览器 E2E、真实 Codex 沙盒 E2E 与全仓门禁检查
   - 交付双浏览器受控 `acp-remote.exe` 全链路 E2E（`AST-015`）、隔离 `CODEX_HOME` 真实 Codex E2E（`AST-016`，环境不足时按边界记 `not-run`）与敏感凭据零泄漏探针（`AST-010`）；运行 `npm run check`、`npm run build:rust`、`npm run check:spec` 与 `git diff --check` 验证 `AST-001` 全绿；勾选 `1.1`–`1.4` 并提交用于独立交付门禁的干净 `<tested-sha>`。
 
