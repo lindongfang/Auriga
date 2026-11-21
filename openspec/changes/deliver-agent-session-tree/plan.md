@@ -88,7 +88,7 @@ gates:
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 待指派 | `proposal` / `specs` / `design` / `tests` / `plan` / `tasks` 与现行代码/ACP v2 契约一致性 | 无阻断级协议、架构、安全或回归冲突 | pending | 第一轮 `aabf8d8` 返回 `blocked`（B1–B5）；已按全部反馈修订并提交待独立复核签字 |
+| 编码前门禁 | Independent Pre-code Reviewer (`75c50531`) | `proposal` / `specs` / `design` / `tests` / `plan` / `tasks` 与现行代码/ACP v2 契约一致性 | 无阻断级协议、架构、安全或回归冲突 | passed | 规划基线 `8d68fd78d08d38dc1d49fb430983be6e9eb03cdd` 复核通过（B1–B5 与 NB1–NB4 均闭环；准许启动 `WP1`） |
 | 集成交付门禁 | 待指派 | `WP1`–`WP4` 全量代码、静态检查、红绿验证与真实双端/Codex E2E | 独立 `tester` 与 `reviewer` 双通过且签发在同一干净 `<tested-sha>` | pending | 待全部实现完成并提交干净 `<tested-sha>` 后并行启动 |
 
 ## Findings
