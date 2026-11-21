@@ -16,7 +16,7 @@
 
 ## 2. Delivery Gate & Archive
 
-- [ ] 2.1 WP5 独立 `tester` + `reviewer` 集成交付门禁验收、纯文档签字与 OpenSpec 归档闭环
+- [x] 2.1 WP5 独立 `tester` + `reviewer` 集成交付门禁验收、纯文档签字与 OpenSpec 归档闭环
   - 仅在 `1.1`–`1.4` 全部完成并提交干净 `<tested-sha>` 后触发：并行委托独立 `tester`（实测验证 `AST-001`–`AST-016` 并记录实际执行/环境条件）与独立 `reviewer`（审查全部代码、测试、安全与契约合规）；若有任何阻塞则修补新提交并回原报告人复验；全部 `passed` 后做纯文档签字提交（更新 `plan.md` 与勾选本项），随后一次性完成 OpenSpec 四步归档提交。
 
 ## 3. Workflow follow-up
