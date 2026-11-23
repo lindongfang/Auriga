@@ -260,6 +260,7 @@ async fn schema_fourteen_with_cyclic_legacy_rows(area: &Area) {
         .await
         .expect("item");
     seed_legacy_approval_and_history_rows(pool).await;
+    native_import_schema::remove_owned_fixture_for_test(pool).await;
     sqlx::query("UPDATE main.node_meta SET schema_version=14")
         .execute(pool)
         .await
@@ -324,9 +325,9 @@ async fn seed_legacy_approval_and_history_rows(pool: &sqlx::SqlitePool) {
 
 #[tokio::test]
 async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes() {
-    assert_eq!(SCHEMA_VERSION, 15);
+    assert_eq!(SCHEMA_VERSION, 16);
     let area = Area::new();
-    let storage = area.open().await.expect("fresh v15");
+    let storage = area.open().await.expect("fresh v16");
     storage
         .write_node_meta(&NodeMeta {
             schema_version: SCHEMA_VERSION,
@@ -341,7 +342,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
         .fetch_one(pool)
         .await
         .expect("pragma");
-    assert_eq!(pragma, 15);
+    assert_eq!(pragma, 16);
     let catalog_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM main.sqlite_schema WHERE type='table' AND name IN ('harnesses','workspaces')",
     )
@@ -359,7 +360,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
     );
     storage.close().await;
     area.observe().await;
-    let reopened = area.open().await.expect("reopen v15");
+    let reopened = area.open().await.expect("reopen v16");
     assert_eq!(
         reopened
             .load_node_meta()
@@ -367,7 +368,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
             .expect("load")
             .expect("meta")
             .schema_version,
-        15
+        16
     );
     reopened.close().await;
     area.observe().await;
@@ -377,7 +378,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
 async fn v14_with_bidirectional_fk_cycle_upgrades_to_v15_and_cleans_all_legacy_objects() {
     let area = Area::new();
     schema_fourteen_with_cyclic_legacy_rows(&area).await;
-    let storage = area.open().await.expect("v14 -> v15 migration");
+    let storage = area.open().await.expect("v14 -> v16 migration");
     let pool = storage.pool_for_test();
     let pragma: i64 = sqlx::query_scalar("PRAGMA main.user_version")
         .fetch_one(pool)
@@ -387,7 +388,7 @@ async fn v14_with_bidirectional_fk_cycle_upgrades_to_v15_and_cleans_all_legacy_o
         .fetch_one(pool)
         .await
         .expect("meta");
-    assert_eq!((pragma, meta_ver), (15, 15));
+    assert_eq!((pragma, meta_ver), (16, 16));
     assert_eq!(count_legacy_objects(pool).await, 0);
     let harness_name: String =
         sqlx::query_scalar("SELECT name FROM main.harnesses WHERE harness_id='h-active'")
@@ -582,7 +583,7 @@ async fn migration_ddl_version_update_and_real_commit_faults_leave_complete_sche
 #[tokio::test]
 async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_rejected_read_only() {
     for fault in [
-        "unknown_16",
+        "unknown_17",
         "unknown_77",
         "versions",
         "missing",
@@ -629,7 +630,7 @@ async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_re
         let before = std::fs::read(area.database()).expect("before");
         let error = area.open().await.err().expect("must reject");
         match fault {
-            "unknown_16" => assert!(matches!(error.as_ref(), StorageError::UnknownSchema(16))),
+            "unknown_17" => assert!(matches!(error.as_ref(), StorageError::UnknownSchema(17))),
             "unknown_77" => assert!(matches!(error.as_ref(), StorageError::UnknownSchema(77))),
             _ => assert!(
                 matches!(error.as_ref(), StorageError::UnrecognizedSchema),
@@ -652,7 +653,7 @@ async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_re
         .await
         .expect("temp sessions");
     assert!(matches!(
-        schema::validate(&mut conn, 15).await,
+        schema::validate(&mut conn, SCHEMA_VERSION).await,
         Err(StorageError::UnrecognizedSchema)
     ));
     sqlx::query("DROP TABLE temp.sessions")
@@ -664,7 +665,7 @@ async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_re
         .await
         .expect("temp view");
     assert!(matches!(
-        schema::validate(&mut conn, 15).await,
+        schema::validate(&mut conn, SCHEMA_VERSION).await,
         Err(StorageError::UnrecognizedSchema)
     ));
     drop(conn);
@@ -674,7 +675,7 @@ async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_re
 
 async fn apply_v15_tamper(connection: &mut sqlx::SqliteConnection, fault: &str) {
     let sql = match fault {
-        "unknown_16" => "PRAGMA user_version=16",
+        "unknown_17" => "PRAGMA user_version=17",
         "unknown_77" => "PRAGMA user_version=77",
         "versions" => "UPDATE node_meta SET schema_version=14",
         "missing" => "DROP TABLE management_commands",
@@ -694,4 +695,158 @@ async fn apply_v15_tamper(connection: &mut sqlx::SqliteConnection, fault: &str) 
         .execute(connection)
         .await
         .expect("apply tamper fault");
+}
+
+async fn seed_v15_baseline_rows(area: &Area) {
+    let storage = area.open().await.expect("open baseline");
+    storage
+        .write_node_meta(&NodeMeta {
+            schema_version: SCHEMA_VERSION,
+            node_id: "v15-node".into(),
+            public_key: vec![5; 65],
+            key_file_ref: "identity.key".into(),
+        })
+        .await
+        .expect("node meta");
+    let pool = storage.pool_for_test();
+    sqlx::query("INSERT INTO main.clients VALUES(?,X'01','trusted','trusted',7,10,NULL)")
+        .bind(id(9))
+        .execute(pool)
+        .await
+        .expect("client");
+    sqlx::query("INSERT INTO main.harnesses VALUES('h-15','active-harness','codex','[]',NULL)")
+        .execute(pool)
+        .await
+        .expect("harness");
+    sqlx::query("INSERT INTO main.workspaces VALUES('w-15','D:/v15/workspace')")
+        .execute(pool)
+        .await
+        .expect("workspace");
+    sqlx::query("INSERT INTO main.product_sources VALUES(?,'src-15')")
+        .bind(id(10))
+        .execute(pool)
+        .await
+        .expect("source");
+    sqlx::query("INSERT INTO main.product_targets VALUES(?,?,'nat-15','w-15')")
+        .bind(id(12))
+        .bind(id(10))
+        .execute(pool)
+        .await
+        .expect("target");
+    native_import_schema::remove_owned_fixture_for_test(pool).await;
+    sqlx::query("UPDATE main.node_meta SET schema_version=15")
+        .execute(pool)
+        .await
+        .expect("meta 15");
+    sqlx::query("PRAGMA main.user_version=15")
+        .execute(pool)
+        .await
+        .expect("pragma 15");
+    std::fs::write(
+        area.directory.join("identity.key"),
+        b"opaque protected identity fixture; never decrypt or replace",
+    )
+    .expect("key sentinel");
+    storage.close().await;
+    area.observe().await;
+}
+
+#[tokio::test]
+async fn v15_to_v16_additive_migration_preserves_existing_records_and_adds_imported_roots() {
+    let area = Area::new();
+    seed_v15_baseline_rows(&area).await;
+    let storage = area.open().await.expect("v15 -> v16 migration");
+    let pool = storage.pool_for_test();
+    let pragma: i64 = sqlx::query_scalar("PRAGMA main.user_version")
+        .fetch_one(pool)
+        .await
+        .expect("pragma");
+    let meta_ver: i64 = sqlx::query_scalar("SELECT schema_version FROM main.node_meta")
+        .fetch_one(pool)
+        .await
+        .expect("meta");
+    assert_eq!((pragma, meta_ver), (16, 16));
+    let preserved_native: String =
+        sqlx::query_scalar("SELECT native_id FROM main.product_targets WHERE target_id=?")
+            .bind(id(12))
+            .fetch_one(pool)
+            .await
+            .expect("existing target preserved");
+    assert_eq!(preserved_native, "nat-15");
+    let imported_table_strict: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM main.pragma_table_list WHERE schema='main' AND name='node_imported_native_roots' AND strict=1",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("strict table");
+    assert_eq!(imported_table_strict, 1);
+    assert!(
+        sqlx::query("PRAGMA main.foreign_key_check")
+            .fetch_all(pool)
+            .await
+            .expect("fk check")
+            .is_empty()
+    );
+    storage.close().await;
+    area.observe().await;
+}
+
+#[tokio::test]
+async fn v15_to_v16_fault_injection_rolls_back_atomically_and_recovers_on_retry() {
+    for fault in [
+        schema::MigrationFault::ImportedRootsDdl,
+        schema::MigrationFault::ImportedRootsMetadata,
+        schema::MigrationFault::ImportedRootsPragma,
+        schema::MigrationFault::Validation,
+        schema::MigrationFault::Commit,
+        schema::MigrationFault::DeferredCommit,
+    ] {
+        let area = Area::new();
+        seed_v15_baseline_rows(&area).await;
+        let raw_scope = area.raw_scope().await;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(raw_scope.options().foreign_keys(true))
+            .await
+            .expect("pool");
+        assert!(schema::initialize_for_test(&pool, fault).await.is_err());
+        let pragma: i64 = sqlx::query_scalar("PRAGMA main.user_version")
+            .fetch_one(&pool)
+            .await
+            .expect("pragma");
+        let meta: i64 = sqlx::query_scalar("SELECT schema_version FROM main.node_meta")
+            .fetch_one(&pool)
+            .await
+            .expect("meta");
+        assert_eq!((pragma, meta), (15, 15), "{fault:?}");
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='node_imported_native_roots')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("no partial table");
+        assert_eq!(leftover, 0, "{fault:?}");
+        let preserved: String =
+            sqlx::query_scalar("SELECT native_id FROM main.product_targets WHERE target_id=?")
+                .bind(id(12))
+                .fetch_one(&pool)
+                .await
+                .expect("existing target preserved on rollback");
+        assert_eq!(preserved, "nat-15");
+        pool.close().await;
+        area.observe().await;
+
+        let recovered = area.open().await.expect("recover v15 -> v16 after fault");
+        assert_eq!(
+            recovered
+                .load_node_meta()
+                .await
+                .expect("meta")
+                .expect("row")
+                .schema_version,
+            16
+        );
+        recovered.close().await;
+        area.observe().await;
+    }
 }

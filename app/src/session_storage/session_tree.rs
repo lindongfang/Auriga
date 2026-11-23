@@ -96,6 +96,63 @@ impl SessionTreeRepository for SqliteNativeDispatch {
             self.finish(owned, result, deadline).await
         })
     }
+
+    fn lookup_target_by_native<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<Option<crate::domain::EntityId>, DispatchError>> {
+        Box::pin(async move {
+            let mut owned = self.begin(deadline).await?;
+            let result = {
+                let connection = owned.connection()?;
+                tokio::select! {
+                    biased;
+                    () = deadline.cancelled() => Err(DispatchError::StorageUnavailable),
+                    result = tokio::time::timeout_at(deadline.deadline(), lookup_target(connection, native)) =>
+                        result.unwrap_or(Err(DispatchError::StorageUnavailable)),
+                }
+            };
+            self.finish(owned, result, deadline).await
+        })
+    }
+
+    fn raw_session_parent<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<Option<NativeSessionKey>, DispatchError>> {
+        Box::pin(async move {
+            let mut owned = self.begin(deadline).await?;
+            let result = {
+                let connection = owned.connection()?;
+                tokio::select! {
+                    biased;
+                    () = deadline.cancelled() => Err(DispatchError::StorageUnavailable),
+                    result = tokio::time::timeout_at(deadline.deadline(), parent(connection, native)) =>
+                        result.unwrap_or(Err(DispatchError::StorageUnavailable)),
+                }
+            };
+            self.finish(owned, result, deadline).await
+        })
+    }
+}
+
+async fn lookup_target(
+    connection: &mut SqliteConnection,
+    native: &NativeSessionKey,
+) -> Result<Option<crate::domain::EntityId>, DispatchError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT target_id FROM main.product_targets WHERE source_id=? AND native_id=?",
+    )
+    .bind(native.source().0.encode())
+    .bind(native.native_id())
+    .fetch_optional(connection)
+    .await?;
+    raw.as_deref()
+        .map(crate::domain::EntityId::decode)
+        .transpose()
+        .map_err(|_| DispatchError::CorruptState)
 }
 
 async fn members(

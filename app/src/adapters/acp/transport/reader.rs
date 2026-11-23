@@ -5,6 +5,7 @@
 )]
 use super::{
     super::model::{field, object, text},
+    super::raw_json::{RawKind, RawValueRef},
     AcpError, Arc, AsyncRead, Incoming, Instant, RawMessage, RequestKind, Response,
     ResponseDeadline, RpcId, SessionEvent, SessionId, Strategy, UnsupportedRequest,
     UpdateFreshness, UpdateOrigin, Version, raw,
@@ -17,6 +18,28 @@ use std::{
     task::Poll,
 };
 use tokio::io::ReadBuf;
+
+fn remote_error_occupied(error_code: i64, error: RawValueRef<'_>) -> Result<bool, AcpError> {
+    if error_code == -32042 {
+        return Ok(true);
+    }
+    let Some(data) = object(error)?.get("data")?.and_then(RawValueRef::object) else {
+        return Ok(false);
+    };
+    if data.get("occupied")?.and_then(RawValueRef::boolean) == Some(true) {
+        return Ok(true);
+    }
+    if let Some(reason) = data.get("reason")?
+        && reason.kind() == RawKind::String
+    {
+        let value = text(reason)?;
+        return Ok(matches!(
+            value.as_ref(),
+            "session_occupied" | "external_session_occupied" | "session_locked" | "busy_external"
+        ));
+    }
+    Ok(false)
+}
 
 #[allow(
     clippy::too_many_lines,
@@ -414,7 +437,11 @@ fn response(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), A
             .integer()
             .ok_or(AcpError::InvalidMessage)?;
         text(field(error, "message")?)?;
-        Response::RemoteError { code: error_code }
+        let occupied = remote_error_occupied(error_code, error)?;
+        Response::RemoteError {
+            code: error_code,
+            occupied,
+        }
     } else {
         let result = fields.get("result")?.ok_or(AcpError::InvalidMessage)?;
         if !matches!(kind, RequestKind::ChildHistory) {
@@ -477,7 +504,7 @@ fn response(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), A
         return Err(AcpError::UnmatchedResponse);
     }
     if matches!(kind, RequestKind::ChildHistory)
-        && matches!(response, Response::RemoteError { code: -32601 })
+        && matches!(response, Response::RemoteError { code: -32601, .. })
         && let Some(strategy) = &s.strategy
     {
         strategy

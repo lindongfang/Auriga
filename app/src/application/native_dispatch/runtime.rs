@@ -415,7 +415,7 @@ pub(super) enum LifecycleResponseValue {
     Initialized(ProtocolVersion),
     Resumed(Arc<str>),
     Closed(Arc<str>),
-    Error,
+    Error { code: i64, occupied: bool },
 }
 impl<P: crate::application::native_dispatch::NativeApprovalPort> LifecycleOperation<P> {
     pub(super) fn new(rpc: RpcScalar, kind: LifecycleKind, frame_length: u64, at: i64) -> Self {

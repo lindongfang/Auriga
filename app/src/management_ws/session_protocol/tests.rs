@@ -854,3 +854,103 @@ fn ast_wp1_red_history_page_accepts_parent_with_child_and_rejects_orphan_parent(
         );
     }
 }
+
+#[test]
+fn nsi_wp1_red_session_import_wire_parser() {
+    let valid = serde_json::json!({
+        "selection": {
+            "sourceId": ID,
+            "harnessId": ID,
+            "profileId": ID,
+            "profileRevision": "1",
+            "workspaceId": ID,
+            "launchPath": "C:/fixture/codex.exe"
+        },
+        "nativeSessionId": "native-ext-1",
+        "takeControl": true
+    });
+    let encoded_in = envelope("session.import", &valid.to_string());
+    let parsed = parse_session_command(encoded_in.as_bytes())
+        .expect("session.import with 6-field selection and takeControl must parse");
+    assert_eq!(
+        serde_json::from_str::<Value>(&encode_session_command(&parsed).unwrap()).unwrap(),
+        serde_json::from_str::<Value>(&encoded_in).unwrap()
+    );
+
+    // takeControl omitted defaults to false and roundtrips cleanly.
+    let minimal = serde_json::json!({
+        "selection": {
+            "sourceId": ID,
+            "harnessId": ID,
+            "profileId": ID,
+            "profileRevision": "2",
+            "workspaceId": ID,
+            "launchPath": "C:/fixture/codex.exe"
+        },
+        "nativeSessionId": "native-ext-2"
+    });
+    let parsed_min =
+        parse_session_command(envelope("session.import", &minimal.to_string()).as_bytes())
+            .expect("omitted takeControl defaults to false");
+    assert!(matches!(
+        parsed_min.action(),
+        SessionAction::SessionImport {
+            take_control: false,
+            ..
+        }
+    ));
+
+    // Reject unknown fields, empty/NUL nativeSessionId, incomplete selection, non-bool takeControl.
+    for bad in [
+        serde_json::json!({
+            "selection": {
+                "sourceId": ID, "harnessId": ID, "profileId": ID,
+                "profileRevision": "1", "workspaceId": ID, "launchPath": "C:/fixture/codex.exe"
+            },
+            "nativeSessionId": ""
+        }),
+        serde_json::json!({
+            "selection": {
+                "sourceId": ID, "harnessId": ID, "profileId": ID,
+                "profileRevision": "1", "workspaceId": ID, "launchPath": "C:/fixture/codex.exe"
+            },
+            "nativeSessionId": "bad\0id"
+        }),
+        serde_json::json!({
+            "selection": {
+                "sourceId": ID, "harnessId": ID, "profileId": ID,
+                "profileRevision": "1", "workspaceId": ID, "launchPath": "C:/fixture/codex.exe"
+            },
+            "nativeSessionId": "native-ext-1",
+            "takeControl": "true"
+        }),
+        serde_json::json!({
+            "selection": {
+                "sourceId": ID, "harnessId": ID, "profileId": ID,
+                "profileRevision": "1", "workspaceId": ID, "launchPath": "C:/fixture/codex.exe"
+            },
+            "nativeSessionId": "native-ext-1",
+            "takeControl": null
+        }),
+        serde_json::json!({
+            "selection": {
+                "sourceId": ID, "harnessId": ID, "profileId": ID,
+                "profileRevision": "1", "workspaceId": ID, "launchPath": "C:/fixture/codex.exe"
+            },
+            "nativeSessionId": "native-ext-1",
+            "extraField": 123
+        }),
+        serde_json::json!({
+            "selection": {
+                "sourceId": ID,
+                "workspaceId": ID
+            },
+            "nativeSessionId": "native-ext-1"
+        }),
+    ] {
+        assert!(
+            parse_session_command(envelope("session.import", &bad.to_string()).as_bytes()).is_err(),
+            "invalid session.import payload must be rejected: {bad}"
+        );
+    }
+}

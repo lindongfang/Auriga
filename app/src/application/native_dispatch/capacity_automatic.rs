@@ -664,7 +664,7 @@ where
                 .await?;
             return Err(DispatchError::ResourceUnconfirmed);
         };
-        if matches!(response.value, LifecycleResponseValue::Error) {
+        if matches!(response.value, LifecycleResponseValue::Error { .. }) {
             self.save_automatic_outcome(&operation, AutomaticReleaseOutcome::Failed)
                 .await?;
             return Err(DispatchError::ProtocolRejected);

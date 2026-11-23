@@ -319,6 +319,12 @@ impl AcpSource {
             &strategy,
         ))
     }
+    #[must_use]
+    pub(crate) fn capabilities(&self) -> Option<crate::adapters::acp::Capabilities> {
+        let connection = self.connection().ok()?;
+        let strategy = connection.strategy()?;
+        Some(strategy.negotiated().capabilities)
+    }
     fn terminal(&self, reason: n::SourceTerminalReason) -> n::SourceTerminal<ConnectionScope> {
         let reason = self
             .0
@@ -813,6 +819,15 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
                     .load(std::sync::atomic::Ordering::Acquire)
             })
     }
+    fn source_capabilities(&self, source: &Self::Source) -> Option<d::NativeSourceCapabilities> {
+        source.capabilities().map(|c| d::NativeSourceCapabilities {
+            standard_replay: c.standard_replay,
+            resume: c.resume,
+            list: c.list,
+            close: c.close,
+            occupancy_detection: c.occupancy_detection,
+        })
+    }
     fn capacity_observation(
         &self,
         lease: &Self::Lease,
@@ -960,7 +975,7 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
         let request = c
             .strategy()
             .ok_or(d::DispatchError::ProtocolUnavailable)?
-            .resume(
+            .load_for_execution(
                 session(resource.resource().native().native_id()).map_err(error)?,
                 setup,
             )
@@ -1160,9 +1175,11 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
                             message: Arc::from(message.as_str()),
                         }
                     }
-                    Response::RemoteError { code } => {
-                        n::NativeIncoming::RemoteError { rpc, code: *code }
-                    }
+                    Response::RemoteError { code, occupied } => n::NativeIncoming::RemoteError {
+                        rpc,
+                        code: *code,
+                        occupied: *occupied,
+                    },
                     _ => n::NativeIncoming::OtherResponse { rpc },
                 }
             }

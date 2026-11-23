@@ -89,7 +89,7 @@ impl AcpSourceViews {
         {
             let _ = tx.send(match response {
                 Response::ChildHistory => Ok((raw.clone(), received.sequence())),
-                Response::RemoteError { code: -32601 } => Err(ViewError::UnsupportedCapability),
+                Response::RemoteError { code: -32601, .. } => Err(ViewError::UnsupportedCapability),
                 _ => Err(ViewError::ProtocolFailure),
             });
         }

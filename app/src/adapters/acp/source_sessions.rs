@@ -356,7 +356,9 @@ impl ss::NativeSourceSessionPort for AcpNativeAdapter {
                     as Box<dyn FnOnce() -> Result<(), d::DispatchError> + Send>);
                 ss::SourceObservedResponse::Sessions
             }
-            (_, Response::RemoteError { code }) => ss::SourceObservedResponse::RemoteError(*code),
+            (_, Response::RemoteError { code, .. }) => {
+                ss::SourceObservedResponse::RemoteError(*code)
+            }
             _ => return Err(d::DispatchError::ProtocolRejected),
         };
         let field = if matches!(response, ss::SourceObservedResponse::RemoteError(_)) {

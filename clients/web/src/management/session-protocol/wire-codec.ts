@@ -16,6 +16,7 @@ import {
   closedWithOptional,
   object,
   oneOf,
+  requireBoolean,
   requireBoundedSourceText,
   requireSessionId,
   requireSessionU64,
@@ -141,6 +142,15 @@ const SHAPES = {
     optional: { page: historyOpenPage },
   },
   "history.page": historyShape,
+  "session.import": {
+    required: {
+      selection: sourceSelection,
+      nativeSessionId: requireBoundedSourceText(true),
+    },
+    optional: {
+      takeControl: requireBoolean,
+    },
+  },
   "view.close": { streamId: requireSessionId },
   "view.original": { streamId: requireSessionId },
   "view.rebind": { streamId: requireSessionId },

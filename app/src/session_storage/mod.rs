@@ -23,6 +23,7 @@ mod node_catalog_schema;
 mod node_configuration;
 #[cfg(windows)]
 pub(crate) use node_configuration::SqliteNodeConfiguration;
+mod native_import_schema;
 #[cfg(test)]
 pub mod product_commands;
 mod product_schema;

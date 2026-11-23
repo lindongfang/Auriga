@@ -117,6 +117,14 @@ pub enum SourceOperationInput {
     Create {},
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "action", content = "payload", rename_all_fields = "camelCase")]
 pub enum SessionAction {
@@ -188,6 +196,13 @@ pub enum SessionAction {
         source_id: Id128,
         native_session_id: String,
         workspace_id: Id128,
+    },
+    #[serde(rename = "session.import")]
+    SessionImport {
+        selection: SourceLaunchSelectionInput,
+        native_session_id: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        take_control: bool,
     },
     #[serde(rename = "catalog.inventory")]
     CatalogInventory {},
@@ -361,6 +376,13 @@ fn optional_decimal(
         return Ok(None);
     }
     decimal(value.get(key)).map(Some)
+}
+fn optional_bool(value: &Map<String, Value>, key: &str) -> Result<bool, SessionProtocolError> {
+    match value.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(SessionProtocolError::InvalidCommand),
+    }
 }
 fn object(value: Option<&Value>) -> Result<&Map<String, Value>, SessionProtocolError> {
     value
@@ -538,6 +560,14 @@ fn parse_action(
         | "source.session.result.release" => parse_source_session_action(action, p),
         "session.control.inspect" | "session.control.takeover" | "session.control.release" => {
             parse_session_control_action(action, p)
+        }
+        "session.import" => {
+            closed_with_optional(p, &["selection", "nativeSessionId"], &["takeControl"])?;
+            Ok(SessionAction::SessionImport {
+                selection: source_selection(p.get("selection"))?,
+                native_session_id: bounded_non_empty_text(p.get("nativeSessionId"), true)?,
+                take_control: optional_bool(p, "takeControl")?,
+            })
         }
         "history.page" => history::parse_page(p).map(SessionAction::HistoryPage),
         "view.open" | "view.open_source" | "view.close" | "view.original" | "view.rebind" => {

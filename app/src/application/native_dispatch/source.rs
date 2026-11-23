@@ -652,7 +652,7 @@ where
             .ok_or(DispatchError::ProtocolUnavailable)
     }
 
-    async fn ensure_planned_resource(
+    pub(super) async fn ensure_planned_resource(
         self: &Arc<Self>,
         accepted: ResourceTargetOrigin,
         plan: super::ConfiguredSourcePlan<L::Plan, P::Setup>,
@@ -1595,6 +1595,15 @@ where
             .await?;
         if !matches!(&response.value,LifecycleResponseValue::Resumed(id) if id.as_ref()==resource.pre.native.native_id())
         {
+            if let LifecycleResponseValue::Error {
+                code,
+                occupied: true,
+            } = &response.value
+            {
+                self.close_rejected_unloaded_resource(source, resource, Some(*code))
+                    .await?;
+                return Err(DispatchError::ExternalSessionOccupied);
+            }
             if let Some(observer) = self.transcript_observer.get() {
                 observer.on_resume_rejected(resource.pre.native());
             }

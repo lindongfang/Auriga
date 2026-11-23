@@ -227,7 +227,7 @@ async fn cl035_036_058_preferred_is_once_and_invalid_or_failed_negotiation_never
         let rpc = client.initialize_preferred(deadline()).await.unwrap();
         wire(&mut peer).await;
         assert!(
-            matches!(receive(&mut client,&mut peer,json!({"jsonrpc":"2.0","id":rpc.json(),"error":{"code":error_code,"message":"synthetic-auth-or-no-common"}})).await.unwrap(),Incoming::Response{response:Response::RemoteError{code},..} if code==error_code)
+            matches!(receive(&mut client,&mut peer,json!({"jsonrpc":"2.0","id":rpc.json(),"error":{"code":error_code,"message":"synthetic-auth-or-no-common"}})).await.unwrap(),Incoming::Response{response:Response::RemoteError{code,..},..} if code==error_code)
         );
         assert!(client.is_closed());
         assert!(client.initialize_preferred(deadline()).await.is_err());
@@ -826,7 +826,7 @@ async fn cl050_059_business_errors_are_facts_without_initialize_or_side_effect_r
         assert!(matches!(
             event,
             Incoming::Response {
-                response: Response::RemoteError { code: -32000 },
+                response: Response::RemoteError { code: -32000, .. },
                 ..
             }
         ));

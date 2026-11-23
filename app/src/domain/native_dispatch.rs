@@ -42,6 +42,8 @@ pub enum NativeProtocolFailure {
     InvalidFence,
     #[error("ACP InvalidFrame")]
     InvalidFrame,
+    #[error("ACP ExternalSessionOccupied")]
+    ExternalSessionOccupied,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -108,6 +110,10 @@ pub enum DispatchError {
     SourcePlatform { operation: &'static str, code: i32 },
     #[error("native source has stopped")]
     Stopped,
+    #[error("native session is occupied by an external writer")]
+    ExternalSessionOccupied,
+    #[error("native import rollback cleanup is unconfirmed")]
+    ImportCleanupUnconfirmed,
 }
 impl From<crate::domain::request_registry::RegistryError> for DispatchError {
     fn from(e: crate::domain::request_registry::RegistryError) -> Self {
@@ -297,4 +303,17 @@ impl KnownStopReason {
     pub const fn reliable(self) -> bool {
         !matches!(self, Self::Unknown)
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Represents the five discrete ACP source capability flags."
+)]
+pub struct NativeSourceCapabilities {
+    pub standard_replay: bool,
+    pub resume: bool,
+    pub list: bool,
+    pub close: bool,
+    pub occupancy_detection: bool,
 }

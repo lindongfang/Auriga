@@ -223,6 +223,7 @@ pub(super) struct OwnedNodeSessionServices {
     pub(super) documents: super::document_transfer::NodeDocumentService,
     pub(super) socket_authority: Arc<SocketViewAuthority>,
     pub(super) source_sessions: super::source_sessions::NodeSourceSessionManagement,
+    pub(super) import_session: super::import_session::NodeSessionImportService,
     pub(super) transcript_cache: Arc<crate::transcript_cache::TranscriptCacheCoordinator>,
 }
 #[derive(Clone)]
@@ -240,6 +241,7 @@ pub struct NodeManagementSessionServices {
     pub(crate) views: NodeNativeViewsService,
     socket_authority: Arc<SocketViewAuthority>,
     source_sessions: super::source_sessions::NodeSourceSessionManagement,
+    import_session: super::import_session::NodeSessionImportService,
 }
 impl NodeManagementSessionServices {
     pub(crate) fn belongs_to(&self, authority: &Arc<SocketViewAuthority>) -> bool {
@@ -256,6 +258,9 @@ impl NodeManagementSessionServices {
     }
     pub(crate) fn source_sessions(&self) -> super::source_sessions::NodeSourceSessionManagement {
         self.source_sessions.clone()
+    }
+    pub(crate) fn import_session(&self) -> super::import_session::NodeSessionImportService {
+        self.import_session.clone()
     }
     #[must_use]
     pub(crate) fn session_control(
@@ -741,6 +746,14 @@ impl OwnedNodeSessionServices {
         )
         .await
         .map_err(|_| AppError::Startup("product source session assembly unavailable".into()))?;
+        let import_session = super::import_session::NodeSessionImportService::new(
+            catalog.clone(),
+            started.queue.clone(),
+            started.native.clone(),
+            started.views.clone(),
+            release_authority.clone(),
+            storage.request_registry().owner_scope(),
+        );
         let queue_reads =
             queue_reads::NodeQueueReadService::new(started.queue.clone(), socket_authority.clone());
         Ok(Self {
@@ -760,6 +773,7 @@ impl OwnedNodeSessionServices {
             documents,
             socket_authority,
             source_sessions,
+            import_session,
             transcript_cache,
         })
     }
@@ -827,6 +841,7 @@ impl OwnedNodeSessionServices {
             views: self.views.clone(),
             socket_authority: self.socket_authority.clone(),
             source_sessions: self.source_sessions.clone(),
+            import_session: self.import_session.clone(),
         }
     }
 }

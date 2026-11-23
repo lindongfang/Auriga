@@ -117,6 +117,7 @@ pub(super) async fn require_empty(connection: &mut SqliteConnection) -> Result<(
 
 #[cfg(test)]
 pub(super) async fn remove_owned_fixture_for_test(pool: &sqlx::SqlitePool) {
+    super::native_import_schema::remove_owned_fixture_for_test(pool).await;
     sqlx::query("DROP TABLE main.node_session_parents")
         .execute(pool)
         .await

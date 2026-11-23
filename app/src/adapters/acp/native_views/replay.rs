@@ -726,6 +726,10 @@ impl AcpSourceViews {
         }
     }
 
+    const fn remote_error_marks_missing(response: &Response) -> bool {
+        !matches!(response, Response::RemoteError { occupied: true, .. })
+    }
+
     fn take_replayed_tree(
         state: &mut ReplayState,
         standard_subagents: bool,
@@ -821,10 +825,10 @@ impl AcpSourceViews {
                     }
                 }
             }
-            if matches!(
-                event.incoming(),
-                Incoming::Response { id, response: Response::RemoteError { .. }, .. } if *id == operation.rpc
-            ) && !state.marked
+            if let Incoming::Response { id, response, .. } = event.incoming()
+                && *id == operation.rpc
+                && matches!(response, Response::RemoteError { .. })
+                && !state.marked
             {
                 let _ = capture.fail_module_read(
                     &operation.key,
@@ -837,7 +841,9 @@ impl AcpSourceViews {
                     },
                 );
                 state.marked = true;
-                remote_missing_keys.push(operation.key.clone());
+                if Self::remote_error_marks_missing(response) {
+                    remote_missing_keys.push(operation.key.clone());
+                }
             }
             drop(state);
         }
@@ -1032,5 +1038,21 @@ mod tests {
         assert_eq!(tree.child_replays[0].1.len(), 1);
         drop(pw);
         client.shutdown(deadline).await.expect("shutdown");
+    }
+
+    #[test]
+    fn nsi_003_remote_error_occupancy_skips_remote_missing_marking() {
+        assert!(!AcpSourceViews::remote_error_marks_missing(
+            &Response::RemoteError {
+                code: -32042,
+                occupied: true,
+            }
+        ));
+        assert!(AcpSourceViews::remote_error_marks_missing(
+            &Response::RemoteError {
+                code: -32004,
+                occupied: false,
+            }
+        ));
     }
 }

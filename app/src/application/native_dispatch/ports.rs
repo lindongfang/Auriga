@@ -408,6 +408,7 @@ pub enum NativeIncoming {
     RemoteError {
         rpc: RpcScalar,
         code: i64,
+        occupied: bool,
     },
     State {
         session: Arc<str>,
@@ -440,6 +441,12 @@ pub struct ObservationView<'a, S, R> {
 pub trait NativeLifecyclePort: NativeProtocolPort + Sized {
     fn has_child_history(&self, _source: &Self::Source) -> bool {
         false
+    }
+    fn source_capabilities(
+        &self,
+        _source: &Self::Source,
+    ) -> Option<crate::domain::native_dispatch::NativeSourceCapabilities> {
+        None
     }
     /// Observes standard activity without requiring a platform execution target.
     /// # Errors

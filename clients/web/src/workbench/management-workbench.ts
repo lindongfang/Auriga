@@ -24,6 +24,7 @@ import {
 } from "./dom-primitives";
 import { managementErrorMessage } from "./error-formatting";
 import { PairingAccessController } from "./pairing-access-controller";
+import { NativeImportController } from "./native-import-controller";
 import { QueuedBodyController, type QueuedBodyReaderFactory } from "./queued-body-controller";
 import { SessionControlController } from "./session-control-controller";
 import { SessionQueueController } from "./session-queue-controller";
@@ -84,6 +85,7 @@ export class ManagementWorkbench {
   readonly capacityRelease: CapacityReleaseController;
   readonly workspaceCatalog: WorkspaceCatalogController;
   readonly sourceSession: SourceSessionController;
+  readonly nativeImport: NativeImportController;
 
   constructor(options: ManagementWorkbenchOptions) {
     this.#panel = options.panel;
@@ -162,6 +164,10 @@ export class ManagementWorkbench {
       ...basePort,
       getInspectedQueueTargetId,
     });
+    this.nativeImport = new NativeImportController({ ...basePort,
+      onOpenImportedTarget: (r, tid, sub, gen) => { this.sessionQueue.inspectedQueueTargetId = tid; void this.sessionQueue.loadSessionQueue(r, tid, gen); void this.sharedView.openTargetSharedView(r, tid, sub, "first_open"); },
+      onImported: (r, res, gen) => { void this.workspaceCatalog.refreshCatalogInventory(r, gen, true); this.sessionQueue.inspectedQueueTargetId = res.targetId; void this.sessionQueue.loadSessionQueue(r, res.targetId, gen); void this.sessionControl.inspectTarget(res.targetId, gen); void this.sharedView.openTargetSharedView(r, res.targetId, null, "first_open"); },
+    });
 
     this.sourceSession = new SourceSessionController({
       ...basePort,
@@ -177,6 +183,8 @@ export class ManagementWorkbench {
         this.sharedView.clearSharedSourceViewSpec();
         this.showManagementDashboard(rec, "已关闭本地来源只读视图。");
       },
+      onImportDiscovered: (rec, sel, nid, sub) => void this.nativeImport.importSession(rec, sel, nid, sub),
+      renderNativeImportSection: (rec, conn, getSel, getMid) => this.nativeImport.renderPanelSection(rec, conn, getSel, getMid),
     });
 
     this.workspaceCatalog = new WorkspaceCatalogController({
@@ -285,6 +293,7 @@ export class ManagementWorkbench {
     this.workspaceCatalog.resetInventory();
     this.capacityRelease.resetAll();
     this.devices.reset();
+    this.nativeImport.reset();
   }
 
   handlePageHide(): void {

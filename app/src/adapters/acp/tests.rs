@@ -177,7 +177,10 @@ async fn bootstrap_rejects_unknown_above_offer_bad_id_shape_and_no_common_versio
     assert!(matches!(
         c.next(deadline()).await.expect("remote fact"),
         Incoming::Response {
-            response: Response::RemoteError { code: -32022 },
+            response: Response::RemoteError {
+                code: -32022,
+                occupied: false
+            },
             ..
         }
     ));
@@ -918,4 +921,163 @@ async fn child_history_offer_uses_versioned_client_metadata() {
             json!({"version":1})
         );
     }
+}
+
+#[tokio::test]
+async fn nsi_003_occupancy_capability_and_structured_remote_error() {
+    let setup_v2 = setup(Version::V2, "C:/fixture");
+
+    // 1. Capabilities.occupancy_detection only set on explicit capability declaration.
+    let (mut c_occ, mut p_occ) = pair();
+    let id = c_occ
+        .initialize(Version::V2, deadline())
+        .await
+        .expect("init");
+    sent(&mut p_occ).await;
+    feed(
+        &mut p_occ,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id.json(),
+            "result": {
+                "protocolVersion": 2,
+                "info": {"name": "fixture", "version": "fixed"},
+                "capabilities": {
+                    "occupancyDetection": true,
+                    "session": {"resume": {}}
+                }
+            }
+        }),
+    )
+    .await;
+    c_occ.next(deadline()).await.expect("init reply");
+    let strat = c_occ.strategy().expect("strategy").0.clone();
+    assert!(strat.negotiated().capabilities.occupancy_detection);
+
+    // Structured occupancy via -32042, data.occupied: true, data.reason closed enum vs generic error text.
+    let session = parse_session(&json!("occ-1")).expect("sid");
+    for (err_obj, expected_occupied) in [
+        (json!({"code": -32042, "message": "locked"}), true),
+        (
+            json!({"code": -32000, "message": "x", "data": {"occupied": true}}),
+            true,
+        ),
+        (
+            json!({"code": -32000, "message": "x", "data": {"reason": "session_occupied"}}),
+            true,
+        ),
+        (
+            json!({"code": -32000, "message": "x", "data": {"reason": "busy_external"}}),
+            true,
+        ),
+        (
+            json!({"code": -32000, "message": "session occupied in text only", "data": {"reason": "other"}}),
+            false,
+        ),
+        (json!({"code": -32004, "message": "not found"}), false),
+    ] {
+        let req = strat
+            .load_for_execution(session.clone(), &setup_v2)
+            .expect("req");
+        let rid = c_occ.request(req, deadline()).await.expect("send");
+        let _ = sent(&mut p_occ).await;
+        feed(
+            &mut p_occ,
+            json!({"jsonrpc": "2.0", "id": rid.json(), "error": err_obj}),
+        )
+        .await;
+        let Incoming::Response {
+            response: Response::RemoteError { occupied, .. },
+            ..
+        } = c_occ.next(deadline()).await.expect("err response")
+        else {
+            panic!("expected RemoteError");
+        };
+        assert_eq!(occupied, expected_occupied, "error={err_obj}");
+    }
+}
+
+#[tokio::test]
+async fn nsi_003_v1_load_session_execution_route_and_strict_resume() {
+    let (mut c_v1, mut p_v1) = pair();
+    let id = c_v1
+        .initialize(Version::V1, deadline())
+        .await
+        .expect("init v1");
+    sent(&mut p_v1).await;
+    feed(
+        &mut p_v1,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id.json(),
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "fixture-v1", "version": "1.0"},
+                "agentCapabilities": {"loadSession": true}
+            }
+        }),
+    )
+    .await;
+    c_v1.next(deadline()).await.expect("v1 ack");
+    let strat = c_v1.strategy().expect("strategy").0.clone();
+    assert!(!strat.negotiated().capabilities.list);
+    assert!(!strat.negotiated().capabilities.resume);
+    assert!(strat.negotiated().capabilities.standard_replay);
+    assert!(!strat.negotiated().capabilities.occupancy_detection);
+
+    let setup_v1 = setup(Version::V1, "C:/fixture");
+    let session = parse_session(&json!("v1-ext")).expect("sid");
+    assert_eq!(
+        strat
+            .resume(session.clone(), &setup_v1)
+            .expect_err("strict resume requires resume cap"),
+        AcpError::UnsupportedCapability
+    );
+    let req = strat
+        .load_for_execution(session, &setup_v1)
+        .expect("V1 loadSession route");
+    let rid = c_v1.request(req, deadline()).await.expect("send");
+    let sent_req = sent(&mut p_v1).await;
+    assert_eq!(sent_req["method"], "session/load");
+    feed(
+        &mut p_v1,
+        json!({"jsonrpc": "2.0", "id": rid.json(), "result": {}}),
+    )
+    .await;
+    assert!(matches!(
+        c_v1.next(deadline()).await.expect("resumed"),
+        Incoming::Response {
+            response: Response::Resumed { .. },
+            ..
+        }
+    ));
+
+    // pure_memory (no loadSession, no resume) rejected cleanly.
+    let (mut c_pm, mut p_pm) = pair();
+    let pm_id = c_pm
+        .initialize(Version::V1, deadline())
+        .await
+        .expect("init pm");
+    sent(&mut p_pm).await;
+    feed(
+        &mut p_pm,
+        json!({
+            "jsonrpc": "2.0",
+            "id": pm_id.json(),
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "pm", "version": "1.0"},
+                "agentCapabilities": {}
+            }
+        }),
+    )
+    .await;
+    c_pm.next(deadline()).await.expect("pm ack");
+    let pm_strat = c_pm.strategy().expect("strat").0.clone();
+    assert_eq!(
+        pm_strat
+            .load_for_execution(parse_session(&json!("pm-1")).expect("sid"), &setup_v1)
+            .expect_err("pure_memory must reject"),
+        AcpError::UnsupportedCapability
+    );
 }

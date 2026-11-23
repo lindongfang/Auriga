@@ -53,6 +53,8 @@ export interface SourceSessionHostPort {
     submit: HTMLButtonElement,
   ) => Promise<void>;
   readonly onAbandonSharedSourceView: (record: IdentityRecord) => void;
+  readonly onImportDiscovered?: (record: IdentityRecord, selection: SourceLaunchSelectionInput, nativeSessionId: string, submit: HTMLButtonElement) => void;
+  readonly renderNativeImportSection?: (record: IdentityRecord, connected: boolean, getSelection: () => SourceLaunchSelectionInput, getManualNativeSessionId: () => string) => HTMLElement;
   readonly renderDashboard: (
     record: IdentityRecord,
     notice?: string,
@@ -189,6 +191,7 @@ export class SourceSessionController {
           : null,
         openedView: isSource ? this.#port.getOpenedSessionView() : null,
         staleNotice: isSource ? this.#port.getSharedViewStaleNotice() : null,
+        nativeImportSection: this.#port.renderNativeImportSection?.(record, this.#port.getManagement() !== null, () => this.#sourceSelectionDraft, () => this.#sourceManualNativeIdDraft) ?? null,
       },
       {
         onSelectionFieldChange: (field, value) => {
@@ -230,6 +233,10 @@ export class SourceSessionController {
             submit,
             "first_open",
           );
+        },
+        onImportDiscovered: (nativeSessionId, submit) => {
+          this.#sourceManualNativeIdDraft = nativeSessionId;
+          this.#port.onImportDiscovered?.(record, this.#sourceSelectionDraft, nativeSessionId, submit);
         },
         onOpenManualView: (submit) =>
           void this.openSourceViewFromSelection(

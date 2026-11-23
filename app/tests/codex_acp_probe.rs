@@ -239,7 +239,7 @@ async fn real_codex_acp_v2_unauthenticated_initialize_and_job_shutdown() {
             eprintln!("session/list returned 0 sessions (DeferredSessions)");
         }
         Incoming::Response {
-            response: Response::RemoteError { code },
+            response: Response::RemoteError { code, .. },
             ..
         } => {
             eprintln!("session/list returned remote error code={code}");
@@ -289,7 +289,7 @@ async fn real_codex_acp_v2_unauthenticated_initialize_and_job_shutdown() {
         .expect("new event present");
     match new_event.incoming() {
         Incoming::Response {
-            response: Response::RemoteError { code },
+            response: Response::RemoteError { code, .. },
             ..
         } => {
             eprintln!("unauthenticated session/new returned RemoteError code={code}");

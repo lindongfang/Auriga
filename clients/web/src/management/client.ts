@@ -52,6 +52,7 @@ import {
   parseSessionCommand,
   parseSessionConsumeResult,
   parseSessionControlSnapshot,
+  parseSessionImportResult,
   parseSessionQueue,
   parseSessionRegistration,
   parseSessionQueuedBodyDescriptor,
@@ -88,6 +89,7 @@ import {
   type ProductTargetRecord,
   type QueueMutationDto,
   type SessionConsumeResult,
+  type SessionImportResult,
   type SessionQueuedBodyDescriptor,
   type SessionQueueSnapshot,
   type SessionRegistration,
@@ -1157,6 +1159,42 @@ export class ManagementConnection {
       parsed.profileId !== command.payload.selection.profileId ||
       parsed.profileRevision !== command.payload.selection.profileRevision ||
       parsed.workspaceId !== command.payload.selection.workspaceId
+    ) {
+      throw new ManagementProtocolError("invalid_response");
+    }
+    return parsed;
+  }
+
+  async importSession(
+    selection: SourceLaunchSelectionInput,
+    nativeSessionId: string,
+    takeControl = false,
+    requestId = randomId128(),
+  ): Promise<SessionImportResult> {
+    const canonicalRequestId = requireSessionId(requestId);
+    const command = parseSessionCommand(JSON.stringify({
+      v: 1,
+      type: "command",
+      requestId: canonicalRequestId,
+      action: "session.import",
+      payload: {
+        selection,
+        nativeSessionId,
+        takeControl,
+      },
+    }));
+    if (command.action !== "session.import") {
+      throw new ManagementProtocolError("invalid_response");
+    }
+    const parsed = await this.#commandWithId(
+      command.action,
+      command.payload,
+      command.requestId,
+      parseSessionImportResult,
+    );
+    if (
+      parsed.sourceId !== command.payload.selection.sourceId ||
+      parsed.nativeSessionId !== command.payload.nativeSessionId
     ) {
       throw new ManagementProtocolError("invalid_response");
     }

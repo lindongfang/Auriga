@@ -118,8 +118,11 @@ pub(super) async fn begin(
         return Err(DispatchError::Conflict);
     }
     let native = anchor.native.as_ref().ok_or(DispatchError::Conflict)?;
-    let root: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND root_verified=1)")
-        .bind(anchor.source.encode()).bind(native.native_id()).fetch_one(&mut *c).await?;
+    let anchor_source = anchor.source.encode();
+    let root: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND root_verified=1) OR EXISTS(SELECT 1 FROM main.node_imported_native_roots WHERE source_id=? AND native_id=?)")
+        .bind(&anchor_source).bind(native.native_id())
+        .bind(&anchor_source).bind(native.native_id())
+        .fetch_one(&mut *c).await?;
     if root != 1 {
         return Err(DispatchError::SessionTreeUnverified);
     }

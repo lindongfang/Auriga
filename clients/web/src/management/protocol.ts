@@ -103,6 +103,10 @@ export type ManagementErrorCode =
   | "release_unconfirmed"
   | "session_capacity_full"
   | "session_tree_unverified"
+  | "external_session_occupied"
+  | "pure_memory_unimportable"
+  | "import_cleanup_unconfirmed"
+  | "invalid_selection"
   | "protocol_failure"
   | "invalid_upload_state"
   | "upload_conflict"
@@ -824,6 +828,10 @@ function knownManagementError(value: string): ManagementErrorCode {
     case "release_unconfirmed":
     case "session_capacity_full":
     case "session_tree_unverified":
+    case "external_session_occupied":
+    case "pure_memory_unimportable":
+    case "import_cleanup_unconfirmed":
+    case "invalid_selection":
     case "protocol_failure":
     case "invalid_upload_state":
     case "upload_conflict":

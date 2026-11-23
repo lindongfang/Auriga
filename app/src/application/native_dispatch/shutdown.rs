@@ -1368,7 +1368,7 @@ where
                         digest.raw(&[3]);
                         digest.text(session)?;
                     }
-                    LifecycleResponseValue::Error => digest.raw(&[4]),
+                    LifecycleResponseValue::Error { .. } => digest.raw(&[4]),
                 }
             }
             drop(response);

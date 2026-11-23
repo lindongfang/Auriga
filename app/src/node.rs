@@ -50,6 +50,8 @@ mod document_payload;
 #[cfg(windows)]
 mod document_transfer;
 #[cfg(windows)]
+mod import_session;
+#[cfg(windows)]
 mod input_upload;
 #[cfg(windows)]
 mod prompt_preparation;
@@ -546,6 +548,8 @@ mod tests {
         include!("node/session_services/session_control_lifecycle_acceptance.rs");
     }
 
+    #[cfg(windows)]
+    mod native_session_import_wss_cases;
     #[cfg(windows)]
     mod transcript_cache_wss_cases;
 

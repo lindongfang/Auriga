@@ -530,3 +530,4 @@ pub(crate) mod capacity_close_write_fault_probe;
     feature = "approval-owner-acceptance-fixtures"
 ))]
 pub(crate) mod runtime_child_source_clock_probe;
+pub(crate) mod session_import;

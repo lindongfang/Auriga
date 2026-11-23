@@ -3,6 +3,7 @@ use super::approval_owner_schema;
 use super::automatic_capacity_release_schema;
 use super::management_audit_schema;
 use super::native_dispatch_schema;
+use super::native_import_schema;
 use super::native_release_schema;
 use super::node_catalog_schema;
 use super::product_schema;
@@ -168,6 +169,7 @@ async fn validate_required_triggers(connection: &mut SqliteConnection) -> Result
         .chain(session_capacity_schema::DEFINITIONS)
         .chain(automatic_capacity_release_schema::DEFINITIONS)
         .chain(session_tree_schema::DEFINITIONS)
+        .chain(native_import_schema::DEFINITIONS)
         .chain(approval_owner_schema::NECESSARY)
     {
         if let Some(table) = required_table(definition) {
@@ -309,6 +311,7 @@ pub(super) async fn validate(
         return Err(StorageError::UnknownSchema(current));
     }
     node_catalog_schema::validate(connection, current).await?;
+    native_import_schema::validate(connection, current).await?;
     automatic_capacity_release_schema::validate(connection, current).await?;
     session_tree_schema::validate(connection, current).await?;
     if current == 0 {
@@ -391,6 +394,9 @@ async fn validate_empty_identity(
     }
     if current >= 14 {
         session_tree_schema::require_empty(connection).await?;
+    }
+    if current >= 16 {
+        native_import_schema::require_empty(connection).await?;
     }
     if current >= 8 {
         validate_approval_audit(connection)
@@ -798,6 +804,9 @@ pub enum MigrationFault {
     SessionTreeDdl,
     SessionTreeMetadata,
     SessionTreePragma,
+    ImportedRootsDdl,
+    ImportedRootsMetadata,
+    ImportedRootsPragma,
     ApprovalDdlBefore(u8),
     ApprovalDdlAfter(u8),
     ApprovalMetadata,
@@ -1212,6 +1221,23 @@ async fn initialize_inner(
         sqlx::query("PRAGMA main.user_version=15")
             .execute(&mut *transaction)
             .await?;
+    }
+    if current < 16 {
+        for definition in native_import_schema::DEFINITIONS {
+            sqlx::query(definition).execute(&mut *transaction).await?;
+        }
+        #[cfg(test)]
+        checkpoint(fault, MigrationFault::ImportedRootsDdl)?;
+        sqlx::query("UPDATE main.node_meta SET schema_version=16")
+            .execute(&mut *transaction)
+            .await?;
+        #[cfg(test)]
+        checkpoint(fault, MigrationFault::ImportedRootsMetadata)?;
+        sqlx::query("PRAGMA main.user_version=16")
+            .execute(&mut *transaction)
+            .await?;
+        #[cfg(test)]
+        checkpoint(fault, MigrationFault::ImportedRootsPragma)?;
     }
     #[cfg(test)]
     checkpoint(fault, MigrationFault::Validation)?;

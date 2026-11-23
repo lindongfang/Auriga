@@ -167,6 +167,9 @@ impl<P: crate::application::native_dispatch::NativeApprovalPort> SourceReadCapab
             {
                 Ok(ReadActivationSnapshot::Ready)
             }
+            Some(LifecycleResponseValue::Error { occupied: true, .. }) => Ok(
+                ReadActivationSnapshot::Failed(DispatchError::ExternalSessionOccupied),
+            ),
             Some(_) => Ok(ReadActivationSnapshot::Failed(
                 DispatchError::ProtocolRejected,
             )),

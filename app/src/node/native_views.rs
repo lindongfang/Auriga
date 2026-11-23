@@ -30,7 +30,7 @@ use crate::{
     domain::{
         EntityId,
         native::NativeSessionKey,
-        native_dispatch::DispatchError,
+        native_dispatch::{DispatchError, NativeProtocolFailure, NativeSourceCapabilities},
         request_registry::RegistryError,
         shared_view::{
             ReadEpoch, ReadMode, TranscriptCacheViewStatus, TranscriptCapabilityBoundary,
@@ -109,6 +109,13 @@ trait NativeViewAdmission: Send + Sync {
         known_profile: CapabilityProfile,
         coordinator: Arc<TranscriptCacheCoordinator>,
     ) -> BoxReadFuture<'_, ()>;
+    fn sync_imported_target_replay(
+        &self,
+        actor: AuthenticatedActor,
+        target: EntityId,
+        key: NativeSessionKey,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, Result<(), ViewError>>;
 }
 enum SocketReadPurpose {
     Open,
@@ -406,54 +413,30 @@ where
         has_live_frames,
     })
 }
-async fn execute_replay_revalidation<F>(
+async fn run_replay_sync_inner<F>(
     key: &NativeSessionKey,
-    profile: CapabilityProfile,
     coordinator: &TranscriptCacheCoordinator,
     register_source: F,
     acquisition: Result<
         crate::application::native_dispatch::read_source::NativeReadAcquisition<AcpNativeAdapter>,
         DispatchError,
     >,
-) where
+) -> Result<(), ViewError>
+where
     F: FnOnce(
         &crate::application::native_dispatch::read_source::SourceReadCapability<AcpNativeAdapter>,
     ) -> Result<(), ViewError>,
 {
-    let acquisition = match acquisition {
-        Ok(acq) => acq,
-        Err(error) => {
-            push_non_rebound_degraded_status(coordinator, key, profile, dispatch_error(error));
-            return;
-        }
-    };
-    let capability = match acquisition.source_capability().await {
-        Ok(cap) => cap,
-        Err(error) => {
-            push_non_rebound_degraded_status(coordinator, key, profile, error);
-            return;
-        }
-    };
-    if let Err(error) = crate::adapters::acp::native_views::admit_replay_capacity(&capability).await
-    {
-        push_non_rebound_degraded_status(coordinator, key, profile, error);
-        return;
-    }
-    if let Err(error) = register_source(&capability) {
-        push_non_rebound_degraded_status(coordinator, key, profile, error);
-        return;
-    }
+    let acquisition = acquisition.map_err(dispatch_error)?;
+    let capability = acquisition.source_capability().await?;
+    crate::adapters::acp::native_views::admit_replay_capacity(&capability).await?;
+    register_source(&capability)?;
     let Ok(attachment) = capability.source().views() else {
-        let error = capability
+        return Err(capability
             .view_failure()
-            .unwrap_or(ViewError::CaptureUnavailable);
-        push_non_rebound_degraded_status(coordinator, key, profile, error);
-        return;
+            .unwrap_or(ViewError::CaptureUnavailable));
     };
-    if let Err(error) = capability.require_current() {
-        push_non_rebound_degraded_status(coordinator, key, profile, error);
-        return;
-    }
+    capability.require_current()?;
     // Restoring a released target publishes its new send generation on the view worker.
     // A previously published target can still carry the sealed generation here.
     let ready = async {
@@ -481,21 +464,32 @@ async fn execute_replay_revalidation<F>(
             changed.await;
         }
     };
-    if let Err(error) = tokio::time::timeout(std::time::Duration::from_millis(2500), ready)
+    tokio::time::timeout(std::time::Duration::from_millis(2500), ready)
         .await
-        .unwrap_or(Err(ViewError::CaptureUnavailable))
+        .unwrap_or(Err(ViewError::CaptureUnavailable))?;
+    attachment.trigger_background_replay(key).await?;
+    coordinator.wait_pending_replay_persist(key).await;
+    coordinator.notify_synced_rebound(key);
+    Ok(())
+}
+
+async fn execute_replay_revalidation<F>(
+    key: &NativeSessionKey,
+    profile: CapabilityProfile,
+    coordinator: &TranscriptCacheCoordinator,
+    register_source: F,
+    acquisition: Result<
+        crate::application::native_dispatch::read_source::NativeReadAcquisition<AcpNativeAdapter>,
+        DispatchError,
+    >,
+) where
+    F: FnOnce(
+        &crate::application::native_dispatch::read_source::SourceReadCapability<AcpNativeAdapter>,
+    ) -> Result<(), ViewError>,
+{
+    if let Err(error) = run_replay_sync_inner(key, coordinator, register_source, acquisition).await
     {
         push_non_rebound_degraded_status(coordinator, key, profile, error);
-        return;
-    }
-    match attachment.trigger_background_replay(key).await {
-        Ok(()) => {
-            coordinator.wait_pending_replay_persist(key).await;
-            coordinator.notify_synced_rebound(key);
-        }
-        Err(error) => {
-            push_non_rebound_degraded_status(coordinator, key, profile, error);
-        }
     }
 }
 async fn try_open_live_socket_read(
@@ -729,6 +723,29 @@ where
             )
             .await;
             coordinator.clear_inflight(&key).await;
+        })
+    }
+    fn sync_imported_target_replay(
+        &self,
+        actor: AuthenticatedActor,
+        target: EntityId,
+        key: NativeSessionKey,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, Result<(), ViewError>> {
+        Box::pin(async move {
+            let proof = self
+                .queue
+                .prepare_native_read(&actor, target, ReadReason::ExplicitRefresh)
+                .await
+                .map_err(registry_error)?;
+            let replay_acquisition = self.native.acquire_target_replay_read(proof);
+            run_replay_sync_inner(
+                &key,
+                &coordinator,
+                |capability| self.authority.register_native_source(capability),
+                replay_acquisition,
+            )
+            .await
         })
     }
 }
@@ -1307,6 +1324,57 @@ impl NodeNativeViewsService {
             tc.purge_deleted_native_session(key).await?;
         }
         Ok(())
+    }
+
+    pub(crate) async fn sync_imported_replay(
+        &self,
+        actor: AuthenticatedActor,
+        target: EntityId,
+        key: NativeSessionKey,
+        capabilities: NativeSourceCapabilities,
+    ) -> Result<crate::application::import_session::ImportSyncOutcome, DispatchError> {
+        use crate::application::import_session::ImportSyncOutcome;
+        if capabilities.standard_replay {
+            let Some(tc) = &self.transcript_cache else {
+                return Err(DispatchError::RequiredStateUnavailable);
+            };
+            self.admission
+                .sync_imported_target_replay(actor, target, key, Arc::clone(tc))
+                .await
+                .map_err(|err| match err {
+                    ViewError::NativeFailure(dispatch) => dispatch,
+                    ViewError::UnsupportedCapability => {
+                        DispatchError::ProtocolFault(NativeProtocolFailure::UnsupportedCapability)
+                    }
+                    ViewError::Revoked | ViewError::NodeStopping => DispatchError::Stopped,
+                    _ => DispatchError::ProtocolRejected,
+                })?;
+            Ok(ImportSyncOutcome::SnapshotResynced)
+        } else if capabilities.resume {
+            if let Some(tc) = &self.transcript_cache
+                && let Ok(Some(snapshot)) = tc.store().load_snapshot(&key).await
+                && !tc.store().is_snapshot_expired(&snapshot.session)
+            {
+                let _ = tc
+                    .store()
+                    .update_session_status(
+                        &key,
+                        Some(CapabilityProfile::ResumeOnly),
+                        Some(crate::transcript_cache::NativeRecoveryState::Normal),
+                    )
+                    .await;
+                <TranscriptCacheCoordinator as crate::application::native_dispatch::TranscriptRecoveryObserver>::on_session_resumed_without_replay(tc.as_ref(), &key);
+                return Ok(ImportSyncOutcome::SnapshotPreservedWithGap);
+            }
+            if let Some(tc) = &self.transcript_cache {
+                <TranscriptCacheCoordinator as crate::application::native_dispatch::TranscriptRecoveryObserver>::on_session_resumed_without_replay(tc.as_ref(), &key);
+            }
+            Ok(ImportSyncOutcome::CacheUninitialized)
+        } else {
+            Err(DispatchError::ProtocolFault(
+                NativeProtocolFailure::UnsupportedCapability,
+            ))
+        }
     }
 
     /// # Errors
