@@ -48,7 +48,7 @@
 
 ## Impact
 
-- 依赖：[deliver-codex-session-loop](../2026-11-16-deliver-codex-session-loop/proposal.md)、[deliver-session-capacity](../2026-11-19-deliver-session-capacity/proposal.md)、[refactor-web-workbench](../2026-11-20-refactor-web-workbench/proposal.md)，并与 [deliver-native-session-import](../../deliver-native-session-import/proposal.md) 保持术语与层次解耦；跨变更关系见 [能力地图](../../../../docs/architecture/capability-map.md)。
+- 依赖：[deliver-codex-session-loop](../2026-11-16-deliver-codex-session-loop/proposal.md)、[deliver-session-capacity](../2026-11-19-deliver-session-capacity/proposal.md)、[refactor-web-workbench](../2026-11-20-refactor-web-workbench/proposal.md)，并与 [deliver-native-session-import](../2026-11-24-deliver-native-session-import/proposal.md) 保持术语与层次解耦；跨变更关系见 [能力地图](../../../../docs/architecture/capability-map.md)。
 - 影响范围：节点主会话运行期控制权协调器、WSS 会话命令与审批入口验权、控制权状态推送及 Web 会话工作台只读/接管状态栏与操作控件门禁；具体工作包划分与写范围见 [plan.md](plan.md)。
 
 ## Exploration

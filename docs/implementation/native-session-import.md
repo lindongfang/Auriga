@@ -1,6 +1,6 @@
 # Native Session Import Implementation
 
-本文件说明外部原生会话显式纳管（`session.import`）的当前实现边界、Schema 16 存储约束与运行时恢复/回滚状态机；产品规则与验收标准见 [spec.md](../../openspec/changes/deliver-native-session-import/specs/native-session-import/spec.md)。
+本文件说明外部原生会话显式纳管（`session.import`）的当前实现边界、Schema 16 存储约束与运行时恢复/回滚状态机；产品规则与验收标准见 [spec.md](../../openspec/specs/native-session-import/spec.md)。
 
 ## 1. 模块分层与职责边界
 
