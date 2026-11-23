@@ -46,7 +46,7 @@
 ## Impact
 
 - 依赖：基础原生身份/加载端口、[deliver-session-capacity](../archive/2026-11-19-deliver-session-capacity/proposal.md)、[deliver-session-control-takeover](../archive/2026-11-20-deliver-session-control-takeover/proposal.md) 及 [deliver-session-transcript-cache](../archive/2026-11-20-deliver-session-transcript-cache/proposal.md)，跨 change 依赖见[能力地图](../../../docs/architecture/capability-map.md)。
-- 影响范围：平台执行所有权登记（`app/src/session_storage/node_configuration/management.rs`、`app/src/session_storage/session_tree.rs`）、原生恢复/占用检测与 V1 重放（`app/src/adapters/acp/`、`app/src/domain/native_dispatch.rs`）、纳管两阶段单飞协调与回滚（`app/src/application/`、`app/src/node/`、`app/src/transcript_cache/`）、WSS 命令契约（`app/src/management_ws/`）及 Web 模块化纳管交互（`clients/web/src/`）；具体写范围见 [plan.md](plan.md)。
+- 影响范围：平台执行所有权与增量根登记（`app/src/storage.rs`、`app/src/session_storage/`）、原生恢复/占用检测与 V1 重放（`app/src/adapters/acp/`、`app/src/domain/native_dispatch.rs`）、纳管两阶段单飞协调与回滚（`app/src/application/`、`app/src/node/`、`app/src/node.rs`、`app/src/transcript_cache/`）、WSS 命令契约（`app/src/management_ws/`）及 Web 模块化纳管交互（`clients/web/src/`）；具体写范围见 [plan.md](plan.md)。
 
 ## Exploration
 
