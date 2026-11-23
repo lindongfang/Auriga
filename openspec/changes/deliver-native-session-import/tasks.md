@@ -12,7 +12,7 @@
 
 ## 2. Delivery Gate & Archive
 
-- [ ] 2.1 WP5 并行执行独立 `openspec-tester`（逐例复测 `NSI-001`–`NSI-015`）与独立 `openspec-reviewer` 集成交付门禁；完成判据：全部阻断项在新 commit 经原提出者复核关闭，纯文档签字提交更新 `plan.md` 与本项勾选后，按四步原子提交完成规范/长期套件/归档与引用同步
+- [x] 2.1 WP5 并行执行独立 `openspec-tester`（逐例复测 `NSI-001`–`NSI-015`）与独立 `openspec-reviewer` 集成交付门禁；完成判据：全部阻断项在新 commit 经原提出者复核关闭，纯文档签字提交更新 `plan.md` 与本项勾选后，按四步原子提交完成规范/长期套件/归档与引用同步
 
 ## Workflow follow-up
 
