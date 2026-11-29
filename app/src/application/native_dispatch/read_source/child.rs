@@ -156,7 +156,7 @@ where
         Ok(capability)
     }
 
-    fn child_read_owner(
+    pub(in crate::application::native_dispatch) fn child_read_owner(
         self: &Arc<Self>,
         source: &Arc<SourceSlot<P, L>>,
         capacity: &Arc<crate::application::native_dispatch::capacity::CapacityResource<P>>,

@@ -1,3 +1,4 @@
+import { createSharedChildStepController, type ChildStepController } from "./child-step-controller";
 import { HistoryPageController } from "./history-page-controller";
 import type { IdentityRecord } from "../pairing/identity";
 import type { ManagementConnection } from "../management/client";
@@ -101,9 +102,14 @@ export class SharedViewController {
   #sharedViewAttempt = 0;
   #sharedViewStaleNotice: string | null = null;
   readonly #staleSharedDisplays = new Set<SharedViewDisplayLike>();
+  readonly #children: ChildStepController;
 
   constructor(port: SharedViewHostPort) {
     this.#port = port;
+    this.#children = createSharedChildStepController(
+      () => this.#sharedSessionConnection ?? this.#port.getManagement(),
+      () => this.#port.getDocument?.() ?? globalThis.document,
+    );
   }
 
   get openedSessionView(): SessionViewOpened | null { return this.#openedSessionView; }
@@ -137,9 +143,12 @@ export class SharedViewController {
     return null;
   }
 
-  historyInvalidated(id: string): void { this.#sharedSessionDisplay?.historyInvalidated?.(id); }
+  historyInvalidated(id: string): void {
+    if (!this.#children.historyInvalidated(id)) this.#sharedSessionDisplay?.historyInvalidated?.(id);
+  }
 
   acceptViewFrame(frame: ViewDataFrame): boolean {
+    if (this.#children.acceptViewFrame(frame)) return true;
     if (this.#sharedSessionDisplay !== null) {
       if (this.#sharedSessionDisplay.acceptStagedFrame?.(frame) === true) {
         return true;
@@ -154,11 +163,13 @@ export class SharedViewController {
 
   suspendSharedView(): void {
     ++this.#sharedViewAttempt;
+    this.#children.suspendAll();
     this.#sharedSessionDisplay?.suspend();
   }
 
   disposeSharedViews(): void {
     ++this.#sharedViewAttempt;
+    this.#children.resetAll();
     this.#sharedViewTargetId = null;
     if (this.#sharedSessionDisplay !== null) {
       releaseSharedDisplay(this.#sharedSessionDisplay, this.#sharedSessionConnection);
@@ -213,9 +224,14 @@ export class SharedViewController {
       ((doc, openedView, callbacks) =>
         new SessionViewDisplay(doc, openedView, callbacks));
     const doc = this.#port.getDocument?.() ?? globalThis.document;
+    const spec = this.#sharedViewSpec;
+    const childTarget = spec?.kind === "target" ? { kind: "target" as const, targetId: spec.targetId }
+      : spec?.kind === "source" ? { kind: "source" as const, selection: spec.selection, nativeSessionId: spec.nativeSessionId } : undefined;
+    const childStepPort = childTarget ? this.#children.createRootPort(childTarget, spec?.kind === "source" ? spec.nativeSessionId : null) : undefined;
     let display!: SharedViewDisplayLike;
     let history: HistoryPageController | undefined;
     display = factory(doc, opened, {
+      childStepPort,
       turnStarted: turn => history?.turnStarted(turn),
       credit: (streamId, sequence) =>
         connection.sendSessionViewCredit(streamId, sequence),
@@ -251,7 +267,6 @@ export class SharedViewController {
         this.#staleSharedDisplays.clear();
       },
     });
-    const spec = this.#sharedViewSpec;
     if (!opened.page || !spec || !(display instanceof SessionViewDisplay)) return display;
     let root = display;
     let retired = false;
@@ -261,6 +276,7 @@ export class SharedViewController {
       return this.openSharedSourceView(record, spec.selection, spec.nativeSessionId, null, "explicit_refresh", page);
     };
     const controller = new HistoryPageController(doc, spec, connection, {
+      childStepPort,
       credit: (id, seq) => connection.sendSessionViewCredit(id, seq),
       detach: id => connection.detachSessionStream(id),
       reopenRequested: full => {

@@ -723,7 +723,7 @@ async fn exact_historical_schema11_preserves_fifty_one_resources_and_rejects_new
         .filter(|(name, _)| !crate::session_storage::schema::is_retired_legacy_object(name))
         .collect();
     let retained_layout: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'node_session_capacity%' AND name NOT LIKE 'sqlite_autoindex_node_session_capacity%' AND name NOT LIKE 'node_session_automatic_%' AND name NOT LIKE 'sqlite_autoindex_node_session_automatic_%' AND name NOT IN ('node_session_parents','sqlite_autoindex_node_session_parents_1') ORDER BY name",
+        "SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'node_session_capacity%' AND name NOT LIKE 'sqlite_autoindex_node_session_capacity%' AND name NOT LIKE 'node_session_automatic_%' AND name NOT LIKE 'sqlite_autoindex_node_session_automatic_%' AND name NOT IN ('node_session_parents','sqlite_autoindex_node_session_parents_1','node_imported_native_roots','sqlite_autoindex_node_imported_native_roots_1') ORDER BY name",
     ).fetch_all(storage.pool_for_test()).await.expect("old DDL unchanged");
     assert_eq!(retained_layout, expected_old_layout);
     let recovery: (i64, i64, i64) = sqlx::query_as(

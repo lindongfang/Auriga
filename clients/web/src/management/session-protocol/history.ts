@@ -27,8 +27,22 @@ function mode(value: JsonValue | undefined) {
     default: return closed(value, { kind: oneOf("locate"), fromTurn: positive, direction });
   }
 }
-export const historyShape = { required: { target, mode }, optional: { turns: historyTurns, child: nativeId } };
-export type HistoryRequest = { target: ReturnType<typeof target>; mode: ReturnType<typeof mode>; child?: string; turns?: string };
+export const historyShape = {
+  required: { target, mode },
+  optional: { turns: historyTurns, child: nativeId, parent: nativeId },
+};
+export type HistoryRequest = {
+  target: ReturnType<typeof target>;
+  mode: ReturnType<typeof mode>;
+  child?: string;
+  parent?: string;
+  turns?: string;
+};
+export function assertValidHistoryPayload(payload: Record<string, JsonValue | undefined>): void {
+  if (Object.hasOwn(payload, "parent") && !Object.hasOwn(payload, "child")) {
+    throw new SessionProtocolError("invalid_command");
+  }
+}
 export const historyOpenPage = (value: JsonValue | undefined) => closedWithOptional(value, {}, { turns: historyTurns });
 export const turnBoundary = (value: JsonValue | undefined) => closed(value, { turn: positive, firstPosition: requireSessionU64 });
 export function parseHistoryPage(value: JsonValue | undefined) {

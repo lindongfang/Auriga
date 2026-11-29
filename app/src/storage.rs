@@ -12,7 +12,7 @@ use crate::error::StorageError;
 mod native_runtime;
 mod runtime_coordinator;
 
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeMeta {

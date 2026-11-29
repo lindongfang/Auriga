@@ -17,9 +17,9 @@
 
 ### 硬约束与非目标
 
-- 以[重设计 §2.2、§4.3–§4.4、§6.3、§7.3](../../../docs/architecture/overview.md)与 `openspec/specs/` 长期规格为依据；采用新架构、不兼容旧系统。
+- 以[重设计 §2.2、§4.3–§4.4、§6.3、§7.3](../../../../docs/architecture/overview.md)与 `openspec/specs/` 长期规格为依据；采用新架构、不兼容旧系统。
 - 外部 CLI 与平台同时写同一原生会话的一致性不在承诺范围；不拷贝厂商私有会话文件，不回灌展示快照充当模型上下文。
-- 首期限定 Windows 节点 + Web，App 后续；当前处于需求与设计定义阶段，`tests/plan/tasks` 在正式启动本变更时基于真实代码树生成。
+- 首期限定 Windows 节点 + Web，App 后续；正式启动阶段已基于真实代码树补充冻结 `design.md` 与 `tests/plan/tasks` 并按双门禁执行。
 
 ### 本 change 的成功判据
 
@@ -45,8 +45,8 @@
 
 ## Impact
 
-- 依赖：基础原生身份/加载端口、[deliver-session-capacity](../archive/2026-11-19-deliver-session-capacity/proposal.md)、[deliver-session-control-takeover](../archive/2026-11-20-deliver-session-control-takeover/proposal.md) 及 [deliver-session-transcript-cache](../archive/2026-11-20-deliver-session-transcript-cache/proposal.md)，跨 change 依赖见[能力地图](../../../docs/architecture/capability-map.md)。
-- 影响范围：平台执行所有权登记、原生恢复与展示快照代际协调、容量预留与客户端控制权接线及 Web 纳管交互；具体写范围在开工阶段 `plan.md` 定义。
+- 依赖：基础原生身份/加载端口、[deliver-session-capacity](../2026-11-19-deliver-session-capacity/proposal.md)、[deliver-session-control-takeover](../2026-11-20-deliver-session-control-takeover/proposal.md) 及 [deliver-session-transcript-cache](../2026-11-20-deliver-session-transcript-cache/proposal.md)，跨 change 依赖见[能力地图](../../../../docs/architecture/capability-map.md)。
+- 影响范围：平台执行所有权与增量根登记（`app/src/storage.rs`、`app/src/session_storage/`）、原生恢复/占用检测与 V1 重放（`app/src/adapters/acp/`、`app/src/domain/native_dispatch.rs`）、纳管两阶段单飞协调与回滚（`app/src/application/`、`app/src/node/`、`app/src/node.rs`、`app/src/transcript_cache/`）、WSS 命令契约（`app/src/management_ws/`）及 Web 模块化纳管交互（`clients/web/src/`）；具体写范围见 [plan.md](plan.md)。
 
 ## Exploration
 
@@ -54,4 +54,4 @@
 - **平台纳管与客户端控制权正交分离（CT-001）**：目录 ID 保留 `native-session-import`，用于表达“节点平台将外部 CLI 创建的原生会话纳入平台执行归属管理”，与多设备之间的“单会话客户端写控制权接管（`session-control-takeover`）”明确区分。发起纳管并准备继续执行的受信客户端可一并获得主会话初始控制权；只读浏览不要求平台纳管或客户端控制权接管。
 - **混合恢复与不导入私有文件（Q-001 / TC-001）**：支持标准重放时以最新原生历史刷新独立展示快照库新代际；仅有 `session/resume` 无重放时允许纳管恢复并如实标记此前外部历史缺口，绝不读取厂商私有 `.jsonl` 文件或将缓存拼回 Prompt。
 - **主树容量协调（SR-003）**：子目标纳管遵循 `session-resource-policy` 主树归属规则，无法可靠建立主树管理时拒绝实际加载。
-- **术语与 ADR 复核**：复用 [领域术语表](../../GLOSSARY.md) 中接入来源、原生会话身份、展示快照库与会话控制权接管定义，无新增独立 ADR。
+- **术语与 ADR 复核**：复用 [领域术语表](../../../GLOSSARY.md) 中接入来源、原生会话身份、展示快照库与会话控制权接管定义，无新增独立 ADR。

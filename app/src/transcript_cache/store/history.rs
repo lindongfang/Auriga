@@ -261,6 +261,9 @@ async fn page_records(
 > {
     let projector = AcpViewProjector::for_version(version);
     let mut tools = HashSet::new();
+    let mut page_subagents = HashSet::new();
+    let mut seeded_subagents = HashSet::new();
+    let mut has_candidate_delegation = false;
     let mut records = Vec::new();
     let mut tool_updates = Vec::new();
     let mut after = start - 1;
@@ -273,18 +276,30 @@ async fn page_records(
             after = checked_ordinal(rec.ordinal)?;
             if start > 1 || end < i64::MAX {
                 let env = projector.inspect(&rec.raw);
-                if let Some(ContentIdentity::Tool(id)) = env.identity {
+                if !env.candidate_subagent_refs.is_empty() {
+                    has_candidate_delegation = true;
+                }
+                if let Some(
+                    id @ (ContentIdentity::Tool(_)
+                    | ContentIdentity::Subagent(_)
+                    | ContentIdentity::Delegation(_)),
+                ) = env.identity
+                {
+                    if matches!(&id, ContentIdentity::Subagent(_)) {
+                        page_subagents.insert((env.session.clone(), id.clone()));
+                    }
                     tools.insert((env.session, id));
                 }
             }
             records.push(rec);
         }
     }
-    // Seed an earlier tool identity in the private projector so an in-page patch
-    // retains its original anchor. The reader skips these seed records and anchors.
+    // Seed an earlier tool/subagent/delegation identity in the private projector so an in-page patch
+    // retains its original anchor, and seed earlier subagent_update frames when the page has candidate
+    // delegations so cross-page CollabAgent calls resolve to Delegation instead of degrading to Tool.
     let mut prior_tool_anchors = Vec::new();
     let mut before = 0;
-    while start > 1 && !tools.is_empty() {
+    while start > 1 && (!tools.is_empty() || has_candidate_delegation) {
         let chunk = read_chunk(tx, keys, before, start - 1).await?;
         if chunk.is_empty() {
             break;
@@ -292,14 +307,27 @@ async fn page_records(
         for rec in chunk {
             before = checked_ordinal(rec.ordinal)?;
             let env = projector.inspect(&rec.raw);
-            if let Some(ContentIdentity::Tool(id)) = env.identity
-                && tools.remove(&(env.session, id))
+            if let Some(
+                id @ (ContentIdentity::Tool(_)
+                | ContentIdentity::Subagent(_)
+                | ContentIdentity::Delegation(_)),
+            ) = env.identity
             {
-                prior_tool_anchors.push(rec);
+                let key = (env.session, id);
+                let in_tools = tools.remove(&key);
+                let is_subagent = matches!(&key.1, ContentIdentity::Subagent(_));
+                let seed_subagent =
+                    has_candidate_delegation && is_subagent && !seeded_subagents.contains(&key);
+                if in_tools || seed_subagent {
+                    if is_subagent {
+                        seeded_subagents.insert(key);
+                    }
+                    prior_tool_anchors.push(rec);
+                }
             }
         }
     }
-    while end < i64::MAX && !tools.is_empty() {
+    while end < i64::MAX && (!tools.is_empty() || has_candidate_delegation) {
         let chunk = read_chunk(tx, keys, after, i64::MAX).await?;
         if chunk.is_empty() {
             break;
@@ -307,10 +335,25 @@ async fn page_records(
         for rec in chunk {
             after = checked_ordinal(rec.ordinal)?;
             let env = projector.inspect(&rec.raw);
-            if let Some(ContentIdentity::Tool(id)) = env.identity
-                && tools.contains(&(env.session, id))
+            if let Some(
+                id @ (ContentIdentity::Tool(_)
+                | ContentIdentity::Subagent(_)
+                | ContentIdentity::Delegation(_)),
+            ) = env.identity
             {
-                tool_updates.push(rec);
+                let key = (env.session, id);
+                let in_tools = tools.contains(&key);
+                let is_subagent = matches!(&key.1, ContentIdentity::Subagent(_));
+                let future_subagent_seed = has_candidate_delegation
+                    && is_subagent
+                    && !page_subagents.contains(&key)
+                    && !seeded_subagents.contains(&key);
+                if in_tools || future_subagent_seed {
+                    if future_subagent_seed {
+                        seeded_subagents.insert(key);
+                    }
+                    tool_updates.push(rec);
+                }
             }
         }
     }

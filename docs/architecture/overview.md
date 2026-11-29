@@ -262,7 +262,7 @@ Agent 升级后的连接按 ACP 重新协商；不支持或协议错误直接报
 
 父子各自读取进度独立，嵌套按需展开，每次读取和订阅校验目标受信读取权限（不要求持有会话写控制权）。重新打开校准与原生重连重新读取原生状态并衔接仍在的实时缓存，关系和历史不可读时说明限制，不伪造完整树。
 
-关系展示与子历史分页展开分别判断能力，具体条件见 [子树规格](../../openspec/changes/deliver-agent-session-tree/specs/agent-session-tree/spec.md) 和 [分页规格](../../openspec/specs/history-navigation/spec.md)。子目标可在有效展示快照或标准全量重放上形成平台分页；关系可读不自动证明子内容可重建或轮次可证明，原生分页不是必要条件。
+关系展示与子历史分页展开分别判断能力，具体条件见 [子树规格](../../openspec/specs/agent-session-tree/spec.md) 和 [分页规格](../../openspec/specs/history-navigation/spec.md)。子目标可在有效展示快照或标准全量重放上形成平台分页；关系可读不自动证明子内容可重建或轮次可证明，原生分页不是必要条件。
 
 ### 6.3 首屏快照秒开、后台自动同步与查看激活
 

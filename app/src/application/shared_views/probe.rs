@@ -24,6 +24,8 @@ pub enum ViewTaskState {
 pub enum RawNamespace {
     Message,
     Tool,
+    Subagent,
+    Delegation,
     Unknown,
 }
 pub struct SourceInspection<S> {
@@ -271,6 +273,8 @@ impl<S: Clone + Eq + Send + Sync + 'static, R: RetainedRaw> ProbePort<S> for Sou
                 namespace: match anchor.namespace {
                     Some(1) => RawNamespace::Message,
                     Some(2) => RawNamespace::Tool,
+                    Some(3) => RawNamespace::Subagent,
+                    Some(4) => RawNamespace::Delegation,
                     _ => RawNamespace::Unknown,
                 },
                 first: anchor.first_revision,

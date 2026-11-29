@@ -75,6 +75,84 @@ impl SessionTreeRepository for SqliteNativeDispatch {
             self.finish(owned, result, deadline).await
         })
     }
+
+    fn reconcile_session_tree<'a>(
+        &'a self,
+        root: &'a NativeSessionKey,
+        edges: &'a [SessionParentProof],
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<Vec<NativeSessionKey>, DispatchError>> {
+        Box::pin(async move {
+            let mut owned = self.begin(deadline).await?;
+            let result = {
+                let connection = owned.connection()?;
+                tokio::select! {
+                    biased;
+                    () = deadline.cancelled() => Err(DispatchError::StorageUnavailable),
+                    result = tokio::time::timeout_at(deadline.deadline(), reconcile(connection, root, edges)) =>
+                        result.unwrap_or(Err(DispatchError::StorageUnavailable)),
+                }
+            };
+            self.finish(owned, result, deadline).await
+        })
+    }
+
+    fn lookup_target_by_native<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<Option<crate::domain::EntityId>, DispatchError>> {
+        Box::pin(async move {
+            let mut owned = self.begin(deadline).await?;
+            let result = {
+                let connection = owned.connection()?;
+                tokio::select! {
+                    biased;
+                    () = deadline.cancelled() => Err(DispatchError::StorageUnavailable),
+                    result = tokio::time::timeout_at(deadline.deadline(), lookup_target(connection, native)) =>
+                        result.unwrap_or(Err(DispatchError::StorageUnavailable)),
+                }
+            };
+            self.finish(owned, result, deadline).await
+        })
+    }
+
+    fn raw_session_parent<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<Option<NativeSessionKey>, DispatchError>> {
+        Box::pin(async move {
+            let mut owned = self.begin(deadline).await?;
+            let result = {
+                let connection = owned.connection()?;
+                tokio::select! {
+                    biased;
+                    () = deadline.cancelled() => Err(DispatchError::StorageUnavailable),
+                    result = tokio::time::timeout_at(deadline.deadline(), parent(connection, native)) =>
+                        result.unwrap_or(Err(DispatchError::StorageUnavailable)),
+                }
+            };
+            self.finish(owned, result, deadline).await
+        })
+    }
+}
+
+async fn lookup_target(
+    connection: &mut SqliteConnection,
+    native: &NativeSessionKey,
+) -> Result<Option<crate::domain::EntityId>, DispatchError> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT target_id FROM main.product_targets WHERE source_id=? AND native_id=?",
+    )
+    .bind(native.source().0.encode())
+    .bind(native.native_id())
+    .fetch_optional(connection)
+    .await?;
+    raw.as_deref()
+        .map(crate::domain::EntityId::decode)
+        .transpose()
+        .map_err(|_| DispatchError::CorruptState)
 }
 
 async fn members(
@@ -215,3 +293,64 @@ async fn path(
 
 #[cfg(test)]
 mod development_tests;
+
+async fn reconcile(
+    connection: &mut SqliteConnection,
+    root: &NativeSessionKey,
+    edges: &[SessionParentProof],
+) -> Result<Vec<NativeSessionKey>, DispatchError> {
+    let root_path = path(connection, root).await?;
+    if root_path.root.as_ref() != Some(root) || !root_path.ancestors.is_empty() {
+        return Err(DispatchError::SessionTreeUnverified);
+    }
+    let existing_members = members(connection, root).await?;
+    let source_id = root.source().0;
+    let source_encoded = source_id.encode();
+    let mut keep = HashSet::new();
+    for proof in edges {
+        let source = proof.source().metadata();
+        if source.source_id != source_id
+            || proof.child().source().0 != source_id
+            || proof.parent().source().0 != source_id
+            || proof.child() == proof.parent()
+            || proof.child() == root
+            || proof.sequence() == 0
+            || proof.receipt() == 0
+        {
+            return Err(DispatchError::Conflict);
+        }
+        keep.insert(proof.child().native_id().to_owned());
+    }
+    let mut removed = Vec::new();
+    for member in &existing_members {
+        if member.subject != *root && !keep.contains(member.subject.native_id()) {
+            sqlx::query(
+                "DELETE FROM main.node_session_parents WHERE source_id=? AND child_native_id=?",
+            )
+            .bind(&source_encoded)
+            .bind(member.subject.native_id())
+            .execute(&mut *connection)
+            .await?;
+            removed.push(member.subject.clone());
+        }
+    }
+    for proof in edges {
+        let source = proof.source().metadata();
+        let existing_parent = parent(connection, proof.child()).await?;
+        if let Some(existing) = existing_parent {
+            if existing == *proof.parent() {
+                continue;
+            }
+            sqlx::query(
+                "DELETE FROM main.node_session_parents WHERE source_id=? AND child_native_id=?",
+            )
+            .bind(&source_encoded)
+            .bind(proof.child().native_id())
+            .execute(&mut *connection)
+            .await?;
+        }
+        record(connection, proof).await?;
+        let _ = source;
+    }
+    Ok(removed)
+}

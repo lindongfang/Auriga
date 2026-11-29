@@ -47,6 +47,15 @@ describe("history command and view contracts", () => {
       { kind: "locate", fromTurn: "41", direction: "newer" }]) {
       const payload = { target, mode, turns: "50", child: "child" };
       expect(parseSessionCommand(command(payload)).payload).toEqual(payload);
+      const nested = { target, mode, turns: "10", child: "grandchild", parent: "child" };
+      expect(parseSessionCommand(command(nested)).payload).toEqual(nested);
+    }
+    for (const bad of [
+      { target, mode: { kind: "first" }, parent: "child" },
+      { target, mode: { kind: "first" }, child: "grandchild", parent: "" },
+      { target, mode: { kind: "first" }, child: "grandchild", parent: "bad\0parent" },
+    ]) {
+      expect(() => parseSessionCommand(command(bad))).toThrow(SessionProtocolError);
     }
     for (const turns of [0, null, "", "0", "01", "-1", "1.5", "51"]) {
       expect(() => parseSessionCommand(command({ target, turns, mode: { kind: "first" } }))).toThrow();

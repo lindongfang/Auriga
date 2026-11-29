@@ -236,6 +236,8 @@ async fn approval_schema8_upgrades_exact_seven_without_rewriting_old_definitions
         "sqlite_autoindex_node_session_automatic_release_members_1",
         "node_session_parents",
         "sqlite_autoindex_node_session_parents_1",
+        "node_imported_native_roots",
+        "sqlite_autoindex_node_imported_native_roots_1",
     ];
     let retained_old: Vec<_> = after
         .iter()

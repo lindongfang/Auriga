@@ -35,6 +35,7 @@ export interface SourceSessionPanelState {
   } | null;
   readonly openedView: SessionViewOpened | null;
   readonly staleNotice: string | null;
+  readonly nativeImportSection?: HTMLElement | null;
 }
 
 export interface SourceSessionPanelCallbacks {
@@ -59,6 +60,10 @@ export interface SourceSessionPanelCallbacks {
     nativeSessionId: string,
     button: HTMLButtonElement,
   ) => void;
+  readonly onImportDiscovered?: (
+    nativeSessionId: string,
+    button: HTMLButtonElement,
+  ) => void;
   readonly onOpenManualView: (button: HTMLButtonElement) => void;
   readonly onRefreshSourceView: (button: HTMLButtonElement) => void;
   readonly onCloseSourceView: (button: HTMLButtonElement) => void;
@@ -71,6 +76,7 @@ export interface SourceResultViewCallbacks {
   readonly rawExpanded: boolean;
   readonly onUseNextCursor: (nextCursor: string) => void;
   readonly onOpenView: (nativeSessionId: string, button: HTMLButtonElement) => void;
+  readonly onImportSession?: (nativeSessionId: string, button: HTMLButtonElement) => void;
   readonly onToggleRaw: (expanded: boolean) => void;
   readonly onRegisterInspector: (inspector: RawInspector) => void;
 }
@@ -241,6 +247,15 @@ export function sourceSessionResultView(
             callbacks.onOpenView(session.sessionId, openBtn);
           });
           card.append(openBtn);
+          if (callbacks.onImportSession !== undefined) {
+            const onImportSession = callbacks.onImportSession;
+            const importBtn = btn(owner, "显式纳管", "submit");
+            importBtn.addEventListener("click", () => {
+              importBtn.disabled = true;
+              onImportSession(session.sessionId, importBtn);
+            });
+            card.append(importBtn);
+          }
           container.append(card);
         }
       }
@@ -460,6 +475,7 @@ export function sourceSessionPanelView(
         rawExpanded: state.rawExpanded,
         onUseNextCursor: callbacks.onUseNextCursor,
         onOpenView: callbacks.onOpenDiscoveredView,
+        onImportSession: callbacks.onImportDiscovered,
         onToggleRaw: callbacks.onToggleRawResult,
         onRegisterInspector: callbacks.onRegisterInspector,
       }),
@@ -493,6 +509,9 @@ export function sourceSessionPanelView(
   });
   manualBox.append(manualLabel, manualInput, openManual);
   section.append(manualBox);
+  if (state.nativeImportSection !== undefined && state.nativeImportSection !== null) {
+    section.append(state.nativeImportSection);
+  }
 
   if (state.activeSourceView !== null) {
     const viewBanner = el(owner, "div", "session-view-state");

@@ -22,7 +22,7 @@ mod observed;
 pub use observed::*;
 #[cfg(all(test, feature = "native-dispatch-dev-fixtures"))]
 pub mod capacity_close_write_fault;
-mod reader;
+pub(super) mod reader;
 mod state;
 mod writer;
 use state::{Core, WriteCell};
@@ -360,7 +360,7 @@ pub enum Response {
     DeferredSessions(Strategy),
     ChildHistory,
     Closed { session: SessionId },
-    RemoteError { code: i64 },
+    RemoteError { code: i64, occupied: bool },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateOrigin {

@@ -273,6 +273,9 @@ where
         {
             return Err(ApprovalRejection::NecessaryStorageUnavailable.into());
         }
+        let _ = self
+            .flush_source_tree_observations(source.pre.metadata().source_id)
+            .await;
         let target = self
             .repository
             .resolve_approval_target(&slot.request, &d)

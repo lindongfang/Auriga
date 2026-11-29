@@ -111,6 +111,47 @@ impl CapacityRepository for SqliteNativeDispatch {
         })
     }
 
+    fn record_imported_native_root<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        target_id: EntityId,
+        adopted_by_client_id: EntityId,
+        adopted_at_ms: i64,
+        d: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<bool, DispatchError>> {
+        transaction!(self, d, c, {
+            record_imported_native_root_inner(
+                c,
+                native,
+                target_id,
+                adopted_by_client_id,
+                adopted_at_ms,
+            )
+            .await
+        })
+    }
+
+    fn delete_tentative_imported_root<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        target_id: EntityId,
+        d: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<(), DispatchError>> {
+        transaction!(self, d, c, {
+            delete_tentative_imported_root_inner(c, native, target_id).await
+        })
+    }
+
+    fn release_rolled_back_import_capacity<'a>(
+        &'a self,
+        record: &'a CapacityRecord,
+        d: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<(), DispatchError>> {
+        transaction!(self, d, c, {
+            release_rolled_back_import_capacity_inner(c, record).await
+        })
+    }
+
     fn reserve_capacity<'a>(
         &'a self,
         p: &'a CapacityReservation,
@@ -466,8 +507,16 @@ pub(super) async fn require_root(
     c: &mut SqliteConnection,
     native: &NativeSessionKey,
 ) -> Result<(), DispatchError> {
-    let root: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND root_verified=1)")
-        .bind(native.source().0.encode()).bind(native.native_id()).fetch_one(c).await?;
+    let source_id = native.source().0.encode();
+    let root: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND root_verified=1) OR EXISTS(SELECT 1 FROM main.node_imported_native_roots WHERE source_id=? AND native_id=?)",
+    )
+    .bind(&source_id)
+    .bind(native.native_id())
+    .bind(&source_id)
+    .bind(native.native_id())
+    .fetch_one(c)
+    .await?;
     if root != 1 {
         return Err(DispatchError::SessionTreeUnverified);
     }
@@ -598,6 +647,182 @@ pub(super) async fn release_capacity_for_operation(
     }
     sqlx::query("UPDATE main.node_session_capacity SET released=1 WHERE released=0 AND physically_closed=1 AND EXISTS(SELECT 1 FROM main.node_session_capacity_releases r WHERE r.operation_id=? AND r.reservation_id=node_session_capacity.reservation_id)")
         .bind(operation.encode()).execute(c).await.map_err(|_| RegistryError::StorageUnavailable)?;
+    Ok(())
+}
+
+async fn record_imported_native_root_inner(
+    c: &mut SqliteConnection,
+    native: &NativeSessionKey,
+    target_id: EntityId,
+    adopted_by_client_id: EntityId,
+    adopted_at_ms: i64,
+) -> Result<bool, DispatchError> {
+    let source_encoded = native.source().0.encode();
+    let target_encoded = target_id.encode();
+    let target_row =
+        sqlx::query("SELECT source_id, native_id FROM main.product_targets WHERE target_id=?")
+            .bind(&target_encoded)
+            .fetch_optional(&mut *c)
+            .await?
+            .ok_or(DispatchError::InvalidTarget)?;
+    let row_source: String = target_row.try_get("source_id")?;
+    let row_native: String = target_row.try_get("native_id")?;
+    if row_source != source_encoded || row_native != native.native_id() {
+        return Err(DispatchError::Conflict);
+    }
+    let is_child: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main.node_session_parents WHERE source_id=? AND child_native_id=?)",
+    )
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .fetch_one(&mut *c)
+    .await?;
+    if is_child != 0 {
+        return Err(DispatchError::SessionTreeUnverified);
+    }
+    let pending_create: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND create_operation IS NOT NULL AND root_verified=0)",
+    )
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .fetch_one(&mut *c)
+    .await?;
+    if pending_create != 0 {
+        return Err(DispatchError::Conflict);
+    }
+    let result = sqlx::query(
+        "INSERT OR IGNORE INTO main.node_imported_native_roots(source_id,native_id,target_id,adopted_by_client_id,adopted_at_ms) VALUES(?,?,?,?,?)",
+    )
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .bind(&target_encoded)
+    .bind(adopted_by_client_id.encode())
+    .bind(adopted_at_ms.max(0))
+    .execute(&mut *c)
+    .await?;
+    if result.rows_affected() > 0 {
+        return Ok(true);
+    }
+    let existing_target: Option<String> = sqlx::query_scalar(
+        "SELECT target_id FROM main.node_imported_native_roots WHERE source_id=? AND native_id=?",
+    )
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .fetch_optional(c)
+    .await?;
+    match existing_target {
+        Some(existing) if existing == target_encoded => Ok(false),
+        _ => Err(DispatchError::Conflict),
+    }
+}
+
+async fn delete_tentative_imported_root_inner(
+    c: &mut SqliteConnection,
+    native: &NativeSessionKey,
+    target_id: EntityId,
+) -> Result<(), DispatchError> {
+    let source_encoded = native.source().0.encode();
+    let active_capacity: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND released=0)",
+    )
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .fetch_one(&mut *c)
+    .await?;
+    if active_capacity != 0 {
+        return Err(DispatchError::ImportCleanupUnconfirmed);
+    }
+    sqlx::query(
+        "DELETE FROM main.node_imported_native_roots WHERE source_id=? AND native_id=? AND target_id=?",
+    )
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .bind(target_id.encode())
+    .execute(c)
+    .await?;
+    Ok(())
+}
+
+async fn release_rolled_back_import_capacity_inner(
+    c: &mut SqliteConnection,
+    record: &CapacityRecord,
+) -> Result<(), DispatchError> {
+    let Some(native) = &record.native else {
+        return Err(DispatchError::Conflict);
+    };
+    if native.source().0 != record.source {
+        return Err(DispatchError::Conflict);
+    }
+    let row = sqlx::query(
+        "SELECT source_id,native_id,instance_id,runtime_epoch,create_operation,root_verified,physically_closed,released FROM main.node_session_capacity WHERE reservation_id=?",
+    )
+    .bind(record.id.encode())
+    .fetch_optional(&mut *c)
+    .await?
+    .ok_or(DispatchError::Conflict)?;
+    let source_encoded: String = row.try_get("source_id")?;
+    let native_id: Option<String> = row.try_get("native_id")?;
+    let instance_encoded: String = row.try_get("instance_id")?;
+    let runtime_encoded: String = row.try_get("runtime_epoch")?;
+    let create_op: Option<String> = row.try_get("create_operation")?;
+    let root_verified: i64 = row.try_get("root_verified")?;
+    let physically_closed: i64 = row.try_get("physically_closed")?;
+    let released: i64 = row.try_get("released")?;
+    if source_encoded != record.source.encode()
+        || native_id.as_deref() != Some(native.native_id())
+        || instance_encoded != record.instance.encode()
+        || runtime_encoded != record.runtime.0.encode()
+        || create_op.is_some()
+        || root_verified != 0
+    {
+        return Err(DispatchError::Conflict);
+    }
+    if released != 0 {
+        return if physically_closed != 0 {
+            Ok(())
+        } else {
+            Err(DispatchError::Conflict)
+        };
+    }
+    if physically_closed == 0 {
+        return Err(DispatchError::ImportCleanupUnconfirmed);
+    }
+    let live_bindings: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM main.node_native_resource_bindings b
+            JOIN main.product_targets t ON t.target_id = b.target_id
+            WHERE t.source_id=? AND t.native_id=?
+              AND b.instance_id=? AND b.runtime_epoch=?
+              AND b.lifecycle!='released'
+        ) OR EXISTS(
+            SELECT 1 FROM main.product_resources r
+            JOIN main.product_targets t ON t.target_id = r.target_id
+            WHERE t.source_id=? AND t.native_id=?
+              AND r.state!='released'
+        )",
+    )
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .bind(&instance_encoded)
+    .bind(&runtime_encoded)
+    .bind(&source_encoded)
+    .bind(native.native_id())
+    .fetch_one(&mut *c)
+    .await?;
+    if live_bindings != 0 {
+        return Err(DispatchError::ImportCleanupUnconfirmed);
+    }
+    let updated = sqlx::query(
+        "UPDATE main.node_session_capacity SET released=1 WHERE reservation_id=? AND instance_id=? AND runtime_epoch=? AND physically_closed=1 AND released=0",
+    )
+    .bind(record.id.encode())
+    .bind(&instance_encoded)
+    .bind(&runtime_encoded)
+    .execute(c)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(DispatchError::ImportCleanupUnconfirmed);
+    }
     Ok(())
 }
 

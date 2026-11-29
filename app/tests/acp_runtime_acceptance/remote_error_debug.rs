@@ -19,7 +19,7 @@ async fn rt17_remote_error_numeric_code_stays_public_but_is_not_debug_output() {
         let Incoming::Response { response, .. } = received.incoming() else {
             panic!()
         };
-        assert!(matches!(response,Response::RemoteError{code}if *code==canary));
+        assert!(matches!(response,Response::RemoteError{code,..}if *code==canary));
         assert_eq!(received.raw().bytes(), wire);
         let expected_private = canary.to_string();
         for (kind, formatted) in [

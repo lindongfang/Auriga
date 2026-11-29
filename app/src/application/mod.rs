@@ -7,6 +7,7 @@ pub(crate) mod document_source;
 pub(crate) mod document_transfer;
 
 pub mod approval_owner;
+pub mod import_session;
 pub mod native_catalog;
 pub mod native_dispatch;
 #[cfg(test)]

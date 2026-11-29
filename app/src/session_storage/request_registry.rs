@@ -401,10 +401,13 @@ async fn resolve_control_root_inner(
                     .map_err(|_| RegistryError::CorruptState)
             })
             .transpose()?;
+        let current_source = current.source().0.encode();
         let verified_root: i64 = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND root_verified=1)",
+            "SELECT EXISTS(SELECT 1 FROM main.node_session_capacity WHERE source_id=? AND native_id=? AND root_verified=1) OR EXISTS(SELECT 1 FROM main.node_imported_native_roots WHERE source_id=? AND native_id=?)",
         )
-        .bind(current.source().0.encode())
+        .bind(&current_source)
+        .bind(current.native_id())
+        .bind(&current_source)
         .bind(current.native_id())
         .fetch_one(&mut *connection)
         .await?;

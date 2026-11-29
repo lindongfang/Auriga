@@ -77,12 +77,17 @@ pub(super) async fn validate(c: &mut SqliteConnection, current: i64) -> Result<(
             return Err(StorageError::UnrecognizedSchema);
         }
     }
-    validate_records(c).await
+    validate_records(c, current).await
 }
 
-async fn validate_records(c: &mut SqliteConnection) -> Result<(), StorageError> {
-    let invalid: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.node_session_automatic_releases o JOIN main.node_session_capacity a ON a.reservation_id=o.anchor_reservation WHERE a.native_id IS NULL OR NOT EXISTS(SELECT 1 FROM main.node_session_capacity r WHERE r.source_id=a.source_id AND r.native_id=a.native_id AND r.root_verified=1) OR NOT EXISTS(SELECT 1 FROM main.node_session_automatic_release_members m WHERE m.operation_id=o.operation_id AND m.reservation_id=o.anchor_reservation)) OR EXISTS(SELECT 1 FROM main.node_session_automatic_release_members m JOIN main.node_session_automatic_releases o ON o.operation_id=m.operation_id JOIN main.node_session_capacity a ON a.reservation_id=o.anchor_reservation JOIN main.node_session_capacity c ON c.reservation_id=m.reservation_id WHERE c.source_id!=a.source_id OR c.native_id IS NOT a.native_id OR c.instance_id!=a.instance_id OR c.runtime_epoch!=a.runtime_epoch OR (o.phase='finished' AND (c.physically_closed!=1 OR c.released!=1)))")
-        .fetch_one(&mut *c).await?;
+async fn validate_records(c: &mut SqliteConnection, current: i64) -> Result<(), StorageError> {
+    let invalid: i64 = if current >= 16 {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.node_session_automatic_releases o JOIN main.node_session_capacity a ON a.reservation_id=o.anchor_reservation WHERE a.native_id IS NULL OR (NOT EXISTS(SELECT 1 FROM main.node_session_capacity r WHERE r.source_id=a.source_id AND r.native_id=a.native_id AND r.root_verified=1) AND NOT EXISTS(SELECT 1 FROM main.node_imported_native_roots ir WHERE ir.source_id=a.source_id AND ir.native_id=a.native_id)) OR NOT EXISTS(SELECT 1 FROM main.node_session_automatic_release_members m WHERE m.operation_id=o.operation_id AND m.reservation_id=o.anchor_reservation)) OR EXISTS(SELECT 1 FROM main.node_session_automatic_release_members m JOIN main.node_session_automatic_releases o ON o.operation_id=m.operation_id JOIN main.node_session_capacity a ON a.reservation_id=o.anchor_reservation JOIN main.node_session_capacity c ON c.reservation_id=m.reservation_id WHERE c.source_id!=a.source_id OR c.native_id IS NOT a.native_id OR c.instance_id!=a.instance_id OR c.runtime_epoch!=a.runtime_epoch OR (o.phase='finished' AND (c.physically_closed!=1 OR c.released!=1)))")
+            .fetch_one(&mut *c).await?
+    } else {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM main.node_session_automatic_releases o JOIN main.node_session_capacity a ON a.reservation_id=o.anchor_reservation WHERE a.native_id IS NULL OR NOT EXISTS(SELECT 1 FROM main.node_session_capacity r WHERE r.source_id=a.source_id AND r.native_id=a.native_id AND r.root_verified=1) OR NOT EXISTS(SELECT 1 FROM main.node_session_automatic_release_members m WHERE m.operation_id=o.operation_id AND m.reservation_id=o.anchor_reservation)) OR EXISTS(SELECT 1 FROM main.node_session_automatic_release_members m JOIN main.node_session_automatic_releases o ON o.operation_id=m.operation_id JOIN main.node_session_capacity a ON a.reservation_id=o.anchor_reservation JOIN main.node_session_capacity c ON c.reservation_id=m.reservation_id WHERE c.source_id!=a.source_id OR c.native_id IS NOT a.native_id OR c.instance_id!=a.instance_id OR c.runtime_epoch!=a.runtime_epoch OR (o.phase='finished' AND (c.physically_closed!=1 OR c.released!=1)))")
+            .fetch_one(&mut *c).await?
+    };
     if invalid != 0 {
         return Err(StorageError::UnrecognizedSchema);
     }

@@ -40,8 +40,8 @@ pub enum SourceReadCapability<P: crate::application::native_dispatch::NativeAppr
     ChildAutoDelivered(ChildReadCapability<P>),
 }
 pub struct ChildReadCapability<P: crate::application::native_dispatch::NativeApprovalPort> {
-    view_subject: super::NativeSessionKey,
-    owner_resource: Arc<SourceReadCapability<P>>,
+    pub(super) view_subject: super::NativeSessionKey,
+    pub(super) owner_resource: Arc<SourceReadCapability<P>>,
 }
 pub struct RootReadCapability<P: crate::application::native_dispatch::NativeApprovalPort> {
     pub(super) kind: ReadTargetKind,
@@ -167,6 +167,9 @@ impl<P: crate::application::native_dispatch::NativeApprovalPort> SourceReadCapab
             {
                 Ok(ReadActivationSnapshot::Ready)
             }
+            Some(LifecycleResponseValue::Error { occupied: true, .. }) => Ok(
+                ReadActivationSnapshot::Failed(DispatchError::ExternalSessionOccupied),
+            ),
             Some(_) => Ok(ReadActivationSnapshot::Failed(
                 DispatchError::ProtocolRejected,
             )),
@@ -339,7 +342,12 @@ where
         parent: &super::NativeSessionKey,
         child: &str,
         root: Option<&super::NativeSessionKey>,
+        explicit_parent: Option<&str>,
     ) -> Result<super::NativeSessionKey, DispatchError> {
+        let _ = self
+            .core
+            .flush_source_tree_observations(parent.source().0)
+            .await;
         let key = super::NativeSessionKey::from_config(Some(parent.source().0), child)
             .map_err(|_| DispatchError::SessionTreeUnverified)?;
         let path = self
@@ -350,10 +358,25 @@ where
         if path.subject != key
             || !path.ancestors.contains(parent)
             || root.is_some_and(|root| path.root.as_ref() != Some(root))
+            || explicit_parent.is_some_and(|explicit| {
+                path.ancestors
+                    .first()
+                    .map(super::NativeSessionKey::native_id)
+                    != Some(explicit)
+            })
         {
             return Err(DispatchError::SessionTreeUnverified);
         }
         Ok(key)
+    }
+    pub(crate) async fn reconcile_replayed_tree(
+        &self,
+        root: &super::NativeSessionKey,
+        observed_edges: &[(super::NativeSessionKey, super::NativeSessionKey)],
+    ) -> Result<Vec<super::NativeSessionKey>, DispatchError> {
+        self.core
+            .reconcile_replayed_tree(root, observed_edges)
+            .await
     }
     #[must_use]
     pub(crate) fn is_session_slot_active(&self, key: &super::NativeSessionKey) -> bool {

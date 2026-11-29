@@ -190,6 +190,9 @@ const fn release_error_code(error: crate::node::NativeReleaseError) -> &'static 
             crate::domain::native_dispatch::DispatchError::SessionTreeUnverified => {
                 "session_tree_unverified"
             }
+            crate::domain::native_dispatch::DispatchError::ExternalSessionOccupied => {
+                "external_session_occupied"
+            }
             crate::domain::native_dispatch::DispatchError::NodeStopping
             | crate::domain::native_dispatch::DispatchError::Stopped => "node_stopping",
             crate::domain::native_dispatch::DispatchError::InvalidTarget
@@ -558,10 +561,15 @@ const fn view_error_code(error: crate::domain::shared_view::ViewError) -> &'stat
 const fn native_view_error_code(
     error: crate::domain::native_dispatch::DispatchError,
 ) -> &'static str {
-    use crate::domain::native_dispatch::DispatchError;
+    use crate::domain::native_dispatch::{DispatchError, NativeProtocolFailure};
     match error {
         DispatchError::SessionCapacityFull => "session_capacity_full",
         DispatchError::SessionTreeUnverified => "session_tree_unverified",
+        DispatchError::ExternalSessionOccupied => "external_session_occupied",
+        DispatchError::ImportCleanupUnconfirmed => "import_cleanup_unconfirmed",
+        DispatchError::ProtocolFault(NativeProtocolFailure::ExternalSessionOccupied) => {
+            "external_session_occupied"
+        }
         DispatchError::ProtocolFault(_)
         | DispatchError::ProtocolUnavailable
         | DispatchError::ProtocolRejected => "protocol_failure",
@@ -826,6 +834,11 @@ const fn source_failure_code(
         SourceSessionFailure::Native(dispatch) => match dispatch {
             DispatchError::SessionCapacityFull => "session_capacity_full",
             DispatchError::SessionTreeUnverified => "session_tree_unverified",
+            DispatchError::ExternalSessionOccupied => "external_session_occupied",
+            DispatchError::ImportCleanupUnconfirmed => "import_cleanup_unconfirmed",
+            DispatchError::ProtocolFault(NativeProtocolFailure::ExternalSessionOccupied) => {
+                "external_session_occupied"
+            }
             DispatchError::ProtocolFault(NativeProtocolFailure::UnsupportedCapability) => {
                 "unsupported_capability"
             }
@@ -2595,6 +2608,7 @@ pub(super) fn start(
                             mode: HistoryMode::First {},
                             turns: page.turns,
                             child: None,
+                            parent: None,
                         },
                         Some(read_reason(*reason)),
                     ),
@@ -2612,6 +2626,7 @@ pub(super) fn start(
                             mode: HistoryMode::First {},
                             turns: page.turns,
                             child: None,
+                            parent: None,
                         },
                         Some(read_reason(*reason)),
                     ),
@@ -2791,6 +2806,104 @@ pub(super) fn start(
                             announce,
                         ),
                         Err(error) => view_failure(&state, &actor, request, error).await,
+                    }
+                }));
+                return None;
+            }
+            SessionAction::SessionImport {
+                selection,
+                native_session_id,
+                take_control,
+            } => {
+                let Some(services) = state.session_services.get().cloned() else {
+                    return Some(CommandOutcome::Result(management_error(
+                        request,
+                        "product_not_ready",
+                    )));
+                };
+                let selection = match build_source_selection(selection) {
+                    Ok(selection) => selection,
+                    Err(_) => {
+                        return Some(CommandOutcome::Result(management_error(
+                            request,
+                            "invalid_selection",
+                        )));
+                    }
+                };
+                let native_session_id = native_session_id.clone();
+                let take_control = *take_control;
+                let state = state.clone();
+                let actor = actor.clone();
+                pending.push(Box::pin(async move {
+                    use crate::application::import_session::SessionImportError;
+                    match services
+                        .import_session()
+                        .import(&actor, selection, native_session_id, take_control)
+                        .await
+                    {
+                        Ok(outcome) => {
+                            let body = serde_json::json!({
+                                "targetId": outcome.target_id.encode(),
+                                "rootTargetId": outcome.root_target_id.encode(),
+                                "sourceId": outcome.source_id.encode(),
+                                "nativeSessionId": outcome.native_session_id,
+                                "isChild": outcome.is_child,
+                                "parentTargetId": outcome.parent_target_id.map(crate::domain::EntityId::encode),
+                                "loadState": outcome.load_state.as_wire_str(),
+                                "syncOutcome": outcome.sync_outcome.as_wire_str(),
+                                "historyGap": outcome.history_gap,
+                                "concurrencyAdvisory": outcome.concurrency_advisory.as_wire_str(),
+                                "singleflightJoined": outcome.singleflight_joined,
+                                "control": control_snapshot_json(&outcome.control),
+                            });
+                            CommandOutcome::Result(management_success(request, &body))
+                        }
+                        Err(SessionImportError::InvalidActor) => {
+                            let code = match still_valid(&state, &actor).await {
+                                Ok(false) => {
+                                    return CommandOutcome::Close(close(CLOSE_REVOKED, "revoked"));
+                                }
+                                Err(()) => {
+                                    return CommandOutcome::Close(close(
+                                        CLOSE_INTERNAL,
+                                        "storage unavailable",
+                                    ));
+                                }
+                                Ok(true) => "invalid_client",
+                            };
+                            CommandOutcome::Result(management_error(request, code))
+                        }
+                        Err(error) => {
+                            let code = match error {
+                                SessionImportError::InvalidActor => "invalid_client",
+                                SessionImportError::InvalidSelection => "invalid_selection",
+                                SessionImportError::PureMemoryUnimportable => {
+                                    "pure_memory_unimportable"
+                                }
+                                SessionImportError::ExternalSessionOccupied => {
+                                    "external_session_occupied"
+                                }
+                                SessionImportError::ImportCleanupUnconfirmed => {
+                                    "import_cleanup_unconfirmed"
+                                }
+                                SessionImportError::SessionTreeUnverified => {
+                                    "session_tree_unverified"
+                                }
+                                SessionImportError::SessionCapacityFull => "session_capacity_full",
+                                SessionImportError::UnsupportedCapability => {
+                                    "unsupported_capability"
+                                }
+                                SessionImportError::RequestConflict => "request_conflict",
+                                SessionImportError::ProtocolFailure => "protocol_failure",
+                                SessionImportError::StorageUnavailable => {
+                                    "necessary_storage_unavailable"
+                                }
+                                SessionImportError::CommitUnconfirmed => "commit_unconfirmed",
+                                SessionImportError::ReadFailed => "read_failed",
+                                SessionImportError::NodeStopping => "node_stopping",
+                            };
+                            CommandOutcome::Result(management_error(request, code))
+                        }
                     }
                 }));
                 return None;

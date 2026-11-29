@@ -3,6 +3,13 @@ import { ViewContentStore, type FieldMaterial, type RawValue } from "./content-s
 import { PROJECTION_FIELDS, type ProjectedItem } from "./projection";
 import { buildRawIndex, visibleRawText, type RawIndex } from "./raw-inspector-data";
 import { createRawInspector, type RawInspector } from "./raw-inspector";
+import {
+  extractChildStepDescriptor,
+  formatSubagentStatusText,
+  hasUnverifiedChildHint,
+  type TimelineChildStepHandle,
+  type TimelineChildStepPort,
+} from "./subagent-step";
 import type { RawJsonDocument } from "./raw-json";
 
 export interface StructuredTimeline {
@@ -30,6 +37,7 @@ interface Card {
   readonly choose: HTMLButtonElement;
   readonly rawNotice: HTMLParagraphElement;
   readonly rawHost: HTMLDivElement;
+  readonly treeSlot: HTMLDivElement;
   readonly listeners: AbortController;
   item: ProjectedItem;
   bodyKey: string;
@@ -37,13 +45,17 @@ interface Card {
   latest: RawJsonDocument | null;
   inspector: RawInspector | null;
   opened: RawJsonDocument | null;
+  childHandle: TimelineChildStepHandle | null;
 }
 
 const STATUS = [
   ["pending", "等待中"], ["in_progress", "执行中"], ["completed", "已完成"],
   ["failed", "失败"], ["cancelled", "已取消"],
 ] as const;
-const KIND = { tool: "工具调用", message: "消息", state: "状态记录", unknownStructured: "未解析条目" } as const;
+const KIND = {
+  tool: "工具调用", message: "消息", state: "状态记录",
+  unknownStructured: "未解析条目", subagent: "子会话", delegation: "协作委派",
+} as const;
 let controlId = 0n;
 
 function visibleText(value: string): string {
@@ -136,8 +148,16 @@ class Timeline {
   #disposed = false;
 
   readonly #includes: (position: bigint) => boolean;
-  constructor(owner: Document, store: ViewContentStore, segment: string, includes: (position: bigint) => boolean) {
+  readonly #childStepPort: TimelineChildStepPort | undefined;
+  constructor(
+    owner: Document,
+    store: ViewContentStore,
+    segment: string,
+    includes: (position: bigint) => boolean,
+    childStepPort?: TimelineChildStepPort,
+  ) {
     this.#includes = includes;
+    this.#childStepPort = childStepPort;
     this.#owner = owner;
     this.#store = store;
     this.#segment = segment;
@@ -194,6 +214,7 @@ class Timeline {
       rawHost.id = `acp-timeline-raw-${++controlId}`;
       const rawNotice = this.node("p", "acp-timeline__notice");
       rawNotice.hidden = true;
+      const treeSlot = this.node("div", "acp-timeline__tree-slot");
       const select = this.node("select", "acp-timeline__select");
       select.setAttribute("aria-label", "原始记录");
       let card: Card;
@@ -209,10 +230,10 @@ class Timeline {
         if (selected !== undefined) this.openRaw(card, selected.document, true);
       });
       toolbar.append(toggle, select, choose, update);
-      element.append(header, body, error, toolbar, rawNotice, rawHost);
+      element.append(header, body, error, toolbar, rawNotice, rawHost, treeSlot);
       card = { element, heading, status, body, error, toggle, select, choose, update,
-        rawNotice, rawHost, listeners, item, bodyKey: "", documents: new Map(), latest: null,
-        inspector: null, opened: null };
+        rawNotice, rawHost, treeSlot, listeners, item, bodyKey: "", documents: new Map(), latest: null,
+        inspector: null, opened: null, childHandle: null };
       return card;
     } catch (error: unknown) { listeners.abort(); throw error; }
   }
@@ -288,7 +309,9 @@ class Timeline {
     }
     const label = string(title.primary?.value ?? null);
     const heading = label === null ? KIND[item.kind] : visibleText(label);
-    const state = item.kind === "tool" ? statusText(status) : "";
+    const hasState = item.kind === "tool" || item.kind === "subagent" || item.kind === "delegation";
+    const state = item.kind === "tool" ? statusText(status)
+      : hasState ? formatSubagentStatusText(status) : "";
     const documents = new Map<string, SourceDocument>();
     const latest = this.#store.rawDocument(item);
     if (latest !== null) documents.set(item.rawRecordId.toString(), { document: latest, label: "当前原始记录" });
@@ -317,8 +340,8 @@ class Timeline {
     const changed = item.kind === "tool" && card.status.textContent !== state ? `${heading}：${state}` : null;
     card.heading.textContent = heading;
     card.status.textContent = state;
-    card.status.hidden = item.kind !== "tool";
-    card.status.dataset.state = item.kind === "tool" ? state : "";
+    card.status.hidden = !hasState;
+    card.status.dataset.state = hasState ? state : "";
     if (body !== null) { card.body.replaceChildren(body); card.bodyKey = bodyKey; }
     card.documents = documents;
     card.latest = latest;
@@ -335,7 +358,35 @@ class Timeline {
       ? "正在查看选定的原始内容。当前完整记录尚未收到。"
       : "正在查看先前或所选的原始记录，可显式切换到当前记录。";
     card.error.hidden = true;
+    this.syncTreeSlot(card, item);
     return changed;
+  }
+
+  private syncTreeSlot(card: Card, item: ProjectedItem): void {
+    if (this.#owner === null || this.#store === null) return;
+    if ((item.kind === "subagent" || item.kind === "delegation") && this.#childStepPort !== undefined) {
+      const descriptor = extractChildStepDescriptor(this.#store, item, this.#segment);
+      if (descriptor !== null && descriptor.childSessionIds.length > 0) {
+        if (card.childHandle !== null) { card.childHandle.update(descriptor); return; }
+        const handle = this.#childStepPort.mountStep(this.#owner, descriptor);
+        card.childHandle = handle;
+        card.treeSlot.replaceChildren(handle.element);
+        return;
+      }
+      card.childHandle?.dispose(); card.childHandle = null;
+      const boundary = this.node("p", "acp-timeline__notice acp-timeline__tree-boundary");
+      boundary.textContent = "尚未关联可验证的子会话标识，保持步骤展示。";
+      card.treeSlot.replaceChildren(boundary);
+      return;
+    }
+    card.childHandle?.dispose(); card.childHandle = null;
+    if (item.kind === "tool" && hasUnverifiedChildHint(this.#store, item)) {
+      const boundary = this.node("p", "acp-timeline__notice acp-timeline__tree-boundary");
+      boundary.textContent = "未建立可验证的子会话归属，仅作为普通工具调用展示。";
+      card.treeSlot.replaceChildren(boundary);
+    } else {
+      card.treeSlot.replaceChildren();
+    }
   }
 
   private openRaw(card: Card, document: RawJsonDocument, explicit: boolean): void {
@@ -455,6 +506,8 @@ class Timeline {
         if (!claimed.has(old)) {
           old.listeners.abort();
           old.inspector?.dispose();
+          old.childHandle?.dispose();
+          old.childHandle = null;
           old.element.remove();
         }
       }
@@ -506,7 +559,12 @@ class Timeline {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    for (const card of this.#cards.values()) { card.listeners.abort(); card.inspector?.dispose(); }
+    for (const card of this.#cards.values()) {
+      card.listeners.abort();
+      card.inspector?.dispose();
+      card.childHandle?.dispose();
+      card.childHandle = null;
+    }
     this.#cards.clear();
     this.#store = null;
     this.#owner = null;
@@ -515,10 +573,16 @@ class Timeline {
   }
 }
 
-export function createStructuredTimeline(owner: Document, store: ViewContentStore, segmentId: string, includes = (_position: bigint) => true): StructuredTimeline {
+export function createStructuredTimeline(
+  owner: Document,
+  store: ViewContentStore,
+  segmentId: string,
+  includes = (_position: bigint) => true,
+  childStepPort?: TimelineChildStepPort,
+): StructuredTimeline {
   let timeline: Timeline | null = null;
   try {
-    timeline = new Timeline(owner, store, segmentId, includes);
+    timeline = new Timeline(owner, store, segmentId, includes, childStepPort);
     timeline.refresh();
     const instance = timeline;
     return Object.freeze({

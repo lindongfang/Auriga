@@ -27,6 +27,11 @@ pub mod child_history;
 mod replay;
 pub use replay::admit_replay_capacity;
 
+pub struct ReplayedTreeFrames {
+    pub child_replays: Vec<(NativeSessionKey, Vec<(u64, super::RawMessage)>)>,
+    pub observed_edges: Vec<(NativeSessionKey, NativeSessionKey)>,
+}
+
 pub trait AcpTranscriptTap: Send + Sync + 'static {
     fn on_source_capabilities(
         &self,
@@ -48,6 +53,7 @@ pub trait AcpTranscriptTap: Send + Sync + 'static {
         version: super::Version,
         profile: crate::transcript_cache::CapabilityProfile,
         frames: Vec<(u64, super::RawMessage)>,
+        tree: Option<ReplayedTreeFrames>,
     );
     fn on_replay_remote_missing(&self, key: &NativeSessionKey);
 }
@@ -385,10 +391,10 @@ impl AcpSourceViews {
         let reads = self.reads.get().ok_or(ViewError::CaptureUnavailable)?;
         let request = reads.request(target, ReadReason::ExplicitRefresh)?;
         let mut updates = request.subscribe();
-        loop {
+        let expected_read = loop {
             let meta = updates.borrow().clone();
             match meta.read_mode() {
-                ReadMode::ReplayComplete => return Ok(()),
+                ReadMode::ReplayComplete => break meta.read_epoch(),
                 ReadMode::ReplayIncomplete => {
                     return Err(meta.failure().unwrap_or(ViewError::ReadFailure));
                 }
@@ -401,6 +407,42 @@ impl AcpSourceViews {
                 .changed()
                 .await
                 .map_err(|_| ViewError::SourceReleased)?;
+        };
+        let views = self.views()?;
+        loop {
+            let changed = views.core.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if views.core.probe.is_sealed() {
+                return Err(ViewError::SourceReleased);
+            }
+            if let Some(publication) = views.core.target_publication(target)?.upgrade() {
+                let failure = *publication
+                    .candidate_failure
+                    .read()
+                    .map_err(|_| ViewError::ReadFailure)?;
+                if let Some((failed_read, error)) = failure
+                    && Some(failed_read) == expected_read
+                {
+                    return Err(error);
+                }
+                let current = publication
+                    .current
+                    .read()
+                    .map_err(|_| ViewError::ReadFailure)?;
+                let snapshot = current
+                    .snapshot
+                    .read()
+                    .map_err(|_| ViewError::ReadFailure)?;
+                let descriptor = snapshot.descriptor;
+                if snapshot.principal_replay_complete()
+                    && (descriptor.read_epoch() == expected_read
+                        || request.confirms_view(descriptor.view_epoch()))
+                {
+                    return Ok(());
+                }
+            }
+            changed.await;
         }
     }
     pub(crate) fn reader(

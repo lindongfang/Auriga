@@ -37,6 +37,7 @@ pub(super) struct BoundHistory {
     pub key: NativeSessionKey,
     pub tc: Arc<TranscriptCacheCoordinator>,
     pub metadata: Value,
+    pub live_tail: bool,
     replacement: Option<tokio::sync::watch::Receiver<bool>>,
 }
 #[derive(Clone)]
@@ -67,7 +68,10 @@ impl HistoryRequest {
     fn scope(&self, direction: Direction) -> CursorScope {
         CursorScope {
             direction,
-            target: self.input.target.fingerprint(self.input.child.as_deref()),
+            target: self
+                .input
+                .target
+                .fingerprint_with_parent(self.input.child.as_deref(), self.input.parent.as_deref()),
             size: self.input.turns.unwrap_or_default(),
         }
     }
@@ -179,6 +183,7 @@ impl NodeNativeViewsService {
                 client,
                 reason,
                 request.input.child.as_deref(),
+                request.input.parent.as_deref(),
                 None,
             )
             .await?;
@@ -195,71 +200,112 @@ impl NodeNativeViewsService {
             target: target.clone(),
         };
         let live = admission.try_open_live_socket(&key).await?;
-        if live.is_some() {
+        let prefer_live_child = request.input.child.is_some()
+            && request.open.is_none()
+            && !request.requires_native_replay(tc, &key)
+            && live
+                .as_ref()
+                .is_some_and(|candidate| candidate.is_loaded && candidate.has_live_frames);
+        if live
+            .as_ref()
+            .is_some_and(|candidate| request.input.child.is_none() || candidate.has_live_frames)
+        {
             let _ = tc.store().writer().flush().await;
         }
-        if (request.open.is_none() || live.is_none())
+        if ((request.open.is_none() && !prefer_live_child) || live.is_none())
             && let Some(page) = cached.page(&request).await?
         {
             return cached.open(request, page, "transcript_cache").await;
         }
-        let (read, source) = if let Some(live) = live.filter(|candidate| {
+        let (read, source) = self
+            .open_live_or_replay(
+                admission, client, &cached, &parent, &key, tc, reason, &request, live,
+            )
+            .await?;
+        match read {
+            LiveOrCached::Live(read) => request.select_live(client, read, &key, tc, source).await,
+            LiveOrCached::Cached(read) => Ok(read),
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Coordinates socket admission, live opening, replay fallback, and child query"
+    )]
+    async fn open_live_or_replay(
+        &self,
+        admission: &Arc<dyn SocketNativeViewAdmission>,
+        client: &SocketViewClient,
+        cached: &CachedHistory<'_>,
+        parent: &NativeSessionKey,
+        key: &NativeSessionKey,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        reason: ReadReason,
+        request: &HistoryRequest,
+        live: Option<super::LiveViewCandidate<super::AcpSocketReadService>>,
+    ) -> Result<(LiveOrCached, &'static str), HistoryError> {
+        if let Some(live) = live.filter(|candidate| {
             (candidate.is_loaded || candidate.replay_complete)
-                && !request.requires_native_replay(tc, &key)
+                && !request.requires_native_replay(tc, key)
         }) {
-            let read = live.reader.open_current(client, &key).await?;
-            (
-                NativeSocketViewRead {
+            let read = live.reader.open_current(client, key).await?;
+            return Ok((
+                LiveOrCached::Live(NativeSocketViewRead {
                     read,
                     reader: live.reader,
                     history: None,
                     backing: SocketReadBacking::Live(Some(tc.live_status(
-                        &key,
+                        key,
                         live.hybrid_preloaded,
                         live.replay_complete,
                     ))),
-                },
+                }),
                 "live",
+            ));
+        }
+        request.require_replayable_mode()?;
+        if !admission.history_replay_allowed(parent)? || !admission.history_replay_allowed(key)? {
+            return Err(ViewError::InvalidStage.into());
+        }
+        let admitted = cached
+            .target
+            .clone()
+            .admit(
+                admission.as_ref(),
+                client,
+                reason,
+                key,
+                request.input.child.as_deref(),
             )
-        } else {
-            request.require_replayable_mode()?;
-            if !admission.history_replay_allowed(&parent)?
-                || !admission.history_replay_allowed(&key)?
+            .await?;
+        let cap = admitted.capability.clone();
+        let replay = self
+            .finish_history_replay(
+                client,
+                admitted,
+                reason,
+                key,
+                tc,
+                request.input.child.is_some(),
+            )
+            .await;
+        match replay {
+            Err(HistoryError::View(ViewError::UnsupportedCapability))
+                if request.input.child.is_some() =>
             {
-                return Err(ViewError::InvalidStage.into());
+                let cached_read = cached
+                    .query_child_ref(request, parent.clone(), cap, reason)
+                    .await?;
+                Ok((LiveOrCached::Cached(cached_read), "replay"))
             }
-            let admitted = target
-                .admit(
-                    admission.as_ref(),
-                    client,
-                    reason,
-                    &key,
-                    request.input.child.as_deref(),
-                )
-                .await?;
-            let cap = admitted.capability.clone();
-            let replay = self
-                .finish_history_replay(
-                    client,
-                    admitted,
-                    reason,
-                    &key,
-                    tc,
-                    request.input.child.is_some(),
-                )
-                .await;
-            let read = match replay {
-                Err(HistoryError::View(ViewError::UnsupportedCapability))
-                    if request.input.child.is_some() =>
-                {
-                    return cached.query_child(request, parent, cap, reason).await;
-                }
-                other => other?,
-            };
-            (read, "replay")
-        };
-        request.select_live(client, read, &key, tc, source).await
+            other => Ok((LiveOrCached::Live(other?), "replay")),
+        }
     }
+}
+
+enum LiveOrCached {
+    Live(NativeSocketViewRead),
+    Cached(NativeSocketViewRead),
 }
 impl NodeNativeViewsService {
     async fn finish_history_replay(
@@ -295,16 +341,26 @@ impl NodeNativeViewsService {
                 return Err(ViewError::UnsupportedCapability.into());
             }
         } else {
-            let progress = read.original_progress(client).await?;
-            if !matches!(
-                progress,
+            let progress = read.wait_original_progress(client).await?;
+            match progress {
                 OriginalReadProgress::Complete { epoch, .. }
-                    | OriginalReadProgress::ConfirmedCurrent { epoch, .. }
-                    if epoch == read.descriptor().view_epoch()
-            ) {
-                let next = read.rebind_original(client).await?;
-                let _ = read.release();
-                read = next;
+                | OriginalReadProgress::ConfirmedCurrent { epoch, .. }
+                    if epoch == read.descriptor().view_epoch() => {}
+                OriginalReadProgress::Complete { .. } => {
+                    let next = read.rebind_original(client).await?;
+                    let _ = read.release();
+                    read = next;
+                }
+                OriginalReadProgress::Failed(error) => {
+                    let _ = read.release();
+                    return Err(error.into());
+                }
+                OriginalReadProgress::Pending
+                | OriginalReadProgress::CandidateReady { .. }
+                | OriginalReadProgress::ConfirmedCurrent { .. } => {
+                    let _ = read.release();
+                    return Err(ViewError::StaleCursor.into());
+                }
             }
             tc.wait_pending_replay_persist(key).await;
         }
@@ -321,12 +377,6 @@ impl HistoryRequest {
         source: &str,
     ) -> Result<NativeSocketViewRead, HistoryError> {
         let request = self;
-        if request.open.is_none() {
-            read.read = read
-                .reader
-                .open_history_snapshot(client, &read.read)
-                .await?;
-        }
         let mut generation = Generation::Live(
             crate::transcript_cache::entity_id_to_bytes(
                 read.descriptor().view_epoch().as_entity_id(),
@@ -361,12 +411,76 @@ impl HistoryRequest {
         {
             generation = Generation::Cache(token);
         }
-        let range = request.select(generation, total)?;
-        request.check_child_boundaries(range, journal.records.len() > 0)?;
+        let range = match request.select(generation, total) {
+            Ok(range) => range,
+            Err(error) => {
+                let _ = read.release();
+                return Err(error.into());
+            }
+        };
+        let has_records = journal.records.len() > 0;
+        if let Err(error) = request.check_child_boundaries(range, has_records) {
+            let _ = read.release();
+            return Err(error);
+        }
+        let is_live_tail = compute_live_tail(
+            request.open.is_some(),
+            source == "live" && request.input.child.is_some(),
+            range,
+            total,
+            has_records,
+        );
+        if !is_live_tail {
+            read.read = read
+                .reader
+                .open_history_snapshot(client, &read.read)
+                .await?;
+        }
+        request
+            .finalize_live_window(
+                client,
+                read,
+                key,
+                tc,
+                source,
+                generation,
+                index,
+                starts,
+                journal.records.len(),
+                range,
+                total,
+                has_records,
+                version,
+                is_live_tail,
+            )
+            .await
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Populates the selected live window, optional tail observer, and metadata"
+    )]
+    async fn finalize_live_window(
+        self,
+        client: &SocketViewClient,
+        mut read: NativeSocketViewRead,
+        key: &NativeSessionKey,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        source: &str,
+        generation: Generation,
+        index: TurnIndexer,
+        starts: Vec<(u64, u64, usize)>,
+        record_count: usize,
+        range: Option<TurnRange>,
+        total: u64,
+        has_records: bool,
+        version: Option<crate::adapters::acp::Version>,
+        is_live_tail: bool,
+    ) -> Result<NativeSocketViewRead, HistoryError> {
         let mut window = HistoryWindow {
-            records: 0..journal.records.len(),
+            records: 0..record_count,
             turns: Vec::new(),
-            live: request.open.is_some(),
+            live: is_live_tail,
             unprovable: range.is_none(),
             invalidated: None,
         };
@@ -389,13 +503,13 @@ impl HistoryRequest {
                 }
             }
         }
-        let metadata = request.metadata(generation, total, range, &window, source, prelude);
+        let metadata = self.metadata(generation, total, range, &window, source, prelude);
         let tail = version
-            .filter(|_| window.live && !window.unprovable)
+            .filter(|_| window.live && (!window.unprovable || !has_records))
             .map(
                 |version| crate::application::shared_views::reader::HistoryTail {
                     index,
-                    next: journal.records.len(),
+                    next: record_count,
                     classify: Box::new(
                         move |raw: &crate::adapters::acp::shared_view_capture::RetainedAcpRaw| {
                             crate::adapters::acp::turn_classify::classify(version, raw.message())
@@ -412,10 +526,11 @@ impl HistoryRequest {
         read.reader.check_current(client, key).await?;
         read.history = Some(BoundHistory {
             replacement,
-            request,
+            request: self,
             key: key.clone(),
             tc: tc.clone(),
             metadata,
+            live_tail: is_live_tail,
         });
         Ok(read)
     }
@@ -445,9 +560,9 @@ impl CachedHistory<'_> {
             Err(PageReadError::Cache(_)) => Ok(None),
         }
     }
-    async fn query_child(
-        self,
-        request: HistoryRequest,
+    async fn query_child_ref(
+        &self,
+        request: &HistoryRequest,
         parent: NativeSessionKey,
         cap: Arc<super::SocketReadCapability>,
         reason: ReadReason,
@@ -458,6 +573,7 @@ impl CachedHistory<'_> {
         let context = self.client.context.clone();
         let expected = (parent, self.key.clone());
         let child = request.input.child.clone();
+        let explicit_parent = request.input.parent.clone();
         let root = cap.root_native().clone();
         let configuration = cap.source_configuration();
         let check: Arc<crate::adapters::acp::native_views::child_history::Check> =
@@ -467,6 +583,7 @@ impl CachedHistory<'_> {
                 let client = context.client();
                 let expected = expected.clone();
                 let child = child.clone();
+                let explicit_parent = explicit_parent.clone();
                 let root = root.clone();
                 Box::pin(async move {
                     let actual = target
@@ -475,6 +592,7 @@ impl CachedHistory<'_> {
                             &client,
                             reason,
                             child.as_deref(),
+                            explicit_parent.as_deref(),
                             Some((&root, configuration)),
                         )
                         .await?;
@@ -492,8 +610,17 @@ impl CachedHistory<'_> {
                 })
             });
         views.child_history(cap, check, self.tc.clone()).await?;
-        let page = self.page(&request).await?.ok_or(ViewError::ReadFailure)?;
-        self.open(request, page, "replay").await
+        let page = self.page(request).await?.ok_or(ViewError::ReadFailure)?;
+        CachedHistory {
+            tc: self.tc,
+            admission: self.admission,
+            authority: self.authority,
+            client: self.client,
+            key: self.key.clone(),
+            target: self.target.clone(),
+        }
+        .open(request.clone(), page, "replay")
+        .await
     }
     async fn open(
         self,
@@ -566,6 +693,7 @@ impl CachedHistory<'_> {
                 key,
                 tc: tc.clone(),
                 metadata,
+                live_tail: false,
             }),
             backing: SocketReadBacking::Cached {
                 handle,
@@ -623,6 +751,7 @@ impl SocketRebindTarget {
         client: &SocketViewClient,
         reason: ReadReason,
         child: Option<&str>,
+        explicit_parent: Option<&str>,
         binding: Option<(&NativeSessionKey, (crate::domain::EntityId, u64))>,
     ) -> Result<(NativeSessionKey, NativeSessionKey), ViewError> {
         let configuration = binding.map(|(_, config)| config);
@@ -648,7 +777,12 @@ impl SocketRebindTarget {
         };
         let key = if let Some(child) = child {
             admission
-                .history_child(&parent, child, binding.map(|(root, _)| root))
+                .history_child(
+                    &parent,
+                    child,
+                    binding.map(|(root, _)| root),
+                    explicit_parent,
+                )
                 .await?
         } else {
             parent.clone()
@@ -686,4 +820,23 @@ impl SocketRebindTarget {
             }
         })
     }
+}
+
+const fn compute_live_tail(
+    open_requested: bool,
+    live_child: bool,
+    range: Option<TurnRange>,
+    total: u64,
+    has_records: bool,
+) -> bool {
+    if open_requested {
+        return true;
+    }
+    if live_child {
+        return match range {
+            Some(r) => r.last >= total,
+            None => !has_records,
+        };
+    }
+    false
 }

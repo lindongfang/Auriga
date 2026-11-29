@@ -645,7 +645,7 @@ async fn remote_error_code_remains_readable_but_is_redacted_from_debug() {
     let Incoming::Response { response, .. } = event.incoming() else {
         panic!("response")
     };
-    assert!(matches!(response,Response::RemoteError{code:value} if *value==code));
+    assert!(matches!(response,Response::RemoteError{code:value, ..} if *value==code));
     assert!(!format!("{response:?}").contains(&code.to_string()));
     assert!(!format!("{:?}", event.incoming()).contains(&code.to_string()));
     assert!(

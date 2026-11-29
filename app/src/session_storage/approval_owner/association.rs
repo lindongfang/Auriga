@@ -186,22 +186,41 @@ pub(super) async fn lookup(
     source: EntityId,
     native: &str,
 ) -> Result<Option<EntityId>, NecessaryWriteError> {
-    let rows = sqlx::query(
-        "SELECT target_id FROM main.product_targets WHERE source_id=? AND native_id=? LIMIT 2",
-    )
-    .bind(source.encode())
-    .bind(native)
-    .fetch_all(c)
-    .await
-    .map_err(|_| unavailable())?;
-    match rows.as_slice() {
-        [] => Ok(None),
-        [row] => {
-            let value: String = row.try_get("target_id").map_err(|_| unavailable())?;
-            EntityId::decode(&value)
-                .map(Some)
-                .map_err(|_| unavailable())
+    let mut current = native.to_owned();
+    let mut visited = std::collections::HashSet::new();
+    loop {
+        let rows = sqlx::query(
+            "SELECT target_id FROM main.product_targets WHERE source_id=? AND native_id=? LIMIT 2",
+        )
+        .bind(source.encode())
+        .bind(&current)
+        .fetch_all(&mut *c)
+        .await
+        .map_err(|_| unavailable())?;
+        match rows.as_slice() {
+            [] => {}
+            [row] => {
+                let value: String = row.try_get("target_id").map_err(|_| unavailable())?;
+                return EntityId::decode(&value)
+                    .map(Some)
+                    .map_err(|_| unavailable());
+            }
+            _ => return Ok(None),
         }
-        _ => Ok(None),
+        if !visited.insert(current.clone()) {
+            return Ok(None);
+        }
+        let parent: Option<String> = sqlx::query_scalar(
+            "SELECT parent_native_id FROM main.node_session_parents WHERE source_id=? AND child_native_id=?",
+        )
+        .bind(source.encode())
+        .bind(&current)
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(|_| unavailable())?;
+        let Some(parent) = parent else {
+            return Ok(None);
+        };
+        current = parent;
     }
 }

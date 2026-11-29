@@ -380,6 +380,74 @@ impl SessionControlCoordinator {
         outcome
     }
 
+    /// Atomically claims initial control during explicit native session import ONLY when the root
+    /// currently has no active controller (`controller_client_id.is_none()`). Existing active control
+    /// held by another client is preserved untouched (`state_changed == false`), and
+    /// `root_target_id` is populated before any event is emitted.
+    pub fn claim_if_uncontrolled(
+        &self,
+        root: &NativeSessionKey,
+        root_target_id: Option<EntityId>,
+        target_id: EntityId,
+        controller_client_id: EntityId,
+        controller_display_name: &str,
+        loaded: bool,
+    ) -> ControlMutationOutcome {
+        let now = self.now_offset();
+        let (outcome, events) = {
+            let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut events = state.expire_unloaded(now, self.idle_timeout);
+            state.evict_root_if_needed(root, self.max_roots);
+            let seq = state.next_touch_seq();
+            let floor = state.evicted_epoch_floor;
+            let entry = state
+                .roots
+                .entry(root.clone())
+                .or_insert_with(|| RootControlRecord {
+                    controller_client_id: None,
+                    controller_display_name: None,
+                    control_epoch: floor,
+                    root_target_id,
+                    loaded,
+                    unloaded_claimed_at: None,
+                    last_touched_seq: seq,
+                });
+            if let Some(resolved_root_target) = root_target_id {
+                entry.root_target_id = Some(resolved_root_target);
+            }
+            entry.loaded = entry.loaded || loaded;
+            if entry.loaded {
+                entry.unloaded_claimed_at = None;
+            }
+            entry.last_touched_seq = seq;
+            let previous_epoch = entry.control_epoch;
+            let outcome = if let Some(current_controller) = entry.controller_client_id {
+                ControlMutationOutcome {
+                    snapshot: entry.snapshot(root, Some(target_id)),
+                    state_changed: false,
+                    previous_controller: Some(current_controller),
+                    previous_epoch,
+                }
+            } else {
+                entry.controller_client_id = Some(controller_client_id);
+                entry.controller_display_name = Some(controller_display_name.to_owned());
+                entry.control_epoch = entry.control_epoch.max(floor).saturating_add(1);
+                entry.unloaded_claimed_at = if entry.loaded { None } else { Some(now) };
+                events.push(entry.changed_event(root));
+                ControlMutationOutcome {
+                    snapshot: entry.snapshot(root, Some(target_id)),
+                    state_changed: true,
+                    previous_controller: None,
+                    previous_epoch,
+                }
+            };
+            drop(state);
+            (outcome, events)
+        };
+        self.emit_events(events);
+        outcome
+    }
+
     /// Updates cached `root_target_id` when a top-level target binding is registered.
     pub fn update_root_target_id(&self, root: &NativeSessionKey, root_target_id: EntityId) {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1213,6 +1281,61 @@ mod tests {
         assert_eq!(
             coordinator.verify_approval_decide(ap_reg_2, &r1, client_a, None),
             Err(ControlError::NotControlled)
+        );
+    }
+
+    #[test]
+    fn nsi_003_claim_if_uncontrolled_claims_when_empty_and_preserves_existing_controller() {
+        let coordinator = SessionControlCoordinator::new();
+        let mut rx = coordinator.subscribe();
+        let r1 = root(1, "s-import-ctrl");
+        let root_tid = id(10);
+        let child_tid = id(11);
+        let client_a = id(20);
+        let client_b = id(21);
+
+        let claimed = coordinator.claim_if_uncontrolled(
+            &r1,
+            Some(root_tid),
+            root_tid,
+            client_a,
+            "Client A",
+            true,
+        );
+        assert!(claimed.state_changed);
+        assert_eq!(claimed.snapshot.controller_client_id, Some(client_a));
+        assert_eq!(claimed.snapshot.root_target_id, Some(root_tid));
+        assert_eq!(claimed.snapshot.target_id, Some(root_tid));
+        assert_eq!(claimed.snapshot.control_epoch, 1);
+
+        let evt = rx
+            .try_recv()
+            .expect("changed event emitted on initial claim");
+        assert_eq!(evt.root_target_id, Some(root_tid));
+        assert_eq!(evt.controller_client_id, Some(client_a));
+        assert_eq!(evt.control_epoch, 1);
+
+        // Concurrent/second client with takeControl: true MUST NOT hijack Client A's active control.
+        let preserved = coordinator.claim_if_uncontrolled(
+            &r1,
+            Some(root_tid),
+            child_tid,
+            client_b,
+            "Client B",
+            true,
+        );
+        assert!(!preserved.state_changed);
+        assert_eq!(preserved.snapshot.controller_client_id, Some(client_a));
+        assert_eq!(
+            preserved.snapshot.controller_display_name.as_deref(),
+            Some("Client A")
+        );
+        assert_eq!(preserved.snapshot.control_epoch, 1);
+        assert_eq!(preserved.snapshot.target_id, Some(child_tid));
+        assert_eq!(preserved.snapshot.root_target_id, Some(root_tid));
+        assert!(
+            rx.try_recv().is_err(),
+            "non-hijack must not emit takeover event"
         );
     }
 }

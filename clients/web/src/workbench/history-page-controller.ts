@@ -190,7 +190,13 @@ export class HistoryPageController {
       let display: SessionViewDisplay | undefined;
       try {
         if (!opened.page) throw new Error("节点未返回分页元数据");
-        display = new SessionViewDisplay(this.doc, opened, { credit: this.transport.credit, detach: this.transport.detach });
+        display = new SessionViewDisplay(this.doc, opened, {
+          credit: this.transport.credit,
+          detach: this.transport.detach,
+          ...(this.transport.childStepPort !== undefined
+            ? { childStepPort: this.transport.childStepPort }
+            : {}),
+        });
         display.start();
       } catch (error) {
         this.close(opened.streamId);

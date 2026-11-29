@@ -221,7 +221,12 @@ where
                 {
                     Some(LifecycleResponseValue::Closed(session.clone()))
                 }
-                NativeIncoming::RemoteError { .. } => Some(LifecycleResponseValue::Error),
+                NativeIncoming::RemoteError { code, occupied, .. } => {
+                    Some(LifecycleResponseValue::Error {
+                        code: *code,
+                        occupied: *occupied,
+                    })
+                }
                 _ => None,
             };
             if let Some(value) = value {
@@ -759,7 +764,9 @@ where
         if let Some(wire) = wire
             && let Some(observation) = self.protocol.capacity_observation(lease, wire)?
         {
-            if let super::CapacityUpdate::Child { session: child, .. } = &observation.update {
+            if observation.origin != super::ObservationOrigin::DuringReplay
+                && let super::CapacityUpdate::Child { session: child, .. } = &observation.update
+            {
                 self.accept_tree_observation(
                     source,
                     &observation.session,

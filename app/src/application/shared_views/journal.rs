@@ -12,12 +12,16 @@ pub const TRANSFER_CHUNK_BYTES: usize = 16 * 1024;
 pub enum ContentIdentity {
     Message(Arc<str>),
     Tool(Arc<str>),
+    Subagent(Arc<str>),
+    Delegation(Arc<str>),
 }
 impl fmt::Debug for ContentIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Message(_) => "Message(..)",
             Self::Tool(_) => "Tool(..)",
+            Self::Subagent(_) => "Subagent(..)",
+            Self::Delegation(_) => "Delegation(..)",
         })
     }
 }

@@ -651,7 +651,7 @@ where
         source.view_attachment.seal_target(resource.pre.native());
         Ok(())
     }
-    async fn abandon_unloaded_resource(
+    pub(super) async fn abandon_unloaded_resource(
         &self,
         source: &Arc<SourceSlot<P, L>>,
         resource: &Arc<ResourceSlot<P>>,

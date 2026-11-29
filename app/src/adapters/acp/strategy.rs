@@ -150,6 +150,13 @@ impl Strategy {
                     }
                 }))
         };
+        let occupancy_detection = at(caps, &["occupancyDetection"])?.and_then(RawValueRef::boolean)
+            == Some(true)
+            || session
+                .map(|v| at(v, &["occupancyDetection"]))
+                .transpose()?
+                .flatten()
+                .is_some_and(|v| v.boolean() == Some(true) || v.object().is_some());
         let capabilities = Capabilities {
             sessions,
             list: lifecycle("list")?,
@@ -163,6 +170,7 @@ impl Strategy {
             image: advertised("image")?,
             audio: advertised("audio")?,
             embedded_context: advertised("embeddedContext")?,
+            occupancy_detection,
         };
         Ok(Self {
             scope,
@@ -186,6 +194,13 @@ impl Strategy {
     #[must_use]
     pub const fn version(&self) -> Version {
         self.negotiated.version
+    }
+    #[must_use]
+    pub(crate) fn standard_subagents_enabled(&self) -> bool {
+        self.version() == Version::V2
+            && !self
+                .child_history_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
     }
     pub(super) fn request(
         &self,
@@ -213,6 +228,14 @@ impl Strategy {
         Self::require(self.negotiated.capabilities.list)
     }
     fn setup_request(&self, kind: RequestKind, setup: &SessionSetup) -> Result<Request, AcpError> {
+        self.setup_request_with_method(kind, setup, false)
+    }
+    fn setup_request_with_method(
+        &self,
+        kind: RequestKind,
+        setup: &SessionSetup,
+        v1_load_session: bool,
+    ) -> Result<Request, AcpError> {
         if setup.wire() != self.version() {
             return Err(AcpError::ConfigurationVersionMismatch);
         }
@@ -227,8 +250,16 @@ impl Strategy {
                 "session/new"
             }
             RequestKind::Resume(_) => {
-                Self::require(self.negotiated.capabilities.resume)?;
-                "session/resume"
+                if v1_load_session {
+                    Self::require(self.negotiated.capabilities.standard_replay)?;
+                    if setup.cwd().len() > 4096 {
+                        return Err(AcpError::Capacity);
+                    }
+                    "session/load"
+                } else {
+                    Self::require(self.negotiated.capabilities.resume)?;
+                    "session/resume"
+                }
             }
             RequestKind::Replay(_) => {
                 Self::require(self.negotiated.capabilities.standard_replay)?;
@@ -341,6 +372,20 @@ impl Strategy {
     /// Rejects invalid shapes, unsupported capabilities, incompatible configuration or allocation failure.
     pub fn resume(&self, session: SessionId, setup: &SessionSetup) -> Result<Request, AcpError> {
         self.setup_request(RequestKind::Resume(session), setup)
+    }
+    /// Selects execution-load RPC for an existing native session (`session/load` on ACP V1 when
+    /// `resume` is absent and `loadSession` is supported; `session/resume` otherwise).
+    /// # Errors
+    /// Rejects invalid shapes, unsupported capabilities, incompatible configuration or allocation failure.
+    pub fn load_for_execution(
+        &self,
+        session: SessionId,
+        setup: &SessionSetup,
+    ) -> Result<Request, AcpError> {
+        let v1_load_session = self.version() == Version::V1
+            && !self.negotiated.capabilities.resume
+            && self.negotiated.capabilities.standard_replay;
+        self.setup_request_with_method(RequestKind::Resume(session), setup, v1_load_session)
     }
     /// # Errors
     /// Rejects invalid shapes, unsupported capabilities, incompatible configuration or allocation failure.
@@ -672,6 +717,19 @@ pub(super) fn initialize(scope: ConnectionScope, offer: Version) -> Result<Reque
         ],
         None,
     )?;
+    let meta = raw::object(
+        [(
+            super::child_history::KEY,
+            &raw::literal(r#"{"version":1}"#)?,
+        )],
+        None,
+    )?;
+    let empty_subagents = raw::literal("{}")?;
+    let client_capabilities = if offer == Version::V1 {
+        raw::object([("_meta", &meta)], None)?
+    } else {
+        raw::object([("subagents", &empty_subagents), ("_meta", &meta)], None)?
+    };
     let fields = [
         (
             "protocolVersion",
@@ -683,19 +741,7 @@ pub(super) fn initialize(scope: ConnectionScope, offer: Version) -> Result<Reque
             } else {
                 "capabilities"
             },
-            raw::object(
-                [(
-                    "_meta",
-                    &raw::object(
-                        [(
-                            super::child_history::KEY,
-                            &raw::literal(r#"{"version":1}"#)?,
-                        )],
-                        None,
-                    )?,
-                )],
-                None,
-            )?,
+            client_capabilities,
         ),
         (
             if offer == Version::V1 {

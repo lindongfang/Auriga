@@ -218,7 +218,7 @@ where
         clippy::too_many_lines,
         reason = "Keep the retained original close reservation, ticket and same-native response visible in one linear ownership path"
     )]
-    async fn close_capacity_only(
+    pub(super) async fn close_capacity_only(
         self: &Arc<Self>,
         source: &Arc<SourceSlot<P, L>>,
         capacity: &Arc<CapacityResource<P>>,

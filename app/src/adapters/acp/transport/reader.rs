@@ -5,6 +5,7 @@
 )]
 use super::{
     super::model::{field, object, text},
+    super::raw_json::{RawKind, RawValueRef},
     AcpError, Arc, AsyncRead, Incoming, Instant, RawMessage, RequestKind, Response,
     ResponseDeadline, RpcId, SessionEvent, SessionId, Strategy, UnsupportedRequest,
     UpdateFreshness, UpdateOrigin, Version, raw,
@@ -17,6 +18,28 @@ use std::{
     task::Poll,
 };
 use tokio::io::ReadBuf;
+
+fn remote_error_occupied(error_code: i64, error: RawValueRef<'_>) -> Result<bool, AcpError> {
+    if error_code == -32042 {
+        return Ok(true);
+    }
+    let Some(data) = object(error)?.get("data")?.and_then(RawValueRef::object) else {
+        return Ok(false);
+    };
+    if data.get("occupied")?.and_then(RawValueRef::boolean) == Some(true) {
+        return Ok(true);
+    }
+    if let Some(reason) = data.get("reason")?
+        && reason.kind() == RawKind::String
+    {
+        let value = text(reason)?;
+        return Ok(matches!(
+            value.as_ref(),
+            "session_occupied" | "external_session_occupied" | "session_locked" | "busy_external"
+        ));
+    }
+    Ok(false)
+}
 
 #[allow(
     clippy::too_many_lines,
@@ -184,7 +207,47 @@ fn route(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), AcpE
         if &*method == "session/update" {
             let event = strategy.update(params)?;
             let session = event.session();
+            let replay_child = if strategy.standard_subagents_enabled()
+                && matches!(&event, SessionEvent::Other { kind, .. } if kind.as_ref() == "subagent_update")
+            {
+                params
+                    .object()
+                    .and_then(|o| o.get("update").ok().flatten())
+                    .and_then(super::super::raw_json::RawValueRef::object)
+                    .and_then(|u| u.get("sessionId").ok().flatten())
+                    .and_then(|v| SessionId::parse(v).ok())
+            } else {
+                None
+            };
             let mut s = core.lock();
+            if strategy.standard_subagents_enabled() {
+                let raw_session = session.as_str();
+                for pending in s.pending.values_mut() {
+                    if pending.accepted
+                        && matches!(&pending.kind, RequestKind::Replay(_))
+                        && (matches!(&pending.kind, RequestKind::Replay(root) if is_composite_subagent_of(root.as_str(), raw_session))
+                            || pending
+                                .replay_children
+                                .iter()
+                                .any(|child| is_composite_subagent_of(child.as_str(), raw_session)))
+                    {
+                        pending.replay_children.insert(session.clone());
+                    }
+                }
+            }
+            if let Some(child_sid) = &replay_child {
+                for pending in s.pending.values_mut() {
+                    if pending.accepted
+                        && matches!(
+                            &pending.kind,
+                            RequestKind::Replay(root)
+                                if root == session || pending.replay_children.contains(session)
+                        )
+                    {
+                        pending.replay_children.insert(child_sid.clone());
+                    }
+                }
+            }
             let (view_context, view_window) = receipt_context(&s, cut, session, &core.scope);
             let freshness = update_freshness(
                 &mut s,
@@ -195,12 +258,23 @@ fn route(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), AcpE
                 view_window.as_ref(),
             );
             let window = cut.windows.iter().find(|(target, key, _)| {
-                target == session && s.pending.values().any(|p| p.cell.key == *key && p.accepted)
+                s.pending.values().any(|p| {
+                    p.cell.key == *key
+                        && p.accepted
+                        && match &p.kind {
+                            RequestKind::Replay(sid) => {
+                                target == sid
+                                    && (sid == session || p.replay_children.contains(session))
+                            }
+                            _ => target == session,
+                        }
+                })
             });
             let (origin, key) = window.map_or((UpdateOrigin::Live, None), |(_, key, origin)| {
                 (*origin, Some(*key))
             });
             if matches!(event, SessionEvent::State { .. })
+                && window.is_some_and(|(target, _, _)| target == session)
                 && let Some(key) = key
             {
                 for p in s.pending.values_mut() {
@@ -245,9 +319,9 @@ fn update_freshness(
             // With no replacement, frames after the original response are live again.
             if state.pending.values().any(|pending| {
                 pending.accepted
-                    && matches!(&pending.kind, RequestKind::Resume(s) | RequestKind::Replay(s) if s == session)
-            })
-            {
+                    && (matches!(&pending.kind, RequestKind::Resume(s) | RequestKind::Replay(s) if s == session)
+                        || matches!(&pending.kind, RequestKind::Replay(_) if pending.replay_children.contains(session)))
+            }) {
                 UpdateFreshness::Unconfirmed
             } else {
                 UpdateFreshness::Current
@@ -277,11 +351,14 @@ fn update_freshness(
                         UpdateFreshness::History
                     }
                 }
-                RequestKind::Replay(target) if target == session => {
+                RequestKind::Replay(target)
+                    if target == session || pending.replay_children.contains(session) =>
+                {
                     if wire != Version::V2 {
                         return UpdateFreshness::History;
                     }
-                    if matches!(event, SessionEvent::Other { kind, .. } if kind.as_ref() == "replay_complete")
+                    if target == session
+                        && matches!(event, SessionEvent::Other { kind, .. } if kind.as_ref() == "replay_complete")
                     {
                         pending.replay_complete = true;
                         pending.snapshot = false;
@@ -360,7 +437,11 @@ fn response(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), A
             .integer()
             .ok_or(AcpError::InvalidMessage)?;
         text(field(error, "message")?)?;
-        Response::RemoteError { code: error_code }
+        let occupied = remote_error_occupied(error_code, error)?;
+        Response::RemoteError {
+            code: error_code,
+            occupied,
+        }
     } else {
         let result = fields.get("result")?.ok_or(AcpError::InvalidMessage)?;
         if !matches!(kind, RequestKind::ChildHistory) {
@@ -423,7 +504,7 @@ fn response(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), A
         return Err(AcpError::UnmatchedResponse);
     }
     if matches!(kind, RequestKind::ChildHistory)
-        && matches!(response, Response::RemoteError { code: -32601 })
+        && matches!(response, Response::RemoteError { code: -32601, .. })
         && let Some(strategy) = &s.strategy
     {
         strategy
@@ -458,11 +539,20 @@ fn receipt_context(
     Option<super::ReceivedReadWindow>,
 ) {
     let selected = select_unique_cell(cut.windows.iter().filter_map(|(target, key, _)| {
-                (target == session && state.pending.values().any(|pending| {
-                    pending.cell.key == *key && pending.accepted
-                    && matches!(&pending.kind, RequestKind::Resume(sid) | RequestKind::Replay(sid) if sid == session)
-                })).then_some(*key)
-            }));
+        let matched = state.pending.values().any(|pending| {
+            pending.cell.key == *key
+                && pending.accepted
+                && match &pending.kind {
+                    RequestKind::Resume(sid) => target == session && sid == session,
+                    RequestKind::Replay(sid) => {
+                        target == sid
+                            && (sid == session || pending.replay_children.contains(session))
+                    }
+                    _ => false,
+                }
+        });
+        matched.then_some(*key)
+    }));
     let view_window = if let CellSelection::Unique(key) = selected {
         state.pending.iter().find_map(|(rpc, pending)| {
             if pending.cell.key != key {
@@ -491,6 +581,57 @@ fn receipt_context(
     };
 
     (view_context, view_window)
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_percent_component(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let (Some(&hi_byte), Some(&lo_byte)) = (bytes.get(index + 1), bytes.get(index + 2))
+            else {
+                return None;
+            };
+            let (Some(hi), Some(lo)) = (hex_nibble(hi_byte), hex_nibble(lo_byte)) else {
+                return None;
+            };
+            out.push((hi << 4) | lo);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+pub(in crate::adapters::acp) fn is_composite_subagent_of(
+    root_native_id: &str,
+    candidate_native_id: &str,
+) -> bool {
+    if root_native_id.is_empty() {
+        return false;
+    }
+    let Some((prefix, suffix)) = candidate_native_id.split_once(":subagent:") else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return false;
+    }
+    if prefix == root_native_id {
+        return true;
+    }
+    decode_percent_component(prefix).as_deref() == Some(root_native_id)
 }
 
 #[cfg(test)]

@@ -82,6 +82,8 @@ const fn kind(value: StructuredItemKind) -> &'static str {
         StructuredItemKind::Tool => "tool",
         StructuredItemKind::Message => "message",
         StructuredItemKind::State => "state",
+        StructuredItemKind::Subagent => "subagent",
+        StructuredItemKind::Delegation => "delegation",
         StructuredItemKind::UnknownStructured => "unknownStructured",
     }
 }

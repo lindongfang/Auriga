@@ -962,6 +962,7 @@ async fn historical6_validate_upgraded_storage(
         "main.node_session_automatic_releases",
         "main.node_session_automatic_release_members",
         "main.node_session_parents",
+        "main.node_imported_native_roots",
     ]
     .into_iter()
     .collect();

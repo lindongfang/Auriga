@@ -164,24 +164,66 @@ where
         if target.source().0 != source.pre.metadata.source_id {
             return Err(ViewError::InvalidScope);
         }
-        let capability = if let Some(capability) = source
+        let existing = source
             .targets
             .lock()
             .map_err(|_| ViewError::ReadFailure)?
             .get(target)
             .and_then(|resource| resource.read_capability.get())
             .filter(|capability| capability.require_current().is_ok())
+            .cloned();
+        let capability = if let Some(capability) = existing {
+            capability
+        } else if let Some(capability) = source
+            .external_reads
+            .lock()
+            .map_err(|_| ViewError::ReadFailure)?
+            .get(target)
+            .filter(|capability| capability.require_current().is_ok())
             .cloned()
         {
             capability
         } else {
+            let root_id = source
+                .capacity_activity
+                .lock()
+                .map_err(|_| ViewError::ReadFailure)?
+                .root_for(target.native_id())
+                .filter(|root| root.as_ref() != target.native_id())
+                .ok_or(ViewError::InvalidTarget)?;
+            let root_key =
+                NativeSessionKey::from_config(Some(source.pre.metadata.source_id), &root_id)
+                    .map_err(|_| ViewError::InvalidTarget)?;
+            let capacity = core
+                .capacity_resource(&source, &root_key)
+                .map_err(|_| ViewError::InvalidTarget)?;
+            let owner_resource = core
+                .child_read_owner(&source, &capacity)
+                .map_err(|_| ViewError::InvalidTarget)?;
+            let child_cap = Arc::new(SourceReadCapability::ChildAutoDelivered(
+                super::read_source::ChildReadCapability {
+                    view_subject: target.clone(),
+                    owner_resource,
+                },
+            ));
+            let _gate = source
+                .pre
+                .authority
+                .gate
+                .lock()
+                .map_err(|_| ViewError::ReadFailure)?;
+            if source.pre.authority.closed.load(Ordering::Acquire)
+                || source.pre.authority.closing.load(Ordering::Acquire)
+            {
+                return Err(ViewError::SourceReleased);
+            }
+            child_cap.require_current()?;
             source
                 .external_reads
                 .lock()
                 .map_err(|_| ViewError::ReadFailure)?
-                .get(target)
-                .cloned()
-                .ok_or(ViewError::InvalidTarget)?
+                .insert(target.clone(), child_cap.clone());
+            child_cap
         };
         if capability.scope != self.scope || !Arc::ptr_eq(&capability.pre_source, &source.pre) {
             return Err(ViewError::InvalidScope);

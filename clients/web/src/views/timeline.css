@@ -27,6 +27,14 @@
 .acp-timeline__button:focus-visible, .acp-timeline__select:focus-visible { outline: 2px solid var(--accent, #3b5bdb); outline-offset: 3px; }
 .acp-timeline__button:disabled, .acp-timeline__select:disabled { opacity: .55; cursor: default; }
 .acp-timeline__raw { min-inline-size: 0; margin-block-start: 12px; }
+.acp-timeline__tree-slot { min-inline-size: 0; margin-block-start: 12px; }
+.acp-timeline__child-step {
+  min-inline-size: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--line, #e4e6eb);
+}
+.acp-timeline__child-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.acp-timeline__child-host { min-inline-size: 0; margin-block-start: 8px; }
 :root .acp-timeline .acp-raw-inspector .acp-raw-inspector__button { min-block-size: 44px; }
 @media (max-width: 420px) { .acp-timeline__item { padding: 12px; } .acp-timeline__toolbar { align-items: stretch; } }
 @media (prefers-reduced-motion: reduce) { .acp-timeline *, .acp-timeline *::before, .acp-timeline *::after { animation: none !important; transition: none !important; } }

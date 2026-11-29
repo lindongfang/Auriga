@@ -120,6 +120,7 @@ pub(super) struct Pending {
     pub snapshot: bool,
     pub replay_complete: bool,
     pub accepted: bool,
+    pub replay_children: HashSet<SessionId>,
 }
 #[derive(Clone, Copy)]
 pub(super) enum ServerStatus {
@@ -278,6 +279,7 @@ impl State {
                 snapshot: false,
                 replay_complete: false,
                 accepted: false,
+                replay_children: HashSet::new(),
             },
         );
         Ok(Reservation {

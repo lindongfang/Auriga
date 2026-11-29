@@ -533,6 +533,62 @@ impl ReconcileEvidence for WorkspaceEvidence {
     }
 }
 
+async fn fetch_existing_target(
+    sql: &mut SqliteConnection,
+    source: EntityId,
+    native_session_id: &str,
+    workspace: EntityId,
+) -> Result<Option<ProductTargetRecord>, CatalogError> {
+    let existing = sqlx::query(
+        "SELECT t.target_id,t.workspace_id,s.profile_id,s.profile_revision,s.workspace_id AS binding_workspace_id,s.launch_path,s.observed_canonical_path FROM main.product_targets t LEFT JOIN main.node_target_launch_selection s ON s.target_id=t.target_id WHERE t.source_id=? AND t.native_id=?",
+    )
+    .bind(source.encode())
+    .bind(native_session_id)
+    .fetch_optional(sql)
+    .await
+    .map_err(storage)?;
+    existing
+        .map(|r| {
+            let existing_workspace = r
+                .try_get::<Option<String>, _>("workspace_id")
+                .map_err(corrupt)?
+                .map(decode_id)
+                .transpose()?;
+            if existing_workspace != Some(workspace) {
+                return Err(CatalogError::Conflict);
+            }
+            let target_id = decode_id(r.try_get::<String, _>("target_id").map_err(corrupt)?)?;
+            let profile_id: Option<String> = r.try_get("profile_id").map_err(corrupt)?;
+            let binding = match profile_id {
+                Some(pid) => {
+                    let rev = decode_u64_be(r.try_get("profile_revision").map_err(corrupt)?)?;
+                    let bws = decode_id(
+                        r.try_get::<String, _>("binding_workspace_id")
+                            .map_err(corrupt)?,
+                    )?;
+                    Some(TargetBindingSummary {
+                        profile_id: decode_id(pid)?,
+                        profile_revision: rev,
+                        workspace_id: bws,
+                        launch_path: r.try_get("launch_path").map_err(corrupt)?,
+                        observed_canonical_path: r
+                            .try_get("observed_canonical_path")
+                            .map_err(corrupt)?,
+                    })
+                }
+                None => None,
+            };
+            Ok(ProductTargetRecord {
+                target_id,
+                source_id: source,
+                native_session_id: native_session_id.to_owned(),
+                workspace_id: Some(workspace),
+                binding,
+            })
+        })
+        .transpose()
+}
+
 struct TargetEvidence {
     request: CatalogRequestId,
     identity: Identity,
@@ -1055,54 +1111,8 @@ impl SqliteNodeConfiguration {
             .await
             .map_err(storage)?
             .ok_or(CatalogError::InvalidConfiguration)?;
-            let existing = sqlx::query(
-                "SELECT t.target_id,t.workspace_id,s.profile_id,s.profile_revision,s.workspace_id AS binding_workspace_id,s.launch_path,s.observed_canonical_path FROM main.product_targets t LEFT JOIN main.node_target_launch_selection s ON s.target_id=t.target_id WHERE t.source_id=? AND t.native_id=?",
-            )
-            .bind(source.encode())
-            .bind(native_session_id)
-            .fetch_optional(c.sql()?)
-            .await
-            .map_err(storage)?;
-            let existing = existing
-                .map(|r| {
-                    let existing_workspace = r
-                        .try_get::<Option<String>, _>("workspace_id")
-                        .map_err(corrupt)?
-                        .map(decode_id)
-                        .transpose()?;
-                    if existing_workspace != Some(workspace) {
-                        return Err(CatalogError::Conflict);
-                    }
-                    let target_id = decode_id(r.try_get::<String, _>("target_id").map_err(corrupt)?)?;
-                    let profile_id: Option<String> = r.try_get("profile_id").map_err(corrupt)?;
-                    let binding = match profile_id {
-                        Some(pid) => {
-                            let rev = decode_u64_be(r.try_get("profile_revision").map_err(corrupt)?)?;
-                            let bws = decode_id(
-                                r.try_get::<String, _>("binding_workspace_id")
-                                    .map_err(corrupt)?,
-                            )?;
-                            Some(TargetBindingSummary {
-                                profile_id: decode_id(pid)?,
-                                profile_revision: rev,
-                                workspace_id: bws,
-                                launch_path: r.try_get("launch_path").map_err(corrupt)?,
-                                observed_canonical_path: r
-                                    .try_get("observed_canonical_path")
-                                    .map_err(corrupt)?,
-                            })
-                        }
-                        None => None,
-                    };
-                    Ok(ProductTargetRecord {
-                        target_id,
-                        source_id: source,
-                        native_session_id: native_session_id.to_owned(),
-                        workspace_id: Some(workspace),
-                        binding,
-                    })
-                })
-                .transpose()?;
+            let existing =
+                fetch_existing_target(c.sql()?, source, native_session_id, workspace).await?;
             Ok((v, workspace_path, existing))
         }
         .await;
@@ -1153,6 +1163,19 @@ impl SqliteNodeConfiguration {
             .map_err(storage)?;
             if workspace_exists != 1 {
                 return Err(CatalogError::InvalidConfiguration);
+            }
+            if let Some(record) =
+                fetch_existing_target(c.sql()?, source, native_session_id, workspace).await?
+            {
+                op.set_effect(Arc::new(TargetEvidence {
+                    request: CatalogRequestId::new(record.target_id),
+                    identity: current_id,
+                    target: record.target_id,
+                    source,
+                    native_id: native_session_id.to_owned(),
+                    workspace,
+                }));
+                return Ok(record);
             }
             sqlx::query(
                 "INSERT INTO main.product_targets(target_id,source_id,native_id,workspace_id) VALUES(?,?,?,?)",

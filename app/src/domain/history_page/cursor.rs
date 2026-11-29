@@ -35,6 +35,18 @@ impl Generation {
 /// Each identity field is prefixed by its unsigned, big-endian 64-bit byte length.
 #[must_use]
 pub fn fingerprint(kind: &str, fields: &[&[u8]], child: Option<&str>) -> [u8; 16] {
+    fingerprint_with_parent(kind, fields, child, None)
+}
+
+/// Extends [`fingerprint`] with an optional immediate parent session identifier.
+/// When `parent` is `None`, the digest stays byte-for-byte identical to `fingerprint`.
+#[must_use]
+pub fn fingerprint_with_parent(
+    kind: &str,
+    fields: &[&[u8]],
+    child: Option<&str>,
+    parent: Option<&str>,
+) -> [u8; 16] {
     fn field(hash: &mut Sha256, bytes: &[u8]) {
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
@@ -47,6 +59,10 @@ pub fn fingerprint(kind: &str, fields: &[&[u8]], child: Option<&str>) -> [u8; 16
     hash.update([u8::from(child.is_some())]);
     if let Some(child) = child {
         field(&mut hash, child.as_bytes());
+    }
+    if let Some(parent) = parent {
+        hash.update([2]);
+        field(&mut hash, parent.as_bytes());
     }
     let mut short = [0; 16];
     short.copy_from_slice(&hash.finalize()[..16]);

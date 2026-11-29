@@ -37,6 +37,28 @@ fn classify_frame(version: Version, raw: &RawMessage) -> Result<FrameClass, AcpE
             update_message_id(version, update)?;
             FrameClass::Assistant
         }
+        "session_message" if version == Version::V2 => {
+            let role = update
+                .object()
+                .ok_or(AcpError::InvalidMessage)?
+                .get("role")?
+                .and_then(|v| v.string().ok())
+                .ok_or(AcpError::InvalidMessage)?;
+            match role.as_str() {
+                "user" => {
+                    let id = update_message_id(version, update)?;
+                    FrameClass::User(
+                        id.map(|id| id.as_str().to_owned())
+                            .filter(|id| !id.is_empty()),
+                    )
+                }
+                "assistant" => {
+                    update_message_id(version, update)?;
+                    FrameClass::Assistant
+                }
+                _ => FrameClass::Notification,
+            }
+        }
         _ => FrameClass::Notification,
     })
 }
@@ -84,5 +106,34 @@ mod tests {
         for tag in ["tool_call", "tool_call_update", "state_update", "future"] {
             assert!(classify(Version::V2, &frame(tag, None)) == FrameClass::Notification);
         }
+    }
+
+    #[test]
+    fn ast_wp1_red_classifies_v2_session_message_user_turn_and_preserves_v1() {
+        let user_msg = RawMessage::parse(
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "c-1",
+                    "update": {
+                        "sessionUpdate": "session_message",
+                        "role": "user",
+                        "messageId": "m-1",
+                        "content": [{"type": "text", "text": "hello"}]
+                    }
+                }
+            }))
+            .expect("valid user session_message"),
+        )
+        .expect("raw");
+        assert!(
+            classify(Version::V2, &user_msg) == FrameClass::User(Some("m-1".into())),
+            "V2 session_message with user role must start a turn"
+        );
+        assert!(
+            classify(Version::V1, &user_msg) == FrameClass::Notification,
+            "V1 must not classify session_message extension as turn"
+        );
     }
 }

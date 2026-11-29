@@ -470,3 +470,169 @@ fn opaque_duplicates_remain_projectable_but_queried_ambiguity_fails() {
     assert_eq!(projected.failure, Some(ViewError::ProjectionFailure));
     assert_eq!(projected.projection, ProjectionState::ProjectionUnavailable);
 }
+
+#[test]
+fn ast_005_indexed_journal_merges_subagent_lifecycle_separates_delegations_and_keeps_generic_tools()
+{
+    use crate::application::shared_views::indexed_journal::IndexedJournal;
+    use crate::domain::shared_view::{RawRecordId, ViewEpoch};
+
+    let v2 = AcpViewProjector::for_version(Version::V2);
+    let mut journal: IndexedJournal<RawMessage> = IndexedJournal::new().unwrap();
+    let seg = ViewEpoch::fresh().unwrap();
+
+    let parse = |s: &str| RawMessage::parse(s.as_bytes().to_vec()).unwrap();
+    let frames = [
+        // 1. Out-of-order CollabAgent tool_call_update before subagent_update (normalized bare threadId "w1")
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-1","name":"spawnAgent","rawInput":{"receiverThreadIds":["w1"],"prompt":"Step A"}}}}"#,
+        ),
+        // 2. Standard subagent_update announcing root%201:subagent:w1
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"subagent_update","sessionId":"root%201:subagent:w1","title":"Worker 1","state":{"state":"running"},"xCustom":42}}}"#,
+        ),
+        // 3. Second lifecycle subagent_update updates in place (same subagent card)
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"subagent_update","sessionId":"root%201:subagent:w1","state":{"state":"idle"}}}}"#,
+        ),
+        // 4. Second delegation tool call to SAME child thread -> must keep independent anchor!
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","name":"sendInput","rawInput":{"receiverThreadIds":["w1"],"prompt":"Step B"}}}}"#,
+        ),
+        // 5. Generic tool_call_update referencing unverified thread -> must stay Tool!
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-generic","name":"spawnAgent","rawInput":{"receiverThreadIds":["unverified"],"prompt":"Ignored"}}}}"#,
+        ),
+    ];
+
+    for (idx, frame) in frames.iter().enumerate() {
+        let rev = (idx + 1) as u64;
+        let env = v2.inspect(frame);
+        journal
+            .append_segment_at(
+                seg,
+                idx,
+                RawRecordId(rev),
+                rev,
+                frame.clone(),
+                rev,
+                rev,
+                env,
+            )
+            .expect("append frame");
+    }
+
+    let snap = journal.snapshot().unwrap();
+    assert_eq!(
+        snap.anchors.len(),
+        4,
+        "call-1, subagent, call-2, call-generic = 4 anchors (lifecycle merged in place)"
+    );
+    assert_eq!(snap.item(0).unwrap().kind(), StructuredItemKind::Delegation);
+    assert_eq!(snap.item(1).unwrap().kind(), StructuredItemKind::Subagent);
+    assert_eq!(
+        snap.item(1).unwrap().field(ToolField::Title).knowledge(),
+        FieldKnowledge::Known,
+        "omitted title in second subagent_update must remain preserved in place"
+    );
+    assert_eq!(snap.item(2).unwrap().kind(), StructuredItemKind::Delegation);
+    assert_eq!(snap.item(3).unwrap().kind(), StructuredItemKind::Tool);
+}
+
+#[test]
+fn ast_005_collab_agent_wait_promotes_via_agents_states_keys() {
+    use crate::application::shared_views::indexed_journal::IndexedJournal;
+    use crate::domain::shared_view::{RawRecordId, ViewEpoch};
+
+    let mut journal: IndexedJournal<RawMessage> = IndexedJournal::new().unwrap();
+    let seg = ViewEpoch::fresh().unwrap();
+    let parse = |s: &str| RawMessage::parse(s.as_bytes().to_vec()).unwrap();
+    let frames = [
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"subagent_update","sessionId":"root%201:subagent:w1","title":"Child","state":{"state":"idle"}}}}"#,
+        ),
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"tool_call_update","toolCallId":"wait-call-1","title":"wait","status":"completed","rawInput":{"receiverThreadIds":[],"agentsStates":{"w1":{"status":"completed"}}}}}}"#,
+        ),
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"tool_call_update","toolCallId":"wait-empty-2","title":"wait","status":"completed","rawInput":{"receiverThreadIds":[]}}}}"#,
+        ),
+    ];
+    let projector = AcpViewProjector::for_version(Version::V2);
+    for (idx, frame) in frames.iter().enumerate() {
+        let rev = (idx + 1) as u64;
+        let env = projector.inspect_message(frame, ReadObservation::unavailable());
+        journal
+            .append_segment_at(
+                seg,
+                idx,
+                RawRecordId(rev),
+                rev,
+                frame.clone(),
+                rev,
+                rev,
+                env,
+            )
+            .expect("append frame");
+    }
+
+    let snap = journal.snapshot().unwrap();
+    assert_eq!(snap.item(0).unwrap().kind(), StructuredItemKind::Subagent);
+    assert_eq!(
+        snap.item(1).unwrap().kind(),
+        StructuredItemKind::Delegation,
+        "agentsStates key matching known subagent must promote to Delegation"
+    );
+    assert_eq!(
+        snap.item(2).unwrap().kind(),
+        StructuredItemKind::Tool,
+        "empty receiverThreadIds without known child ref must stay Tool"
+    );
+}
+
+#[test]
+fn ast_nb2_delegation_extension_requires_known_subagent_before_promotion() {
+    use crate::application::shared_views::indexed_journal::IndexedJournal;
+    use crate::domain::shared_view::{RawRecordId, ViewEpoch};
+
+    let mut journal: IndexedJournal<RawMessage> = IndexedJournal::new().unwrap();
+    let seg = ViewEpoch::fresh().unwrap();
+    let parse = |s: &str| RawMessage::parse(s.as_bytes().to_vec()).unwrap();
+    let projector = AcpViewProjector::for_version(Version::V2);
+    let frames = [
+        // 1. Unverified delegation frame before any matching subagent_update -> stays Tool in journal
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"delegation","delegationId":"del-unverified","sessionId":"root%201:subagent:unknown","title":"Unknown Child"}}}"#,
+        ),
+        // 2. Delegation frame whose child will be proven by frame 3 -> upgrades to Delegation
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"delegation","delegationId":"del-verified","sessionId":"root%201:subagent:w1","title":"Verified Child"}}}"#,
+        ),
+        // 3. Matching subagent_update proves root%201:subagent:w1
+        parse(
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root 1","update":{"sessionUpdate":"subagent_update","sessionId":"root%201:subagent:w1","title":"Worker 1","state":{"state":"idle"}}}}"#,
+        ),
+    ];
+
+    for (idx, frame) in frames.iter().enumerate() {
+        let rev = (idx + 1) as u64;
+        let env = projector.inspect_message(frame, ReadObservation::unavailable());
+        journal
+            .append_segment_at(
+                seg,
+                idx,
+                RawRecordId(rev),
+                rev,
+                frame.clone(),
+                rev,
+                rev,
+                env,
+            )
+            .expect("append frame");
+    }
+
+    let snap = journal.snapshot().unwrap();
+    assert_eq!(snap.item(0).unwrap().kind(), StructuredItemKind::Tool);
+    assert_eq!(snap.item(1).unwrap().kind(), StructuredItemKind::Delegation);
+    assert_eq!(snap.item(2).unwrap().kind(), StructuredItemKind::Subagent);
+}

@@ -131,6 +131,28 @@ pub trait CapacityRepository: super::SessionTreeRepository {
         record: &'a CapacityRecord,
         deadline: &'a RegistryDeadline,
     ) -> BoxFuture<'a, Result<(), DispatchError>>;
+    /// Registers an explicitly imported root target (returns true if newly inserted).
+    fn record_imported_native_root<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        target_id: EntityId,
+        adopted_by_client_id: EntityId,
+        adopted_at_ms: i64,
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<bool, DispatchError>>;
+    /// Removes a tentative imported root record after rolled-back Phase 2 failure.
+    fn delete_tentative_imported_root<'a>(
+        &'a self,
+        native: &'a NativeSessionKey,
+        target_id: EntityId,
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<(), DispatchError>>;
+    /// Returns an imported capacity slot to `released=1` strictly after physical close confirmation.
+    fn release_rolled_back_import_capacity<'a>(
+        &'a self,
+        record: &'a CapacityRecord,
+        deadline: &'a RegistryDeadline,
+    ) -> BoxFuture<'a, Result<(), DispatchError>>;
     fn abandon_capacity<'a>(
         &'a self,
         id: EntityId,

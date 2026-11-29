@@ -222,6 +222,7 @@ pub struct Capabilities {
     pub image: bool,
     pub audio: bool,
     pub embedded_context: bool,
+    pub occupancy_detection: bool,
 }
 #[derive(Clone)]
 pub enum ReportedDirectories {

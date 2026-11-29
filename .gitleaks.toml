@@ -142,3 +142,11 @@ targetRules = ["jwt"]
 regexTarget = "secret"
 regexes = ['''^eyJhbGciOiJFUzI1NiIsInR5cCI6ImFjcHItYXV0aC1jbGllbnQrand0In0\.eyJjaGFsbGVuZ2VJZCI6IkFRRUJBUUVCQVFFQkFRRUJBUUVCQVEiLCJjbGllbnRJZCI6bnVsbCwiY2xpZW50Tm9uY2UiOiJBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNIiwiY2xpZW50UHVibGljS2V5IjoiQkRyYXNWMW1KV3Z4WE5jV0Exc19CQlJFNVJMLTBkMWsxTHAxV1gwZzQyYnhWRzBza0tnLXVyb0JXVkNaNWZQX3U5TTRUSFNVM21kWl9kWG1YdnJwekdjIiwiY29ubmVjdGlvbklkIjoiQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4cCI6MTcwMDAwMDAxNSwiaWF0IjoxNzAwMDAwMDAwLCJub2RlSWQiOiJjOGYxOTNlNjc4ZTc2MmY5YzRiMjhmYzllMTFhNmU0M2Q1Y2Q3OTJkMmUxZTM3NmU1NmI4MGE3NmYyMjc0NGFjIiwibm9kZVB1YmxpY0tleSI6IkJCNFlVeV9VZFV3Qzh3UWRuSFhPc3p1RF85Z2F4ODVQNklMTXNjbUx4WWx1cEd3eEhFNHY5QTNaYWpaVDV1UlVSZE10X2todXp0ZGNlcERHb1lpQndLTSIsIm5vbmNlIjoiQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSSIsIm9yaWdpbiI6Imh0dHBzOi8vbm9kZS5leGFtcGxlLnRlc3QiLCJ2IjoxfQ\.nb6xB-DUg6ei4ATD3cMQkngX4u_iZmLV1x2l0Jj9QqnFjBhZx9Q8UxV16jjqn2i8GGlr0o05mzdgLpKsfRko4Q$''']
 paths = ['''^clients/web/tests/fixtures/jws-v1\.json$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；AST-010 stderr 敏感信息脱敏回归测试使用的占位字符串，2026-11-29 核对，来源 e40e735dbb5c；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^sk-ast010-secret-canary-99887766$''']
+paths = ['''^app/src/node/tests/agent_session_tree_wss_cases\.rs$''']
