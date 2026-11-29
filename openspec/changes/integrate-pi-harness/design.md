@@ -2,11 +2,11 @@
 
 ## Context
 
-动机及用户确认见 [proposal.md](proposal.md)。本变更当前处于远期需求与设计定义态（`.openspec.yaml` 标记 `x-deferred: true`），具体施工工作包划分与验收用例在正式排期移除 `x-deferred: true` 时基于当时真实代码树建立。当前行为权威为 `openspec/specs/`；归档的通用闭环资料仅解释现有实现边界，不继承旧 DeepSeek/ZCode 的孤立目录或历史结论。
+动机及用户确认见 [proposal.md](proposal.md)。本变更最初在 `v2` 基线（`cbd8bd36`）移除 `.openspec.yaml` 的 `x-deferred: true` 标记进入正式实施准备与交付阶段，随后合并至最新已归档基线 `feat/deliver-native-session-import`（`1e0e13e7`，包含 V1 `loadSession` 执行加载回退），对应验收用例与施工排期基于当前真实代码树维护于 [tests.md](tests.md)、[plan.md](plan.md) 与 [tasks.md](tasks.md)。当前行为权威为 `openspec/specs/`；归档的通用闭环资料仅解释现有实现边界，不继承旧 DeepSeek/ZCode 的孤立目录或历史结论。
 
 已核对真实接入源码与平台边界：
 - `app/src/adapters/acp/node_configuration_profile.rs`（`parse_profile`）严格按闭集字段解析 `format: 1` 配置：仅含单一 `launch`（`executable_utf16le_base64`、`arguments_utf16le_base64`、`environment`）与 `recipes`（`wire`、`mcp_servers`、`additional_directories`、`extra`），多出未知字段直接拒绝。
-- `app/src/domain/native_catalog.rs`（`HarnessSummary`）、`catalog_draft_document.rs` 与 `app/src/node/catalog.rs` 仅维护单一 Harness 定义与显式 `source_id`；`app/src/adapters/acp/strategy.rs`（`Strategy::select`、`initialize`、`validate_setup_caps`）仅读取对端单一 `agentInfo`/`info`，固定发出空客户端能力（`clientCapabilities: {}` / `capabilities: {}`），并在下发非空 `mcp_servers` 或 `additional_directories` 前校验对端能力位；`app/src/adapters/acp/transport/state.rs`（`reserve_unsupported`）对 `session/request_permission` 之外的反向请求统一回 `-32601 Method not found`。
+- `app/src/domain/native_catalog.rs`（`HarnessSummary`）、`catalog_draft_document.rs` 与 `app/src/node/catalog.rs` 仅维护单一 Harness 定义与显式 `source_id`；`app/src/adapters/acp/strategy.rs`（`Strategy::select`、`initialize`、`validate_setup_caps`）仅读取对端单一 `agentInfo`/`info`，`initialize` 在 `clientCapabilities`（V1）/ `capabilities`（V2）中仅携带 `_meta` 子历史扩展声明（不声明任何标准 `fs`/`terminal` 客户端委托能力），并在下发非空 `mcp_servers` 或 `additional_directories` 前校验对端能力位；`app/src/adapters/acp/transport/state.rs`（`reserve_unsupported`）对 `session/request_permission` 之外的反向请求统一回 `-32601 Method not found`。
 - `app/src/platform/process_owner.rs`（`OwnedProcess::spawn`）先强制要求 `executable` 与 `cwd` 均为绝对路径，再以挂起态直接调用 Win32 `CreateProcessW`（`lpApplicationName = spec.executable`，无任何隐式 Shell）并绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 作业对象。
 - `clients/web/src/management/workspace-catalog-view.ts`（`validateInstallHarnessInput`、`parseLaunchArgsLines`）已提供通用 `executable`、按行 `trim` 过滤空行的 `args`、`env`、`wire` 与 `additionalDirectories` 输入，但当前硬编码 `mcpServers: []`、`extra: {}`。
 
@@ -41,7 +41,7 @@
 
 ### 3. 客户端空能力委托核验与底层 Profile / 通用 Web 表单分层
 
-本平台连接初始化固定发送 `clientCapabilities: {}`，且对非 `session/request_permission` 的反向请求一律回 `-32601`。因此前置探测与后续闭环验收必须实证核查：在此空客户端能力下，`pi-acp` + 本机 `pi` 是由 Pi 本地内置工具直接执行读写/命令，还是因请求 `fs/*`/`terminal/*` 被 `-32601` 阻断；以及本地执行时是否仍产生 ACP `session/request_permission`（若不产生，如实记录审批能力未提供，绝不伪造审批请求或默认批准）。
+本平台连接初始化在 `clientCapabilities`（V1）/ `capabilities`（V2）中仅声明 `_meta` 子历史扩展（未声明任何标准 `fs`/`terminal` 客户端委托能力），且对非 `session/request_permission` 的反向请求一律回 `-32601`。因此前置探测（同时覆盖 `{}` 与平台 `_meta` 形态）与后续闭环验收必须实证核查：在无标准客户端委托能力下，`pi-acp` + 本机 `pi` 是由 Pi 本地内置工具直接执行读写/命令，还是因请求 `fs/*`/`terminal/*` 被 `-32601` 阻断；以及本地执行时是否仍产生 ACP `session/request_permission`（若不产生，如实记录审批能力未提供，绝不伪造审批请求或默认批准）。
 
 配置传递按真实通道分层验证：
 - **底层节点配置合同（`format: 1`）**：通过 `parse_profile` / 节点认证目录上传接口验证完整 UTF-16LE 参数（含空格、引号、非 ASCII、首尾空白）以及在对端声明相应能力位时的非空 `mcp_servers`、`extra` 字段解析与出站保真，并取证真实适配器是否向 `pi` 生效而非静默丢弃。

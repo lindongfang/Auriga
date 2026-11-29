@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "recipes": [
+    {
+      "additional_directories": [],
+      "extra": {},
+      "mcp_servers": [],
+      "wire": 1
+    }
+  ],
+  "launch": {
+    "executable_utf16le_base64": "QwA6AFwAUAByAG8AZwByAGEAbQAgAEYAaQBsAGUAcwBcAG4AbwBkAGUAagBzAFwAbgBvAGQAZQAuAGUAeABlAA==",
+    "environment": [
+      {
+        "name_utf16le_base64": "UABJAF8AQwBPAEQASQBOAEcAXwBBAEcARQBOAFQAXwBEAEkAUgA=",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAFAASQBfAEMATwBEAEkATgBHAF8AQQBHAEUATgBUAF8ARABJAFIA"
+      },
+      {
+        "name_utf16le_base64": "UABJAF8AQwBPAEQASQBOAEcAXwBBAEcARQBOAFQAXwBTAEUAUwBTAEkATwBOAF8ARABJAFIA",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAFAASQBfAEMATwBEAEkATgBHAF8AQQBHAEUATgBUAF8AUwBFAFMAUwBJAE8ATgBfAEQASQBSAA=="
+      },
+      {
+        "name_utf16le_base64": "VQBTAEUAUgBQAFIATwBGAEkATABFAA==",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAFUAUwBFAFIAUABSAE8ARgBJAEwARQA="
+      },
+      {
+        "name_utf16le_base64": "SABPAE0ARQA=",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAEgATwBNAEUA"
+      },
+      {
+        "name_utf16le_base64": "QQBQAFAARABBAFQAQQA=",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAEEAUABQAEQAQQBUAEEA"
+      },
+      {
+        "name_utf16le_base64": "TABPAEMAQQBMAEEAUABQAEQAQQBUAEEA",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAEwATwBDAEEATABBAFAAUABEAEEAVABBAA=="
+      },
+      {
+        "name_utf16le_base64": "VABFAE0AUAA=",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAFQARQBNAFAA"
+      },
+      {
+        "name_utf16le_base64": "VABNAFAA",
+        "value_utf16le_base64": "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGkAcwBvAGwAYQB0AGUAZABcAFQATQBQAA=="
+      }
+    ],
+    "arguments_utf16le_base64": [
+      "QwA6AFwAUABpAFAAcgBvAGIAZQBcAGEAZABhAHAAdABlAHIAXABuAG8AZABlAF8AbQBvAGQAdQBsAGUAcwBcAHAAaQAtAGEAYwBwAFwAZABpAHMAdABcAGkAbgBkAGUAeAAuAGoAcwA="
+    ]
+  }
+}
