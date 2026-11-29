@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | 一次性合审 `proposal.md`、`specs/pi-harness-compatibility/spec.md`、`design.md`、`tests.md`、`plan.md`、`tasks.md`：用户确认依据、无 Pi 版本绑定与零产品代码写边界、Windows 无 Shell 启动约束、供应链/隔离边界与 `PIH-001`–`PIH-014` 可证伪性 | `PV1` 通过且独立 `reviewer` 零未闭环阻断问题 | passed | 基线 `HEAD` `cbd8bd36` 之上规划工作区经独立 `reviewer` 初审（`PIH-PRE-001`–`PIH-PRE-003`）及增量复核通过（全部闭环 `closed`，零未决阻断项；见审查线程 `pih-pre-code-review-2`） |
-| 集成交付门禁 | 独立 reviewer | 绑定固定受测集成 `commit SHA` 审查全量 `git diff 1e0e13e7..<tested-sha>`：零产品代码漂移、候选外部 ACP 服务端许可证与安全审计、Windows Job 进程树归零、日志脱敏与防假阳性断言、`Verification Results` 真实性及 `docs/pitfalls.md` 晋升复核 | 独立 `tester` 完成实测且全部阻断问题经原提出者复核关闭 | pending | 基于用户第四轮授权及最新已归档基线 `1e0e13e7`（含 V1 `loadSession` 执行加载回退）重跑本机 Pi 全量在线闭环实测（`PIH-001`–`PIH-014`）；待锁定新集成 `commit SHA` 后完成独立 `tester` 与独立 `reviewer` 门禁签署 |
+| 集成交付门禁 | 独立 reviewer | 绑定固定受测集成 `commit SHA` 审查全量 `git diff 1e0e13e7..<tested-sha>`：零产品代码漂移、候选外部 ACP 服务端许可证与安全审计、Windows Job 进程树归零、日志脱敏与防假阳性断言、`Verification Results` 真实性及 `docs/pitfalls.md` 晋升复核 | 独立 `tester` 完成实测且全部阻断问题经原提出者复核关闭 | passed | 已绑定受测集成提交 `6a24bc98afe6906b0661a17f4e90bc84ef806db6` 完成独立 `tester`（`PIH-001`–`PIH-014` 全覆盖通过，`VERDICT: PASSED`）与独立 `reviewer`（只读审查全量及 `eaadf590..6a24bc98` 增量差异，零阻断问题，`docs/pitfalls.md` 7 项均为 `Seen 1×` 无需晋升，`VERDICT: PASSED`）门禁签署 |
 
 ## Main E2E
 
@@ -82,4 +82,21 @@ mode: required
 
 ## Verification Results
 
-- 待完成：已于第四轮获用户明确授权使用本机已安装 `pi` 在 `.tmp/` 独占隔离目录补充在线实测，待 `pih-coder-live-1` 提交新集成 `commit SHA` 并经独立 `tester` 与独立 `reviewer` 增量门禁通过后回填最新全量结果（此前基线 `eaadf59065ca8a7b72f6a13e19a8803cd9a30062` 上无在线凭据轮次已全部验证通过并闭环 `PIH-PRE-001`–`003`、`PIH-REV-001`–`003`、`PIH-TST-001`）。
+- **受测集成提交与工作区核验**：工作树 `.worktrees/integrate-pi-harness-archive` 分支 `feat/integrate-pi-harness-archive`，受测集成 `HEAD` `6a24bc98afe6906b0661a17f4e90bc84ef806db6`（基于 `1e0e13e70ee24b36489d22d3e0c941047f5902dc` 合入 `8d753034`）。`git diff --quiet 1e0e13e7 -- app clients/web package.json package-lock.json` 退出码 `0`（零未授权产品源码与依赖漂移），`git diff --check 1e0e13e7..HEAD` 退出码 `0`。本次实测仅作只读记录的环境组件：`pi` `1.6.0`、`pi-acp` `0.0.35`（MIT 许可证）；全仓及产品依赖均未绑定或锁定 `pi` 版本。
+- **独立 `tester` 命令实测（同 SHA `6a24bc98afe6906b0661a17f4e90bc84ef806db6`）**：
+  - `node testing/suites/verify-suite.mjs --change integrate-pi-harness`：退出码 `0`（14 项用例）。
+  - `npm run check:spec`：退出码 `0`（20 active items、10 archived items、`Schema 'spec-driven' is valid`、17 durable suites / 292 cases / 273/273 scenarios mapped）。
+  - `pwsh -NoProfile -File testing/probes/pi-harness/verify.ps1`：退出码 `0`（验收包 `cargo fmt` / `cargo clippy --all-targets --locked -- -D warnings`、`pi-owned-probe` 编译、`startup.test.mjs` 11/11、`npm audit --audit-level=high` 0 漏洞、`controlled.rs` 8 passed / 1 ignored、`node_configuration_profile` 7/7、`acp_runtime_capabilities_config_wire` 5/5、`acp_runtime_ownership_io` 15/15、`acp_tool_projection_acceptance` 19/19、`platform_owner` 13/13、`catalog-workspace.test.ts` 10/10、`profile-form.test.ts` 2/2，以及缺失 `pi.cmd` / `pi-acp` 时确定性输出 `status: "not-run"`）。
+  - `$env:CARGO_INCREMENTAL='0'; pwsh -NoProfile -File testing/probes/pi-harness/acceptance/run.ps1 -EvidenceDir testing/runs/integrate-pi-harness/tester`：退出码 `0`，产出 17 行脱敏 JSONL 证据（无 API Key / Token / 模型网关 URL / 真实私密路径泄漏），同时实测 `controlled.rs` 8 passed / 1 ignored 与 `sct_red_check_approval_uncontrolled_and_cross_epoch_two_step_rejected` 1 passed。
+  - 全仓静/动态复核：`npm run check` 中 `check:spec`、`check:web`（`tsc --noEmit` + 48 files / 1092 Vitest + `vite build`）、`cargo fmt --check`、`cargo clippy --all-targets --locked -- -D warnings` 与 `npm run build:rust` 全通；默认不限并发运行 `cargo test --all-targets --locked` 时 `--lib`（1183 项）出现 8 项节点超时（`Elapsed(())`，退出码 `101`），改用 `--test-threads=1` 复跑该 8 项 8/8 通过且 `cargo test --manifest-path app/Cargo.toml --all-targets --locked -- --test-threads=4` 全量通过（退出码 `0`）。
+- **`PIH-001`–`PIH-014` 逐例覆盖摘要**：
+  - `PIH-001`–`PIH-004`：**passed**（零产品漂移、供应链/模板合规、UTF-16LE 参数保留与脱敏拒绝、非 ACP `pi.cmd --mode rpc` 初始化拒绝）。
+  - `PIH-005`–`PIH-008`：**passed**（`pi-acp@0.0.35` 协商 ACP v1，`reverse: []`，非审批 `fs/*`/`terminal/*` 反向请求回复 `-32601`；无凭据隔离下 `session/new` 返回 `-32000`，`wire2`/`additionalDirectories` 返回 `terminal / refused / protocol`；在线实测 `liveEdit: true`, `modelCount: 7`, `diff: true` 且保留 `1e9999` 原始帧；`Combo-A`/`Combo-B` 按当前连接重协商；如实记录 `otherModelBehavior: "unverified"`）。
+  - `PIH-009`：**passed**（未知 `session/load` 返回 `-32602`；离线关闭进程重建后 `liveReplay: true`；在 `1e0e13e7` 下核验未发言空会话不落盘 `freshSessionListed: false`，已落盘会话可发现 `discoveredPersistedSession: true` 并经 `显式纳管` 加载为 `loaded_replayable` + `controlOwner === 'self'`）。
+  - `PIH-010`：**passed**（直连 `extensionApproved: true` 与同源 Web CDP `Page.reload` 断线重连维持同一待审批请求并裁决 `0. allow_once (yes)`；受控 WSS `reconnected: true`, `pendingPermission: true`, `prompts: 1`；红线测试确认未受控与跨代际审批拒绝；如实记录 Pi 内置普通工具 `builtinPermissions: 0`）。
+  - `PIH-011`：**passed（含 `strict_incomplete_disposition` 边界）**（`liveReplay` `cancelled: true`、`recovered: true`、`restoredAfterSecondSession: true`、`activeProcesses: 0`；`pi-owned-probe` `Graceful` 归零；`controlled.rs` 保留第二会话及外部对照进程存活。边界：本机环境下 `Forced` 立即归零未触发内核延迟，故 `strict_incomplete_disposition` 保持 `#[ignore]`）。
+  - `PIH-012`–`PIH-014`：**passed（含元数据与路径边界）**（缺失前置确定性 `not-run` 与空白隔离 `-32000`；`.tmp/pi-*` 无锁删净，用户真实 Pi 状态根目录对比返回 `{"state":"unchanged","authComparison":"metadata-only","authContentIntegrity":"unverified"}`；真实编译 `acp-remote.exe` + 隔离 HTTPS/WSS + Edge CDP 完整贯通配对、工作目录登记、安装、受控重连、在线发现、显式纳管、扩展审批断线重连及 `web-live-note.txt` 改写为 `WEB_LIVE_77` 并队列清空）。
+- **已观测约束与边界限制**：
+  1. `pi`（`1.6.0` 观测）空新建会话未发送首条消息前不写 `.jsonl` 会话文件，`session/load` 返回 `-32602`；Windows `std::fs::canonicalize` 返回的 `\\?\...` 前缀与 `pi-acp` 的严格 `cwd` 字符串比对不一致，Web 登记工作区需使用标准非 `\\?\` Windows 路径方可命中列表发现，且外部持久化会话须经 `显式纳管`（`session.import`）获取执行权。
+  2. `PIH-013` 中 `auth.json`、`models.json`、`models-store.json` 及其同身份别名仅比对元数据，`authContentIntegrity` 按设计记为 `unverified`。
+  3. 此前全量 `Findings`（`PIH-PRE-001`–`003`、`PIH-REV-001`–`003`、`PIH-TST-001`）全部保持 `closed`，本轮无新增阻断问题。

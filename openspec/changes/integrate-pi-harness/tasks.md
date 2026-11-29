@@ -8,7 +8,7 @@
 
 ## 2. 集成交付门禁
 
-- [ ] 2.1 WP4 固定本地分支受测集成 `commit SHA`（受跟踪工作区干净且零未授权产品改动），并行完成独立 `tester` 逐例验收（`PIH-001`–`PIH-014`）与独立 `reviewer` 交付检视；完成判据：全部阻断问题闭环且 `plan.md` 中 `Code Review` 集成交付门禁登记为 `passed`、`Verification Results` 完成摘要回填。
+- [x] 2.1 WP4 固定本地分支受测集成 `commit SHA`（受跟踪工作区干净且零未授权产品改动），并行完成独立 `tester` 逐例验收（`PIH-001`–`PIH-014`）与独立 `reviewer` 交付检视；完成判据：全部阻断问题闭环且 `plan.md` 中 `Code Review` 集成交付门禁登记为 `passed`、`Verification Results` 完成摘要回填。
 
 ## Workflow follow-up
 
