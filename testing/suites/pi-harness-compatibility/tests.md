@@ -1,36 +1,28 @@
-# Pi 接入配置与 ACP 兼容性验收测试套件
+# pi-harness-compatibility Acceptance Suite
 
-本文由独立 `tester` 依据 [proposal.md](proposal.md)、[design.md](design.md)、[pi-harness-compatibility](specs/pi-harness-compatibility/spec.md) 增量规格及平台真实代码边界编写，定义活跃变更 `integrate-pi-harness` 的可重复、可证伪验收用例。全部运行日志、脱敏协议抓包、环境快照与清理证据保存在本地被 Git 忽略的 `testing/runs/integrate-pi-harness/` 目录，精简逐例结论后续由主执行者回填至 `plan.md` 的 `Verification Results` 章节。
+- Source change: integrate-pi-harness
+- Source definitions: openspec/changes/archive/2026-11-29-integrate-pi-harness/tests.md
+- Long-term specification: openspec/specs/pi-harness-compatibility/spec.md
+- Stable IDs: PIH-001、PIH-002、PIH-003、PIH-004、PIH-005、PIH-006、PIH-007、PIH-008、PIH-009、PIH-010、PIH-011、PIH-012、PIH-013、PIH-014
 
-## 共用执行条件与真实边界
-
-- **角色独立性与受测提交绑定**：`tests.md` 编写与后续正式验收均由不继承 `coder` 开发对话的独立 `tester` 会话执行；集成验收绑定单一受测本地分支 Git `commit SHA`（核对 `git rev-parse HEAD` 且受跟踪工作区 `git status` 干净），零用例、仅启动截图或开发自评均不作为通过依据。
-- **隔离数据目录、动态回环端口与 Pi 私有状态根**：所有节点、探针与端到端用例均使用仓库 `.tmp/` 下的独占临时 `data_dir`、独立 SQLite 实例、操作系统动态分配的本地回环端口（`127.0.0.1:0` 或动态空闲端口），以及位于 `.tmp/` 下的独立工作区和隔离 Pi 配置/会话/Agent 目录（通过启动配置 `environment` 显式覆盖相关路径变量）。验收全过程仅只读探测并调用本机已安装的 `pi` 入口，当次实测观察到的 `pi` 版本与外部 ACP 服务端版本仅只读记录于 `testing/runs/integrate-pi-harness/` 脱敏报告；严禁在任何 `package.json`、锁文件、`app/Cargo.toml`、配置模板、探针脚本或平台代码中固定、打包、校验或锁定特定 `pi` 版本，验收运行前须在注入任何测试隔离环境变量前先解析并锁定当前 OS 活动用户的真实 Pi 状态根目录（依次检查宿主继承的 `PI_CODING_AGENT_DIR`、`%USERPROFILE%\.pi\agent`，以及从本机已解析 `pi` 可执行入口推导出的用户状态目录），`PIH-013`、`PIH-014` 与 `PV4` 统一复用该动态基线；若无法解析或该状态根目录不存在，则显式将“用户状态零污染”记为未验证（`unverified`）而非静默判为通过；严禁修改、安装、升级、降级或删除用户真实 `~/.pi` 状态根目录及其原生会话、认证与扩展。在用户明确授权使用本机已安装 Pi 完成在线闭环验收后，仅允许向 `.tmp/` 独占临时 `PI_CODING_AGENT_DIR` 按文件级只读复制最小认证/模型配置（`auth.json`、`models.json`、`models-store.json` 及将 `sessionDir` 固定到 `.tmp/` 隔离会话目录的剥离版 `settings.json`，绝不复制用户原生会话、扩展或插件目录），并在 `finally` 中完整删除；`PIH-012` 仍保留空隔离目录无凭据 `-32000` 负向验证，`PIH-013` 对 `auth.json`、`models.json`、`models-store.json` 一律只比对元数据（内容完整性记 `unverified`）且严禁在任何输出或日志中读取、打印 API Key 或模型供应商私密配置。
-- **Windows 受管进程树与 Job Object 归零清理**：对齐 [process_owner.rs](../../../app/src/platform/process_owner.rs)（`OwnedProcess::spawn` 校验 `executable` 与 `cwd` 均为绝对路径、以 `CREATE_SUSPENDED` 直接调用 Win32 `CreateProcessW` 无隐式 Shell 封装并绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 后再 `ResumeThread`），实例关闭、节点停止、测试失败或取消时须在协调退出后确认所属 Windows Job Object 活动后代进程数（`ShutdownReport.active_processes`）归零（覆盖外部 ACP 服务端及其拉起的 `pi` RPC 子进程与工具孙进程）；严禁按 `pi`、`pi.exe`、`node`、`node.exe` 进程名批量强杀，超时未收敛时保留 Job 所有权与清理责任。
-- **L1–L6 分层执行边界与诚实 `not-run` 规则**：
-  - **L1（静态构建与零漂移）**：核验受跟踪产品源码与构建清单无无关修改、无 `pi` 版本绑定、模板/文档无密钥或本机私密路径，并运行 `npm run check`、`npm run build:rust`、`npm run check:spec` 与 `git diff --check`。
-  - **L2–L4（供应链审查、模板/文档契约与编解码/Web 表单单元测试）**：覆盖 `testing/probes/pi-harness/discovery/` 候选适配器（如 `pi-acp`）的来源/许可证/审计审查（仅隔离锁定适配器自身测试依赖、绝不引入 `pi`）、Windows 原生 PE 绝对路径 `format: 1` 配置模板校验、实现文档与真实源码一致性，以及 [node_configuration_profile.rs](../../../app/src/adapters/acp/node_configuration_profile.rs)（`parse_profile` / `decode_profile`）与 [workspace-catalog-view.ts](../../../clients/web/src/management/workspace-catalog-view.ts)（`validateInstallHarnessInput` / `parseLaunchArgsLines`）的分层对照单测。
-  - **L5（受控协议与隔离探针验证）**：参照 [testing/probes/codex-session-loop/README.md](../../../testing/probes/codex-session-loop/README.md) 边界，使用 `testing/probes/pi-harness/discovery/` 探针以及基于 [strategy.rs](../../../app/src/adapters/acp/strategy.rs) 与 [state.rs](../../../app/src/adapters/acp/transport/state.rs) 的真实节点/受控对端，验证 ACP v1/v2 握手、未声明标准客户端委托能力（不提供 `fs`/`terminal` 能力）与非审批反向请求统一返回 `-32601` 下的外部 ACP 服务端 + 本机 `pi` 真实行为、入口拒绝、升级解耦、结构保真、恢复/历史分离、权限断线及取消/关闭收敛。
-  - **L6（真实节点与端到端闭环）**：编译并运行内嵌最新前端产物的真实 `acp-remote.exe` 二进制，在隔离 `data_dir`、动态回环端口、同源 Web/WSS、真实外部 ACP 服务端与本机 `pi` 上执行完整端到端验证。
-  - **禁止 `LX` 与禁止替身代签**：本套件全部场景均可由命令、探针、单元测试、Windows Job/进程表检查及同源 Web/WSS 工具验证，不设 `LX` 用例；若受测环境缺失本机 `pi` 可调用入口、可用外部 ACP 服务端或与用户真实目录隔离的模型/API 凭据，对应依赖真实执行或真实 LLM 推理轮次的步骤及用例必须如实记为 `not-run` 并列明缺失前置，绝不私自安装 `pi`、绝不读取用户真实 `~/.pi` 凭据，也绝不以文档调研、受控 mock 或 Codex 验收结果冒充 Pi 真实验收通过。
-- **日志脱敏与文档路径卫生**：受跟踪文档禁止使用 Markdown 超链接指向 `.gitignore` 忽略目录（如 `testing/runs/`、`.tmp/`、`node_modules/`、`target/`）或尚未落盘的规划产物，统一使用行内代码反引号路径；所有保存至 `testing/runs/integrate-pi-harness/` 的报告与日志均不得包含 API Key、Token、私钥、配对码或敏感用户会话正文。
+共用执行条件与归档源用例保持一致，运行结果另存 `testing/runs/integrate-pi-harness/`。裸 `specs` 路径在本长期套件中指 `openspec/specs`。
 
 ## 需求关联
 
-| 当前增量路径 | Requirement | Scenario | 用例 |
+| 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| specs/pi-harness-compatibility/spec.md | Pi 接入身份与入口可追溯 | 通过外部 ACP 服务端接入 | PIH-001、PIH-002、PIH-003、PIH-005、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 接入身份与入口可追溯 | 入口缺失或提供非 ACP 输出 | PIH-004、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 能力按当前 ACP 连接处理 | 标准操作不支持 | PIH-005、PIH-006、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 能力按当前 ACP 连接处理 | 程序或适配器升级 | PIH-007 |
-| specs/pi-harness-compatibility/spec.md | Pi 内容保真与限制可见 | 收到结构化工具内容 | PIH-008、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 内容保真与限制可见 | 适配器存在结构丢失或输入降级 | PIH-003、PIH-008 |
-| specs/pi-harness-compatibility/spec.md | Pi 恢复与历史分别验收 | 恢复成功但无完整重放 | PIH-009、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 恢复与历史分别验收 | 原生引用或适配器映射失效 | PIH-009 |
-| specs/pi-harness-compatibility/spec.md | Pi 权限与进程链受节点管理 | 真实权限请求与页面断线 | PIH-010、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 权限与进程链受节点管理 | 取消或关闭未确认 | PIH-011、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 兼容证据与用户数据隔离 | 缺少本地路径或隔离环境 | PIH-012、PIH-014 |
-| specs/pi-harness-compatibility/spec.md | Pi 兼容证据与用户数据隔离 | 验证失败后清理 | PIH-013、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 接入身份与入口可追溯 | 通过外部 ACP 服务端接入 | PIH-001、PIH-002、PIH-003、PIH-005、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 接入身份与入口可追溯 | 入口缺失或提供非 ACP 输出 | PIH-004、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 能力按当前 ACP 连接处理 | 标准操作不支持 | PIH-005、PIH-006、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 能力按当前 ACP 连接处理 | 程序或适配器升级 | PIH-007 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 内容保真与限制可见 | 收到结构化工具内容 | PIH-008、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 内容保真与限制可见 | 适配器存在结构丢失或输入降级 | PIH-003、PIH-008 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 恢复与历史分别验收 | 恢复成功但无完整重放 | PIH-009、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 恢复与历史分别验收 | 原生引用或适配器映射失效 | PIH-009 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 权限与进程链受节点管理 | 真实权限请求与页面断线 | PIH-010、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 权限与进程链受节点管理 | 取消或关闭未确认 | PIH-011、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 兼容证据与用户数据隔离 | 缺少本地路径或隔离环境 | PIH-012、PIH-014 |
+| openspec/specs/pi-harness-compatibility/spec.md | Pi 兼容证据与用户数据隔离 | 验证失败后清理 | PIH-013、PIH-014 |
 
 ## Cases
 

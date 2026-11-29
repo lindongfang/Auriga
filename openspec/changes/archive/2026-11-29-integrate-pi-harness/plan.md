@@ -64,7 +64,7 @@ mode: required
 ## Handoff
 
 - **基线分支与工作树**：独立受管 worktree `.worktrees/integrate-pi-harness-archive`，分支 `feat/integrate-pi-harness-archive`（基于最新已归档基线 `1e0e13e7` 合入 `feat/integrate-pi-harness` @ `8d753034`）；严禁修改主仓库根目录检出与原外部 worktree。
-- **权威输入路径**：[proposal.md](proposal.md)、[design.md](design.md)、[tests.md](tests.md)、[tasks.md](tasks.md)、[pi-harness-compatibility 增量规格](specs/pi-harness-compatibility/spec.md)、[AGENTS.md](../../../AGENTS.md)、[硬规则清单](../../../docs/hard-rules.md)、[踩坑观察池](../../../docs/pitfalls.md)、[总体架构](../../../docs/architecture/overview.md)。
+- **权威输入路径**：[proposal.md](proposal.md)、[design.md](design.md)、[tests.md](tests.md)、[tasks.md](tasks.md)、[pi-harness-compatibility 增量规格](specs/pi-harness-compatibility/spec.md)、[AGENTS.md](../../../../AGENTS.md)、[硬规则清单](../../../../docs/hard-rules.md)、[踩坑观察池](../../../../docs/pitfalls.md)、[总体架构](../../../../docs/architecture/overview.md)。
 - **读写边界**：`coder` 仅在 `testing/probes/pi-harness/`、`docs/implementation/pi-harness*.md` 与本变更 `tasks.md` 声明范围内写入（严禁修改 `app/`、`clients/web/`、根 `package.json`、`package-lock.json`、`.agents/` 与当前 OS 活动用户的真实 Pi 状态根目录）；`tester` 与 `reviewer` 在门禁阶段对所有受跟踪代码只读，详细运行与审查原始日志保存在本地被忽略目录 `testing/runs/integrate-pi-harness/`。
 - **验证入口**：见 `## Project Verify` 表中 `PV1`–`PV4`。
 

@@ -21,7 +21,7 @@
 
 ### 硬约束与非目标
 
-- 首期 Windows 节点与 Web；遵循 [总体设计](../../../docs/architecture/overview.md)、当前长期规格和 AGENTS.md。
+- 首期 Windows 节点与 Web；遵循 [总体设计](../../../../docs/architecture/overview.md)、当前长期规格和 AGENTS.md。
 - **不绑定 Pi 版本**：不在仓库依赖、锁文件、启动配置模板、探针脚本或平台代码中固定、打包或校验特定 Pi 版本；直接对接用户本机已安装的 `pi`，不擅自安装、升级或降级本机 `pi`。
 - 仅交付无版本绑定的接入配置及真实兼容性验收；复用通用 ACP 与现有单入口目录模型，不扩充双组件目录字段、不私改通用 Web 安装表单、不创建厂商协议客户端、私有历史读取器、永久聊天副本或自动能力兜底。
 - 不恢复 DeepSeek/ZCode/OMP 计划，不继承旧变更的任务勾选、孤立顶层目录结构、历史验收或已失效的重放准入规则。
@@ -54,7 +54,7 @@
 
 ## Impact
 
-- 依赖通用闭环的实际合同和现有实现；参考 [归档设计](../archive/2026-11-16-deliver-codex-session-loop/design.md)，运行规则以长期规格为准。
+- 依赖通用闭环的实际合同和现有实现；参考 [归档设计](../2026-11-16-deliver-codex-session-loop/design.md)，运行规则以长期规格为准。
 - 已有接入面为 `app/src/adapters/acp/node_configuration_profile.rs`、`catalog_draft_document.rs`、`strategy.rs`、`transport/state.rs`、`app/src/platform/process_owner.rs`、`app/src/node/catalog.rs` 与 `clients/web/src/management/workspace-catalog-view.ts`；不假定存在厂商专属模块。
 - 后续在 `testing/probes/pi-harness/` 与 `docs/implementation/` 新增无版本绑定配置示例、隔离探针、验收入口与说明（具体工作包划分在开工阶段 `plan.md` 定义），归档时同包同步 `openspec/specs/` 与 `testing/suites/`；当前不加产品依赖、迁移或运行时版本白名单。
 

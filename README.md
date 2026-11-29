@@ -15,12 +15,13 @@ Harness 是实际运行任务的程序，负责模型推理和工具调用；ACP
 - **会话容量与无活动资源回收（`deliver-session-capacity`，2026-11-19 归档）**：覆盖 50 主会话名额上限、30 分钟无活动自动回收请求、已知活动保护与管理账本协调。双层 L6 验收范围见 [归档计划](openspec/changes/archive/2026-11-19-deliver-session-capacity/plan.md)，实现边界见 [节点容量说明](docs/implementation/session-capacity.md)、[Web 容量说明](docs/implementation/session-capacity-web.md) 与 [Web 工作台分层实现](docs/implementation/web-workbench.md)。
 - **子 Agent 会话树与父步骤内展开（`deliver-agent-session-tree`，2026-11-22 归档）**：支持 ACP v2 原生子身份与委派关系识别、父步骤内点击正序分页展开（默认 10 轮、支持多层级联与重复委派独立卡片）、本地有效展示快照零子进程离线阅读，以及根主会话控制权继承与整树审批归属，详见 [归档计划](openspec/changes/archive/2026-11-22-deliver-agent-session-tree/plan.md) 与 [Web 工作台分层实现](docs/implementation/web-workbench.md)。
 - **外部原生会话显式纳管（`deliver-native-session-import`，2026-11-24 归档）**：覆盖只读浏览与显式 `session.import` 分离、Per-Root 单飞不夺权与同源多启动配置复用、无 `session/list` 手工纳管与 `pure_memory` 零名额预检拒绝、`V1` `loadSession` 与 `resume_only` 缺口保留、外部写入占用识别（`external_session_occupied`）、加载后失败四步回滚与 `!capabilities.close` 兄弟防误杀，以及隔离 `CODEX_HOME` 真实 Codex / `@agentclientprotocol/codex-acp`（`2.5.0`）跨释放续写重导实测，详见 [归档计划](openspec/changes/archive/2026-11-24-deliver-native-session-import/plan.md) 与 [外部原生会话纳管实现](docs/implementation/native-session-import.md)。
+- **Pi 无版本绑定 ACP 兼容性交付（`integrate-pi-harness`，2026-11-29 归档）**：交付基于 Windows 原生 PE 绝对路径单入口配置模板、独立 `testing/probes/pi-harness/` 隔离探测/验收链，以及 `acp-remote.exe` + 同源 Web + `pi-acp@0.0.35` + 本机 `pi`（当次观测 `1.6.0`，全仓零版本锁定）全链路实证；涵盖无凭据 `-32000` 与 `wire2`/`additionalDirectories` 协议拒绝、`V1` `loadSession` 执行恢复与 `显式纳管`、空客户端委托下内置工具执行、扩展 `ctx.ui.confirm` 审批断线重连裁决、Windows Job 后代归零及 `~/.pi` 元数据隔离保护边界，详见 [归档计划](openspec/changes/archive/2026-11-29-integrate-pi-harness/plan.md)、[Pi 接入实现说明](docs/implementation/pi-harness.md) 与 [Pi Web 使用说明](docs/implementation/pi-harness-web.md)。
 
 ### 远期规划
 
 历史导航支持按轮次分页。在 Web 管理端打开会话，父历史首页默认显示最近 10 轮，最新轮在底部。点击“更早”查看上一页，调整每页轮数后点击“重新加载首页”。另一台客户端重读后，如果原生历史内容发生变化，当前页会提示“历史已更新，请刷新”。点击“刷新历史”可按原页大小读取最新内容。新首页完整到达后才替换旧页；刷新失败时可以查看原因并再次点击。查看子历史时输入子会话标识，点击“展开子会话历史”。节点验证父子关系和读取权限后，从子会话第 1 轮开始展示。[历史导航变更](openspec/changes/archive/2026-11-21-deliver-history-navigation/proposal.md)
 
-其余尚未开工的能力演进（如单会话客户端控制权接管、持久化展示快照库、Pi 接入实证、数据生命周期与备份恢复）均在 [openspec/changes/](openspec/changes/) 下标记 `x-deferred: true`，仅维护前期需求与设计，尚未合入产品代码。完整能力归属、依赖关系与横切边界以 [能力地图](docs/architecture/capability-map.md) 和 [领域术语表](openspec/GLOSSARY.md) 为准；已归档变更的验收结论仅在各自声明的版本与范围内有效，不外推至未实施能力。
+其余尚未开工的能力演进（如单会话客户端控制权接管、持久化展示快照库、数据生命周期与备份恢复）均在 [openspec/changes/](openspec/changes/) 下标记 `x-deferred: true`，仅维护前期需求与设计，尚未合入产品代码。完整能力归属、依赖关系与横切边界以 [能力地图](docs/architecture/capability-map.md) 和 [领域术语表](openspec/GLOSSARY.md) 为准；已归档变更的验收结论仅在各自声明的版本与范围内有效，不外推至未实施能力。
 
 ## 开始参与
 

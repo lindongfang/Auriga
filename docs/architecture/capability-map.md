@@ -2,7 +2,7 @@
 
 产品总体行为以 [总体架构](overview.md) 与 [openspec/specs/](../../openspec/specs/) 长期规格为权威，本文维护各变更的能力归属、依赖关系与交付状态。
 
-接入范围聚焦为 Codex（通用闭环首验已归档）与 Pi（独立接入规划已建立，尚未实施或真实验收）；DeepSeek Harness、ZCode 以及 OMP（Oh My Pi）均暂不适配，对应变更已移除。
+接入范围聚焦为 Codex（通用闭环首验已归档）与 Pi（无版本绑定兼容性验证已归档）；DeepSeek Harness、ZCode 以及 OMP（Oh My Pi）均暂不适配，对应变更已移除。
 
 `deliver-session-capacity` 已完成全部 20/20 任务并按 RB-001 双层 L6 闭环边界（真实 Codex 宿主与 68 分钟物理单调时钟层 + 50 会话控制面全量闭环与活动保护状态机层）于 2026-11-19 归档，相关长期规格已同步至 [session-resource-policy](../../openspec/specs/session-resource-policy/spec.md) 与 [harness-management](../../openspec/specs/harness-management/spec.md)，最终工程与验收结果见 [归档计划](../../openspec/changes/archive/2026-11-19-deliver-session-capacity/plan.md)。
 
@@ -16,6 +16,7 @@
 - [deliver-history-navigation](../../openspec/changes/archive/2026-11-21-deliver-history-navigation/proposal.md) 已通过独立验收，于 2026-11-21 归档。
 - [deliver-agent-session-tree](../../openspec/changes/archive/2026-11-22-deliver-agent-session-tree/proposal.md) 已通过独立验收，于 2026-11-22 归档，原生子 Agent 身份、父步骤内正序分页展开与根控制权继承规格已同步至 `openspec/specs/`。
 - [deliver-native-session-import](../../openspec/changes/archive/2026-11-24-deliver-native-session-import/proposal.md) 已通过独立验收，于 2026-11-24 归档，外部原生会话显式平台纳管、范围内唯一执行绑定、原生恢复与展示快照同步、外部占用及失败四步回滚规格已同步至 `openspec/specs/`。
+- [integrate-pi-harness](../../openspec/changes/archive/2026-11-29-integrate-pi-harness/proposal.md) 已通过独立验收，于 2026-11-29 归档，Pi 无版本绑定配置边界、隔离兼容性证据与组件能力分层规格已同步至 `openspec/specs/pi-harness-compatibility/spec.md`。
 - 当前其余尚未开工的远期变更在 `.openspec.yaml` 中标记 `x-deferred: true`，按轻量化规则仅维护需求与设计层（`proposal.md`、`specs/`、`design.md`），待正式开工时再移除 `x-deferred: true` 并基于当时真实代码树生成 `tests.md`、`plan.md` 与 `tasks.md`，不提前预生成或跨变更陪跑重审。
 
 ## 能力归属与阶段职责
@@ -26,7 +27,7 @@
 | [deliver-session-capacity（已归档）](../../openspec/changes/archive/2026-11-19-deliver-session-capacity/proposal.md) | session-resource-policy、harness-management | 50 主会话名额、30 分钟无活动回收请求、已知活动保护与管理账本协调 | 通用资源所有权和活动判断端口 |
 | [deliver-session-control-takeover（已归档）](../../openspec/changes/archive/2026-11-20-deliver-session-control-takeover/proposal.md) | session-control-takeover（并修订 session-execution、permission-approvals） | 按主会话根树的单客户端顶号式显式接管（`controlEpoch`）、其余受信设备会话内只读观察及随会话释放自动归零 | 已归档客户端信任、会话闭环与主树资源生命周期 |
 | [deliver-session-transcript-cache（已归档）](../../openspec/changes/archive/2026-11-20-deliver-session-transcript-cache/proposal.md) | session-transcript-cache（并修订 structured-history、native-session-recovery、session-resource-policy） | 物理隔离的持久化结构化展示快照库（默认 30 天滑动保留 + 10 GiB 上限）、冷会话首屏秒开快照结合后台自动拉取补齐外部更新（满额优雅降级）及混合自适应恢复 | 通用闭环历史视图、原生恢复及 50 名额资源边界 |
-| [integrate-pi-harness（待排期）](../../openspec/changes/integrate-pi-harness/proposal.md) | pi-harness-compatibility | Pi（不绑定本机版本）与候选外部 ACP 服务端的配置及独立兼容性实证 | 通用闭环实际合同 |
+| [integrate-pi-harness（已归档）](../../openspec/changes/archive/2026-11-29-integrate-pi-harness/proposal.md) | pi-harness-compatibility | Pi（不绑定本机版本）与候选外部 ACP 服务端的配置及独立兼容性实证 | 通用闭环实际合同 |
 | [deliver-history-navigation（已归档）](../../openspec/changes/archive/2026-11-21-deliver-history-navigation/proposal.md) | history-navigation | 在标准重放视图与本地有效展示快照上按轮次分页及衔接实时内容，支持缓存外重新定位 | 通用重放、持久化展示快照库及可证明轮次 |
 | [deliver-agent-session-tree（已归档）](../../openspec/changes/archive/2026-11-22-deliver-agent-session-tree/proposal.md) | agent-session-tree | 读取原生身份、父子关系与子历史，在父步骤内展开并正序分页，支持受管展示快照复用 | 历史导航、展示快照库及主树控制/容量规则 |
 | [deliver-native-session-import（已归档）](../../openspec/changes/archive/2026-11-24-deliver-native-session-import/proposal.md) | native-session-import | 外部原生会话显式平台纳管、唯一执行归属与重新校验，不导入私有历史文件 | 基础原生身份/加载端口、容量及客户端控制权接管 |
