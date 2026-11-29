@@ -21,11 +21,11 @@
 
 ### 硬约束与非目标
 
-- 首期 Windows 节点与 Web；遵循 [总体设计](../../../docs/architecture/overview.md)、当前长期规格和 AGENTS.md。
+- 首期 Windows 节点与 Web；遵循 [总体设计](../../../../docs/architecture/overview.md)、当前长期规格和 AGENTS.md。
 - **不绑定 Pi 版本**：不在仓库依赖、锁文件、启动配置模板、探针脚本或平台代码中固定、打包或校验特定 Pi 版本；直接对接用户本机已安装的 `pi`，不擅自安装、升级或降级本机 `pi`。
 - 仅交付无版本绑定的接入配置及真实兼容性验收；复用通用 ACP 与现有单入口目录模型，不扩充双组件目录字段、不私改通用 Web 安装表单、不创建厂商协议客户端、私有历史读取器、永久聊天副本或自动能力兜底。
 - 不恢复 DeepSeek/ZCode/OMP 计划，不继承旧变更的任务勾选、孤立顶层目录结构、历史验收或已失效的重放准入规则。
-- 当前处于远期需求与设计定义阶段（`.openspec.yaml` 标记 `x-deferred: true`），本轮不运行真实 Harness、不修改本机认证、会话、密钥或产品代码；正式启动本变更时先移除 `x-deferred: true` 并基于当时真实代码树生成 `tests.md`、`plan.md` 与 `tasks.md`。
+- 历史冻结阶段记录（2026-11-17）：原远期规划期在 `.openspec.yaml` 标记 `x-deferred: true`，不运行真实 Harness 或生成施工产物；当前已于 2026-11-21 在独立工作树分支 `feat/integrate-pi-harness`（基线 `v2` @ `cbd8bd36`）移除 `x-deferred: true`，并基于当前真实代码树补齐 [tests.md](tests.md)、[plan.md](plan.md) 与 [tasks.md](tasks.md)，待编码前门禁核签后进入实施，仍严禁修改本机认证、用户真实会话、密钥或未授权产品代码。
 
 ### 成功判据
 
@@ -54,7 +54,7 @@
 
 ## Impact
 
-- 依赖通用闭环的实际合同和现有实现；参考 [归档设计](../archive/2026-11-16-deliver-codex-session-loop/design.md)，运行规则以长期规格为准。
+- 依赖通用闭环的实际合同和现有实现；参考 [归档设计](../2026-11-16-deliver-codex-session-loop/design.md)，运行规则以长期规格为准。
 - 已有接入面为 `app/src/adapters/acp/node_configuration_profile.rs`、`catalog_draft_document.rs`、`strategy.rs`、`transport/state.rs`、`app/src/platform/process_owner.rs`、`app/src/node/catalog.rs` 与 `clients/web/src/management/workspace-catalog-view.ts`；不假定存在厂商专属模块。
 - 后续在 `testing/probes/pi-harness/` 与 `docs/implementation/` 新增无版本绑定配置示例、隔离探针、验收入口与说明（具体工作包划分在开工阶段 `plan.md` 定义），归档时同包同步 `openspec/specs/` 与 `testing/suites/`；当前不加产品依赖、迁移或运行时版本白名单。
 
@@ -68,6 +68,7 @@
   4. **目录收敛**：统一对齐仓库既有 `testing/probes/pi-harness/`、`docs/implementation/`、`testing/runs/integrate-pi-harness/`、`openspec/specs/` 与 `testing/suites/`，取消新建 `configs/`、`scripts/`、`testing/harnesses/`。
   5. **隔离探测写范围**：允许前置探测阶段在 `testing/probes/pi-harness/discovery/` 建立隔离协议探针（仅按需锁定候选适配器探针自身依赖，绝不安装或绑定 `pi` 本体）。
 - 第三轮确认（2026-11-17）：用户确认**先去掉 OMP 的适配，暂时先支持 Codex 和 Pi**，并按远期变更轻量化规则在 `.openspec.yaml` 标记 `x-deferred: true`（正式排期开工时再移除该标记并生成 `tests/plan/tasks`）。
+- 第四轮确认（2026-11-22）：用户明确确认“**我本地安装 了 pi，可以验证**”，授权在严格保护本机真实 `~/.pi` 目录零改写、零原生会话污染与零凭据日志泄漏的前提下，向 `.tmp/` 独占隔离目录按文件级只读复制最小模型/认证配置（`auth.json`、`models.json`、`models-store.json` 及剥离扩展/插件的隔离 `settings.json`，不复制用户原生会话、将 `sessionDir` 固定到 `.tmp/` 隔离目录并在 `finally` 删除），完成真实 Pi 在线提示、工具调用、扩展权限审批、取消与会话加载闭环验收，同时保留空隔离目录无凭据 `-32000` 负向验证。
 - 实施前阻断输入：本机已安装 `pi` 的实际调用入口、候选外部 ACP 服务端可用性与许可证审查、隔离认证与会话根、Windows 完整进程树收敛验证方法。允许先完成需求与设计冻结；正式适配与验收前须在开工首阶段实证解决。
 - 依赖选择若要求新增私有桥接、丢失关键结构或改变安全/数据权威，超出本 change；报告具体差异并单独决定，不通过降级绕过。
 - 术语复核：Pi 是具体程序标识，不是新增业务对象；沿用接入来源、启动配置、原生身份及连接代际，GLOSSARY 无需变更。当前不形成新跨层决策，暂不新增 ADR。

@@ -1,0 +1,11 @@
+{
+  "name": "acp-remote-pi-harness-discovery",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "pi-acp": "0.0.35"
+  },
+  "overrides": {
+    "zod": "4.6.7"
+  }
+}

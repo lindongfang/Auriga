@@ -408,12 +408,12 @@ Run 与未发送队列分开，按 ACP 真实语义由派发/执行推进到终�
 
 本节记录接入背景调研，不是已执行的兼容性测试报告。查阅的是官方文档与 ACP 适配器主分支；主分支不等于已发布版本，实施时必须核实实际程序与证据范围。
 
-当前目标范围为 Codex 与 Pi，Pi 尚未进行真实兼容性验收。OMP（Oh My Pi）、DeepSeek Harness 和 ZCode 均暂缓适配并已移出接入计划；下表保留其历史背景，不作为当前交付要求。
+当前目标范围为 Codex 与 Pi（均已完成首轮独立兼容性实证归档）。OMP（Oh My Pi）、DeepSeek Harness 和 ZCode 均暂缓适配并已移出接入计划；下表保留其历史背景，不作为当前交付要求。
 
 | Harness | 调研发现 | 对设计的含义 |
 |---|---|---|
 | Codex | App Server 提供按原线程 ID 恢复和独立历史读取；codex-acp 有 resume/load 路径 | 通用闭环与容量管理已基于真实宿主首验归档；后续混合快照、分页与子树按对应 change 实测核验 |
-| Pi（待排期规划） | 用户确认本机已安装且项目不绑定 Pi 版本；候选为外部 ACP 服务端对接本机 `pi` | 见 [Pi 接入规划](../../openspec/changes/integrate-pi-harness/proposal.md)，运行时不锁定版本，单次报告只读记录观测版本，不将 RPC 当 ACP |
+| Pi（已归档实证） | 用户确认本机已安装且项目不绑定 Pi 版本；外部 ACP 服务端对接本机 `pi` 已通过隔离链路验收 | 见 [Pi 兼容性规格](../../openspec/specs/pi-harness-compatibility/spec.md) 与 [归档提案](../../openspec/changes/archive/2026-11-29-integrate-pi-harness/proposal.md)，运行时不锁定版本，单次报告只读记录观测版本，不将 RPC 当 ACP |
 | OMP（暂不适配） | 曾按 Oh My Pi 原生 `omp acp` 候选规划，已确认暂缓适配 | 已移出当前接入范围并移除对应 change；不作为其他能力的交付或验收前置 |
 | ZCode（暂不适配） | 尚未核实实际程序、固定版本、ACP 接入路径与协商能力 | 已移出当前接入范围；既有规划不代表真实兼容性已验收 |
 | DeepSeek Harness（暂不适配） | `dsh-v0.2.1-rc.5` 的 ACP 文档及方法注册仅提供 list/resume/close 等，无 session/load、历史重放及删除 | 已移出当前接入范围；该类有 `resume` 无 `load` 的协议形态正是混合自适应展示快照方案兼顾的代表性场景 |

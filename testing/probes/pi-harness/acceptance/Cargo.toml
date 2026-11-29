@@ -1,0 +1,28 @@
+[package]
+name = "pi-owned-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "pi-owned-probe"
+path = "main.rs"
+
+[dependencies]
+acp-remote = { path = "../../../../app", features = ["acp-runtime-acceptance-fixtures"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+base64 = "0.22"
+
+[patch.crates-io]
+sqlx-sqlite = { path = "../../../../app/vendor/sqlx-sqlite" }
+
+[[test]]
+name = "controlled"
+path = "controlled.rs"
+
+[[bin]]
+name = "pi-probe-pair"
+path = "pair.rs"
