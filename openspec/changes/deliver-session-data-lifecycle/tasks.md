@@ -9,8 +9,8 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP5 基于固定干净受测 `<tested-sha>` 并行执行独立 `openspec-tester` 正式验收与独立 `openspec-reviewer` 交付检视（如有阻断问题则修补新 commit 并由原提出者复核关闭）；完成判据：`SDL-001`–`SDL-015` 必需项全部通过、双门禁签署 `passed` 且精简摘要与反引号证据路径回填 `plan.md`。
+- [x] 2.1 WP5 基于固定干净受测 `<tested-sha>` 并行执行独立 `openspec-tester` 正式验收与独立 `openspec-reviewer` 交付检视（如有阻断问题则修补新 commit 并由原提出者复核关闭）；完成判据：`SDL-001`–`SDL-015` 必需项全部通过、双门禁签署 `passed` 且精简摘要与反引号证据路径回填 `plan.md`。
 
 ## Workflow follow-up
 
-- 归档在同一本地提交内按原子顺序执行：① 将增量规格 `openspec/changes/deliver-session-data-lifecycle/specs/session-data-lifecycle/spec.md` 合并生成长期规格 `openspec/specs/session-data-lifecycle/spec.md` → ② 移动变更目录至 `openspec/changes/archive/2026-11-30-deliver-session-data-lifecycle/` 并补齐内部指向变更外相对链接的 `../` 层级，同步更新 `README.md`、`docs/architecture/capability-map.md` 与 `openspec/changes/deliver-backup-recovery/proposal.md` 引用 → ③ 建立长期套件 `testing/suites/session-data-lifecycle/tests.md`（合并 `### SDL-*` 正文、按日期升序追加 `Source definitions` 并以四列 `## 需求关联` 表 100% 覆盖 15 个长期场景） → ④ 运行 `npm run check:spec` 与 `git diff --check` 校验通过后在当前本地分支提交。
+- 归档在同一本地提交内按原子顺序执行：① 将增量规格 `openspec/changes/deliver-session-data-lifecycle/specs/session-data-lifecycle/spec.md` 合并生成长期规格 `openspec/specs/session-data-lifecycle/spec.md` → ② 移动变更目录至 `openspec/changes/archive/2026-12-01-deliver-session-data-lifecycle/` 并补齐内部指向变更外相对链接的 `../` 层级，同步更新 `README.md`、`docs/architecture/capability-map.md` 与 `openspec/changes/deliver-backup-recovery/proposal.md` 引用 → ③ 建立长期套件 `testing/suites/session-data-lifecycle/tests.md`（合并 `### SDL-*` 正文、按日期升序追加 `Source definitions` 并以四列 `## 需求关联` 表 100% 覆盖 15 个长期场景） → ④ 运行 `npm run check:spec` 与 `git diff --check` 校验通过后在当前本地分支提交。
