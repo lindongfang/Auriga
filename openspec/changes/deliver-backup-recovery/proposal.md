@@ -45,7 +45,7 @@
 
 ## Impact
 
-- 依赖：[deliver-session-data-lifecycle](../deliver-session-data-lifecycle/proposal.md)，跨 change 依赖见[能力地图](../../../docs/architecture/capability-map.md)。
+- 依赖：[deliver-session-data-lifecycle](../archive/2026-12-01-deliver-session-data-lifecycle/proposal.md)，跨 change 依赖见[能力地图](../../../docs/architecture/capability-map.md)。
 - 影响范围：核心管理存储快照导出、备份清单校验、CLI/管理恢复验证入口；具体写范围在开工阶段 `plan.md` 定义。
 
 ## Exploration

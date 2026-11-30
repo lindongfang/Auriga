@@ -18,7 +18,7 @@
 
 ### 硬约束与非目标
 
-- 以[重设计 §4.4、§7.1–§7.2、§8](../../../docs/architecture/overview.md)与 `openspec/specs/` 长期规格为依据；采用新架构、不兼容旧系统。
+- 以[重设计 §4.4、§7.1–§7.2、§8](../../../../docs/architecture/overview.md)与 `openspec/specs/` 长期规格为依据；采用新架构、不兼容旧系统。
 - 只提供原生删除，不增加平台侧“隐藏会话”功能；不以仅删展示快照或直接删厂商私有文件冒充原生删除。
 - 首期限定 Windows 节点 + Web，App 后续；当前处于需求与设计定义阶段，`tests/plan/tasks` 在正式启动本变更时基于真实代码树生成。
 
@@ -45,7 +45,7 @@
 
 ## Impact
 
-- 依赖：[deliver-native-session-import](../archive/2026-11-24-deliver-native-session-import/proposal.md)、[deliver-session-capacity](../archive/2026-11-19-deliver-session-capacity/proposal.md)、[deliver-session-control-takeover](../archive/2026-11-20-deliver-session-control-takeover/proposal.md) 及 [deliver-session-transcript-cache](../archive/2026-11-20-deliver-session-transcript-cache/proposal.md)，跨 change 依赖见[能力地图](../../../docs/architecture/capability-map.md)。
+- 依赖：[deliver-native-session-import](../2026-11-24-deliver-native-session-import/proposal.md)、[deliver-session-capacity](../2026-11-19-deliver-session-capacity/proposal.md)、[deliver-session-control-takeover](../2026-11-20-deliver-session-control-takeover/proposal.md) 及 [deliver-session-transcript-cache](../2026-11-20-deliver-session-transcript-cache/proposal.md)，跨 change 依赖见[能力地图](../../../../docs/architecture/capability-map.md)。
 - 影响范围：原生删除协议适配、控制权校验、展示快照库同步擦除、管理事务与审计清理、临时上传回收及 Web 删除确认交互；具体写范围在开工阶段 `plan.md` 定义。
 
 ## Exploration
@@ -53,4 +53,4 @@
 - **固定范围删除授权与控制权保护（SR-002 / CT-001）**：命令记录确认时的原生范围、目标集合及摘要并在派发前复核；活跃主会话已被其他设备控制时拒绝只读设备越权删除（须先显式接管，空闲未接管会话则由发起删除的受信客户端通过明确范围确认执行）。原生接口无法保证影响范围不扩大时保持禁用。
 - **删除故障、快照擦除与元数据清理边界（R2-002 / R2-003 / TC-001）**：管理记录未可靠提交前禁止发出原生删除；原生删除确认后同步清理独立展示快照库中对应会话快照；核心管理元数据清理引用 `management-audit` 与 `session-execution` 期限策略，与展示快照库 30 天 / 10 GiB 清理器解耦，身份与撤销事实绝不自动清理。
 - **只删原生、无隐藏功能（Q-001）**：原生接口不支持删除时直接呈现不可用，不允许仅删本地展示快照伪装成已删除会话；外部 CLI 删除在显式原生同步刷新后按原生事实失效对应本地快照。
-- **术语与 ADR 复核**：复用 [领域术语表](../../GLOSSARY.md) 中接入来源、会话控制权接管、展示快照库与管理事实定义，无新增独立 ADR。
+- **术语与 ADR 复核**：复用 [领域术语表](../../../GLOSSARY.md) 中接入来源、会话控制权接管、展示快照库与管理事实定义，无新增独立 ADR。

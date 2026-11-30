@@ -1,6 +1,6 @@
 # 交付原生会话删除与自有缓存清理（`deliver-session-data-lifecycle`）实施计划
 
-本文为 OpenSpec 变更 `deliver-session-data-lifecycle` 的编码前实施计划，依据 [proposal.md](proposal.md)、[specs/session-data-lifecycle/spec.md](specs/session-data-lifecycle/spec.md)、[design.md](design.md) 与独立编写的 [tests.md](tests.md) 制定，并受 [docs/hard-rules.md](../../../docs/hard-rules.md) 与 [docs/pitfalls.md](../../../docs/pitfalls.md) 约束。
+本文为 OpenSpec 变更 `deliver-session-data-lifecycle` 的编码前实施计划，依据 [proposal.md](proposal.md)、[specs/session-data-lifecycle/spec.md](specs/session-data-lifecycle/spec.md)、[design.md](design.md) 与独立编写的 [tests.md](tests.md) 制定，并受 [docs/hard-rules.md](../../../../docs/hard-rules.md) 与 [docs/pitfalls.md](../../../../docs/pitfalls.md) 约束。
 
 ## Execution Model
 
