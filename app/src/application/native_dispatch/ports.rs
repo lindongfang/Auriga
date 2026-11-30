@@ -175,6 +175,7 @@ pub enum LifecycleKind {
     Initialize,
     Resume,
     Close,
+    Delete,
 }
 pub trait LifecycleReservation: ReservedPrompt {
     fn kind(&self) -> LifecycleKind;
@@ -397,6 +398,10 @@ pub enum NativeIncoming {
         rpc: RpcScalar,
         session: Arc<str>,
     },
+    Deleted {
+        rpc: RpcScalar,
+        session: Arc<str>,
+    },
     PromptV1 {
         rpc: RpcScalar,
         reason: Arc<str>,
@@ -409,6 +414,8 @@ pub enum NativeIncoming {
         rpc: RpcScalar,
         code: i64,
         occupied: bool,
+        scope_changed: bool,
+        not_found: bool,
     },
     State {
         session: Arc<str>,
@@ -472,6 +479,7 @@ pub trait NativeLifecyclePort: NativeProtocolPort + Sized {
     type InitReservation: LifecycleReservation<Scope = Self::Scope, Frame = Self::Frame, Probe = Self::Probe>;
     type LoadReservation: LifecycleReservation<Scope = Self::Scope, Frame = Self::Frame, Probe = Self::Probe>;
     type CloseReservation: LifecycleReservation<Scope = Self::Scope, Frame = Self::Frame, Probe = Self::Probe>;
+    type DeleteReservation: LifecycleReservation<Scope = Self::Scope, Frame = Self::Frame, Probe = Self::Probe>;
     /// # Errors
     /// Returns the exact preparation phase; any adopted IO owner remains with its original supervisor.
     fn prepare_source<A>(
@@ -564,6 +572,26 @@ pub trait NativeLifecyclePort: NativeProtocolPort + Sized {
         boundary: Arc<dyn LifecycleWriteBoundary<Self::Scope>>,
         deadline: Instant,
     ) -> Result<Self::Ticket, EnqueueRejected<Self::CloseReservation, Self::Frame>>;
+    /// # Errors
+    /// Rejects an unsupported or unverified-scope native delete before reserving any RPC id.
+    fn reserve_delete(
+        &self,
+        source: &Self::Source,
+        native: &NativeSessionKey,
+        scope_targets: &[String],
+        scope_digest: &str,
+        wait: ResponseWait,
+    ) -> Result<Self::DeleteReservation, DispatchError>;
+    /// # Errors
+    /// Returns the original delete reservation and frame on rejection.
+    fn enqueue_delete(
+        &self,
+        source: &Self::Source,
+        reservation: Self::DeleteReservation,
+        frame: Self::Frame,
+        boundary: Arc<dyn LifecycleWriteBoundary<Self::Scope>>,
+        deadline: Instant,
+    ) -> Result<Self::Ticket, EnqueueRejected<Self::DeleteReservation, Self::Frame>>;
     /// # Errors
     /// Returns the original inputs unless the adapter supports an observation-gated close.
     fn enqueue_automatic_close(

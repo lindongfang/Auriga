@@ -224,6 +224,7 @@ pub(super) struct OwnedNodeSessionServices {
     pub(super) socket_authority: Arc<SocketViewAuthority>,
     pub(super) source_sessions: super::source_sessions::NodeSourceSessionManagement,
     pub(super) import_session: super::import_session::NodeSessionImportService,
+    pub(super) delete_session: Arc<super::delete_session::NodeSessionDeleteService>,
     pub(super) transcript_cache: Arc<crate::transcript_cache::TranscriptCacheCoordinator>,
 }
 #[derive(Clone)]
@@ -242,6 +243,7 @@ pub struct NodeManagementSessionServices {
     socket_authority: Arc<SocketViewAuthority>,
     source_sessions: super::source_sessions::NodeSourceSessionManagement,
     import_session: super::import_session::NodeSessionImportService,
+    delete_session: Arc<super::delete_session::NodeSessionDeleteService>,
 }
 impl NodeManagementSessionServices {
     pub(crate) fn belongs_to(&self, authority: &Arc<SocketViewAuthority>) -> bool {
@@ -261,6 +263,9 @@ impl NodeManagementSessionServices {
     }
     pub(crate) fn import_session(&self) -> super::import_session::NodeSessionImportService {
         self.import_session.clone()
+    }
+    pub(crate) fn delete_session(&self) -> Arc<super::delete_session::NodeSessionDeleteService> {
+        Arc::clone(&self.delete_session)
     }
     #[must_use]
     pub(crate) fn session_control(
@@ -754,6 +759,15 @@ impl OwnedNodeSessionServices {
             release_authority.clone(),
             storage.request_registry().owner_scope(),
         );
+        let delete_session = super::delete_session::NodeSessionDeleteService::start(
+            started.queue.clone(),
+            started.native.clone(),
+            started.views.clone(),
+            uploads.clone(),
+            release_authority.clone(),
+            Arc::clone(&transcript_cache),
+            storage.data_lifecycle(),
+        );
         let queue_reads =
             queue_reads::NodeQueueReadService::new(started.queue.clone(), socket_authority.clone());
         Ok(Self {
@@ -774,6 +788,7 @@ impl OwnedNodeSessionServices {
             socket_authority,
             source_sessions,
             import_session,
+            delete_session,
             transcript_cache,
         })
     }
@@ -807,6 +822,7 @@ impl OwnedNodeSessionServices {
         Ok((body, catalog_preparation))
     }
     pub(super) fn seal(&self) {
+        self.delete_session.seal();
         self.source_sessions.seal();
         self.catalog_management.seal();
         self.documents.seal();
@@ -815,6 +831,7 @@ impl OwnedNodeSessionServices {
         self.body.seal();
     }
     pub(super) async fn shutdown(&self, deadline: tokio::time::Instant) -> bool {
+        self.delete_session.shutdown().await;
         let report = self.native.shutdown(deadline).await;
         let _ = self.transcript_cache.shutdown().await;
         #[cfg(test)]
@@ -842,6 +859,7 @@ impl OwnedNodeSessionServices {
             socket_authority: self.socket_authority.clone(),
             source_sessions: self.source_sessions.clone(),
             import_session: self.import_session.clone(),
+            delete_session: Arc::clone(&self.delete_session),
         }
     }
 }

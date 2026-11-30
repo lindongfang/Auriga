@@ -1,6 +1,7 @@
 //! Supported structures and additive schema migration.
 use super::approval_owner_schema;
 use super::automatic_capacity_release_schema;
+use super::data_lifecycle_schema;
 use super::management_audit_schema;
 use super::native_dispatch_schema;
 use super::native_import_schema;
@@ -170,6 +171,7 @@ async fn validate_required_triggers(connection: &mut SqliteConnection) -> Result
         .chain(automatic_capacity_release_schema::DEFINITIONS)
         .chain(session_tree_schema::DEFINITIONS)
         .chain(native_import_schema::DEFINITIONS)
+        .chain(data_lifecycle_schema::DEFINITIONS)
         .chain(approval_owner_schema::NECESSARY)
     {
         if let Some(table) = required_table(definition) {
@@ -312,6 +314,7 @@ pub(super) async fn validate(
     }
     node_catalog_schema::validate(connection, current).await?;
     native_import_schema::validate(connection, current).await?;
+    data_lifecycle_schema::validate(connection, current).await?;
     automatic_capacity_release_schema::validate(connection, current).await?;
     session_tree_schema::validate(connection, current).await?;
     if current == 0 {
@@ -397,6 +400,9 @@ async fn validate_empty_identity(
     }
     if current >= 16 {
         native_import_schema::require_empty(connection).await?;
+    }
+    if current >= 17 {
+        data_lifecycle_schema::require_empty(connection).await?;
     }
     if current >= 8 {
         validate_approval_audit(connection)
@@ -807,6 +813,9 @@ pub enum MigrationFault {
     ImportedRootsDdl,
     ImportedRootsMetadata,
     ImportedRootsPragma,
+    DataLifecycleDdl,
+    DataLifecycleMetadata,
+    DataLifecyclePragma,
     ApprovalDdlBefore(u8),
     ApprovalDdlAfter(u8),
     ApprovalMetadata,
@@ -1238,6 +1247,23 @@ async fn initialize_inner(
             .await?;
         #[cfg(test)]
         checkpoint(fault, MigrationFault::ImportedRootsPragma)?;
+    }
+    if current < 17 {
+        for definition in data_lifecycle_schema::DEFINITIONS {
+            sqlx::query(definition).execute(&mut *transaction).await?;
+        }
+        #[cfg(test)]
+        checkpoint(fault, MigrationFault::DataLifecycleDdl)?;
+        sqlx::query("UPDATE main.node_meta SET schema_version=17")
+            .execute(&mut *transaction)
+            .await?;
+        #[cfg(test)]
+        checkpoint(fault, MigrationFault::DataLifecycleMetadata)?;
+        sqlx::query("PRAGMA main.user_version=17")
+            .execute(&mut *transaction)
+            .await?;
+        #[cfg(test)]
+        checkpoint(fault, MigrationFault::DataLifecyclePragma)?;
     }
     #[cfg(test)]
     checkpoint(fault, MigrationFault::Validation)?;

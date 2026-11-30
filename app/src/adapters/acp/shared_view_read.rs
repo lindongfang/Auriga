@@ -117,6 +117,7 @@ pub struct AcpReplayRead {
     response: Option<CompletionBoundary>,
     complete: bool,
     remote_failed: bool,
+    remote_not_found: bool,
     prefix: std::sync::Arc<crate::application::shared_views::read_prefix::ReadPrefix>,
 }
 impl AcpReplayRead {
@@ -190,6 +191,7 @@ impl AcpReplayRead {
             response: None,
             complete: false,
             remote_failed: false,
+            remote_not_found: false,
             prefix,
         })
     }
@@ -219,6 +221,16 @@ impl AcpReplayRead {
                     receipt_order: received.receipt_order(),
                 });
                 self.prefix.response(received.sequence());
+                Ok(true)
+            }
+            Response::RemoteError {
+                occupied: false,
+                not_found: true,
+                ..
+            } => {
+                self.remote_failed = true;
+                self.remote_not_found = true;
+                self.prefix.finish();
                 Ok(true)
             }
             Response::RemoteError { .. } => {
@@ -279,7 +291,11 @@ impl AcpReplayRead {
             ReplayCompletionState::AwaitingResponse
         };
         if self.remote_failed && !self.complete {
-            failure = Some(ViewError::ReadFailure);
+            failure = Some(if self.remote_not_found {
+                ViewError::NativeSessionNotFound
+            } else {
+                ViewError::ReadFailure
+            });
         }
         if matches!(
             completion,

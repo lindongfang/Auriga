@@ -1598,11 +1598,25 @@ where
             if let LifecycleResponseValue::Error {
                 code,
                 occupied: true,
+                ..
             } = &response.value
             {
                 self.close_rejected_unloaded_resource(source, resource, Some(*code))
                     .await?;
                 return Err(DispatchError::ExternalSessionOccupied);
+            }
+            if let LifecycleResponseValue::Error {
+                code,
+                occupied: false,
+                not_found: true,
+                ..
+            } = &response.value
+            {
+                self.close_rejected_unloaded_resource(source, resource, Some(*code))
+                    .await?;
+                return Err(DispatchError::ProtocolFault(
+                    crate::domain::native_dispatch::NativeProtocolFailure::SessionNotFound,
+                ));
             }
             if let Some(observer) = self.transcript_observer.get() {
                 observer.on_resume_rejected(resource.pre.native());

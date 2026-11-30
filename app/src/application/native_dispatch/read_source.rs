@@ -143,7 +143,30 @@ impl<P: crate::application::native_dispatch::NativeApprovalPort> SourceReadCapab
             resource: self.pre_resource.clone(),
         })
     }
+    pub(crate) fn changed_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.changed)
+    }
+    pub(crate) async fn wait_resume_change(&self) {
+        if let Some(op) = self.resume.get() {
+            op.changed.notified().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
     pub(crate) fn require_current(&self) -> Result<(), ViewError> {
+        if let Some(resume) = self.resume.get()
+            && let Ok(guard) = resume.response.lock()
+            && matches!(
+                guard.as_ref().map(|response| &response.value),
+                Some(LifecycleResponseValue::Error {
+                    occupied: false,
+                    not_found: true,
+                    ..
+                })
+            )
+        {
+            return Err(ViewError::NativeSessionNotFound);
+        }
         if self.pre_source.authority.closed.load(Ordering::Acquire)
             || self.pre_source.authority.closing.load(Ordering::Acquire)
             || self.pre_resource.as_ref().is_some_and(|resource| {
@@ -170,6 +193,15 @@ impl<P: crate::application::native_dispatch::NativeApprovalPort> SourceReadCapab
             Some(LifecycleResponseValue::Error { occupied: true, .. }) => Ok(
                 ReadActivationSnapshot::Failed(DispatchError::ExternalSessionOccupied),
             ),
+            Some(LifecycleResponseValue::Error {
+                occupied: false,
+                not_found: true,
+                ..
+            }) => Ok(ReadActivationSnapshot::Failed(
+                DispatchError::ProtocolFault(
+                    crate::domain::native_dispatch::NativeProtocolFailure::SessionNotFound,
+                ),
+            )),
             Some(_) => Ok(ReadActivationSnapshot::Failed(
                 DispatchError::ProtocolRejected,
             )),
@@ -272,6 +304,9 @@ impl<P: crate::application::native_dispatch::NativeApprovalPort> NativeReadAcqui
                 .map_err(|_| ViewError::ReadFailure)?;
             if let Some(result) = completed {
                 return Err(match result {
+                    Err(DispatchError::ProtocolFault(
+                        crate::domain::native_dispatch::NativeProtocolFailure::SessionNotFound,
+                    )) => ViewError::NativeSessionNotFound,
                     Err(error) => ViewError::NativeFailure(error),
                     Ok(()) => ViewError::CaptureUnavailable,
                 });
@@ -309,6 +344,9 @@ pub(super) async fn wait_read_binding<
                     capability: Arc::clone(&capability),
                 });
             }
+            ReadActivationSnapshot::Failed(DispatchError::ProtocolFault(
+                crate::domain::native_dispatch::NativeProtocolFailure::SessionNotFound,
+            )) => return Err(ViewError::NativeSessionNotFound),
             ReadActivationSnapshot::Failed(error) => return Err(ViewError::NativeFailure(error)),
             #[cfg(all(test, windows, feature = "native-dispatch-dev-fixtures"))]
             ReadActivationSnapshot::AwaitSource => {}

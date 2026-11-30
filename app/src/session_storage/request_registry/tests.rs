@@ -666,3 +666,44 @@ async fn sct_004_security_audit_boundaries() {
     storage.close().await;
     area.observe().await;
 }
+
+#[tokio::test]
+async fn sdl_013_register_rejects_retired_request_id() {
+    let area = Area::new();
+    schema4(&area).await;
+    let storage = area.open().await.unwrap();
+    let pool = storage.pool_for_test().clone();
+    let repository = storage.request_registry();
+    let actor = CurrentRequestActor::new(
+        ActorContext {
+            client_id: id(1),
+            auth_generation: 7,
+        },
+        id(4),
+        NativeSessionKey::from_config(Some(id(5)), "old-native").unwrap(),
+        Some(QueueAction::Resume),
+    );
+    let intent =
+        RegisteredIntent::new(id(1), QueueAction::Resume, id(4), None, None, None).unwrap();
+    let request = RegistrationId::new(id(77));
+    let at = OperationContext {
+        runtime: RuntimeEpoch(id(11)),
+        observed_at_ms: 100,
+    };
+    let deadline = RegistryDeadline::new(Instant::now() + Duration::from_secs(3));
+    repository
+        .register(&actor, &intent, request, &at, &deadline)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE main.node_request_registrations SET retired=1 WHERE request_id=?")
+        .bind(request.encode())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let retry = repository
+        .register(&actor, &intent, request, &at, &deadline)
+        .await;
+    assert_eq!(retry, Err(RegistryError::Retired));
+    storage.close().await;
+    area.observe().await;
+}

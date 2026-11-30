@@ -225,6 +225,10 @@ impl std::fmt::Debug for PreparedPrompt {
     }
 }
 impl PreparedPrompt {
+    pub(super) fn active_uses(&self) -> usize {
+        lifecycle_lock(&self.job.data).uses
+    }
+
     pub(super) fn acquire_use(&self) -> Result<PreparedPromptLease, PreparationError> {
         let inner = lifecycle_lock(&self.state.inner);
         if inner.sealed {

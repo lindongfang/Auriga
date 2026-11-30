@@ -1330,6 +1330,7 @@ where
                 LifecycleKind::Initialize => 1,
                 LifecycleKind::Resume => 2,
                 LifecycleKind::Close => 3,
+                LifecycleKind::Delete => 6,
             }]);
             digest.u64(operation.frame_length);
             digest.i64(operation.at);
@@ -1366,6 +1367,10 @@ where
                     }
                     LifecycleResponseValue::Closed(session) => {
                         digest.raw(&[3]);
+                        digest.text(session)?;
+                    }
+                    LifecycleResponseValue::Deleted(session) => {
+                        digest.raw(&[5]);
                         digest.text(session)?;
                     }
                     LifecycleResponseValue::Error { .. } => digest.raw(&[4]),

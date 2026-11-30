@@ -46,6 +46,8 @@ mod catalog;
 #[cfg(windows)]
 mod catalog_upload;
 #[cfg(windows)]
+mod delete_session;
+#[cfg(windows)]
 mod document_payload;
 #[cfg(windows)]
 mod document_transfer;
@@ -550,6 +552,8 @@ mod tests {
 
     #[cfg(windows)]
     mod native_session_import_wss_cases;
+    #[cfg(windows)]
+    mod session_data_lifecycle_wss_cases;
     #[cfg(windows)]
     mod transcript_cache_wss_cases;
 

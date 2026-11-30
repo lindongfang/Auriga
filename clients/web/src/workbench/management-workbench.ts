@@ -27,6 +27,7 @@ import { PairingAccessController } from "./pairing-access-controller";
 import { NativeImportController } from "./native-import-controller";
 import { QueuedBodyController, type QueuedBodyReaderFactory } from "./queued-body-controller";
 import { SessionControlController } from "./session-control-controller";
+import { SessionDeleteController } from "./session-delete-controller";
 import { SessionQueueController } from "./session-queue-controller";
 import { SharedViewController, type SharedViewDisplayFactory } from "./shared-view-controller";
 import { SourceSessionController } from "./source-session-controller";
@@ -86,6 +87,7 @@ export class ManagementWorkbench {
   readonly workspaceCatalog: WorkspaceCatalogController;
   readonly sourceSession: SourceSessionController;
   readonly nativeImport: NativeImportController;
+  readonly sessionDelete: SessionDeleteController;
 
   constructor(options: ManagementWorkbenchOptions) {
     this.#panel = options.panel;
@@ -168,6 +170,7 @@ export class ManagementWorkbench {
       onOpenImportedTarget: (r, tid, sub, gen) => { this.sessionQueue.inspectedQueueTargetId = tid; void this.sessionQueue.loadSessionQueue(r, tid, gen); void this.sharedView.openTargetSharedView(r, tid, sub, "first_open"); },
       onImported: (r, res, gen) => { void this.workspaceCatalog.refreshCatalogInventory(r, gen, true); this.sessionQueue.inspectedQueueTargetId = res.targetId; void this.sessionQueue.loadSessionQueue(r, res.targetId, gen); void this.sessionControl.inspectTarget(res.targetId, gen); void this.sharedView.openTargetSharedView(r, res.targetId, null, "first_open"); },
     });
+    this.sessionDelete = new SessionDeleteController({ ...basePort, getTargetId: () => this.#activeControlTargetId(), getSelfClientId: () => this.#management?.clientId ?? null, onSessionDeleted: (tid, rec, gen) => { this.sharedView.disposeSharedViews(); this.sharedView.clearSharedSourceViewSpec(); if (this.sessionQueue.inspectedQueueTargetId === tid) { this.sessionQueue.inspectedQueueTargetId = null; this.sessionQueue.inspectedQueue = null; } this.sessionControl.resetAll(); void this.workspaceCatalog.refreshCatalogInventory(rec, gen, true); } });
 
     this.sourceSession = new SourceSessionController({
       ...basePort,
@@ -293,7 +296,7 @@ export class ManagementWorkbench {
     this.workspaceCatalog.resetInventory();
     this.capacityRelease.resetAll();
     this.devices.reset();
-    this.nativeImport.reset();
+    this.nativeImport.reset(); this.sessionDelete.reset();
   }
 
   handlePageHide(): void {
@@ -569,6 +572,7 @@ export class ManagementWorkbench {
       this.capacityRelease.nativeReleasePanel(record),
       this.workspaceCatalog.workspaceCatalogPanel(record),
       this.sourceSession.sourceSessionPanel(record),
+      this.sessionDelete.sessionDeletePanel(record),
     );
     this.devices.appendDevicesAndFooter(fragment, record);
     this.#panel.replaceChildren(fragment);

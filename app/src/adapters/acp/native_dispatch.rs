@@ -616,6 +616,7 @@ pub trait LifecycleMarker: Send + Sync + 'static {
 pub struct InitializeMarker;
 pub struct ResumeMarker;
 pub struct CloseMarker;
+pub struct DeleteMarker;
 impl LifecycleMarker for InitializeMarker {
     const KIND: n::LifecycleKind = n::LifecycleKind::Initialize;
 }
@@ -624,6 +625,9 @@ impl LifecycleMarker for ResumeMarker {
 }
 impl LifecycleMarker for CloseMarker {
     const KIND: n::LifecycleKind = n::LifecycleKind::Close;
+}
+impl LifecycleMarker for DeleteMarker {
+    const KIND: n::LifecycleKind = n::LifecycleKind::Delete;
 }
 pub struct AcpLifecycleReservation<K: LifecycleMarker> {
     actual: Reservation,
@@ -643,6 +647,9 @@ impl<K: LifecycleMarker> AcpLifecycleReservation<K> {
             ) | (
                 n::LifecycleKind::Close,
                 OutboundKind::Request(RequestKind::Close(_))
+            ) | (
+                n::LifecycleKind::Delete,
+                OutboundKind::Request(RequestKind::Delete(_))
             )
         );
         if actual.scope() != *scope || !valid {
@@ -706,6 +713,9 @@ impl WriteFence for LifecycleFence {
             ) | (
                 n::LifecycleKind::Close,
                 OutboundKind::Request(RequestKind::Close(_))
+            ) | (
+                n::LifecycleKind::Delete,
+                OutboundKind::Request(RequestKind::Delete(_))
             )
         );
         if !valid || w.scope() != self.scope || w.id().map(scalar).as_ref() != Some(&self.rpc) {
@@ -826,6 +836,8 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
             list: c.list,
             close: c.close,
             occupancy_detection: c.occupancy_detection,
+            delete: c.delete,
+            delete_scope_guard: c.delete_scope_guard,
         })
     }
     fn capacity_observation(
@@ -849,6 +861,7 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
     type InitReservation = AcpLifecycleReservation<InitializeMarker>;
     type LoadReservation = AcpLifecycleReservation<ResumeMarker>;
     type CloseReservation = AcpLifecycleReservation<CloseMarker>;
+    type DeleteReservation = AcpLifecycleReservation<DeleteMarker>;
     fn prepare_source<A>(
         &self,
         streams: AcpStreams,
@@ -1073,6 +1086,40 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
     ) -> Result<WriteTicket, n::EnqueueRejected<Self::CloseReservation, EncodedFrame>> {
         enqueue_lifecycle(source, reservation, frame, boundary, deadline)
     }
+    fn reserve_delete(
+        &self,
+        source: &AcpSource,
+        native: &NativeSessionKey,
+        scope_targets: &[String],
+        scope_digest: &str,
+        w: n::ResponseWait,
+    ) -> Result<Self::DeleteReservation, d::DispatchError> {
+        let c = source.connection()?;
+        let request = c
+            .strategy()
+            .ok_or(d::DispatchError::ProtocolUnavailable)?
+            .delete(
+                session(native.native_id()).map_err(error)?,
+                scope_targets,
+                scope_digest,
+                ExtensionFields::empty().map_err(|_| d::DispatchError::InvalidConfiguration)?,
+            )
+            .map_err(error)?;
+        AcpLifecycleReservation::checked(
+            c.reserve_request(request, wait(w)).map_err(error)?,
+            &source.0.scope,
+        )
+    }
+    fn enqueue_delete(
+        &self,
+        source: &AcpSource,
+        reservation: Self::DeleteReservation,
+        frame: EncodedFrame,
+        boundary: Arc<dyn n::LifecycleWriteBoundary<ConnectionScope>>,
+        deadline: Instant,
+    ) -> Result<WriteTicket, n::EnqueueRejected<Self::DeleteReservation, EncodedFrame>> {
+        enqueue_lifecycle(source, reservation, frame, boundary, deadline)
+    }
     fn enqueue_automatic_close(
         &self,
         source: &AcpSource,
@@ -1163,6 +1210,10 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
                         rpc,
                         session: Arc::from(session.as_str()),
                     },
+                    Response::Deleted { session } => n::NativeIncoming::Deleted {
+                        rpc,
+                        session: Arc::from(session.as_str()),
+                    },
                     Response::Prompt(PromptResult::Completed { stop_reason }) => {
                         n::NativeIncoming::PromptV1 {
                             rpc,
@@ -1175,10 +1226,17 @@ impl n::NativeLifecyclePort for AcpNativeAdapter {
                             message: Arc::from(message.as_str()),
                         }
                     }
-                    Response::RemoteError { code, occupied } => n::NativeIncoming::RemoteError {
+                    Response::RemoteError {
+                        code,
+                        occupied,
+                        scope_changed,
+                        not_found,
+                    } => n::NativeIncoming::RemoteError {
                         rpc,
                         code: *code,
                         occupied: *occupied,
+                        scope_changed: *scope_changed,
+                        not_found: *not_found,
                     },
                     _ => n::NativeIncoming::OtherResponse { rpc },
                 }

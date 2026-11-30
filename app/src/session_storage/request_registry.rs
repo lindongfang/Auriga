@@ -722,6 +722,17 @@ impl SqliteRequestRegistry {
             let mut c = self.begin().await?;
             let result = async {
                 current(c.connection()?, actor, Some(intent.action())).await?;
+                if super::data_lifecycle_cleanup::is_identity_retired(
+                    c.connection()?,
+                    "input",
+                    intent.actor(),
+                    actor.context().auth_generation,
+                    id.entity(),
+                )
+                .await?
+                {
+                    return Err(RegistryError::Retired);
+                }
                 #[cfg(test)] self.hooks.hit(test_hooks::Point::RegisterInsert).await?;
                 let result = sqlx::query("INSERT INTO node_request_registrations(request_id,intent_version,actor_id,register_auth_generation,action,target_id,item_id,expected_revision,body_digest,registered_at_ms) VALUES(?,1,?,?,?,?,?,?,?,?)")
                     .bind(id.encode()).bind(intent.actor().encode()).bind(actor.context().auth_generation)
@@ -734,6 +745,9 @@ impl SqliteRequestRegistry {
                         .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
                     {
                         let row = read_row(c.connection()?, id).await?;
+                        if column::<i64>(&row, "retired")? == 1 {
+                            return Err(RegistryError::Retired);
+                        }
                         let existing = registration(&row)?;
                         return if existing.intent() == intent && !generated_id {
                             Ok(existing)

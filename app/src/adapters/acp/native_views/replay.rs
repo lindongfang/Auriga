@@ -830,10 +830,18 @@ impl AcpSourceViews {
                 && matches!(response, Response::RemoteError { .. })
                 && !state.marked
             {
+                let view_error = match response {
+                    Response::RemoteError {
+                        occupied: false,
+                        not_found: true,
+                        ..
+                    } => ViewError::NativeSessionNotFound,
+                    _ => ViewError::ReadFailure,
+                };
                 let _ = capture.fail_module_read(
                     &operation.key,
                     &state.read,
-                    ViewError::ReadFailure,
+                    view_error,
                     ReadFailureEvidence::Response {
                         raw: RetainedAcpRaw::from_received(event),
                         sequence: event.sequence(),
@@ -1046,12 +1054,16 @@ mod tests {
             &Response::RemoteError {
                 code: -32042,
                 occupied: true,
+                scope_changed: false,
+                not_found: false,
             }
         ));
         assert!(AcpSourceViews::remote_error_marks_missing(
             &Response::RemoteError {
                 code: -32004,
                 occupied: false,
+                scope_changed: false,
+                not_found: true,
             }
         ));
     }

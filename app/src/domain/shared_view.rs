@@ -61,6 +61,8 @@ pub enum ViewError {
     InvalidCursor,
     #[error("view source was released")]
     SourceReleased,
+    #[error("native session not found")]
+    NativeSessionNotFound,
     #[error("view projection failed")]
     ProjectionFailure,
     #[error("view state is unavailable")]

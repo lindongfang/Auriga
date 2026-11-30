@@ -169,6 +169,17 @@ impl FixtureShutdownReport {
         self.failure
     }
 }
+const fn remote_error_to_view(response: &Response) -> ViewError {
+    match response {
+        Response::RemoteError {
+            occupied: false,
+            not_found: true,
+            ..
+        } => ViewError::NativeSessionNotFound,
+        _ => ViewError::ReadFailure,
+    }
+}
+
 struct ModuleWriteFence {
     scope: ConnectionScope,
     rpc: RpcId,
@@ -308,7 +319,7 @@ impl ModuleCore {
                 let _ = capture.fail_module_read(
                     key,
                     replay,
-                    ViewError::ReadFailure,
+                    remote_error_to_view(response),
                     crate::application::shared_views::ingress::ReadFailureEvidence::Response {
                         raw: RetainedAcpRaw::from_received(event),
                         sequence: event.sequence(),
@@ -342,7 +353,7 @@ impl ModuleCore {
                 {
                     Ok(OperationResult::Replayed)
                 }
-                (_, Response::RemoteError { .. }) => Err(ViewError::ReadFailure),
+                (_, Response::RemoteError { .. }) => Err(remote_error_to_view(response)),
                 _ => Err(ViewError::ProtocolFailure),
             };
             operation.completed.send_replace(Some(result));

@@ -325,9 +325,9 @@ async fn seed_legacy_approval_and_history_rows(pool: &sqlx::SqlitePool) {
 
 #[tokio::test]
 async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes() {
-    assert_eq!(SCHEMA_VERSION, 16);
+    assert_eq!(SCHEMA_VERSION, 17);
     let area = Area::new();
-    let storage = area.open().await.expect("fresh v16");
+    let storage = area.open().await.expect("fresh v17");
     storage
         .write_node_meta(&NodeMeta {
             schema_version: SCHEMA_VERSION,
@@ -342,7 +342,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
         .fetch_one(pool)
         .await
         .expect("pragma");
-    assert_eq!(pragma, 16);
+    assert_eq!(pragma, SCHEMA_VERSION);
     let catalog_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM main.sqlite_schema WHERE type='table' AND name IN ('harnesses','workspaces')",
     )
@@ -360,7 +360,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
     );
     storage.close().await;
     area.observe().await;
-    let reopened = area.open().await.expect("reopen v16");
+    let reopened = area.open().await.expect("reopen current");
     assert_eq!(
         reopened
             .load_node_meta()
@@ -368,7 +368,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
             .expect("load")
             .expect("meta")
             .schema_version,
-        16
+        SCHEMA_VERSION
     );
     reopened.close().await;
     area.observe().await;
@@ -378,7 +378,7 @@ async fn fresh_v0_to_v15_creates_catalog_tables_without_legacy_tables_or_indexes
 async fn v14_with_bidirectional_fk_cycle_upgrades_to_v15_and_cleans_all_legacy_objects() {
     let area = Area::new();
     schema_fourteen_with_cyclic_legacy_rows(&area).await;
-    let storage = area.open().await.expect("v14 -> v16 migration");
+    let storage = area.open().await.expect("v14 -> current migration");
     let pool = storage.pool_for_test();
     let pragma: i64 = sqlx::query_scalar("PRAGMA main.user_version")
         .fetch_one(pool)
@@ -388,7 +388,7 @@ async fn v14_with_bidirectional_fk_cycle_upgrades_to_v15_and_cleans_all_legacy_o
         .fetch_one(pool)
         .await
         .expect("meta");
-    assert_eq!((pragma, meta_ver), (16, 16));
+    assert_eq!((pragma, meta_ver), (SCHEMA_VERSION, SCHEMA_VERSION));
     assert_eq!(count_legacy_objects(pool).await, 0);
     let harness_name: String =
         sqlx::query_scalar("SELECT name FROM main.harnesses WHERE harness_id='h-active'")
@@ -583,7 +583,7 @@ async fn migration_ddl_version_update_and_real_commit_faults_leave_complete_sche
 #[tokio::test]
 async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_rejected_read_only() {
     for fault in [
-        "unknown_17",
+        "unknown_18",
         "unknown_77",
         "versions",
         "missing",
@@ -630,7 +630,7 @@ async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_re
         let before = std::fs::read(area.database()).expect("before");
         let error = area.open().await.err().expect("must reject");
         match fault {
-            "unknown_17" => assert!(matches!(error.as_ref(), StorageError::UnknownSchema(17))),
+            "unknown_18" => assert!(matches!(error.as_ref(), StorageError::UnknownSchema(18))),
             "unknown_77" => assert!(matches!(error.as_ref(), StorageError::UnknownSchema(77))),
             _ => assert!(
                 matches!(error.as_ref(), StorageError::UnrecognizedSchema),
@@ -675,7 +675,7 @@ async fn unknown_inconsistent_and_v15_tampered_or_legacy_residual_schemas_are_re
 
 async fn apply_v15_tamper(connection: &mut sqlx::SqliteConnection, fault: &str) {
     let sql = match fault {
-        "unknown_17" => "PRAGMA user_version=17",
+        "unknown_18" => "PRAGMA user_version=18",
         "unknown_77" => "PRAGMA user_version=77",
         "versions" => "UPDATE node_meta SET schema_version=14",
         "missing" => "DROP TABLE management_commands",
@@ -765,7 +765,7 @@ async fn v15_to_v16_additive_migration_preserves_existing_records_and_adds_impor
         .fetch_one(pool)
         .await
         .expect("meta");
-    assert_eq!((pragma, meta_ver), (16, 16));
+    assert_eq!((pragma, meta_ver), (SCHEMA_VERSION, SCHEMA_VERSION));
     let preserved_native: String =
         sqlx::query_scalar("SELECT native_id FROM main.product_targets WHERE target_id=?")
             .bind(id(12))
@@ -836,7 +836,10 @@ async fn v15_to_v16_fault_injection_rolls_back_atomically_and_recovers_on_retry(
         pool.close().await;
         area.observe().await;
 
-        let recovered = area.open().await.expect("recover v15 -> v16 after fault");
+        let recovered = area
+            .open()
+            .await
+            .expect("recover v15 -> current after fault");
         assert_eq!(
             recovered
                 .load_node_meta()
@@ -844,9 +847,367 @@ async fn v15_to_v16_fault_injection_rolls_back_atomically_and_recovers_on_retry(
                 .expect("meta")
                 .expect("row")
                 .schema_version,
-            16
+            SCHEMA_VERSION
         );
         recovered.close().await;
         area.observe().await;
     }
+}
+
+async fn seed_v16_baseline_rows(area: &Area) {
+    seed_v15_baseline_rows(area).await;
+    let storage = area.open().await.expect("open at current");
+    let pool = storage.pool_for_test();
+    sqlx::query(
+        "INSERT INTO main.node_imported_native_roots(source_id,native_id,target_id,adopted_by_client_id,adopted_at_ms)
+         VALUES(?,?,?, ?,1000)",
+    )
+    .bind(id(10))
+    .bind("nat-15")
+    .bind(id(12))
+    .bind(id(9))
+    .execute(pool)
+    .await
+    .expect("imported root");
+    sqlx::query(
+        "INSERT INTO main.node_native_source_instances(instance_id,source_id,runtime_epoch,connection_epoch,config_identity,config_revision,owner_kind,lifecycle,created_at_ms,updated_at_ms)
+         VALUES(?,?,?,?,?,X'0000000000000001','test_owned_stream','reserved',1000,1000)",
+    )
+    .bind(id(29))
+    .bind(id(10))
+    .bind(id(28))
+    .bind(id(27))
+    .bind(id(26))
+    .execute(pool)
+    .await
+    .expect("source instance");
+    sqlx::query(
+        "INSERT INTO main.node_session_capacity(reservation_id,source_id,native_id,instance_id,runtime_epoch,create_operation,root_verified,physically_closed,released)
+         VALUES(?,?,?,?,?,NULL,0,1,1)",
+    )
+    .bind(id(30))
+    .bind(id(10))
+    .bind("nat-15")
+    .bind(id(29))
+    .bind(id(28))
+    .execute(pool)
+    .await
+    .expect("capacity anchor");
+    sqlx::query(
+        "INSERT INTO main.node_session_automatic_releases(operation_id,anchor_reservation,reason,phase,outcome)
+         VALUES(?,?,'idle_timeout','finished','requested')",
+    )
+    .bind(id(31))
+    .bind(id(30))
+    .execute(pool)
+    .await
+    .expect("auto release anchor");
+    sqlx::query(
+        "INSERT INTO main.node_session_automatic_release_members(operation_id,reservation_id)
+         VALUES(?,?)",
+    )
+    .bind(id(31))
+    .bind(id(30))
+    .execute(pool)
+    .await
+    .expect("auto release member");
+
+    data_lifecycle_schema::remove_owned_fixture_for_test(pool).await;
+    sqlx::query("UPDATE main.node_meta SET schema_version=16")
+        .execute(pool)
+        .await
+        .expect("meta 16");
+    sqlx::query("PRAGMA main.user_version=16")
+        .execute(pool)
+        .await
+        .expect("pragma 16");
+    storage.close().await;
+    area.observe().await;
+}
+
+#[tokio::test]
+async fn v16_to_v17_additive_migration_preserves_anchors_and_adds_lifecycle_tables() {
+    let area = Area::new();
+    seed_v16_baseline_rows(&area).await;
+    let storage = area.open().await.expect("v16 -> v17 migration");
+    let pool = storage.pool_for_test();
+    let pragma: i64 = sqlx::query_scalar("PRAGMA main.user_version")
+        .fetch_one(pool)
+        .await
+        .expect("pragma");
+    let meta_ver: i64 = sqlx::query_scalar("SELECT schema_version FROM main.node_meta")
+        .fetch_one(pool)
+        .await
+        .expect("meta");
+    assert_eq!((pragma, meta_ver), (17, 17));
+    for table in [
+        "node_session_delete_operations",
+        "node_session_delete_audit",
+        "node_retired_request_identities",
+    ] {
+        let strict: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM main.pragma_table_list WHERE schema='main' AND name=? AND type='table' AND strict=1",
+        )
+        .bind(table)
+        .fetch_one(pool)
+        .await
+        .expect("strict table");
+        assert_eq!(strict, 1, "table {table} must be strict");
+    }
+    let anchor_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM main.node_session_automatic_releases WHERE operation_id=?",
+    )
+    .bind(id(31))
+    .fetch_one(pool)
+    .await
+    .expect("auto release preserved");
+    assert_eq!(anchor_count, 1);
+    assert!(
+        sqlx::query("PRAGMA main.foreign_key_check")
+            .fetch_all(pool)
+            .await
+            .expect("fk check")
+            .is_empty()
+    );
+    storage.close().await;
+    area.observe().await;
+}
+
+#[tokio::test]
+async fn v16_to_v17_fault_injection_rolls_back_atomically_and_recovers_on_retry() {
+    for fault in [
+        schema::MigrationFault::DataLifecycleDdl,
+        schema::MigrationFault::DataLifecycleMetadata,
+        schema::MigrationFault::DataLifecyclePragma,
+        schema::MigrationFault::Validation,
+        schema::MigrationFault::Commit,
+        schema::MigrationFault::DeferredCommit,
+    ] {
+        let area = Area::new();
+        seed_v16_baseline_rows(&area).await;
+        let raw_scope = area.raw_scope().await;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(raw_scope.options().foreign_keys(true))
+            .await
+            .expect("pool");
+        assert!(schema::initialize_for_test(&pool, fault).await.is_err());
+        let pragma: i64 = sqlx::query_scalar("PRAGMA main.user_version")
+            .fetch_one(&pool)
+            .await
+            .expect("pragma");
+        let meta: i64 = sqlx::query_scalar("SELECT schema_version FROM main.node_meta")
+            .fetch_one(&pool)
+            .await
+            .expect("meta");
+        assert_eq!((pragma, meta), (16, 16), "{fault:?}");
+        let leftover: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name IN ('node_session_delete_operations','node_session_delete_audit','node_retired_request_identities'))",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("no partial table");
+        assert_eq!(leftover, 0, "{fault:?}");
+        pool.close().await;
+        area.observe().await;
+
+        let recovered = area.open().await.expect("recover v16 -> v17 after fault");
+        assert_eq!(
+            recovered
+                .load_node_meta()
+                .await
+                .expect("meta")
+                .expect("row")
+                .schema_version,
+            17
+        );
+        recovered.close().await;
+        area.observe().await;
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Tests converged input/delete tombstone retirement alongside unresolved and anchor protections"
+)]
+async fn sdl_013_metadata_cleanup_protects_anchors_and_retires_converged_records() {
+    use crate::application::request_registry::RequestRegistryRepository;
+    use crate::application::request_registry::{
+        CurrentRequestActor, OperationContext, RegistryDeadline,
+    };
+    use crate::domain::{
+        ActorContext,
+        native::{NativeSessionKey, RuntimeEpoch},
+        request_registry::{QueueAction, RegisteredIntent, RegistrationId, RegistryError},
+    };
+    use crate::session_storage::data_lifecycle::{
+        BeginDeleteParams, SessionDeletePhase, SnapshotPurgeState,
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let area = Area::new();
+    seed_v16_baseline_rows(&area).await;
+    let storage = area.open().await.expect("open v17");
+    let pool = storage.pool_for_test().clone();
+    let dl = storage.data_lifecycle();
+    let reg = storage.request_registry();
+    let deadline = RegistryDeadline::new(Instant::now() + Duration::from_secs(5));
+
+    let actor_id = EntityId::from_bytes([9; 16]);
+    let target_id = EntityId::from_bytes([12; 16]);
+    let source_id = EntityId::from_bytes([10; 16]);
+    let actor = CurrentRequestActor::new(
+        ActorContext {
+            client_id: actor_id,
+            auth_generation: 7,
+        },
+        target_id,
+        NativeSessionKey::from_config(Some(source_id), "nat-15").unwrap(),
+        Some(QueueAction::Resume),
+    );
+    let intent =
+        RegisteredIntent::new(actor_id, QueueAction::Resume, target_id, None, None, None).unwrap();
+    let req_old_in = RegistrationId::new(EntityId::from_bytes([50; 16]));
+    let at_old = OperationContext {
+        runtime: RuntimeEpoch(EntityId::from_bytes([51; 16])),
+        observed_at_ms: 1_000,
+    };
+    reg.register(&actor, &intent, req_old_in, &at_old, &deadline)
+        .await
+        .expect("register old input");
+
+    // Seed one converged delete op (completed at 1_000) and one dispatch_unknown op (must stay protected!).
+    let del_req_converged = EntityId::from_bytes([52; 16]);
+    let del_op_converged = EntityId::from_bytes([53; 16]);
+    dl.begin_or_get_operation(
+        BeginDeleteParams {
+            actor: actor.context(),
+            request_id: del_req_converged,
+            operation_id: del_op_converged,
+            source_id,
+            root_target_id: Some(target_id),
+            root_native_id: "nat-15".to_owned(),
+            scope_targets: vec!["nat-15".to_owned()],
+            scope_digest: "sd-1".to_owned(),
+            request_digest: "rd-1".to_owned(),
+            control_epoch_checked: 1,
+            accepted_at_ms: 1_000,
+        },
+        &deadline,
+    )
+    .await
+    .expect("begin converged");
+    dl.mark_dispatching(del_op_converged, 1_010, &deadline)
+        .await
+        .expect("dispatching");
+    dl.mark_native_confirmed(del_op_converged, 1_020, &deadline)
+        .await
+        .expect("confirmed");
+    dl.update_snapshot_purge_and_warning(
+        del_op_converged,
+        SnapshotPurgeState::Completed,
+        None,
+        &deadline,
+    )
+    .await
+    .expect("purge completed");
+
+    let del_req_unknown = EntityId::from_bytes([54; 16]);
+    let del_op_unknown = EntityId::from_bytes([55; 16]);
+    dl.begin_or_get_operation(
+        BeginDeleteParams {
+            actor: actor.context(),
+            request_id: del_req_unknown,
+            operation_id: del_op_unknown,
+            source_id,
+            root_target_id: Some(target_id),
+            root_native_id: "nat-15".to_owned(),
+            scope_targets: vec!["nat-15".to_owned()],
+            scope_digest: "sd-2".to_owned(),
+            request_digest: "rd-2".to_owned(),
+            control_epoch_checked: 1,
+            accepted_at_ms: 1_000,
+        },
+        &deadline,
+    )
+    .await
+    .expect("begin unknown");
+    dl.mark_dispatching(del_op_unknown, 1_010, &deadline)
+        .await
+        .expect("dispatching");
+    dl.mark_dispatch_unknown(del_op_unknown, Some(-32000), 1_020, &deadline)
+        .await
+        .expect("unknown");
+
+    // Advance clock past 30 days and run cleanup.
+    let now_ms = 1_000 + crate::domain::management_audit::DEFAULT_RETENTION_MS + 10_000;
+    let outcome = dl
+        .run_metadata_cleanup(
+            now_ms,
+            crate::domain::management_audit::DEFAULT_RETENTION_MS,
+            &deadline,
+        )
+        .await
+        .expect("cleanup");
+    assert_eq!(outcome.retired_input_count, 1);
+    assert_eq!(outcome.retired_delete_count, 1);
+
+    // Retired input & delete identities MUST deterministically fail with RegistryError::Retired!
+    assert_eq!(
+        reg.register(&actor, &intent, req_old_in, &at_old, &deadline)
+            .await,
+        Err(RegistryError::Retired)
+    );
+    assert!(matches!(
+        dl.begin_or_get_operation(
+            BeginDeleteParams {
+                actor: actor.context(),
+                request_id: del_req_converged,
+                operation_id: EntityId::from_bytes([56; 16]),
+                source_id,
+                root_target_id: Some(target_id),
+                root_native_id: "nat-15".to_owned(),
+                scope_targets: vec!["nat-15".to_owned()],
+                scope_digest: "sd-1".to_owned(),
+                request_digest: "rd-1".to_owned(),
+                control_epoch_checked: 1,
+                accepted_at_ms: now_ms,
+            },
+            &deadline,
+        )
+        .await,
+        Err(RegistryError::Retired)
+    ));
+
+    // Unresolved dispatch_unknown, clients, and automatic release anchor MUST survive, and reopen succeeds!
+    let unknown_still = dl
+        .query_delete_status(Some(del_op_unknown), None, None, actor_id)
+        .await
+        .expect("query unknown")
+        .expect("must still exist");
+    assert_eq!(unknown_still.phase, SessionDeletePhase::DispatchUnknown);
+    let client_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM main.clients")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(client_count >= 1);
+    let anchor_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM main.node_session_automatic_releases")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(anchor_count, 1);
+
+    storage.close().await;
+    area.observe().await;
+
+    // Restart validation MUST pass cleanly.
+    let reopened = area
+        .open()
+        .await
+        .expect("reopen after cleanup must succeed");
+    reopened.close().await;
+    area.observe().await;
 }

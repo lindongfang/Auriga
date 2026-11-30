@@ -167,7 +167,7 @@ async fn seed_preserved_security_facts(pool: &sqlx::SqlitePool) {
 /// Only the schema version is excluded: all identity and old table data remain.
 async fn preserved_facts(pool: &sqlx::SqlitePool) -> Vec<(String, Vec<Vec<String>>)> {
     let tables: Vec<String> = sqlx::query_scalar::<_, String>(
-        "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'node_source_session_%' AND name NOT LIKE 'node_session_capacity%' AND name NOT LIKE 'node_session_automatic_%' AND name NOT IN ('node_session_parents','node_imported_native_roots') ORDER BY name",
+        "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'node_source_session_%' AND name NOT LIKE 'node_session_capacity%' AND name NOT LIKE 'node_session_automatic_%' AND name NOT LIKE 'node_session_delete_%' AND name NOT IN ('node_session_parents','node_imported_native_roots','node_retired_request_identities') ORDER BY name",
     )
     .fetch_all(pool)
     .await
@@ -310,7 +310,8 @@ async fn old_layout(pool: &sqlx::SqlitePool) -> Vec<(String, Option<String>)> {
            AND name NOT LIKE 'sqlite_autoindex_node_source_session_%' \
            AND name NOT LIKE 'node_session_capacity%' AND name NOT LIKE 'node_session_automatic_%' \
            AND name NOT LIKE 'sqlite_autoindex_node_session_capacity%' AND name NOT LIKE 'sqlite_autoindex_node_session_automatic_%' \
-           AND name NOT IN ('node_session_parents','sqlite_autoindex_node_session_parents_1','node_imported_native_roots','sqlite_autoindex_node_imported_native_roots_1') \
+           AND name NOT LIKE 'node_session_delete_%' AND name NOT LIKE 'sqlite_autoindex_node_session_delete_%' \
+           AND name NOT IN ('node_session_parents','sqlite_autoindex_node_session_parents_1','node_imported_native_roots','sqlite_autoindex_node_imported_native_roots_1','node_retired_request_identities','sqlite_autoindex_node_retired_request_identities_1') \
          ORDER BY name",
     )
     .fetch_all(pool)
@@ -446,10 +447,14 @@ async fn schema11_upgrades_exact_ten_and_preserves_release_rows_and_indexes() {
                 && !name.starts_with("node_session_automatic_")
                 && !name.starts_with("sqlite_autoindex_node_session_capacity")
                 && !name.starts_with("sqlite_autoindex_node_session_automatic_")
+                && !name.starts_with("node_session_delete_")
+                && !name.starts_with("sqlite_autoindex_node_session_delete_")
                 && name != "node_session_parents"
                 && name != "sqlite_autoindex_node_session_parents_1"
                 && name != "node_imported_native_roots"
                 && name != "sqlite_autoindex_node_imported_native_roots_1"
+                && name != "node_retired_request_identities"
+                && name != "sqlite_autoindex_node_retired_request_identities_1"
                 && !schema::is_retired_legacy_object(name)
         })
         .collect();

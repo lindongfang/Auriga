@@ -12,7 +12,7 @@ use crate::error::StorageError;
 mod native_runtime;
 mod runtime_coordinator;
 
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeMeta {
@@ -89,6 +89,11 @@ impl Storage {
         crate::session_storage::native_release::SqliteNativeReleaseOperations::new(
             self.request_registry(),
         )
+    }
+    pub(crate) fn data_lifecycle(
+        &self,
+    ) -> crate::session_storage::data_lifecycle::SqliteDataLifecycle {
+        crate::session_storage::data_lifecycle::SqliteDataLifecycle::new(self.request_registry())
     }
     #[cfg(test)]
     pub(crate) fn queue_random_faults_for_test(

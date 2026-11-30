@@ -179,7 +179,9 @@ async fn bootstrap_rejects_unknown_above_offer_bad_id_shape_and_no_common_versio
         Incoming::Response {
             response: Response::RemoteError {
                 code: -32022,
-                occupied: false
+                occupied: false,
+                scope_changed: false,
+                not_found: false,
             },
             ..
         }
@@ -1080,4 +1082,225 @@ async fn nsi_003_v1_load_session_execution_route_and_strict_resume() {
             .expect_err("pure_memory must reject"),
         AcpError::UnsupportedCapability
     );
+}
+
+#[tokio::test]
+async fn sdl_003_delete_capability_three_states() {
+    use crate::domain::native_dispatch::NativeDeleteCapability;
+
+    // 1. V2 with capabilities.session object but no `delete` key -> Unsupported.
+    let (c_v2_none, p_v2_none) = ready(Version::V2, Version::V2).await;
+    let caps_none = c_v2_none.strategy().expect("v2").negotiated().capabilities;
+    assert!(!caps_none.delete);
+    assert!(!caps_none.delete_scope_guard);
+    assert_eq!(
+        caps_none.delete_capability(),
+        NativeDeleteCapability::Unsupported
+    );
+    drop(p_v2_none.1);
+
+    // 2. V1 & V2 with `"delete": {}` -> UnverifiedScope, Strategy::delete rejected.
+    for (ver, init_payload) in [
+        (
+            Version::V1,
+            json!({
+                "protocolVersion": 1,
+                "agentInfo": {"name": "pi-like", "version": "1.0"},
+                "agentCapabilities": {"sessionCapabilities": {"delete": {}}}
+            }),
+        ),
+        (
+            Version::V2,
+            json!({
+                "protocolVersion": 2,
+                "info": {"name": "codex-like", "version": "2.5"},
+                "capabilities": {"session": {"delete": {}}}
+            }),
+        ),
+    ] {
+        let (mut c_unv, mut p_unv) = pair();
+        let rid = c_unv.initialize(ver, deadline()).await.expect("init");
+        sent(&mut p_unv).await;
+        feed(
+            &mut p_unv,
+            json!({"jsonrpc": "2.0", "id": rid.json(), "result": init_payload}),
+        )
+        .await;
+        c_unv.next(deadline()).await.expect("ack");
+        let strat = c_unv.strategy().expect("strat").0.clone();
+        assert_eq!(
+            strat.negotiated().capabilities.delete_capability(),
+            NativeDeleteCapability::UnverifiedScope
+        );
+        let sid = parse_session(&json!("s-unv")).expect("sid");
+        assert_eq!(
+            strat
+                .delete(
+                    sid,
+                    &[String::from("s-unv")],
+                    "digest-1",
+                    ExtensionFields::empty().expect("empty"),
+                )
+                .expect_err("unverified scope must refuse session/delete RPC"),
+            AcpError::UnsupportedCapability
+        );
+    }
+}
+
+#[tokio::test]
+async fn sdl_003_delete_rpc_roundtrip() {
+    use crate::domain::native_dispatch::NativeDeleteCapability;
+
+    let (mut c_ok, mut p_ok) = pair();
+    let rid = c_ok
+        .initialize(Version::V2, deadline())
+        .await
+        .expect("init");
+    sent(&mut p_ok).await;
+    feed(
+        &mut p_ok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": rid.json(),
+            "result": {
+                "protocolVersion": 2,
+                "info": {"name": "guarded", "version": "1.0"},
+                "capabilities": {"session": {"delete": {"scopeGuard": true}}}
+            }
+        }),
+    )
+    .await;
+    c_ok.next(deadline()).await.expect("ack");
+    let strat = c_ok.strategy().expect("strat").0.clone();
+    assert_eq!(
+        strat.negotiated().capabilities.delete_capability(),
+        NativeDeleteCapability::VerifiedFixedScope
+    );
+    let sid = parse_session(&json!("s-root")).expect("sid");
+    let del_req = strat
+        .delete(
+            sid,
+            &[String::from("s-child"), String::from("s-root")],
+            "sha256-fixed",
+            ExtensionFields::empty().expect("empty"),
+        )
+        .expect("build delete req");
+    let del_id = c_ok.request(del_req, deadline()).await.expect("send");
+    let wire = sent(&mut p_ok).await;
+    assert_eq!(wire["method"], "session/delete");
+    assert_eq!(wire["params"]["sessionId"], "s-root");
+    assert_eq!(
+        wire["params"]["targetSessionIds"],
+        json!(["s-child", "s-root"])
+    );
+    assert_eq!(wire["params"]["scopeDigest"], "sha256-fixed");
+    feed(
+        &mut p_ok,
+        json!({"jsonrpc": "2.0", "id": del_id.json(), "result": {}}),
+    )
+    .await;
+    assert!(matches!(
+        c_ok.next(deadline()).await.expect("deleted"),
+        Incoming::Response {
+            response: Response::Deleted { .. },
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn sdl_003_delete_remote_error_fields() {
+    let (mut c_ok, mut p_ok) = pair();
+    let rid = c_ok
+        .initialize(Version::V2, deadline())
+        .await
+        .expect("init");
+    sent(&mut p_ok).await;
+    feed(
+        &mut p_ok,
+        json!({
+            "jsonrpc": "2.0",
+            "id": rid.json(),
+            "result": {
+                "protocolVersion": 2,
+                "info": {"name": "guarded", "version": "1.0"},
+                "capabilities": {"session": {"delete": {"scopeGuard": true}}}
+            }
+        }),
+    )
+    .await;
+    c_ok.next(deadline()).await.expect("ack");
+    let strat = c_ok.strategy().expect("strat").0.clone();
+    let sid = parse_session(&json!("s-root")).expect("sid");
+
+    for (err_obj, exp_occ, exp_scope, exp_nf) in [
+        (
+            json!({"code": -32043, "message": "scope expanded"}),
+            false,
+            true,
+            false,
+        ),
+        (
+            json!({"code": -32000, "message": "x", "data": {"scopeChanged": true}}),
+            false,
+            true,
+            false,
+        ),
+        (
+            json!({"code": -32004, "message": "gone"}),
+            false,
+            false,
+            true,
+        ),
+        (
+            json!({"code": -32602, "message": "Session not found"}),
+            false,
+            false,
+            true,
+        ),
+        (
+            json!({"code": -32602, "message": "invalid parameter type"}),
+            false,
+            false,
+            false,
+        ),
+        (
+            json!({"code": -32042, "message": "session not found", "data": {"notFound": true}}),
+            true,
+            false,
+            false,
+        ),
+    ] {
+        let req = strat
+            .delete(
+                sid.clone(),
+                &[String::from("s-root")],
+                "sha256-fixed",
+                ExtensionFields::empty().expect("empty"),
+            )
+            .expect("req");
+        let id = c_ok.request(req, deadline()).await.expect("send");
+        let _ = sent(&mut p_ok).await;
+        feed(
+            &mut p_ok,
+            json!({"jsonrpc": "2.0", "id": id.json(), "error": err_obj}),
+        )
+        .await;
+        let Incoming::Response {
+            response:
+                Response::RemoteError {
+                    occupied,
+                    scope_changed,
+                    not_found,
+                    ..
+                },
+            ..
+        } = c_ok.next(deadline()).await.expect("err response")
+        else {
+            panic!("expected RemoteError");
+        };
+        assert_eq!(occupied, exp_occ, "err={err_obj}");
+        assert_eq!(scope_changed, exp_scope, "err={err_obj}");
+        assert_eq!(not_found, exp_nf, "err={err_obj}");
+    }
 }

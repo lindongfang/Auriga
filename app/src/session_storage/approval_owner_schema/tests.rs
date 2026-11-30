@@ -238,6 +238,14 @@ async fn approval_schema8_upgrades_exact_seven_without_rewriting_old_definitions
         "sqlite_autoindex_node_session_parents_1",
         "node_imported_native_roots",
         "sqlite_autoindex_node_imported_native_roots_1",
+        "node_session_delete_operations",
+        "node_session_delete_audit",
+        "node_session_delete_audit_expiry",
+        "node_retired_request_identities",
+        "sqlite_autoindex_node_session_delete_operations_1",
+        "sqlite_autoindex_node_session_delete_operations_2",
+        "sqlite_autoindex_node_session_delete_audit_1",
+        "sqlite_autoindex_node_retired_request_identities_1",
     ];
     let retained_old: Vec<_> = after
         .iter()

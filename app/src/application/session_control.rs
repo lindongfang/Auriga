@@ -61,6 +61,8 @@ pub enum ControlError {
     NotControlled,
     #[error("control request identifier conflicts with a different action or target")]
     RequestConflict,
+    #[error("session delete coordination is already in progress for this root")]
+    DeleteInProgress,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,6 +88,7 @@ struct RootControlRecord {
     loaded: bool,
     unloaded_claimed_at: Option<Duration>,
     last_touched_seq: u64,
+    deleting_operation: Option<(EntityId, EntityId)>,
 }
 
 impl RootControlRecord {
@@ -163,7 +166,8 @@ impl ControlState {
     ) -> Vec<SessionControlChangedEvent> {
         let mut expired = Vec::new();
         for (root, record) in &mut self.roots {
-            if record.controller_client_id.is_some()
+            if record.deleting_operation.is_none()
+                && record.controller_client_id.is_some()
                 && !record.loaded
                 && record
                     .unloaded_claimed_at
@@ -190,13 +194,19 @@ impl ControlState {
         let victim = self
             .roots
             .iter()
-            .filter(|(_, record)| record.controller_client_id.is_none() && !record.loaded)
+            .filter(|(_, record)| {
+                record.deleting_operation.is_none()
+                    && record.controller_client_id.is_none()
+                    && !record.loaded
+            })
             .min_by_key(|(_, record)| record.last_touched_seq)
             .map(|(root, _)| root.clone())
             .or_else(|| {
                 self.roots
                     .iter()
-                    .filter(|(_, record)| record.controller_client_id.is_none())
+                    .filter(|(_, record)| {
+                        record.deleting_operation.is_none() && record.controller_client_id.is_none()
+                    })
                     .min_by_key(|(_, record)| record.last_touched_seq)
                     .map(|(root, _)| root.clone())
             });
@@ -354,7 +364,21 @@ impl SessionControlCoordinator {
                     loaded,
                     unloaded_claimed_at: None,
                     last_touched_seq: seq,
+                    deleting_operation: None,
                 });
+            if entry.deleting_operation.is_some() {
+                let snapshot = entry.snapshot(root, entry.root_target_id);
+                let previous_controller = entry.controller_client_id;
+                let previous_epoch = entry.control_epoch;
+                drop(state);
+                self.emit_events(events);
+                return ControlMutationOutcome {
+                    snapshot,
+                    state_changed: false,
+                    previous_controller,
+                    previous_epoch,
+                };
+            }
             let previous_controller = entry.controller_client_id;
             let previous_epoch = entry.control_epoch;
             entry.controller_client_id = Some(controller_client_id);
@@ -411,7 +435,21 @@ impl SessionControlCoordinator {
                     loaded,
                     unloaded_claimed_at: None,
                     last_touched_seq: seq,
+                    deleting_operation: None,
                 });
+            if entry.deleting_operation.is_some() {
+                let snapshot = entry.snapshot(root, Some(target_id));
+                let previous_controller = entry.controller_client_id;
+                let previous_epoch = entry.control_epoch;
+                drop(state);
+                self.emit_events(events);
+                return ControlMutationOutcome {
+                    snapshot,
+                    state_changed: false,
+                    previous_controller,
+                    previous_epoch,
+                };
+            }
             if let Some(resolved_root_target) = root_target_id {
                 entry.root_target_id = Some(resolved_root_target);
             }
@@ -563,7 +601,13 @@ impl SessionControlCoordinator {
                     loaded: false,
                     unloaded_claimed_at: None,
                     last_touched_seq: seq,
+                    deleting_operation: None,
                 });
+            if entry.deleting_operation.is_some() {
+                drop(state);
+                self.emit_events(events);
+                return Err(ControlError::DeleteInProgress);
+            }
             if let Some(resolved_root_target) = root_target_id {
                 entry.root_target_id = Some(resolved_root_target);
             }
@@ -664,6 +708,11 @@ impl SessionControlCoordinator {
                 self.emit_events(events);
                 return Err(ControlError::NotControlled);
             };
+            if entry.deleting_operation.is_some() {
+                drop(state);
+                self.emit_events(events);
+                return Err(ControlError::DeleteInProgress);
+            }
             if entry.controller_client_id != Some(actor_id)
                 || expected_epoch.is_some_and(|expected| expected != entry.control_epoch)
             {
@@ -727,7 +776,9 @@ impl SessionControlCoordinator {
                 .roots
                 .get(root)
                 .map_or(Err(ControlError::NotControlled), |entry| {
-                    if entry.controller_client_id == Some(actor_id)
+                    if entry.deleting_operation.is_some() {
+                        Err(ControlError::DeleteInProgress)
+                    } else if entry.controller_client_id == Some(actor_id)
                         && expected_epoch.is_none_or(|expected| expected == entry.control_epoch)
                     {
                         Ok(entry.control_epoch)
@@ -949,6 +1000,9 @@ impl SessionControlCoordinator {
             let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let events = state.expire_unloaded(now, self.idle_timeout);
             let result = match state.roots.get(root) {
+                Some(entry) if entry.deleting_operation.is_some() => {
+                    Err(ControlError::DeleteInProgress)
+                }
                 Some(entry)
                     if entry.controller_client_id == Some(actor_id)
                         && expected_epoch
@@ -973,6 +1027,151 @@ impl SessionControlCoordinator {
         };
         self.emit_events(events);
         result
+    }
+
+    /// Atomically enters delete coordination freeze for `root`.
+    ///
+    /// Active loaded sessions or currently controlled sessions may only be frozen by the active
+    /// controller matching `expected_epoch`. Idle uncontrolled sessions allow any trusted actor to
+    /// acquire an exclusive delete freeze.
+    ///
+    /// # Errors
+    /// - [`ControlError::DeleteInProgress`] if another delete operation currently holds the freeze.
+    /// - [`ControlError::NotControlled`] if the root is active/controlled by another actor or
+    ///   `expected_epoch` mismatches.
+    pub fn begin_delete_freeze(
+        &self,
+        root: &NativeSessionKey,
+        actor_id: EntityId,
+        operation_id: EntityId,
+        root_target_id: Option<EntityId>,
+        active_slot_loaded: bool,
+        expected_epoch: Option<u64>,
+    ) -> Result<SessionControlSnapshot, ControlError> {
+        let now = self.now_offset();
+        let (result, events) = {
+            let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let events = state.expire_unloaded(now, self.idle_timeout);
+            state.evict_root_if_needed(root, self.max_roots);
+            let seq = state.next_touch_seq();
+            let floor = state.evicted_epoch_floor;
+            let entry = state
+                .roots
+                .entry(root.clone())
+                .or_insert_with(|| RootControlRecord {
+                    controller_client_id: None,
+                    controller_display_name: None,
+                    control_epoch: floor,
+                    root_target_id,
+                    loaded: active_slot_loaded,
+                    unloaded_claimed_at: None,
+                    last_touched_seq: seq,
+                    deleting_operation: None,
+                });
+            if let Some(resolved_root_target) = root_target_id {
+                entry.root_target_id = Some(resolved_root_target);
+            }
+            if active_slot_loaded {
+                entry.loaded = true;
+                entry.unloaded_claimed_at = None;
+            } else if entry.controller_client_id.is_none() {
+                entry.loaded = false;
+            }
+            entry.last_touched_seq = seq;
+
+            let result = if let Some((existing_actor, existing_op)) = entry.deleting_operation {
+                if existing_op == operation_id && existing_actor == actor_id {
+                    Ok(entry.snapshot(root, entry.root_target_id))
+                } else {
+                    Err(ControlError::DeleteInProgress)
+                }
+            } else {
+                let requires_controller =
+                    entry.loaded || active_slot_loaded || entry.controller_client_id.is_some();
+                let epoch_ok =
+                    expected_epoch.is_none_or(|expected| expected == entry.control_epoch);
+                if requires_controller {
+                    if entry.controller_client_id == Some(actor_id) && epoch_ok {
+                        entry.deleting_operation = Some((actor_id, operation_id));
+                        Ok(entry.snapshot(root, entry.root_target_id))
+                    } else {
+                        Err(ControlError::NotControlled)
+                    }
+                } else if epoch_ok {
+                    entry.deleting_operation = Some((actor_id, operation_id));
+                    Ok(entry.snapshot(root, entry.root_target_id))
+                } else {
+                    Err(ControlError::NotControlled)
+                }
+            };
+            drop(state);
+            (result, events)
+        };
+        self.emit_events(events);
+        result
+    }
+
+    /// Completes delete freeze after native confirmation: clears `deleting_operation`, marks
+    /// `loaded = false`, clears any controller with monotonic `control_epoch` bump, and emits
+    /// `session.control.changed` if a controller was active.
+    pub fn complete_delete_freeze(&self, root: &NativeSessionKey, operation_id: EntityId) -> bool {
+        let now = self.now_offset();
+        let (cleared, events) = {
+            let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut events = state.expire_unloaded(now, self.idle_timeout);
+            let seq = state.next_touch_seq();
+            let floor = state.evicted_epoch_floor;
+            let mut cleared = false;
+            if let Some(entry) = state.roots.get_mut(root) {
+                if entry
+                    .deleting_operation
+                    .is_some_and(|(_, existing)| existing == operation_id)
+                {
+                    entry.deleting_operation = None;
+                }
+                entry.loaded = false;
+                entry.unloaded_claimed_at = None;
+                entry.last_touched_seq = seq;
+                if entry.controller_client_id.take().is_some() {
+                    entry.controller_display_name = None;
+                    entry.control_epoch = entry.control_epoch.max(floor).saturating_add(1);
+                    events.push(entry.changed_event(root));
+                    cleared = true;
+                }
+            }
+            drop(state);
+            (cleared, events)
+        };
+        self.emit_events(events);
+        cleared
+    }
+
+    /// Aborts delete freeze on pre-dispatch rejection or failure while preserving existing
+    /// controller ownership and epoch untouched.
+    pub fn abort_delete_freeze(&self, root: &NativeSessionKey, operation_id: EntityId) -> bool {
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let aborted = state.roots.get_mut(root).is_some_and(|entry| {
+            if entry
+                .deleting_operation
+                .is_some_and(|(_, existing)| existing == operation_id)
+            {
+                entry.deleting_operation = None;
+                true
+            } else {
+                false
+            }
+        });
+        drop(state);
+        aborted
+    }
+
+    #[must_use]
+    pub fn is_delete_frozen(&self, root: &NativeSessionKey) -> bool {
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .roots
+            .get(root)
+            .is_some_and(|entry| entry.deleting_operation.is_some())
     }
 }
 
@@ -1337,5 +1536,104 @@ mod tests {
             rx.try_recv().is_err(),
             "non-hijack must not emit takeover event"
         );
+    }
+
+    #[test]
+    fn sdl_003_delete_freeze_protects_active_controller_and_blocks_races() {
+        let coordinator = SessionControlCoordinator::new();
+        let mut rx = coordinator.subscribe();
+        let r1 = root(1, "s-del-active");
+        let r2 = root(1, "s-del-idle");
+        let t1 = id(10);
+        let t2 = id(11);
+        let client_a = id(20);
+        let client_b = id(21);
+        let op1 = id(31);
+        let op2 = id(32);
+
+        // Active loaded session controlled by Client A (epoch 1).
+        let a_take = coordinator
+            .takeover(client_a, "Client A", id(40), t1, &r1, Some(t1))
+            .unwrap();
+        assert_eq!(a_take.snapshot.control_epoch, 1);
+        coordinator.mark_loaded(&r1);
+        let _ = rx.try_recv();
+
+        // Read-only Client B and stale expected_epoch for Client A are both rejected.
+        assert_eq!(
+            coordinator.begin_delete_freeze(&r1, client_b, op1, Some(t1), true, None),
+            Err(ControlError::NotControlled)
+        );
+        assert_eq!(
+            coordinator.begin_delete_freeze(&r1, client_a, op1, Some(t1), true, Some(0)),
+            Err(ControlError::NotControlled)
+        );
+
+        // Client A with matching epoch enters freeze; races are blocked.
+        let frozen = coordinator
+            .begin_delete_freeze(&r1, client_a, op1, Some(t1), true, Some(1))
+            .unwrap();
+        assert_eq!(frozen.controller_client_id, Some(client_a));
+        assert!(coordinator.is_delete_frozen(&r1));
+
+        coordinator.bind_input_registration(id(50), &r1, client_a, 1);
+        coordinator.bind_approval_registration(id(51), &r1, client_a, 1);
+        assert_eq!(
+            coordinator.begin_delete_freeze(&r1, client_a, op2, Some(t1), true, Some(1)),
+            Err(ControlError::DeleteInProgress)
+        );
+        assert_eq!(
+            coordinator.takeover(client_b, "Client B", id(41), t1, &r1, Some(t1)),
+            Err(ControlError::DeleteInProgress)
+        );
+        assert_eq!(
+            coordinator.release(client_a, id(42), t1, &r1, Some(t1), Some(1)),
+            Err(ControlError::DeleteInProgress)
+        );
+        assert_eq!(
+            coordinator.authorize_controlled(&r1, client_a, Some(1)),
+            Err(ControlError::DeleteInProgress)
+        );
+        assert_eq!(
+            coordinator.verify_input_consume(id(50), &r1, client_a, Some(1)),
+            Err(ControlError::DeleteInProgress)
+        );
+        assert_eq!(
+            coordinator.verify_approval_decide(id(51), &r1, client_a, Some(1)),
+            Err(ControlError::DeleteInProgress)
+        );
+
+        // Abort restores normal control without bumping epoch or dropping controller.
+        assert!(coordinator.abort_delete_freeze(&r1, op1));
+        assert!(!coordinator.is_delete_frozen(&r1));
+        assert_eq!(
+            coordinator.authorize_controlled(&r1, client_a, Some(1)),
+            Ok(1)
+        );
+
+        // Re-freeze and complete clears controller and bumps control_epoch.
+        coordinator
+            .begin_delete_freeze(&r1, client_a, op2, Some(t1), true, Some(1))
+            .unwrap();
+        assert!(coordinator.complete_delete_freeze(&r1, op2));
+        assert!(!coordinator.is_delete_frozen(&r1));
+        let post = coordinator.inspect(&r1, t1, Some(t1));
+        assert_eq!(post.controller_client_id, None);
+        assert_eq!(post.control_epoch, 2);
+        let evt = rx.try_recv().expect("control changed broadcast");
+        assert_eq!(evt.controller_client_id, None);
+        assert_eq!(evt.control_epoch, 2);
+
+        // Idle uncontrolled session allows exclusive delete freeze by any trusted client.
+        let idle_frozen = coordinator
+            .begin_delete_freeze(&r2, client_b, op1, Some(t2), false, None)
+            .unwrap();
+        assert_eq!(idle_frozen.controller_client_id, None);
+        assert_eq!(
+            coordinator.begin_delete_freeze(&r2, client_a, op2, Some(t2), false, None),
+            Err(ControlError::DeleteInProgress)
+        );
+        assert!(!coordinator.complete_delete_freeze(&r2, op1));
+        assert!(!coordinator.is_delete_frozen(&r2));
     }
 }

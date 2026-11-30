@@ -23,6 +23,7 @@ pub enum RequestKind {
     ListSessions,
     ChildHistory,
     Close(SessionId),
+    Delete(SessionId),
 }
 pub struct Request {
     pub(super) scope: ConnectionScope,
@@ -80,6 +81,30 @@ pub(super) fn update_message_id(
         .filter(|v| version != Version::V1 || !v.is_null())
         .map(MessageId::parse)
         .transpose()
+}
+
+fn parse_delete_capabilities(
+    sessions: bool,
+    session: Option<RawValueRef<'_>>,
+) -> Result<(bool, bool), AcpError> {
+    let descriptor = if sessions {
+        session
+            .map(|v| at(v, &["delete"]))
+            .transpose()?
+            .flatten()
+            .filter(|v| v.object().is_some())
+    } else {
+        None
+    };
+    let delete = descriptor.is_some();
+    let delete_scope_guard = match descriptor {
+        Some(desc) => {
+            at(desc, &["scopeGuard"])?.and_then(RawValueRef::boolean) == Some(true)
+                || at(desc, &["fixedScope"])?.and_then(RawValueRef::boolean) == Some(true)
+        }
+        None => false,
+    };
+    Ok((delete, delete_scope_guard))
 }
 
 impl Strategy {
@@ -157,6 +182,7 @@ impl Strategy {
                 .transpose()?
                 .flatten()
                 .is_some_and(|v| v.boolean() == Some(true) || v.object().is_some());
+        let (delete, delete_scope_guard) = parse_delete_capabilities(sessions, session)?;
         let capabilities = Capabilities {
             sessions,
             list: lifecycle("list")?,
@@ -167,6 +193,8 @@ impl Strategy {
             },
             resume: lifecycle("resume")?,
             close: lifecycle("close")?,
+            delete,
+            delete_scope_guard,
             image: advertised("image")?,
             audio: advertised("audio")?,
             embedded_context: advertised("embeddedContext")?,
@@ -474,6 +502,50 @@ impl Strategy {
             Some(extra.as_raw()),
         )?;
         Ok(self.request("session/close", RequestKind::Close(session), params, None))
+    }
+    /// Constructs a fixed-scope `session/delete` request only when the negotiated adapter
+    /// declares both `delete` and `delete_scope_guard` (`VerifiedFixedScope`).
+    ///
+    /// # Errors
+    /// Rejects missing delete capability, unverified fixed-scope guard, empty target sets,
+    /// invalid shapes or allocation failure.
+    pub fn delete(
+        &self,
+        session: SessionId,
+        target_sessions: &[String],
+        scope_digest: &str,
+        extra: ExtensionFields,
+    ) -> Result<Request, AcpError> {
+        Self::require(
+            self.negotiated.capabilities.delete && self.negotiated.capabilities.delete_scope_guard,
+        )?;
+        if target_sessions.is_empty() || scope_digest.is_empty() || scope_digest.len() > 256 {
+            return Err(AcpError::InvalidMessage);
+        }
+        extra.reject(&["sessionId", "targetSessionIds", "scopeDigest"])?;
+        let mut encoded_targets = Vec::new();
+        encoded_targets
+            .try_reserve_exact(target_sessions.len())
+            .map_err(|_| AcpError::Allocation)?;
+        for item in target_sessions {
+            if item.is_empty() || item.len() > 4096 {
+                return Err(AcpError::Capacity);
+            }
+            encoded_targets.push(raw::string(item)?);
+        }
+        let target_refs: Vec<&OwnedRawValue> = encoded_targets.iter().collect();
+        let target_array = raw::array(target_refs)?;
+        let session_str = raw::string(session.as_str())?;
+        let digest_str = raw::string(scope_digest)?;
+        let params = raw::object(
+            [
+                ("sessionId", &session_str),
+                ("targetSessionIds", &target_array),
+                ("scopeDigest", &digest_str),
+            ],
+            Some(extra.as_raw()),
+        )?;
+        Ok(self.request("session/delete", RequestKind::Delete(session), params, None))
     }
     /// # Errors
     /// Rejects invalid shapes, unsupported capabilities, incompatible configuration or allocation failure.

@@ -135,7 +135,14 @@ export type ManagementErrorCode =
   | "length_unrepresentable"
   | "invalid_item"
   | "invalid_revision"
-  | "input_suspended";
+  | "input_suspended"
+  | "delete_scope_unverified"
+  | "delete_scope_changed"
+  | "delete_in_progress"
+  | "delete_outcome_unknown"
+  | "delete_failed_before_dispatch"
+  | "native_session_not_found"
+  | "audit_storage_constrained";
 
 export type ManagementProtocolErrorCode =
   | "invalid_frame"
@@ -861,6 +868,13 @@ function knownManagementError(value: string): ManagementErrorCode {
     case "invalid_item":
     case "invalid_revision":
     case "input_suspended":
+    case "delete_scope_unverified":
+    case "delete_scope_changed":
+    case "delete_in_progress":
+    case "delete_outcome_unknown":
+    case "delete_failed_before_dispatch":
+    case "native_session_not_found":
+    case "audit_storage_constrained":
       return value;
     default:
       throw new ManagementProtocolError("invalid_response");

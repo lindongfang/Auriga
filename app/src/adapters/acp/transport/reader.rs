@@ -41,6 +41,65 @@ fn remote_error_occupied(error_code: i64, error: RawValueRef<'_>) -> Result<bool
     Ok(false)
 }
 
+fn remote_error_scope_changed(error_code: i64, error: RawValueRef<'_>) -> Result<bool, AcpError> {
+    if error_code == -32043 {
+        return Ok(true);
+    }
+    let Some(data) = object(error)?.get("data")?.and_then(RawValueRef::object) else {
+        return Ok(false);
+    };
+    if data.get("scopeChanged")?.and_then(RawValueRef::boolean) == Some(true) {
+        return Ok(true);
+    }
+    if let Some(reason) = data.get("reason")?
+        && reason.kind() == RawKind::String
+    {
+        let value = text(reason)?;
+        return Ok(matches!(
+            value.as_ref(),
+            "scope_changed" | "delete_scope_changed"
+        ));
+    }
+    Ok(false)
+}
+
+fn remote_error_not_found(
+    error_code: i64,
+    occupied: bool,
+    error: RawValueRef<'_>,
+    message: &str,
+) -> Result<bool, AcpError> {
+    if occupied {
+        return Ok(false);
+    }
+    if error_code == -32004 {
+        return Ok(true);
+    }
+    if let Some(data) = object(error)?.get("data")?.and_then(RawValueRef::object) {
+        if data.get("notFound")?.and_then(RawValueRef::boolean) == Some(true) {
+            return Ok(true);
+        }
+        if let Some(reason) = data.get("reason")?
+            && reason.kind() == RawKind::String
+        {
+            let value = text(reason)?;
+            if matches!(
+                value.as_ref(),
+                "session_not_found" | "not_found" | "native_session_not_found"
+            ) {
+                return Ok(true);
+            }
+        }
+    }
+    if error_code == -32602 {
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("not found") || lower.contains("unknown session") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[allow(
     clippy::too_many_lines,
     clippy::naive_bytecount,
@@ -436,11 +495,15 @@ fn response(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), A
         let error_code = field(error, "code")?
             .integer()
             .ok_or(AcpError::InvalidMessage)?;
-        text(field(error, "message")?)?;
+        let message = text(field(error, "message")?)?;
         let occupied = remote_error_occupied(error_code, error)?;
+        let scope_changed = remote_error_scope_changed(error_code, error)?;
+        let not_found = remote_error_not_found(error_code, occupied, error, &message)?;
         Response::RemoteError {
             code: error_code,
             occupied,
+            scope_changed,
+            not_found,
         }
     } else {
         let result = fields.get("result")?.ok_or(AcpError::InvalidMessage)?;
@@ -492,6 +555,9 @@ fn response(core: &Arc<Core>, cut: &ReceiptCut, raw: RawMessage) -> Result<(), A
                 }
             }
             RequestKind::Close(session) => Response::Closed {
+                session: session.clone(),
+            },
+            RequestKind::Delete(session) => Response::Deleted {
                 session: session.clone(),
             },
         }

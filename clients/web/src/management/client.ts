@@ -52,7 +52,12 @@ import {
   parseSessionCommand,
   parseSessionConsumeResult,
   parseSessionControlSnapshot,
+  parseSessionDeleteAuditListResult,
+  parseSessionDeleteExecuteResult,
+  parseSessionDeletePreviewResult,
+  parseSessionDeleteStatusResult,
   parseSessionImportResult,
+  parseLifecycleMaintenanceRunResult,
   parseSessionQueue,
   parseSessionRegistration,
   parseSessionQueuedBodyDescriptor,
@@ -86,6 +91,12 @@ import {
   type NativeReleaseStatus,
   type SessionCapacity,
   type SessionControlSnapshot,
+  type SessionDeleteAuditListResult,
+  type SessionDeleteExecuteResult,
+  type SessionDeletePreviewResult,
+  type SessionDeleteStatusResult,
+  type LifecycleMaintenanceRunResult,
+  type LifecycleMaintenanceScope,
   type ProductTargetRecord,
   type QueueMutationDto,
   type SessionConsumeResult,
@@ -1199,6 +1210,77 @@ export class ManagementConnection {
       throw new ManagementProtocolError("invalid_response");
     }
     return parsed;
+  }
+
+  async previewSessionDelete(targetId: string): Promise<SessionDeletePreviewResult> {
+    const command = parseSessionCommand(JSON.stringify({
+      v: 1, type: "command", requestId: randomId128(), action: "session.delete.preview",
+      payload: { targetId: requireSessionId(targetId) },
+    }));
+    return await this.#commandWithId(command.action, command.payload, command.requestId, parseSessionDeletePreviewResult);
+  }
+
+  async executeSessionDelete(
+    input: {
+      readonly targetId: string;
+      readonly scopeTargets: readonly string[];
+      readonly scopeDigest: string;
+      readonly expectedControlEpoch?: string;
+    },
+    requestId = randomId128(),
+  ): Promise<SessionDeleteExecuteResult> {
+    const payload = input.expectedControlEpoch === undefined
+      ? { targetId: input.targetId, scopeTargets: [...input.scopeTargets], scopeDigest: input.scopeDigest }
+      : {
+        targetId: input.targetId,
+        scopeTargets: [...input.scopeTargets],
+        scopeDigest: input.scopeDigest,
+        expectedControlEpoch: input.expectedControlEpoch,
+      };
+    const command = parseSessionCommand(JSON.stringify({
+      v: 1, type: "command", requestId: requireSessionId(requestId), action: "session.delete.execute", payload,
+    }));
+    return await this.#commandWithId(command.action, command.payload, command.requestId, parseSessionDeleteExecuteResult);
+  }
+
+  async getSessionDeleteStatus(query: {
+    readonly operationId?: string;
+    readonly requestId?: string;
+    readonly targetId?: string;
+  }): Promise<SessionDeleteStatusResult> {
+    const payload: Record<string, string> = {};
+    if (query.operationId !== undefined) payload.operationId = query.operationId;
+    if (query.requestId !== undefined) payload.requestId = query.requestId;
+    if (query.targetId !== undefined) payload.targetId = query.targetId;
+    const command = parseSessionCommand(JSON.stringify({
+      v: 1, type: "command", requestId: randomId128(), action: "session.delete.status", payload,
+    }));
+    return await this.#commandWithId(command.action, command.payload, command.requestId, parseSessionDeleteStatusResult);
+  }
+
+  async listSessionDeleteAudits(query: {
+    readonly targetId?: string;
+    readonly limit?: string;
+    readonly cursor?: string;
+  } = {}): Promise<SessionDeleteAuditListResult> {
+    const payload: Record<string, string> = {};
+    if (query.targetId !== undefined) payload.targetId = query.targetId;
+    if (query.limit !== undefined) payload.limit = query.limit;
+    if (query.cursor !== undefined) payload.cursor = query.cursor;
+    const command = parseSessionCommand(JSON.stringify({
+      v: 1, type: "command", requestId: randomId128(), action: "session.delete.audit.list", payload,
+    }));
+    return await this.#commandWithId(command.action, command.payload, command.requestId, parseSessionDeleteAuditListResult);
+  }
+
+  async runLifecycleMaintenance(
+    scope: LifecycleMaintenanceScope = "all",
+  ): Promise<LifecycleMaintenanceRunResult> {
+    const command = parseSessionCommand(JSON.stringify({
+      v: 1, type: "command", requestId: randomId128(), action: "lifecycle.maintenance.run",
+      payload: { scope },
+    }));
+    return await this.#commandWithId(command.action, command.payload, command.requestId, parseLifecycleMaintenanceRunResult);
   }
 
   async executeSourceSession(

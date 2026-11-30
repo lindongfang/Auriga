@@ -219,10 +219,26 @@ pub struct Capabilities {
     pub standard_replay: bool,
     pub resume: bool,
     pub close: bool,
+    pub delete: bool,
+    pub delete_scope_guard: bool,
     pub image: bool,
     pub audio: bool,
     pub embedded_context: bool,
     pub occupancy_detection: bool,
+}
+impl Capabilities {
+    #[must_use]
+    pub const fn delete_capability(
+        &self,
+    ) -> crate::domain::native_dispatch::NativeDeleteCapability {
+        if !self.delete {
+            crate::domain::native_dispatch::NativeDeleteCapability::Unsupported
+        } else if self.delete_scope_guard {
+            crate::domain::native_dispatch::NativeDeleteCapability::VerifiedFixedScope
+        } else {
+            crate::domain::native_dispatch::NativeDeleteCapability::UnverifiedScope
+        }
+    }
 }
 #[derive(Clone)]
 pub enum ReportedDirectories {

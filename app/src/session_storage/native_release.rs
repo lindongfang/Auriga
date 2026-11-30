@@ -208,9 +208,10 @@ impl SqliteNativeReleaseOperations {
 #[cfg(test)]
 mod tests;
 
-type TransactionFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, RegistryError>> + Send + 'a>>;
+pub(super) type TransactionFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, RegistryError>> + Send + 'a>>;
 
-async fn transaction<T>(
+pub(super) async fn transaction<T>(
     registry: &SqliteRequestRegistry,
     deadline: &RegistryDeadline,
     work: impl for<'a> FnOnce(&'a mut SqliteConnection) -> TransactionFuture<'a, T>,

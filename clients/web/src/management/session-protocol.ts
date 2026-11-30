@@ -82,3 +82,5 @@ export { parseSessionControlSnapshot } from "./session-protocol/control";
 export type { HistoryPage, HistoryRequest } from "./session-protocol/history";
 export type { ConcurrencyAdvisory, ImportLoadState, ImportSyncOutcome, SessionImportCommandPayload, SessionImportResult } from "./session-protocol/import";
 export { parseSessionImportResult } from "./session-protocol/import";
+export type { LifecycleAuditPruneOutcome, LifecycleMaintenanceRunResult, LifecycleMaintenanceScope, LifecycleMetadataPruneOutcome, NativeDeleteCapability, SessionDeleteAuditListResult, SessionDeleteAuditRecord, SessionDeleteExecuteResult, SessionDeleteOperationRecord, SessionDeletePhase, SessionDeletePreviewResult, SessionDeleteStatusResult, SnapshotPurgeState } from "./session-protocol/lifecycle";
+export { assertValidDeleteStatusPayload, parseLifecycleMaintenanceRunResult, parseSessionDeleteAuditListResult, parseSessionDeleteExecuteResult, parseSessionDeletePreviewResult, parseSessionDeleteStatusResult, requireAuditLimitDecimal, requireBoundedToken, requireMaintenanceScope, requireScopeTargets } from "./session-protocol/lifecycle";

@@ -32,9 +32,22 @@ use crate::{
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
+
+/// 单条管理连接内记住已显式释放 upload ID 的有界窗口上限（兼顾重复 release 幂等与内存有界）。
+const MAX_REMEMBERED_RELEASED: usize = 64;
+
+fn record_released<T: PartialEq>(queue: &mut VecDeque<T>, item: T) {
+    if queue.contains(&item) {
+        return;
+    }
+    if queue.len() >= MAX_REMEMBERED_RELEASED {
+        queue.pop_front();
+    }
+    queue.push_back(item);
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UploadPurpose {
@@ -218,10 +231,15 @@ struct InputEntry {
     purpose: UploadPurpose,
     next_offset: u64,
     phase: EntryPhase,
+    last_activity_at: tokio::time::Instant,
+}
+struct CatalogEntry {
+    slot: CatalogBufferSlot,
+    last_activity_at: tokio::time::Instant,
 }
 enum Entry {
     Input(InputEntry),
-    Catalog(CatalogBufferSlot),
+    Catalog(CatalogEntry),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DataRoute {
@@ -243,6 +261,12 @@ impl Entry {
     }
     const fn catalog(&self) -> Result<&CatalogBufferSlot, UploadError> {
         match self {
+            Self::Catalog(e) => Ok(&e.slot),
+            Self::Input(_) => Err(UploadError::InvalidOwner),
+        }
+    }
+    const fn catalog_entry_mut(&mut self) -> Result<&mut CatalogEntry, UploadError> {
+        match self {
             Self::Catalog(e) => Ok(e),
             Self::Input(_) => Err(UploadError::InvalidOwner),
         }
@@ -251,6 +275,51 @@ impl Entry {
 struct Table {
     sealed: bool,
     entries: HashMap<Id128, Entry>,
+    released_inputs: VecDeque<(Id128, EntityId)>,
+    released_catalogs: VecDeque<Id128>,
+}
+impl Table {
+    fn find_input_target(
+        &self,
+        upload: Id128,
+        allow_released: bool,
+    ) -> Result<EntityId, UploadError> {
+        if let Some(entry) = self.entries.get(&upload) {
+            return Ok(entry.input()?.target);
+        }
+        if allow_released
+            && let Some((_, target)) = self.released_inputs.iter().find(|(id, _)| *id == upload)
+        {
+            return Ok(*target);
+        }
+        Err(UploadError::BodyUnavailable)
+    }
+
+    fn release_input(&mut self, upload: Id128) -> Result<(), UploadError> {
+        if let Some(entry) = self.entries.get(&upload) {
+            let target = entry.input()?.target;
+            self.entries.remove(&upload);
+            record_released(&mut self.released_inputs, (upload, target));
+            return Ok(());
+        }
+        if self.released_inputs.iter().any(|(id, _)| *id == upload) {
+            return Ok(());
+        }
+        Err(UploadError::BodyUnavailable)
+    }
+
+    fn release_catalog(&mut self, upload: Id128) -> Result<(), UploadError> {
+        if let Some(entry) = self.entries.get(&upload) {
+            entry.catalog()?.retire();
+            self.entries.remove(&upload);
+            record_released(&mut self.released_catalogs, upload);
+            return Ok(());
+        }
+        if self.released_catalogs.contains(&upload) {
+            return Ok(());
+        }
+        Err(UploadError::BodyUnavailable)
+    }
 }
 struct Owner {
     context: Arc<LiveSocketContext>,
@@ -382,6 +451,8 @@ impl NodeInputUploads {
             table: Mutex::new(Table {
                 sealed: false,
                 entries: HashMap::new(),
+                released_inputs: VecDeque::new(),
+                released_catalogs: VecDeque::new(),
             }),
             #[cfg(test)]
             route_faults: self.route_faults.clone(),
@@ -404,6 +475,84 @@ impl NodeInputUploads {
         for owner in registry.owners.iter().filter_map(Weak::upgrade) {
             owner.seal();
         }
+    }
+
+    /// Reclaims idle/abandoned temporary upload buffers and map entries whose inactivity
+    /// elapsed at least `max_idle`, preserving any buffer currently held by an active lease
+    /// (`uses > 0`).
+    pub(crate) fn reclaim_idle_uploads(&self, max_idle: std::time::Duration) -> usize {
+        let now = tokio::time::Instant::now();
+        let mut registry = match self.registry.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        registry.owners.retain(|owner| owner.strong_count() > 0);
+        let owners: Vec<Arc<Owner>> = registry.owners.iter().filter_map(Weak::upgrade).collect();
+        drop(registry);
+
+        let mut reclaimed = 0usize;
+        for owner in owners {
+            let Ok(mut table) = owner.table.lock() else {
+                continue;
+            };
+            if table.sealed {
+                continue;
+            }
+            let before = table.entries.len();
+            table.entries.retain(|_, entry| match entry {
+                Entry::Input(input) => {
+                    if now.saturating_duration_since(input.last_activity_at) < max_idle {
+                        return true;
+                    }
+                    if let EntryPhase::Ready { prompt, .. } = &input.phase
+                        && prompt.active_uses() > 0
+                    {
+                        return true;
+                    }
+                    false
+                }
+                Entry::Catalog(catalog) => {
+                    if now.saturating_duration_since(catalog.last_activity_at) < max_idle {
+                        return true;
+                    }
+                    if matches!(catalog.slot.status().phase, CatalogBufferPhase::Claimed) {
+                        return true;
+                    }
+                    catalog.slot.retire();
+                    false
+                }
+            });
+            reclaimed += before.saturating_sub(table.entries.len());
+        }
+        reclaimed
+    }
+
+    /// Cancels and drops any temporary input uploads associated with a deleted or releasing `target`.
+    pub(crate) fn cancel_uploads_for_target(&self, target: EntityId) -> usize {
+        let mut registry = match self.registry.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        registry.owners.retain(|owner| owner.strong_count() > 0);
+        let owners: Vec<Arc<Owner>> = registry.owners.iter().filter_map(Weak::upgrade).collect();
+        drop(registry);
+
+        let mut cancelled = 0usize;
+        for owner in owners {
+            let Ok(mut table) = owner.table.lock() else {
+                continue;
+            };
+            let before = table.entries.len();
+            table.entries.retain(|_, entry| match entry {
+                Entry::Input(input) => input.target != target,
+                Entry::Catalog(_) => true,
+            });
+            table
+                .released_inputs
+                .retain(|(_, entry_target)| *entry_target != target);
+            cancelled += before.saturating_sub(table.entries.len());
+        }
+        cancelled
     }
     #[cfg(test)]
     pub(crate) fn arm_route_fault_for_test(
@@ -435,6 +584,8 @@ impl SocketLifetimeParticipant for Owner {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         table.sealed = true;
         table.entries.clear();
+        table.released_inputs.clear();
+        table.released_catalogs.clear();
     }
 }
 impl Owner {
@@ -502,18 +653,21 @@ impl Owner {
         client: &SocketViewClient,
         upload: Id128,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, UploadError> {
+        self.entry_guard_with_released(client, upload, false).await
+    }
+    async fn entry_guard_with_released(
+        &self,
+        client: &SocketViewClient,
+        upload: Id128,
+        allow_released: bool,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, UploadError> {
         self.current(client).await?;
         let target = {
             let table = lock(&self.table)?;
             if table.sealed {
                 return Err(UploadError::NodeStopping);
             }
-            table
-                .entries
-                .get(&upload)
-                .ok_or(UploadError::BodyUnavailable)?
-                .input()?
-                .target
+            table.find_input_target(upload, allow_released)?
         };
         self.target_guard(client, target).await
     }
@@ -521,6 +675,15 @@ impl Owner {
         &self,
         client: &SocketViewClient,
         upload: Id128,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, UploadRoutingError> {
+        self.typed_entry_guard_with_released(client, upload, false)
+            .await
+    }
+    async fn typed_entry_guard_with_released(
+        &self,
+        client: &SocketViewClient,
+        upload: Id128,
+        allow_released: bool,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, UploadRoutingError> {
         self.check(client).map_err(UploadRoutingError::Business)?;
         #[cfg(test)]
@@ -539,12 +702,8 @@ impl Owner {
                 return Err(UploadRoutingError::Business(UploadError::NodeStopping));
             }
             table
-                .entries
-                .get(&upload)
-                .ok_or(UploadRoutingError::Business(UploadError::BodyUnavailable))?
-                .input()
+                .find_input_target(upload, allow_released)
                 .map_err(UploadRoutingError::Business)?
-                .target
         };
         self.target_guard_typed(client, target).await
     }
@@ -601,6 +760,7 @@ impl UploadOwner {
                         bytes: Vec::new(),
                         previous: None,
                     },
+                    last_activity_at: tokio::time::Instant::now(),
                 }),
             );
             Ok(UploadStarted { upload })
@@ -647,6 +807,7 @@ impl UploadOwner {
                 {
                     return Err(UploadError::Conflict);
                 }
+                entry.last_activity_at = tokio::time::Instant::now();
                 return Ok(InputAck::received(data.upload(), entry.next_offset));
             }
             if data.offset() != entry.next_offset {
@@ -666,6 +827,7 @@ impl UploadOwner {
                 length: data.payload().len(),
             });
             entry.next_offset = next;
+            entry.last_activity_at = tokio::time::Instant::now();
             Ok(InputAck::received(data.upload(), next))
         })
     }
@@ -736,6 +898,7 @@ impl UploadOwner {
             match self.original.body.begin(bytes) {
                 Ok(receipt) => {
                     entry.phase = EntryPhase::Preparing(receipt);
+                    entry.last_activity_at = tokio::time::Instant::now();
                     Ok(UploadPreparing { upload })
                 }
                 Err(rejected) => {
@@ -812,26 +975,24 @@ impl UploadOwner {
         client: &SocketViewClient,
         upload: Id128,
     ) -> Result<(), UploadError> {
-        let _guard = self.original.entry_guard(client, upload).await?;
+        let _guard = self
+            .original
+            .entry_guard_with_released(client, upload, true)
+            .await?;
         self.release_after_guard(upload)
     }
     fn release_after_guard(&self, upload: Id128) -> Result<(), UploadError> {
-        self.original.mutate(|table| {
-            table
-                .entries
-                .get_mut(&upload)
-                .ok_or(UploadError::BodyUnavailable)?
-                .input_mut()?
-                .phase = EntryPhase::Released;
-            Ok(())
-        })
+        self.original.mutate(|table| table.release_input(upload))
     }
     pub(crate) async fn release_typed(
         &self,
         client: &SocketViewClient,
         upload: Id128,
     ) -> Result<(), UploadRoutingError> {
-        let _guard = self.original.typed_entry_guard(client, upload).await?;
+        let _guard = self
+            .original
+            .typed_entry_guard_with_released(client, upload, true)
+            .await?;
         self.release_after_guard(upload)
             .map_err(UploadRoutingError::Business)
     }
@@ -979,7 +1140,13 @@ impl UploadOwner {
                 .catalog
                 .reserve_buffer()
                 .map_err(catalog_error)?;
-            table.entries.insert(id, Entry::Catalog(root));
+            table.entries.insert(
+                id,
+                Entry::Catalog(CatalogEntry {
+                    slot: root,
+                    last_activity_at: tokio::time::Instant::now(),
+                }),
+            );
             Ok(UploadStarted { upload: id })
         })
     }
@@ -1005,7 +1172,13 @@ impl UploadOwner {
                     .catalog
                     .reserve_buffer()
                     .map_err(catalog_error)?;
-                table.entries.insert(id, Entry::Catalog(root));
+                table.entries.insert(
+                    id,
+                    Entry::Catalog(CatalogEntry {
+                        slot: root,
+                        last_activity_at: tokio::time::Instant::now(),
+                    }),
+                );
                 Ok(UploadStarted { upload: id })
             })
             .map_err(UploadRoutingError::Business)
@@ -1022,12 +1195,13 @@ impl UploadOwner {
             .map_err(|_| UploadError::Allocation)?;
         bytes.extend_from_slice(data.payload());
         let (slot, receipt, launch) = self.original.mutate(|table| {
-            let slot = table
+            let entry = table
                 .entries
-                .get(&data.upload())
+                .get_mut(&data.upload())
                 .ok_or(UploadError::BodyUnavailable)?
-                .catalog()?
-                .clone();
+                .catalog_entry_mut()?;
+            entry.last_activity_at = tokio::time::Instant::now();
+            let slot = entry.slot.clone();
             let (receipt, work) = slot.append(data.offset(), bytes).map_err(catalog_error)?;
             Ok((slot, receipt, work))
         })?;
@@ -1074,12 +1248,13 @@ impl UploadOwner {
         let (slot, receipt, launch) = self
             .original
             .mutate(|table| {
-                let slot = table
+                let entry = table
                     .entries
-                    .get(&data.upload())
+                    .get_mut(&data.upload())
                     .ok_or(UploadError::BodyUnavailable)?
-                    .catalog()?
-                    .clone();
+                    .catalog_entry_mut()?;
+                entry.last_activity_at = tokio::time::Instant::now();
+                let slot = entry.slot.clone();
                 let (receipt, work) = slot.append(data.offset(), bytes).map_err(catalog_error)?;
                 Ok((slot, receipt, work))
             })
@@ -1226,15 +1401,7 @@ impl UploadOwner {
         u: Id128,
     ) -> Result<(), UploadError> {
         let _guard = self.catalog_guard(c).await?;
-        self.original.mutate(|table| {
-            table
-                .entries
-                .get(&u)
-                .ok_or(UploadError::BodyUnavailable)?
-                .catalog()?
-                .retire();
-            Ok(())
-        })
+        self.original.mutate(|table| table.release_catalog(u))
     }
     pub(super) async fn catalog_release_typed(
         &self,
@@ -1243,15 +1410,7 @@ impl UploadOwner {
     ) -> Result<(), UploadRoutingError> {
         let _guard = self.catalog_guard_typed(c).await?;
         self.original
-            .mutate(|table| {
-                table
-                    .entries
-                    .get(&u)
-                    .ok_or(UploadError::BodyUnavailable)?
-                    .catalog()?
-                    .retire();
-                Ok(())
-            })
+            .mutate(|table| table.release_catalog(u))
             .map_err(UploadRoutingError::Business)
     }
     pub(super) async fn catalog_register(
