@@ -54,7 +54,7 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 独立只读 `openspec-reviewer` | 需求依据、Schema 16→17 与外键锚点隔离、控制权冻结与清理防线、Web 650 行余量及 `tests.md` 断言有效性 | `verify-suite.mjs --change deliver-session-data-lifecycle` 与 `npm run check:spec` 通过且无阻断问题 | pending | 待独立 `openspec-reviewer` 合审规划基线 commit 后登记 |
+| 编码前门禁 | 独立只读 `openspec-reviewer` (`3870d4d6-f31c-4850-93ac-d7e5af2ee82e`) | 需求依据、Schema 16→17 与外键锚点隔离、控制权冻结与清理防线、Web 650 行余量及 `tests.md` 断言有效性 | `verify-suite.mjs --change deliver-session-data-lifecycle` 与 `npm run check:spec` 通过且无阻断问题 | passed | 规划基线 commit `15a4e86a83d35a32894001e9688fad6b9`（对比 `32053c21`）经独立 `openspec-reviewer`（`3870d4d6`）复核关闭 `B1`–`B3` 与 `NB1`–`NB3` 后签发 `passed`（准许启动 `WP1`–`WP4`） |
 | 集成交付门禁 | 独立 `openspec-reviewer` 与独立 `openspec-tester` | Clean `<tested-sha>` 全量 diff、Rust 零 `unwrap`/`expect`、去重墓碑/快照擦除/重启不变量、Job Object 与凭据零泄漏、Red Check 证据及 `SDL-001`–`SDL-015` 独立复核 | 独立 `tester` 与 `reviewer` 双通过且全部阻断项在新 commit 复查闭环 | pending | 待 `WP4` 锁定干净 `<tested-sha>` 后并行启动 |
 
 ## Main E2E
@@ -84,12 +84,12 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `B1` | `openspec-reviewer` (`3870d4d6`) | high | `32053c211fda1269e3a110c8539dad77328268c1` | `tests.md` `SDL-005` 错误码写作 `"not_controlled"` 并要求错误响应帧内嵌 7 字段快照，与全仓 `"session_not_controlled"` 及 `parseCommandResult` 严格单键 `{ "code" }` 冲突 | 待新基线 commit | pending-recheck | 已修订 `design.md` 与 `tests.md` 对齐 `"session_not_controlled"` 及 `session.delete.preview` / `session.control.inspect` / `session.control.changed` 通道 |
-| `B2` | `openspec-reviewer` (`3870d4d6`) | high | `32053c211fda1269e3a110c8539dad77328268c1` | `shared-view-controller.ts`（647/650）零改动约束与 `explicit_refresh` 收到 `native_session_not_found` 时清除页面旧视图与 stale 状态冲突 | 待新基线 commit | pending-recheck | 采纳方案 A：在 `design.md`/`plan.md`/`SDL-002` 允许对 `shared-view-controller.ts` 紧凑冗余并处理 `native_session_not_found` 清空旧视图，总行数维持 `<= 650` |
-| `B3` | `openspec-reviewer` (`3870d4d6`) | high | `32053c211fda1269e3a110c8539dad77328268c1` | `WP3` 对 `management-workbench.ts`（642/650）的 `<= +6` 增量预算在接入挂载、重连清理与面板渲染后可行性不足 | 待新基线 commit | pending-recheck | 已在 `design.md`/`plan.md`/`SDL-002` 明确 `openManagement`、`resetAllSessionState`、`showManagementDashboard` 挂载点，紧凑冗余并改约束为严格 `<= 650` 总行上限 |
-| `NB1` | `openspec-reviewer` (`3870d4d6`) | low | `32053c211fda1269e3a110c8539dad77328268c1` | 独享 `!capabilities.close` 关闭源进程后发 `session/delete` 需重建源连接，冷会话探测需按需建立/复用源连接 | 待新基线 commit | pending-recheck | 已补注 `design.md` §3 Step 4 & Step 6 |
-| `NB2` | `openspec-reviewer` (`3870d4d6`) | low | `32053c211fda1269e3a110c8539dad77328268c1` | `root_target_id` 需可空、`prune_converged_metadata` 严守 `ON DELETE NO ACTION`、审计预算三表联动、`ExplicitRefresh` 同步等待探测 | 待新基线 commit | pending-recheck | 已细化写入 `design.md` §2、§4 与 §5 |
-| `NB3` | `openspec-reviewer` (`3870d4d6`) | low | `32053c211fda1269e3a110c8539dad77328268c1` | `SDL-006` 步骤（1）错误码与 `4144a44f` / `32053c21` 基线关系需精确标注 | 待新基线 commit | pending-recheck | 已精确化为 `delete_scope_changed` 并说明基线 SHA 关系 |
+| `B1` | `openspec-reviewer` (`3870d4d6`) | high | `32053c211fda1269e3a110c8539dad77328268c1` | `tests.md` `SDL-005` 错误码写作 `"not_controlled"` 并要求错误响应帧内嵌 7 字段快照，与全仓 `"session_not_controlled"` 及 `parseCommandResult` 严格单键 `{ "code" }` 冲突 | `15a4e86a83d35a32894001e16695408c88fad6b9` | closed | 已修订 `design.md` 与 `tests.md` 对齐 `"session_not_controlled"` 及 `session.delete.preview` / `session.control.inspect` / `session.control.changed` 通道，`3870d4d6` 于 `15a4e86a` 复核关闭 |
+| `B2` | `openspec-reviewer` (`3870d4d6`) | high | `32053c211fda1269e3a110c8539dad77328268c1` | `shared-view-controller.ts`（647/650）零改动约束与 `explicit_refresh` 收到 `native_session_not_found` 时清除页面旧视图与 stale 状态冲突 | `15a4e86a83d35a32894001e16695408c88fad6b9` | closed | 采纳方案 A：在 `design.md`/`plan.md`/`SDL-002` 允许对 `shared-view-controller.ts` 紧凑冗余并处理 `native_session_not_found` 清空旧视图，总行数维持 `<= 650`，`3870d4d6` 于 `15a4e86a` 复核关闭 |
+| `B3` | `openspec-reviewer` (`3870d4d6`) | high | `32053c211fda1269e3a110c8539dad77328268c1` | `WP3` 对 `management-workbench.ts`（642/650）的 `<= +6` 增量预算在接入挂载、重连清理与面板渲染后可行性不足 | `15a4e86a83d35a32894001e16695408c88fad6b9` | closed | 已在 `design.md`/`plan.md`/`SDL-002` 明确 `openManagement`、`resetAllSessionState`、`showManagementDashboard` 挂载点，紧凑冗余并改约束为严格 `<= 650` 总行上限，`3870d4d6` 于 `15a4e86a` 复核关闭 |
+| `NB1` | `openspec-reviewer` (`3870d4d6`) | low | `32053c211fda1269e3a110c8539dad77328268c1` | 独享 `!capabilities.close` 关闭源进程后发 `session/delete` 需重建源连接，冷会话探测需按需建立/复用源连接 | `15a4e86a83d35a32894001e16695408c88fad6b9` | closed | 已补注 `design.md` §3 Step 4 & Step 6，`3870d4d6` 于 `15a4e86a` 复核关闭 |
+| `NB2` | `openspec-reviewer` (`3870d4d6`) | low | `32053c211fda1269e3a110c8539dad77328268c1` | `root_target_id` 需可空、`prune_converged_metadata` 严守 `ON DELETE NO ACTION`、审计预算三表联动、`ExplicitRefresh` 同步等待探测 | `15a4e86a83d35a32894001e16695408c88fad6b9` | closed | 已细化写入 `design.md` §2、§4 与 §5，`3870d4d6` 于 `15a4e86a` 复核关闭 |
+| `NB3` | `openspec-reviewer` (`3870d4d6`) | low | `32053c211fda1269e3a110c8539dad77328268c1` | `SDL-006` 步骤（1）错误码与 `4144a44f` / `32053c21` 基线关系需精确标注 | `15a4e86a83d35a32894001e16695408c88fad6b9` | closed | 已精确化为 `delete_scope_changed` 并说明基线 SHA 关系，`3870d4d6` 于 `15a4e86a` 复核关闭 |
 | `NB4` | `openspec-reviewer` (`3870d4d6`) | low | `32053c211fda1269e3a110c8539dad77328268c1` | 只读评审环境无终端，规划阶段 `verify-suite.mjs` / `check:spec` 由主执行者运行提供结果 | — | closed | 主执行者已实跑并附退出码 0 证据 |
 
 ## Verification Results
