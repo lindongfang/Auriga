@@ -1,0 +1,113 @@
+# 交付原生会话删除与自有缓存清理（`deliver-session-data-lifecycle`）实施计划
+
+本文为 OpenSpec 变更 `deliver-session-data-lifecycle` 的编码前实施计划，依据 [proposal.md](proposal.md)、[specs/session-data-lifecycle/spec.md](specs/session-data-lifecycle/spec.md)、[design.md](design.md) 与独立编写的 [tests.md](tests.md) 制定，并受 [docs/hard-rules.md](../../../docs/hard-rules.md) 与 [docs/pitfalls.md](../../../docs/pitfalls.md) 约束。
+
+## Execution Model
+
+- **分支与基线**：基于本地 `v2`（`4144a44f77e6c3bd82e1daf215b746d01e968bbb`）创建本地特性分支 `feat/deliver-session-data-lifecycle`，按 OpenSpec 双门禁机制推进：编码前门禁（`编码前门禁`）通过并在 `## Code Review` 登记 `passed` 后，按工作包 `WP1 -> WP2 -> WP3 -> WP4` 依次落实红测（Red Check）、产品实现与增量回归，最终在单一干净集成提交 `<tested-sha>` 上通过并行独立 `openspec-tester` + `openspec-reviewer` 集成交付门禁（`WP5`）并执行四步原子归档。
+- **既有平台资产基线（已核对当前代码树）**：
+  - `node.sqlite3`（`app/src/storage.rs` 当前 `SCHEMA_VERSION = 16`）：本变更采用严格增量迁移 `16 -> 17` 新增 `node_session_delete_operations`、`node_session_delete_audit` 与 `node_retired_request_identities`（`app/src/session_storage/data_lifecycle_schema.rs`），零改动 Schema 1..16 历史表定义，且元数据清理严禁物理删除被 `node_session_automatic_releases` 等外键引用的只读锚点（防止重启 `validate_records` 报 `UnrecognizedSchema`）。
+  - `transcript-cache.sqlite3`（Schema v2）：`TranscriptCacheCoordinator`（`app/src/transcript_cache/coordinator.rs`）已具备单会话 `purge_deleted_native_session`、`enforce_retention_and_budget`（30 天 / 10 GiB）与 `ProtectedSessionsPort`。
+  - 控制权协调：`SessionControlCoordinator`（`app/src/application/session_control.rs`）全内存互斥维护 `RootControlRecord`，待补删除冻结与独占/归零原语。
+  - **Web Tight-Budget 基线**：`workbench/shared-view-controller.ts`（647/650，**零改动**）、`workbench/source-session-controller.ts`（643/650，零改动或 `<= +5` 行）、`workbench/management-workbench.ts`（642/650，增量 `<= +6` 行）、`main.ts`（60/250，**零改动**）、`management/session-protocol.ts`（84/120，仅 `+export `）。
+
+## Parallel Assessment
+
+- **跨工作包顺序依赖**：
+  - `WP1 -> WP2` 存在直接契约依赖：`WP2` 的 `SessionDeleteCoordinator`、`NativeDeleteCapability` 三态校验、结构化 `scope_changed`/`not_found` 显式刷新与删除协调、控制权冻结/释放与 WSS 命令处理直接依赖 `WP1` 落地的 ACP/Dispatcher 扩展、`SessionControlCoordinator` 冻结原语及闭集线缆解析器。
+  - `WP2 -> WP3` 依赖完整后端协议与错误码：`WP3` 新增的 `management/session-protocol/lifecycle.ts`、`management/session-delete-view.ts`、`workbench/session-delete-controller.ts` 及 6 个新错误码映射直接对接 `WP1`/`WP2` 冻结 DTO。
+  - `WP1 + WP2 + WP3 -> WP4`：全链路双无痕 Edge 浏览器与真实 `codex-acp` / `pi-acp` 握手 E2E 依赖完整后端、WSS 接口及内嵌生产 Web 资源编译进 `acp-remote.exe`。
+- **包内可并行性**：
+  - `WP1` 内部 ACP 三态解析与 `RemoteError` 透传单测、控制权冻结单测与 `session.delete.*` 线缆单测无写冲突；`WP3` 结构探针 `web-structure.py` 与 Layer 1/2 模块可协同检验；`WP5` 集成交付门禁阶段并行启动独立零开发历史的 `openspec-tester` 与 `openspec-reviewer`。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| `WP1` | 实现 ACP `Capabilities.{delete, delete_scope_guard}` 与 `NativeDeleteCapability` 三态模型、`session/delete` RPC 编解码、`Response::RemoteError` 结构化 `scope_changed` 与 `not_found`（与 `occupied` 互斥）全链透传、`SessionControlCoordinator::{begin_delete_freeze, complete_delete_freeze, abort_delete_freeze}` 原子冻结与并发拦截，以及 5 个闭集 WSS action 线缆解析 | 编码前门禁 `passed` | Coder | `app/src/adapters/acp/{model.rs,strategy.rs,transport.rs,transport/reader.rs,native_dispatch.rs,source_sessions.rs,shared_view_read.rs,native_views/replay.rs}`, `app/src/domain/native_dispatch.rs`, `app/src/application/{session_control.rs,native_dispatch/ports.rs,native_dispatch/runtime.rs,native_dispatch/observation.rs,native_dispatch/read_source.rs,native_dispatch/source.rs}`, `app/src/management_ws/{session_protocol.rs,session_protocol/lifecycle.rs}` | 先对 V2 默认假阳性、无守卫降级、控制权冻结与线缆契约跑 Red Check，再交付全编译零回归 Rust 实现与单元测试 | `SDL-003`（`cargo test --manifest-path app/Cargo.toml --locked` 定向单测 + `clippy -D warnings`） |
+| `WP2` | 落地 Schema 16 → 17 增量表（`node_session_delete_operations`、`node_session_delete_audit`、`node_retired_request_identities`）、三表联合 `AUDIT_LIMIT` 预算、修复 `request_registry::register_inner` 拦截 `retired=1` 与并发清理墓碑器、`SessionDeleteCoordinator`（固定范围复核、释放/审批前置协调、共享 `!close` 不误杀兄弟、同步擦除根/级联快照与封存 live `AcpSourceViews`、故障不补发与补偿标记）、`ExplicitRefresh` `not_found` 淘汰快照且保持 `STC-008` 兼容、`NodeInputUploads` 空闲/删目标回收、`DataLifecycleMaintenance` 及 WSS 5 命令 + 6 错误码集成与文档 | `WP1` | Coder | `app/src/storage.rs`, `app/src/session_storage/{mod.rs,schema.rs,data_lifecycle_schema.rs,data_lifecycle.rs,data_lifecycle_cleanup.rs,management_audit_budget.rs,request_registry.rs,tests.rs}`, `app/src/application/{mod.rs,delete_session.rs,native_dispatch/mod.rs,native_dispatch/source.rs,native_dispatch/source_tree.rs}`, `app/src/adapters/acp/native_views.rs`, `app/src/transcript_cache/{coordinator.rs,store.rs}`, `app/src/node.rs`, `app/src/node/{session_services.rs,native_views.rs,input_upload.rs,delete_session.rs}`, `app/src/management_ws/session_commands.rs`, `app/src/node/tests/session_data_lifecycle_wss_cases.rs`, `docs/implementation/session-data-lifecycle.md` | 先写 Schema 迁移/清理墓碑并发/范围变化/释放失败/故障防补发/显式刷新 Red Check，再交付完整节点存储、协调器、清理器、WSS 集成套件与实现文档 | `SDL-001`（Schema 部分）, `SDL-004`, `SDL-005`, `SDL-006`, `SDL-007`, `SDL-008`, `SDL-009`, `SDL-010`, `SDL-011`, `SDL-012`, `SDL-013` |
+| `WP3` | 实现 Web Layer 1/2 模块化原生删除、固定范围确认与最小审计视图及控制器：`session-protocol/lifecycle.ts`、`protocol.ts`（6 新错误码）、`error-messages.ts`、`client.ts`、`wire-codec.ts`、`session-delete-view.ts` 与 `session-delete-controller.ts`，仅在 `management-workbench.ts`（`<= +6` 行）做极薄挂载（零改 `shared-view-controller.ts`、`main.ts` 与 6 夹具），并交付 `session-delete.test.ts` 与以 `4144a44f77e6c3bd82e1daf215b746d01e968bbb` 为基准的 `web-structure.py` | `WP1`, `WP2` | Coder | `clients/web/src/management/{protocol.ts,error-messages.ts,client.ts,session-protocol.ts,session-protocol/wire-codec.ts,session-protocol/lifecycle.ts,session-delete-view.ts}`, `clients/web/src/workbench/{session-delete-controller.ts,management-workbench.ts}`, `clients/web/tests/session-delete.test.ts`, `testing/probes/deliver-session-data-lifecycle/web-structure.py`, `docs/implementation/web-workbench.md` | 完成 Web 模块化视图/控制器、Vitest 单测与 Python DAG/行预算/夹具守卫探针，并验证 Edge 时间线 DOM 回归 | `SDL-002`, `SDL-014`, `npm run check:web`, `node clients/web/qa/timeline/browser.mjs` |
+| `WP4` | 交付基于真实构建 `acp-remote.exe` 与内嵌生产 Web 的双无痕 Edge 受控全链路 + 本机真实 `codex-acp` / `pi-acp` 握手能力实测与 Job Object/凭据零泄漏 E2E（`app/tests/session_data_lifecycle_e2e_acceptance.rs`），完成全仓 `npm run check` 与 `npm run build:rust` 并锁定干净受测 `<tested-sha>`（勾选 `tasks.md` `1.1`–`1.4`，保持 `2.1` 未勾选） | `WP1`, `WP2`, `WP3` | Coder | `app/tests/session_data_lifecycle_e2e_acceptance.rs`, `openspec/changes/deliver-session-data-lifecycle/tasks.md` | 提交涵盖全部 Rust/Web 实现与 E2E 验收代码的单一干净 `<tested-sha>`，全过程使用 Windows Job Object 与隔离目录清理 | `SDL-001`, `SDL-015`, `npm run check`, `npm run build:rust`, `git diff --check` |
+| `WP5` | 针对干净 `<tested-sha>` 并行发起独立 `openspec-tester`（逐例复跑 `SDL-001`–`SDL-015`）与独立 `openspec-reviewer`（代码/安全/Schema/清理防线/断言真实性检视）；阻断项由 `coder` 修补新 commit 并交原提出者增量复核关闭；双门禁通过后做纯文档签字提交（更新 `plan.md` 与勾选 `2.1`），再执行四步原子归档 | `WP4`（干净 `<tested-sha>`） | Independent `openspec-tester` & `openspec-reviewer` -> Coder | `openspec/changes/deliver-session-data-lifecycle/{plan.md,tasks.md}`, `docs/pitfalls.md`, `openspec/specs/session-data-lifecycle/spec.md`, `testing/suites/session-data-lifecycle/tests.md`, `openspec/changes/archive/2026-11-30-deliver-session-data-lifecycle/`, `README.md`, `docs/architecture/capability-map.md`, `openspec/changes/deliver-backup-recovery/proposal.md` | 完成双门禁签署、`plan.md` 结果回填、长期规格与测试套件合并、跨文档引用更新及本地分支归档提交 | 完整 `SDL-001`–`SDL-015`, `npm run check:spec`, `git diff --check` |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | 规划基线（`编码前门禁` 前） | 固化 `.openspec.yaml`、`proposal.md`、`specs/session-data-lifecycle/spec.md`、`design.md`、`tests.md`、`plan.md` 与 `tasks.md` | `node testing/suites/verify-suite.mjs --change deliver-session-data-lifecycle` 与 `npm run check:spec` |
+| 2 | `WP1` | 建立 ACP 删除三态能力、结构化错误透传、控制权删除冻结与 WSS 闭集线缆前置契约 | `SDL-003` 定向 Rust 单测与 `cargo clippy --all-targets --locked -- -D warnings` |
+| 3 | `WP2` | 依赖 `WP1` 完成 Schema 17 增量表、删除协调器、快照与 live 视图同步擦除、`ExplicitRefresh` 淘汰快照与 `STC-008` 回归、及安全清理器 | `SDL-004`–`SDL-013`、`STC-008` 回归及 `v16 -> v17` 迁移与重启锚点测试 |
+| 4 | `WP3` | 对接 `WP1`/`WP2` 冻结 DTO 与 6 错误码，完成 Web 删除交互、审计视图与 650 行防膨胀守卫 | `SDL-002`, `SDL-014`, `npm run check:web`, `node clients/web/qa/timeline/browser.mjs` |
+| 5 | `WP4` | 编译内嵌生产 Web 的 `acp-remote.exe` 跑通受控双 Edge E2E 与真实适配器握手观测，锁定 `<tested-sha>` | `SDL-001`, `SDL-015`, `npm run check`, `npm run build:rust`, `git diff --check` |
+| 6 | `WP5` | 在同一 `<tested-sha>` 并行执行独立 `openspec-tester` + `openspec-reviewer` 交付门禁并完成签字与四步原子归档 | 完整 `SDL-001`–`SDL-015`, `npm run check:spec`, `git diff --check` |
+
+## Project Verify
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| `PV1` | 仓库根：`node testing/suites/verify-suite.mjs --change deliver-session-data-lifecycle` 及 `npm run check:spec` | 全部规划文档、四列 `100%` 场景映射（`SDL-001`–`SDL-015`）、工作包绑定与相对链接合法性全部通过 |
+| `PV2` | 仓库根：`python testing/probes/deliver-session-data-lifecycle/web-structure.py`、`npm run check:web`、`node clients/web/qa/timeline/browser.mjs` | `SDL-002` 与 `SDL-014` 通过：DAG 零环零反向、零 HTML 注入、`shared-view-controller.ts`/`main.ts` 零改动、`management-workbench.ts <= +6` 行、`FIXTURE-SHA256.md` 六夹具一致、Vitest 全绿且 Edge DOM 回归受控 |
+| `PV3` | 仓库根：`npm run check:rust`、`npm run build:rust` | `SDL-001`、`SDL-003`–`SDL-013`（含 `v16->v17` 迁移、`session_data_lifecycle_wss_cases` 与 `transcript_cache_wss_cases` `STC-008` 回归）全部通过且 zero warnings |
+| `PV4` | 仓库根：`cargo test --manifest-path app/Cargo.toml --locked --test session_data_lifecycle_e2e_acceptance -- --ignored --test-threads=1 --nocapture`、`npm run check`、`git diff --check` | `SDL-015` 双 Edge 受控删除/快照擦除/元数据清理重启闭环及本机真实 `codex-acp`/`pi-acp` 握手能力实测（或如实 `not-run`）通过，且 Job Object `ActiveProcesses == 0`、凭据零泄漏 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | 独立只读 `openspec-reviewer` | 需求依据、Schema 16→17 与外键锚点隔离、控制权冻结与清理防线、Web 650 行余量及 `tests.md` 断言有效性 | `verify-suite.mjs --change deliver-session-data-lifecycle` 与 `npm run check:spec` 通过且无阻断问题 | pending | 待独立 `openspec-reviewer` 合审规划基线 commit 后登记 |
+| 集成交付门禁 | 独立 `openspec-reviewer` 与独立 `openspec-tester` | Clean `<tested-sha>` 全量 diff、Rust 零 `unwrap`/`expect`、去重墓碑/快照擦除/重启不变量、Job Object 与凭据零泄漏、Red Check 证据及 `SDL-001`–`SDL-015` 独立复核 | 独立 `tester` 与 `reviewer` 双通过且全部阻断项在新 commit 复查闭环 | pending | 待 `WP4` 锁定干净 `<tested-sha>` 后并行启动 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+- **真实入口**：通过 `app/tests/session_data_lifecycle_e2e_acceptance.rs` 编译并启动完整产物 `acp-remote.exe`（内嵌 `vite build` 静态 Web 资源），由两个独立无痕 Edge 浏览器实例配对接入真实 HTTPS/WSS 服务，完成受控 ACP peer 全链路（只读他控拒删 → 主控固定范围确认删除并同步擦除快照与归零控制权 → 外部新增子会话范围失效重确认 → 不支持/无范围守卫诚实禁用 → 外部删除显式刷新淘汰快照 → 显式维护清理后旧身份拒收且重启 `validate_records` 锚点无损），并独立探测本机真实 `codex-acp` / `pi-acp` 握手能力与 `UnverifiedScope` 边界。
+- **隔离数据与进程清理验证**：每个用例独占临时 `data_dir`、动态绑定环回端口（`127.0.0.1:0`）与隔离临时 HOME/工作区；所有子进程（`acp-remote.exe`、peer、浏览器及适配器）均纳入 Windows Job Object 并在退出路径调用 `TranscriptCacheStore::shutdown()`，断言退出后 `ActiveProcesses == 0`、临时目录可无锁移除且测试凭据零泄漏。
+
+## Risks
+
+- **本机真实 `codex-acp` / `pi-acp` 仅声明 `"delete": {}` 无范围守卫或未安装/缺认证**：当前实测适配器尚未声明固定范围防扩大保证。
+  - **缓解**：生产协议严格坚持 `UnverifiedScope -> delete_scope_unverified`（绝不拿平台冻结代替协议保证）；受控 ACP peer 在 `SDL-004`–`SDL-015` 验证完整三态及 `VerifiedFixedScope` 删除闭环，真实适配器握手观察如实记录实际能力或 `not-run`。
+- **清理核心管理表误删启动校验锚点或外键引发阻塞**：`automatic_capacity_release_schema.rs` 启动校验要求 `node_session_automatic_releases` 的锚点仍具备有效根标记；`node_management_audit` / `node_approval_audit` 带有 `ON DELETE NO ACTION` 外键。
+  - **缓解**：清理器只针对已终结可安全剥离的操作附表与到期无 hold 审计行，原子写入 `node_retired_request_identities` 并置 `retired = 1`，绝不删 `clients`、`security_audit` 或仍被启动不变量引用的根目标锚点，并在 `SDL-013` 验证节点重启通过。
+- **Web 核心控制器接近 650 行红线**：`shared-view-controller.ts` 已 647/650、`source-session-controller.ts` 已 643/650、`management-workbench.ts` 已 642/650。
+  - **缓解**：新建独立 `management/session-delete-view.ts` 与 `workbench/session-delete-controller.ts`，仅在 `management-workbench.ts` 增加 `<= 6` 行薄挂载，并通过 `web-structure.py` 自动拦截超限。
+
+## Handoff
+
+- **编码前门禁交接**：本地分支 `feat/deliver-session-data-lifecycle` 上的 `.openspec.yaml`、`proposal.md`、`specs/session-data-lifecycle/spec.md`、`design.md`、`tests.md`、`plan.md` 与 `tasks.md`（均通过 `verify-suite.mjs --change deliver-session-data-lifecycle` 与 `npm run check:spec`），交由独立只读 `openspec-reviewer` 执行编码前合审。
+- **集成交付门禁交接（待 `WP4` 完成）**：单一干净本地分支提交 `<tested-sha>`（`tasks.md` 勾选 `1.1`–`1.4`、`2.1` 保持 `- [ ]`），附 Red Check 证据与实测记录（原始日志存本地被忽略目录 `` `testing/runs/deliver-session-data-lifecycle/` ``）并行交接独立 `openspec-tester` 与 `openspec-reviewer`。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Verification Results
+
+- 受测版本：pending（待 `WP4` 锁定干净受测 `<tested-sha>` 后回填）
+- 执行者与环境：pending
+- 验证命令及退出码：pending
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| SDL-001 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-002 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-003 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-004 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-005 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-006 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-007 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-008 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-009 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-010 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-011 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-012 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-013 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-014 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+| SDL-015 | pending | pending | not-run | 待集成交付门禁执行后回填 |
+
+- 未执行项与已知限制：规划阶段尚未进入实施与集成门禁。
+- 问题关闭依据：none
