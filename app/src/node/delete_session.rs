@@ -397,6 +397,10 @@ impl SessionDeletePort for NodeDeletePort {
         keys: &'a [NativeSessionKey],
     ) -> BoxFuture<'a, Result<(), ()>> {
         Box::pin(async move {
+            #[cfg(test)]
+            if self.data_lifecycle.take_snapshot_purge_fault() {
+                return Err(());
+            }
             let mut failed = false;
             for key in keys {
                 if self.views.purge_deleted_native_session(key).await.is_err() {

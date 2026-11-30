@@ -527,6 +527,64 @@ impl NodeInputUploads {
         reclaimed
     }
 
+    /// 测试专用：将所有活跃临时上传条目的最近活动时间回拨指定时长，用于验证维护回收窗口。
+    #[cfg(test)]
+    pub(crate) fn age_all_uploads_for_test(&self, age: std::time::Duration) {
+        let registry = match self.registry.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let owners: Vec<Arc<Owner>> = registry.owners.iter().filter_map(Weak::upgrade).collect();
+        drop(registry);
+        for owner in owners {
+            let Ok(mut table) = owner.table.lock() else {
+                continue;
+            };
+            for entry in table.entries.values_mut() {
+                match entry {
+                    Entry::Input(input) => {
+                        if let Some(aged) = input.last_activity_at.checked_sub(age) {
+                            input.last_activity_at = aged;
+                        }
+                    }
+                    Entry::Catalog(catalog) => {
+                        if let Some(aged) = catalog.last_activity_at.checked_sub(age) {
+                            catalog.last_activity_at = aged;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 测试专用：直接为处于 Ready 状态的上传条目获取一条活跃使用租约（`uses > 0`），用于验证保护逻辑。
+    #[cfg(test)]
+    pub(crate) fn acquire_ready_lease_for_test(&self, body: Id128) -> Option<PreparedPromptLease> {
+        let registry = match self.registry.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let owners: Vec<Arc<Owner>> = registry.owners.iter().filter_map(Weak::upgrade).collect();
+        drop(registry);
+        for owner in owners {
+            let Ok(table) = owner.table.lock() else {
+                continue;
+            };
+            for entry in table.entries.values() {
+                if let Entry::Input(input) = entry
+                    && let EntryPhase::Ready {
+                        body: actual,
+                        prompt,
+                    } = &input.phase
+                    && *actual == body
+                {
+                    return prompt.acquire_use().ok();
+                }
+            }
+        }
+        None
+    }
+
     /// Cancels and drops any temporary input uploads associated with a deleted or releasing `target`.
     pub(crate) fn cancel_uploads_for_target(&self, target: EntityId) -> usize {
         let mut registry = match self.registry.lock() {

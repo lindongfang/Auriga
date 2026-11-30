@@ -1211,3 +1211,708 @@ async fn sdl_013_metadata_cleanup_protects_anchors_and_retires_converged_records
     reopened.close().await;
     area.observe().await;
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Verifies joint 100_000 audit ceiling across tables with expired vs retention_hold=1 rows"
+)]
+async fn sdl_012_joint_audit_budget_limit_and_retention_hold_warning() {
+    use crate::domain::management_audit::{AUDIT_LIMIT, AuditStoreError, DEFAULT_RETENTION_MS};
+    use crate::session_storage::data_lifecycle::AppendDeleteAuditParams;
+
+    let area = Area::new();
+    seed_v16_baseline_rows(&area).await;
+    let storage = area.open().await.expect("open v17");
+    let pool = storage.pool_for_test().clone();
+    let dl = storage.data_lifecycle();
+    let deadline = crate::application::request_registry::RegistryDeadline::new(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(15),
+    );
+
+    let now_ms = 1_000 + DEFAULT_RETENTION_MS + 10_000;
+    let actor_id = EntityId::from_bytes([9; 16]);
+    let source_id = EntityId::from_bytes([10; 16]);
+    let target_id = EntityId::from_bytes([12; 16]);
+
+    // Seed 99,950 held rows across `node_management_audit` (50,000) and `node_session_delete_audit` (49,950),
+    // plus 50 expired `retention_hold=0` rows across both tables -> total exactly AUDIT_LIMIT (100_000).
+    let mut tx = pool.begin().await.expect("begin seed tx");
+    let mgmt_cte = "WITH RECURSIVE c(n) AS (
+        SELECT 1
+        UNION ALL
+        SELECT n + 1 FROM c WHERE n < 50000
+    ), ids(rid, hold) AS (
+        SELECT printf('sdl12mgm_%013d', n), CASE WHEN n <= 25 THEN 0 ELSE 1 END FROM c
+    ) ";
+    sqlx::query(&format!(
+        "{mgmt_cte} INSERT INTO main.node_request_registrations
+         SELECT rid, 1, ?, 0, 'input.submit', ?, NULL, NULL, zeroblob(32), 10, 0 FROM ids"
+    ))
+    .bind(actor_id.encode())
+    .bind(target_id.encode())
+    .execute(&mut *tx)
+    .await
+    .expect("seed reg for mgmt audit");
+    sqlx::query(&format!(
+        "{mgmt_cte} INSERT INTO main.node_request_operations
+         SELECT rid, rid, ?, 0, 'settled', 11, 12, 'queued', rid, X'0000000000000001', NULL, NULL FROM ids"
+    ))
+    .bind(id(28))
+    .execute(&mut *tx)
+    .await
+    .expect("seed op for mgmt audit");
+    sqlx::query(&format!(
+        "{mgmt_cte} INSERT INTO main.node_management_audit
+         SELECT 'queue.settled:'||rid, 1, 'queue.settled', rid, rid, ?, 'input.submit', ?,
+                'registered_operation', 0, 0, ?, 'queued', rid, X'0000000000000001',
+                NULL, NULL, 12, 13, 1000, ?, hold FROM ids"
+    ))
+    .bind(actor_id.encode())
+    .bind(target_id.encode())
+    .bind(id(28))
+    .bind(1_000 + DEFAULT_RETENTION_MS)
+    .execute(&mut *tx)
+    .await
+    .expect("seed 50k mgmt audits");
+
+    sqlx::query(
+        "WITH RECURSIVE c(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM c WHERE n < 50000
+        )
+        INSERT INTO main.node_session_delete_audit(
+            record_id, operation_id, actor_id, source_id, root_target_id,
+            opaque_targets_json, scope_digest, request_digest, stage_outcome,
+            recorded_at_ms, retain_until_ms, retention_hold
+        )
+        SELECT
+            printf('sdl12del_%013d', n),
+            printf('sdl12dop_%013d', n),
+            ?, ?, NULL,
+            '[]', 'd', 'r',
+            CASE WHEN n <= 25 THEN 'failed_before_dispatch' ELSE 'native_confirmed' END,
+            1000, ?, CASE WHEN n <= 25 THEN 0 ELSE 1 END
+        FROM c",
+    )
+    .bind(actor_id.encode())
+    .bind(source_id.encode())
+    .bind(1_000 + DEFAULT_RETENTION_MS)
+    .execute(&mut *tx)
+    .await
+    .expect("seed 50k delete audits");
+    tx.commit().await.expect("commit 100k mixed audit seed");
+
+    // 1. `append_delete_audit` automatically prunes expired `retention_hold=0` rows across tables to make room!
+    dl.append_delete_audit(
+        AppendDeleteAuditParams {
+            record_id: EntityId::from_bytes([0xC1; 16]),
+            operation_id: EntityId::from_bytes([0xC2; 16]),
+            actor_id,
+            source_id,
+            root_target_id: Some(target_id),
+            opaque_targets: vec!["sha256:test".to_owned()],
+            scope_digest: "sd-budget".to_owned(),
+            request_digest: "rd-budget".to_owned(),
+            stage_outcome: "native_confirmed".to_owned(),
+            recorded_at_ms: now_ms,
+            retention_hold: true,
+        },
+        &deadline,
+    )
+    .await
+    .expect("expired hold=0 rows across tables should be reclaimed to allow append");
+
+    // Fill remaining 49 slots with `retention_hold=1` so all three tables sum to 100,000 unprunable held rows.
+    let current_total: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM main.node_management_audit) + (SELECT COUNT(*) FROM main.node_approval_audit) + (SELECT COUNT(*) FROM main.node_session_delete_audit)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("total count");
+    let to_fill = AUDIT_LIMIT - current_total;
+    assert!(to_fill > 0);
+    sqlx::query(
+        "WITH RECURSIVE c(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM c WHERE n < ?
+        )
+        INSERT INTO main.node_session_delete_audit(
+            record_id, operation_id, actor_id, source_id, root_target_id,
+            opaque_targets_json, scope_digest, request_digest, stage_outcome,
+            recorded_at_ms, retain_until_ms, retention_hold
+        )
+        SELECT
+            printf('sdl12fil_%013d', n),
+            printf('sdl12fop_%013d', n),
+            ?, ?, NULL,
+            '[]', 'd', 'r', 'native_confirmed',
+            1000, ?, 1
+        FROM c",
+    )
+    .bind(to_fill)
+    .bind(actor_id.encode())
+    .bind(source_id.encode())
+    .bind(1_000 + DEFAULT_RETENTION_MS)
+    .execute(&pool)
+    .await
+    .expect("fill to exact AUDIT_LIMIT held rows");
+
+    // 2. When 100_000 rows are all `retention_hold=1`, append MUST return `AuditStoreError::Full`,
+    //    and `run_audit_prune` MUST report `audit_constrained == true`.
+    let full_err = dl
+        .append_delete_audit(
+            AppendDeleteAuditParams {
+                record_id: EntityId::from_bytes([0xC3; 16]),
+                operation_id: EntityId::from_bytes([0xC4; 16]),
+                actor_id,
+                source_id,
+                root_target_id: Some(target_id),
+                opaque_targets: vec!["sha256:full".to_owned()],
+                scope_digest: "sd-full".to_owned(),
+                request_digest: "rd-full".to_owned(),
+                stage_outcome: "native_confirmed".to_owned(),
+                recorded_at_ms: now_ms,
+                retention_hold: true,
+            },
+            &deadline,
+        )
+        .await;
+    assert_eq!(full_err, Err(AuditStoreError::Full));
+
+    let prune_outcome = dl.run_audit_prune(now_ms, &deadline).await.expect("prune");
+    assert!(prune_outcome.audit_constrained);
+    assert_eq!(prune_outcome.remaining_total, AUDIT_LIMIT);
+
+    storage.close().await;
+    area.observe().await;
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Races BEGIN IMMEDIATE metadata cleanup against concurrent identical request retries"
+)]
+async fn sdl_013_concurrent_prune_and_retry_zero_reaccept_window() {
+    use crate::application::request_registry::{
+        CurrentRequestActor, OperationContext, RegistryDeadline, RequestRegistryRepository,
+    };
+    use crate::domain::{
+        ActorContext,
+        native::{NativeSessionKey, RuntimeEpoch},
+        request_registry::{QueueAction, RegisteredIntent, RegistrationId, RegistryError},
+    };
+    use crate::session_storage::data_lifecycle::{
+        BeginDeleteOperation, BeginDeleteParams, SnapshotPurgeState,
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let area = Area::new();
+    seed_v16_baseline_rows(&area).await;
+    let storage = area.open().await.expect("open v17");
+    let pool = storage.pool_for_test().clone();
+    let dl = storage.data_lifecycle();
+    let reg = storage.request_registry();
+    let deadline = RegistryDeadline::new(Instant::now() + Duration::from_secs(15));
+
+    let actor_id = EntityId::from_bytes([9; 16]);
+    let target_id = EntityId::from_bytes([12; 16]);
+    let source_id = EntityId::from_bytes([10; 16]);
+    let actor = CurrentRequestActor::new(
+        ActorContext {
+            client_id: actor_id,
+            auth_generation: 7,
+        },
+        target_id,
+        NativeSessionKey::from_config(Some(source_id), "nat-15").unwrap(),
+        Some(QueueAction::Resume),
+    );
+    let runtime_ctx = OperationContext {
+        runtime: RuntimeEpoch(EntityId::from_bytes([51; 16])),
+        observed_at_ms: 1_000,
+    };
+
+    let count = 12_u8;
+    let mut input_reqs = Vec::new();
+    let mut delete_reqs = Vec::new();
+    for idx in 1..=count {
+        let req_in = RegistrationId::new(EntityId::from_bytes([
+            0xA0, idx, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]));
+        let intent =
+            RegisteredIntent::new(actor_id, QueueAction::Resume, target_id, None, None, None)
+                .unwrap();
+        reg.register(&actor, &intent, req_in, &runtime_ctx, &deadline)
+            .await
+            .expect("seed old input");
+        input_reqs.push((req_in, intent));
+
+        let req_del = EntityId::from_bytes([0xB0, idx, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        let op_del = EntityId::from_bytes([0xB1, idx, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        dl.begin_or_get_operation(
+            BeginDeleteParams {
+                actor: actor.context(),
+                request_id: req_del,
+                operation_id: op_del,
+                source_id,
+                root_target_id: Some(target_id),
+                root_native_id: "nat-15".to_owned(),
+                scope_targets: vec!["nat-15".to_owned()],
+                scope_digest: format!("sd-{idx}"),
+                request_digest: format!("rd-{idx}"),
+                control_epoch_checked: 1,
+                accepted_at_ms: 1_000,
+            },
+            &deadline,
+        )
+        .await
+        .expect("begin old del");
+        dl.mark_dispatching(op_del, 1_010, &deadline)
+            .await
+            .expect("dispatch del");
+        dl.mark_native_confirmed(op_del, 1_020, &deadline)
+            .await
+            .expect("confirm del");
+        dl.update_snapshot_purge_and_warning(
+            op_del,
+            SnapshotPurgeState::Completed,
+            None,
+            &deadline,
+        )
+        .await
+        .expect("complete del");
+        delete_reqs.push((req_del, op_del, format!("sd-{idx}"), format!("rd-{idx}")));
+    }
+
+    let now_ms = 1_000 + crate::domain::management_audit::DEFAULT_RETENTION_MS + 10_000;
+    let retry_ctx = OperationContext {
+        runtime: RuntimeEpoch(EntityId::from_bytes([51; 16])),
+        observed_at_ms: now_ms,
+    };
+    let cleanup_fut = dl.run_metadata_cleanup(
+        now_ms,
+        crate::domain::management_audit::DEFAULT_RETENTION_MS,
+        &deadline,
+    );
+    let retry_inputs_fut = async {
+        for (req_in, intent) in &input_reqs {
+            match reg
+                .register(&actor, intent, *req_in, &retry_ctx, &deadline)
+                .await
+            {
+                Ok(registered) => {
+                    assert_eq!(registered.id(), *req_in);
+                    assert_eq!(
+                        registered.registered_at_ms(),
+                        1_000,
+                        "concurrent retry before retirement must return existing row at original observed_at_ms, never re-accept at now_ms"
+                    );
+                }
+                Err(RegistryError::Retired) => {}
+                Err(other) => panic!("unexpected input retry result during cleanup: {other:?}"),
+            }
+        }
+    };
+    let retry_deletes_fut = async {
+        for (idx, (req_del, orig_op, sd, rd)) in delete_reqs.iter().enumerate() {
+            let fresh_op = EntityId::from_bytes([
+                0xE0,
+                u8::try_from(idx).unwrap() + 1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                9,
+            ]);
+            let res = dl
+                .begin_or_get_operation(
+                    BeginDeleteParams {
+                        actor: actor.context(),
+                        request_id: *req_del,
+                        operation_id: fresh_op,
+                        source_id,
+                        root_target_id: Some(target_id),
+                        root_native_id: "nat-15".to_owned(),
+                        scope_targets: vec!["nat-15".to_owned()],
+                        scope_digest: sd.clone(),
+                        request_digest: rd.clone(),
+                        control_epoch_checked: 1,
+                        accepted_at_ms: now_ms,
+                    },
+                    &deadline,
+                )
+                .await;
+            match res {
+                Ok(BeginDeleteOperation::Existing(rec)) => {
+                    assert_eq!(rec.operation_id, *orig_op);
+                }
+                Ok(BeginDeleteOperation::Created(_)) => {
+                    panic!(
+                        "zero re-accept invariant violated: created new op for retired/existing requestId"
+                    );
+                }
+                Err(RegistryError::Retired) => {}
+                Err(other) => panic!("unexpected delete retry error during cleanup: {other:?}"),
+            }
+        }
+    };
+
+    let (cleanup_res, (), ()) = tokio::join!(cleanup_fut, retry_inputs_fut, retry_deletes_fut);
+    let outcome = cleanup_res.expect("concurrent cleanup succeeds");
+    assert_eq!(outcome.retired_input_count, u64::from(count));
+    assert_eq!(outcome.retired_delete_count, u64::from(count));
+
+    // After cleanup commits, 100% of old identities must reject deterministically with `RegistryError::Retired`,
+    // and zero duplicate operation rows may exist.
+    for (req_in, intent) in &input_reqs {
+        assert_eq!(
+            reg.register(&actor, intent, *req_in, &retry_ctx, &deadline)
+                .await,
+            Err(RegistryError::Retired)
+        );
+    }
+    for (idx, (req_del, _orig_op, sd, rd)) in delete_reqs.iter().enumerate() {
+        let fresh_op = EntityId::from_bytes([
+            0xF0,
+            u8::try_from(idx).unwrap() + 1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            9,
+        ]);
+        let after = dl
+            .begin_or_get_operation(
+                BeginDeleteParams {
+                    actor: actor.context(),
+                    request_id: *req_del,
+                    operation_id: fresh_op,
+                    source_id,
+                    root_target_id: Some(target_id),
+                    root_native_id: "nat-15".to_owned(),
+                    scope_targets: vec!["nat-15".to_owned()],
+                    scope_digest: sd.clone(),
+                    request_digest: rd.clone(),
+                    control_epoch_checked: 1,
+                    accepted_at_ms: now_ms,
+                },
+                &deadline,
+            )
+            .await;
+        assert!(matches!(after, Err(RegistryError::Retired)));
+    }
+    let del_op_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM main.node_session_delete_operations")
+            .fetch_one(&pool)
+            .await
+            .expect("count del ops");
+    assert_eq!(
+        del_op_rows, 0,
+        "retired converged delete rows must be pruned once tombstoned"
+    );
+    let del_tombstones: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM main.node_retired_request_identities WHERE namespace='delete'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count del tombstones");
+    assert_eq!(del_tombstones, i64::from(count));
+
+    storage.close().await;
+    area.observe().await;
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Seeds all 4 classes of unsettled obligations to prove aged input registrations stay protected"
+)]
+async fn sdl_013_unsettled_responsibility_rows_protected_from_cleanup() {
+    use crate::application::request_registry::{
+        CurrentRequestActor, OperationContext, RegistryDeadline, RequestRegistryRepository,
+    };
+    use crate::domain::{
+        ActorContext,
+        native::{NativeSessionKey, RuntimeEpoch},
+        request_registry::{QueueAction, RegisteredIntent, RegistrationId},
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let area = Area::new();
+    seed_v16_baseline_rows(&area).await;
+    let storage = area.open().await.expect("open v17");
+    let pool = storage.pool_for_test().clone();
+    let dl = storage.data_lifecycle();
+    let reg = storage.request_registry();
+    let deadline = RegistryDeadline::new(Instant::now() + Duration::from_secs(15));
+
+    let actor_id = EntityId::from_bytes([9; 16]);
+    let source_id = EntityId::from_bytes([10; 16]);
+    let runtime_epoch = EntityId::from_bytes([28; 16]);
+    let instance_id = EntityId::from_bytes([29; 16]);
+    let conn_epoch = EntityId::from_bytes([27; 16]);
+    let config_id = EntityId::from_bytes([26; 16]);
+
+    // Give the shared source instance a valid `scope_binding_id` so approvals/bindings FK cleanly.
+    let scope_bind_id = EntityId::from_bytes([0x66; 16]);
+    sqlx::query(
+        "UPDATE main.node_native_source_instances
+         SET scope_binding_id = ?, scope_bound_at_ms = 1000
+         WHERE instance_id = ?",
+    )
+    .bind(scope_bind_id.encode())
+    .bind(instance_id.encode())
+    .execute(&pool)
+    .await
+    .expect("update source instance scope");
+
+    // 5 independent targets:
+    //  - t_ctrl: settled/converged control group -> MUST retire
+    //  - t_op: unsettled `node_request_operations` (`applying`) -> protected
+    //  - t_unk: `node_native_write_attempts` with `transport_state = 'unknown'` -> protected
+    //  - t_appr: undecided `node_approval_requests` -> protected
+    //  - t_cap: unreleased `node_session_capacity` (`released = 0`) -> protected
+    let t_ctrl = EntityId::from_bytes([0x71; 16]);
+    let t_op = EntityId::from_bytes([0x72; 16]);
+    let t_unk = EntityId::from_bytes([0x73; 16]);
+    let t_appr = EntityId::from_bytes([0x74; 16]);
+    let t_cap = EntityId::from_bytes([0x75; 16]);
+
+    let mut reg_ids = Vec::new();
+    for (idx, tid) in [t_ctrl, t_op, t_unk, t_appr, t_cap].iter().enumerate() {
+        let nat = format!("nat-prot-{idx}");
+        sqlx::query("INSERT INTO main.product_targets VALUES(?,?,?,NULL)")
+            .bind(tid.encode())
+            .bind(source_id.encode())
+            .bind(&nat)
+            .execute(&pool)
+            .await
+            .expect("insert protected target");
+        let actor = CurrentRequestActor::new(
+            ActorContext {
+                client_id: actor_id,
+                auth_generation: 7,
+            },
+            *tid,
+            NativeSessionKey::from_config(Some(source_id), &nat).unwrap(),
+            Some(QueueAction::Resume),
+        );
+        let intent =
+            RegisteredIntent::new(actor_id, QueueAction::Resume, *tid, None, None, None).unwrap();
+        let req = RegistrationId::new(EntityId::from_bytes(
+            [0x80 + u8::try_from(idx).unwrap(); 16],
+        ));
+        let ctx = OperationContext {
+            runtime: RuntimeEpoch(runtime_epoch),
+            observed_at_ms: 1_000,
+        };
+        reg.register(&actor, &intent, req, &ctx, &deadline)
+            .await
+            .expect("register aged input");
+        reg_ids.push(req);
+    }
+
+    // 1) Unsettled `node_request_operations` (`phase = 'applying'`) for `t_op`
+    let req_op = reg_ids[1].encode();
+    sqlx::query(
+        "INSERT INTO main.node_request_operations(request_id,operation_id,runtime_epoch,admission_auth_generation,phase,begun_at_ms)
+         VALUES(?,?,?,7,'applying',1000)",
+    )
+    .bind(&req_op)
+    .bind(id(0x88))
+    .bind(runtime_epoch.encode())
+    .execute(&pool)
+    .await
+    .expect("insert unsettled op");
+
+    // 2) Unknown transport write attempt for `t_unk`
+    let req_unk = reg_ids[2].encode();
+    sqlx::query(
+        "INSERT INTO main.node_native_resource_bindings(
+            load_epoch,target_id,owner_id,instance_id,runtime_epoch,connection_epoch,
+            config_identity,config_revision,lifecycle,reserved_at_ms,updated_at_ms
+         ) VALUES(?,?,?,?,?,?,?,X'0000000000000001','reserved',1000,1000)",
+    )
+    .bind(id(0x90))
+    .bind(t_unk.encode())
+    .bind(id(0x91))
+    .bind(instance_id.encode())
+    .bind(runtime_epoch.encode())
+    .bind(conn_epoch.encode())
+    .bind(config_id.encode())
+    .execute(&pool)
+    .await
+    .expect("insert binding for unk");
+    sqlx::query(
+        "INSERT INTO main.node_native_dispatches(
+            dispatch_id,planned_run_id,target_id,source_id,native_id,runtime_epoch,owner_id,
+            instance_id,connection_epoch,load_epoch,item_id,content_revision,submit_request_id,
+            content_request_id,content_digest,config_identity,config_revision,selection_kind,
+            lifecycle,selection_id,selection_owner_order,selected_at_ms,prepared_at_ms
+         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,zeroblob(32),?,X'0000000000000001','waiting','selected',?,X'0000000000000001',1000,1000)",
+    )
+    .bind(id(0x92))
+    .bind(id(0x93))
+    .bind(t_unk.encode())
+    .bind(source_id.encode())
+    .bind("nat-prot-2")
+    .bind(runtime_epoch.encode())
+    .bind(id(0x91))
+    .bind(instance_id.encode())
+    .bind(conn_epoch.encode())
+    .bind(id(0x90))
+    .bind(&req_unk)
+    .bind(vec![0, 0, 0, 0, 0, 0, 0, 1_u8])
+    .bind(&req_unk)
+    .bind(&req_unk)
+    .bind(config_id.encode())
+    .bind(id(0x94))
+    .execute(&pool)
+    .await
+    .expect("insert dispatch for unk");
+    // Also mark its operation settled so protection specifically comes from `node_native_write_attempts` / `d.lifecycle != 'closed'`,
+    // and close dispatch so ONLY `w.transport_state = 'unknown'` keeps `req_unk` protected!
+    sqlx::query(
+        "INSERT INTO main.node_native_write_attempts(
+            attempt_id,dispatch_id,selection_id,item_id,content_revision,connection_epoch,
+            protocol_version,rpc_id_kind,rpc_id_bytes,frame_length,accepted_length,
+            transport_state,transport_reason,armed_at_ms,recorded_at_ms
+         ) VALUES(?,?,?,?,?,?,?,?,X'72',X'0000000000000008',X'0000000000000000','unknown','io',1000,1000)",
+    )
+    .bind(id(0x95))
+    .bind(id(0x92))
+    .bind(id(0x94))
+    .bind(&req_unk)
+    .bind(vec![0, 0, 0, 0, 0, 0, 0, 1_u8])
+    .bind(conn_epoch.encode())
+    .bind(2_i64)
+    .bind("string")
+    .execute(&pool)
+    .await
+    .expect("insert unknown write attempt");
+    sqlx::query(
+        "UPDATE main.node_native_dispatches
+         SET lifecycle='closed', close_reason='native_settled', closed_at_ms=1000, close_evidence_fingerprint=zeroblob(32)
+         WHERE dispatch_id=?",
+    )
+    .bind(id(0x92))
+    .execute(&pool)
+    .await
+    .expect("close dispatch to isolate unknown write protection");
+
+    // 3) Undecided/uninvalidated `node_approval_requests` for `t_appr`
+    sqlx::query(
+        "INSERT INTO main.node_approval_requests(
+            approval_id,obligation_id,source_id,runtime_epoch,instance_id,connection_epoch,
+            scope_binding_id,rpc_kind,rpc_digest,native_session_digest,request_digest,
+            protocol_version,observed_sequence,observed_receipt,observed_at_ms,dispatch_id,context_kind
+         ) VALUES(?,?,?,?,?,?,?,'string',zeroblob(32),zeroblob(32),zeroblob(32),2,X'0000000000000001',X'0000000000000001',1000,NULL,'session_request')",
+    )
+    .bind(id(0xA1))
+    .bind(id(0xA2))
+    .bind(source_id.encode())
+    .bind(runtime_epoch.encode())
+    .bind(instance_id.encode())
+    .bind(conn_epoch.encode())
+    .bind(scope_bind_id.encode())
+    .execute(&pool)
+    .await
+    .expect("insert approval request");
+    sqlx::query(
+        "INSERT INTO main.node_approval_associations(
+            approval_id,target_id,association_kind,load_epoch,owner_id,association_fingerprint,associated_at_ms
+         ) VALUES(?,?,'registered_session',NULL,NULL,zeroblob(32),1000)",
+    )
+    .bind(id(0xA1))
+    .bind(t_appr.encode())
+    .execute(&pool)
+    .await
+    .expect("insert approval assoc");
+
+    // 4) Unreleased `node_session_capacity` (`released = 0`) for `t_cap`
+    sqlx::query(
+        "INSERT INTO main.node_session_capacity(
+            reservation_id,source_id,native_id,instance_id,runtime_epoch,create_operation,root_verified,physically_closed,released
+         ) VALUES(?,?,?,?,?,NULL,0,0,0)",
+    )
+    .bind(id(0xB1))
+    .bind(source_id.encode())
+    .bind("nat-prot-4")
+    .bind(instance_id.encode())
+    .bind(runtime_epoch.encode())
+    .execute(&pool)
+    .await
+    .expect("insert unreleased capacity");
+
+    let now_ms = 1_000 + crate::domain::management_audit::DEFAULT_RETENTION_MS + 10_000;
+    let outcome = dl
+        .run_metadata_cleanup(
+            now_ms,
+            crate::domain::management_audit::DEFAULT_RETENTION_MS,
+            &deadline,
+        )
+        .await
+        .expect("cleanup with unsettled protections");
+    assert_eq!(
+        outcome.retired_input_count, 1,
+        "only settled control registration may retire"
+    );
+
+    let retired_ctrl: i64 = sqlx::query_scalar(
+        "SELECT retired FROM main.node_request_registrations WHERE request_id=?",
+    )
+    .bind(reg_ids[0].encode())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retired_ctrl, 1);
+
+    for protected_req in &reg_ids[1..] {
+        let retired_flag: i64 = sqlx::query_scalar(
+            "SELECT retired FROM main.node_request_registrations WHERE request_id=?",
+        )
+        .bind(protected_req.encode())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            retired_flag,
+            0,
+            "unsettled obligation registration {} must stay active",
+            protected_req.encode()
+        );
+    }
+
+    let tombstones: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM main.node_retired_request_identities WHERE namespace='input'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tombstones, 1);
+
+    storage.close().await;
+    area.observe().await;
+}

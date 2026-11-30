@@ -2284,6 +2284,114 @@ async fn sdl_009_storage_fault_injection_before_and_after_dispatch() {
         "audit_storage_constrained"
     );
 
+    // 5. Fault on SnapshotPurge after native confirmation -> native_confirmed + failed_pending_retry,
+    //    never re-dispatches session/delete, and converges cleanly via lifecycle.maintenance.run.
+    let imp_purge = sdl_cmd(
+        &mut sock,
+        "session.import",
+        serde_json::json!({
+            "selection": sdl_selection_json(&sel),
+            "nativeSessionId": "ext-sdl009-snapshot-retry",
+            "takeControl": true,
+        }),
+    )
+    .await;
+    assert_eq!(imp_purge["ok"], true, "import for purge retry: {imp_purge}");
+    let purge_target_str = imp_purge["result"]["targetId"]
+        .as_str()
+        .expect("purge_target")
+        .to_owned();
+    assert_eq!(
+        cache_session_count(&fx.area, "ext-sdl009-snapshot-retry").await,
+        1
+    );
+    let prev5 = sdl_cmd(
+        &mut sock,
+        "session.delete.preview",
+        serde_json::json!({ "targetId": purge_target_str }),
+    )
+    .await;
+    let dispatches_before_purge_fault = fx.count_peer_method("session/delete");
+    hooks.arm_fault(LifecycleFaultPoint::SnapshotPurge);
+    let r5 = sdl_cmd(
+        &mut sock,
+        "session.delete.execute",
+        serde_json::json!({
+            "targetId": purge_target_str,
+            "scopeTargets": prev5["result"]["scopeTargets"],
+            "scopeDigest": prev5["result"]["scopeDigest"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        r5["ok"], true,
+        "snapshot purge fault should keep native confirmation: {r5}"
+    );
+    let op5_id = r5["result"]["operation"]["operationId"]
+        .as_str()
+        .expect("op5_id")
+        .to_owned();
+    assert_eq!(r5["result"]["operation"]["phase"], "native_confirmed");
+    assert_eq!(
+        r5["result"]["operation"]["snapshotPurgeState"],
+        "failed_pending_retry"
+    );
+    assert_eq!(
+        fx.count_peer_method("session/delete"),
+        dispatches_before_purge_fault + 1
+    );
+    assert_eq!(
+        cache_session_count(&fx.area, "ext-sdl009-snapshot-retry").await,
+        1,
+        "snapshot must still exist before maintenance retry"
+    );
+
+    let st_before = sdl_cmd(
+        &mut sock,
+        "session.delete.status",
+        serde_json::json!({ "operationId": op5_id }),
+    )
+    .await;
+    assert_eq!(st_before["ok"], true);
+    assert_eq!(
+        st_before["result"]["operation"]["snapshotPurgeState"],
+        "failed_pending_retry"
+    );
+
+    // Fault cleared automatically once consumed; run maintenance to converge pending purge.
+    let maint5 = sdl_cmd(
+        &mut sock,
+        "lifecycle.maintenance.run",
+        serde_json::json!({ "scope": "all" }),
+    )
+    .await;
+    assert_eq!(maint5["ok"], true, "maintenance retry failed: {maint5}");
+    assert_eq!(maint5["result"]["pendingPurgesChecked"], "1");
+    assert_eq!(maint5["result"]["pendingPurgesCompleted"], "1");
+    assert_eq!(maint5["result"]["pendingPurgesFailed"], "0");
+    assert_eq!(
+        fx.count_peer_method("session/delete"),
+        dispatches_before_purge_fault + 1,
+        "maintenance compensation must NOT re-dispatch session/delete"
+    );
+    assert_eq!(
+        cache_session_count(&fx.area, "ext-sdl009-snapshot-retry").await,
+        0,
+        "maintenance compensation must scrub cached snapshot"
+    );
+    let st_after = sdl_cmd(
+        &mut sock,
+        "session.delete.status",
+        serde_json::json!({ "operationId": op5_id }),
+    )
+    .await;
+    assert_eq!(st_after["ok"], true);
+    assert_eq!(st_after["result"]["operation"]["phase"], "native_confirmed");
+    assert_eq!(
+        st_after["result"]["operation"]["snapshotPurgeState"],
+        "completed"
+    );
+
     let _ = sock.close(None).await;
     node.shutdown(None).await.expect("node shutdown");
 }
@@ -2518,10 +2626,15 @@ async fn sdl_011_retention_and_idle_upload_reclaim_isolation() {
     let fx = SdlFixture::new(11);
     let sentinel = fx.area.directory.join("native-session-keep.jsonl");
     std::fs::write(&sentinel, b"native-keep-bytes").expect("write native file");
+    let shared_attachment = fx.area.directory.join("SHARED_ATTACHMENT_BLOB.bin");
+    let shared_attachment_bytes = b"SHARED_ATTACHMENT_BLOB_IMMUTABLE_BYTES_SDL011";
+    std::fs::write(&shared_attachment, shared_attachment_bytes).expect("write shared attachment");
     fx.write_peer_cfg(serde_json::json!({
         "protocolVersion": 2,
         "deleteMode": "verified_fixed_scope",
-        "replayTexts": ["sdl011-snapshot-keep-and-expire"],
+        "replayTexts": [
+            format!("sdl011-snapshot-keep-and-expire ref={}", shared_attachment.display())
+        ],
     }));
 
     let node = NodeRuntime::start(
@@ -2554,7 +2667,7 @@ async fn sdl_011_retention_and_idle_upload_reclaim_isolation() {
         .as_str()
         .expect("expired tid")
         .to_owned();
-    let _ = sdl_cmd(
+    let imp_fresh = sdl_cmd(
         &mut sock,
         "session.import",
         serde_json::json!({
@@ -2564,6 +2677,11 @@ async fn sdl_011_retention_and_idle_upload_reclaim_isolation() {
         }),
     )
     .await;
+    assert_eq!(imp_fresh["ok"], true);
+    let fresh_tid = imp_fresh["result"]["targetId"]
+        .as_str()
+        .expect("fresh tid")
+        .to_owned();
 
     // Release expired slot so it is no longer an active in-memory session protected from retention eviction.
     let rel_reg = sdl_cmd(
@@ -2601,6 +2719,42 @@ async fn sdl_011_retention_and_idle_upload_reclaim_isolation() {
     assert_eq!(maint["ok"], true, "maintenance failed: {maint}");
     assert_eq!(cache_session_count(&fx.area, "ext-sdl011-expired").await, 0);
     assert_eq!(cache_session_count(&fx.area, "ext-sdl011-fresh").await, 1);
+    assert_eq!(
+        std::fs::read(&shared_attachment).expect("shared attachment after cache prune"),
+        shared_attachment_bytes,
+        "shared native attachment must remain intact after S1 snapshot eviction"
+    );
+
+    // Platform-authorized delete on S1 referencing the same shared attachment leaves S2 and SHARED_ATTACHMENT_BLOB intact.
+    let (s1_del_tid, s1_del_native) = fx
+        .create_and_bind_target(&node, &mut sock, &key, &client_id, &sel)
+        .await;
+    let s1_del_str = s1_del_tid.encode();
+    sdl_takeover(&mut sock, &s1_del_str).await;
+    let prev_s1 = sdl_cmd(
+        &mut sock,
+        "session.delete.preview",
+        serde_json::json!({ "targetId": s1_del_str }),
+    )
+    .await;
+    let exec_s1 = sdl_cmd(
+        &mut sock,
+        "session.delete.execute",
+        serde_json::json!({
+            "targetId": s1_del_str,
+            "scopeTargets": prev_s1["result"]["scopeTargets"],
+            "scopeDigest": prev_s1["result"]["scopeDigest"],
+        }),
+    )
+    .await;
+    assert_eq!(exec_s1["ok"], true, "delete S1 failed: {exec_s1}");
+    assert_eq!(cache_session_count(&fx.area, &s1_del_native).await, 0);
+    assert_eq!(cache_session_count(&fx.area, "ext-sdl011-fresh").await, 1);
+    assert_eq!(
+        std::fs::read(&shared_attachment).expect("shared attachment after S1 delete"),
+        shared_attachment_bytes,
+        "SHARED_ATTACHMENT_BLOB must remain intact after platform-authorized delete of S1"
+    );
 
     // Native file untouched and node session rows untouched
     assert_eq!(
@@ -2612,7 +2766,121 @@ async fn sdl_011_retention_and_idle_upload_reclaim_isolation() {
         .fetch_one(pool)
         .await
         .expect("count targets");
-    assert_eq!(target_rows, 2);
+    assert_eq!(target_rows, 3);
+
+    // WSS `lifecycle.maintenance.run(scope="uploads")` reclaims aged idle upload while preserving active lease (uses > 0).
+    let begin_active = sdl_cmd(
+        &mut sock,
+        "input.upload.begin",
+        serde_json::json!({ "targetId": fresh_tid, "purpose": "submit" }),
+    )
+    .await;
+    assert_eq!(begin_active["ok"], true);
+    let active_upload_id_str = begin_active["result"]["uploadId"]
+        .as_str()
+        .expect("active uploadId")
+        .to_owned();
+    let active_upload_id = Id128::parse_base64url(&active_upload_id_str).expect("active id128");
+    let body_bytes =
+        serde_json::to_vec(&serde_json::json!([{ "type": "text", "text": "sdl011-active-lease" }]))
+            .expect("body json");
+    socket_send_acpi(&mut sock, active_upload_id, &body_bytes).await;
+    let finish_active = sdl_cmd(
+        &mut sock,
+        "input.upload.finish",
+        serde_json::json!({
+            "uploadId": active_upload_id_str,
+            "totalBytes": body_bytes.len().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(finish_active["ok"], true);
+    let active_body_id_str = timeout(Duration::from_secs(5), async {
+        loop {
+            let st = sdl_cmd(
+                &mut sock,
+                "input.upload.status",
+                serde_json::json!({ "uploadId": active_upload_id_str }),
+            )
+            .await;
+            assert_eq!(st["ok"], true);
+            if st["result"]["phase"] == "ready"
+                && let Some(body) = st["result"]["bodyId"].as_str()
+            {
+                return body.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("active upload ready timeout");
+    let active_body_id = Id128::parse_base64url(&active_body_id_str).expect("active body id128");
+    let uploads = &node.session_services.as_ref().expect("services").uploads;
+    let active_lease = uploads
+        .acquire_ready_lease_for_test(active_body_id)
+        .expect("acquire active lease");
+
+    let begin_idle = sdl_cmd(
+        &mut sock,
+        "input.upload.begin",
+        serde_json::json!({ "targetId": fresh_tid, "purpose": "submit" }),
+    )
+    .await;
+    assert_eq!(begin_idle["ok"], true);
+    let idle_upload_id_str = begin_idle["result"]["uploadId"]
+        .as_str()
+        .expect("idle uploadId")
+        .to_owned();
+
+    uploads.age_all_uploads_for_test(Duration::from_secs(3600));
+    let maint_up1 = sdl_cmd(
+        &mut sock,
+        "lifecycle.maintenance.run",
+        serde_json::json!({ "scope": "uploads" }),
+    )
+    .await;
+    assert_eq!(maint_up1["ok"], true, "uploads maintenance 1: {maint_up1}");
+    let reclaimed_1: u64 = maint_up1["result"]["uploadsReclaimed"]
+        .as_str()
+        .expect("uploadsReclaimed 1")
+        .parse()
+        .expect("parse reclaimed 1");
+    assert_eq!(reclaimed_1, 1, "expected exactly idle upload reclaimed");
+
+    let idle_after = sdl_cmd(
+        &mut sock,
+        "input.upload.status",
+        serde_json::json!({ "uploadId": idle_upload_id_str }),
+    )
+    .await;
+    assert_eq!(idle_after["ok"], false, "idle upload should be reclaimed");
+    let active_after = sdl_cmd(
+        &mut sock,
+        "input.upload.status",
+        serde_json::json!({ "uploadId": active_upload_id_str }),
+    )
+    .await;
+    assert_eq!(
+        active_after["ok"], true,
+        "active upload with uses > 0 must remain accessible"
+    );
+
+    drop(active_lease);
+    let maint_up2 = sdl_cmd(
+        &mut sock,
+        "lifecycle.maintenance.run",
+        serde_json::json!({ "scope": "uploads" }),
+    )
+    .await;
+    assert_eq!(maint_up2["ok"], true, "uploads maintenance 2: {maint_up2}");
+    assert_eq!(maint_up2["result"]["uploadsReclaimed"], "1");
+    let released_after = sdl_cmd(
+        &mut sock,
+        "input.upload.status",
+        serde_json::json!({ "uploadId": active_upload_id_str }),
+    )
+    .await;
+    assert_eq!(released_after["ok"], false);
 
     let _ = sock.close(None).await;
     node.shutdown(None).await.expect("node shutdown");
@@ -2717,6 +2985,144 @@ async fn sdl_012_minimal_delete_audit_pagination_and_budget_retention() {
     assert!(
         violated.is_err(),
         "audit DB CHECK must forbid retain_until < 30 days"
+    );
+
+    // Revoked client must be rejected on `session.delete.audit.list` and `session.delete.status`
+    let (client_b, key_b) = fx.pair_client(&node, "SDL-012 Revoked Client", 122).await;
+    let observed_b = node
+        .management
+        .as_ref()
+        .expect("management")
+        .observe_next_document_socket_for_test()
+        .expect("observe b");
+    let mut sock_b = authenticate_socket(
+        valid_management_socket(&fx.area, node.listen_addr()).await,
+        &key_b,
+        &client_b,
+        node_public_key(&node),
+    )
+    .await;
+    let ep_b = observed_b.await.expect("ep b");
+    let ep_b_client = ep_b.client();
+    let actor_b = ep_b_client.context.actor().clone();
+    let before_revoke = sdl_cmd(
+        &mut sock_b,
+        "session.delete.audit.list",
+        serde_json::json!({ "limit": "5" }),
+    )
+    .await;
+    assert_eq!(before_revoke["ok"], true);
+
+    crate::ipc::device_revoke(node.ipc_address(), &client_b)
+        .await
+        .expect("revoke client b");
+    let close_code = timeout(Duration::from_secs(5), async {
+        loop {
+            match sock_b.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => break frame.code.into(),
+                Some(Ok(Message::Close(None))) | None => break 1005_u16,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("revoked socket close timeout");
+    assert_eq!(close_code, 4410_u16);
+
+    let svcs = node.session_services.as_ref().expect("services");
+    assert!(matches!(
+        svcs.delete_session
+            .audit_list(&actor_b, None, 10, None)
+            .await,
+        Err(crate::application::delete_session::DeleteError::InvalidActor)
+    ));
+    assert!(matches!(
+        svcs.delete_session
+            .status(&actor_b, None, Some(sdl_id(12, 77)), None)
+            .await,
+        Err(crate::application::delete_session::DeleteError::InvalidActor)
+    ));
+
+    // Joint 100_000 audit ceiling with retention_hold=1 across tables emits `audit_storage_constrained`
+    // warning without rolling back confirmed deletion.
+    let existing_audit_rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM node_management_audit) + (SELECT COUNT(*) FROM node_approval_audit) + (SELECT COUNT(*) FROM node_session_delete_audit)",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("total audit rows");
+    let fill_count = 100_000_i64.saturating_sub(existing_audit_rows);
+    assert!(fill_count > 0);
+    sqlx::query(
+        "WITH RECURSIVE c(n) AS (
+            SELECT 1
+            UNION ALL
+            SELECT n + 1 FROM c WHERE n < ?
+        )
+        INSERT INTO node_session_delete_audit(
+            record_id, operation_id, actor_id, source_id, root_target_id,
+            opaque_targets_json, scope_digest, request_digest, stage_outcome,
+            recorded_at_ms, retain_until_ms, retention_hold
+        )
+        SELECT
+            printf('sdl12pad%014d', n),
+            printf('sdl12op_%014d', n),
+            ?, ?, NULL,
+            '[]', 'd', 'r', 'native_confirmed',
+            1000, 1000 + 2592000000, 1
+        FROM c",
+    )
+    .bind(fill_count)
+    .bind(&client_id)
+    .bind(sel.source.encode())
+    .execute(pool)
+    .await
+    .expect("fill 100k retention_hold=1 audit rows");
+
+    let (tid_full, _) = fx
+        .create_and_bind_target(&node, &mut sock, &key, &client_id, &sel)
+        .await;
+    let t_full_str = tid_full.encode();
+    sdl_takeover(&mut sock, &t_full_str).await;
+    let prev_full = sdl_cmd(
+        &mut sock,
+        "session.delete.preview",
+        serde_json::json!({ "targetId": t_full_str }),
+    )
+    .await;
+    let exec_full = sdl_cmd(
+        &mut sock,
+        "session.delete.execute",
+        serde_json::json!({
+            "targetId": t_full_str,
+            "scopeTargets": prev_full["result"]["scopeTargets"],
+            "scopeDigest": prev_full["result"]["scopeDigest"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        exec_full["ok"], true,
+        "confirmed delete must succeed when audit limit is full: {exec_full}"
+    );
+    assert_eq!(
+        exec_full["result"]["operation"]["auditWarningCode"],
+        "audit_storage_constrained"
+    );
+
+    let maint_audit = sdl_cmd(
+        &mut sock,
+        "lifecycle.maintenance.run",
+        serde_json::json!({ "scope": "metadata" }),
+    )
+    .await;
+    assert_eq!(maint_audit["ok"], true);
+    assert_eq!(
+        maint_audit["result"]["auditPrune"]["auditConstrained"],
+        true
+    );
+    assert_eq!(
+        maint_audit["result"]["auditWarning"],
+        "audit_storage_constrained"
     );
 
     let _ = sock.close(None).await;

@@ -173,6 +173,7 @@ pub enum LifecycleFaultPoint {
     MarkDispatching,
     MarkNativeConfirmed,
     AppendDeleteAudit,
+    SnapshotPurge,
 }
 
 #[cfg(test)]
@@ -215,6 +216,11 @@ impl SqliteDataLifecycle {
     #[must_use]
     pub fn test_hooks(&self) -> std::sync::Arc<LifecycleTestHooks> {
         std::sync::Arc::clone(&self.hooks)
+    }
+
+    #[cfg(test)]
+    pub fn take_snapshot_purge_fault(&self) -> bool {
+        self.hooks.take_fault(LifecycleFaultPoint::SnapshotPurge)
     }
 
     /// # Errors
