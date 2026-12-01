@@ -18,12 +18,12 @@
     "check": "npm run typecheck && npm run typecheck:e2e && npm run test && npm run export:web"
   },
   "dependencies": {
-    "expo": "~57.0.32",
+    "expo": "~57.0.34",
     "expo-constants": "~57.0.21",
-    "expo-router": "~57.0.30",
+    "expo-router": "~57.0.32",
     "expo-status-bar": "~57.0.1",
     "highlight.js": "11.12.0",
-    "marked": "18.2.0",
+    "marked": "18.3.0",
     "react": "19.2.9",
     "react-dom": "19.2.9",
     "react-native": "0.86.3",
@@ -35,6 +35,6 @@
     "react-test-renderer": "19.2.9",
     "typescript": "~7.0.2",
     "vite": "^8.3.8",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.1"
   }
 }
