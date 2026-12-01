@@ -45,3 +45,21 @@
 - 修复 commit：`f6ac88f771c06ce307738efa271e7044d4838005`；`app/src/transcript_cache/store/history.rs::page_records` 对存在候选委派的查询页追加跨页 `Subagent` 种子，将 `< start` 种子置入 `prior_tool_anchors` 并严格将 `> end` 种子置入 `tool_updates` 末尾，既恢复 `known_subagents` 识别，又避免未来页 `Subagent` 锚点误漏入当前页或破坏 `first_revision < floor` 窗口不变量。
 - Done right: 从持久快照切片重建局部重放上下文时，跨条目状态提升所依赖的前置/跨序身份声明必须作为种子锚点注入重建流，且 `< start` 与 `> end` 种子须严格分置于各自重放边界槽位。
 - Seen 1× (2026-11-22)
+
+**显式释放临时上传条目的即刻回收不得破坏重复 `input.upload.release` 幂等性**
+- 现象与后果：将 `input.upload.release` 从标记 `EntryPhase::Released` 改为直接从 `Table.entries` 删除键值对后，虽然即刻释放了内存表项，但客户端重复发送相同 `uploadId` 的 `release` 请求会因查不到键返回 `UploadError::BodyUnavailable` 而导致既有幂等测试失败。
+- 修复 commit：`4560741c8979c7462f4ba215c295d2adc67bf5e8`；`app/src/node/input_upload.rs` 保留即刻从 `entries` 移除以消除泄漏，并在连接私有的 `Table` 内增设上限 64 条、随连接封存或目标清理同步回收的有界队列 `released_inputs` / `released_catalogs` 供二次 `release` 幂等命中。
+- Done right: 对显式释放后须即刻回收存储槽位又要求多次调用幂等的资源标识，采用随作用域生命周期自动 Bounded 的近期已释放记忆窗口，而非在原资源池保留占位条目或牺牲幂等语义。
+- Seen 1× (2026-12-01)
+
+**冷态分页快照流拦截自定义视图状态帧前必须优先处理，避免与缓存降级契约冲突**
+- 现象与后果：在分页加载路径中若遇到本地无剩余记录或远端返回 `not_found`，若未按 `ReadReason::ExplicitRefresh` 与既有缓存加载边界分流处理，`ExplicitRefresh` 遇到已外部删除会话的 `ViewError::NativeSessionNotFound` 会退化为旧缓存降级分支，或反过来在仅瞬时断连时误伤 `STC-008` 缓存首包回退。
+- 修复 commit：`4560741c8979c7462f4ba215c295d2adc67bf5e8`；在 `app/src/node/native_views/history.rs` 拆分 `history_authorized()` 与 `probe_cold_explicit_refresh_not_found()`，在冷态分页遇到 `ExplicitRefresh` 时精确探测远端，并在 `history()` 入口统一识别 `ViewError::NativeSessionNotFound` 同步擦除本地快照，其余瞬时异常完整保留既有 `transcript_cache` 回退路径。
+- Done right: 扩展远端删除确认语义时必须在阅读授权分支隔离区分“明确远端已删除（`occupied == false && not_found == true`）”与“瞬时不可达”，严禁混用同一错误降级路径破坏既有缓存连续性保证。
+- Seen 1× (2026-12-01)
+
+**长链路端到端验收触及单管理 WSS 连接限流时应分段新建连接而非放宽安全阈值**
+- 现象与后果：`app/src/management_ws.rs` 对单条管理 WSS 连接执行每 60 秒 120 条命令限流并触发 `4429` 断开重连；在单个高密度多步端到端场景（如 `SDL-015` Step 1–4 连续执行建话、上传/队列、删除、显式刷新与维护）中可能在 ~9 秒内跑满 120 条命令导致测试后续步骤进入 60 秒重连等待。
+- 修复 commit：`4560741c8979c7462f4ba215c295d2adc67bf5e8`；在 `clients/web/tests/e2e/session-data-lifecycle.mjs` 阶段切换处通过 `browserA.reload()` 获取全新 WSS 会话继续 Step 4 校验，保持服务端限流防线零放宽。
+- Done right: 面对端到端驱动触发的服务端真实安全限流，通过在合理业务阶段重连或切页分离压测配额解决，严禁为了迎合单个集成脚本调高节点安全上限。
+- Seen 1× (2026-12-01)

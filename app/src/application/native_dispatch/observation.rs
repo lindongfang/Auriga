@@ -181,6 +181,7 @@ where
             | NativeIncoming::Initialized { rpc, .. }
             | NativeIncoming::Resumed { rpc, .. }
             | NativeIncoming::Closed { rpc, .. }
+            | NativeIncoming::Deleted { rpc, .. }
             | NativeIncoming::RemoteError { rpc, .. }
             | NativeIncoming::OtherResponse { rpc }
             | NativeIncoming::PromptV1 { rpc, .. }
@@ -221,12 +222,23 @@ where
                 {
                     Some(LifecycleResponseValue::Closed(session.clone()))
                 }
-                NativeIncoming::RemoteError { code, occupied, .. } => {
-                    Some(LifecycleResponseValue::Error {
-                        code: *code,
-                        occupied: *occupied,
-                    })
+                NativeIncoming::Deleted { session, .. }
+                    if operation.kind == LifecycleKind::Delete =>
+                {
+                    Some(LifecycleResponseValue::Deleted(session.clone()))
                 }
+                NativeIncoming::RemoteError {
+                    code,
+                    occupied,
+                    scope_changed,
+                    not_found,
+                    ..
+                } => Some(LifecycleResponseValue::Error {
+                    code: *code,
+                    occupied: *occupied,
+                    scope_changed: *scope_changed,
+                    not_found: *not_found,
+                }),
                 _ => None,
             };
             if let Some(value) = value {

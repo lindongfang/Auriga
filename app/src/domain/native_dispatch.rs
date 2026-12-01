@@ -44,6 +44,8 @@ pub enum NativeProtocolFailure {
     InvalidFrame,
     #[error("ACP ExternalSessionOccupied")]
     ExternalSessionOccupied,
+    #[error("ACP SessionNotFound")]
+    SessionNotFound,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -305,10 +307,17 @@ impl KnownStopReason {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeDeleteCapability {
+    Unsupported,
+    UnverifiedScope,
+    VerifiedFixedScope,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "Represents the five discrete ACP source capability flags."
+    reason = "Represents discrete ACP source capability flags."
 )]
 pub struct NativeSourceCapabilities {
     pub standard_replay: bool,
@@ -316,4 +325,19 @@ pub struct NativeSourceCapabilities {
     pub list: bool,
     pub close: bool,
     pub occupancy_detection: bool,
+    pub delete: bool,
+    pub delete_scope_guard: bool,
+}
+
+impl NativeSourceCapabilities {
+    #[must_use]
+    pub const fn delete_capability(&self) -> NativeDeleteCapability {
+        if !self.delete {
+            NativeDeleteCapability::Unsupported
+        } else if self.delete_scope_guard {
+            NativeDeleteCapability::VerifiedFixedScope
+        } else {
+            NativeDeleteCapability::UnverifiedScope
+        }
+    }
 }

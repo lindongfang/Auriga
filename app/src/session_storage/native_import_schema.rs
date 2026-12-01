@@ -97,6 +97,7 @@ pub(super) async fn require_empty(c: &mut SqliteConnection) -> Result<(), Storag
 
 #[cfg(test)]
 pub(super) async fn remove_owned_fixture_for_test(pool: &sqlx::SqlitePool) {
+    super::data_lifecycle_schema::remove_owned_fixture_for_test(pool).await;
     sqlx::query("DROP TABLE IF EXISTS main.node_imported_native_roots")
         .execute(pool)
         .await

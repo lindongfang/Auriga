@@ -191,6 +191,42 @@ impl NodeNativeViewsService {
             .transcript_cache
             .as_ref()
             .ok_or(ViewError::CaptureUnavailable)?;
+        let result = self
+            .history_authorized(
+                authority, admission, tc, client, target, parent, &key, reason, request,
+            )
+            .await;
+        if matches!(
+            result,
+            Err(HistoryError::View(ViewError::NativeSessionNotFound))
+        ) {
+            let _ = self.purge_deleted_native_session(&key).await;
+        }
+        result
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Coordinates authorized socket history open after separating NativeSessionNotFound purge"
+    )]
+    async fn history_authorized(
+        &self,
+        authority: &Arc<SocketViewAuthority>,
+        admission: &Arc<dyn SocketNativeViewAdmission>,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        client: &SocketViewClient,
+        target: SocketRebindTarget,
+        parent: NativeSessionKey,
+        key: &NativeSessionKey,
+        reason: ReadReason,
+        request: HistoryRequest,
+    ) -> Result<NativeSocketViewRead, HistoryError> {
+        let live = admission.try_open_live_socket(key).await?;
+        if reason == ReadReason::ExplicitRefresh && request.input.child.is_none() && live.is_none()
+        {
+            self.probe_cold_explicit_refresh_not_found(tc, client, &target, key)
+                .await?;
+        }
         let cached = CachedHistory {
             tc,
             admission,
@@ -199,10 +235,9 @@ impl NodeNativeViewsService {
             key: key.clone(),
             target: target.clone(),
         };
-        let live = admission.try_open_live_socket(&key).await?;
         let prefer_live_child = request.input.child.is_some()
             && request.open.is_none()
-            && !request.requires_native_replay(tc, &key)
+            && !request.requires_native_replay(tc, key)
             && live
                 .as_ref()
                 .is_some_and(|candidate| candidate.is_loaded && candidate.has_live_frames);
@@ -219,13 +254,55 @@ impl NodeNativeViewsService {
         }
         let (read, source) = self
             .open_live_or_replay(
-                admission, client, &cached, &parent, &key, tc, reason, &request, live,
+                admission, client, &cached, &parent, key, tc, reason, &request, live,
             )
             .await?;
         match read {
-            LiveOrCached::Live(read) => request.select_live(client, read, &key, tc, source).await,
+            LiveOrCached::Live(read) => request.select_live(client, read, key, tc, source).await,
             LiveOrCached::Cached(read) => Ok(read),
         }
+    }
+
+    /// 冷态分页 `explicit_refresh` 在回退 `cached.open` 前先探查远端：仅当确认远端不存在时
+    /// 传播 `NativeSessionNotFound` 并由上层同步清除快照；存活或瞬时降级时均保留 `HN-028`/`STC-008` 缓存首包语义。
+    async fn probe_cold_explicit_refresh_not_found(
+        &self,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        client: &SocketViewClient,
+        target: &SocketRebindTarget,
+        key: &NativeSessionKey,
+    ) -> Result<(), HistoryError> {
+        let Ok(Some(snapshot)) = tc.store().load_snapshot(key).await else {
+            return Ok(());
+        };
+        if tc.store().is_snapshot_expired(&snapshot.session) {
+            return Ok(());
+        }
+        let profile = snapshot.session.capability_profile;
+        let (_synced, live_read) = match target {
+            SocketRebindTarget::Target(target_id) => {
+                self.explicit_refresh_socket_target(tc, client, *target_id, key, profile)
+                    .await?
+            }
+            SocketRebindTarget::Source {
+                selection,
+                native_session_id,
+            } => {
+                self.explicit_refresh_socket_source(
+                    tc,
+                    client,
+                    selection,
+                    native_session_id,
+                    key,
+                    profile,
+                )
+                .await?
+            }
+        };
+        if let Some(read) = live_read {
+            let _ = read.release();
+        }
+        Ok(())
     }
 
     #[allow(
@@ -267,7 +344,7 @@ impl NodeNativeViewsService {
         if !admission.history_replay_allowed(parent)? || !admission.history_replay_allowed(key)? {
             return Err(ViewError::InvalidStage.into());
         }
-        let admitted = cached
+        let admitted = match cached
             .target
             .clone()
             .admit(
@@ -277,7 +354,15 @@ impl NodeNativeViewsService {
                 key,
                 request.input.child.as_deref(),
             )
-            .await?;
+            .await
+        {
+            Ok(admitted) => admitted,
+            Err(ViewError::NativeSessionNotFound) => {
+                let _ = self.purge_deleted_native_session(key).await;
+                return Err(ViewError::NativeSessionNotFound.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let cap = admitted.capability.clone();
         let replay = self
             .finish_history_replay(
@@ -353,6 +438,9 @@ impl NodeNativeViewsService {
                 }
                 OriginalReadProgress::Failed(error) => {
                     let _ = read.release();
+                    if error == ViewError::NativeSessionNotFound {
+                        let _ = self.purge_deleted_native_session(key).await;
+                    }
                     return Err(error.into());
                 }
                 OriginalReadProgress::Pending

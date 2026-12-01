@@ -17,6 +17,7 @@
 - [deliver-agent-session-tree](../../openspec/changes/archive/2026-11-22-deliver-agent-session-tree/proposal.md) 已通过独立验收，于 2026-11-22 归档，原生子 Agent 身份、父步骤内正序分页展开与根控制权继承规格已同步至 `openspec/specs/`。
 - [deliver-native-session-import](../../openspec/changes/archive/2026-11-24-deliver-native-session-import/proposal.md) 已通过独立验收，于 2026-11-24 归档，外部原生会话显式平台纳管、范围内唯一执行绑定、原生恢复与展示快照同步、外部占用及失败四步回滚规格已同步至 `openspec/specs/`。
 - [integrate-pi-harness](../../openspec/changes/archive/2026-11-29-integrate-pi-harness/proposal.md) 已通过独立验收，于 2026-11-29 归档，Pi 无版本绑定配置边界、隔离兼容性证据与组件能力分层规格已同步至 `openspec/specs/pi-harness-compatibility/spec.md`。
+- [deliver-session-data-lifecycle](../../openspec/changes/archive/2026-12-01-deliver-session-data-lifecycle/proposal.md) 已通过独立验收与复核，于 2026-12-01 归档，三态原生删除、单会话控制权冻结保护、同步快照擦除与 WAL 检查点清理、显式刷新淘汰、最小不含正文删除审计、Schema 16→17 增量表及安全元数据墓碑清理规格与测试集已同步至 [session-data-lifecycle](../../openspec/specs/session-data-lifecycle/spec.md) 与 [测试集](../../testing/suites/session-data-lifecycle/tests.md)。
 - 当前其余尚未开工的远期变更在 `.openspec.yaml` 中标记 `x-deferred: true`，按轻量化规则仅维护需求与设计层（`proposal.md`、`specs/`、`design.md`），待正式开工时再移除 `x-deferred: true` 并基于当时真实代码树生成 `tests.md`、`plan.md` 与 `tasks.md`，不提前预生成或跨变更陪跑重审。
 
 ## 能力归属与阶段职责
@@ -31,7 +32,7 @@
 | [deliver-history-navigation（已归档）](../../openspec/changes/archive/2026-11-21-deliver-history-navigation/proposal.md) | history-navigation | 在标准重放视图与本地有效展示快照上按轮次分页及衔接实时内容，支持缓存外重新定位 | 通用重放、持久化展示快照库及可证明轮次 |
 | [deliver-agent-session-tree（已归档）](../../openspec/changes/archive/2026-11-22-deliver-agent-session-tree/proposal.md) | agent-session-tree | 读取原生身份、父子关系与子历史，在父步骤内展开并正序分页，支持受管展示快照复用 | 历史导航、展示快照库及主树控制/容量规则 |
 | [deliver-native-session-import（已归档）](../../openspec/changes/archive/2026-11-24-deliver-native-session-import/proposal.md) | native-session-import | 外部原生会话显式平台纳管、唯一执行归属与重新校验，不导入私有历史文件 | 基础原生身份/加载端口、容量及客户端控制权接管 |
-| [deliver-session-data-lifecycle（待排期）](../../openspec/changes/deliver-session-data-lifecycle/proposal.md) | session-data-lifecycle | 固定范围原生删除、同步擦除目标展示快照、最小审计及平台自有缓存/到期管理元数据安全清理 | 唯一执行归属、会话控制权、资源释放及原生删除证据 |
+| [deliver-session-data-lifecycle（已归档）](../../openspec/changes/archive/2026-12-01-deliver-session-data-lifecycle/proposal.md) | session-data-lifecycle | 固定范围原生删除、同步擦除目标展示快照、最小审计及平台自有缓存/到期管理元数据安全清理 | 唯一执行归属、会话控制权、资源释放及原生删除证据 |
 | [deliver-backup-recovery（待排期）](../../openspec/changes/deliver-backup-recovery/proposal.md) | backup-recovery | 平台管理数据与原生数据分组件一致性备份及隔离新目标恢复校验（显式排除展示快照库） | 最终管理数据合同与原生一致性备份能力 |
 
 基础会话列表、按标识读取和外部会话浏览由 `structured-history` 在通用闭环提供；跨回收/重启的受管展示快照与混合自适应恢复由 `session-transcript-cache` 提供；单会话多设备写控制互斥由 `session-control-takeover` 提供；分页属于 `history-navigation`，原生父子关系展示属于 `agent-session-tree`，外部原生会话平台纳管属于 `native-session-import`，各自保留单一权威定义。

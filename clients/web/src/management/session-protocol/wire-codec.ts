@@ -26,6 +26,13 @@ import {
 } from "./primitives";
 import { mutation } from "./queue-and-input";
 import { sourceOperation, sourceSelection } from "./source-and-capacity";
+import {
+  assertValidDeleteStatusPayload,
+  requireAuditLimitDecimal,
+  requireBoundedToken,
+  requireMaintenanceScope,
+  requireScopeTargets,
+} from "./lifecycle";
 
 const ENCODER = new TextEncoder();
 
@@ -154,6 +161,36 @@ const SHAPES = {
   "view.close": { streamId: requireSessionId },
   "view.original": { streamId: requireSessionId },
   "view.rebind": { streamId: requireSessionId },
+  "session.delete.preview": { targetId: requireSessionId },
+  "session.delete.execute": {
+    required: {
+      targetId: requireSessionId,
+      scopeTargets: requireScopeTargets,
+      scopeDigest: requireBoundedToken,
+    },
+    optional: {
+      expectedControlEpoch: requireSessionU64,
+    },
+  },
+  "session.delete.status": {
+    required: {},
+    optional: {
+      operationId: requireSessionId,
+      requestId: requireSessionId,
+      targetId: requireSessionId,
+    },
+  },
+  "session.delete.audit.list": {
+    required: {},
+    optional: {
+      targetId: requireSessionId,
+      limit: requireAuditLimitDecimal,
+      cursor: requireBoundedToken,
+    },
+  },
+  "lifecycle.maintenance.run": {
+    scope: requireMaintenanceScope,
+  },
 } as const;
 
 type CommandShapeSpec =
@@ -227,6 +264,7 @@ export function parseSessionCommand(input: string): SessionCommand {
       ? closedWithOptional(envelope.payload, shapeSpec.required, shapeSpec.optional)
       : closed(envelope.payload, shapeSpec);
     if (envelope.action === "history.page") assertValidHistoryPayload(envelope.payload);
+    if (envelope.action === "session.delete.status") assertValidDeleteStatusPayload(envelope.payload);
     // The action selects the exact closed shape before this discriminated union is built.
     return Object.freeze({ ...envelope, payload }) as SessionCommand;
   } catch (error) {

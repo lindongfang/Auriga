@@ -552,6 +552,7 @@ const fn view_error_code(error: crate::domain::shared_view::ViewError) -> &'stat
         ViewError::StaleCursor => "stale_cursor",
         ViewError::InvalidCursor => "invalid_cursor",
         ViewError::SourceReleased => "source_released",
+        ViewError::NativeSessionNotFound => "native_session_not_found",
         ViewError::ProjectionFailure => "projection_failure",
         ViewError::ReadFailure => "read_failed",
         ViewError::LengthUnrepresentable => "length_unrepresentable",
@@ -2152,6 +2153,12 @@ pub(super) fn start(
                                 "session_not_controlled",
                             ));
                         }
+                        Err(crate::application::session_control::ControlError::DeleteInProgress) => {
+                            return CommandOutcome::Result(management_error(
+                                request,
+                                "delete_in_progress",
+                            ));
+                        }
                     };
                     if outcome.state_changed {
                         let audit_target = format!(
@@ -2237,6 +2244,12 @@ pub(super) fn start(
                             return CommandOutcome::Result(management_error(
                                 request,
                                 "session_not_controlled",
+                            ));
+                        }
+                        Err(crate::application::session_control::ControlError::DeleteInProgress) => {
+                            return CommandOutcome::Result(management_error(
+                                request,
+                                "delete_in_progress",
                             ));
                         }
                     };
@@ -2908,6 +2921,188 @@ pub(super) fn start(
                 }));
                 return None;
             }
+            SessionAction::SessionDeletePreview { target_id } => {
+                let Some(services) = state.session_services.get().cloned() else {
+                    return Some(CommandOutcome::Result(management_error(
+                        request,
+                        "product_not_ready",
+                    )));
+                };
+                let target_id = id(*target_id);
+                let state = state.clone();
+                let actor = actor.clone();
+                pending.push(Box::pin(async move {
+                    match services.delete_session().preview(&actor, target_id).await {
+                        Ok(preview) => {
+                            let capability = match preview.capability {
+                                crate::domain::native_dispatch::NativeDeleteCapability::Unsupported => "unsupported",
+                                crate::domain::native_dispatch::NativeDeleteCapability::UnverifiedScope => "unverified_scope",
+                                crate::domain::native_dispatch::NativeDeleteCapability::VerifiedFixedScope => "verified_fixed_scope",
+                            };
+                            let body = serde_json::json!({
+                                "targetId": preview.target_id.encode(),
+                                "rootTargetId": preview.root_target_id.map(crate::domain::EntityId::encode),
+                                "sourceId": preview.source_id.encode(),
+                                "rootNativeId": preview.root_native_id,
+                                "supported": preview.supported,
+                                "capability": capability,
+                                "reason": preview.reason,
+                                "scopeTargets": preview.scope_targets,
+                                "scopeDigest": preview.scope_digest,
+                                "control": control_snapshot_json(&preview.control),
+                            });
+                            CommandOutcome::Result(management_success(request, &body))
+                        }
+                        Err(err) => delete_failure(&state, &actor, request, err).await,
+                    }
+                }));
+                return None;
+            }
+            SessionAction::SessionDeleteExecute {
+                target_id,
+                scope_targets,
+                scope_digest,
+                expected_control_epoch,
+            } => {
+                let Some(services) = state.session_services.get().cloned() else {
+                    return Some(CommandOutcome::Result(management_error(
+                        request,
+                        "product_not_ready",
+                    )));
+                };
+                let input = crate::application::delete_session::DeleteExecuteInput {
+                    request_id: id(request),
+                    target_id: id(*target_id),
+                    scope_targets: scope_targets.clone(),
+                    scope_digest: scope_digest.clone(),
+                    expected_control_epoch: expected_control_epoch
+                        .map(super::session_protocol::DecimalU64::as_u64),
+                };
+                let state = state.clone();
+                let actor = actor.clone();
+                pending.push(Box::pin(async move {
+                    match services.delete_session().execute(&actor, input).await {
+                        Ok(res) => {
+                            let body = serde_json::json!({
+                                "operation": delete_operation_json(&res.operation),
+                                "control": control_snapshot_json(&res.control),
+                                "deduplicated": res.deduplicated,
+                            });
+                            CommandOutcome::Result(management_success(request, &body))
+                        }
+                        Err(err) => delete_failure(&state, &actor, request, err).await,
+                    }
+                }));
+                return None;
+            }
+            SessionAction::SessionDeleteStatus {
+                operation_id,
+                request_id,
+                target_id,
+            } => {
+                let Some(services) = state.session_services.get().cloned() else {
+                    return Some(CommandOutcome::Result(management_error(
+                        request,
+                        "product_not_ready",
+                    )));
+                };
+                let op_id = operation_id.map(id);
+                let req_id = request_id.map(id);
+                let tid = target_id.map(id);
+                let state = state.clone();
+                let actor = actor.clone();
+                pending.push(Box::pin(async move {
+                    match services
+                        .delete_session()
+                        .status(&actor, op_id, req_id, tid)
+                        .await
+                    {
+                        Ok(maybe_op) => {
+                            let body = serde_json::json!({
+                                "found": maybe_op.is_some(),
+                                "operation": maybe_op.as_ref().map(delete_operation_json),
+                            });
+                            CommandOutcome::Result(management_success(request, &body))
+                        }
+                        Err(err) => delete_failure(&state, &actor, request, err).await,
+                    }
+                }));
+                return None;
+            }
+            SessionAction::SessionDeleteAuditList {
+                target_id,
+                limit,
+                cursor,
+            } => {
+                let Some(services) = state.session_services.get().cloned() else {
+                    return Some(CommandOutcome::Result(management_error(
+                        request,
+                        "product_not_ready",
+                    )));
+                };
+                let tid = target_id.map(id);
+                let limit_val = limit.map_or(50, super::session_protocol::DecimalU64::as_u64);
+                let cursor = cursor.clone();
+                let state = state.clone();
+                let actor = actor.clone();
+                pending.push(Box::pin(async move {
+                    match services
+                        .delete_session()
+                        .audit_list(&actor, tid, limit_val, cursor.as_deref())
+                        .await
+                    {
+                        Ok(res) => {
+                            let items: Vec<Value> =
+                                res.items.iter().map(delete_audit_json).collect();
+                            let body = serde_json::json!({
+                                "items": items,
+                                "nextCursor": res.next_cursor,
+                            });
+                            CommandOutcome::Result(management_success(request, &body))
+                        }
+                        Err(err) => delete_failure(&state, &actor, request, err).await,
+                    }
+                }));
+                return None;
+            }
+            SessionAction::LifecycleMaintenanceRun { scope } => {
+                let Some(services) = state.session_services.get().cloned() else {
+                    return Some(CommandOutcome::Result(management_error(
+                        request,
+                        "product_not_ready",
+                    )));
+                };
+                let scope = match scope {
+                    session_protocol::LifecycleMaintenanceScope::All => {
+                        crate::application::delete_session::MaintenanceScope::All
+                    }
+                    session_protocol::LifecycleMaintenanceScope::Metadata => {
+                        crate::application::delete_session::MaintenanceScope::Metadata
+                    }
+                    session_protocol::LifecycleMaintenanceScope::Uploads => {
+                        crate::application::delete_session::MaintenanceScope::Uploads
+                    }
+                    session_protocol::LifecycleMaintenanceScope::TranscriptCache => {
+                        crate::application::delete_session::MaintenanceScope::TranscriptCache
+                    }
+                };
+                let state = state.clone();
+                let actor = actor.clone();
+                pending.push(Box::pin(async move {
+                    match services
+                        .delete_session()
+                        .run_maintenance(Some(&actor), scope)
+                        .await
+                    {
+                        Ok(res) => {
+                            let body = maintenance_run_json(&res);
+                            CommandOutcome::Result(management_success(request, &body))
+                        }
+                        Err(err) => delete_failure(&state, &actor, request, err).await,
+                    }
+                }));
+                return None;
+            }
             _ => {}
         }
     }
@@ -2917,6 +3112,104 @@ pub(super) fn start(
         request,
         "platform_unimplemented",
     )))
+}
+
+#[cfg(windows)]
+async fn delete_failure(
+    state: &ManagementState,
+    actor: &AuthenticatedClient,
+    request: Id128,
+    error: crate::application::delete_session::DeleteError,
+) -> CommandOutcome {
+    if matches!(
+        error,
+        crate::application::delete_session::DeleteError::InvalidActor
+    ) {
+        let code = match still_valid(state, actor).await {
+            Ok(false) => return CommandOutcome::Close(close(CLOSE_REVOKED, "revoked")),
+            Err(()) => {
+                return CommandOutcome::Close(close(CLOSE_INTERNAL, "storage unavailable"));
+            }
+            Ok(true) => "invalid_client",
+        };
+        return CommandOutcome::Result(management_error(request, code));
+    }
+    CommandOutcome::Result(management_error(request, error.as_wire_code()))
+}
+
+#[cfg(windows)]
+fn delete_operation_json(
+    op: &crate::session_storage::data_lifecycle::SessionDeleteRecord,
+) -> Value {
+    let purge_state = match op.snapshot_purge_state {
+        crate::session_storage::data_lifecycle::SnapshotPurgeState::NotNeeded => "not_needed",
+        crate::session_storage::data_lifecycle::SnapshotPurgeState::Pending => "pending",
+        crate::session_storage::data_lifecycle::SnapshotPurgeState::Completed => "completed",
+        crate::session_storage::data_lifecycle::SnapshotPurgeState::FailedPendingRetry => {
+            "failed_pending_retry"
+        }
+    };
+    serde_json::json!({
+        "operationId": op.operation_id.encode(),
+        "requestId": op.request_id.encode(),
+        "actorId": op.actor_id.encode(),
+        "sourceId": op.source_id.encode(),
+        "rootTargetId": op.root_target_id.map(crate::domain::EntityId::encode),
+        "rootNativeId": op.root_native_id,
+        "scopeTargets": op.scope_targets,
+        "scopeDigest": op.scope_digest,
+        "phase": op.phase.label(),
+        "controlEpochChecked": op.control_epoch_checked.to_string(),
+        "nativeOutcomeCode": op.native_outcome_code,
+        "snapshotPurgeState": purge_state,
+        "auditWarningCode": op.audit_warning_code,
+        "acceptedAtMs": op.accepted_at_ms.to_string(),
+        "dispatchedAtMs": op.dispatched_at_ms.map(|v| v.to_string()),
+        "completedAtMs": op.completed_at_ms.map(|v| v.to_string()),
+    })
+}
+
+#[cfg(windows)]
+fn delete_audit_json(item: &crate::session_storage::data_lifecycle::DeleteAuditRecord) -> Value {
+    serde_json::json!({
+        "recordId": item.record_id.encode(),
+        "operationId": item.operation_id.encode(),
+        "actorId": item.actor_id.encode(),
+        "sourceId": item.source_id.encode(),
+        "rootTargetId": item.root_target_id.map(crate::domain::EntityId::encode),
+        "opaqueTargets": item.opaque_targets,
+        "scopeDigest": item.scope_digest,
+        "requestDigest": item.request_digest,
+        "stageOutcome": item.stage_outcome,
+        "recordedAtMs": item.recorded_at_ms.to_string(),
+        "retainUntilMs": item.retain_until_ms.to_string(),
+        "retentionHold": item.retention_hold,
+    })
+}
+
+#[cfg(windows)]
+fn maintenance_run_json(res: &crate::application::delete_session::MaintenanceRunResult) -> Value {
+    serde_json::json!({
+        "pendingPurgesChecked": res.pending_purges_checked.to_string(),
+        "pendingPurgesCompleted": res.pending_purges_completed.to_string(),
+        "pendingPurgesFailed": res.pending_purges_failed.to_string(),
+        "transcriptCachePrunedSessions": res.transcript_cache_pruned_sessions.to_string(),
+        "transcriptCacheRemainingBytes": res.transcript_cache_remaining_bytes.to_string(),
+        "uploadsReclaimed": res.uploads_reclaimed.to_string(),
+        "auditPrune": {
+            "removedManagement": res.audit_prune.removed_management.to_string(),
+            "removedApproval": res.audit_prune.removed_approval.to_string(),
+            "removedDelete": res.audit_prune.removed_delete.to_string(),
+            "remainingTotal": res.audit_prune.remaining_total.to_string(),
+            "auditConstrained": res.audit_prune.audit_constrained,
+        },
+        "metadataPrune": {
+            "retiredInputCount": res.metadata_prune.retired_input_count.to_string(),
+            "prunedInputOperations": res.metadata_prune.pruned_input_operations.to_string(),
+            "retiredDeleteCount": res.metadata_prune.retired_delete_count.to_string(),
+        },
+        "auditWarning": res.audit_warning,
+    })
 }
 
 #[cfg(all(test, windows))]

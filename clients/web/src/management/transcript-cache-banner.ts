@@ -90,7 +90,9 @@ export class TranscriptCacheBanner {
 
     const statusCopy = describeCacheState(source, syncState, boundary, continuable);
     const showRetry =
-      syncState === "degraded_unreachable" || syncState === "degraded_capacity_full";
+      syncState === "degraded_unreachable" ||
+      syncState === "degraded_capacity_full" ||
+      syncState === "native_unrecoverable";
 
     this.#message.textContent = statusCopy ?? "";
     this.#message.hidden = statusCopy === null;

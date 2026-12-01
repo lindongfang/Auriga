@@ -448,3 +448,79 @@ async fn upload_u1_live_original_lease_blocks_body_join_until_released() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn sdl_011_reclaim_idle_uploads_and_release_map_entry() {
+    case(|fixture| {
+        Box::pin(async move {
+            let uploads = fixture.node.as_ref().unwrap().session_services.as_ref().unwrap().uploads.clone();
+            let owner = fixture.uploads(0);
+            let client = &fixture.clients[0];
+
+            // 1. Released upload key is immediately dropped from `entries`.
+            let upload = owner
+                .begin(client, target(2), UploadPurpose::Submit)
+                .await
+                .unwrap()
+                .upload();
+            assert_eq!(owner.observation().entries, 1);
+            owner.release(client, upload).await.unwrap();
+            assert_eq!(
+                owner.observation().entries,
+                0,
+                "released upload key must be removed from entries table"
+            );
+
+            // 2. Active lease (uses > 0) is protected from idle reclamation; once dropped, reclaimed!
+            let active_id = owner
+                .begin(client, target(2), UploadPurpose::Submit)
+                .await
+                .unwrap()
+                .upload();
+            let wire = frame(active_id, 0, b"[]");
+            owner
+                .accept_data(client, InputData::decode_client(&wire).unwrap())
+                .await
+                .unwrap();
+            owner.finish(client, active_id, 2).await.unwrap();
+            let status = ready(&owner, client, active_id).await;
+            let lease = owner
+                .lease_body(client, status.body().unwrap(), target(2), UploadPurpose::Submit)
+                .await
+                .unwrap();
+            let idle_id = owner
+                .begin(client, target(2), UploadPurpose::Submit)
+                .await
+                .unwrap()
+                .upload();
+            assert_eq!(owner.observation().entries, 2);
+
+            let reclaimed_first = uploads.reclaim_idle_uploads(Duration::ZERO);
+            assert_eq!(reclaimed_first, 1, "idle receiving entry must be reclaimed");
+            assert_eq!(owner.observation().entries, 1, "active uses > 0 lease must survive");
+            assert!(owner.status(client, idle_id).await.is_err());
+
+            drop(lease);
+            let reclaimed_second = uploads.reclaim_idle_uploads(Duration::ZERO);
+            assert_eq!(reclaimed_second, 1, "dropped lease upload must be reclaimed");
+            assert_eq!(owner.observation().entries, 0);
+
+            // 3. Cancel uploads for deleted target leaves other targets intact.
+            let _t2 = owner
+                .begin(client, target(2), UploadPurpose::Submit)
+                .await
+                .unwrap()
+                .upload();
+            let t3 = owner
+                .begin(client, target(3), UploadPurpose::Edit)
+                .await
+                .unwrap()
+                .upload();
+            let cancelled = uploads.cancel_uploads_for_target(target(2));
+            assert_eq!(cancelled, 1);
+            assert_eq!(owner.observation().entries, 1);
+            assert!(owner.status(client, t3).await.is_ok());
+        })
+    })
+    .await;
+}

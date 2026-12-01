@@ -1,7 +1,7 @@
 import { createSharedChildStepController, type ChildStepController } from "./child-step-controller";
 import { HistoryPageController } from "./history-page-controller";
 import type { IdentityRecord } from "../pairing/identity";
-import type { ManagementConnection } from "../management/client";
+import { ManagementRequestError, type ManagementConnection } from "../management/client";
 import type {
   SessionViewOpened,
   SourceLaunchSelectionInput,
@@ -250,9 +250,9 @@ export class SharedViewController {
         if (this.#sharedSessionDisplay !== display) return;
         const spec = this.#sharedViewSpec;
         if (spec?.kind === "target") {
-          return this.openSharedSessionView(record, spec.targetId, null, "explicit_refresh", { turns });
+          return this.openSharedSessionView(record, spec.targetId, null, "explicit_refresh", turns ? { turns } : {});
         } else if (spec?.kind === "source") {
-          return this.openSharedSourceView(record, spec.selection, spec.nativeSessionId, null, "explicit_refresh", { turns });
+          return this.openSharedSourceView(record, spec.selection, spec.nativeSessionId, null, "explicit_refresh", turns ? { turns } : {});
         }
       },
       snapshotReady: () => {
@@ -371,15 +371,9 @@ export class SharedViewController {
       }
       this.#port.renderDashboard(record, "共享视图已打开，正在读取快照及后续增量。");
     } catch (error) {
-      if (
-        generation !== this.#port.getManagementGeneration() ||
-        attempt !== this.#sharedViewAttempt
-      ) {
-        return;
-      }
+      if (generation !== this.#port.getManagementGeneration() || attempt !== this.#sharedViewAttempt) return;
       if (submit !== null) submit.disabled = false;
-      const format = this.#port.formatError ?? managementErrorMessage;
-      this.#port.renderDashboard(record, undefined, `共享视图未打开：${format(error)}`);
+      this.#handleOpenFailure(record, reason, "共享视图", error);
     }
   }
 
@@ -614,26 +608,25 @@ export class SharedViewController {
           : "来源只读视图已打开，正在读取快照及后续增量。",
       );
     } catch (error) {
-      if (
-        generation !== this.#port.getManagementGeneration() ||
-        attempt !== this.#sharedViewAttempt
-      ) {
-        return;
-      }
+      if (generation !== this.#port.getManagementGeneration() || attempt !== this.#sharedViewAttempt) return;
       if (submit !== null) submit.disabled = false;
-      const format = this.#port.formatError ?? managementErrorMessage;
-      const failureText = format(error);
-      if (reason === "reconnect" || reason === "explicit_refresh") {
-        if (this.#sharedSessionDisplay !== null && "dataset" in this.#sharedSessionDisplay.element) {
-          this.#sharedSessionDisplay.element.dataset.stale = "true";
-        }
-        this.#sharedViewStaleNotice = `来源只读视图重新校验失败，当前保留旧视图状态：${failureText}`;
-        this.#port.renderDashboard(record, undefined, this.#sharedViewStaleNotice);
-        return;
-      }
-      this.clearSharedSourceViewSpec();
-      this.#port.renderDashboard(record, undefined, `来源只读视图未打开：${failureText}`);
+      this.#handleOpenFailure(record, reason, "来源只读视图", error);
     }
+  }
+
+  #handleOpenFailure(record: IdentityRecord, reason: SharedViewOpenReason, label: string, error: unknown): void {
+    const failureText = (this.#port.formatError ?? managementErrorMessage)(error);
+    if (error instanceof ManagementRequestError && error.code === "native_session_not_found") {
+      this.disposeSharedViews(); this.clearSharedSourceViewSpec();
+      this.#port.renderDashboard(record, undefined, `${label}：${failureText}`); return;
+    }
+    if ((reason === "reconnect" || reason === "explicit_refresh") && this.#sharedSessionDisplay !== null) {
+      if ("dataset" in this.#sharedSessionDisplay.element) this.#sharedSessionDisplay.element.dataset.stale = "true";
+      this.#sharedViewStaleNotice = `${label}重新校验失败，当前保留旧视图状态：${failureText}`;
+      this.#port.renderDashboard(record, undefined, this.#sharedViewStaleNotice); return;
+    }
+    if (label.startsWith("来源")) this.clearSharedSourceViewSpec();
+    this.#port.renderDashboard(record, undefined, `${label}未打开：${failureText}`);
   }
 
   async closeSharedSourceView(

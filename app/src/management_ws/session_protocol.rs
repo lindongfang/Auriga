@@ -7,7 +7,9 @@ use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 mod history;
+mod lifecycle;
 pub use history::{HistoryMode, HistoryPageInput, HistoryTarget, PageOptions};
+pub use lifecycle::LifecycleMaintenanceScope;
 
 const MAX_SOURCE_TEXT_BYTES: usize = 4096;
 
@@ -281,6 +283,36 @@ pub enum SessionAction {
     ViewOriginal { stream_id: Id128 },
     #[serde(rename = "view.rebind")]
     ViewRebind { stream_id: Id128 },
+    #[serde(rename = "session.delete.preview")]
+    SessionDeletePreview { target_id: Id128 },
+    #[serde(rename = "session.delete.execute")]
+    SessionDeleteExecute {
+        target_id: Id128,
+        scope_targets: Vec<String>,
+        scope_digest: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_control_epoch: Option<DecimalU64>,
+    },
+    #[serde(rename = "session.delete.status")]
+    SessionDeleteStatus {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        operation_id: Option<Id128>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<Id128>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_id: Option<Id128>,
+    },
+    #[serde(rename = "session.delete.audit.list")]
+    SessionDeleteAuditList {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_id: Option<Id128>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit: Option<DecimalU64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
+    #[serde(rename = "lifecycle.maintenance.run")]
+    LifecycleMaintenanceRun { scope: LifecycleMaintenanceScope },
 }
 
 /// A syntactically valid request, without authentication or operation ownership.
@@ -573,6 +605,11 @@ fn parse_action(
         "view.open" | "view.open_source" | "view.close" | "view.original" | "view.rebind" => {
             parse_view_action(action, p)
         }
+        "session.delete.preview"
+        | "session.delete.execute"
+        | "session.delete.status"
+        | "session.delete.audit.list"
+        | "lifecycle.maintenance.run" => lifecycle::parse_lifecycle_action(action, p),
         _ => Err(SessionProtocolError::InvalidCommand),
     }
 }

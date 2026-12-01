@@ -101,6 +101,15 @@ trait NativeViewAdmission: Send + Sync {
         &'a self,
         key: &'a NativeSessionKey,
     ) -> BoxReadFuture<'a, Result<Option<LiveViewCandidate<AcpReadService>>, ViewError>>;
+    fn seal_live_views(&self, key: &NativeSessionKey);
+    fn sync_explicit_refresh_target(
+        &self,
+        actor: AuthenticatedActor,
+        target: EntityId,
+        key: NativeSessionKey,
+        known_profile: CapabilityProfile,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, Result<bool, ViewError>>;
     fn probe_and_revalidate_target(
         &self,
         actor: AuthenticatedActor,
@@ -161,6 +170,23 @@ trait SocketNativeViewAdmission: Send + Sync {
         &'a self,
         key: &'a NativeSessionKey,
     ) -> BoxReadFuture<'a, Result<Option<LiveViewCandidate<AcpSocketReadService>>, ViewError>>;
+    fn sync_explicit_refresh_socket_target(
+        &self,
+        client: SocketViewClient,
+        target: EntityId,
+        key: NativeSessionKey,
+        known_profile: CapabilityProfile,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, Result<bool, ViewError>>;
+    fn sync_explicit_refresh_socket_source(
+        &self,
+        client: SocketViewClient,
+        selection: SourceLaunchSelection,
+        native_session_id: String,
+        key: NativeSessionKey,
+        known_profile: CapabilityProfile,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, Result<bool, ViewError>>;
     fn probe_and_revalidate_socket_target(
         &self,
         client: SocketViewClient,
@@ -309,6 +335,9 @@ const fn dispatch_error(error: DispatchError) -> ViewError {
         DispatchError::Stopped => ViewError::SourceReleased,
         DispatchError::InvalidConfiguration => ViewError::InvalidConfiguration,
         DispatchError::ProtocolRejected => ViewError::ProtocolFailure,
+        DispatchError::ProtocolFault(NativeProtocolFailure::SessionNotFound) => {
+            ViewError::NativeSessionNotFound
+        }
         DispatchError::LengthUnrepresentable => ViewError::LengthUnrepresentable,
         _ => ViewError::ReadFailure,
     }
@@ -439,13 +468,17 @@ where
     capability.require_current()?;
     // Restoring a released target publishes its new send generation on the view worker.
     // A previously published target can still carry the sealed generation here.
+    let cap_changed = capability.changed_notifier();
     let ready = async {
         let views = attachment.views()?;
         let mut bound = false;
         loop {
             let changed = views.core.changed.notified();
-            tokio::pin!(changed);
+            let cap_notified = cap_changed.notified();
+            let resume_fut = capability.wait_resume_change();
+            tokio::pin!(changed, cap_notified, resume_fut);
             changed.as_mut().enable();
+            cap_notified.as_mut().enable();
             capability.require_current()?;
             if let Some(error) = views.core.probe.route_failure() {
                 return Err(error);
@@ -461,37 +494,30 @@ where
                 }
                 Err(error) => return Err(error),
             }
-            changed.await;
+            tokio::select! {
+                () = &mut changed => {},
+                () = &mut cap_notified => {},
+                () = &mut resume_fut => {},
+            }
         }
     };
-    tokio::time::timeout(std::time::Duration::from_millis(2500), ready)
-        .await
-        .unwrap_or(Err(ViewError::CaptureUnavailable))?;
+    match tokio::time::timeout(std::time::Duration::from_millis(2500), ready).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            capability.require_current()?;
+            return Err(error);
+        }
+        Err(_) => {
+            capability.require_current()?;
+            return Err(ViewError::CaptureUnavailable);
+        }
+    }
     attachment.trigger_background_replay(key).await?;
     coordinator.wait_pending_replay_persist(key).await;
     coordinator.notify_synced_rebound(key);
     Ok(())
 }
 
-async fn execute_replay_revalidation<F>(
-    key: &NativeSessionKey,
-    profile: CapabilityProfile,
-    coordinator: &TranscriptCacheCoordinator,
-    register_source: F,
-    acquisition: Result<
-        crate::application::native_dispatch::read_source::NativeReadAcquisition<AcpNativeAdapter>,
-        DispatchError,
-    >,
-) where
-    F: FnOnce(
-        &crate::application::native_dispatch::read_source::SourceReadCapability<AcpNativeAdapter>,
-    ) -> Result<(), ViewError>,
-{
-    if let Err(error) = run_replay_sync_inner(key, coordinator, register_source, acquisition).await
-    {
-        push_non_rebound_degraded_status(coordinator, key, profile, error);
-    }
-}
 async fn try_open_live_socket_read(
     tc: &TranscriptCacheCoordinator,
     admission: &dyn SocketNativeViewAdmission,
@@ -646,14 +672,18 @@ where
             }))
         })
     }
-    fn probe_and_revalidate_target(
+    fn seal_live_views(&self, key: &NativeSessionKey) {
+        self.native
+            .seal_live_views_for_keys(std::slice::from_ref(key));
+    }
+    fn sync_explicit_refresh_target(
         &self,
         actor: AuthenticatedActor,
         target: EntityId,
         key: NativeSessionKey,
         known_profile: CapabilityProfile,
         coordinator: Arc<TranscriptCacheCoordinator>,
-    ) -> BoxReadFuture<'_, ()> {
+    ) -> BoxReadFuture<'_, Result<bool, ViewError>> {
         Box::pin(async move {
             let mut profile = known_profile;
             if profile == CapabilityProfile::Unknown {
@@ -670,8 +700,7 @@ where
                             profile,
                             registry_error(error),
                         );
-                        coordinator.clear_inflight(&key).await;
-                        return;
+                        return Ok(false);
                     }
                 };
                 match self.native.probe_target_read(proof).await {
@@ -689,8 +718,7 @@ where
                             profile,
                             dispatch_error(error),
                         );
-                        coordinator.clear_inflight(&key).await;
-                        return;
+                        return Ok(false);
                     }
                 }
             }
@@ -699,8 +727,7 @@ where
                 CapabilityProfile::ResumeOnly | CapabilityProfile::PureMemory
             ) {
                 push_non_replay_boundary_status(&coordinator, &key, profile);
-                coordinator.clear_inflight(&key).await;
-                return;
+                return Ok(false);
             }
             let replay_acquisition = match self
                 .queue
@@ -714,14 +741,44 @@ where
                     _ => DispatchError::InvalidTarget,
                 }),
             };
-            execute_replay_revalidation(
+            match run_replay_sync_inner(
                 &key,
-                profile,
                 &coordinator,
                 |capability| self.authority.register_native_source(capability),
                 replay_acquisition,
             )
-            .await;
+            .await
+            {
+                Ok(()) => Ok(true),
+                Err(ViewError::NativeSessionNotFound) => Err(ViewError::NativeSessionNotFound),
+                Err(error) => {
+                    push_non_rebound_degraded_status(&coordinator, &key, profile, error);
+                    Ok(false)
+                }
+            }
+        })
+    }
+    fn probe_and_revalidate_target(
+        &self,
+        actor: AuthenticatedActor,
+        target: EntityId,
+        key: NativeSessionKey,
+        known_profile: CapabilityProfile,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, ()> {
+        Box::pin(async move {
+            if let Err(err) = self
+                .sync_explicit_refresh_target(
+                    actor,
+                    target,
+                    key.clone(),
+                    known_profile,
+                    Arc::clone(&coordinator),
+                )
+                .await
+            {
+                push_non_rebound_degraded_status(&coordinator, &key, known_profile, err);
+            }
             coordinator.clear_inflight(&key).await;
         })
     }
@@ -977,14 +1034,14 @@ where
             }))
         })
     }
-    fn probe_and_revalidate_socket_target(
+    fn sync_explicit_refresh_socket_target(
         &self,
         client: SocketViewClient,
         target: EntityId,
         key: NativeSessionKey,
         known_profile: CapabilityProfile,
         coordinator: Arc<TranscriptCacheCoordinator>,
-    ) -> BoxReadFuture<'_, ()> {
+    ) -> BoxReadFuture<'_, Result<bool, ViewError>> {
         Box::pin(async move {
             let actor = match self.authority.current_actor_guard(&client).await {
                 Ok((actor, gate)) => {
@@ -993,8 +1050,7 @@ where
                 }
                 Err(error) => {
                     push_non_rebound_degraded_status(&coordinator, &key, known_profile, error);
-                    coordinator.clear_inflight(&key).await;
-                    return;
+                    return Ok(false);
                 }
             };
             let mut profile = known_profile;
@@ -1012,8 +1068,7 @@ where
                             profile,
                             registry_error(error),
                         );
-                        coordinator.clear_inflight(&key).await;
-                        return;
+                        return Ok(false);
                     }
                 };
                 match self.native.probe_target_read(proof).await {
@@ -1031,8 +1086,7 @@ where
                             profile,
                             dispatch_error(error),
                         );
-                        coordinator.clear_inflight(&key).await;
-                        return;
+                        return Ok(false);
                     }
                 }
             }
@@ -1041,8 +1095,7 @@ where
                 CapabilityProfile::ResumeOnly | CapabilityProfile::PureMemory
             ) {
                 push_non_replay_boundary_status(&coordinator, &key, profile);
-                coordinator.clear_inflight(&key).await;
-                return;
+                return Ok(false);
             }
             let replay_acquisition = match self
                 .queue
@@ -1056,18 +1109,24 @@ where
                     _ => DispatchError::InvalidTarget,
                 }),
             };
-            execute_replay_revalidation(
+            match run_replay_sync_inner(
                 &key,
-                profile,
                 &coordinator,
                 |capability| self.authority.register_native_source(capability),
                 replay_acquisition,
             )
-            .await;
-            coordinator.clear_inflight(&key).await;
+            .await
+            {
+                Ok(()) => Ok(true),
+                Err(ViewError::NativeSessionNotFound) => Err(ViewError::NativeSessionNotFound),
+                Err(error) => {
+                    push_non_rebound_degraded_status(&coordinator, &key, profile, error);
+                    Ok(false)
+                }
+            }
         })
     }
-    fn probe_and_revalidate_socket_source(
+    fn sync_explicit_refresh_socket_source(
         &self,
         client: SocketViewClient,
         selection: SourceLaunchSelection,
@@ -1075,14 +1134,13 @@ where
         key: NativeSessionKey,
         known_profile: CapabilityProfile,
         coordinator: Arc<TranscriptCacheCoordinator>,
-    ) -> BoxReadFuture<'_, ()> {
+    ) -> BoxReadFuture<'_, Result<bool, ViewError>> {
         Box::pin(async move {
             match self.authority.current_actor_guard(&client).await {
                 Ok((_, gate)) => drop(gate),
                 Err(error) => {
                     push_non_rebound_degraded_status(&coordinator, &key, known_profile, error);
-                    coordinator.clear_inflight(&key).await;
-                    return;
+                    return Ok(false);
                 }
             }
             let mut profile = known_profile;
@@ -1100,8 +1158,7 @@ where
                             profile,
                             dispatch_error(error),
                         );
-                        coordinator.clear_inflight(&key).await;
-                        return;
+                        return Ok(false);
                     }
                 };
                 match self.native.probe_source_read(proof).await {
@@ -1119,8 +1176,7 @@ where
                             profile,
                             dispatch_error(error),
                         );
-                        coordinator.clear_inflight(&key).await;
-                        return;
+                        return Ok(false);
                     }
                 }
             }
@@ -1129,8 +1185,7 @@ where
                 CapabilityProfile::ResumeOnly | CapabilityProfile::PureMemory
             ) {
                 push_non_replay_boundary_status(&coordinator, &key, profile);
-                coordinator.clear_inflight(&key).await;
-                return;
+                return Ok(false);
             }
             let replay_acquisition = match SourceReadSelectionProof::mint(
                 self.scope.clone(),
@@ -1142,14 +1197,70 @@ where
                     .acquire_source_read(proof, ReadReason::ExplicitRefresh),
                 Err(error) => Err(error),
             };
-            execute_replay_revalidation(
+            match run_replay_sync_inner(
                 &key,
-                profile,
                 &coordinator,
                 |capability| self.authority.register_native_source(capability),
                 replay_acquisition,
             )
-            .await;
+            .await
+            {
+                Ok(()) => Ok(true),
+                Err(ViewError::NativeSessionNotFound) => Err(ViewError::NativeSessionNotFound),
+                Err(error) => {
+                    push_non_rebound_degraded_status(&coordinator, &key, profile, error);
+                    Ok(false)
+                }
+            }
+        })
+    }
+    fn probe_and_revalidate_socket_target(
+        &self,
+        client: SocketViewClient,
+        target: EntityId,
+        key: NativeSessionKey,
+        known_profile: CapabilityProfile,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, ()> {
+        Box::pin(async move {
+            if let Err(err) = self
+                .sync_explicit_refresh_socket_target(
+                    client,
+                    target,
+                    key.clone(),
+                    known_profile,
+                    Arc::clone(&coordinator),
+                )
+                .await
+            {
+                push_non_rebound_degraded_status(&coordinator, &key, known_profile, err);
+            }
+            coordinator.clear_inflight(&key).await;
+        })
+    }
+    fn probe_and_revalidate_socket_source(
+        &self,
+        client: SocketViewClient,
+        selection: SourceLaunchSelection,
+        native_session_id: String,
+        key: NativeSessionKey,
+        known_profile: CapabilityProfile,
+        coordinator: Arc<TranscriptCacheCoordinator>,
+    ) -> BoxReadFuture<'_, ()> {
+        Box::pin(async move {
+            if let Err(err) = self
+                .sync_explicit_refresh_socket_source(
+                    client,
+                    selection,
+                    native_session_id,
+                    key.clone(),
+                    known_profile,
+                    Arc::clone(&coordinator),
+                )
+                .await
+            {
+                push_non_rebound_degraded_status(&coordinator, &key, known_profile, err);
+            }
             coordinator.clear_inflight(&key).await;
         })
     }
@@ -1320,6 +1431,7 @@ impl NodeNativeViewsService {
         &self,
         key: &NativeSessionKey,
     ) -> Result<(), TranscriptCacheError> {
+        self.admission.seal_live_views(key);
         if let Some(tc) = &self.transcript_cache {
             tc.purge_deleted_native_session(key).await?;
         }
@@ -1385,6 +1497,154 @@ impl NodeNativeViewsService {
     ) -> Result<AuthenticatedLocalViewClient, ViewError> {
         self.authority.accept_actor(actor).await
     }
+    async fn explicit_refresh_local(
+        &self,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        client: &AuthenticatedLocalViewClient,
+        target: EntityId,
+        key: &NativeSessionKey,
+        profile: CapabilityProfile,
+    ) -> Result<(bool, Option<NativeLocalViewRead>), ViewError> {
+        let actor = self.authority.native_actor(client)?.clone();
+        match self
+            .admission
+            .sync_explicit_refresh_target(actor, target, key.clone(), profile, Arc::clone(tc))
+            .await
+        {
+            Ok(true) => {
+                if let Some(refreshed) = self.admission.try_open_live_local(key).await?
+                    && (refreshed.is_loaded || refreshed.replay_complete)
+                {
+                    let read = refreshed
+                        .reader
+                        .open(client, key, ReadReason::ExplicitRefresh)
+                        .await?;
+                    return Ok((
+                        true,
+                        Some(NativeLocalViewRead {
+                            read,
+                            reader: Arc::clone(&refreshed.reader),
+                            cached: None,
+                        }),
+                    ));
+                }
+                Ok((true, None))
+            }
+            Ok(false) => Ok((true, None)),
+            Err(ViewError::NativeSessionNotFound) => {
+                let _ = self.purge_deleted_native_session(key).await;
+                Err(ViewError::NativeSessionNotFound)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn spawn_local_revalidation(
+        &self,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        client: &AuthenticatedLocalViewClient,
+        target: EntityId,
+        key: NativeSessionKey,
+        profile: CapabilityProfile,
+    ) {
+        let Ok(actor) = self.authority.native_actor(client).cloned() else {
+            return;
+        };
+        let admission = Arc::clone(&self.admission);
+        let coordinator = Arc::clone(tc);
+        let key_owned = key.clone();
+        tc.spawn_singleflight_revalidation(key, async move {
+            admission
+                .probe_and_revalidate_target(actor, target, key_owned, profile, coordinator)
+                .await;
+        })
+        .await;
+    }
+
+    async fn explicit_refresh_socket_target(
+        &self,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        client: &SocketViewClient,
+        target: EntityId,
+        key: &NativeSessionKey,
+        profile: CapabilityProfile,
+    ) -> Result<(bool, Option<NativeSocketViewRead>), ViewError> {
+        let Some(admission) = self.socket_admission.as_ref() else {
+            return Err(ViewError::CaptureUnavailable);
+        };
+        match admission
+            .sync_explicit_refresh_socket_target(
+                client.context.client(),
+                target,
+                key.clone(),
+                profile,
+                Arc::clone(tc),
+            )
+            .await
+        {
+            Ok(true) => {
+                let (refreshed, _) = try_open_live_socket_read(
+                    tc,
+                    admission.as_ref(),
+                    client,
+                    key,
+                    ReadReason::FirstOpen,
+                )
+                .await?;
+                Ok((true, refreshed))
+            }
+            Ok(false) => Ok((true, None)),
+            Err(ViewError::NativeSessionNotFound) => {
+                let _ = self.purge_deleted_native_session(key).await;
+                Err(ViewError::NativeSessionNotFound)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn explicit_refresh_socket_source(
+        &self,
+        tc: &Arc<TranscriptCacheCoordinator>,
+        client: &SocketViewClient,
+        selection: &SourceLaunchSelection,
+        native_session_id: &str,
+        key: &NativeSessionKey,
+        profile: CapabilityProfile,
+    ) -> Result<(bool, Option<NativeSocketViewRead>), ViewError> {
+        let Some(admission) = self.socket_admission.as_ref() else {
+            return Err(ViewError::CaptureUnavailable);
+        };
+        match admission
+            .sync_explicit_refresh_socket_source(
+                client.context.client(),
+                selection.clone(),
+                native_session_id.to_owned(),
+                key.clone(),
+                profile,
+                Arc::clone(tc),
+            )
+            .await
+        {
+            Ok(true) => {
+                let (refreshed, _) = try_open_live_socket_read(
+                    tc,
+                    admission.as_ref(),
+                    client,
+                    key,
+                    ReadReason::FirstOpen,
+                )
+                .await?;
+                Ok((true, refreshed))
+            }
+            Ok(false) => Ok((true, None)),
+            Err(ViewError::NativeSessionNotFound) => {
+                let _ = self.purge_deleted_native_session(key).await;
+                Err(ViewError::NativeSessionNotFound)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// # Errors
     /// Keeps current authentication, original native admission and view availability separate.
     pub async fn open(
@@ -1394,7 +1654,7 @@ impl NodeNativeViewsService {
         reason: ReadReason,
     ) -> Result<NativeLocalViewRead, ViewError> {
         if let Some(tc) = &self.transcript_cache {
-            let actor = self.authority.native_actor(client)?.clone();
+            let _ = self.authority.native_actor(client)?;
             let key = self
                 .admission
                 .verify_cold_local(client, target, reason)
@@ -1423,9 +1683,24 @@ impl NodeNativeViewsService {
                 if tc.store().is_snapshot_expired(&snapshot.session) {
                     let _ = tc.store().enforce_retention_and_budget(None).await;
                 } else {
-                    let (mut status, mut needs_probe) = tc.initial_cold_status(&snapshot.session);
+                    let mut synced_ok = false;
+                    let mut snapshot = snapshot;
                     let profile = snapshot.session.capability_profile;
-                    if reason == ReadReason::ExplicitRefresh
+                    if reason == ReadReason::ExplicitRefresh {
+                        let (synced, live_read) = self
+                            .explicit_refresh_local(tc, client, target, &key, profile)
+                            .await?;
+                        if let Some(read) = live_read {
+                            return Ok(read);
+                        }
+                        synced_ok = synced;
+                        if let Ok(Some(reloaded)) = tc.store().load_snapshot(&key).await {
+                            snapshot = reloaded;
+                        }
+                    }
+                    let (mut status, mut needs_probe) = tc.initial_cold_status(&snapshot.session);
+                    if !synced_ok
+                        && reason == ReadReason::ExplicitRefresh
                         && status.continuable
                         && matches!(
                             profile,
@@ -1438,22 +1713,9 @@ impl NodeNativeViewsService {
                     let (read, reader, handle) = tc
                         .open_cached_local_view(&key, client, &self.authority, snapshot, status)
                         .await?;
-                    if needs_probe {
-                        let admission = Arc::clone(&self.admission);
-                        let coordinator = Arc::clone(tc);
-                        let key_owned = key.clone();
-                        tc.spawn_singleflight_revalidation(key.clone(), async move {
-                            admission
-                                .probe_and_revalidate_target(
-                                    actor,
-                                    target,
-                                    key_owned,
-                                    profile,
-                                    coordinator,
-                                )
-                                .await;
-                        })
-                        .await;
+                    if needs_probe && !synced_ok {
+                        self.spawn_local_revalidation(tc, client, target, key, profile)
+                            .await;
                     }
                     return Ok(NativeLocalViewRead {
                         read,
@@ -1464,10 +1726,14 @@ impl NodeNativeViewsService {
             }
         }
         let admitted = self.admission.admit(client, target, reason).await?;
-        let read = admitted
-            .reader
-            .open(client, &admitted.target, reason)
-            .await?;
+        let read = match admitted.reader.open(client, &admitted.target, reason).await {
+            Ok(read) => read,
+            Err(ViewError::NativeSessionNotFound) => {
+                let _ = self.purge_deleted_native_session(&admitted.target).await;
+                return Err(ViewError::NativeSessionNotFound);
+            }
+            Err(error) => return Err(error),
+        };
         Ok(NativeLocalViewRead {
             read,
             reader: admitted.reader,
@@ -1506,12 +1772,26 @@ impl NodeNativeViewsService {
                 if tc.store().is_snapshot_expired(&snapshot.session) {
                     let _ = tc.store().enforce_retention_and_budget(None).await;
                 } else {
+                    let mut synced_ok = false;
+                    let mut snapshot = snapshot;
                     let profile = snapshot.session.capability_profile;
+                    if reason == ReadReason::ExplicitRefresh {
+                        let (synced, live_read) = self
+                            .explicit_refresh_socket_target(tc, client, target, &key, profile)
+                            .await?;
+                        if let Some(read) = live_read {
+                            return Ok(read);
+                        }
+                        synced_ok = synced;
+                        if let Ok(Some(reloaded)) = tc.store().load_snapshot(&key).await {
+                            snapshot = reloaded;
+                        }
+                    }
                     let (status, needs_probe) = prepare_cold_status(tc, &snapshot.session, reason);
                     let (read, reader, handle) = tc
                         .open_cached_socket_view(&key, client, authority, snapshot, status, false)
                         .await?;
-                    if needs_probe {
+                    if needs_probe && !synced_ok {
                         let probe_admission = Arc::clone(admission);
                         let probe_client = client.context.client();
                         let coordinator = Arc::clone(tc);
@@ -1582,7 +1862,28 @@ impl NodeNativeViewsService {
                 if tc.store().is_snapshot_expired(&snapshot.session) {
                     let _ = tc.store().enforce_retention_and_budget(None).await;
                 } else {
+                    let mut synced_ok = false;
+                    let mut snapshot = snapshot;
                     let profile = snapshot.session.capability_profile;
+                    if reason == ReadReason::ExplicitRefresh {
+                        let (synced, live_read) = self
+                            .explicit_refresh_socket_source(
+                                tc,
+                                client,
+                                &selection,
+                                &native_session_id,
+                                &key,
+                                profile,
+                            )
+                            .await?;
+                        if let Some(read) = live_read {
+                            return Ok(read);
+                        }
+                        synced_ok = synced;
+                        if let Ok(Some(reloaded)) = tc.store().load_snapshot(&key).await {
+                            snapshot = reloaded;
+                        }
+                    }
                     let (status, needs_probe) = prepare_cold_status(tc, &snapshot.session, reason);
                     let (read, reader, handle) = tc
                         .open_cached_socket_view(&key, client, authority, snapshot, status, false)
@@ -1591,7 +1892,7 @@ impl NodeNativeViewsService {
                         selection: selection.clone(),
                         native_session_id: native_session_id.clone(),
                     };
-                    if needs_probe {
+                    if needs_probe && !synced_ok {
                         let probe_admission = Arc::clone(admission);
                         let probe_client = client.context.client();
                         let coordinator = Arc::clone(tc);
@@ -1636,10 +1937,14 @@ impl NodeNativeViewsService {
         admitted: AdmittedSocketNativeView,
         reason: ReadReason,
     ) -> Result<NativeSocketViewRead, ViewError> {
-        let read = admitted
-            .reader
-            .open(client, &admitted.target, reason)
-            .await?;
+        let read = match admitted.reader.open(client, &admitted.target, reason).await {
+            Ok(read) => read,
+            Err(ViewError::NativeSessionNotFound) => {
+                let _ = self.purge_deleted_native_session(&admitted.target).await;
+                return Err(ViewError::NativeSessionNotFound);
+            }
+            Err(error) => return Err(error),
+        };
         let live_status = self.transcript_cache.as_ref().map(|tc| {
             let replay_complete = read.principal_replay_complete();
             let hybrid = tc.is_hybrid_resumed(&admitted.target);

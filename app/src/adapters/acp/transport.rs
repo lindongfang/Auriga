@@ -354,13 +354,27 @@ pub enum Response {
     Initialized(Strategy),
     NewSession(SessionId),
     Prompt(PromptResult),
-    Resumed { session: SessionId },
-    Replayed { session: SessionId },
+    Resumed {
+        session: SessionId,
+    },
+    Replayed {
+        session: SessionId,
+    },
     Sessions(SessionListing),
     DeferredSessions(Strategy),
     ChildHistory,
-    Closed { session: SessionId },
-    RemoteError { code: i64, occupied: bool },
+    Closed {
+        session: SessionId,
+    },
+    Deleted {
+        session: SessionId,
+    },
+    RemoteError {
+        code: i64,
+        occupied: bool,
+        scope_changed: bool,
+        not_found: bool,
+    },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateOrigin {

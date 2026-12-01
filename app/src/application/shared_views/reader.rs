@@ -1546,24 +1546,6 @@ where
             );
         }
         if position.section == Section::Raw {
-            let end = data
-                .history
-                .as_ref()
-                .filter(|_| !tail)
-                .map_or(journal.records.len(), |w| w.records.end);
-            if tail && data.history.as_ref().is_some_and(|w| !w.live) {
-                return Ok(Selection::Wait);
-            }
-            let raw = if position.index < end {
-                Some(journal.records.get(position.index)?)
-            } else {
-                None
-            };
-            let delta = if tail && position.delta < journal.versions.len() {
-                Some(journal.versions.get(position.delta)?)
-            } else {
-                None
-            };
             if tail && position.custom_status_delta < custom_statuses.len() {
                 let event = custom_statuses.get(position.custom_status_delta)?;
                 let mut next = position;
@@ -1584,6 +1566,24 @@ where
                     segment: event.segment,
                 });
             }
+            let end = data
+                .history
+                .as_ref()
+                .filter(|_| !tail)
+                .map_or(journal.records.len(), |w| w.records.end);
+            if tail && data.history.as_ref().is_some_and(|w| !w.live) {
+                return Ok(Selection::Wait);
+            }
+            let raw = if position.index < end {
+                Some(journal.records.get(position.index)?)
+            } else {
+                None
+            };
+            let delta = if tail && position.delta < journal.versions.len() {
+                Some(journal.versions.get(position.delta)?)
+            } else {
+                None
+            };
             if tail && position.status_delta < current.segments.events.len() {
                 let event = current.segments.events.get(position.status_delta)?;
                 if current.segments.publications.get(event.index)?.epoch != event.metadata.epoch {

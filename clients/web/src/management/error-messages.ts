@@ -59,6 +59,13 @@ const REQUEST_ERROR_MESSAGES: Record<ManagementErrorCode, string> = {
   invalid_item: "队列项身份无效或不存在。",
   invalid_revision: "队列项的内容版本已变化。",
   input_suspended: "旧输入队列已暂停，需显式继续后恢复。",
+  delete_scope_unverified: "原生来源未提供可验证的固定范围删除守卫，已拒绝删除。",
+  delete_scope_changed: "删除范围已发生变化或可能包含未确认的子会话，请重新预览并确认后再试。",
+  delete_in_progress: "该会话正在执行删除协调或冻结锁定，请勿并发发起竞争操作。",
+  delete_outcome_unknown: "原生删除请求已发出但结果未知（超时或断连），请查询删除状态核实，切勿自动重发。",
+  delete_failed_before_dispatch: "原生会话删除在派发前未能完成资源释放或连接初始化，尚未执行删除。",
+  native_session_not_found: "该原生会话在外部来源中已不存在，已同步清除本地展示快照与失效视图。",
+  audit_storage_constrained: "审计存储空间或保留配额受限，无法继续写入审计记录。",
 };
 
 export function managementRequestErrorMessage(code: ManagementErrorCode): string {

@@ -954,3 +954,116 @@ fn nsi_wp1_red_session_import_wire_parser() {
         );
     }
 }
+
+#[test]
+fn sdl_003_session_lifecycle_actions_parse_and_reject_invalid() {
+    let preview = envelope(
+        "session.delete.preview",
+        &format!(r#"{{"targetId":"{ID}"}}"#),
+    );
+    let parsed_preview = parse_session_command(preview.as_bytes()).expect("preview parses");
+    assert!(matches!(
+        parsed_preview.action(),
+        SessionAction::SessionDeletePreview { .. }
+    ));
+    assert_eq!(
+        parse_session_command(encode_session_command(&parsed_preview).unwrap().as_bytes()).unwrap(),
+        parsed_preview
+    );
+
+    let execute = envelope(
+        "session.delete.execute",
+        &format!(
+            r#"{{"targetId":"{ID}","scopeTargets":["s-1","s-2"],"scopeDigest":"abc123","expectedControlEpoch":"3"}}"#
+        ),
+    );
+    let parsed_exec = parse_session_command(execute.as_bytes()).expect("execute parses");
+    assert!(matches!(
+        parsed_exec.action(),
+        SessionAction::SessionDeleteExecute { .. }
+    ));
+    assert_eq!(
+        parse_session_command(encode_session_command(&parsed_exec).unwrap().as_bytes()).unwrap(),
+        parsed_exec
+    );
+
+    let status = envelope(
+        "session.delete.status",
+        &format!(r#"{{"operationId":"{ID}"}}"#),
+    );
+    let parsed_status = parse_session_command(status.as_bytes()).expect("status parses");
+    assert_eq!(
+        parse_session_command(encode_session_command(&parsed_status).unwrap().as_bytes()).unwrap(),
+        parsed_status
+    );
+
+    let audit = envelope(
+        "session.delete.audit.list",
+        &format!(r#"{{"targetId":"{ID}","limit":"25","cursor":"cur-1"}}"#),
+    );
+    let parsed_audit = parse_session_command(audit.as_bytes()).expect("audit parses");
+    assert_eq!(
+        parse_session_command(encode_session_command(&parsed_audit).unwrap().as_bytes()).unwrap(),
+        parsed_audit
+    );
+
+    for scope in ["all", "metadata", "uploads", "transcript_cache"] {
+        let maint = envelope(
+            "lifecycle.maintenance.run",
+            &format!(r#"{{"scope":"{scope}"}}"#),
+        );
+        let parsed_maint = parse_session_command(maint.as_bytes()).expect("maint parses");
+        assert_eq!(
+            parse_session_command(encode_session_command(&parsed_maint).unwrap().as_bytes())
+                .unwrap(),
+            parsed_maint
+        );
+    }
+
+    // Reject unknown fields, empty scopeTargets, limit=0/101, empty status selector, invalid scope.
+    for (action, bad_payload) in [
+        (
+            "session.delete.preview",
+            format!(r#"{{"targetId":"{ID}","extra":1}}"#),
+        ),
+        (
+            "session.delete.execute",
+            format!(r#"{{"targetId":"{ID}","scopeTargets":[],"scopeDigest":"abc"}}"#),
+        ),
+        (
+            "session.delete.execute",
+            format!(r#"{{"targetId":"{ID}","scopeTargets":["bad\0"],"scopeDigest":"abc"}}"#),
+        ),
+        (
+            "session.delete.execute",
+            format!(r#"{{"targetId":"{ID}","scopeTargets":["s-1"],"scopeDigest":""}}"#),
+        ),
+        (
+            "session.delete.execute",
+            format!(
+                r#"{{"targetId":"{ID}","scopeTargets":["s-1"],"scopeDigest":"abc","expectedControlEpoch":3}}"#
+            ),
+        ),
+        ("session.delete.status", "{}".to_owned()),
+        (
+            "session.delete.status",
+            format!(r#"{{"operationId":"{ID}","unknown":true}}"#),
+        ),
+        ("session.delete.audit.list", r#"{"limit":"0"}"#.to_owned()),
+        ("session.delete.audit.list", r#"{"limit":"101"}"#.to_owned()),
+        ("session.delete.audit.list", r#"{"cursor":""}"#.to_owned()),
+        (
+            "lifecycle.maintenance.run",
+            r#"{"scope":"unknown"}"#.to_owned(),
+        ),
+        (
+            "lifecycle.maintenance.run",
+            r#"{"scope":"all","extra":1}"#.to_owned(),
+        ),
+    ] {
+        assert!(
+            parse_session_command(envelope(action, &bad_payload).as_bytes()).is_err(),
+            "{action} must reject invalid payload: {bad_payload}"
+        );
+    }
+}

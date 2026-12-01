@@ -596,6 +596,7 @@ impl NativeSourceViewOwner for AcpSourceViews {
         Ok(())
     }
     fn seal_target(&self, target: &NativeSessionKey) -> Result<(), ViewError> {
+        self.clear_hybrid_preloaded(target);
         let views = self.views()?;
         let result = views.core.send.seal_target(target);
         views.core.changed.notify_waiters();
