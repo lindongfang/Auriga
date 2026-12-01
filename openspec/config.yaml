@@ -2,7 +2,7 @@ schema: spec-driven
 context: |
   # Project Profile
   本分支（main）按 docs/architecture/overview.md 与 docs/architecture/frontend-and-styling.md 构建 Auriga（CLI 命令：auri）新一代模块化架构。
-  上一代单包节点与手写 DOM 同源 Web 存量实现封存于 v2 分支；main 分支已完成 auriga-* Rust 5-Crate 工作区与 @auriga/* 前端 5-Package 工作区净室骨架初始化，按 docs/architecture/capability-map.md 分阶段提纯迁入并交付 Tauri v2 桌面端与轻量同源伴侣端。
+  上一代单包节点与手写 DOM 同源 Web 存量实现封存于 v2 分支；main 分支已完成 auriga-* Rust 6-Crate 工作区与 @auriga/* 前端 5-Package 工作区净室骨架初始化，按 docs/architecture/capability-map.md 分阶段提纯迁入并交付 Tauri v2 桌面端与轻量同源伴侣端。
   已在新架构闭环落地的产品规则以 openspec/specs/ 各长期规格与活动变更的增量规格为唯一权威；工程状态与运行命令以 README.md 和 package.json 为准。
   .agents/ 是已有技能资源，未经任务授权不得修改。
 

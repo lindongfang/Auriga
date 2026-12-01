@@ -17,6 +17,7 @@ path = "src/bin/auri.rs"
 [dependencies]
 auriga-contract.workspace = true
 auriga-control-plane.workspace = true
+auriga-remote-gateway.workspace = true
 
 [lints]
 workspace = true

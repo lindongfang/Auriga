@@ -7,10 +7,8 @@
  */
 
 import { BLOB_URI_SCHEME } from "@auriga/contract-client";
-import { ALLOW_RAW_HTML_INJECTION } from "@auriga/timeline-kit";
 import type { HostPlatformTag } from "@auriga/ui-theme";
 
 export const DESKTOP_APP_ID = "auriga-desktop-workbench" as const;
 export const DEFAULT_DESKTOP_PLATFORM: HostPlatformTag = "tauri-windows";
 export const DESKTOP_BLOB_SCHEME = BLOB_URI_SCHEME;
-export const DESKTOP_XSS_GUARD = !ALLOW_RAW_HTML_INJECTION;

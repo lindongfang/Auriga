@@ -21,7 +21,7 @@
 ## 3. 实现与安全
 
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
-- 严格维护 Rust 5-Crate 单向依赖与 ACID 事务边界（`control.db` 归属 `auriga-control-plane`，`transcript.db` 归属 `auriga-transcript`），关键写接口通过 `trust` 模块签发的编译期能力令牌（`CapabilityToken`）验权；远程同源 Web 网关在编译期物理隔离 `OwnerControlFacade`。
+- 严格维护 Rust 6-Crate 单向依赖与 ACID 事务边界（`control.db` 归属 `auriga-control-plane`，`transcript.db` 归属 `auriga-transcript`），桌面 IPC、本机 Owner Named Pipe 与远程同源 WSS 三条接入路径统一走 `auriga-control-plane::gateway` 单一共享通信入口并在连接握手时授予权限范围（`AccessScope`），关键写接口通过 `trust` 模块签发的编译期能力令牌（`CapabilityToken`）验权；远程同源 Web 网关独立为 `auriga-remote-gateway` Crate，在 Cargo 依赖图上仅允许依赖 `auriga-contract`，严禁依赖控制面、宿主、驱动或快照库（由该 Crate 的依赖隔离门禁测试守护）。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
 - 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；涉及 Windows 子进程时绑定作业对象并验证完整进程树归零。

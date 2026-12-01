@@ -5,6 +5,7 @@ members = [
     "crates/auriga-harness-driver",
     "crates/auriga-transcript",
     "crates/auriga-control-plane",
+    "crates/auriga-remote-gateway",
     "crates/auriga-host",
 ]
 
@@ -19,6 +20,7 @@ auriga-contract = { path = "crates/auriga-contract" }
 auriga-harness-driver = { path = "crates/auriga-harness-driver" }
 auriga-transcript = { path = "crates/auriga-transcript" }
 auriga-control-plane = { path = "crates/auriga-control-plane" }
+auriga-remote-gateway = { path = "crates/auriga-remote-gateway" }
 auriga-host = { path = "crates/auriga-host" }
 
 [workspace.lints.rust]

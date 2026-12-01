@@ -23,6 +23,3 @@ export interface TimelineItemModel {
   readonly kind: TimelineItemKind;
   readonly isComplete: boolean;
 }
-
-/** 校验条目渲染是否遵守纯文本/受控组件安全边界。 */
-export const ALLOW_RAW_HTML_INJECTION = false as const;

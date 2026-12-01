@@ -51,7 +51,7 @@ fn help_text() -> String {
            daemon    启动无头守护宿主（默认读取 {DEFAULT_CONFIG_FILE}）\n  \
            status    通过本机 Owner 命名管道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
            stop      请求运行中宿主按确定性顺序收敛子进程树与存储后退出\n  \
-           device    本机配对发起、受信客户端查看与应急撤销\n  \
+           device    本机配对发起、配对指纹审批、受信客户端查看与应急撤销\n  \
            backup    控制面与原生数据分组件一致性备份及隔离恢复校验\n\n\
          选项:\n  \
            -h, --help       显示帮助信息\n  \

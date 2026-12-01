@@ -28,6 +28,14 @@ version = "0.1.0"
 dependencies = [
  "auriga-contract",
  "auriga-control-plane",
+ "auriga-remote-gateway",
+]
+
+[[package]]
+name = "auriga-remote-gateway"
+version = "0.1.0"
+dependencies = [
+ "auriga-contract",
 ]
 
 [[package]]

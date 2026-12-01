@@ -1,0 +1,13 @@
+[package]
+name = "auriga-remote-gateway"
+description = "Auriga 热插拔同源远程 Web 网关（HTTPS / WSS + /blobs 旁路流，编译期依赖图物理隔离控制面与本机 Owner 权限面）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+auriga-contract.workspace = true
+
+[lints]
+workspace = true

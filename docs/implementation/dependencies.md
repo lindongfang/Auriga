@@ -12,7 +12,7 @@
 ## 2. 当前基线已启用工程依赖（Stage 0 工作区骨架）
 
 ### 2.1 Rust 工作区
-当前 5 个工作区 Crate（`auriga-contract`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-host`）仅使用 Rust 标准库完成编译期模块依赖图、能力令牌边界与 `auri` CLI 入口骨架锁死，第三方运行时依赖数为 **0**；后续随 Milestone 1–4 实施按需逐批准入并同步更新本文列表。
+当前 6 个工作区 Crate（`auriga-contract`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`）仅使用 Rust 标准库完成编译期模块依赖图、能力令牌边界与 `auri` CLI 入口骨架锁死，第三方运行时依赖数为 **0**；后续随 Milestone 1–4 实施按需逐批准入并同步更新本文列表。
 
 ### 2.2 前端与仓库工程开发依赖
 

@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc --build tsconfig.json",
     "check": "tsc --build tsconfig.json --pretty false",
-    "test": "npm run build && node --test tests/workspace-boundaries.test.mjs"
+    "test": "npm run build && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs tests/contract-parity.test.mjs"
   },
   "devDependencies": {
     "typescript": "7.0.2"
