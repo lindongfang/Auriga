@@ -29,33 +29,33 @@ _Avoid_: 将所有原生操作称为聊天轮次或 Run
 _Avoid_: 为读取或审批凭空建立执行轮次
 
 **会话串行化执行体（SessionActor）**：
-宿主运行期为每个活跃根主会话维护的唯一串行化并发实体，独占该会话的 `SessionEventSequencer`、`controlEpoch` 写控制状态、共享输入队列与待决权限审批，作为写令牌原子复核与事件定序的唯一入口。
-_Avoid_: 在多个并发任务中无串行化地各自修改同一会话控制状态或克隆定序器
+宿主运行期为每个活跃根主会话**及其派生的整棵子 Agent 执行树**共同维护的唯一串行化并发实体，独占该会话树的 `SessionEventSequencer`、`controlEpoch` 写控制状态、共享输入队列与主/子会话待决权限审批，在内存同步完成子会话事件与审批归属路由，消除异步查库竞态。
+_Avoid_: 为每个子 Agent 各自拆分独立状态机或依赖异步数据库查询路由子会话实时审批
 
 **会话事件定序戳（TimelineEventStamp）**：
-由主会话 `SessionActor` 独占定序器在接收 ACP 事件与标准重放时统一分配的唯一定序标识（含时间线代际 `generation`、单调事件序号 `eventSeq` 与条目首次出现位置序号 `anchorSeq`）：最高已分配 `generation` 持久化于 `control.db` 防淘汰回退，原位更新按稳定条目键映射当前代际 `anchorSeq`，供实时 `CursorStream`、自适应帧合并与 `transcript.db` 持久化共同消费。
+由 `SessionActor` 独占定序器统一分配的唯一定序标识（含时间线代际 `generation`、单调事件序号 `eventSeq` 与条目首次出现位置序号 `anchorSeq`）：最高已分配 `generation` 持久化于 `control.db` 防淘汰回退，原位更新按稳定条目键映射当前代际 `anchorSeq`，供实时 `CursorStream`、自适应帧合并与 `transcript.db` 批量合并落盘共同消费。
 _Avoid_: 让实时网关与展示快照库各自维护独立编号，或在跨代更新中直接使用裸序号覆盖条目
 
 **展示快照库（TranscriptCache）**：
-与核心控制面库（`control.db`）物理隔离的平台自有持久化结构化展示缓存（`transcript.db`），原样消费 `TimelineEventStamp` 并维护脏打开标记拦截崩溃写入缺口，按可配置滑动保留期与总磁盘上限淘汰，仅用于首屏秒开、离线分页与轻量恢复衔接，绝不拼回文本冒充原生模型上下文，也不解析厂商私有文件。
-_Avoid_: 将展示快照库称为永久聊天档案、管理事实备份或模型上下文来源
+与核心控制面库（`control.db`）物理隔离、存放于系统标准缓存目录的持久化结构化展示缓存（`transcript.db`），原样消费 `TimelineEventStamp` 批量合并落盘，同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与脏打开标记（拦截崩溃写入缺口），按可配置保留期与总磁盘上限淘汰，绝不拼回文本冒充原生模型上下文。
+_Avoid_: 将展示快照库混放于需同步备份的核心数据目录，或称为永久聊天档案与模型上下文来源
 
 **会话控制权接管（SessionControlTakeover）**：
 主会话（根执行树）在活跃加载期内对单个受信客户端的独占写控制状态（支持顶号式显式接管并推进 `controlEpoch`；`controlEpoch` 由宿主启动代际与运行期全局单调计数组成，计数不随会话释放重置，对外为只做相等比较的不透明字符串），其余受信客户端保持只读观察；本机桌面窗口与外部远程客户端平等参与接管协调，随显式释放、控制端撤销、会话资源释放或宿主重启将控制持有关系归零。
 _Avoid_: 将单会话控制权接管混称为设备配对授权，或误作平台对外部 CLI 会话的纳管
 
 **能力凭证令牌（CapabilityToken）**：
-控制面 `trust` 模块内部唯一签发的不可伪造、不可复制编译期类型凭证（如 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`），配合协议网关在连接握手时绑定的权限范围（`AccessScope`：含 `LocalOwner`、`RemoteClient` 及只读提醒范围 `RemoteNotifier`）强制约束业务接口调用资格。
+控制面 `trust` 模块通过 `pub(in crate::trust)` 编译器隐私边界内部唯一签发的不可伪造、不可复制类型凭证（如 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`），同 Crate 内的 `gateway` 子模块与外部 Crate 均无法自行铸造，配合连接握手绑定的权限范围（`AccessScope`：含 `LocalOwner`、`RemoteClient` 及只读提醒范围 `RemoteNotifier`）强制约束业务接口调用资格。
 _Avoid_: 在协议分发层自行铸造令牌、跨模块传递裸字符串客户端 ID 代替权限核验，或绕开共享通信层另建旁路直调
 
 **响应式通信三原语（Command / Watch / CursorStream）**：
-共享通信入口在通过连接首帧 `Hello` 版本握手后面向进程内通道、本机 Owner 通道与远程 WSS 的统一交互抽象：`Command` 表示带幂等标识的强类型指令；`Watch` 表示订阅即获最新快照、中间旧态自动覆盖的状态流；`CursorStream` 表示支持水位游标续接、换代重置通知与自适应语义合并（文本 `Append` / 状态 `Replace`）的有序对话增量流。
+共享通信入口在通过首帧 `Hello` 版本握手后面向进程内通道、本机 Owner 通道与远程 WSS 的统一交互抽象：`Command` 表示按 `(clientId, requestId)` 有界滑动窗口幂等去重的强类型指令；`Watch` 表示订阅即获最新快照、中间旧态自动覆盖的状态流；`CursorStream` 表示支持水位游标续接、换代重置通知与自适应语义合并（文本 `Append` / 状态 `Replace`）的有序对话增量流。
 _Avoid_: 为桌面端、CLI 与外部远程端维护多套规则不一致的协议入口，或在帧合并时用覆盖语义丢弃增量文本
 
 **热插拔远程协议网关（Hot-Swappable Remote Gateway）**：
-由在 Cargo 依赖图上仅依赖 `contract` 的独立 Crate `remote-gateway` 实现、在宿主进程内可动态启停的纯协议 Direct TLS WSS 与短期签名 Blob 读取服务（不内置托管网页静态资源）；由自身定义窄后端端口并由 `host` 绑定受限连接器注入，仅向外部独立移动端项目与推送中继授予 `RemoteClient` 或 `RemoteNotifier` 范围。关闭时宿主以免配置纯本机模式运行。
-_Avoid_: 在远程网关内耦合控制面状态，或强制要求纯本机桌面使用者预先配置证书才能启动宿主
+由在 Cargo 依赖图上仅依赖 `contract` 的独立 Crate `remote-gateway` 实现、在宿主内可动态启停的免配证书纯协议网关（默认节点自签 TLS + 配对码内嵌公钥指纹执行 SPKI 固定，承载 WSS 通道与设备 JWS 请求头鉴权的 `/blobs` 流读取，不托管网页静态资源）；由自身定义窄后端端口并由 `host` 绑定受限连接器注入，仅向外部独立移动端项目与推送中继授予 `RemoteClient` 或 `RemoteNotifier` 范围。
+_Avoid_: 在远程网关内耦合控制面状态，或强制要求用户预先申请公网域名 TLS 证书才能开启远程连接
 
 **待关注事项摘要（AttentionDigest）**：
-面向 `AccessScope::RemoteNotifier` 外部推送中继开放的只读 `Watch` 摘要状态，仅包含待审批计数与不透明标识、运行终态通知、控制权接管事件及修订号（不含任何提示词、参数或会话正文），并按各目标设备登记的独立通知加密公钥执行端到端加密后下发，使宿主无需主动外连或保存平台推送令牌。
-_Avoid_: 在通知摘要中携带会话敏感正文，或将未验权的推送通知本身当作客户端操作授权依据
+面向 `AccessScope::RemoteNotifier` 外部推送中继开放的只读 `Watch` 摘要状态，按每台目标设备生成 `{ deviceId, notificationId, urgency, ciphertext }` 信封：外层暴露投递紧急度（`alert` / `silent` / `none`，避免桌面端已处理事项触发手机误震动），内层摘要（不含任何提示词、参数或正文）采用标准 HPKE（RFC 9180，绑定 `(nodeId, deviceId, revision, urgency)` 为 AAD 防篡改与重放）端到端加密下发。
+_Avoid_: 在通知摘要中携带会话敏感正文、无区分触发响铃推送，或将推送通知本身当作客户端操作授权依据
