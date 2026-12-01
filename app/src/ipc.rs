@@ -2103,6 +2103,26 @@ mod tests {
         let traversal = out_dir.join("..").join("escape.sqlite3");
         assert!(backup_snapshot(&address, &traversal).await.is_err());
 
+        #[cfg(windows)]
+        {
+            let j_link = directory.join("junction-parent");
+            let mklink_out = std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(&j_link)
+                .arg(&out_dir)
+                .output()
+                .expect("run mklink /J");
+            assert!(mklink_out.status.success(), "mklink /J failed");
+            assert!(
+                backup_snapshot(&address, &j_link.join("via-junction.sqlite3"))
+                    .await
+                    .is_err()
+            );
+            let _ = std::fs::remove_dir(&j_link);
+        }
+
         // Verify peer owner SID mismatch fails deterministically
         let mismatch_dir = test_directory("backup-mismatch-sid");
         let mismatch_addr = LocalIpcAddress::for_data_directory(&mismatch_dir).expect("addr");

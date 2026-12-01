@@ -58,19 +58,64 @@ struct FakeProtector;
 
 impl SecretProtector for FakeProtector {
     fn protect(&self, plaintext: &[u8], context: &[u8]) -> Result<Vec<u8>, PlatformError> {
+        let len = u32::try_from(context.len())
+            .map_err(|_| PlatformError::Protection("context too large".to_owned()))?;
         let mut out = b"FAKE-BACKUP".to_vec();
+        out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(context);
         out.extend_from_slice(plaintext);
         Ok(out)
     }
 
     fn unprotect(&self, ciphertext: &[u8], context: &[u8]) -> Result<Vec<u8>, PlatformError> {
-        let prefix = [b"FAKE-BACKUP".as_slice(), context].concat();
-        if !ciphertext.starts_with(&prefix) {
+        let header_len = b"FAKE-BACKUP".len() + 4;
+        if ciphertext.len() < header_len || !ciphertext.starts_with(b"FAKE-BACKUP") {
+            return Err(PlatformError::Protection("bad fake header".to_owned()));
+        }
+        let len_bytes: [u8; 4] = ciphertext[b"FAKE-BACKUP".len()..header_len]
+            .try_into()
+            .map_err(|_| PlatformError::Protection("bad context length".to_owned()))?;
+        let expected_len = usize::try_from(u32::from_be_bytes(len_bytes))
+            .map_err(|_| PlatformError::Protection("context length overflow".to_owned()))?;
+        let payload_start = header_len + expected_len;
+        if ciphertext.len() < payload_start || &ciphertext[header_len..payload_start] != context {
             return Err(PlatformError::Protection("bad fake context".to_owned()));
         }
-        Ok(ciphertext[prefix.len()..].to_vec())
+        Ok(ciphertext[payload_start..].to_vec())
     }
+}
+
+fn launch_profile_protection_context(
+    node_id: &str,
+    public_key: &[u8],
+    request_id: &str,
+) -> Vec<u8> {
+    let mut result = b"acp-remote/node-catalog/protected-intent\0".to_vec();
+    result.extend_from_slice(&1_u32.to_be_bytes());
+    for bytes in [node_id.as_bytes(), public_key, request_id.as_bytes()] {
+        let len = u64::try_from(bytes.len()).expect("len");
+        result.extend_from_slice(&len.to_be_bytes());
+        result.extend_from_slice(bytes);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn create_windows_junction(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("run mklink /J");
+    assert!(
+        status.status.success(),
+        "mklink /J failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&status.stdout),
+        String::from_utf8_lossy(&status.stderr)
+    );
 }
 
 struct TestTempArea {
@@ -103,21 +148,16 @@ impl Drop for TestTempArea {
     }
 }
 
-fn make_config(root: &Path) -> (NodeConfig, PathBuf) {
+fn make_config_with_key(root: &Path) -> (NodeConfig, PathBuf, Vec<u8>) {
     let data_dir = root.join("data");
     fs::create_dir_all(&data_dir).expect("data_dir");
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+        .expect("generate self-signed cert");
     let cert_path = root.join("node.crt.pem");
     let key_path = root.join("node.key.pem");
-    fs::write(
-        &cert_path,
-        "-----BEGIN CERTIFICATE-----\nFAKE-CERT\n-----END CERTIFICATE-----\n",
-    )
-    .expect("cert");
-    fs::write(
-        &key_path,
-        "-----BEGIN PRIVATE KEY-----\nBKR_SECRET_TLS_KEY_MATERIAL_DO_NOT_BACKUP\n-----END PRIVATE KEY-----\n",
-    )
-    .expect("tls key");
+    let key_bytes = cert.signing_key.serialize_pem().into_bytes();
+    fs::write(&cert_path, cert.cert.pem()).expect("cert");
+    fs::write(&key_path, &key_bytes).expect("tls key");
     let tc = TranscriptCacheConfig::new(14, 64 * 1024 * 1024).expect("tc config");
     let config = NodeConfig {
         data_dir: data_dir.clone(),
@@ -127,6 +167,11 @@ fn make_config(root: &Path) -> (NodeConfig, PathBuf) {
         tls_key: key_path,
     }
     .with_transcript_cache(tc);
+    (config, data_dir, key_bytes)
+}
+
+fn make_config(root: &Path) -> (NodeConfig, PathBuf) {
+    let (config, data_dir, _) = make_config_with_key(root);
     (config, data_dir)
 }
 
@@ -261,9 +306,10 @@ async fn seed_full_schema17_state(db_path: &Path, node_id: &str, public_key: &[u
         .await
         .expect("product_targets");
 
-    let mut payload_cipher = b"FAKE-BACKUP".to_vec();
-    payload_cipher.extend_from_slice(node_id.as_bytes());
-    payload_cipher.extend_from_slice(public_key);
+    let launch_ctx = launch_profile_protection_context(node_id, public_key, &cat_req_install);
+    let payload_cipher = FakeProtector
+        .protect(b"{\"executable\":\"codex\"}", &launch_ctx)
+        .expect("protect launch profile");
     let payload_digest = Sha256::digest(&payload_cipher).to_vec();
 
     sqlx::query(
@@ -620,7 +666,7 @@ async fn seed_full_schema17_state(db_path: &Path, node_id: &str, public_key: &[u
 #[tokio::test]
 async fn bkr_002_offline_platform_backup_excludes_transcript_cache_and_secrets() {
     let area = TestTempArea::new("002");
-    let (config, data_dir) = make_config(area.path());
+    let (config, data_dir, tls_key_bytes) = make_config_with_key(area.path());
     let protector = FakeProtector;
 
     let storage = Storage::open(&data_dir.join("node.sqlite3"))
@@ -684,10 +730,7 @@ async fn bkr_002_offline_platform_backup_excludes_transcript_cache_and_secrets()
         binary_scan_dir(&backup_dir, b"BKR_EXCLUDED_TRANSCRIPT_9F2A1C"),
         0
     );
-    assert_eq!(
-        binary_scan_dir(&backup_dir, b"BKR_SECRET_TLS_KEY_MATERIAL_DO_NOT_BACKUP"),
-        0
-    );
+    assert_eq!(binary_scan_dir(&backup_dir, &tls_key_bytes), 0);
     assert!(!backup_dir.join("identity.key").exists());
     assert!(!backup_dir.join("transcript-cache.sqlite3").exists());
 
@@ -751,6 +794,44 @@ async fn bkr_003_interrupted_and_tampered_backups_are_rejected() {
     let key_report = verify_backup_dir(&clean_dir).await.expect("verify");
     assert!(!key_report.valid);
     fs::remove_file(clean_dir.join("identity.key")).expect("rm key");
+
+    fs::write(clean_dir.join("transcript-cache.sqlite3"), b"forged-tc").expect("write tc");
+    let tc_report = verify_backup_dir(&clean_dir).await.expect("verify tc");
+    assert!(!tc_report.valid);
+    let tc_restore_err = verify_restore(&clean_dir, &area.path().join("iso-tc"), &[&data_dir])
+        .await
+        .expect_err("prohibited transcript-cache.sqlite3 must reject restore");
+    assert!(matches!(tc_restore_err, BackupError::ProhibitedArtifact(_)));
+    fs::remove_file(clean_dir.join("transcript-cache.sqlite3")).expect("rm tc");
+
+    #[cfg(windows)]
+    {
+        let junction_target = area.path().join("junction-target");
+        fs::create_dir_all(&junction_target).expect("mkdir jtarget");
+        let junction_out = area.path().join("junction-out");
+        create_windows_junction(&junction_out, &junction_target);
+        let junction_backup_err = create_backup(&config, &junction_out, None, None)
+            .await
+            .expect_err("junction output dir must reject backup create");
+        assert!(matches!(
+            junction_backup_err,
+            BackupError::UnsafePath(_) | BackupError::IsolationViolation(_)
+        ));
+        let _ = fs::remove_dir(&junction_out);
+
+        let junction_inside = clean_dir.join("reparse-dir");
+        create_windows_junction(&junction_inside, &junction_target);
+        let j_report = verify_backup_dir(&clean_dir)
+            .await
+            .expect("verify junction");
+        assert!(!j_report.valid);
+        let j_restore_err =
+            verify_restore(&clean_dir, &area.path().join("iso-reparse"), &[&data_dir])
+                .await
+                .expect_err("reparse point inside backup must reject restore");
+        assert!(matches!(j_restore_err, BackupError::UnsafePath(_)));
+        fs::remove_dir(&junction_inside).expect("rm inner junction");
+    }
 
     let orig_cfg = fs::read(clean_dir.join("platform/config-snapshot.json")).expect("read cfg");
     fs::write(clean_dir.join("platform/config-snapshot.json"), b"{}").expect("tamper cfg");
@@ -1036,6 +1117,22 @@ async fn bkr_005_006_isolated_restore_platform_only_and_sr005_declared_native_fa
         .await
         .expect_err("overlapping protected data_dir must fail");
     assert!(matches!(overlap_err, BackupError::IsolationViolation(_)));
+
+    #[cfg(windows)]
+    {
+        let j_target = area.path().join("restore-j-target");
+        fs::create_dir_all(&j_target).expect("mkdir rj");
+        let j_link = area.path().join("restore-j-link");
+        create_windows_junction(&j_link, &j_target);
+        let j_err = verify_restore(&plat_backup, &j_link, &[&data_dir])
+            .await
+            .expect_err("junction restore target must be rejected");
+        assert!(matches!(
+            j_err,
+            BackupError::UnsafePath(_) | BackupError::IsolationViolation(_)
+        ));
+        let _ = fs::remove_dir(&j_link);
+    }
 
     let iso_plat = area.path().join("iso-plat");
     let report = verify_restore(&plat_backup, &iso_plat, &[&data_dir])
@@ -1453,6 +1550,42 @@ async fn bkr_007_008_activation_converges_schema17_and_rejects_old_trust_request
     .await
     .expect("security_audit");
     assert_eq!(activation_audit, 1);
+
+    // Legacy node_launch_profiles.protected_payload must fail-closed under newly activated identity
+    let profile_row = sqlx::query(
+        "SELECT protected_payload, created_by_request_id FROM node_launch_profiles LIMIT 1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("launch profile row");
+    let stored_cipher: Vec<u8> = profile_row
+        .try_get("protected_payload")
+        .expect("protected_payload");
+    let created_req_id: String = profile_row
+        .try_get("created_by_request_id")
+        .expect("created_by_request_id");
+    let new_launch_ctx = launch_profile_protection_context(
+        loaded_identity.node_id(),
+        loaded_identity.public_key(),
+        &created_req_id,
+    );
+    assert!(
+        protector
+            .unprotect(&stored_cipher, &new_launch_ctx)
+            .is_err(),
+        "legacy protected_payload must fail-closed under newly activated node identity"
+    );
+    let old_launch_ctx = launch_profile_protection_context(
+        &orig_node_id,
+        orig_identity.public_key(),
+        &created_req_id,
+    );
+    assert_eq!(
+        protector
+            .unprotect(&stored_cipher, &old_launch_ctx)
+            .expect("legacy payload preserved under orig context"),
+        b"{\"executable\":\"codex\"}"
+    );
 
     schema::validate_connection(&mut conn, SCHEMA_VERSION)
         .await

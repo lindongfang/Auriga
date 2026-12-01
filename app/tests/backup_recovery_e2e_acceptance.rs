@@ -479,12 +479,14 @@ async fn pair_client_e2e(
     }
 }
 
-async fn try_wss_auth(
+type AuthWsStream = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+async fn connect_wss_authenticated(
     roots: Arc<rustls::RootCertStore>,
     port: u16,
     expected_node_pub: &PublicKeySec1,
     client: &PairedClient,
-) -> bool {
+) -> Option<AuthWsStream> {
     let cfg = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -524,43 +526,88 @@ async fn try_wss_auth(
 
     let Ok(Some(Ok(WsMessage::Text(txt)))) = timeout(Duration::from_secs(5), ws.next()).await
     else {
-        return false;
+        return None;
     };
     let msg: serde_json::Value = serde_json::from_str(&txt).expect("parse challenge");
     if msg["type"] != "challenge" {
-        return false;
+        return None;
     }
-    let Some(host_proof) = msg["hostProof"].as_str() else {
-        return false;
-    };
-    let Ok(proof) = verify_auth_host(host_proof, expected_node_pub) else {
-        return false;
-    };
+    let host_proof = msg["hostProof"].as_str()?;
+    let proof = verify_auth_host(host_proof, expected_node_pub).ok()?;
     let signed = sign(
         JwsType::AuthClient,
         &serde_json::to_vec(&proof).expect("proof bytes"),
         &client.signing_key,
     )
     .expect("sign auth proof");
-    if ws
-        .send(WsMessage::Text(
-            serde_json::json!({ "v": 1, "type": "proof", "proof": signed })
-                .to_string()
-                .into(),
-        ))
-        .await
-        .is_err()
-    {
-        return false;
-    }
+    ws.send(WsMessage::Text(
+        serde_json::json!({ "v": 1, "type": "proof", "proof": signed })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .ok()?;
     match timeout(Duration::from_secs(5), ws.next()).await {
         Ok(Some(Ok(WsMessage::Text(resp_txt)))) => {
             let resp: serde_json::Value =
                 serde_json::from_str(&resp_txt).expect("parse auth response");
-            resp["type"] == "authenticated"
+            (resp["type"] == "authenticated").then_some(ws)
         }
-        _ => false,
+        _ => None,
     }
+}
+
+async fn try_wss_auth(
+    roots: Arc<rustls::RootCertStore>,
+    port: u16,
+    expected_node_pub: &PublicKeySec1,
+    client: &PairedClient,
+) -> bool {
+    connect_wss_authenticated(roots, port, expected_node_pub, client)
+        .await
+        .is_some()
+}
+
+async fn send_wss_command(
+    ws: &mut AuthWsStream,
+    request_id: &str,
+    action: &str,
+    payload: serde_json::Value,
+) -> serde_json::Value {
+    ws.send(WsMessage::Text(
+        serde_json::json!({
+            "v": 1,
+            "type": "command",
+            "requestId": request_id,
+            "action": action,
+            "payload": payload,
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .expect("send wss command");
+
+    timeout(Duration::from_secs(10), async {
+        loop {
+            match ws.next().await.expect("ws next").expect("ws msg") {
+                WsMessage::Text(txt) => {
+                    let frame: serde_json::Value =
+                        serde_json::from_str(&txt).expect("parse ws frame");
+                    if frame.get("requestId").and_then(|v| v.as_str()) == Some(request_id) {
+                        return frame;
+                    }
+                }
+                WsMessage::Ping(_)
+                | WsMessage::Pong(_)
+                | WsMessage::Frame(_)
+                | WsMessage::Binary(_) => {}
+                WsMessage::Close(f) => panic!("ws closed unexpectedly during {action}: {f:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {action}"))
 }
 
 async fn read_node_public_key(db_path: &Path) -> PublicKeySec1 {
@@ -669,8 +716,19 @@ async fn bkr_009_real_binary_online_offline_backup_isolated_restore_and_activati
             .restores_chat_history_or_model_context
     );
 
-    // Stop original node and seed pending Schema 17 management fact + take offline backup
+    // Stop original node, wire a controlled fake ACP peer executable + pending management facts, and take offline backup
     stop_daemon(&area.orig_ipc, orig_child).await;
+    let peer_dispatch_log = area.root.join("controlled-peer-dispatch.log");
+    let peer_script = area.root.join("controlled-acp-peer.cmd");
+    fs::write(
+        &peer_script,
+        "@echo off\r\necho DISPATCHED %*>>\"%~dp0controlled-peer-dispatch.log\"\r\nexit /b 0\r\n",
+    )
+    .expect("write controlled fake peer script");
+    let seeded_target_id = EntityId::from_bytes([9; 16]).encode();
+    let seeded_input_reg_id = EntityId::from_bytes([10; 16]).encode();
+    let seeded_approval_reg_id = EntityId::from_bytes([11; 16]).encode();
+    let seeded_body_id = EntityId::from_bytes([12; 16]).encode();
     {
         let opts = SqliteConnectOptions::new()
             .filename(area.orig_data.join("node.sqlite3"))
@@ -681,10 +739,17 @@ async fn bkr_009_real_binary_online_offline_backup_isolated_restore_and_activati
             .connect_with(opts)
             .await
             .expect("open orig db");
+        let ws_id = EntityId::from_bytes([8; 16]).encode();
+        let harness_id = EntityId::from_bytes([31; 16]).encode();
+        let profile_id = EntityId::from_bytes([32; 16]).encode();
+        let cfg_rev = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        let req_install = EntityId::from_bytes([33; 16]).encode();
+        let req_bind = EntityId::from_bytes([34; 16]).encode();
+        let digest_32 = vec![0xAB_u8; 32];
         sqlx::query(
             "INSERT INTO workspaces(workspace_id, canonical_path) VALUES (?, 'D:\\\\E2E\\\\Ws')",
         )
-        .bind(EntityId::from_bytes([8; 16]).encode())
+        .bind(&ws_id)
         .execute(&pool)
         .await
         .expect("insert workspace");
@@ -693,21 +758,88 @@ async fn bkr_009_real_binary_online_offline_backup_isolated_restore_and_activati
             .execute(&pool)
             .await
             .expect("insert source");
-        let tgt_id = EntityId::from_bytes([9; 16]).encode();
-        sqlx::query("INSERT INTO product_targets(target_id, source_id, native_id, workspace_id) VALUES (?, ?, 'e2e-native-sess', ?)")
-            .bind(&tgt_id)
+        sqlx::query(
+            "INSERT INTO harnesses(harness_id, name, executable, arguments_json, config_ref) VALUES (?, 'controlled-peer-harness', ?, '[]', NULL)",
+        )
+        .bind(&harness_id)
+        .bind(peer_script.to_string_lossy().into_owned())
+        .execute(&pool)
+        .await
+        .expect("insert harness");
+        sqlx::query("INSERT INTO product_harness_sources(harness_id, source_id) VALUES (?, ?)")
+            .bind(&harness_id)
             .bind(src_id.encode())
-            .bind(EntityId::from_bytes([8; 16]).encode())
+            .execute(&pool)
+            .await
+            .expect("insert harness source");
+        sqlx::query("INSERT INTO product_targets(target_id, source_id, native_id, workspace_id) VALUES (?, ?, 'e2e-native-sess', ?)")
+            .bind(&seeded_target_id)
+            .bind(src_id.encode())
+            .bind(&ws_id)
             .execute(&pool)
             .await
             .expect("insert target");
+        let mut conn = pool.acquire().await.expect("conn");
+        sqlx::query("PRAGMA defer_foreign_keys = ON")
+            .execute(&mut *conn)
+            .await
+            .expect("defer fk");
+        let mut tx = sqlx::Connection::begin(&mut *conn).await.expect("tx");
+        sqlx::query(
+            "INSERT INTO node_catalog_commands(request_id, actor_id, register_auth_generation, action, state, registered_at_ms, intent_cipher, intent_digest, admission_auth_generation, result_kind, result_id, profile_id, profile_revision, result_at_ms)
+             VALUES (?, ?, 1, 'harness.install', 'committed', 8000, NULL, ?, 1, 'harness', ?, ?, ?, 8001),
+                    (?, ?, 1, 'target.bind', 'committed', 8002, NULL, ?, 1, 'target', ?, ?, ?, 8003)",
+        )
+        .bind(&req_install)
+        .bind(&client_a.client_id)
+        .bind(&digest_32)
+        .bind(&harness_id)
+        .bind(&profile_id)
+        .bind(&cfg_rev)
+        .bind(&req_bind)
+        .bind(&client_a.client_id)
+        .bind(&digest_32)
+        .bind(&seeded_target_id)
+        .bind(&profile_id)
+        .bind(&cfg_rev)
+        .execute(&mut *tx)
+        .await
+        .expect("insert catalog commands");
+        sqlx::query(
+            "INSERT INTO node_launch_profiles(profile_id, revision, harness_id, source_id, payload_format, protected_payload, payload_digest, created_by_request_id, created_at_ms)
+             VALUES (?, ?, ?, ?, 1, X'01020304', ?, ?, 8001)",
+        )
+        .bind(&profile_id)
+        .bind(&cfg_rev)
+        .bind(&harness_id)
+        .bind(src_id.encode())
+        .bind(&digest_32)
+        .bind(&req_install)
+        .execute(&mut *tx)
+        .await
+        .expect("insert launch profile");
+        sqlx::query(
+            "INSERT INTO node_target_launch_selection(target_id, profile_id, profile_revision, workspace_id, launch_path, observed_canonical_path, selected_by_request_id, selected_at_ms)
+             VALUES (?, ?, ?, ?, ?, 'D:\\\\E2E\\\\Ws', ?, 8003)",
+        )
+        .bind(&seeded_target_id)
+        .bind(&profile_id)
+        .bind(&cfg_rev)
+        .bind(&ws_id)
+        .bind(peer_script.to_string_lossy().into_owned())
+        .bind(&req_bind)
+        .execute(&mut *tx)
+        .await
+        .expect("insert launch selection");
+        tx.commit().await.expect("commit profile selection");
+        drop(conn);
         sqlx::query(
             "INSERT INTO node_request_registrations(request_id, intent_version, actor_id, register_auth_generation, action, target_id, item_id, expected_revision, body_digest, registered_at_ms, retired)
              VALUES (?, 1, ?, 1, 'input.submit', ?, NULL, NULL, ?, 9000, 0)",
         )
-        .bind(EntityId::from_bytes([10; 16]).encode())
+        .bind(&seeded_input_reg_id)
         .bind(&client_a.client_id)
-        .bind(&tgt_id)
+        .bind(&seeded_target_id)
         .bind(vec![0xCD_u8; 32])
         .execute(&pool)
         .await
@@ -731,13 +863,14 @@ async fn bkr_009_real_binary_online_offline_backup_isolated_restore_and_activati
     );
     assert_eq!(offline_manifest.source_node.node_id, orig_node_id);
 
+    let tls_key_bytes = fs::read(area.root.join("node.key.pem")).expect("read tls key");
     for bdir in [&online_backup, &offline_backup] {
         let bdir_str = bdir.to_string_lossy().into_owned();
         let report: BackupVerificationReport =
             run_cli_json(&bin, &["backup", "verify", "--backup", &bdir_str, "--json"]);
         assert!(report.valid);
         assert_eq!(binary_scan_dir(bdir, b"BKR_E2E_CACHE_SECRET_5512"), 0);
-        assert_eq!(binary_scan_dir(bdir, b"PRIVATE KEY"), 0);
+        assert_eq!(binary_scan_dir(bdir, &tls_key_bytes), 0);
         assert!(!bdir.join("identity.key").exists());
         assert!(!bdir.join("transcript-cache.sqlite3").exists());
     }
@@ -878,7 +1011,7 @@ async fn bkr_009_real_binary_online_offline_backup_isolated_restore_and_activati
         "revoked legacy Client A must NOT authenticate on activated target"
     );
 
-    // New Client B can pair and authenticate on new node
+    // New Client B can pair, authenticate, observe zeroed SessionControlState, and legacy replays fail with 0 peer dispatches
     let client_b = pair_client_e2e(
         &area.iso_ipc,
         Arc::clone(&area.tls_roots),
@@ -887,16 +1020,77 @@ async fn bkr_009_real_binary_online_offline_backup_isolated_restore_and_activati
         "E2E-Client-B",
     )
     .await;
+    let mut ws_b = connect_wss_authenticated(
+        Arc::clone(&area.tls_roots),
+        area.iso_port,
+        &new_pub,
+        &client_b,
+    )
+    .await
+    .expect("newly paired Client B must authenticate on activated target");
+
+    let inspect_resp = send_wss_command(
+        &mut ws_b,
+        &EntityId::from_bytes([50; 16]).encode(),
+        "session.control.inspect",
+        serde_json::json!({ "targetId": seeded_target_id }),
+    )
+    .await;
+    assert_eq!(inspect_resp["ok"], true, "control inspect: {inspect_resp}");
     assert!(
-        try_wss_auth(
-            Arc::clone(&area.tls_roots),
-            area.iso_port,
-            &new_pub,
-            &client_b
-        )
-        .await,
-        "newly paired Client B must authenticate on activated target"
+        inspect_resp["result"]["controllerClientId"].is_null(),
+        "SessionControlState must start zeroed: {inspect_resp}"
     );
+
+    let replay_approval = send_wss_command(
+        &mut ws_b,
+        &EntityId::from_bytes([51; 16]).encode(),
+        "approval.decide",
+        serde_json::json!({ "approvalRegistrationId": seeded_approval_reg_id }),
+    )
+    .await;
+    assert_eq!(
+        replay_approval["ok"], false,
+        "legacy approval.decide must be rejected: {replay_approval}"
+    );
+
+    let replay_delete = send_wss_command(
+        &mut ws_b,
+        &EntityId::from_bytes([52; 16]).encode(),
+        "session.delete.execute",
+        serde_json::json!({
+            "targetId": seeded_target_id,
+            "scopeTargets": ["e2e-native-sess"],
+            "scopeDigest": "legacy-scope-digest"
+        }),
+    )
+    .await;
+    assert_eq!(
+        replay_delete["ok"], false,
+        "legacy session.delete.execute must be rejected: {replay_delete}"
+    );
+
+    let replay_input = send_wss_command(
+        &mut ws_b,
+        &EntityId::from_bytes([53; 16]).encode(),
+        "input.consume",
+        serde_json::json!({
+            "targetId": seeded_target_id,
+            "registrationId": seeded_input_reg_id,
+            "bodyId": seeded_body_id
+        }),
+    )
+    .await;
+    assert_eq!(
+        replay_input["ok"], false,
+        "retired legacy input.consume must be rejected: {replay_input}"
+    );
+
+    assert!(
+        !peer_dispatch_log.exists(),
+        "controlled ACP peer must receive 0 dispatches after isolated restore & activation"
+    );
+    drop(ws_b);
 
     // Verify retired tombstone persisted on activated node
     {
@@ -953,12 +1147,15 @@ async fn bkr_009_real_binary_online_offline_backup_isolated_restore_and_activati
     if let Some(parent) = evidence_path.parent() {
         fs::create_dir_all(parent).expect("create runs dir");
     }
+    let controlled_dispatches = usize::from(peer_dispatch_log.exists());
+    assert_eq!(controlled_dispatches, 0);
     let summary = serde_json::json!({
         "case": "BKR-009",
         "origNodeId": orig_node_id,
         "newNodeId": act_report.new_node_id,
         "onlineBackupId": online_manifest.backup_id,
         "offlineBackupId": offline_manifest.backup_id,
+        "controlledPeerDispatchCount": controlled_dispatches,
         "activeProcessesAfterStop": job.active_processes(),
         "status": "passed",
     });
