@@ -965,29 +965,32 @@ impl NodeCloseOperation {
             .map(|services| services.configuration.clone());
         #[cfg(not(windows))]
         let ipc_catalog = None;
+        let ipc_storage = lock(&self.resources).storage.clone();
         let ipc_control = control;
         #[cfg(test)]
         let ipc_hooks = self.hooks.ipc.clone();
         let ipc_task = tokio::spawn(async move {
             #[cfg(test)]
-            let result = ipc::serve_development_with_catalog(
+            let result = ipc::serve_development_with_catalog_and_storage(
                 first_pipe,
                 address,
                 ipc_control.clone(),
                 trust,
                 pairing,
                 ipc_catalog,
+                ipc_storage,
                 ipc_hooks,
             )
             .await;
             #[cfg(not(test))]
-            let result = ipc::serve_with_catalog(
+            let result = ipc::serve_with_catalog_and_storage(
                 first_pipe,
                 address,
                 ipc_control.clone(),
                 trust,
                 pairing,
                 ipc_catalog,
+                ipc_storage,
             )
             .await;
             if let Err(error) = &result {

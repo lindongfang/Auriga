@@ -4,6 +4,7 @@
 pub mod access_policy;
 pub mod adapters;
 pub mod application;
+pub mod backup;
 pub mod challenge;
 pub mod claims;
 pub mod config;

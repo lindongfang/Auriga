@@ -679,6 +679,23 @@ impl Storage {
         )
     }
 
+    /// Exports a transactionally consistent standalone SQLite snapshot using `VACUUM INTO`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the destination path cannot be represented as UTF-8, already exists,
+    /// or SQLite cannot complete the consistent snapshot export.
+    pub async fn consistent_snapshot_into(&self, destination: &Path) -> Result<(), StorageError> {
+        let destination_str = destination.to_str().ok_or(StorageError::Lifecycle(
+            "backup destination path must be valid UTF-8",
+        ))?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(destination_str)
+            .execute(&self.inner.pool)
+            .await?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn pool_for_test(&self) -> &SqlitePool {
         &self.inner.pool

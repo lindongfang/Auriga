@@ -401,6 +401,34 @@ pub async fn serve_with_catalog(
     pairing: Arc<PairingService>,
     catalog: Option<Arc<SqliteNodeConfiguration>>,
 ) -> Result<(), AppError> {
+    serve_with_catalog_and_storage(
+        first_instance,
+        address,
+        control,
+        trust,
+        pairing,
+        catalog,
+        None,
+    )
+    .await
+}
+
+/// Runs the owner-only local control channel with catalog configuration and storage access for
+/// online consistent snapshots.
+///
+/// # Errors
+///
+/// Returns an error when the next pipe instance cannot be created or a connection task terminates
+/// unexpectedly.
+pub async fn serve_with_catalog_and_storage(
+    first_instance: NamedPipeServer,
+    address: LocalIpcAddress,
+    control: IpcControl,
+    trust: TrustStore,
+    pairing: Arc<PairingService>,
+    catalog: Option<Arc<SqliteNodeConfiguration>>,
+    backup_storage: Option<Arc<crate::storage::Storage>>,
+) -> Result<(), AppError> {
     serve_inner(
         first_instance,
         address,
@@ -408,6 +436,7 @@ pub async fn serve_with_catalog(
         trust,
         pairing,
         catalog,
+        backup_storage,
         #[cfg(test)]
         None,
     )
@@ -434,6 +463,7 @@ pub(crate) async fn serve_development(
         trust,
         pairing,
         None,
+        None,
         hooks,
     )
     .await
@@ -448,6 +478,30 @@ pub(crate) async fn serve_development_with_catalog(
     catalog: Option<Arc<SqliteNodeConfiguration>>,
     hooks: Option<Arc<IpcDevelopmentHooks>>,
 ) -> Result<(), AppError> {
+    serve_development_with_catalog_and_storage(
+        first_instance,
+        address,
+        control,
+        trust,
+        pairing,
+        catalog,
+        None,
+        hooks,
+    )
+    .await
+}
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_development_with_catalog_and_storage(
+    first_instance: NamedPipeServer,
+    address: LocalIpcAddress,
+    control: IpcControl,
+    trust: TrustStore,
+    pairing: Arc<PairingService>,
+    catalog: Option<Arc<SqliteNodeConfiguration>>,
+    backup_storage: Option<Arc<crate::storage::Storage>>,
+    hooks: Option<Arc<IpcDevelopmentHooks>>,
+) -> Result<(), AppError> {
     serve_inner(
         first_instance,
         address,
@@ -455,10 +509,12 @@ pub(crate) async fn serve_development_with_catalog(
         trust,
         pairing,
         catalog,
+        backup_storage,
         hooks,
     )
     .await
 }
+#[allow(clippy::too_many_arguments)]
 async fn serve_inner(
     first_instance: NamedPipeServer,
     address: LocalIpcAddress,
@@ -466,6 +522,7 @@ async fn serve_inner(
     trust: TrustStore,
     pairing: Arc<PairingService>,
     catalog: Option<Arc<SqliteNodeConfiguration>>,
+    backup_storage: Option<Arc<crate::storage::Storage>>,
     #[cfg(test)] hooks: Option<Arc<IpcDevelopmentHooks>>,
 ) -> Result<(), AppError> {
     let semaphore = Arc::new(Semaphore::new(MAX_IPC_CONNECTIONS));
@@ -521,6 +578,7 @@ async fn serve_inner(
                 let trust = trust.clone();
                 let pairing = pairing.clone();
                 let catalog = catalog.clone();
+                let backup_storage = backup_storage.clone();
                 #[cfg(test)]
                 let child_hooks = hooks.clone();
                 connections.spawn(async move {
@@ -534,6 +592,7 @@ async fn serve_inner(
                         &trust,
                         &pairing,
                         catalog.as_deref(),
+                        backup_storage.as_deref(),
                     )
                     .await;
                 });
@@ -616,6 +675,7 @@ async fn handle_connection(
     trust: &TrustStore,
     pairing: &Arc<PairingService>,
     catalog: Option<&SqliteNodeConfiguration>,
+    backup_storage: Option<&crate::storage::Storage>,
 ) {
     if address.verify_peer(&pipe).is_err() {
         return;
@@ -638,7 +698,7 @@ async fn handle_connection(
         control.spawn_stop_response(pipe, request.request_id).await;
         return;
     } else {
-        let response = process_request(request, control, trust, catalog).await;
+        let response = process_request(request, control, trust, catalog, backup_storage).await;
         write_response(&mut pipe, response).await
     };
     let _ = result;
@@ -649,6 +709,7 @@ async fn process_request(
     control: &IpcControl,
     trust: &TrustStore,
     catalog: Option<&SqliteNodeConfiguration>,
+    backup_storage: Option<&crate::storage::Storage>,
 ) -> IpcResponse {
     if request.v != 1 || !is_request_id(&request.request_id) {
         return IpcResponse::error(request.request_id, "invalid_request");
@@ -781,6 +842,52 @@ async fn process_request(
                     }),
                 ),
                 Err(error) => IpcResponse::error(request.request_id, catalog_failure_code(&error)),
+            }
+        }
+        "backup.snapshot" => {
+            if !control.is_ready() {
+                return IpcResponse::error(request.request_id, "node_stopping");
+            }
+            let Some(storage) = backup_storage else {
+                return IpcResponse::error(request.request_id, "storage_unavailable");
+            };
+            let payload: BackupSnapshotRequest = match serde_json::from_value(
+                request.payload.unwrap_or_else(|| serde_json::json!({})),
+            ) {
+                Ok(payload) => payload,
+                Err(_) => return IpcResponse::error(request.request_id, "invalid_request"),
+            };
+            let dest_path = std::path::Path::new(&payload.destination_path);
+            if !dest_path.is_absolute()
+                || dest_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return IpcResponse::error(request.request_id, "unsafe_destination");
+            }
+            let Some(parent) = dest_path.parent() else {
+                return IpcResponse::error(request.request_id, "unsafe_destination");
+            };
+            if !parent.is_dir()
+                || crate::backup::snapshot::check_no_reparse_ancestors(parent).is_err()
+                || dest_path.exists()
+            {
+                return IpcResponse::error(request.request_id, "unsafe_destination");
+            }
+            match storage.consistent_snapshot_into(dest_path).await {
+                Ok(()) => {
+                    let result = BackupSnapshotResult {
+                        node_id: control.status().node_id,
+                        schema_version: crate::storage::SCHEMA_VERSION,
+                    };
+                    IpcResponse::result(
+                        request.request_id,
+                        serde_json::to_value(result).map_err(|_| {
+                            AppError::Ipc("cannot encode backup snapshot result".to_owned())
+                        }),
+                    )
+                }
+                Err(_) => IpcResponse::error(request.request_id, "snapshot_failed"),
             }
         }
         _ => IpcResponse::error(request.request_id, "invalid_request"),
@@ -1160,6 +1267,39 @@ pub async fn target_register(
 pub async fn catalog_inventory(address: &LocalIpcAddress) -> Result<CatalogInventoryIpc, AppError> {
     let response = request(address, "catalog.inventory", None).await?;
     response.into_result("catalog inventory")
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BackupSnapshotResult {
+    pub node_id: String,
+    pub schema_version: i64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BackupSnapshotRequest {
+    destination_path: String,
+}
+
+/// Requests an online transactionally consistent SQLite snapshot from a running node via the
+/// owner-only local named-pipe channel.
+///
+/// # Errors
+///
+/// Returns an error when the node is unavailable, rejects the destination path, or cannot
+/// complete `VACUUM INTO`.
+pub async fn backup_snapshot(
+    address: &LocalIpcAddress,
+    destination: &std::path::Path,
+) -> Result<BackupSnapshotResult, AppError> {
+    let destination_path = destination
+        .to_str()
+        .ok_or_else(|| AppError::Ipc("snapshot destination path must be valid UTF-8".to_owned()))?
+        .to_owned();
+    let payload = serde_json::json!({ "destinationPath": destination_path });
+    let response = request(address, "backup.snapshot", Some(payload)).await?;
+    response.into_result("backup snapshot")
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1906,5 +2046,79 @@ mod tests {
         let mut over_budget = Cursor::new(vec![b'a'; MAX_IPC_MESSAGE + 1]);
         over_budget.get_mut().push(b'\n');
         assert!(read_frame(&mut over_budget).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn backup_snapshot_succeeds_and_rejects_unsafe_paths_and_foreign_owner_sid() {
+        let directory = test_directory("backup-snapshot");
+        let db_path = directory.join("node.sqlite3");
+        let storage = Arc::new(
+            crate::storage::Storage::open(&db_path)
+                .await
+                .expect("storage"),
+        );
+        let address = LocalIpcAddress::for_data_directory(&directory).expect("address");
+        let first = address.bind_first().expect("first pipe");
+
+        let (control, _) = IpcControl::new("node-abc".to_owned(), "https://localhost".to_owned());
+        let trust = storage.trust_store();
+        let identity = Arc::new(crate::identity::NodeIdentity::for_test([7_u8; 32]));
+        let pairing = Arc::new(
+            PairingService::new(identity, "https://localhost".to_owned(), trust.clone())
+                .expect("pairing"),
+        );
+
+        let foreign_addr = LocalIpcAddress {
+            pipe_name: address.pipe_name.clone(),
+            owner_sid: "S-1-5-21-0-0-0-9999".to_owned(),
+        };
+        let serve_addr = address.clone();
+        let serve_ctrl = control.clone();
+        let serve_storage = Arc::clone(&storage);
+        let server_task = tokio::spawn(async move {
+            serve_with_catalog_and_storage(
+                first,
+                serve_addr,
+                serve_ctrl,
+                trust,
+                pairing,
+                None,
+                Some(serve_storage),
+            )
+            .await
+        });
+
+        let out_dir = test_directory("backup-snapshot-out");
+        let snap_dest = out_dir.join("snap.sqlite3");
+        let res = backup_snapshot(&address, &snap_dest)
+            .await
+            .expect("online backup snapshot succeeds");
+        assert_eq!(res.node_id, "node-abc");
+        assert_eq!(res.schema_version, crate::storage::SCHEMA_VERSION);
+        assert!(snap_dest.is_file());
+
+        // Reject existing destination and path traversal
+        assert!(backup_snapshot(&address, &snap_dest).await.is_err());
+        let traversal = out_dir.join("..").join("escape.sqlite3");
+        assert!(backup_snapshot(&address, &traversal).await.is_err());
+
+        // Verify peer owner SID mismatch fails deterministically
+        let mismatch_dir = test_directory("backup-mismatch-sid");
+        let mismatch_addr = LocalIpcAddress::for_data_directory(&mismatch_dir).expect("addr");
+        let srv = mismatch_addr.bind_first().expect("srv");
+        let _cli = ClientOptions::new()
+            .open(&mismatch_addr.pipe_name)
+            .expect("cli");
+        srv.connect().await.expect("connect");
+        assert!(foreign_addr.verify_peer(&srv).is_err());
+        drop(srv);
+        std::fs::remove_dir(&mismatch_dir).expect("rm mismatch");
+
+        control.request_stop();
+        control.complete(ShutdownResult::Completed);
+        let _ = timeout(Duration::from_secs(3), server_task).await;
+        storage.close().await;
+        let _ = std::fs::remove_dir_all(&out_dir);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

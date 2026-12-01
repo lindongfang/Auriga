@@ -6,6 +6,7 @@ use std::{
 };
 
 use acp_remote::{
+    backup::{self, BackupError, NativeBackupSpec},
     config::NodeConfig,
     error::AppError,
     ipc::{self, LocalIpcAddress},
@@ -53,6 +54,58 @@ enum Command {
     Catalog {
         #[command(subcommand)]
         command: CatalogCommand,
+    },
+    /// Create and verify consistent node backups.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
+    /// Verify and activate isolated backup restores.
+    Restore {
+        #[command(subcommand)]
+        command: RestoreCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BackupCommand {
+    /// Create a consistent backup package into an empty output directory.
+    Create {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long = "native-spec")]
+        native_spec: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a backup package manifest and component digests.
+    Verify {
+        #[arg(long)]
+        backup: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RestoreCommand {
+    /// Verify and restore a backup package into an isolated empty directory.
+    Verify {
+        #[arg(long)]
+        backup: PathBuf,
+        #[arg(long = "target-dir")]
+        target_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explicitly activate a verified isolated restore target with a new node identity.
+    Activate {
+        #[arg(long = "target-dir")]
+        target_dir: PathBuf,
+        #[arg(long = "confirm-new-identity")]
+        confirm_new_identity: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -179,6 +232,34 @@ async fn run(cli: Cli) -> Result<(), CliFailure> {
         },
         Command::Catalog { command } => match command {
             CatalogCommand::List => list_catalog(&cli.config).await.map_err(CliFailure::from),
+        },
+        Command::Backup { command } => match command {
+            BackupCommand::Create {
+                output,
+                native_spec,
+                json,
+            } => run_backup_create(&cli.config, &output, native_spec.as_deref(), json)
+                .await
+                .map_err(CliFailure::from),
+            BackupCommand::Verify { backup, json } => run_backup_verify(&backup, json)
+                .await
+                .map_err(CliFailure::from),
+        },
+        Command::Restore { command } => match command {
+            RestoreCommand::Verify {
+                backup,
+                target_dir,
+                json,
+            } => run_restore_verify(&cli.config, &backup, &target_dir, json)
+                .await
+                .map_err(CliFailure::from),
+            RestoreCommand::Activate {
+                target_dir,
+                confirm_new_identity,
+                json,
+            } => run_restore_activate(&target_dir, confirm_new_identity, json)
+                .await
+                .map_err(CliFailure::from),
         },
     }
 }
@@ -596,6 +677,179 @@ async fn list_catalog(config_path: &Path) -> Result<(), AppError> {
                 .binding
                 .as_ref()
                 .map_or("-", |b| b.profile_id.as_str())
+        );
+    }
+    Ok(())
+}
+
+async fn run_backup_create(
+    config_path: &Path,
+    output: &Path,
+    native_spec_path: Option<&Path>,
+    json: bool,
+) -> Result<(), AppError> {
+    let config = NodeConfig::load(config_path)?;
+    let native_spec = if let Some(spec_path) = native_spec_path {
+        let raw = std::fs::read_to_string(spec_path).map_err(|source| AppError::Io {
+            context: "reading native backup specification",
+            source,
+        })?;
+        let parsed: NativeBackupSpec = serde_json::from_str(&raw).map_err(|source| {
+            AppError::Backup(BackupError::Json {
+                context: "parsing native backup specification",
+                source,
+            })
+        })?;
+        Some(parsed)
+    } else {
+        None
+    };
+
+    let online_address = if config.data_dir.exists() {
+        let addr = LocalIpcAddress::for_data_directory(&config.data_dir)?;
+        if ipc::status(&addr).await.is_ok() {
+            Some(addr)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let manifest = if let Some(addr) = online_address {
+        let mut cb = |dest: &Path| {
+            let addr = addr.clone();
+            let dest = dest.to_path_buf();
+            Box::pin(async move {
+                ipc::backup_snapshot(&addr, &dest)
+                    .await
+                    .map(|_| ())
+                    .map_err(|err| BackupError::Ipc(err.to_string()))
+            })
+                as std::pin::Pin<
+                    Box<dyn std::future::Future<Output = Result<(), BackupError>> + Send>,
+                >
+        };
+        let snapshot_fn: backup::OnlineSnapshotFn<'_> = &mut cb;
+        backup::create_backup(&config, output, native_spec.as_ref(), Some(snapshot_fn)).await?
+    } else {
+        backup::create_backup(&config, output, native_spec.as_ref(), None).await?
+    };
+
+    if json {
+        let text = serde_json::to_string_pretty(&manifest).map_err(|source| {
+            AppError::Backup(BackupError::Json {
+                context: "encoding backup manifest JSON",
+                source,
+            })
+        })?;
+        println!("{text}");
+    } else {
+        println!(
+            "backupId={} completionState={:?} nodeId={} restoresContext={}",
+            manifest.backup_id,
+            manifest.completion_state,
+            manifest.source_node.node_id,
+            manifest
+                .recovery_promise
+                .restores_chat_history_or_model_context
+        );
+    }
+    Ok(())
+}
+
+async fn run_backup_verify(backup_dir: &Path, json: bool) -> Result<(), AppError> {
+    let report = backup::verify_backup_dir(backup_dir).await?;
+    if json {
+        let text = serde_json::to_string_pretty(&report).map_err(|source| {
+            AppError::Backup(BackupError::Json {
+                context: "encoding backup verification JSON",
+                source,
+            })
+        })?;
+        println!("{text}");
+    } else {
+        println!(
+            "backupId={} valid={} completionState={:?} platformConfig={:?} platformManagement={:?} native={:?}",
+            report.backup_id,
+            report.valid,
+            report.completion_state,
+            report.platform_config,
+            report.platform_management,
+            report.native
+        );
+    }
+    if !report.valid {
+        return Err(AppError::Backup(BackupError::CorruptComponent(
+            report
+                .failure_reason
+                .unwrap_or_else(|| "backup verification failed".to_owned()),
+        )));
+    }
+    Ok(())
+}
+
+async fn run_restore_verify(
+    config_path: &Path,
+    backup_dir: &Path,
+    target_dir: &Path,
+    json: bool,
+) -> Result<(), AppError> {
+    let loaded_config = if config_path.is_file() {
+        Some(NodeConfig::load(config_path)?)
+    } else {
+        None
+    };
+    let protected: Vec<&Path> = loaded_config
+        .as_ref()
+        .map(|cfg| vec![cfg.data_dir.as_path()])
+        .unwrap_or_default();
+
+    let report = backup::verify_restore(backup_dir, target_dir, &protected).await?;
+    if json {
+        let text = serde_json::to_string_pretty(&report).map_err(|source| {
+            AppError::Backup(BackupError::Json {
+                context: "encoding restore verification JSON",
+                source,
+            })
+        })?;
+        println!("{text}");
+    } else {
+        println!(
+            "backupId={} overallStatus={:?} activatable={} restoresContext={} targetDir={}",
+            report.backup_id,
+            report.overall_status,
+            report.activatable,
+            report.restores_chat_history_or_model_context,
+            report.target_dir
+        );
+    }
+    Ok(())
+}
+
+async fn run_restore_activate(
+    target_dir: &Path,
+    confirm_new_identity: bool,
+    json: bool,
+) -> Result<(), AppError> {
+    let report =
+        backup::activate_restored_target(target_dir, confirm_new_identity, &DpapiProtector).await?;
+    if json {
+        let text = serde_json::to_string_pretty(&report).map_err(|source| {
+            AppError::Backup(BackupError::Json {
+                context: "encoding restore activation JSON",
+                source,
+            })
+        })?;
+        println!("{text}");
+    } else {
+        println!(
+            "previousNodeId={} newNodeId={} newRequestEpoch={} revokedClients={} retiredInputs={}",
+            report.previous_node_id,
+            report.new_node_id,
+            report.new_request_epoch,
+            report.revoked_client_count,
+            report.retired_input_count
         );
     }
     Ok(())

@@ -16,6 +16,8 @@ pub enum AppError {
     Storage(#[from] StorageError),
     #[error(transparent)]
     Identity(#[from] IdentityError),
+    #[error(transparent)]
+    Backup(#[from] crate::backup::BackupError),
     #[error("data directory is already in use")]
     DataDirectoryBusy,
     #[error("data directory contains an unsafe entry for a managed private file")]

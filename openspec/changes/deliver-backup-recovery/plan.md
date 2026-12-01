@@ -48,7 +48,7 @@
 | `PV1` | 仓库根：`node testing/suites/verify-suite.mjs --change deliver-backup-recovery` 及 `npm run check:spec` | 全部规划文档、四列 `100%` 场景映射（`BKR-001`–`BKR-009`）、工作包绑定与相对链接合法性全部通过 |
 | `PV2` | 仓库根：`npm run check` 与 `npm run build:rust` | `BKR-001` 通过：`check:spec`、`check:web`、`check:rust`（`fmt` + `clippy -D warnings` + 全部 Rust 目标测试）及完整 `acp-remote.exe` 构建退出码 `0` |
 | `PV3` | 仓库根：`cargo test --manifest-path app/Cargo.toml --locked --lib backup:: -- --test-threads=1` | `BKR-002`–`BKR-008` 全部单元与协议/事务收敛测试通过 |
-| `PV4` | 仓库根：`cargo test --manifest-path app/Cargo.toml --locked --test backup_recovery_e2e_acceptance -- --test-threads=1 --nocapture` 与 `git diff --check` | `BKR-009` 真实 `acp-remote.exe` 在线/离线备份、隔离恢复校验、显式启用新节点启动及原节点无损重启闭环通过，且 Job Object `ActiveProcesses == 0`、零私钥/快照泄漏 |
+| `PV4` | 仓库根：`cargo test --manifest-path app/Cargo.toml --locked --test backup_recovery_e2e_acceptance -- --ignored --test-threads=1 --nocapture` 与 `git diff --check` | `BKR-009` 真实 `acp-remote.exe` 在线/离线备份、隔离恢复校验、显式启用新节点启动及原节点无损重启闭环通过，且 Job Object `ActiveProcesses == 0`、零私钥/快照泄漏 |
 
 ## Code Review
 

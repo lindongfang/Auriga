@@ -305,6 +305,19 @@ async fn version(connection: &mut SqliteConnection) -> Result<i64, StorageError>
         .fetch_one(connection)
         .await?)
 }
+
+/// Validates an open SQLite connection (with `PRAGMA foreign_keys = ON`) against the expected
+/// control-plane schema version.
+///
+/// # Errors
+///
+/// Returns `StorageError` when schema definitions, foreign keys, or record invariants fail.
+pub async fn validate_connection(
+    connection: &mut SqliteConnection,
+    current: i64,
+) -> Result<(), StorageError> {
+    validate(connection, current).await
+}
 pub(super) async fn validate(
     connection: &mut SqliteConnection,
     current: i64,

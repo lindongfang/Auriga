@@ -82,6 +82,56 @@ impl NodeIdentity {
     }
 }
 
+pub(crate) fn generate_new_identity() -> Result<NodeIdentity, IdentityError> {
+    generate_identity()
+}
+
+pub(crate) fn stage_protected_private_key(
+    final_path: &Path,
+    identity: &NodeIdentity,
+    protector: &dyn SecretProtector,
+) -> Result<std::path::PathBuf, IdentityError> {
+    let mut plaintext = Zeroizing::new(Vec::with_capacity(KEY_MAGIC.len() + 32));
+    plaintext.extend_from_slice(KEY_MAGIC);
+    plaintext.extend_from_slice(&identity.signing_key.to_bytes());
+    let ciphertext = protector
+        .protect(plaintext.as_slice(), KEY_CONTEXT)
+        .map_err(IdentityError::Platform)?;
+
+    let nonce = random::hex(8)?;
+    let temporary_path = final_path.with_extension(format!("tmp-{nonce}"));
+    let mut temporary = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary_path)
+        .map_err(|source| IdentityError::Io {
+            context: "creating the staged node identity",
+            source,
+        })?;
+    if let Err(error) = crate::platform::protect_private_file(&temporary_path) {
+        drop(temporary);
+        let _ = std::fs::remove_file(&temporary_path);
+        return Err(IdentityError::Platform(error));
+    }
+    if let Err(source) = temporary
+        .write_all(&ciphertext)
+        .and_then(|()| temporary.sync_all())
+    {
+        drop(temporary);
+        let _ = std::fs::remove_file(&temporary_path);
+        return Err(IdentityError::Io {
+            context: "writing the staged node identity",
+            source,
+        });
+    }
+    drop(temporary);
+    Ok(temporary_path)
+}
+
+pub(crate) fn node_meta_for(identity: &NodeIdentity) -> NodeMeta {
+    meta_for(identity)
+}
+
 /// Loads the node identity or creates one only when no identity history exists.
 ///
 /// # Errors
