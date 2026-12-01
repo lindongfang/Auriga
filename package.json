@@ -34,5 +34,8 @@
     "ajv-formats": "^3.0.1",
     "husky": "^9.1.7",
     "yaml": "2.9.1"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   }
 }
