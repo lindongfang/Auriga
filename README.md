@@ -1,20 +1,20 @@
 # Auriga
 
-**Auriga**（CLI 命令：`auri`）是面向个人使用的单节点 Harness 控制面平台，围绕用户控制的本机节点统一管理会话、执行、单会话写控制权、严格权限审批、结构化历史展示快照、审计与一致性备份。
+**Auriga**（CLI 命令：`auri`）是面向个人使用的跨平台（**Windows、macOS、Linux**）单节点 Harness 控制面平台，围绕用户控制的本机节点统一管理会话、执行、单会话写控制权、严格权限审批、结构化历史展示快照、审计与一致性备份。
 
-Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client Protocol）是 Auriga 与这些程序交互的标准协议，重点支持 Codex 与 Pi。系统采用 **Tauri v2 原生桌面宿主 + 单一响应式共享通信入口 + SolidJS（TypeScript）同核异构双端 + 热插拔同源 Web** 架构：
+Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client Protocol）是 Auriga 与这些程序交互的标准协议，重点支持 Codex 与 Pi。系统采用 **跨平台单一 Rust 原生宿主 + 单一响应式共享通信入口 + Tauri v2 桌面工作台（SolidJS + TypeScript，支持进程内宿主与本机附着双模式）+ 热插拔纯协议远程网关** 架构（移动端 App 与推送服务在独立外部项目通过公开客户端协议接入，本仓库不内置网页伴侣端）：
 
-- **系统总体架构与通信模型**：[Auriga 总体系统架构](docs/architecture/overview.md)
-- **前端同核异构与跨端样式防线**：[前端与跨端样式架构](docs/architecture/frontend-and-styling.md)
-- **存量能力同步与里程碑排期**：[能力地图与同步路线图](docs/architecture/capability-map.md)
+- **系统总体架构与对外协议边界**：[Auriga 总体系统架构](docs/architecture/overview.md)
+- **桌面前端与跨 WebView 样式防线**：[桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)
+- **能力映射与三阶段演进路线图**：[能力地图与同步路线图](docs/architecture/capability-map.md)
 
 ## 当前状态
 
-`main` 分支已完成 **Auriga 新一代模块化工作区骨架与架构规范基线（Stage 0）** 初始化：
+`main` 分支已完成 **Stage 0 工作区初始骨架与三平台架构规范基线**：
 
-- **Rust 工作区（6 Crates）**：已建立 [crates/contract](crates/contract/Cargo.toml)、[crates/harness-driver](crates/harness-driver/Cargo.toml)、[crates/transcript](crates/transcript/Cargo.toml)、[crates/control-plane](crates/control-plane/Cargo.toml)、[crates/remote-gateway](crates/remote-gateway/Cargo.toml) 与 [crates/host](crates/host/Cargo.toml)（含 `auri` CLI 二进制入口），由 Cargo 依赖图保持单向模块依赖。`remote-gateway` 在 Cargo 依赖层级仅依赖 `contract`，在编译器层面物理隔离 `control-plane` 与本机 Owner 权限面（由 `owner_isolation` 门禁测试守护）；`control-plane` 已落定单一共享通信入口连接授权边界（`ConnectionGrant`）、会话接入统一事件定序器（`SessionEventSequencer`）与 `CapabilityToken` 不可伪造/不可复制 `compile_fail` 文档测试，具体传输与持久化存储流程随 Milestone 1–2 迁入。
-- **前端工作区（5 Packages/Apps）**：已建立 [clients/packages/contract-client](clients/packages/contract-client/package.json)、[clients/packages/ui-theme](clients/packages/ui-theme/package.json)（五道跨端 WebView 样式防线与三层语义 Token）、[clients/packages/timeline-kit](clients/packages/timeline-kit/package.json) 以及桌面端 [clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json) 与轻量同源伴侣端 [clients/apps/remote-companion](clients/apps/remote-companion/package.json) 边界骨架。
-- **存量能力同步计划**：上一代单包节点与同源 Web 的完整已验收实现封存于 `v2` 分支；后续将按 [能力地图与同步路线图](docs/architecture/capability-map.md) 的四个里程碑，通过标准 OpenSpec 流程逐步提纯迁入新架构各模块并归档至 `openspec/specs/`。
+- **Rust 工作区（Stage 0 初始 6 Crates 类型骨架）**：已建立 [crates/contract](crates/contract/Cargo.toml)、[crates/harness-driver](crates/harness-driver/Cargo.toml)、[crates/transcript](crates/transcript/Cargo.toml)、[crates/control-plane](crates/control-plane/Cargo.toml)、[crates/remote-gateway](crates/remote-gateway/Cargo.toml) 与 [crates/host](crates/host/Cargo.toml)（含 `auri` CLI 空入口）。当前仅完成编译期模块依赖方向、`ConnectionGrant` / `SessionEventSequencer` / `CapabilityToken` 类型骨架（含 `compile_fail` 文档测试）与 `remote-gateway` 直接依赖隔离检查；**三平台系统原语（`crates/platform`）、独立协议网关（`crates/gateway`）、真实网络/本机传输及双轨 SQLite 存储尚未实现**，随 Milestone 1–2 落地。
+- **前端工作区（桌面工作台骨架）**：已建立 [clients/packages/contract-client](clients/packages/contract-client/package.json)、[clients/packages/ui-theme](clients/packages/ui-theme/package.json)（五道跨桌面 WebView 样式防线与三层语义 Token）、[clients/packages/timeline-kit](clients/packages/timeline-kit/package.json) 与桌面端 [clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json) 初始类型骨架（[clients/apps/remote-companion](clients/apps/remote-companion/package.json) 为架构收敛前的遗留空占位包，随 Milestone 3 移除）。
+- **演进排期**：上一代单平台实现封存于 `v2` 分支；后续按 [能力地图与同步路线图](docs/architecture/capability-map.md) 的三个里程碑，通过标准 OpenSpec 流程逐步实现并独立验收归档至 `openspec/specs/`。
 
 ## 开始参与
 
@@ -36,27 +36,27 @@ npm run check
 也可按模块单独执行：
 
 - `npm run check:spec`：OpenSpec 规范、文档相对链接与套件结构校验
-- `npm run check:web`：`clients/` 全工作区 TypeScript Project References 编译检查、单元测试、安全边界源码扫描（原始 HTML 注入、远程端零 Tauri 依赖、工作区依赖方向）与 Rust/TS 契约一致性检查
+- `npm run check:web`：`clients/` 全工作区 TypeScript Project References 编译检查、单元测试、安全边界源码扫描与 Rust/TS 契约一致性检查
 - `npm run check:rust`：Rust 全工作区 `rustfmt`、`clippy -D warnings`、单元测试与文档测试（含能力令牌与连接授权 `compile_fail` 边界及远程网关依赖隔离检查）
 - `npm run build:rust`：编译 `host` 与 `auri` CLI 二进制
 
 查看当前 `auri` CLI 骨架入口帮助与版本：
 
-```powershell
+```sh
 cargo run -p host --bin auri -- --help
 cargo run -p host --bin auri -- --version
 ```
 
-依赖准入原则与底层平台安全边界见 [依赖与安全边界说明](docs/implementation/dependencies.md)。
+依赖准入原则与跨平台底层安全边界见 [依赖与安全边界说明](docs/implementation/dependencies.md)。
 
 ## 仓库导航
 
 | 位置 | 用途 |
 |---|---|
-| [Cargo.toml](Cargo.toml) / `crates/` | Rust 工作区：契约真源、ACP 沙箱驱动、独立展示快照库、核心控制面、热插拔远程网关及 `host`（含 `auri` CLI） |
-| [clients/](clients/package.json) | 前端同核异构工作区：跨端通信内核、样式 Token 底座、共享原子卡片库及桌面/同源双应用 |
-| [docs/architecture/](docs/architecture/overview.md) | [总体系统架构](docs/architecture/overview.md)、[前端与跨端样式架构](docs/architecture/frontend-and-styling.md) 与 [能力地图](docs/architecture/capability-map.md) |
-| [docs/implementation/](docs/implementation/dependencies.md) | 跨端依赖合规、许可证与平台底层安全边界说明 |
+| [Cargo.toml](Cargo.toml) / `crates/` | Rust 工作区：契约真源、ACP 驱动、独立展示快照库、核心控制面、纯协议远程网关及 `host`（含 `auri` CLI） |
+| [clients/](clients/package.json) | 桌面前端工作区：纯协议传输内核、跨桌面 WebView 样式底座、安全消息原语库与 Tauri 桌面工作台 |
+| [docs/architecture/](docs/architecture/overview.md) | [总体系统架构](docs/architecture/overview.md)、[桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md) 与 [能力地图](docs/architecture/capability-map.md) |
+| [docs/implementation/](docs/implementation/dependencies.md) | 依赖合规、许可证与三平台底层安全边界说明 |
 | [docs/hard-rules.md](docs/hard-rules.md) | 从踩坑观察池晋升的强制研发与审查硬规则 |
 | [docs/pitfalls.md](docs/pitfalls.md) | 研发与验收复盘踩坑观察池（含 `v2` 阶段实战沉淀） |
 | [openspec/config.yaml](openspec/config.yaml) | OpenSpec 变更流程、门禁与产物规则（含 `schemas/`、`role/` 与 [领域术语表](openspec/GLOSSARY.md)） |

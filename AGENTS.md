@@ -13,21 +13,21 @@
 ## 2. 开始工作与设计依据
 
 - 修改前检查 Git 状态、实际文件、相关代码和测试，识别并保护用户尚未提交的修改。
-- 总体系统方向与 Rust 模块边界见 [Auriga 总体系统架构](docs/architecture/overview.md)，前端同核异构与跨端样式规范见 [前端与跨端样式架构](docs/architecture/frontend-and-styling.md)，从 `v2` 分支向新架构同步与演进排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
+- 总体系统方向、三平台宿主边界与对外客户端协议见 [Auriga 总体系统架构](docs/architecture/overview.md)，桌面前端与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)，能力归属与三阶段演进排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
 - 用户已明确确认的任务要求优先。文档之间出现冲突时，先查明各自负责的范围和明确的取代关系；无法判断时指出具体冲突，不自行混合两种语义。
 - 产品行为、安全边界或数据权威需要改变时，明确说明影响并请求确认。已获授权范围内的实现细节自主决定，不反复请求许可。
-- 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前 `crates/*` Rust 工作区 / `@app/*` 前端工作区新架构审查模块边界、事务归属、依赖、安全与测试，不得将旧单包耦合或手写 DOM 约束原样带入。
+- 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前跨平台（Windows / macOS / Linux）`crates/*` Rust 工作区与 `@app/*` 桌面前端工作区审查模块边界、事务归属、平台抽象、依赖、安全与测试，不得将旧 Windows 单包强耦合或内置同源网页假设原样带入。
 
 ## 3. 实现与安全
 
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
-- 严格维护 Rust 6-Crate 单向依赖与 ACID 事务边界（`control.db` 归属 `control-plane`，`transcript.db` 归属 `transcript`），桌面 IPC、本机 Owner Named Pipe 与远程同源 WSS 三条接入路径统一走 `control-plane::gateway` 单一共享通信入口并在连接握手时授予权限范围（`AccessScope`），关键写接口通过 `trust` 模块签发的编译期能力令牌（`CapabilityToken`）验权；远程同源 Web 网关独立为 `remote-gateway` Crate，在 Cargo 依赖图上仅允许依赖 `contract`，严禁依赖控制面、宿主、驱动或快照库（由该 Crate 的依赖隔离门禁测试守护）。
+- 严格维护 Rust 工作区单向依赖与 ACID 事务边界（`control.db` 归属 `control-plane`，`transcript.db` 归属 `transcript`，三平台系统调用集中于 `platform`，下行 `harness-driver` 不反向依赖上行 `contract`）：桌面进程内通道、本机 Owner 通道与远程纯协议 WSS 统一经共享协议网关完成首帧 `Hello` 版本握手并授予权限范围（`AccessScope`：含 `LocalOwner`、`RemoteClient`、`RemoteNotifier`），能力令牌（`CapabilityToken`）仅允许由 `trust` 模块内部签发，会话写入在 `SessionActor` 串行化点原子复核 `controlEpoch`；远程网关 `remote-gateway` 在依赖图上仅允许依赖 `contract`（不托管静态网页，由自身定义窄后端端口并由 `host` 绑定受限连接器注入）。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
-- 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；涉及 Windows 子进程时绑定作业对象并验证完整进程树归零。
-- 前端统一采用严格模式 TypeScript 与 SolidJS（引入视图运行时阶段强制启用 `eslint-plugin-solid` 拦截解构 `props` 等误用），遵守 `@app/ui-theme` 五道跨端 WebView 样式防线；严禁使用 `innerHTML` 渲染任何不可信会话或工具输出，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
-- 密钥、凭据和敏感正文不得泄漏到日志、错误或测试快照；使用经过审查的密码学协议和实现。
-- 新增依赖前检查必要性、维护状态、许可证、平台支持和安全风险，同步维护 [依赖与安全边界说明](docs/implementation/dependencies.md) 并纳入锁文件。
+- 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；外部子进程严禁经 Shell 字符串拼接拉起，并按平台标准轻量原语绑定和回收受管进程组（Windows 绑定 Job Object，macOS 与 Linux 绑定标准 Unix 独立进程组 `-pgid`）。
+- 桌面前端统一采用严格模式 TypeScript 与 SolidJS（引入视图运行时阶段强制启用 `eslint-plugin-solid` 拦截解构 `props` 与 `innerHTML` 等误用），遵守 `@app/ui-theme` 五道跨桌面 WebView（Blink + WebKit）样式防线；严禁使用 `innerHTML` 渲染任何不可信会话或工具输出，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
+- 密钥、凭据和敏感正文不得泄漏到日志、错误、通知摘要（`AttentionDigest`）或测试快照；使用经过审查的密码学协议和实现。
+- 新增依赖前检查必要性、维护状态、许可证、三平台支持和安全风险，同步维护 [依赖与安全边界说明](docs/implementation/dependencies.md) 并纳入锁文件。
 - 不删除用户实际数据库、原生会话、密钥、本机配置或被忽略的私人文件，除非任务明确授权。已有技能与工具资源（`.agents/`）不作无关修改。
 
 ## 4. 流程与文档维护
@@ -42,7 +42,7 @@
 ## 5. 验证与交付
 
 - 检查命令从 README 和项目实际配置确定；按改动范围运行适用检查，并准确说明覆盖范围。
-- 引入产品实现时，同步建立真实编译、测试、协议合同和跨内核（Chromium + WebKit）前端检查。静态检查通过不能代替产品功能验收。
+- 引入产品实现时，同步建立真实编译、三平台测试、协议合同和跨内核（Chromium + WebKit）桌面前端检查。静态检查通过不能代替产品功能验收。
 - 安全、供应链、真实 Harness 和独立验收分别记录证据；未执行或环境受限时如实说明，不能用自测代签独立审查。
 - 完成后检查实际差异及格式，不混入临时文件或无关修改。交付说明包含改动、验证和实质性限制。
 - 用户明确授权实施某变更且工作区无无关未提交修改时，允许在该本地功能分支按 OpenSpec 门禁节点创建常规 commit；其他情况未获要求不提交，任何时候未获明确要求不推送、变基/改写历史、修改文件执行位、触碰用户无关修改或发布。

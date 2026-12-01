@@ -1,18 +1,18 @@
 # 依赖选型、许可证与底层安全边界
 
-本文记录 **Auriga** 在 Rust 工作区与前端工作区的依赖准入原则、当前骨架基线已锁定的工程依赖，以及后续各里程碑迁入能力时必须遵守的底层安全边界。精确版本号统一以根 [Cargo.toml](../../Cargo.toml)（及 `Cargo.lock`）、[clients/package.json](../../clients/package.json)（及 `clients/package-lock.json`）和根 [package.json](../../package.json)（及 `package-lock.json`）为唯一权威，不在本文重复抄写版本号。
+本文记录 **Auriga** 在 Rust 工作区与前端工作区的依赖准入原则、当前骨架基线已锁定的工程依赖，以及后续各里程碑迁入能力时必须遵守的跨平台底层安全边界。精确版本号统一以根 [Cargo.toml](../../Cargo.toml)（及 `Cargo.lock`）、[clients/package.json](../../clients/package.json)（及 `clients/package-lock.json`）和根 [package.json](../../package.json)（及 `package-lock.json`）为唯一权威，不在本文重复抄写版本号。
 
 ## 1. 依赖准入原则
 
 - **最小必要与锁文件固化**：仅在标准库或现有已审计库无法可靠满足时引入第三方依赖；所有 Rust 与前端依赖必须固定于锁文件并通过漏洞审计（`npm audit` / 供应链检查）。
-- **密码学与 TLS 严禁自研**：后续迁入网络与身份模块时，继续固定采用 RustCrypto `p256`、`sha2`、`zeroize` 与 `rustls`（显式选用 `ring` provider，关闭 `aws-lc-rs` 与 OpenSSL），不手写椭圆曲线或随机数算法。
-- **平台 `unsafe` 集中隔离**：Windows 专用调用（`windows-sys`）严格限制在受控平台封装模块内，启用 `unsafe_op_in_unsafe_fn = "deny"`，所有系统句柄、Token 与 DPAPI 缓冲区必须具备 RAII 确定性清理与清零路径。
-- **Tauri 插件极简克制**：桌面端接入 Tauri v2 时，仅引入核心运行时框架包，不向 WebView 挂载开放任意命令执行（`plugin-shell`）或宽泛文件系统读写的社区插件；系统原生目录选择等能力优先在 Rust 宿主内通过已审计的原生接口受控封装。
+- **密码学与 TLS 严禁自研**：后续迁入网络与身份模块时，固定采用 RustCrypto `p256`、`sha2`、`zeroize` 与 `rustls`（显式选用 `ring` provider，关闭 `aws-lc-rs` 与 OpenSSL），不手写椭圆曲线、AEAD 或随机数算法。
+- **三平台系统调用与 `unsafe` 集中隔离**：Windows（`windows-sys`）、macOS 与 Linux 的底层系统调用统一收口于 `crates/platform`（Milestone 1 新建），全工作区启用 `unsafe_op_in_unsafe_fn = "deny"`，所有系统句柄、进程组描述符与密钥材料缓冲区必须具备 RAII 确定性清理与清零路径。
+- **Tauri 插件极简克制**：桌面端接入 Tauri v2 时，仅引入核心运行时框架包，不向 WebView 挂载开放任意命令执行（`plugin-shell`）或宽泛文件系统读写的社区插件；系统原生目录选择与自定义协议流读取统一在 Rust 宿主内受控封装。
 
 ## 2. 当前基线已启用工程依赖（Stage 0 工作区骨架）
 
 ### 2.1 Rust 工作区
-当前 6 个工作区 Crate（`contract`、`harness-driver`、`transcript`、`control-plane`、`remote-gateway`、`host`）仅使用 Rust 标准库完成编译期模块依赖图、能力令牌边界与 `auri` CLI 入口骨架锁死，第三方运行时依赖数为 **0**；后续随 Milestone 1–4 实施按需逐批准入并同步更新本文列表。
+当前 Stage 0 的 6 个初始工作区 Crate（`contract`、`harness-driver`、`transcript`、`control-plane`、`remote-gateway`、`host`）仅使用 Rust 标准库定义模块依赖图、类型边界与 `auri` CLI 空入口，第三方运行时依赖数为 **0**；后续随 Milestone 1–3 实施按需逐批准入并同步更新本文列表。
 
 ### 2.2 前端与仓库工程开发依赖
 
@@ -23,14 +23,15 @@
 
 ## 3. 预设准入的技术栈边界（随里程碑落地时纳入）
 
-- **契约导出（Milestone 2）**：`specta`（MIT），仅用于从 `contract` 导出 TypeScript 类型定义。
-- **前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 等响应式误用）、`@kobalte/core`（MIT，跨 WebView 无样式可访问性弹出层/选择器原语）。`@app/remote-companion` 严禁依赖 `@tauri-apps/*`。
-- **桌面宿主容器（Milestone 4）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `host` 与 `@app/desktop-workbench` 使用。
+- **契约导出（Milestone 2）**：`specta`（MIT），用于从 `contract` 单一真源自动生成版本化 TypeScript 类型定义与对外协议结构。
+- **桌面前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 与 `innerHTML` 等误用）、`@kobalte/core`（MIT，跨桌面 WebView 无样式可访问性弹出层/选择器原语）。`@app/contract-client` 严禁依赖 `@tauri-apps/*` 或浏览器 DOM。
+- **跨平台桌面宿主容器（Milestone 3）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `host` 与 `@app/desktop-workbench` 使用。
 
-## 4. 迁入底层模块时必须保持的平台安全不变量
+## 4. 迁入底层模块时必须保持的跨平台安全不变量
 
-从 `v2` 分支向新架构迁入底层实现时，以下经真实验收确立的安全边界不得退化：
+向新架构迁入或新建底层实现时，以下跨平台安全边界不得退化：
 
-1. **DPAPI 当前用户范围隔离**：节点私钥独立存储并使用 `CryptProtectData` / `CryptUnprotectData` 当前用户范围与 `CRYPTPROTECT_UI_FORBIDDEN`，严禁设置 `CRYPTPROTECT_LOCAL_MACHINE` 或回退明文。
-2. **Windows Job Object 进程树归零**：子进程无 Shell 直接调用 `CreateProcessW`，以 `CREATE_SUSPENDED` 挂起绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 后恢复运行，句柄继承仅限显式 `stdio` 白名单，停机以作业对象活动进程计数归零为完成判据。
-3. **双轨 SQLite 确定性停机**：数据库关闭请求与后台工作线程物理 `join` 分离跟踪，宿主进程在确认全部数据库工作线程退出前不得提前释放运行时或目录独占锁。
+1. **三平台节点私钥保管与无头降级约束**：节点私钥在 Windows 使用当前用户范围 DPAPI（`CRYPTPROTECT_UI_FORBIDDEN`，严禁 `CRYPTPROTECT_LOCAL_MACHINE`），在 macOS 使用 Keychain，在 Linux 使用 Secret Service；当 Linux 无头环境不存在系统密钥环时**默认拒绝启动**，仅允许显式指定权限为 `0600` 且属主为当前用户的密钥文件时放行，并在节点运行状态中明确标记降级保护。
+2. **本机 Owner 通道对端身份核验**：Windows Named Pipe 强制核验对端当前用户 SID；macOS Unix Domain Socket 置于 `0700` 目录并核验 `LOCAL_PEERCRED` / `getpeereid`；Linux Unix Domain Socket 置于 `$XDG_RUNTIME_DIR` 并核验 `SO_PEERCRED`。
+3. **无 Shell 拉起与标准轻量进程组回收**：外部 Harness 严禁经 Shell 字符串拼接拉起，句柄继承仅限显式 `stdio` 白名单；Windows 挂起绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 作业对象，macOS 与 Linux 启动时绑定标准 Unix 独立进程组（`process_group(0)`），关闭时先走 ACP 协议优雅停止，超时按作业对象或 `-pgid`（`SIGTERM` → `SIGKILL`）回收受管进程组。
+4. **双轨 SQLite 确定性停机与崩溃缺口检测**：数据库关闭请求与后台工作线程物理 `join` 分离跟踪；`transcript.db` 维护脏打开标记并在工作线程正常排空后清除（异常崩溃重启视为写入缺口推进 `generation`），宿主在确认全部数据库线程退出前不得释放目录文件锁。
