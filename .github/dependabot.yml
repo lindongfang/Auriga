@@ -95,8 +95,9 @@ updates:
     # `ERESOLVE` 退出，`tsc` 与单测根本没执行（#76 的失败形状）。
     # `package.json` 里的范围号挡不住 Dependabot：默认 `versioning-strategy: auto` 允许它改写范围本身
     # （`b34ad17` 中 dependabot[bot] 把 `"typescript": "~6.0.3"` 改成了 `"~7.0.2"`），所以这道边界
-    # 只能设在 `ignore` 里。`react` / `react-dom` 挡 minor 同理：SDK 57 的期望版本是 `19.2.3`，
-    # 而 `19.3.0` 是 minor，能过门禁却不在 SDK 57 的期望集合内。
+    # 只能设在 `ignore` 里。`react` / `react-dom` / `react-test-renderer` 挡 minor 同理：
+    # SDK 57 的期望版本是 `19.2.3`，而 `19.3.0` 是 minor，不在 SDK 57 的期望集合内，
+    # 且 `react-test-renderer` 必须与 `react` 保持同一 minor 版本，否则触发 `npm ci` `ERESOLVE`。
     # 维护责任：本清单不随依赖自动扩展——将来若把 expo 家族的包（如 `expo-linking`、
     # `@expo/metro-runtime`）新增为 `clients/app/package.json` 的**直接依赖**，必须同步在上面补一条
     # 它的 major 规则，否则跨 SDK 的提议会从新包重新出现。
@@ -114,6 +115,8 @@ updates:
       - dependency-name: "react"
         update-types: ["version-update:semver-minor"]
       - dependency-name: "react-dom"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "react-test-renderer"
         update-types: ["version-update:semver-minor"]
     groups:
       # 与根条目同理：minor/patch 合并成一个 PR；major 不分组，需逐个读迁移说明。
