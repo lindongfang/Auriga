@@ -29,7 +29,7 @@
 
 ## 3. 预设准入的技术栈边界（随里程碑落地时纳入）
 
-- **契约导出（已于 Stage 0 落地）**：`ts-rs` 生成 TypeScript 类型（见 2.1）；对外 JSON Schema 随 Milestone 4 协议探针宿主按需补充，届时再评估 `schemars` 等依赖。
+- **契约导出（已于 Stage 0 落地）**：`ts-rs` 生成 TypeScript 类型（见 2.1）；对外 JSON Schema 随 Milestone 5 协议探针宿主按需补充，届时再评估 `schemars` 等依赖。
 - **桌面前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 与 `innerHTML` 等误用）、`@kobalte/core`（MIT，跨桌面 WebView 无样式可访问性弹出层/选择器原语）。前端工作区固定保持 `@app/contract-client`（`lib: ["ES2023"]`，严禁依赖 `@tauri-apps/*` 或浏览器 DOM）与 `@app/desktop-workbench` 两个包。
 - **跨平台桌面宿主容器（Milestone 3）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `host` 与 `@app/desktop-workbench` 使用。
 

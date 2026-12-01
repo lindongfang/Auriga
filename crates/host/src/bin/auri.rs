@@ -15,6 +15,8 @@ enum CliAction {
     MissingCommand,
     /// 已规划但尚未从 `v2` 分支迁入实现的子命令。
     UnimplementedSubcommand(String),
+    /// 不属于管理与应急命令组的未知命令（CLI 不提供会话交互）。
+    UnknownCommand(String),
     /// 未知选项。
     UnknownFlag(String),
 }
@@ -33,11 +35,11 @@ where
     match first.as_str() {
         "-V" | "--version" | "version" => CliAction::PrintVersion,
         "-h" | "--help" | "help" => CliAction::PrintHelp,
-        "daemon" | "status" | "stop" | "device" | "backup" => {
+        "daemon" | "status" | "stop" | "device" | "remote" | "backup" | "doctor" => {
             CliAction::UnimplementedSubcommand(first.clone())
         }
         other if other.starts_with('-') => CliAction::UnknownFlag(other.to_owned()),
-        other => CliAction::UnimplementedSubcommand(other.to_owned()),
+        other => CliAction::UnknownCommand(other.to_owned()),
     }
 }
 
@@ -47,12 +49,14 @@ fn help_text() -> String {
          Auriga — 面向个人使用的跨平台单节点 Harness 控制面（桌面工作台 + 本机 Owner 通道 + 免配证书纯协议远程网关）\n\n\
          用法:\n  \
            {CLI_NAME} [选项] <命令>\n\n\
-         规划命令组（随里程碑落地）:\n  \
+         规划命令组（仅限管理与应急，随里程碑落地；会话交互请使用桌面工作台或已配对远程客户端）:\n  \
            daemon    启动无头守护宿主（默认读取 {DEFAULT_CONFIG_FILE}）\n  \
            status    通过本机 Owner 通道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
            stop      请求运行中宿主按确定性顺序收敛子进程组与双轨存储后退出\n  \
            device    本机配对发起、配对 SPKI 指纹审批（含客户端与推送中继）、受信设备查看与应急撤销\n  \
-           backup    控制面与原生数据分组件一致性备份及隔离恢复校验\n\n\
+           remote    远程网关开启、关闭与状态查看（支撑无图形界面服务器部署）\n  \
+           backup    控制面与原生数据分组件一致性备份及隔离恢复校验\n  \
+           doctor    本机环境与宿主运行状态诊断\n\n\
          选项:\n  \
            -h, --help       显示帮助信息\n  \
            -V, --version    显示版本信息",
@@ -76,6 +80,12 @@ fn main() -> ExitCode {
         }
         CliAction::UnknownFlag(flag) => {
             eprintln!("{CLI_NAME}: 未知选项 '{flag}'（使用 '{CLI_NAME} --help' 查看用法）");
+            ExitCode::from(2)
+        }
+        CliAction::UnknownCommand(cmd) => {
+            eprintln!(
+                "{CLI_NAME}: 未知命令 '{cmd}'。{CLI_NAME} 只提供管理与应急命令，会话交互请使用桌面工作台或已配对远程客户端（使用 '{CLI_NAME} --help' 查看用法）。"
+            );
             ExitCode::from(2)
         }
         CliAction::UnimplementedSubcommand(cmd) => {
@@ -110,5 +120,22 @@ mod tests {
             parse_args(["--unknown"]),
             CliAction::UnknownFlag("--unknown".to_owned())
         );
+    }
+
+    #[test]
+    fn exposes_only_management_and_emergency_command_groups() {
+        for cmd in [
+            "daemon", "status", "stop", "device", "remote", "backup", "doctor",
+        ] {
+            assert_eq!(
+                parse_args([cmd]),
+                CliAction::UnimplementedSubcommand(cmd.to_owned())
+            );
+        }
+        // 会话交互不属于 CLI 职责（ADR-0004），按未知命令拒绝。
+        for cmd in ["session", "prompt", "approve"] {
+            assert_eq!(parse_args([cmd]), CliAction::UnknownCommand(cmd.to_owned()));
+        }
+        assert!(help_text().contains("仅限管理与应急"));
     }
 }

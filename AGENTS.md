@@ -21,7 +21,7 @@
 ## 3. 实现与安全
 
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
-- 严格维护 Rust 单向依赖与双轨存储边界（应用数据目录 `control.db` 归属 `control-plane`，系统缓存目录 `transcript.db` 归属 `transcript`，三平台系统调用集中于 `platform`，下行 `harness-driver` 不反向依赖上行 `contract`）：进程内通道、短路径本机 Owner 通道与免配证书远程 WSS 统一经 `control-plane::gateway` 完成首帧 `Hello` 版本握手并授予权限范围（`AccessScope`：含 `LocalOwner`、`RemoteClient`、`RemoteNotifier`），能力令牌（`CapabilityToken`）通过 `pub(in crate::trust)` 严格限定仅由 `trust` 子模块签发，整棵主子会话树共享唯一 `SessionActor` 并在此串行化点原子复核 `controlEpoch`；远程网关 `remote-gateway` 在依赖图上仅允许依赖 `contract`（不托管静态网页，由自身定义窄后端端口并由 `host` 绑定控制面唯一准入闸门 `trust::TrustGate` 注入；远程权限范围只取自信任账本配对登记，不取自 `Hello` 自报）。
+- 严格维护 Rust 单向依赖与双轨存储边界（应用数据目录 `control.db` 归属 `control-plane`，系统缓存目录 `transcript.db` 归属 `transcript`，三平台系统调用集中于 `platform`，下行 `harness-driver` 不反向依赖上行 `contract`）：进程内通道、短路径本机 Owner 通道与免配证书远程 WSS 统一经 `control-plane::gateway` 完成首帧 `Hello` 版本握手并授予权限范围（`AccessScope`：含 `LocalOwner`、`LocalAdmin`、`RemoteClient`、`RemoteNotifier`），能力令牌（`CapabilityToken`）通过 `pub(in crate::trust)` 严格限定仅由 `trust` 子模块签发，整棵主子会话树共享唯一 `SessionActor` 并在此串行化点原子复核 `controlEpoch`；远程网关 `remote-gateway` 在依赖图上仅允许依赖 `contract`（不托管静态网页，由自身定义窄后端端口并由 `host` 绑定控制面唯一准入闸门 `trust::TrustGate` 注入；远程权限范围只取自信任账本配对登记，不取自 `Hello` 自报）。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
 - 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；外部子进程严禁经 Shell 字符串拼接拉起，并按平台标准轻量原语绑定和回收受管进程组（Windows 绑定 Job Object，macOS 与 Linux 绑定标准 Unix 独立进程组 `-pgid`）。

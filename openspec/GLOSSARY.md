@@ -45,7 +45,7 @@ _Avoid_: 将展示快照库混放于需同步备份的核心数据目录，或�
 _Avoid_: 将单会话控制权接管混称为设备配对授权，或误作平台对外部 CLI 会话的纳管
 
 **能力凭证令牌（CapabilityToken）**：
-控制面 `trust` 模块通过 `pub(in crate::trust)` 编译器隐私边界内部唯一签发的不可伪造、不可复制类型凭证（如 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`），同 Crate 内的 `gateway` 子模块与外部 Crate 均无法自行铸造，配合连接握手绑定的权限范围（`AccessScope`：含 `LocalOwner`、`RemoteClient` 及只读提醒范围 `RemoteNotifier`）强制约束业务接口调用资格。
+控制面 `trust` 模块通过 `pub(in crate::trust)` 编译器隐私边界内部唯一签发的不可伪造、不可复制类型凭证（如 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`），同 Crate 内的 `gateway` 子模块与外部 Crate 均无法自行铸造，配合连接握手绑定的权限范围（`AccessScope`：含桌面工作台完整本机范围 `LocalOwner`、CLI 管理与应急范围 `LocalAdmin`、`RemoteClient` 及只读提醒范围 `RemoteNotifier`）强制约束业务接口调用资格。
 _Avoid_: 在协议分发层自行铸造令牌、跨模块传递裸字符串客户端 ID 代替权限核验，或绕开共享通信层另建旁路直调
 
 **响应式通信三原语（Command / Watch / CursorStream）**：
