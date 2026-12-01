@@ -54,7 +54,7 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | 独立只读 `reviewer` | 需求依据、Schema 17 表收敛完整度、展示快照与私钥零混入、原生静止守卫与 `tests.md` 断言有效性 | `verify-suite.mjs --change deliver-backup-recovery` 与 `npm run check:spec` 通过且无阻断问题 | pending | 待规划基线提交后由独立 `reviewer` 一次性合审 |
+| 编码前门禁 | 独立只读 `reviewer` (`a85013e0-a0c1-49a0-acaa-eaf4ff88a2a5`) | 需求依据、Schema 17 表收敛完整度、展示快照与私钥零混入、原生静止守卫与 `tests.md` 断言有效性 | `verify-suite.mjs --change deliver-backup-recovery` 与 `npm run check:spec` 通过且无阻断问题 | passed | 规划基线 commit `8210724b2953f4485f02cc905de6eb0b79b71512` 经独立只读 `reviewer`（`a85013e0`）一次性合审无阻断签发 `passed`（4 条非阻断实现建议已纳入 `design.md` §4 与 `WP1`–`WP3` 落实） |
 | 集成交付门禁 | 独立 `reviewer` 与独立 `tester` | 受测集成 commit `git diff`、Rust 零 `unwrap`/`expect`、私钥与正文零泄漏、隔离启用安全边界、Job Object 清理、Red Check 与 E2E 断言真实性 | 独立 `tester` 与 `reviewer` 双通过且全部阻断问题在新 commit 复查闭环 | pending | 待 `WP4` 锁定干净 `<tested-sha>` 后并行启动 |
 
 ## Main E2E
