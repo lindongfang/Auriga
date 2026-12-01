@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/auriga-contract",
+    "crates/auriga-harness-driver",
+    "crates/auriga-transcript",
+    "crates/auriga-control-plane",
+    "crates/auriga-host",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+auriga-contract = { path = "crates/auriga-contract" }
+auriga-harness-driver = { path = "crates/auriga-harness-driver" }
+auriga-transcript = { path = "crates/auriga-transcript" }
+auriga-control-plane = { path = "crates/auriga-control-plane" }
+auriga-host = { path = "crates/auriga-host" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+nursery = "warn"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

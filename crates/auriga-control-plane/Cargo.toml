@@ -1,0 +1,15 @@
+[package]
+name = "auriga-control-plane"
+description = "Auriga 核心控制面 (control.db ACID 事务边界：信任、会话中枢、治理) 与响应式共享通信引擎"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+auriga-contract.workspace = true
+auriga-harness-driver.workspace = true
+auriga-transcript.workspace = true
+
+[lints]
+workspace = true

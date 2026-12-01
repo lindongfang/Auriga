@@ -1,70 +1,46 @@
-# 能力地图与变更依赖
+# 能力地图与 `v2 -> main` 同步演进路线图
 
-产品总体行为以 [总体架构](overview.md) 与 [openspec/specs/](../../openspec/specs/) 长期规格为权威，本文维护各变更的能力归属、依赖关系与交付状态。
+本文维护 **Auriga** 在 `main` 分支的能力模块归属、从存量 `v2` 分支提纯同步既有已验证能力的映射关系，以及四阶段交付里程碑。产品总体架构以 [Auriga 总体系统架构](overview.md) 为准，前端架构见 [前端与跨端样式架构](frontend-and-styling.md)；已在新架构闭环验收的能力以 `openspec/specs/` 为唯一权威。
 
-接入范围聚焦为 Codex（通用闭环首验已归档）与 Pi（无版本绑定兼容性验证已归档）；DeepSeek Harness、ZCode 以及 OMP（Oh My Pi）均暂不适配，对应变更已移除。
+## 1. 基线状态说明
 
-`deliver-session-capacity` 已完成全部 20/20 任务并按 RB-001 双层 L6 闭环边界（真实 Codex 宿主与 68 分钟物理单调时钟层 + 50 会话控制面全量闭环与活动保护状态机层）于 2026-11-19 归档，相关长期规格已同步至 [session-resource-policy](../../openspec/specs/session-resource-policy/spec.md) 与 [harness-management](../../openspec/specs/harness-management/spec.md)，最终工程与验收结果见 [归档计划](../../openspec/changes/archive/2026-11-19-deliver-session-capacity/plan.md)。
+- **存量参考基线（`v2` 分支）**：已完整封存上一代单包节点与手写 DOM 同源 Web 的全部源码、10 项已归档变更记录及对应真实验收证据（涵盖 Windows 节点接入与设备信任、Codex 与 Pi 会话闭环、50 容量与 30 分钟空闲回收、单会话 `controlEpoch` 控制权接管、10 GiB 持久化展示快照库、轮次历史分页、子 Agent 父步骤内展开、外部原生会话显式纳管、三态原生会话删除清理及分组件一致性备份恢复）。
+- **新架构净室基线（当前 `main` 分支）**：已完成 `auriga-*` Rust 5-Crate 工作区、`@auriga/*` 前端 5-Package 工作区骨架、`auri` CLI 入口基线及全套架构与工程规范初始化。尚未迁入的业务能力不在 `openspec/specs/` 预填伪装为已落地能力，后续按下方里程碑通过标准 OpenSpec 变更逐批提纯迁入并独立验收归档。
 
-## 已交付与当前规划
+## 2. 存量能力向新架构模块的映射矩阵
 
-- [establish-node-access](../../openspec/changes/archive/2026-10-30-establish-node-access/proposal.md) 已归档，节点与客户端信任规格及 33 例验收有效。
-- [deliver-codex-session-loop](../../openspec/changes/archive/2026-11-16-deliver-codex-session-loop/proposal.md) 已归档，通用会话闭环、共享队列、严格审批及 ACP 重放/当前连接视图规格已同步至 `openspec/specs/`。
-- [deliver-session-capacity](../../openspec/changes/archive/2026-11-19-deliver-session-capacity/proposal.md) 已归档，50 主会话名额、30 分钟无活动自动回收请求、已知活动保护与管理账本协调规格已同步至 `openspec/specs/`。
-- [deliver-session-control-takeover](../../openspec/changes/archive/2026-11-20-deliver-session-control-takeover/proposal.md) 已归档，单主会话客户端独占控制权接管（`controlEpoch`）、只读观察隔离与释放/重启自动归零规格已同步至 `openspec/specs/`。
-- [deliver-session-transcript-cache](../../openspec/changes/archive/2026-11-20-deliver-session-transcript-cache/proposal.md) 已归档，节点物理隔离持久化展示快照库（30 天滑动保留 + 10 GiB 上限）、冷会话首屏秒开快照与后台单飞标准重放、及 `resume_only`/`pure_memory` 混合自适应恢复规格已同步至 `openspec/specs/`。
-- [deliver-history-navigation](../../openspec/changes/archive/2026-11-21-deliver-history-navigation/proposal.md) 已通过独立验收，于 2026-11-21 归档。
-- [deliver-agent-session-tree](../../openspec/changes/archive/2026-11-22-deliver-agent-session-tree/proposal.md) 已通过独立验收，于 2026-11-22 归档，原生子 Agent 身份、父步骤内正序分页展开与根控制权继承规格已同步至 `openspec/specs/`。
-- [deliver-native-session-import](../../openspec/changes/archive/2026-11-24-deliver-native-session-import/proposal.md) 已通过独立验收，于 2026-11-24 归档，外部原生会话显式平台纳管、范围内唯一执行绑定、原生恢复与展示快照同步、外部占用及失败四步回滚规格已同步至 `openspec/specs/`。
-- [integrate-pi-harness](../../openspec/changes/archive/2026-11-29-integrate-pi-harness/proposal.md) 已通过独立验收，于 2026-11-29 归档，Pi 无版本绑定配置边界、隔离兼容性证据与组件能力分层规格已同步至 `openspec/specs/pi-harness-compatibility/spec.md`。
-- [deliver-session-data-lifecycle](../../openspec/changes/archive/2026-12-01-deliver-session-data-lifecycle/proposal.md) 已通过独立验收与复核，于 2026-12-01 归档，三态原生删除、单会话控制权冻结保护、同步快照擦除与 WAL 检查点清理、显式刷新淘汰、最小不含正文删除审计、Schema 16→17 增量表及安全元数据墓碑清理规格与测试集已同步至 [session-data-lifecycle](../../openspec/specs/session-data-lifecycle/spec.md) 与 [测试集](../../testing/suites/session-data-lifecycle/tests.md)。
-- 当前其余尚未开工的远期变更在 `.openspec.yaml` 中标记 `x-deferred: true`，按轻量化规则仅维护需求与设计层（`proposal.md`、`specs/`、`design.md`），待正式开工时再移除 `x-deferred: true` 并基于当时真实代码树生成 `tests.md`、`plan.md` 与 `tasks.md`，不提前预生成或跨变更陪跑重审。
-
-## 能力归属与阶段职责
-
-| Change | 能力路径 | 核心职责 | 集成依据 |
+| 存量能力域（`v2` 参考来源） | 核心业务不变量（迁入时保持不变） | 新后端归属 Crate / 子模块 | 新前端归属包 / 应用 |
 |---|---|---|---|
-| [deliver-codex-session-loop（已归档）](../../openspec/changes/archive/2026-11-16-deliver-codex-session-loop/proposal.md) | harness-management、workspace-registration、session-execution、permission-approvals、structured-history、native-session-recovery、management-audit、acp-platform-constraints | 共享队列、额外限制核对、执行、严格审批及基础原生发现/读取；内容缓存与管理事务边界 | 已归档节点接入 |
-| [deliver-session-capacity（已归档）](../../openspec/changes/archive/2026-11-19-deliver-session-capacity/proposal.md) | session-resource-policy、harness-management | 50 主会话名额、30 分钟无活动回收请求、已知活动保护与管理账本协调 | 通用资源所有权和活动判断端口 |
-| [deliver-session-control-takeover（已归档）](../../openspec/changes/archive/2026-11-20-deliver-session-control-takeover/proposal.md) | session-control-takeover（并修订 session-execution、permission-approvals） | 按主会话根树的单客户端顶号式显式接管（`controlEpoch`）、其余受信设备会话内只读观察及随会话释放自动归零 | 已归档客户端信任、会话闭环与主树资源生命周期 |
-| [deliver-session-transcript-cache（已归档）](../../openspec/changes/archive/2026-11-20-deliver-session-transcript-cache/proposal.md) | session-transcript-cache（并修订 structured-history、native-session-recovery、session-resource-policy） | 物理隔离的持久化结构化展示快照库（默认 30 天滑动保留 + 10 GiB 上限）、冷会话首屏秒开快照结合后台自动拉取补齐外部更新（满额优雅降级）及混合自适应恢复 | 通用闭环历史视图、原生恢复及 50 名额资源边界 |
-| [integrate-pi-harness（已归档）](../../openspec/changes/archive/2026-11-29-integrate-pi-harness/proposal.md) | pi-harness-compatibility | Pi（不绑定本机版本）与候选外部 ACP 服务端的配置及独立兼容性实证 | 通用闭环实际合同 |
-| [deliver-history-navigation（已归档）](../../openspec/changes/archive/2026-11-21-deliver-history-navigation/proposal.md) | history-navigation | 在标准重放视图与本地有效展示快照上按轮次分页及衔接实时内容，支持缓存外重新定位 | 通用重放、持久化展示快照库及可证明轮次 |
-| [deliver-agent-session-tree（已归档）](../../openspec/changes/archive/2026-11-22-deliver-agent-session-tree/proposal.md) | agent-session-tree | 读取原生身份、父子关系与子历史，在父步骤内展开并正序分页，支持受管展示快照复用 | 历史导航、展示快照库及主树控制/容量规则 |
-| [deliver-native-session-import（已归档）](../../openspec/changes/archive/2026-11-24-deliver-native-session-import/proposal.md) | native-session-import | 外部原生会话显式平台纳管、唯一执行归属与重新校验，不导入私有历史文件 | 基础原生身份/加载端口、容量及客户端控制权接管 |
-| [deliver-session-data-lifecycle（已归档）](../../openspec/changes/archive/2026-12-01-deliver-session-data-lifecycle/proposal.md) | session-data-lifecycle | 固定范围原生删除、同步擦除目标展示快照、最小审计及平台自有缓存/到期管理元数据安全清理 | 唯一执行归属、会话控制权、资源释放及原生删除证据 |
-| [deliver-backup-recovery（已归档）](../../openspec/changes/archive/2026-12-01-deliver-backup-recovery/proposal.md) | backup-recovery | 平台管理数据与原生数据分组件一致性备份及隔离新目标恢复校验（显式排除展示快照库） | 最终管理数据合同与原生一致性备份能力 |
+| **节点身份、本机管道与设备信任**<br/>（`node-access` / `client-trust`） | 数据目录独占锁、当前用户 DPAPI 私钥、Owner-only Named Pipe SID 校验、配对码与 P-256 JWS 认证、设备撤销即时断连 | `auriga-control-plane::trust`<br/>`auriga-host`（管道、托盘、热插拔 TLS） | `desktop-workbench`（配对指纹弹窗、远程开关）<br/>`remote-companion`（WebCrypto 保险库与配对页） |
+| **标准 ACP 驱动与进程树沙箱**<br/>（`acp-platform-constraints` / `harness-management` / `pi-harness-compatibility`） | 无 Shell 直接拉起、`CREATE_SUSPENDED` 绑定 Windows Job Object 整树归零、ACP v1/v2 最高共同版本协商、原始 JSON 与未知扩展保真、Codex 与 Pi 无版本锁定兼容 | `auriga-harness-driver`<br/>`auriga-control-plane::session_hub` | `desktop-workbench`（Harness 与工作区配置管理） |
+| **会话执行、共享队列与严格审批**<br/>（`workspace-registration` / `session-execution` / `permission-approvals`） | 3 槽位共享队列、请求幂等去重、前台取消与空闲取消区分、审批唯一裁决落库后交付、异常中断不盲目重发 | `auriga-control-plane::session_hub` | `timeline-kit`（审批卡片）<br/>双端应用（队列与输入交互） |
+| **单会话控制权接管**<br/>（`session-control-takeover`） | 按根主会话维护单调递增 `controlEpoch`、单客户端独占写与顶号平滑移交待决审批、其余客户端只读观察、释放或重启归零 | `auriga-control-plane::trust`<br/>`auriga-control-plane::gateway`（`Watch` 推送） | `contract-client`<br/>双端应用（三态控制权横幅与写门禁） |
+| **展示快照库、历史分页与子 Agent 树**<br/>（`structured-history` / `session-transcript-cache` / `history-navigation` / `agent-session-tree`） | 物理隔离 10 GiB / 30 天滑动快照库、冷会话首屏秒开 + 后台单飞重放校准、父倒序/子正序默认 10 轮分页、跨页子身份种子保留、大块 `Blob` 旁路读取 | `auriga-transcript`<br/>`auriga-host`（`auriga-blob://` 与 `/blobs`） | `timeline-kit`（结构化条目与子步骤展开卡片） |
+| **容量治理、外部纳管、删除生命周期与备份恢复**<br/>（`session-resource-policy` / `native-session-import` / `session-data-lifecycle` / `backup-recovery`） | 50 主会话名额与 30 分钟空闲回收、只读浏览与显式 `session.import` 分离及四步回滚、三态原生删除与快照同步擦除、最小不含正文审计、排除快照库的一致性备份与隔离恢复 | `auriga-control-plane::session_hub`<br/>`auriga-control-plane::ops` | `desktop-workbench`（全量纳管、删除审计、备份恢复向导）<br/>`remote-companion`（轻量容量释放与基础会话管理） |
 
-基础会话列表、按标识读取和外部会话浏览由 `structured-history` 在通用闭环提供；跨回收/重启的受管展示快照与混合自适应恢复由 `session-transcript-cache` 提供；单会话多设备写控制互斥由 `session-control-takeover` 提供；分页属于 `history-navigation`，原生父子关系展示属于 `agent-session-tree`，外部原生会话平台纳管属于 `native-session-import`，各自保留单一权威定义。
-
-## 依赖关系
+## 3. 四阶段演进里程碑与依赖关系
 
 ```mermaid
 flowchart TD
-  A["已归档节点接入"] --> B["通用闭环及基础原生读取（已归档）"]
-  B --> G["容量与安全资源回收（已归档）"]
-  B --> K["单会话客户端控制权接管"]
-  G --> K
-  B --> L["混合自适应历史与展示快照库"]
-  G --> L
-  B --> D["Pi接入与兼容验收"]
-  L --> C["历史分页与实时衔接"]
-  C --> F["原生子身份与父步骤展开"]
-  K --> H["外部原生会话显式纳管"]
-  L --> H
-  G --> H
-  H --> I["原生删除及自有缓存清理"]
-  K --> I
-  L --> I
-  I --> J["管理数据及原生分组件备份"]
+  M0["Stage 0（已完成）：Auriga 净室工作区骨架与架构规范基线"] --> M1["Milestone 1：底层沙箱驱动与双轨存储引擎同步"]
+  M1 --> M2["Milestone 2：核心控制面业务与响应式共享通信中枢"]
+  M2 --> M3["Milestone 3：跨端样式底座、原子卡片与同源 Web 伴侣端闭环"]
+  M2 --> M4["Milestone 4：Tauri v2 桌面托盘宿主与多栏工作台闭环"]
+  M3 --> M4
 ```
 
-箭头描述通用能力的集成前置，不限制提前探测和独立设计。控制权接管、展示快照库、子树与外部会话纳管按各接入已满足的能力独立交付，各款缺失或未执行如实记录为 `not-run`。
+### Milestone 1：底层沙箱驱动与双轨存储引擎同步
+- **范围**：从 `v2` 提纯迁入 Windows 平台安全原语（目录锁、DPAPI、Job Object、Named Pipe）、ACP v1/v2 原始 JSON 保真协议栈至 `auriga-harness-driver`，迁入展示快照库与轮次分页索引至 `auriga-transcript`，建立 `control.db` 生命周期监督底座。
+- **判据**：真实管道与子进程树归零测试、ACP v1/v2 协议合同测试及双轨 SQLite 并发/关闭收敛测试全部通过。
 
-## 横切边界
+### Milestone 2：核心控制面业务与响应式共享通信中枢
+- **范围**：在 `auriga-control-plane` 闭环 `trust`（`CapabilityToken` 鉴权与 `controlEpoch`）、`session_hub`（50 容量、队列、执行、审批、纳管）与 `ops`（删除清理、审计、备份恢复）；落地 `auriga-contract` 自动 TS 类型导出、`Command / Watch / CursorStream`（含远程弱网自适应帧合并）及 `auriga` CLI 无头守护与热插拔 HTTPS/WSS 网关。
+- **判据**：通过 CLI 与协议探针完成 Codex / Pi 会话闭环、容量回收、删除清理与备份恢复端到端验证。
 
-- **协议与重放准入**：运行时每次连接优先协商最高共同可用 ACP 版本并绑定当前能力；无标准重放的 Harness 可按实际能力接入，结合展示快照库保留平台已观测历史并如实标记外部变更/不可恢复边界，不开发厂商私有文件读取器。
-- **三层权限与控制分离**：节点级设备信任（`client-trust`）、平台对外部原生会话的执行纳管（`native-session-import`）与客户端级单主会话控制权接管（`session-control-takeover`）严格正交。同一时刻单主会话至多 1 台受信设备持有写控制权，其余受信设备保持只读观察；控制权仅驻留活跃运行期，随会话释放或重启自动归零。
-- **身份与环境**：原生身份按“显式接入来源 + 原生会话 ID”协调（术语定义见 [领域术语表](../../openspec/GLOSSARY.md)），默认继承节点环境并允许配置显式覆盖，不新增厂商白名单或环境指纹门禁。
-- **首屏快照秒开、后台自动同步与资源管理**：打开未加载会话命中有效展示快照库时首屏立即零等待返回（满额降级或无重放兜底时不消耗 50 主会话名额、不刷新 30 分钟空闲计时）；若对端支持标准重放，节点同时在后台按容量规则自动拉取一次最新原生历史补齐外部新增内容（重放后无运行任务时仍属可安全淘汰空闲候选，且无实质内容变更时不虚刷快照 30 天保留期）。
-- **双轨存储隔离**：客户端身份、请求去重、执行归属、严格审批裁决与最小审计由核心控制面 SQLite 可靠保存；UI 结构化展示快照由物理隔离的展示快照库（默认 30 天滑动有效期 + 10 GiB 总容量上限）独立维护，快照 I/O 异常绝不阻塞核心安全裁决，且绝不拼回文本充当模型上下文。
+### Milestone 3：跨端样式底座、原子卡片与同源 Web 伴侣端闭环
+- **范围**：在 `clients/` 引入 SolidJS（TypeScript）、`@kobalte/core` 与 `eslint-plugin-solid`，完整实现 `@auriga/contract-client`、`@auriga/ui-theme`、`@auriga/timeline-kit` 及 `@auriga/remote-companion`，编译内嵌至 `auriga-host`。
+- **判据**：通过 Playwright `chromium` + `webkit` 双内核布局门禁、WebCrypto JWS 互操作及远程配对、看流、接管、审批完整 E2E 验收。
+
+### Milestone 4：Tauri v2 桌面托盘宿主与多栏工作台闭环
+- **范围**：在 `auriga-host` 接入 Tauri v2（系统托盘、关窗 `destroy()` 销毁 `WebView2`、`auriga-blob://` 零拷贝流协议、本机免证书直接启动），交付 `@auriga/desktop-workbench` 多栏控制台与本机 Owner 管控中心（可视化配对指纹批准、Tailscale/TLS 远程热开关、原生文件夹选择、备份向导）。
+- **判据**：完成桌面端免证书冷启动、关窗渲染进程归零、远程网关动态热启停以及“桌面端 + 同源移动 Web”双端 `controlEpoch` 接管与真实 Codex / Pi 联合验收。

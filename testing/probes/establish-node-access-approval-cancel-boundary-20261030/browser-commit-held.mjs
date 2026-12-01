@@ -1,2 +1,0 @@
-import fs from 'node:fs/promises';import {state} from './browser-state.mjs';
-const t=await taskSpace(14),p=t.page('p1');await p.waitForFunction(()=>window.__approvalLoss?.dropped===1,undefined,{timeout:10000});const result=await state(p);if(result.status!=='pending_confirmation'||result.clientId!==null||!result.loss.verified)throw Error('browser pending/null-ID precondition failed');await fs.writeFile('D:/Project/acp-remote/.tmp/approval-cancel-boundary-20261030/evidence/browser-committed-held.json',JSON.stringify(result,null,2));console.log(result);

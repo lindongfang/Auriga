@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   product:
-    name: 节点接入构建与检查
+    name: Auriga 工作区构建与检查
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -21,21 +21,21 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            clients/web/package-lock.json
+            clients/package-lock.json
       - name: 读取 Rust 工具链
         run: rustup show active-toolchain
       - run: npm ci
-      - run: npm ci --prefix clients/web
-      - name: Rust 与 Web 格式、静态、测试和构建
+      - run: npm ci --prefix clients
+      - name: Rust 与前端工作区格式、静态、测试和构建
         run: |
           . ./testing/ci/windows-owner.ps1
           npm run check
       - name: 全特性 Rust Clippy 门禁
-        run: cargo clippy --manifest-path app/Cargo.toml --all-targets --all-features --locked -- -D warnings
-      - name: 开发与 Web 依赖审计
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: 开发与前端工作区依赖审计
         run: |
           npm audit --audit-level=high
-          npm --prefix clients/web audit --audit-level=high
+          npm --prefix clients audit --audit-level=high
   checks:
     name: 开发工具安装与依赖审计
     runs-on: ubuntu-latest

@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "references": [
+    { "path": "../contract-client" },
+    { "path": "../ui-theme" }
+  ],
+  "include": ["src"]
+}

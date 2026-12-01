@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/contract-client" },
+    { "path": "./packages/ui-theme" },
+    { "path": "./packages/timeline-kit" },
+    { "path": "./apps/desktop-workbench" },
+    { "path": "./apps/remote-companion" }
+  ]
+}

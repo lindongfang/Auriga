@@ -1,0 +1,22 @@
+[package]
+name = "auriga-host"
+description = "Auriga 统一原生宿主：Tauri v2 桌面托盘壳、热插拔同源 HTTPS/WSS 网关与 auri CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "auriga_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "auri"
+path = "src/bin/auri.rs"
+
+[dependencies]
+auriga-contract.workspace = true
+auriga-control-plane.workspace = true
+
+[lints]
+workspace = true

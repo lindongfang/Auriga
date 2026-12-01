@@ -401,13 +401,25 @@ function validateBuildTimeRepoPath(
 }
 
 function validateCargoManifestPaths(check) {
-  const manifestPath = 'app/Cargo.toml';
-  if (!exists(manifestPath)) return;
-  const manifestDir = path.dirname(abs(manifestPath));
-  const entries = extractCargoTomlPathEntries(read(manifestPath));
+  const manifests = ['Cargo.toml'];
+  if (exists('crates')) {
+    for (const entry of fs.readdirSync(abs('crates'), {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isDirectory() && exists(`crates/${entry.name}/Cargo.toml`)) {
+        manifests.push(`crates/${entry.name}/Cargo.toml`);
+      }
+    }
+  }
+  if (exists('app/Cargo.toml')) {
+    manifests.push('app/Cargo.toml');
+  }
 
-  for (const {line, section, rawPath} of entries) {
-    validateBuildTimeRepoPath(`${manifestPath}:${line}: [${section}] path`, rawPath, manifestDir, check);
+  for (const manifestPath of manifests) {
+    if (!exists(manifestPath)) continue;
+    const manifestDir = path.dirname(abs(manifestPath));
+    const entries = extractCargoTomlPathEntries(read(manifestPath));
+    for (const {line, section, rawPath} of entries) {
+      validateBuildTimeRepoPath(`${manifestPath}:${line}: [${section}] path`, rawPath, manifestDir, check);
+    }
   }
 }
 
@@ -669,13 +681,27 @@ function walkRustFiles(relDir, out = []) {
 }
 
 function validateRustCompileTimePaths(check) {
-  const manifestDir = abs('app');
-  for (const relRs of walkRustFiles('app')) {
-    const fileDir = path.dirname(abs(relRs));
-    const entries = extractRustCompileTimePaths(read(relRs));
-    for (const {kind, line, base, rawPath} of entries) {
-      const baseDir = base === 'manifest' ? manifestDir : fileDir;
-      validateBuildTimeRepoPath(`${relRs}:${line}: ${kind}`, rawPath, baseDir, check, base === 'manifest');
+  const crateRoots = [];
+  if (exists('crates')) {
+    for (const entry of fs.readdirSync(abs('crates'), {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isDirectory()) {
+        crateRoots.push(`crates/${entry.name}`);
+      }
+    }
+  }
+  if (exists('app')) {
+    crateRoots.push('app');
+  }
+
+  for (const crateRoot of crateRoots) {
+    const manifestDir = abs(crateRoot);
+    for (const relRs of walkRustFiles(crateRoot)) {
+      const fileDir = path.dirname(abs(relRs));
+      const entries = extractRustCompileTimePaths(read(relRs));
+      for (const {kind, line, base, rawPath} of entries) {
+        const baseDir = base === 'manifest' ? manifestDir : fileDir;
+        validateBuildTimeRepoPath(`${relRs}:${line}: ${kind}`, rawPath, baseDir, check, base === 'manifest');
+      }
     }
   }
 }
@@ -738,7 +764,7 @@ function validateRepoDocsLinks(check) {
   for (const docPath of topDocs) {
     validateMarkdownRelativeLinks(docPath, check);
   }
-  const docRoots = ['docs', 'app', 'clients', 'testing/tools', 'testing/probes', '.github'];
+  const docRoots = ['docs', 'crates', 'clients', 'testing/tools', 'testing/probes', '.github'];
   for (const dir of docRoots) {
     for (const relDoc of walkMarkdownFiles(dir)) {
       validateMarkdownRelativeLinks(relDoc, check);

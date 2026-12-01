@@ -1,1 +1,0 @@
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"q003-tool-original-session","update":{"sessionUpdate":"tool_call_update","toolCallId":"q003-original-tool-T","title":"Synthetic T","status":"pending","rawOutput":{"phase":"start"}}}}

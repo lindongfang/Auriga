@@ -1,6 +1,19 @@
 // 提交信息 type/scope 的唯一机器定义；新模块落地时同步维护。
 export const TYPES = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"];
-export const SCOPES = ["repo", "docs", "ci", "deps", "release", "scripts"];
+export const SCOPES = [
+  "repo",
+  "docs",
+  "ci",
+  "deps",
+  "release",
+  "scripts",
+  "contract",
+  "driver",
+  "transcript",
+  "control",
+  "host",
+  "clients",
+];
 export default {
   extends: ["@commitlint/config-conventional"],
   rules: {

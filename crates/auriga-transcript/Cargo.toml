@@ -1,0 +1,13 @@
+[package]
+name = "auriga-transcript"
+description = "Auriga 物理隔离展示快照库 (transcript.db)、结构化历史投影与轮次游标分页引擎"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+auriga-contract.workspace = true
+
+[lints]
+workspace = true
