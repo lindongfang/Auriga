@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Auriga Design System & Cross-WebView Normalization (@app/ui-theme)
-   三层 Token 架构：Primitive -> Semantic -> Component + 指针密度与宿主安全区防线
+   Auriga Design System & Cross-WebView Normalization (desktop-workbench/src/styles)
+   三层 Token 架构：Primitive -> Semantic -> Component + 指针密度与三桌面平台安全区防线
    ========================================================================== */
 
 :root {
@@ -44,7 +44,7 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
 
-  /* 4. Component & Density Tokens (默认键鼠紧凑生产力密度) */
+  /* 4. Component & Density Tokens (默认桌面键鼠紧凑高信息密度) */
   --control-height: 34px;
   --font-size-input: 13px;
   --radius-control: 8px;
@@ -69,7 +69,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* 触屏环境自动切换热区密度，输入框 >= 16px 阻断 iOS WebKit 自动强制放大 */
+/* 触屏笔记本环境自适应放大交互热区 */
 @media (pointer: coarse) {
   :root {
     --control-height: 44px;
@@ -77,12 +77,12 @@
   }
 }
 
-/* 宿主标题栏控制按钮避让契约 */
+/* macOS 左上角红绿灯窗口控制按钮安全区避让 */
 :root[data-platform="tauri-macos"] {
   --safe-left: 72px;
 }
 
-/* 跨内核归一化与去网页感防线 */
+/* 跨内核归一化与去网页违和感防线 */
 *,
 *::before,
 *::after {

@@ -2,7 +2,7 @@
   "name": "auriga",
   "version": "0.1.0",
   "private": true,
-  "description": "Auriga (auri) — 面向个人使用的单节点 Harness 控制面（Tauri v2 桌面宿主 + 响应式共享通信层 + 热插拔同源 Web）。",
+  "description": "Auriga (auri) — 面向个人使用的跨平台单节点 Harness 控制面（Tauri v2 桌面工作台 + 响应式共享通信层 + 免配证书热插拔纯协议远程网关）。",
   "type": "module",
   "license": "Apache-2.0",
   "engines": { "node": ">=22.12.0" },

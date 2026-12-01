@@ -1,14 +1,7 @@
 /**
- * Auriga Tauri v2 桌面全功能工作台入口骨架（@app/desktop-workbench）。
- *
- * 职责定位：
- * - 面向本机 Owner 的宽屏多栏控制台（会话树、分屏时间线、Raw 载荷检查器）；
- * - 承载本机宿主专属管控中心（可视化配对公钥指纹审批弹窗、Tailscale/TLS 远程开关、原生目录选择、备份向导）。
+ * Auriga Tauri v2 桌面全功能工作台入口（@app/desktop-workbench）。
  */
 
-import { BLOB_URI_SCHEME } from "@app/contract-client";
-import type { HostPlatformTag } from "@app/ui-theme";
-
-export const DESKTOP_APP_ID = "auriga-desktop-workbench" as const;
-export const DEFAULT_DESKTOP_PLATFORM: HostPlatformTag = "tauri-windows";
-export const DESKTOP_BLOB_SCHEME = BLOB_URI_SCHEME;
+export * from "./styles/theme.js";
+export * from "./components/timeline/model.js";
+export * from "./workbench/shell.js";

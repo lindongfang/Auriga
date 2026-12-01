@@ -5,9 +5,7 @@
     "outDir": "dist"
   },
   "references": [
-    { "path": "../../packages/contract-client" },
-    { "path": "../../packages/ui-theme" },
-    { "path": "../../packages/timeline-kit" }
+    { "path": "../../packages/contract-client" }
   ],
   "include": ["src"]
 }

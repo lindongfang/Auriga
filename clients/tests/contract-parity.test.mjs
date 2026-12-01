@@ -1,8 +1,8 @@
 /**
  * Rust 契约真源（`crates/contract`）与前端契约（`@app/contract-client`）一致性门禁。
  *
- * 在 Milestone 2 接入自动类型导出之前，双端仍各自手写同名常量、枚举与核心定序结构；本测试从源码文本解析
- * 两侧定义并逐项比对，防止单侧修改造成跨端协议漂移。接入代码生成后应改为校验生成产物最新。
+ * 在 Milestone 2 接入 `specta` 自动类型导出之前，双端各自声明同名常量、枚举与核心协议结构；
+ * 本测试从源码文本解析两侧定义并逐项比对，防止单侧修改造成跨端协议漂移。
  */
 
 import assert from "node:assert/strict";
@@ -15,19 +15,27 @@ import { CLIENTS_ROOT } from "./support/source-scan.mjs";
 const RUST_CONTRACT = join(CLIENTS_ROOT, "..", "crates", "contract", "src", "lib.rs");
 const TS_CONTRACT = join(CLIENTS_ROOT, "packages", "contract-client", "src", "index.ts");
 
-/** 双端必须同时声明的共享常量。 */
+/** 双端必须同时声明的共享字符串常量。 */
 const REQUIRED_SHARED_CONSTANTS = ["BLOB_URI_SCHEME", "BLOB_HTTP_PREFIX"];
 
 /** 双端必须同时声明的共享枚举（Rust `enum` ↔ TS 字符串字面量联合类型）。 */
 const REQUIRED_SHARED_ENUMS = [
   "PrimitiveKind",
   "AccessScope",
-  "CoalescePolicy",
+  "ClientKind",
+  "DeltaMergeMode",
+  "CommandDurability",
+  "AttentionUrgency",
   "ContractErrorCategory",
 ];
 
 /** 双端必须同时声明且字段集合（camelCase 对齐后）一致的核心协议结构。 */
-const REQUIRED_SHARED_STRUCTS = ["TimelineEventStamp"];
+const REQUIRED_SHARED_STRUCTS = [
+  "HelloFrame",
+  "TimelineEventStamp",
+  "StreamLaggedNotice",
+  "AttentionDigestEnvelope",
+];
 
 /** 去除 Rust 行注释（含文档注释）与属性，仅用于解析常量、枚举和结构体声明。 */
 function stripRustNoise(source) {
@@ -84,7 +92,7 @@ export function parseTsStringConstants(source) {
   return map;
 }
 
-/** 解析 TS `export type Name = "a" | "b";` 字符串字面量联合类型。 */
+/** 解析 TS `export type Name = "a" | "b";` 字符串字面量联合类型（支持单行与多行）。 */
 export function parseTsLiteralUnions(source) {
   const map = new Map();
   for (const m of source.matchAll(/export\s+type\s+([A-Z]\w*)\s*=\s*((?:\s*\|?\s*"[^"]*")+)\s*;/g)) {
@@ -162,7 +170,7 @@ test("双端同名枚举的线上取值集合一致", () => {
   }
 });
 
-test("双端核心定序结构的线上字段一致且 CursorStreamFrame 绑定 TimelineEventStamp", () => {
+test("双端核心协议结构的线上字段一致且流帧绑定定序戳与合并语义", () => {
   const rustStructs = parseRustStructFields(rustSource);
   const tsInterfaces = parseTsInterfaceFields(tsSource);
   for (const name of REQUIRED_SHARED_STRUCTS) {
@@ -176,7 +184,7 @@ test("双端核心定序结构的线上字段一致且 CursorStreamFrame 绑定 
   }
   const streamFrameFields = tsInterfaces.get("CursorStreamFrame") ?? [];
   assert.ok(
-    streamFrameFields.includes("stamp"),
-    "CursorStreamFrame 必须携带统一的 TimelineEventStamp 字段 stamp",
+    streamFrameFields.includes("stamp") && streamFrameFields.includes("mergeMode"),
+    "CursorStreamFrame 必须携带统一的 TimelineEventStamp 字段 stamp 与合并语义字段 mergeMode",
   );
 });

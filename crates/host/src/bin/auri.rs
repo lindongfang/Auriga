@@ -44,14 +44,14 @@ where
 fn help_text() -> String {
     format!(
         "{version}\n\
-         Auriga — 面向个人使用的单节点 Harness 控制面（桌面宿主 + 热插拔同源 Web + CLI）\n\n\
+         Auriga — 面向个人使用的跨平台单节点 Harness 控制面（桌面工作台 + 本机 Owner 通道 + 免配证书纯协议远程网关）\n\n\
          用法:\n  \
            {CLI_NAME} [选项] <命令>\n\n\
-         规划命令组（待从 v2 分支按模块迁入实现）:\n  \
+         规划命令组（随里程碑落地）:\n  \
            daemon    启动无头守护宿主（默认读取 {DEFAULT_CONFIG_FILE}）\n  \
-           status    通过本机 Owner 命名管道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
-           stop      请求运行中宿主按确定性顺序收敛子进程树与存储后退出\n  \
-           device    本机配对发起、配对指纹审批、受信客户端查看与应急撤销\n  \
+           status    通过本机 Owner 通道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
+           stop      请求运行中宿主按确定性顺序收敛子进程组与双轨存储后退出\n  \
+           device    本机配对发起、配对 SPKI 指纹审批（含客户端与推送中继）、受信设备查看与应急撤销\n  \
            backup    控制面与原生数据分组件一致性备份及隔离恢复校验\n\n\
          选项:\n  \
            -h, --help       显示帮助信息\n  \

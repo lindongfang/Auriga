@@ -9,12 +9,13 @@ import {
   declaredDependencies,
   displayPath,
   findViolations,
+  findWorkbenchLayerViolations,
   listSourceFiles,
   loadWorkspaces,
-  workspaceClosure,
 } from "./support/source-scan.mjs";
 
-const REMOTE_APP = "@app/remote-companion";
+const CONTRACT_PKG = "@app/contract-client";
+const DESKTOP_APP = "@app/desktop-workbench";
 const workspaces = loadWorkspaces();
 
 /** 扫描一组工作区包的 `src/`，返回 `路径:行号 规则` 形式的违规列表。 */
@@ -55,17 +56,40 @@ test("扫描器自检：能识别危险 HTML 注入接口且忽略注释", () =>
   }
 });
 
-test("扫描器自检：能识别 Tauri 宿主耦合标识", () => {
+test("扫描器自检：能识别 Tauri 耦合与桌面工作台内部反向分层导入", () => {
   assert.equal(findViolations('import { invoke } from "@tauri-apps/api/core";', FORBIDDEN_TAURI_MARKERS).length, 1);
   assert.equal(findViolations("if (window.__TAURI_INTERNALS__) {}", FORBIDDEN_TAURI_MARKERS).length, 1);
   assert.equal(findViolations("// 零 @tauri-apps/ 依赖", FORBIDDEN_TAURI_MARKERS).length, 0);
+
+  const fakeSrc = join(workspaces.get(DESKTOP_APP).dir, "src");
+  const badStyleImport = findWorkbenchLayerViolations(
+    fakeSrc,
+    join(fakeSrc, "styles", "theme.ts"),
+    'import { DESKTOP_APP_ID } from "../workbench/shell.js";',
+  );
+  assert.equal(badStyleImport.length, 1);
+
+  const badTimelineImport = findWorkbenchLayerViolations(
+    fakeSrc,
+    join(fakeSrc, "components", "timeline", "model.ts"),
+    'import type { WorkbenchSessionPaneState } from "../../workbench/shell.js";',
+  );
+  assert.equal(badTimelineImport.length, 1);
+
+  const validTimelineImport = findWorkbenchLayerViolations(
+    fakeSrc,
+    join(fakeSrc, "components", "timeline", "model.ts"),
+    'import type { ThemeScheme } from "../../styles/theme.js";',
+  );
+  assert.equal(validTimelineImport.length, 0);
 });
 
-test("工作区包清单可被正确发现", () => {
-  const groups = [...workspaces.values()].map((ws) => ws.group);
-  assert.ok(groups.includes("packages"), "应发现 packages/* 工作区");
-  assert.ok(groups.includes("apps"), "应发现 apps/* 工作区");
-  assert.ok(workspaces.has(REMOTE_APP), `应发现 ${REMOTE_APP}`);
+test("前端工作区精确收敛为 contract-client 与 desktop-workbench 两包结构", () => {
+  assert.deepEqual(
+    [...workspaces.keys()].sort(),
+    [CONTRACT_PKG, DESKTOP_APP].sort(),
+    "前端工作区应精确仅含纯协议内核与桌面工作台两个包",
+  );
 });
 
 test("全部前端源码禁止原始 HTML 注入接口", () => {
@@ -73,29 +97,35 @@ test("全部前端源码禁止原始 HTML 注入接口", () => {
   assert.deepEqual(violations, [], `发现原始 HTML 注入：\n${violations.join("\n")}`);
 });
 
-test("远程伴侣端及其传递工作区依赖零 Tauri 依赖", () => {
-  const closure = workspaceClosure(workspaces, REMOTE_APP);
-  const manifestViolations = closure.flatMap((name) =>
-    declaredDependencies(workspaces.get(name).pkg)
-      .filter((dep) => dep.startsWith("@tauri-apps/"))
-      .map((dep) => `${name} -> ${dep}`),
-  );
-  assert.deepEqual(manifestViolations, [], `远程伴侣端依赖闭包引入了 Tauri：\n${manifestViolations.join("\n")}`);
+test("纯协议内核包 (@app/contract-client) 保持零 Tauri 与零 DOM 编译库绑定", () => {
+  const contractWs = workspaces.get(CONTRACT_PKG);
+  const manifestViolations = declaredDependencies(contractWs.pkg)
+    .filter((dep) => dep.startsWith("@tauri-apps/"))
+    .map((dep) => `${CONTRACT_PKG} -> ${dep}`);
+  assert.deepEqual(manifestViolations, [], `纯协议包引入了 Tauri：\n${manifestViolations.join("\n")}`);
 
-  const sourceViolations = scanWorkspaces(closure, FORBIDDEN_TAURI_MARKERS);
-  assert.deepEqual(sourceViolations, [], `远程伴侣端依赖闭包源码耦合 Tauri：\n${sourceViolations.join("\n")}`);
+  const sourceViolations = scanWorkspaces([CONTRACT_PKG], FORBIDDEN_TAURI_MARKERS);
+  assert.deepEqual(sourceViolations, [], `纯协议包源码耦合 Tauri：\n${sourceViolations.join("\n")}`);
+
+  const tsconfig = JSON.parse(readFileSync(join(contractWs.dir, "tsconfig.json"), "utf8"));
+  const libs = (tsconfig.compilerOptions?.lib ?? []).map((x) => String(x).toUpperCase());
+  assert.ok(libs.length > 0, "@app/contract-client 必须显式声明 compilerOptions.lib 以隔离默认 DOM 库");
+  assert.ok(
+    !libs.some((lib) => lib.includes("DOM")),
+    `@app/contract-client 的 compilerOptions.lib 不得包含 DOM：${libs.join(", ")}`,
+  );
 });
 
-test("共享包禁止硬编码 Tauri 宿主判断（通过 HostPlatformPort 能力倒置）", () => {
-  const shared = [...workspaces.values()].filter((ws) => ws.group === "packages").map((ws) => ws.name);
-  const manifestViolations = shared.flatMap((name) =>
-    declaredDependencies(workspaces.get(name).pkg)
-      .filter((dep) => dep.startsWith("@tauri-apps/"))
-      .map((dep) => `${name} -> ${dep}`),
-  );
-  assert.deepEqual(manifestViolations, [], `共享包引入了 Tauri：\n${manifestViolations.join("\n")}`);
-  const sourceViolations = scanWorkspaces(shared, FORBIDDEN_TAURI_MARKERS);
-  assert.deepEqual(sourceViolations, [], `共享包源码耦合 Tauri：\n${sourceViolations.join("\n")}`);
+test("桌面工作台 (@app/desktop-workbench) 内部遵守 styles -> components -> workbench 单向导入", () => {
+  const srcRoot = join(workspaces.get(DESKTOP_APP).dir, "src");
+  const violations = [];
+  for (const file of listSourceFiles(srcRoot)) {
+    if (file.endsWith(".html")) continue;
+    for (const hit of findWorkbenchLayerViolations(srcRoot, file, readFileSync(file, "utf8"))) {
+      violations.push(`${displayPath(file)}:${hit.line} ${hit.detail}`);
+    }
+  }
+  assert.deepEqual(violations, [], `发现违反桌面内部单向分层的反向导入：\n${violations.join("\n")}`);
 });
 
 test("工作区包依赖方向：共享包不得依赖应用，应用之间互不依赖", () => {

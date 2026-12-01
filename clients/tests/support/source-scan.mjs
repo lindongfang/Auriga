@@ -1,12 +1,12 @@
 /**
  * 前端工作区源码静态扫描工具（零第三方依赖）。
  *
- * 在引入 ESLint 与 eslint-plugin-solid 之前，承担跨端安全红线的可执行门禁：
- * 原始 HTML 注入拦截、远程伴侣端零 Tauri 依赖与工作区包依赖方向校验。
+ * 在引入 ESLint 与 eslint-plugin-solid 之前，承担跨端安全红线与分层边界的可执行门禁：
+ * 原始 HTML 注入拦截、纯协议内核零 Tauri/DOM 耦合、工作区包单向依赖与桌面工作台内部三层单向导入校验。
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** 前端工作区根目录（`clients/`）。 */
@@ -33,7 +33,7 @@ export const FORBIDDEN_HTML_SINKS = Object.freeze([
   { name: "srcdoc", re: /\bsrcdoc\b/i },
 ]);
 
-/** 宿主容器耦合标识（共享包与远程伴侣端禁止出现）。 */
+/** 宿主容器耦合标识（纯协议内核包禁止出现）。 */
 export const FORBIDDEN_TAURI_MARKERS = Object.freeze([
   { name: "@tauri-apps/*", re: /@tauri-apps\// },
   { name: "__TAURI__ / __TAURI_INTERNALS__", re: /__TAURI/ },
@@ -41,9 +41,6 @@ export const FORBIDDEN_TAURI_MARKERS = Object.freeze([
 
 /**
  * 去除 JS/TS 源码中的注释，保留字符串字面量与换行（便于按行号报告）。
- *
- * 限制：模板字符串整体按字符串处理（不解析 `${}` 内部注释），正则字面量按普通代码处理；
- * 这两种情况只会导致多报，不会漏报字符串中的危险标识符。
  */
 export function stripJsComments(source) {
   let out = "";
@@ -113,6 +110,66 @@ export function findViolations(source, rules, filePath = "file.ts") {
   return hits;
 }
 
+/** 提取 JS/TS 源码（去注释后）中所有静态与动态模块导入说明符及行号。 */
+export function extractModuleSpecifiers(source) {
+  const cleaned = stripJsComments(source);
+  const specs = [];
+  const patterns = [
+    /\b(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["']([^"']+)["']/g,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const match of cleaned.matchAll(re)) {
+      const line = cleaned.slice(0, match.index).split("\n").length;
+      specs.push({ specifier: match[1], line });
+    }
+  }
+  return specs;
+}
+
+/**
+ * 判定 `desktop-workbench/src` 下的相对路径所属内部架构层：
+ * 1 (`styles`) -> 2 (`components`) -> 3 (`workbench` 或入口)。
+ */
+export function classifyWorkbenchLayer(relFromSrc) {
+  const norm = normalize(relFromSrc).split(sep).join("/");
+  if (norm === "styles" || norm.startsWith("styles/")) return { rank: 1, name: "styles" };
+  if (norm === "components" || norm.startsWith("components/")) {
+    return { rank: 2, name: "components" };
+  }
+  if (norm === "workbench" || norm.startsWith("workbench/")) {
+    return { rank: 3, name: "workbench" };
+  }
+  return { rank: 4, name: "entry" };
+}
+
+/** 扫描桌面工作台源码内部目录是否存在违反 `styles -> components -> workbench` 单向分层的反向相对导入。 */
+export function findWorkbenchLayerViolations(srcRoot, filePath, source) {
+  const fromRel = relative(srcRoot, filePath);
+  const fromLayer = classifyWorkbenchLayer(fromRel);
+  const violations = [];
+  for (const { specifier, line } of extractModuleSpecifiers(source)) {
+    if (!specifier.startsWith(".")) continue;
+    const targetAbs = resolve(dirname(filePath), specifier);
+    const targetRel = relative(srcRoot, targetAbs);
+    if (targetRel.startsWith("..")) {
+      violations.push({
+        line,
+        detail: `${fromLayer.name} 不得越出 src 目录导入 "${specifier}"`,
+      });
+      continue;
+    }
+    const targetLayer = classifyWorkbenchLayer(targetRel);
+    if (targetLayer.rank > fromLayer.rank) {
+      violations.push({
+        line,
+        detail: `禁止反向导入 (${fromLayer.name} -> ${targetLayer.name}): "${specifier}"`,
+      });
+    }
+  }
+  return violations;
+}
+
 /** 递归列出目录下的源码文件（跳过构建产物与依赖目录）。 */
 export function listSourceFiles(dir) {
   if (!existsSync(dir)) return [];
@@ -154,21 +211,6 @@ export function declaredDependencies(pkg) {
     ...Object.keys(pkg.peerDependencies ?? {}),
     ...Object.keys(pkg.optionalDependencies ?? {}),
   ];
-}
-
-/** 计算某工作区包的传递工作区依赖闭包（含自身）。 */
-export function workspaceClosure(workspaces, name) {
-  const seen = new Set();
-  const stack = [name];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (seen.has(current) || !workspaces.has(current)) continue;
-    seen.add(current);
-    for (const dep of declaredDependencies(workspaces.get(current).pkg)) {
-      if (workspaces.has(dep)) stack.push(dep);
-    }
-  }
-  return [...seen];
 }
 
 /** 将绝对路径格式化为相对 `clients/` 的正斜杠路径。 */

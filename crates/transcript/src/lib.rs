@@ -1,14 +1,15 @@
 //! 物理隔离的受管展示快照库（`transcript.db`）与轮次分页引擎边界。
 //!
-//! 本模块独立于核心控制面数据库（`control.db`），仅承担首屏快照秒开、离线阅读、
+//! 本模块独立于核心控制面数据库（`control.db`），存放于操作系统标准缓存目录，
+//! 仅承担首屏快照秒开、流式增量窗口批量合并落盘（Write Coalescing）、`session_subagents` 侧表维护、
 //! 可证明轮次游标切片与大块 `Blob` 引用缓存；读写故障在模块内降级，不阻塞控制面安全裁决。
 //!
-//! # 统一事件编号对齐规则
+//! # 统一事件编号与会话级崩溃缺口隔离
 //!
-//! 本模块**不独立生成事件序号**，原样持久化控制面会话接入层统一签发的 [`TimelineEventStamp`]
-//! （`generation`、`event_seq`、`anchor_seq`）。首屏秒开返回 [`SnapshotWatermark`] 后，
-//! 客户端与控制面即可在同一代际内从 `last_event_seq` 无缝续接实时 `CursorStream`；
-//! 若磁盘写入异常造成快照落盘中断，通过 `has_write_gap` 如实标记缺口，重激活时由定序器推进新代际。
+//! 本模块**不独立生成事件序号**，原样持久化控制面 `SessionActor` 统一签发的 [`TimelineEventStamp`]
+//! （`generation`、`event_seq`、`anchor_seq`）。为避免全库粗粒度脏标记在系统断电时误伤未激活的冷会话，
+//! `transcript.db` 按活跃加载会话维护轻量 `active_dirty_sessions` 表（映射为 [`SessionDirtyState`]）：
+//! 仅当会话正常排空且无写入缺口时沿用当前代际续接，否则配合 `control.db` 预写代际租约推进新代际。
 
 use std::num::NonZeroU64;
 
@@ -30,6 +31,15 @@ pub enum TurnPageDirection {
     BackwardFromLatest,
     /// 子 Agent 会话在父步骤内展开时的分页方向：从第 1 轮开始正序分页。
     ForwardFromFirst,
+}
+
+/// 单个主会话在 `transcript.db` `active_dirty_sessions` 表中的持久化排空状态。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionDirtyState {
+    /// 上次卸载或停机时已完整排空落盘，无未决内存窗口。
+    Clean,
+    /// 宿主异常断电或强杀时尚处于活跃写入态（残留在 `active_dirty_sessions` 中），可能丢失尾部批量合并帧。
+    DirtyUnclosed,
 }
 
 /// 单个会话在 `transcript.db` 中已持久化的统一事件水位快照。
@@ -111,11 +121,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_retention_and_watermark_preserve_invariants() {
+    fn default_retention_dirty_state_and_watermark_preserve_invariants() {
         let policy = TranscriptRetentionPolicy::default();
         assert_eq!(policy.retention_days, 30);
         assert_eq!(policy.max_storage_bytes, 10_737_418_240);
         assert_eq!(DEFAULT_TURNS_PER_PAGE, 10);
+        assert_ne!(SessionDirtyState::Clean, SessionDirtyState::DirtyUnclosed);
 
         let g1 = NonZeroU64::MIN;
         let clean = SnapshotWatermark::continuous(g1, 42);

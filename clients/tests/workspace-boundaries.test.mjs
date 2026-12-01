@@ -4,24 +4,23 @@ import test from "node:test";
 import {
   BLOB_HTTP_PREFIX,
   BLOB_URI_SCHEME,
+  MAX_SAFE_TIMELINE_SEQ,
+  PROTOCOL_VERSION,
 } from "../packages/contract-client/dist/index.js";
 import {
   DEFAULT_DESKTOP_PLATFORM,
   DESKTOP_BLOB_SCHEME,
+  createDesktopHello,
 } from "../apps/desktop-workbench/dist/main.js";
-import {
-  REMOTE_BLOB_PREFIX,
-  REMOTE_PLATFORM,
-} from "../apps/remote-companion/dist/main.js";
 
-test("aligns desktop and remote blob bypass channels with contract constants", () => {
+test("aligns desktop blob scheme, safe integer cap, and Hello handshake with contract constants", () => {
   assert.equal(DESKTOP_BLOB_SCHEME, BLOB_URI_SCHEME);
   assert.equal(DESKTOP_BLOB_SCHEME, "auriga-blob");
-  assert.equal(REMOTE_BLOB_PREFIX, BLOB_HTTP_PREFIX);
-  assert.equal(REMOTE_BLOB_PREFIX, "/api/access/v1/blobs");
-});
-
-test("injects distinct host platform tags for desktop and remote shells", () => {
+  assert.equal(BLOB_HTTP_PREFIX, "/api/access/v1/blobs");
+  assert.equal(MAX_SAFE_TIMELINE_SEQ, Number.MAX_SAFE_INTEGER);
   assert.equal(DEFAULT_DESKTOP_PLATFORM, "tauri-windows");
-  assert.equal(REMOTE_PLATFORM, "browser");
+
+  const hello = createDesktopHello("0.1.0");
+  assert.equal(hello.protocolVersion, PROTOCOL_VERSION);
+  assert.equal(hello.clientKind, "desktop_workbench");
 });
