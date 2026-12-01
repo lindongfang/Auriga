@@ -402,7 +402,7 @@ Run 与未发送队列分开，按 ACP 真实语义由派发/执行推进到终�
 - 管理审计保留和容量以 [management-audit](../../openspec/specs/management-audit/spec.md) 为准；请求去重保护、未收敛事实和过期拒绝依据分别管理，不能把展示快照淘汰或审计到期当作重新执行旧请求的许可。实际管理元数据清理由 [session-data-lifecycle](../../openspec/specs/session-data-lifecycle/spec.md) 在满足保护条件后执行，不自动清理身份、撤销或用户原生数据。
 - 平台备份仅覆盖配置、身份边界允许的核心管理记录及必要操作事实，**显式排除独立展示快照库与临时内容缓存**，也不声称通过展示快照备份或恢复原生会话上下文。原生组件需独立已验证的一致性备份路径，单纯导出文本快照不等于可恢复上下文。
 - 恢复验证只在隔离新目标进行，不覆盖实际库、密钥或原生存储；旧审批、命令、运行期控制权和信任不自动复活。启用新目标另行授权。
-- 恢复成功按清单声明包含的组件判断，未选择原生组件与已声明但缺失分别处理，见 [备份恢复规格](../../openspec/changes/deliver-backup-recovery/specs/backup-recovery/spec.md)。
+- 恢复成功按清单声明包含的组件判断，未选择原生组件与已声明但缺失分别处理，见 [备份恢复规格](../../openspec/specs/backup-recovery/spec.md)。
 
 ## 9. 首批 Harness 调研状态与证据
 

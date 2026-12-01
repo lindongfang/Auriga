@@ -18,7 +18,7 @@
 
 ### 硬约束与非目标
 
-- 以[重设计 §5.1、§8、§10.1](../../../docs/architecture/overview.md)与 `openspec/specs/` 长期规格为依据；采用新架构、不兼容旧系统。
+- 以[重设计 §5.1、§8、§10.1](../../../../docs/architecture/overview.md)与 `openspec/specs/` 长期规格为依据；采用新架构、不兼容旧系统。
 - 不得以复制正在写入的文件或打包展示快照库冒充原生一致性备份；不得覆盖用户实际数据库、密钥和原生存储进行验收。
 - 首期限定 Windows 节点 + Web，App 后续；当前处于需求与设计定义阶段，`tests/plan/tasks` 在正式启动本变更时基于真实代码树生成。
 
@@ -45,7 +45,7 @@
 
 ## Impact
 
-- 依赖：[deliver-session-data-lifecycle](../archive/2026-12-01-deliver-session-data-lifecycle/proposal.md)，跨 change 依赖见[能力地图](../../../docs/architecture/capability-map.md)。
+- 依赖：[deliver-session-data-lifecycle](../2026-12-01-deliver-session-data-lifecycle/proposal.md)，跨 change 依赖见[能力地图](../../../../docs/architecture/capability-map.md)。
 - 影响范围：核心管理存储快照导出、备份清单校验、CLI/管理恢复验证入口；具体写范围在开工阶段 `plan.md` 定义。
 
 ## Exploration
@@ -53,4 +53,4 @@
 - **隔离恢复与请求代际（R2-003 / CT-001）**：隔离恢复中的旧请求资格只作历史元数据；另获授权启用新目标时建立独立的新节点请求代际，且所有会话客户端控制权初始处于未接管归零状态，不复制原节点密钥或回退水位重放命令。正常重启继续保留原完整去重事实（引用 `session-execution`）。
 - **按清单判定恢复结果（SR-005）**：仅平台包恢复成功时明确说明历史和模型上下文未恢复；清单声明包含的原生组件缺失或损坏时报告分项失败及整体失败，不删改清单伪装成纯平台包。
 - **双轨存储隔离与原生权威（Q-001 / TC-001）**：模型上下文与原生历史以 Harness 为准；核心平台包仅导出控制面 SQLite 管理事实，物理隔离的展示快照库不纳入平台备份，避免备份膨胀或误导用户以为已备份可恢复模型上下文。
-- **术语与 ADR 复核**：复用 [领域术语表](../../GLOSSARY.md) 中展示快照库、会话控制权接管与管理事实定义，无新增独立 ADR。
+- **术语与 ADR 复核**：复用 [领域术语表](../../../GLOSSARY.md) 中展示快照库、会话控制权接管与管理事实定义，无新增独立 ADR。

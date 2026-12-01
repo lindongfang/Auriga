@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP5 基于固定干净受测 `<tested-sha>` 并行执行独立 `tester` 正式验收与独立 `reviewer` 交付检视（如有阻断问题则修补新 commit 并由原提出者复核关闭）；完成判据：`BKR-001`–`BKR-009` 必需项全部通过、双门禁签署 `passed` 且精简摘要与反引号证据路径回填 `plan.md`。
+- [x] 2.1 WP5 基于固定干净受测 `<tested-sha>` 并行执行独立 `tester` 正式验收与独立 `reviewer` 交付检视（如有阻断问题则修补新 commit 并由原提出者复核关闭）；完成判据：`BKR-001`–`BKR-009` 必需项全部通过、双门禁签署 `passed` 且精简摘要与反引号证据路径回填 `plan.md`。
 
 ## Workflow follow-up
 

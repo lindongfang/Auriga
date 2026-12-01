@@ -1,6 +1,6 @@
 # 一致性备份、隔离恢复校验与新目标启用实现说明
 
-本文档说明 `deliver-backup-recovery` 在 Rust 节点与 CLI 中落地的一致性备份、清单校验、隔离恢复检查与新目标显式授权启用机制。产品权威规范见 [backup-recovery](../../openspec/changes/deliver-backup-recovery/specs/backup-recovery/spec.md) 与 [总体架构](../architecture/overview.md)。
+本文档说明 `deliver-backup-recovery` 在 Rust 节点与 CLI 中落地的一致性备份、清单校验、隔离恢复检查与新目标显式授权启用机制。产品权威规范见 [backup-recovery](../../openspec/specs/backup-recovery/spec.md) 与 [总体架构](../architecture/overview.md)。
 
 ## 1. 组件边界与排除项
 

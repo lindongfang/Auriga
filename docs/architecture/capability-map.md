@@ -33,7 +33,7 @@
 | [deliver-agent-session-tree（已归档）](../../openspec/changes/archive/2026-11-22-deliver-agent-session-tree/proposal.md) | agent-session-tree | 读取原生身份、父子关系与子历史，在父步骤内展开并正序分页，支持受管展示快照复用 | 历史导航、展示快照库及主树控制/容量规则 |
 | [deliver-native-session-import（已归档）](../../openspec/changes/archive/2026-11-24-deliver-native-session-import/proposal.md) | native-session-import | 外部原生会话显式平台纳管、唯一执行归属与重新校验，不导入私有历史文件 | 基础原生身份/加载端口、容量及客户端控制权接管 |
 | [deliver-session-data-lifecycle（已归档）](../../openspec/changes/archive/2026-12-01-deliver-session-data-lifecycle/proposal.md) | session-data-lifecycle | 固定范围原生删除、同步擦除目标展示快照、最小审计及平台自有缓存/到期管理元数据安全清理 | 唯一执行归属、会话控制权、资源释放及原生删除证据 |
-| [deliver-backup-recovery（待排期）](../../openspec/changes/deliver-backup-recovery/proposal.md) | backup-recovery | 平台管理数据与原生数据分组件一致性备份及隔离新目标恢复校验（显式排除展示快照库） | 最终管理数据合同与原生一致性备份能力 |
+| [deliver-backup-recovery（已归档）](../../openspec/changes/archive/2026-12-01-deliver-backup-recovery/proposal.md) | backup-recovery | 平台管理数据与原生数据分组件一致性备份及隔离新目标恢复校验（显式排除展示快照库） | 最终管理数据合同与原生一致性备份能力 |
 
 基础会话列表、按标识读取和外部会话浏览由 `structured-history` 在通用闭环提供；跨回收/重启的受管展示快照与混合自适应恢复由 `session-transcript-cache` 提供；单会话多设备写控制互斥由 `session-control-takeover` 提供；分页属于 `history-navigation`，原生父子关系展示属于 `agent-session-tree`，外部原生会话平台纳管属于 `native-session-import`，各自保留单一权威定义。
 
