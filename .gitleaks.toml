@@ -150,3 +150,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-ast010-secret-canary-99887766$''']
 paths = ['''^app/src/node/tests/agent_session_tree_wss_cases\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；SDL-012 最小删除审计脱敏回归测试使用的占位字符串，2026-12-01 核对，来源 4560741c8979；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^ultra-secret-prompt-marker-sdl012$''']
+paths = ['''^app/src/node/tests/session_data_lifecycle_wss_cases\.rs$''']
