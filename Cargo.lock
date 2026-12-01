@@ -3,44 +3,44 @@
 version = 4
 
 [[package]]
-name = "auriga-contract"
+name = "contract"
 version = "0.1.0"
 
 [[package]]
-name = "auriga-control-plane"
+name = "control-plane"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
- "auriga-harness-driver",
- "auriga-transcript",
+ "contract",
+ "harness-driver",
+ "transcript",
 ]
 
 [[package]]
-name = "auriga-harness-driver"
+name = "harness-driver"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
+ "contract",
 ]
 
 [[package]]
-name = "auriga-host"
+name = "host"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
- "auriga-control-plane",
- "auriga-remote-gateway",
+ "contract",
+ "control-plane",
+ "remote-gateway",
 ]
 
 [[package]]
-name = "auriga-remote-gateway"
+name = "remote-gateway"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
+ "contract",
 ]
 
 [[package]]
-name = "auriga-transcript"
+name = "transcript"
 version = "0.1.0"
 dependencies = [
- "auriga-contract",
+ "contract",
 ]

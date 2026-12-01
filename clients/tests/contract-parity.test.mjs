@@ -1,5 +1,5 @@
 /**
- * Rust 契约真源（`crates/auriga-contract`）与前端契约（`@auriga/contract-client`）一致性门禁。
+ * Rust 契约真源（`crates/contract`）与前端契约（`@app/contract-client`）一致性门禁。
  *
  * 在 Milestone 2 接入自动类型导出之前，双端仍各自手写同名常量、枚举与核心定序结构；本测试从源码文本解析
  * 两侧定义并逐项比对，防止单侧修改造成跨端协议漂移。接入代码生成后应改为校验生成产物最新。
@@ -12,7 +12,7 @@ import test from "node:test";
 
 import { CLIENTS_ROOT } from "./support/source-scan.mjs";
 
-const RUST_CONTRACT = join(CLIENTS_ROOT, "..", "crates", "auriga-contract", "src", "lib.rs");
+const RUST_CONTRACT = join(CLIENTS_ROOT, "..", "crates", "contract", "src", "lib.rs");
 const TS_CONTRACT = join(CLIENTS_ROOT, "packages", "contract-client", "src", "index.ts");
 
 /** 双端必须同时声明的共享常量。 */

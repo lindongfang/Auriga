@@ -14,7 +14,7 @@ import {
   workspaceClosure,
 } from "./support/source-scan.mjs";
 
-const REMOTE_APP = "@auriga/remote-companion";
+const REMOTE_APP = "@app/remote-companion";
 const workspaces = loadWorkspaces();
 
 /** 扫描一组工作区包的 `src/`，返回 `路径:行号 规则` 形式的违规列表。 */

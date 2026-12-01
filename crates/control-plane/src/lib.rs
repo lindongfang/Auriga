@@ -15,8 +15,8 @@
 /// 不能凭空构造、复制，也不能从远程连接凭空获取本机 Owner 令牌：
 ///
 /// ```
-/// use auriga_control_plane::gateway::{ConnectionGrant, LocalOwnerConnector, RemoteClientConnector};
-/// use auriga_control_plane::trust::{ClientReadToken, LocalOwnerToken, SessionWriteToken};
+/// use control_plane::gateway::{ConnectionGrant, LocalOwnerConnector, RemoteClientConnector};
+/// use control_plane::trust::{ClientReadToken, LocalOwnerToken, SessionWriteToken};
 ///
 /// fn _accepts(
 ///     _: &ClientReadToken,
@@ -31,7 +31,7 @@
 /// 外部不得凭空获取本机 Owner 令牌：
 ///
 /// ```compile_fail,E0624
-/// use auriga_control_plane::trust::LocalOwnerToken;
+/// use control_plane::trust::LocalOwnerToken;
 ///
 /// let _owner = LocalOwnerToken::acquire_for_local_process_owner();
 /// ```
@@ -39,15 +39,15 @@
 /// 外部不得绕过核验直接签发客户端读写令牌：
 ///
 /// ```compile_fail,E0425
-/// use auriga_control_plane::trust;
+/// use control_plane::trust;
 ///
-/// let _tokens = trust::issue_verified_tokens_for_gate(1, auriga_contract::ControlEpoch::new(1, 1));
+/// let _tokens = trust::issue_verified_tokens_for_gate(1, contract::ControlEpoch::new(1, 1));
 /// ```
 ///
 /// 外部不得通过结构体字面量伪造令牌：
 ///
 /// ```compile_fail,E0451
-/// use auriga_control_plane::trust::ClientReadToken;
+/// use control_plane::trust::ClientReadToken;
 ///
 /// let _read = ClientReadToken { auth_generation: 1 };
 /// ```
@@ -55,7 +55,7 @@
 /// 写控制令牌不可复制，防止被顶号后继续缓存复用：
 ///
 /// ```compile_fail,E0382
-/// use auriga_control_plane::trust::SessionWriteToken;
+/// use control_plane::trust::SessionWriteToken;
 ///
 /// fn _duplicate(token: SessionWriteToken) -> (SessionWriteToken, SessionWriteToken) {
 ///     (token, token)
@@ -65,7 +65,7 @@
 /// 读令牌同样不可复制：
 ///
 /// ```compile_fail,E0382
-/// use auriga_control_plane::trust::ClientReadToken;
+/// use control_plane::trust::ClientReadToken;
 ///
 /// fn _duplicate(token: ClientReadToken) -> (ClientReadToken, ClientReadToken) {
 ///     (token, token)
@@ -75,7 +75,7 @@
 /// 本机 Owner 令牌不可复制：
 ///
 /// ```compile_fail,E0382
-/// use auriga_control_plane::trust::LocalOwnerToken;
+/// use control_plane::trust::LocalOwnerToken;
 ///
 /// fn _duplicate(token: LocalOwnerToken) -> (LocalOwnerToken, LocalOwnerToken) {
 ///     (token, token)
@@ -85,8 +85,8 @@
 /// 外部即使持有 `LocalOwnerToken` 也无法自行伪造本机连接受理器：
 ///
 /// ```compile_fail,E0624
-/// use auriga_control_plane::gateway::LocalOwnerConnector;
-/// use auriga_control_plane::trust::LocalOwnerToken;
+/// use control_plane::gateway::LocalOwnerConnector;
+/// use control_plane::trust::LocalOwnerToken;
 ///
 /// fn _forge(token: LocalOwnerToken) -> LocalOwnerConnector {
 ///     LocalOwnerConnector::new(token)
@@ -96,15 +96,15 @@
 /// 外部不得从连接授权句柄中按值移出内部 `LocalOwnerToken` 另作他用：
 ///
 /// ```compile_fail,E0507
-/// use auriga_control_plane::gateway::ConnectionGrant;
-/// use auriga_control_plane::trust::LocalOwnerToken;
+/// use control_plane::gateway::ConnectionGrant;
+/// use control_plane::trust::LocalOwnerToken;
 ///
 /// fn _steal(grant: &ConnectionGrant) -> Option<LocalOwnerToken> {
 ///     grant.owner_token().map(|tok| *tok)
 /// }
 /// ```
 pub mod trust {
-    use auriga_contract::ControlEpoch;
+    use contract::ControlEpoch;
 
     /// 已通过身份与未撤销状态核验的客户端只读访问凭证。
     ///
@@ -193,8 +193,8 @@ pub mod session_hub {
     use std::fmt;
     use std::num::NonZeroU64;
 
-    use auriga_contract::TimelineEventStamp;
-    use auriga_transcript::SnapshotWatermark;
+    use contract::TimelineEventStamp;
+    use transcript::SnapshotWatermark;
 
     /// 默认活跃加载主会话名额上限（子 Agent 会话继承所属主树，不单独占用名额）。
     pub const DEFAULT_MAX_ACTIVE_SESSIONS: usize = 50;
@@ -363,7 +363,7 @@ pub mod ops {
 /// 三条接入路径**全部统一走本通信入口**处理 `Command`、`Watch` 与 `CursorStream`，
 /// 不再拆分为“协同走网关、管控走旁路直连”的两套通道；本机与远程的区别仅体现在连接握手时授予的 [`ConnectionGrant`]。
 pub mod gateway {
-    use auriga_contract::{AccessScope, CoalescePolicy};
+    use contract::{AccessScope, CoalescePolicy};
 
     use crate::trust::{ClientReadToken, LocalOwnerToken};
 
@@ -501,8 +501,8 @@ mod tests {
     use std::num::NonZeroU64;
 
     use super::*;
-    use auriga_contract::{AccessScope, CoalescePolicy, ControlEpoch};
-    use auriga_transcript::SnapshotWatermark;
+    use contract::{AccessScope, CoalescePolicy, ControlEpoch};
+    use transcript::SnapshotWatermark;
 
     #[test]
     fn unified_gateway_grants_distinct_scopes_on_same_ingress() {

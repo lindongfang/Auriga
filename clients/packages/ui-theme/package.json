@@ -1,5 +1,5 @@
 {
-  "name": "@auriga/ui-theme",
+  "name": "@app/ui-theme",
   "version": "0.1.0",
   "private": true,
   "type": "module",

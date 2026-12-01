@@ -49,5 +49,5 @@ _Avoid_: 跨模块传递未验权的裸字符串客户端 ID 代替权限核验�
 _Avoid_: 为桌面 IPC、CLI 命名管道与远程 WSS 维护多套规则不一致的通信入口或状态机
 
 **热插拔同源网关（Hot-Swappable Web Gateway）**：
-由在 Cargo 依赖图上仅依赖 `auriga-contract` 的独立 Crate `auriga-remote-gateway` 实现、在宿主进程内可动态启停的 Direct TLS + WSS 服务；编译期物理隔离控制面与本机 Owner 权限面，连接固定授予 `AccessScope::RemoteClient`。关闭时宿主以免证书纯本机模式运行，开启后在不中断活跃 ACP 会话的前提下向外部浏览器提供轻量伴侣端接入。
+由在 Cargo 依赖图上仅依赖 `contract` 的独立 Crate `remote-gateway` 实现、在宿主进程内可动态启停的 Direct TLS + WSS 服务；编译期物理隔离控制面与本机 Owner 权限面，连接固定授予 `AccessScope::RemoteClient`。关闭时宿主以免证书纯本机模式运行，开启后在不中断活跃 ACP 会话的前提下向外部浏览器提供轻量伴侣端接入。
 _Avoid_: 强制要求仅本机桌面使用者预先配置 TLS 证书才能启动宿主

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/auriga-contract",
-    "crates/auriga-harness-driver",
-    "crates/auriga-transcript",
-    "crates/auriga-control-plane",
-    "crates/auriga-remote-gateway",
-    "crates/auriga-host",
+    "crates/contract",
+    "crates/harness-driver",
+    "crates/transcript",
+    "crates/control-plane",
+    "crates/remote-gateway",
+    "crates/host",
 ]
 
 [workspace.package]
@@ -16,12 +16,12 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-auriga-contract = { path = "crates/auriga-contract" }
-auriga-harness-driver = { path = "crates/auriga-harness-driver" }
-auriga-transcript = { path = "crates/auriga-transcript" }
-auriga-control-plane = { path = "crates/auriga-control-plane" }
-auriga-remote-gateway = { path = "crates/auriga-remote-gateway" }
-auriga-host = { path = "crates/auriga-host" }
+contract = { path = "crates/contract" }
+harness-driver = { path = "crates/harness-driver" }
+transcript = { path = "crates/transcript" }
+control-plane = { path = "crates/control-plane" }
+remote-gateway = { path = "crates/remote-gateway" }
+host = { path = "crates/host" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

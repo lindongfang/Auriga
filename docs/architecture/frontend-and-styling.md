@@ -8,7 +8,7 @@
 
 | 模块路径 | 层级定位 | 核心职责与裁剪边界 |
 |---|---|---|
-| [clients/packages/contract-client](../../clients/packages/contract-client/package.json) | **L1 契约与响应式传输内核** | 承载与 `auriga-contract` 对齐的强类型定义，提供 `SessionTransportPort`（屏蔽 Tauri 进程内 IPC、附着模式本机管道与浏览器 `WSS` 差异）与可选宿主增强接口 `HostPlatformPort`，将 `Watch` / `CursorStream` 映射为前端响应式状态。桌面端所有控制面请求同样统一经 `SessionTransportPort` 流转，不绕过共享通信层另建私有直调接口（支撑总体架构 §2.1 的进程内宿主与后台宿主管道附着双模式）。保持纯 TypeScript 零 DOM 绑定，支持在 Node Vitest 下秒级单测全部并发状态机。 |
+| [clients/packages/contract-client](../../clients/packages/contract-client/package.json) | **L1 契约与响应式传输内核** | 承载与 `contract` 对齐的强类型定义，提供 `SessionTransportPort`（屏蔽 Tauri 进程内 IPC、附着模式本机管道与浏览器 `WSS` 差异）与可选宿主增强接口 `HostPlatformPort`，将 `Watch` / `CursorStream` 映射为前端响应式状态。桌面端所有控制面请求同样统一经 `SessionTransportPort` 流转，不绕过共享通信层另建私有直调接口（支撑总体架构 §2.1 的进程内宿主与后台宿主管道附着双模式）。保持纯 TypeScript 零 DOM 绑定，支持在 Node Vitest 下秒级单测全部并发状态机。 |
 | [clients/packages/ui-theme](../../clients/packages/ui-theme/package.json) | **L2 跨端样式与 Token 底座** | 维护现代 CSS Reset、三层设计变量（Primitive → Semantic → Component）、键鼠/触屏自适应指针密度变量、`100dvh` 动态视口与 `<html data-platform="...">` 宿主窗口安全区契约。 |
 | [clients/packages/timeline-kit](../../clients/packages/timeline-kit/package.json) | **L3 共享安全渲染原语库** | 跨端唯一共享的 SolidJS 受控原子卡片库：覆盖单条对话消息、思考折叠块、工具调用原位更新、代码 Diff、父步骤内子 Agent 正序分页卡片及严格权限审批卡。不包含任何页面级路由或外框布局，确保双端消息顺序与防 XSS 安全转义 100% 单一真源。 |
 | [clients/apps/desktop-workbench](../../clients/apps/desktop-workbench/package.json) | **L4-A Tauri 桌面全功能工作台** | 面向本机 Owner 的宽屏多栏生产力控制台：提供工作区/会话树常驻侧栏、分屏时间线与原始 ACP 载荷检查器（`RawInspector`）、系统原生文件夹选择器联动、可视化配对公钥指纹审批弹窗、Tailscale/TLS 远程热开关及一致性备份恢复向导。 |
@@ -50,6 +50,6 @@ Tauri v2 在各操作系统复用系统原生 WebView（Windows `WebView2`/Blink
 
 ## 4. WebView 与同源内容安全红线
 
-1. **零原始 HTML 注入**：Harness 返回的任何正文、标题、工具参数/输出、文件路径、Diff 与未知协议扩展均视为不可信数据，在 `@auriga/timeline-kit` 与双端应用中严禁使用 `innerHTML` 等非转义注入手段，防止恶意输出通过 XSS 调用 `window.__TAURI_INTERNALS__` 逃逸提权。
+1. **零原始 HTML 注入**：Harness 返回的任何正文、标题、工具参数/输出、文件路径、Diff 与未知协议扩展均视为不可信数据，在 `@app/timeline-kit` 与双端应用中严禁使用 `innerHTML` 等非转义注入手段，防止恶意输出通过 XSS 调用 `window.__TAURI_INTERNALS__` 逃逸提权。
 2. **严格 CSP 与最小 Capabilities**：Tauri 桌面壳配置封闭 CSP（禁止 `unsafe-inline` / `unsafe-eval` 脚本与外部脚本源，禁止主窗口导航至外部 URL），`capabilities` 仅向本地主窗口开放显式定义的共享通信与宿主管控命令，不挂载开放任意路径或任意 Shell 执行的通用插件。
 3. **可执行门禁**：引入 ESLint 之前，由 [security-boundaries.test.mjs](../../clients/tests/security-boundaries.test.mjs) 在 `npm run check:web` 中扫描全部前端源码（去除注释后），拦截原始 HTML 注入接口（含 SolidJS JSX 的 `innerHTML` 属性）、远程伴侣端及其传递依赖中的 `@tauri-apps/*` / `__TAURI*` 耦合，以及共享包依赖应用的反向引用。引入 `eslint-plugin-solid` 后应同时启用 `solid/no-innerhtml` 作为错误级规则。

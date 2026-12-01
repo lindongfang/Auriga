@@ -1,5 +1,5 @@
 {
-  "name": "@auriga/contract-client",
+  "name": "@app/contract-client",
   "version": "0.1.0",
   "private": true,
   "type": "module",

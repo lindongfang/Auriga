@@ -16,16 +16,16 @@
 - 总体系统方向与 Rust 模块边界见 [Auriga 总体系统架构](docs/architecture/overview.md)，前端同核异构与跨端样式规范见 [前端与跨端样式架构](docs/architecture/frontend-and-styling.md)，从 `v2` 分支向新架构同步与演进排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
 - 用户已明确确认的任务要求优先。文档之间出现冲突时，先查明各自负责的范围和明确的取代关系；无法判断时指出具体冲突，不自行混合两种语义。
 - 产品行为、安全边界或数据权威需要改变时，明确说明影响并请求确认。已获授权范围内的实现细节自主决定，不反复请求许可。
-- 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前 `auriga-*` / `@auriga/*` 新架构审查模块边界、事务归属、依赖、安全与测试，不得将旧单包耦合或手写 DOM 约束原样带入。
+- 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前 `crates/*` Rust 工作区 / `@app/*` 前端工作区新架构审查模块边界、事务归属、依赖、安全与测试，不得将旧单包耦合或手写 DOM 约束原样带入。
 
 ## 3. 实现与安全
 
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
-- 严格维护 Rust 6-Crate 单向依赖与 ACID 事务边界（`control.db` 归属 `auriga-control-plane`，`transcript.db` 归属 `auriga-transcript`），桌面 IPC、本机 Owner Named Pipe 与远程同源 WSS 三条接入路径统一走 `auriga-control-plane::gateway` 单一共享通信入口并在连接握手时授予权限范围（`AccessScope`），关键写接口通过 `trust` 模块签发的编译期能力令牌（`CapabilityToken`）验权；远程同源 Web 网关独立为 `auriga-remote-gateway` Crate，在 Cargo 依赖图上仅允许依赖 `auriga-contract`，严禁依赖控制面、宿主、驱动或快照库（由该 Crate 的依赖隔离门禁测试守护）。
+- 严格维护 Rust 6-Crate 单向依赖与 ACID 事务边界（`control.db` 归属 `control-plane`，`transcript.db` 归属 `transcript`），桌面 IPC、本机 Owner Named Pipe 与远程同源 WSS 三条接入路径统一走 `control-plane::gateway` 单一共享通信入口并在连接握手时授予权限范围（`AccessScope`），关键写接口通过 `trust` 模块签发的编译期能力令牌（`CapabilityToken`）验权；远程同源 Web 网关独立为 `remote-gateway` Crate，在 Cargo 依赖图上仅允许依赖 `contract`，严禁依赖控制面、宿主、驱动或快照库（由该 Crate 的依赖隔离门禁测试守护）。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
 - 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；涉及 Windows 子进程时绑定作业对象并验证完整进程树归零。
-- 前端统一采用严格模式 TypeScript 与 SolidJS（引入视图运行时阶段强制启用 `eslint-plugin-solid` 拦截解构 `props` 等误用），遵守 `@auriga/ui-theme` 五道跨端 WebView 样式防线；严禁使用 `innerHTML` 渲染任何不可信会话或工具输出，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
+- 前端统一采用严格模式 TypeScript 与 SolidJS（引入视图运行时阶段强制启用 `eslint-plugin-solid` 拦截解构 `props` 等误用），遵守 `@app/ui-theme` 五道跨端 WebView 样式防线；严禁使用 `innerHTML` 渲染任何不可信会话或工具输出，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
 - 密钥、凭据和敏感正文不得泄漏到日志、错误或测试快照；使用经过审查的密码学协议和实现。
 - 新增依赖前检查必要性、维护状态、许可证、平台支持和安全风险，同步维护 [依赖与安全边界说明](docs/implementation/dependencies.md) 并纳入锁文件。
 - 不删除用户实际数据库、原生会话、密钥、本机配置或被忽略的私人文件，除非任务明确授权。已有技能与工具资源（`.agents/`）不作无关修改。

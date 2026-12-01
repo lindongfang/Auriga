@@ -1,5 +1,5 @@
 [package]
-name = "auriga-transcript"
+name = "transcript"
 description = "Auriga 独立展示快照库 (transcript.db：10 GiB / 30 天治理、轮次游标分页与 Blob 缓存)"
 version.workspace = true
 edition.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-auriga-contract.workspace = true
+contract.workspace = true
 
 [lints]
 workspace = true

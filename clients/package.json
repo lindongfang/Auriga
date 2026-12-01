@@ -1,5 +1,5 @@
 {
-  "name": "@auriga/clients-workspace",
+  "name": "@app/clients-workspace",
   "version": "0.1.0",
   "private": true,
   "description": "Auriga 前端同核异构工作区（跨端通信契约、样式底座、时间线安全原语与桌面/同源双应用）",

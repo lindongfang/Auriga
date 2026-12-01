@@ -1,18 +1,18 @@
 //! Auriga 热插拔同源远程 Web 网关边界（Direct TLS + WSS）。
 //!
-//! 本 Crate 只承载远程伴侣端（`@auriga/remote-companion`）的网络传输壳：内嵌静态资源的 HTTPS 服务、
+//! 本 Crate 只承载远程伴侣端（`@app/remote-companion`）的网络传输壳：内嵌静态资源的 HTTPS 服务、
 //! 转发至统一共享通信入口的 WSS 通道，以及受鉴权的大载荷旁路读取路径（[`BLOB_ROUTE_PREFIX`]）。
 //!
 //! # 编译期物理隔离保证
 //!
-//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-contract`**，
-//!   完全不依赖 `auriga-control-plane`、`auriga-host`、`auriga-harness-driver` 或 `auriga-transcript`
+//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `contract`**，
+//!   完全不依赖 `control-plane`、`host`、`harness-driver` 或 `transcript`
 //!   （由 `tests/owner_isolation.rs` 强制守护）。因此在编译器层面，本 Crate 根本无法访问任何本机 Owner
 //!   令牌、控制面内部状态或数据库句柄。
 //! - **固定远程受限范围**：网关对外建立的连接在协议语义上固定为 [`AccessScope::RemoteClient`] 与
-//!   [`CoalescePolicy::AdaptiveBackpressure`]，由顶层宿主 `auriga-host` 将受限远程连接通道注入本网关。
+//!   [`CoalescePolicy::AdaptiveBackpressure`]，由顶层宿主 `host` 将受限远程连接通道注入本网关。
 
-use auriga_contract::{AccessScope, BLOB_HTTP_PREFIX, CoalescePolicy};
+use contract::{AccessScope, BLOB_HTTP_PREFIX, CoalescePolicy};
 
 /// 远程同源 Web 端大载荷旁路读取路由前缀（与契约常量保持一致）。
 pub const BLOB_ROUTE_PREFIX: &str = BLOB_HTTP_PREFIX;

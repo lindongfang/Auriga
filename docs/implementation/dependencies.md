@@ -12,7 +12,7 @@
 ## 2. 当前基线已启用工程依赖（Stage 0 工作区骨架）
 
 ### 2.1 Rust 工作区
-当前 6 个工作区 Crate（`auriga-contract`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`）仅使用 Rust 标准库完成编译期模块依赖图、能力令牌边界与 `auri` CLI 入口骨架锁死，第三方运行时依赖数为 **0**；后续随 Milestone 1–4 实施按需逐批准入并同步更新本文列表。
+当前 6 个工作区 Crate（`contract`、`harness-driver`、`transcript`、`control-plane`、`remote-gateway`、`host`）仅使用 Rust 标准库完成编译期模块依赖图、能力令牌边界与 `auri` CLI 入口骨架锁死，第三方运行时依赖数为 **0**；后续随 Milestone 1–4 实施按需逐批准入并同步更新本文列表。
 
 ### 2.2 前端与仓库工程开发依赖
 
@@ -23,9 +23,9 @@
 
 ## 3. 预设准入的技术栈边界（随里程碑落地时纳入）
 
-- **契约导出（Milestone 2）**：`specta`（MIT），仅用于从 `auriga-contract` 导出 TypeScript 类型定义。
-- **前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 等响应式误用）、`@kobalte/core`（MIT，跨 WebView 无样式可访问性弹出层/选择器原语）。`@auriga/remote-companion` 严禁依赖 `@tauri-apps/*`。
-- **桌面宿主容器（Milestone 4）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `auriga-host` 与 `@auriga/desktop-workbench` 使用。
+- **契约导出（Milestone 2）**：`specta`（MIT），仅用于从 `contract` 导出 TypeScript 类型定义。
+- **前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 等响应式误用）、`@kobalte/core`（MIT，跨 WebView 无样式可访问性弹出层/选择器原语）。`@app/remote-companion` 严禁依赖 `@tauri-apps/*`。
+- **桌面宿主容器（Milestone 4）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `host` 与 `@app/desktop-workbench` 使用。
 
 ## 4. 迁入底层模块时必须保持的平台安全不变量
 

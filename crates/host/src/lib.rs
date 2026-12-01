@@ -6,12 +6,12 @@
 //! - **无头守护模式（[`HostRunMode::HeadlessDaemon`]）**：`auri daemon start` 纯命令行宿主，获取同一数据目录独占锁并暴露相同的本机 Owner Named Pipe；
 //! - **桌面无冲突附着机制（[`DesktopConnectionBacking::AttachedOwnerPipe`]）**：当后台无头宿主已在运行并持有目录锁时，
 //!   桌面应用不再报错冲突退出，而是经本机 Owner Named Pipe（`AccessScope::LocalOwner`）接入同一共享通信入口，消除桌面端与后台守护进程并存冲突；
-//! - **热插拔同源 Web 网关（[`RemoteGatewayMode`]）**：由编译期依赖图物理隔离的独立 Crate `auriga-remote-gateway` 实现，
+//! - **热插拔同源 Web 网关（[`RemoteGatewayMode`]）**：由编译期依赖图物理隔离的独立 Crate `remote-gateway` 实现，
 //!   宿主仅注入固定 `AccessScope::RemoteClient` 的远程受限端点。
 
-use auriga_contract::{AccessScope, product_version};
-use auriga_control_plane::gateway::RemoteClientConnector;
-pub use auriga_remote_gateway::{RemoteGateway, RemoteGatewayEndpoint, RemoteGatewayMode};
+use contract::{AccessScope, product_version};
+use control_plane::gateway::RemoteClientConnector;
+pub use remote_gateway::{RemoteGateway, RemoteGatewayEndpoint, RemoteGatewayMode};
 
 /// CLI 命令名称常量。
 pub const CLI_NAME: &str = "auri";

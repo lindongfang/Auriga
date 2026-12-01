@@ -12,7 +12,7 @@
 
 use std::num::NonZeroU64;
 
-pub use auriga_contract::TimelineEventStamp;
+pub use contract::TimelineEventStamp;
 
 /// 默认展示快照滑动保留天数（仅随实际写入或发现实质变更的原生同步刷新）。
 pub const DEFAULT_RETENTION_DAYS: u32 = 30;

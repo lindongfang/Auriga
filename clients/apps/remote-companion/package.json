@@ -1,11 +1,11 @@
 {
-  "name": "@auriga/remote-companion",
+  "name": "@app/remote-companion",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@auriga/contract-client": "0.1.0",
-    "@auriga/timeline-kit": "0.1.0",
-    "@auriga/ui-theme": "0.1.0"
+    "@app/contract-client": "0.1.0",
+    "@app/timeline-kit": "0.1.0",
+    "@app/ui-theme": "0.1.0"
   }
 }

@@ -13,7 +13,7 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，基于标准 
 3. **原生上下文由 Harness 恢复**：平台保存显式接入来源与原生会话标识，调用原生 `session/resume` 或 `session/load` 恢复上下文；绝不将展示快照文本拼回 Prompt 伪造模型上下文。
 4. **双轨存储物理隔离**：核心控制面库（`control.db`）仅以 ACID 事务可靠保存配置、客户端身份、幂等命令、审批裁决、最小审计与删除墓碑；物理隔离的受管展示快照库（`transcript.db`，默认 30 天滑动保留期、10 GiB 总磁盘上限）独立承接首屏秒开与离线分页阅读，快照 I/O 异常绝不阻塞核心安全裁决。
 5. **混合自适应恢复与首屏秒开**：打开未加载会话命中有效展示快照时零等待秒开首屏，若对端支持标准重放则后台按容量规则自动拉取校准外部 CLI 增量（满额或异常时优雅降级保留快照阅读）；无标准重放的 Harness 亦可跨回收与重启保留已观测对话并如实标记不可恢复边界。
-6. **会话接入层统一编号，顺序以 Harness 为准**：在主会话接入 ACP 事件的第一入口（`auriga-control-plane::session_hub`）统一分配单调递增的 `TimelineEventStamp { generation, eventSeq, anchorSeq }`，实时 `CursorStream` 推送、弱网帧合并、`transcript.db` 快照落盘、轮次分页与重启恢复全部按同一套编号流转；工具晚完成时仅在首次 `anchorSeq` 位置原位更新状态并分配新 `eventSeq`，不重排后续文字；快照写入失败时标记水位缺口并在重激活时推进 `generation`，绝不阻塞实时推送。
+6. **会话接入层统一编号，顺序以 Harness 为准**：在主会话接入 ACP 事件的第一入口（`control-plane::session_hub`）统一分配单调递增的 `TimelineEventStamp { generation, eventSeq, anchorSeq }`，实时 `CursorStream` 推送、弱网帧合并、`transcript.db` 快照落盘、轮次分页与重启恢复全部按同一套编号流转；工具晚完成时仅在首次 `anchorSeq` 位置原位更新状态并分配新 `eventSeq`，不重排后续文字；快照写入失败时标记水位缺口并在重激活时推进 `generation`，绝不阻塞实时推送。
 7. **允许同目录并行，单会话单端执掌写控制**：不同主会话可并行操作同一工作目录（无目录独占锁）；单个活跃主会话同一时刻至多允许 1 台受信客户端持有写控制权（`controlEpoch` 由每次宿主启动生成的启动代际与宿主单次运行内全局单调计数组成，对外为只做相等比较的不透明字符串；支持顶号式显式接管，其余受信设备共享只读观察，释放或重启后控制持有状态自动归零，且因启动代际变化与计数不重置，旧 `controlEpoch` 永不与新值相等）。
 8. **窗口关闭或网络断开不停止任务**：桌面窗口关闭退驻系统托盘、移动页面关闭或网络切换均不中止正在运行的 `Run`、待决审批或 ACP 连接。
 9. **不确定即明确标记**：异常中断不盲目重发输入，不伪造外部副作用成功或失败，不复用失效审批。
@@ -24,24 +24,24 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，基于标准 
 ```mermaid
 flowchart TB
   subgraph Clients["客户端层（同核异构：共享通信契约与原子卡片，分离应用外壳）"]
-    DesktopUI["@auriga/desktop-workbench (SolidJS + TS)<br/>宽屏多栏控制台 | 本地目录联动 | 配对指纹弹窗 | 远程热开关"]
-    RemoteUI["@auriga/remote-companion (SolidJS + TS)<br/>零 Tauri 依赖 | 触屏优先单列流 | 聚焦看流、对话、接管与一键审批"]
+    DesktopUI["@app/desktop-workbench (SolidJS + TS)<br/>宽屏多栏控制台 | 本地目录联动 | 配对指纹弹窗 | 远程热开关"]
+    RemoteUI["@app/remote-companion (SolidJS + TS)<br/>零 Tauri 依赖 | 触屏优先单列流 | 聚焦看流、对话、接管与一键审批"]
     LocalCLI["auri CLI<br/>无头启停 / 状态查询 / 配对指纹审批 / 应急设备撤销 / 备份"]
   end
 
-  subgraph HostProcess["单一 Rust 原生宿主进程（auriga-host：GUI 托盘模式 / --headless 模式）"]
+  subgraph HostProcess["单一 Rust 原生宿主进程（host：GUI 托盘模式 / --headless 模式）"]
     TauriShell["Tauri v2 桌面壳适配器<br/>进程内 IPC（或附着已有宿主管道）+ auriga-blob://<br/>授予 AccessScope::LocalOwner"]
-    WebGateway["auriga-remote-gateway：热插拔同源 Web 网关 (Direct TLS + WSS)<br/>Cargo 依赖图零控制面依赖 | 编译期物理隔离本机权限<br/>固定授予 AccessScope::RemoteClient + /api/access/v1/blobs"]
+    WebGateway["remote-gateway：热插拔同源 Web 网关 (Direct TLS + WSS)<br/>Cargo 依赖图零控制面依赖 | 编译期物理隔离本机权限<br/>固定授予 AccessScope::RemoteClient + /api/access/v1/blobs"]
     PipeServer["本机 Owner Named Pipe<br/>Windows 当前用户 SID 精确校验<br/>授予 AccessScope::LocalOwner"]
 
-    subgraph ControlPlane["auriga-control-plane（对齐 control.db 单一 ACID 事务边界）"]
+    subgraph ControlPlane["control-plane（对齐 control.db 单一 ACID 事务边界）"]
       CommEngine["单一响应式共享通信入口（gateway）<br/>所有连接统一经此入口：握手绑定 ConnectionGrant 权限范围<br/>Command 幂等指令 | Watch 状态覆盖流 | CursorStream 帧合并"]
       Domains["核心垂直业务域（CapabilityToken 编译期防越权）<br/>trust (身份/配对/controlEpoch) | session_hub (统一事件定序/容量/队列/审批) | ops (审计/删除/备份)"]
     end
 
-    Transcript["auriga-transcript<br/>独立 10 GiB transcript.db<br/>原样消费统一事件编号 / 轮次分页 / Blob 缓存"]
-    Driver["auriga-harness-driver<br/>标准 ACP v1/v2 客户端<br/>Windows Job Object 进程树沙箱"]
-    Contract["auriga-contract<br/>单一真源 DTO、AccessScope、TimelineEventStamp 与错误码"]
+    Transcript["transcript<br/>独立 10 GiB transcript.db<br/>原样消费统一事件编号 / 轮次分页 / Blob 缓存"]
+    Driver["harness-driver<br/>标准 ACP v1/v2 客户端<br/>Windows Job Object 进程树沙箱"]
+    Contract["contract<br/>单一真源 DTO、AccessScope、TimelineEventStamp 与错误码"]
   end
 
   DesktopUI <==>|"进程内 IPC 或附着 Owner Pipe + auriga-blob://"| TauriShell
@@ -79,12 +79,12 @@ flowchart TB
 
 | Crate 路径 | 职责边界 | 存储与安全约束 |
 |---|---|---|
-| [crates/auriga-contract](../../crates/auriga-contract/Cargo.toml) | 跨端协议契约单一真源：定义公开请求/响应 DTO、三原语信封、`AccessScope`、`ControlEpoch`、`TimelineEventStamp`、流合并策略与公开错误分类。 | 零异步、零数据库、零系统调用依赖；公开错误类型严禁携带私钥、凭据或敏感正文。 |
-| [crates/auriga-harness-driver](../../crates/auriga-harness-driver/Cargo.toml) | 纯粹的下行运行时：负责无 Shell 直接拉起子进程、Windows `CREATE_SUSPENDED` 挂起绑定 `KILL_ON_JOB_CLOSE` 作业对象、句柄继承白名单以及 ACP v1/v2 原始 JSON 保真通信。 | 完全不感知多客户端、配对、数据库或缓存；保留未知协议扩展字段与原始大数词法。 |
-| [crates/auriga-transcript](../../crates/auriga-transcript/Cargo.toml) | 独占维护展示快照库（`transcript.db`）：原样消费会话接入层统一签发的 `TimelineEventStamp` 进行结构化投影、维护 `SnapshotWatermark`、执行 30 天滑动淘汰与 10 GiB 容量治理、轮次分页及 `Blob` 缓存读取。 | 与 `control.db` 物理隔离，不自行生成独立事件序号；慢查询或磁盘写入异常通过 `has_write_gap` 标记降级并上报，不阻断控制面与实时流执行。 |
-| [crates/auriga-control-plane](../../crates/auriga-control-plane/Cargo.toml) | 独占维护核心控制面库（`control.db`）的 ACID 事务，内聚 `trust`、`session_hub`（含 `SessionEventSequencer`）、`ops` 三大业务子模块，并由 `gateway` 提供单一响应式共享通信入口。 | 所有接入路径统一经 `gateway` 在握手时签发不可伪造、不可复制的 `ConnectionGrant`：本机 `LocalOwnerConnector` 连接持有 `LocalOwnerToken`，远程 `RemoteClientConnector` 连接恒不含 `LocalOwnerToken`；业务域写方法在编译期强制校验 `ClientReadToken`、`SessionWriteToken` 或 `LocalOwnerToken`（由 `compile_fail` 文档测试守护）。 |
-| [crates/auriga-remote-gateway](../../crates/auriga-remote-gateway/Cargo.toml) | 热插拔同源远程 Web 网关：承载 `remote-companion` 静态资源的 HTTPS 服务、转发至共享通信入口的 WSS 通道与 `/api/access/v1/blobs` 受鉴权旁路读取。 | **编译期依赖图物理隔离**：在 `Cargo.toml` 层级**仅依赖 `auriga-contract`**，严禁依赖 `auriga-control-plane`、`auriga-host`、`auriga-harness-driver` 或 `auriga-transcript`（由 `tests/owner_isolation.rs` 强制守护），从编译器根源杜绝触碰任何本机 Owner 令牌或控制面内部接口。 |
-| [crates/auriga-host](../../crates/auriga-host/Cargo.toml) | 宿主装配入口与本机传输适配层：承载 Tauri v2 壳（进程内宿主与管道附着双模式）、`auriga-blob://` 自定义协议、本机 Owner Named Pipe、`auri` CLI 二进制及远程网关生命周期装配。 | 本机进程内通道与经当前用户 SID 核验的 Owner Named Pipe 接入 `LocalOwnerConnector`；远程网关仅注入锁定 `AccessScope::RemoteClient` 的受限远程通道。 |
+| [crates/contract](../../crates/contract/Cargo.toml) | 跨端协议契约单一真源：定义公开请求/响应 DTO、三原语信封、`AccessScope`、`ControlEpoch`、`TimelineEventStamp`、流合并策略与公开错误分类。 | 零异步、零数据库、零系统调用依赖；公开错误类型严禁携带私钥、凭据或敏感正文。 |
+| [crates/harness-driver](../../crates/harness-driver/Cargo.toml) | 纯粹的下行运行时：负责无 Shell 直接拉起子进程、Windows `CREATE_SUSPENDED` 挂起绑定 `KILL_ON_JOB_CLOSE` 作业对象、句柄继承白名单以及 ACP v1/v2 原始 JSON 保真通信。 | 完全不感知多客户端、配对、数据库或缓存；保留未知协议扩展字段与原始大数词法。 |
+| [crates/transcript](../../crates/transcript/Cargo.toml) | 独占维护展示快照库（`transcript.db`）：原样消费会话接入层统一签发的 `TimelineEventStamp` 进行结构化投影、维护 `SnapshotWatermark`、执行 30 天滑动淘汰与 10 GiB 容量治理、轮次分页及 `Blob` 缓存读取。 | 与 `control.db` 物理隔离，不自行生成独立事件序号；慢查询或磁盘写入异常通过 `has_write_gap` 标记降级并上报，不阻断控制面与实时流执行。 |
+| [crates/control-plane](../../crates/control-plane/Cargo.toml) | 独占维护核心控制面库（`control.db`）的 ACID 事务，内聚 `trust`、`session_hub`（含 `SessionEventSequencer`）、`ops` 三大业务子模块，并由 `gateway` 提供单一响应式共享通信入口。 | 所有接入路径统一经 `gateway` 在握手时签发不可伪造、不可复制的 `ConnectionGrant`：本机 `LocalOwnerConnector` 连接持有 `LocalOwnerToken`，远程 `RemoteClientConnector` 连接恒不含 `LocalOwnerToken`；业务域写方法在编译期强制校验 `ClientReadToken`、`SessionWriteToken` 或 `LocalOwnerToken`（由 `compile_fail` 文档测试守护）。 |
+| [crates/remote-gateway](../../crates/remote-gateway/Cargo.toml) | 热插拔同源远程 Web 网关：承载 `remote-companion` 静态资源的 HTTPS 服务、转发至共享通信入口的 WSS 通道与 `/api/access/v1/blobs` 受鉴权旁路读取。 | **编译期依赖图物理隔离**：在 `Cargo.toml` 层级**仅依赖 `contract`**，严禁依赖 `control-plane`、`host`、`harness-driver` 或 `transcript`（由 `tests/owner_isolation.rs` 强制守护），从编译器根源杜绝触碰任何本机 Owner 令牌或控制面内部接口。 |
+| [crates/host](../../crates/host/Cargo.toml) | 宿主装配入口与本机传输适配层：承载 Tauri v2 壳（进程内宿主与管道附着双模式）、`auriga-blob://` 自定义协议、本机 Owner Named Pipe、`auri` CLI 二进制及远程网关生命周期装配。 | 本机进程内通道与经当前用户 SID 核验的 Owner Named Pipe 接入 `LocalOwnerConnector`；远程网关仅注入锁定 `AccessScope::RemoteClient` 的受限远程通道。 |
 
 ## 4. 单一响应式共享通信层与旁路大载荷通道
 
@@ -105,4 +105,4 @@ flowchart TB
 | 会话时间线事件定序（`TimelineEventStamp`） | **`session_hub` 会话接入层唯一签发** | 在接收 ACP 事件与标准重放的第一入口统一分配 `(generation, eventSeq, anchorSeq)`，实时流推送与 `transcript.db` 快照持久化共用同一编号；无缺口重启从快照最大 `eventSeq + 1` 续接，外部历史改写重放或快照写入缺口恢复时推进 `generation`。 |
 | 节点身份、客户端信任、命令受理去重、严格审批裁决与最小审计 | **`control.db` 持久权威** | 关键控制动作在事务提交后方视为生效或向 Harness 交付；不将提示词或工具输出正文永久写入控制面库。 |
 | 单主会话客户端写控制权（`SessionControlState`） | **宿主运行期内存权威** | 按根主会话维护当前 `controllerClientId` 与 `controlEpoch`（启动代际 + 运行期全局单调计数，计数不随会话释放或重新加载重置）；能力令牌只证明签发时核验通过，写入时须在会话串行化点重新校验当前 `controlEpoch`。本机桌面窗口与远程同源浏览器平等参与显式接管协调，随会话释放或宿主重启将控制持有关系归零。 |
-| 活跃进程与前台/后台工作状态 | **运行时实时观测** | 由 `auriga-harness-driver` 与 `session_hub` 按协议生命周期及作业对象实时判定；未知结果如实标记，不伪装成功或空闲。 |
+| 活跃进程与前台/后台工作状态 | **运行时实时观测** | 由 `harness-driver` 与 `session_hub` 按协议生命周期及作业对象实时判定；未知结果如实标记，不伪装成功或空闲。 |
