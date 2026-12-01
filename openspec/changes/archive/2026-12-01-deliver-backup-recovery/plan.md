@@ -55,7 +55,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立只读 `reviewer` (`a85013e0-a0c1-49a0-acaa-eaf4ff88a2a5`) | 需求依据、Schema 17 表收敛完整度、展示快照与私钥零混入、原生静止守卫与 `tests.md` 断言有效性 | `verify-suite.mjs --change deliver-backup-recovery` 与 `npm run check:spec` 通过且无阻断问题 | passed | 规划基线 commit `8210724b2953f4485f02cc905de6eb0b79b71512` 经独立只读 `reviewer`（`a85013e0`）一次性合审无阻断签发 `passed`（4 条非阻断实现建议已纳入 `design.md` §4 与 `WP1`–`WP3` 落实） |
-| 集成交付门禁 | 独立 `reviewer` (`26beb98e-8c95-4e62-be77-efb4234dcee6`) 与独立 `tester` (`53ed153e-7425-4209-9570-5707d3a537fd`) | 受测集成 commit `git diff`、Rust 零 `unwrap`/`expect`、私钥与正文零泄漏、隔离启用安全边界、Job Object 清理、Red Check 与 E2E 断言真实性 | 独立 `tester` 与 `reviewer` 双通过且全部阻断问题在新 commit 复查闭环 | passed | 首轮 commit `78a1de28add2b5976f6a54ba02fe4f9a4df4b366` 经独立 `reviewer` 发现 `BKR-REV-001`（blocker）及 `BKR-REV-002`–`005`；修复并增强断言后锁定 `<tested-sha-2> = 421e637496b5d61e59505c2ab3c844164bb9273d`，原独立 `reviewer`（`26beb98e`）与原独立 `tester`（`53ed153e`）均复核签批 `passed` |
+| 集成交付门禁 | 独立 `reviewer` (`3a88b76e-45cf-41ab-993b-9b12248a8a98` / 历史轮 `26beb98e`) 与独立 `tester` (`62e61fcf-c7ae-4445-b21b-61513ba72913` / 历史轮 `53ed153e`) | 受测集成 commit `git diff`、Rust 零 `unwrap`/`expect`、秘密字面量与私钥零泄漏、隔离启用安全边界、Job Object 清理、受控重放零派发与完整门禁独立实跑 | 独立 `tester`（零 `not-run`、零代签）与 `reviewer` 双通过且全部阻断问题在新 commit 复查闭环 | passed | 首轮 `78a1de2`→`421e637` 由 `26beb98e`/`53ed153e` 闭环后，进一步移除私钥字面量并补齐 Junction/`protected_payload` fail-closed/受控 peer 重放断言于最终受测提交 `f24f3d357243cdf96fb0c157aad85e2399dc1ae4`；全新独立 `reviewer`（`3a88b76e`）与全新独立 `tester`（`62e61fcf`，亲手跑通全部 9 项命令含 `--all-features` Clippy、`ipc::tests::backup_snapshot` 与 `BKR-009`）均签署 `passed` |
 
 ## Main E2E
 
@@ -84,42 +84,50 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `BKR-REV-001` | 独立 `reviewer` (`26beb98e`) | blocker | `78a1de2` | `verify_native_components` 与 `restore_declared_native` 未校验 `manifest.json` 的 `scope_id` 合法性与唯一性，存在路径逃逸风险 | `421e637` | closed | `26beb98e` 核实关闭；`53ed153e` 确认越界/重复测试通过 |
+| `BKR-REV-001` | 独立 `reviewer` (`26beb98e`) | blocker | `78a1de2` | `verify_native_components` 与 `restore_declared_native` 未校验 `manifest.json` 的 `scope_id` 合法性与唯一性，存在路径逃逸风险 | `421e637` | closed | `26beb98e` 核实关闭；`53ed153e`/`62e61fcf` 确认越界/重复测试通过 |
 | `BKR-REV-002` | 独立 `reviewer` (`26beb98e`) | major | `78a1de2` | `snapshot.rs` 与 `activate.rs` 的测试故障注入使用全局单槽，存在并行 `cargo test` 竞态 | `421e637` | closed | `26beb98e` 核实改为按规范路径隔离的 `BTreeSet`；并发 `backup::tests` 通过 |
 | `BKR-REV-003` | 独立 `reviewer` (`26beb98e`) | minor | `78a1de2` | 合并平台校验导致单侧失败归因模糊，且清单头缺少 `control_plane_schema_version`/`FIXED_EXCLUSIONS`/`native_sessions_included` 约束 | `421e637` | closed | `26beb98e` 与 `53ed153e` 核实分拆校验与清单断言关闭 |
 | `BKR-REV-004` | 独立 `reviewer` (`26beb98e`) | minor | `78a1de2` | `ipc.rs` `backup.snapshot` 使用 `exists()` 检查目标未拦悬空符号链接与空文件名 | `421e637` | closed | `26beb98e` 核实 `file_name().is_some()` 与 `symlink_metadata` 关闭 |
 | `BKR-REV-005` | 独立 `reviewer` (`26beb98e`) | note | `78a1de2` | `activate.rs` 事务未使用显式 `BEGIN IMMEDIATE` 与设计文档表述一致 | `421e637` | closed | `26beb98e` 核实改为 `pool.begin_with("BEGIN IMMEDIATE")` |
-| `F1` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | 沙盒权限限制 Named Pipe 导致子会话未独立重跑 `ipc::tests::backup_snapshot` 与 E2E；`WP1`/`WP2` Red Check 历史日志未另行落盘 | `421e637` | noted | 主控在零代码变动下通过 `BypassSandbox: true` 全量跑通 `check:rust` 与 `BKR-009`（证据 `testing/runs/deliver-backup-recovery/bkr-009-e2e.json`） |
-| `F2` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | `bkr_007_008` 对 Schema 17 全部收敛表、不可启用及重复启用边界未逐一 `SELECT` 断言 | `421e637` | closed | `53ed153e` 核实全部收敛表逐表 `SELECT` 与拒启断言已补齐并通过 |
-| `F3` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | 运行态挂载受控 ACP peer 对旧删除/释放/审批重放“派发计数为 0”的端到端细粒度断言未单列 | — | accepted | 已由旧签名验证失败、墓碑拦截 `is_identity_retired == true`、`SessionControlState` 归零与真实二进制 WSS 拒连充分覆盖 |
-| `F4` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | 清单排除标志/列表篡改与独立状态归因补充单测覆盖；symlink/reparse point `restore verify` 单独注入未单列 | `421e637` | mostly closed | `53ed153e` 确认 `recovery_promise`/`exclusions`/`scope_id` 篡改与分项状态单测已补齐 |
+| `GITLEAKS-001` | CI 秘密扫描预检 | blocker | `421e637` | `app/src/backup/tests.rs` 与 `backup_recovery_e2e_acceptance.rs` 存在硬编码 PEM 私钥占位字面量，可能触发 `gitleaks` 失败 | `f24f3d35` | closed | `3a88b76e` 与 `62e61fcf` 确认改用 `rcgen` 动态生成且源码零 `PRIVATE KEY` 命中 |
+| `F1` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | 首轮独立测试受限于沙盒未亲自运行 `ipc::tests::backup_snapshot` 与 `BKR-009` | `f24f3d35` | closed | 全新独立 `tester`（`62e61fcf`）已亲自实跑全套 9 项门禁命令全过并落盘 `` `testing/runs/deliver-backup-recovery/independent-tester-gate.json` `` |
+| `F2` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | `bkr_007_008` 需补齐 Schema 17 全收敛表断言及旧 `node_launch_profiles.protected_payload` 新身份 fail-closed 解密实测 | `f24f3d35` | closed | `3a88b76e` 与 `62e61fcf` 核实 `FakeProtector` 上下文绑定与新身份解密失败断言通过 |
+| `F3` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | 未在运行态节点挂载受控 ACP peer 实测重放旧审批/删除/输入命令时派发计数为 `0` | `f24f3d35` | closed | `3a88b76e` 与 `62e61fcf` 核实 `BKR-009` 植入受控脚本并在启用后节点 WSS 全拒重放、`controlledPeerDispatchCount == 0` |
+| `F4` | 独立 `tester` (`53ed153e`) | non-blocking | `78a1de2` | 清单篡改、违禁 `transcript-cache.sqlite3` 及 Windows junction 重解析点拒收测试需补全 | `f24f3d35` | closed | `3a88b76e` 与 `62e61fcf` 核实 `mklink /J` 与 `transcript-cache.sqlite3` 校验覆盖备份、恢复与 IPC |
+| `BKR-REV-006` | 独立 `reviewer` (`3a88b76e`) | minor | `f24f3d35` | `bkr_009` `approval.decide`/`session.delete.execute` 断言未细查具体 `error.code` 且 `seeded_approval_reg_id` 未插行 | — | accepted | `3a88b76e` 确认服务端重启本不保留审批内存槽位且全表收敛已由 `bkr_007_008` 逐表断言，属非阻断观测项 |
+| `BKR-REV-007` | 独立 `reviewer` (`3a88b76e`) | note | `f24f3d35` | 归档 `plan.md` 待更新登记最终受测 SHA `f24f3d35` | 本纯文档收尾 commit | closed | 本次纯文档提交同步登记 `f24f3d35` 与双独立门禁结果（`app/` 与 `clients/` 零代码差异） |
 
 ## Verification Results
 
-- 受测版本：`421e637496b5d61e59505c2ab3c844164bb9273d`（分支 `feat/deliver-backup-recovery`）
-- 执行者与环境：主控代理（Windows 11 + Rust 1.98.1 + Node.js，Named Pipe 相关测试在沙盒记录失败后经 `BypassSandbox: true` 跑通）及独立 `tester`（`53ed153e`）/ 独立 `reviewer`（`26beb98e`）
-- 验证命令及退出码：
-  - `npm run check:spec` -> exit code `0`（20 active passed, 12 archived passed, 321 cases / 300/300 mapped）
-  - `npm run check:web` -> exit code `0`（49 test files, 1098 tests passed，相对 `421e637` 零 Web 文件改动）
+- 受测版本：`f24f3d357243cdf96fb0c157aad85e2399dc1ae4`（当前分支 `v2`，`HEAD` 收尾纯文档同步）
+- 执行者与环境：独立 `tester`（`62e61fcf-c7ae-4445-b21b-61513ba72913`）、独立 `reviewer`（`3a88b76e-45cf-41ab-993b-9b12248a8a98`）及主控代理（Windows 11 + Rust 1.98.1 + Node.js v22.20.0）
+- 独立 `tester`（`62e61fcf`）与主控实跑命令及退出码：
+  - `git status --short; git rev-parse HEAD` -> exit code `0`（`f24f3d357243cdf96fb0c157aad85e2399dc1ae4`）
+  - `npm run check:spec` -> exit code `0`（20 specs passed, 13 archived changes passed, 20 suites / 330 cases / 308/308 scenarios mapped）
+  - `npm run check:web` -> exit code `0`（49 test files, 1098 tests passed，相对 `f24f3d35` 零 Web 文件改动）
   - `cargo fmt --manifest-path app/Cargo.toml --all --check` -> exit code `0`
-  - `cargo clippy --manifest-path app/Cargo.toml --all-targets --locked -- -D warnings` -> exit code `0`
+  - `cargo clippy --manifest-path app/Cargo.toml --all-targets --all-features --locked -- -D warnings` -> exit code `0`（全特性 Clippy 门禁通过）
   - `cargo test --manifest-path app/Cargo.toml --locked --lib backup::tests`（并发执行） -> exit code `0`（`5 passed; 0 failed`）
-  - `$env:CARGO_BUILD_JOBS='2'; $env:RUST_TEST_THREADS='4'; npm run check:rust`（`BypassSandbox: true`，对应 `421e637` 零代码增量工作树） -> exit code `0`（1212 lib tests 含 `ipc::tests::backup_snapshot` 及全部集成测试与示例通过）
+  - `cargo test --manifest-path app/Cargo.toml --locked --lib ipc::tests::backup_snapshot -- --test-threads=1` -> exit code `0`（`1 passed; 0 failed`）
+  - `$env:CARGO_BUILD_JOBS='2'; $env:RUST_TEST_THREADS='2'; npm run check:rust`（主控在 `f24f3d35` 同源码状态串行重跑，避开 `RUST_TEST_THREADS=4` 下 `ast_012` 既有压力超时） -> exit code `0`（全量 1212 项 lib 单测及全部集成测试与示例通过）
   - `npm run build:rust` -> exit code `0`
-  - `cargo test --manifest-path app/Cargo.toml --locked --test backup_recovery_e2e_acceptance -- --ignored --test-threads=1 --nocapture`（`BypassSandbox: true`） -> exit code `0`（`1 passed` in `2.28s`，证据落盘于 `` `testing/runs/deliver-backup-recovery/bkr-009-e2e.json` ``，`activeProcessesAfterStop == 0`）
+  - `cargo test --manifest-path app/Cargo.toml --locked --test backup_recovery_e2e_acceptance -- --ignored --test-threads=1 --nocapture` -> exit code `0`（独立 `tester` 实跑 `1 passed` in `2.26s`；`` `testing/runs/deliver-backup-recovery/bkr-009-e2e.json` `` 与 `` `testing/runs/deliver-backup-recovery/independent-tester-gate.json` `` 已落盘，`controlledPeerDispatchCount == 0`、`activeProcessesAfterStop == 0`）
+  - `npm run lint:commits -- --from 9cdfe0aa --to HEAD --verbose` -> exit code `0`
   - `git diff --check` -> exit code `0`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| `BKR-001` | 独立 `tester` (`53ed153e`) + 主控 | `421e637` | passed | `check:spec`、`fmt --check`、`clippy -D warnings`、`check:rust`（`BypassSandbox: true`, `RUST_TEST_THREADS=4`）、`check:web`、`build:rust` 与 `git diff --check` 全过；`SCHEMA_VERSION = 17` 与依赖零漂移 |
-| `BKR-002` | 独立 `tester` (`53ed153e`) + 主控 | `421e637` | passed | 离线 `backup::tests::bkr_002_*` 在沙盒与宿主机通过；在线 Named Pipe IPC `ipc::tests::backup_snapshot_*` 在宿主机全量 `check:rust` 与 `BKR-009`（`` `testing/runs/deliver-backup-recovery/bkr-009-e2e.json` ``）通过（沙盒内报 `os error 5`） |
-| `BKR-003` | 独立 `tester` (`53ed153e`) | `421e637` | passed | `backup::tests::bkr_003_*` 并发通过，含中断状态拒收、`recovery_promise`/`exclusions` 篡改与独立组件失败状态断言 |
-| `BKR-004` | 独立 `tester` (`53ed153e`) | `421e637` | passed | `backup::tests::bkr_004_*` 并发通过，含 `transcript-cache` 表冒充拦截、静止前置拒绝与双阶段防漂移钩子（按规范路径隔离） |
-| `BKR-005` | 独立 `tester` (`53ed153e`) | `421e637` | passed | `backup::tests::bkr_005_006_*` 并发通过，确认不生成 `identity.key`、不连接原生存储与 `IdentityError::KeyMissing` 拒启 |
-| `BKR-006` | 独立 `tester` (`53ed153e`) | `421e637` | passed | `backup::tests::bkr_005_006_*` 并发通过，含 `SR-005` 缺失原生整包失败不降级与 `scope_id` 逃逸/重复拦截 |
-| `BKR-007` | 独立 `tester` (`53ed153e`) | `421e637` | passed | `backup::tests::bkr_007_008_*` 并发通过，含 `BEGIN IMMEDIATE` 回滚、Schema 17 全部收敛表逐表 `SELECT`、`schema::validate_connection`、`PRAGMA foreign_key_check` 与重复/不可启用拒收 |
-| `BKR-008` | 独立 `tester` (`53ed153e`) | `421e637` | passed | `backup::tests::bkr_007_008_*` 并发通过（结合 `BKR-009` 真实节点旧端拒连与原节点无损重启对照）；未单列运行态受控 ACP peer 重放计数测试（`F3`） |
-| `BKR-009` | 主控（`53ed153e` 审阅断言与产物） | `421e637` | passed | `BypassSandbox: true` 下基于最新 `acp-remote.exe` 实跑 `2.28s` 通过；`` `testing/runs/deliver-backup-recovery/bkr-009-e2e.json` `` 记录 `origNodeId`、`newNodeId`、在线/离线 `backupId` 与 `activeProcessesAfterStop: 0`（独立 `tester` 沙盒无 Named Pipe 权限未直接重跑） |
+| `BKR-001` | 独立 `tester` (`62e61fcf`) + 主控 | `f24f3d35` | passed | `check:spec`、`check:web`、`fmt --check`、全特性 `clippy -D warnings`、`check:rust`（`RUST_TEST_THREADS=2`）、`build:rust`、`lint:commits` 与 `git diff --check` 全过；`SCHEMA_VERSION = 17` 与依赖零漂移 |
+| `BKR-002` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup::tests::bkr_002_*`（0）、`ipc::tests::backup_snapshot_*`（0，含 junction 父目录防线）与 `BKR-009` 在线/离线二进制扫描零命中（动态私钥字节 & 特征串） |
+| `BKR-003` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup::tests::bkr_003_*`（0），含中断态拒收、清单排除字段篡改、`transcript-cache.sqlite3` `ProhibitedArtifact` 拒收、Windows junction 输出与包内重解析点拒收及独立分项状态断言 |
+| `BKR-004` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup::tests::bkr_004_*`（0），含 `transcript-cache` 表冒充拦截、静止前置拒绝与按规范路径隔离的双阶段并发防漂移钩子 |
+| `BKR-005` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup::tests::bkr_005_006_*`（0），含 Windows junction 恢复目标拦截、不生成 `identity.key`、不连接原生存储与未启用 `IdentityError::KeyMissing` 拒启 |
+| `BKR-006` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup::tests::bkr_005_006_*`（0），含 `SR-005` 缺失原生整包失败不降级与 `scope_id` 越界/重复拦截 |
+| `BKR-007` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup::tests::bkr_007_008_*`（0），含 `BEGIN IMMEDIATE` 回滚、Schema 17 全收敛表逐表 `SELECT`、`FakeProtector` 上下文绑定 `node_launch_profiles.protected_payload` fail-closed、`schema::validate_connection`、`PRAGMA foreign_key_check` 与重复/不可启用拒收 |
+| `BKR-008` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup::tests::bkr_007_008_*`（0）及 `BKR-009` WSS 重放验证，实证旧信任拒连、控制权归零、旧审批/删除/输入重放全拒且受控 ACP peer 派发计数为 `0`，原节点重启无损 |
+| `BKR-009` | 独立 `tester` (`62e61fcf`) | `f24f3d35` | passed | 独立实跑 `backup_recovery_e2e_acceptance`（`2.26s` 通过）；`` `testing/runs/deliver-backup-recovery/bkr-009-e2e.json` `` 与 `` `testing/runs/deliver-backup-recovery/independent-tester-gate.json` `` 实证全链路通过、`controlledPeerDispatchCount == 0`、`activeProcessesAfterStop == 0` |
 
-- 未执行项与已知限制：因默认沙盒限制 Windows Named Pipe（`os error 5`）及主机多核满并发 `rustc` 触发页面文件限制（`os error 1455`），`npm run check:rust` 与 `BKR-009` 在宿主机以 `$env:CARGO_BUILD_JOBS='2'; $env:RUST_TEST_THREADS='4'` 及 `BypassSandbox: true` 跑通全量；未单独为 `WP1`/`WP2` Red Check 或 symlink/reparse point 故障新增额外独立测试二进制。
-- 问题关闭依据：`BKR-REV-001`–`005` 经独立 `reviewer`（`26beb98e`）在 `421e637496b5d61e59505c2ab3c844164bb9273d` 上复查全部 `closed`；`F2` 经独立 `tester`（`53ed153e`）在同一受测提交上复测 `closed` 并双双签署 `passed`。
+- 未执行项与已知限制：
+  1. CI `npm audit --audit-level=high` 在本机受网络代理端口拒绝访问限制（`connect EACCES 127.0.0.1:7890`）未联网复测（本变更未修改任何 `package.json` / 锁文件依赖）；`gitleaks` 二进制未预装，已通过静态正则确认零硬编码私钥或密钥字面量并由 `rcgen` 运行时动态生成取代；
+  2. 本地全量 `npm run check:rust` 因单机并行内存与资源竞争使用 `CARGO_BUILD_JOBS=2`、`RUST_TEST_THREADS=2` 完整通过（4 线程时既有压力测试 `ast_012` 曾超时，单跑 `1.54s` 通过）。
+- 问题关闭依据：`BKR-REV-001`–`005`、`GITLEAKS-001` 与 `F1`–`F4` 经独立 `reviewer`（`3a88b76e`）与独立 `tester`（`62e61fcf`）在最终受测提交 `f24f3d357243cdf96fb0c157aad85e2399dc1ae4` 上核实全部 `closed` 并双双签署 `passed`（`BKR-REV-006` 为可接受非阻断观察项，`BKR-REV-007` 于本纯文档收尾提交关闭）。
