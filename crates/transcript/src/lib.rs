@@ -6,12 +6,14 @@
 //!
 //! # 统一事件编号与会话级崩溃缺口隔离
 //!
-//! 本模块**不独立生成事件序号**，原样持久化控制面 `SessionActor` 统一签发的 [`TimelineEventStamp`]
-//! （`generation`、`event_seq`、`anchor_seq`）。为避免全库粗粒度脏标记在系统断电时误伤未激活的冷会话，
-//! `transcript.db` 按活跃加载会话维护轻量 `active_dirty_sessions` 表（映射为 [`SessionDirtyState`]）：
-//! 仅当会话正常排空且无写入缺口时沿用当前代际续接，否则配合 `control.db` 预写代际租约推进新代际。
-
-use std::num::NonZeroU64;
+//! 本模块**不独立生成事件序号或时间线代际**，原样持久化控制面 `SessionActor` 统一签发的 [`TimelineEventStamp`]
+//! （不透明 `generation`、`event_seq`、`anchor_seq`）。为避免全库粗粒度脏标记在系统断电时误伤未激活的冷会话，
+//! `transcript.db` 按活跃加载会话维护轻量 `active_dirty_sessions` 表，并记录每个会话的落盘水位与写入缺口标记。
+//!
+//! # 依赖方向
+//!
+//! 本 Crate 不依赖 `control-plane`，`control-plane` 也不依赖本 Crate：恢复依据由 `host` 适配为
+//! `control_plane::snapshot::SnapshotRecoverySource` 注入，读取失败时降级为“快照不可用”，由控制面保守换代。
 
 pub use contract::TimelineEventStamp;
 
@@ -31,63 +33,6 @@ pub enum TurnPageDirection {
     BackwardFromLatest,
     /// 子 Agent 会话在父步骤内展开时的分页方向：从第 1 轮开始正序分页。
     ForwardFromFirst,
-}
-
-/// 单个主会话在 `transcript.db` `active_dirty_sessions` 表中的持久化排空状态。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SessionDirtyState {
-    /// 上次卸载或停机时已完整排空落盘，无未决内存窗口。
-    Clean,
-    /// 宿主异常断电或强杀时尚处于活跃写入态（残留在 `active_dirty_sessions` 中），可能丢失尾部批量合并帧。
-    DirtyUnclosed,
-}
-
-/// 单个会话在 `transcript.db` 中已持久化的统一事件水位快照。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SnapshotWatermark {
-    generation: NonZeroU64,
-    last_event_seq: u64,
-    has_write_gap: bool,
-}
-
-impl SnapshotWatermark {
-    /// 构造无缺口的已落盘事件水位。
-    #[must_use]
-    pub const fn continuous(generation: NonZeroU64, last_event_seq: u64) -> Self {
-        Self {
-            generation,
-            last_event_seq,
-            has_write_gap: false,
-        }
-    }
-
-    /// 构造标记存在持久化写入缺口的水位（实时流未受阻，但快照丢失部分增量，下次恢复须推进新代际）。
-    #[must_use]
-    pub const fn with_write_gap(generation: NonZeroU64, last_event_seq: u64) -> Self {
-        Self {
-            generation,
-            last_event_seq,
-            has_write_gap: true,
-        }
-    }
-
-    /// 返回快照所属的时间线代际。
-    #[must_use]
-    pub const fn generation(&self) -> NonZeroU64 {
-        self.generation
-    }
-
-    /// 返回该代际内已连续落盘的最大 `event_seq`（`0` 表示该代际尚无已落盘事件）。
-    #[must_use]
-    pub const fn last_event_seq(&self) -> u64 {
-        self.last_event_seq
-    }
-
-    /// 返回快照是否在落盘期间发生过写入缺口。
-    #[must_use]
-    pub const fn has_write_gap(&self) -> bool {
-        self.has_write_gap
-    }
 }
 
 /// 展示快照库治理策略配置。
@@ -121,20 +66,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_retention_dirty_state_and_watermark_preserve_invariants() {
+    fn default_retention_policy_and_page_size_preserve_invariants() {
         let policy = TranscriptRetentionPolicy::default();
         assert_eq!(policy.retention_days, 30);
         assert_eq!(policy.max_storage_bytes, 10_737_418_240);
         assert_eq!(DEFAULT_TURNS_PER_PAGE, 10);
-        assert_ne!(SessionDirtyState::Clean, SessionDirtyState::DirtyUnclosed);
-
-        let g1 = NonZeroU64::MIN;
-        let clean = SnapshotWatermark::continuous(g1, 42);
-        assert_eq!(clean.generation(), g1);
-        assert_eq!(clean.last_event_seq(), 42);
-        assert!(!clean.has_write_gap());
-
-        let gapped = SnapshotWatermark::with_write_gap(g1, 42);
-        assert!(gapped.has_write_gap());
+        assert_ne!(
+            TurnPageDirection::BackwardFromLatest,
+            TurnPageDirection::ForwardFromFirst
+        );
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "host"
-description = "Auriga 统一原生宿主：Tauri v2 桌面托盘壳、热插拔同源 HTTPS/WSS 网关与 auri CLI"
+description = "Auriga 统一原生宿主：Tauri v2 桌面托盘壳、本机 Owner 通道、远程网关装配与 auri CLI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,9 @@ path = "src/bin/auri.rs"
 contract.workspace = true
 control-plane.workspace = true
 remote-gateway.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

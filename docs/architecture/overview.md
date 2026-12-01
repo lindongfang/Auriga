@@ -1,6 +1,6 @@
 # Auriga 总体系统架构
 
-本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、跨平台单节点运行拓扑、并发与模块边界、共享通信协议以及外部客户端对接标准。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威，从 `v2` 存量分支向新架构同步与演进的阶段排期见 [能力地图与同步路线图](capability-map.md)，桌面前端与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](frontend-and-styling.md)，领域术语见 [领域术语表](../../openspec/GLOSSARY.md)。
+本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、跨平台单节点运行拓扑、并发与模块边界、共享通信协议以及外部客户端对接标准。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威，从 `v2` 存量分支向新架构同步与演进的阶段排期见 [能力地图与同步路线图](capability-map.md)，已确认的架构决策见 [架构决策记录](decisions.md)，桌面前端与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](frontend-and-styling.md)，领域术语见 [领域术语表](../../openspec/GLOSSARY.md)。
 
 ## 1. 一页摘要与核心原则
 
@@ -14,7 +14,7 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Wind
 4. **双轨存储物理隔离与系统目录分置**：核心控制面库（`control.db`）置于操作系统标准**应用数据目录**，仅以 ACID 事务保存配置、客户端身份、会话最高时间线代际、有界幂等命令记录、审批裁决、最小审计与删除墓碑；可重建的展示快照库（`transcript.db`）与 `Blob` 缓存置于系统标准**缓存目录**（macOS 标记排除系统备份），流式增量经内存窗口批量合并落盘，快照 I/O 异常绝不阻塞核心安全裁决。
 5. **混合自适应恢复与首屏秒开**：打开未加载会话命中有效展示快照时零等待秒开首屏，若对端支持标准重放则后台按容量规则自动拉取校准外部 CLI 增量（满额或异常时优雅降级保留快照阅读）；无标准重放的 Harness 亦可跨回收与重启保留已观测对话并如实标记不可恢复边界。
 6. **整棵主子会话树共驻单一 `SessionActor` 唯一定序**：每个活跃根主会话与其派生的整棵子 Agent 会话树**共享同一个串行化执行体（`SessionActor`）**，下行分发器在内存同步维护 `subagentId -> rootSessionId` 映射并按原始顺序串行投递事件与子会话权限审批（从根源消除 `0ms` 子会话审批路由竞态）。`SessionActor` 独占不可克隆的 `SessionEventSequencer`，统一签发 `TimelineEventStamp { generation, eventSeq, anchorSeq }`（全部序号收紧在跨语言 JSON 安全整数上限 `2^53 - 1` 内）：
-   - **预写代际租约与会话级活跃脏表**：`SessionActor` 启用新 `generation` 对外签发第 1 条事件**之前**，必须先在 `control.db` 持久化 `max_allocated_generation`（预写代际租约，不随 `transcript.db` 淘汰归零，杜绝跨崩溃脑裂复用）；`transcript.db` 按活跃主会话维护轻量 `active_dirty_sessions` 表（会话挂载写通道时登记，空闲回收排空落盘或优雅停机时移除），异常断电重启时仅将断电瞬间活跃写入的会话标记缺口并换代，冷态历史快照零误伤；
+   - **不透明代际与会话级活跃脏表**：`generation` 是由宿主级分配器签发的不透明令牌（“本次宿主启动随机标识 + 运行期全局单调计数”，与 `controlEpoch` 同构，只做相等比较），跨重启、跨展示快照缓存丢失都不会复用，**无需在 `control.db` 预写任何代际租约**；`transcript.db` 按活跃主会话维护轻量 `active_dirty_sessions` 表（会话挂载写通道时登记，空闲回收排空落盘或优雅停机时移除），仅当快照存在、干净关闭且无写入缺口时沿用原代际续接，其余情况（含快照库不可用）一律分配新代际，冷态历史快照零误伤；
    - **按稳定条目键原位更新与子 Agent 侧表**：定序器按稳定条目键（如 ACP `toolCallId`）维护当前代际 `anchorSeq` 映射（换代自动清空），禁止外部传入裸序号跨代错改；`transcript.db` 同事务维护轻量侧表 `session_subagents`，分页读取任意历史轮次时 O(1) 还原委派卡片。
 7. **允许同目录并行，单会话单端执掌写控制**：不同主会话可并行操作同一工作目录（无目录独占锁）；单个活跃主会话同一时刻至多允许 1 台受信客户端持有写控制权（`controlEpoch` 由宿主启动代际与运行期全局单调计数组成，对外为只做相等比较的不透明字符串）。写入指令统一在目标 `SessionActor` 串行化点原子复核 `&SessionWriteToken` 的 `controlEpoch`，支持顶号式显式接管，其余受信设备共享只读观察，释放或重启后持有状态归零。
 8. **窗口关闭或网络断开不停止任务**：桌面窗口关闭退驻系统托盘（Linux 无系统托盘环境显式提示转后台运行或退出节点）、外部客户端断连或网络切换均不中止正在运行的 `Run`、待决审批或 ACP 连接。
@@ -100,7 +100,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate：
 
-1. **客户端协议产品化**：连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商；由 `contract` 单一真源自动生成 TypeScript 类型与 JSON Schema 并按协议版本分发，同时在仓库内提供本地模拟模式的**协议探针宿主**供外部项目在各自 CI 中执行兼容性回归。
+1. **客户端协议产品化**：连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { protocolVersion, productVersion, grantedScope, acceptedFeatures }`；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind` 为对端自报，仅作交叉校验。线上 JSON 格式由 `contract` 单一真源（`serde`）定义，并经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁）；JSON Schema 与仓库内供外部项目在各自 CI 中执行兼容性回归的本地模拟**协议探针宿主**随 Milestone 4（远程接入）补齐。
 2. **零中心依赖推送对接口（中继作用域隔离 + HPKE 定长填充加密 + 投递紧急度）**：
    - 宿主保持“不主动外连中心服务器、不存储 APNs/FCM 平台推送令牌”；
    - 外部推送中继通过标准设备配对流程（声明客户端类型为 `notifier`，经本机 Owner 指纹审批）获取受限范围 **`AccessScope::RemoteNotifier`**，`ConnectionGrant` 在编译期枚举结构上物理不含会话读令牌，仅允许订阅 **`Watch<AttentionDigest>`**；
@@ -115,10 +115,10 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 | [crates/contract](../../crates/contract/Cargo.toml) | Stage 0 已建骨架 | 跨端协议契约单一真源：定义 `Hello` 版本握手、公开请求/响应 DTO、三原语信封、三种 `AccessScope`（`LocalOwner` / `RemoteClient` / `RemoteNotifier`）、`ControlEpoch`、`TimelineEventStamp`（限定 `2^53 - 1` 安全边界）、增量合并语义（`Append` / `Replace`）、`StreamLagged` 降级控制帧、`AttentionDigest` 信封与公开错误分类（含 `ProtocolIncompatible`）。 | 零异步、零数据库、零系统调用依赖；64 位序号在定序源头收紧至 `MAX_SAFE_TIMELINE_SEQ`（`2^53 - 1`）消除 JS/JSON 精度丢失；公开错误严禁携带私钥、凭据或敏感正文。 |
 | `crates/platform` | Milestone 1 新增 | 跨平台系统原语封装层：统一定义并按 `cfg` 实现系统应用数据/缓存目录解析、密钥保管、短路径本机 Owner 通道与对端凭据核验、`try_lock_exclusive` 数据目录文件锁及受管子进程组回收（Windows Job Object / Unix 进程组组长守卫 + Linux `PR_SET_PDEATHSIG`）。 | 收口全仓底层系统调用与 `unsafe` 边界（启用 `unsafe_op_in_unsafe_fn = "deny"`）；不感知 ACP 协议或上层业务模型。 |
 | [crates/harness-driver](../../crates/harness-driver/Cargo.toml) | Stage 0 已建骨架 | 纯粹的下行 ACP 运行时：通过 `platform` 无 Shell 直接拉起受管子进程组，负责句柄白名单与 ACP v1/v2 原始 JSON 保真通信。 | Milestone 1 移除对 `contract` 的依赖，杜绝上下行契约耦合；保留未知协议扩展字段与原始大数词法。 |
-| [crates/transcript](../../crates/transcript/Cargo.toml) | Stage 0 已建骨架 | 独占维护系统缓存目录下的展示快照库（`transcript.db`）：接收 `TimelineEventStamp` 执行内存窗口批量合并落盘（Write Coalescing）、同事务维护 `session_subagents` 侧表、`SnapshotWatermark` 与会话级活跃脏表 `active_dirty_sessions`，执行滑动淘汰、轮次分页及 `Blob` 缓存读取。 | 与 `control.db` 物理隔离，不自行生成事件序号；慢查询或写入异常通过有界通道与 `has_write_gap` 标记降级，不阻断控制面与实时流。 |
-| [crates/control-plane](../../crates/control-plane/Cargo.toml) | Stage 0 已建骨架 | 独占维护核心控制面库（`control.db`）的 ACID 事务，内聚 `trust`、`session_hub`（含监督者、整棵主子会话树共享的 `SessionActor`、预写代际租约与不可克隆 `SessionEventSequencer`）、`ops`（含两级有界幂等治理）三大领域模块及 `gateway` 共享通信入口子模块。 | **子模块级编译期防伪造**：能力令牌私有字段与签发函数严格限定为 `pub(in crate::trust)`（由 `compile_fail` 测试守护），`ConnectionGrant` 按枚举隔离 `RemoteNotifier` 无读令牌；会话写入统一在 `SessionActor` 串行化点复核 `controlEpoch`。 |
-| [crates/remote-gateway](../../crates/remote-gateway/Cargo.toml) | Stage 0 已建骨架 | 免配证书热插拔纯协议远程网关：承载节点自签（SPKI 固定）/ 自定义 TLS 的 WSS 接入通道与设备 JWS 请求头鉴权的 `/api/access/v1/blobs`（支持 HTTP `Range` 分片）；由自身定义窄异步后端端口 `RemoteBackend` trait（路由 `RemoteClient` 与 `RemoteNotifier`）。 | **编译期依赖图物理隔离**：仅依赖 `contract`（Milestone 2 升级为基于 `cargo metadata` 的完整传递依赖门禁），严禁依赖 `control-plane`、`host`、`platform`、`harness-driver` 或 `transcript`。 |
-| [crates/host](../../crates/host/Cargo.toml) | Stage 0 已建骨架 | 跨平台宿主装配入口与本机适配层：承载 Tauri v2 壳（进程内与本机附着双模式）、强制 `Origin` 核验的 `auriga-blob` 自定义协议、本机 Owner 通道服务、`auri` CLI 二进制及 `RemoteBackend` 装配注入。 | 将 `platform` 实现注入 `control-plane`，并将受限远程连接器作为 `remote-gateway` 后端实现的唯一入口绑定。 |
+| [crates/transcript](../../crates/transcript/Cargo.toml) | Stage 0 已建骨架 | 独占维护系统缓存目录下的展示快照库（`transcript.db`）：接收 `TimelineEventStamp` 执行内存窗口批量合并落盘（Write Coalescing）、同事务维护 `session_subagents` 侧表、会话落盘水位与会话级活跃脏表 `active_dirty_sessions`，执行滑动淘汰、轮次分页及 `Blob` 缓存读取。 | 与 `control.db` 物理隔离，不自行生成事件序号或代际；与 `control-plane` 互不依赖，恢复依据由 `host` 适配为 `control_plane::snapshot::SnapshotRecoverySource` 注入；慢查询或写入异常通过有界通道与 `has_write_gap` 标记降级，不阻断控制面与实时流。 |
+| [crates/control-plane](../../crates/control-plane/Cargo.toml) | Stage 0 已建骨架 | 独占维护核心控制面库（`control.db`）的 ACID 事务，内聚 `trust`、`session_hub`（含监督者、整棵主子会话树共享的 `SessionActor`、宿主级不透明代际分配器与不可克隆 `SessionEventSequencer`）、`snapshot`（展示快照库恢复端口）、`ops`（含两级有界幂等治理）三大领域模块及 `gateway` 共享通信入口子模块。 | **子模块级编译期防伪造与唯一准入入口**：`trust::TrustGate` 是唯一连接准入入口（本机连接比对平台对端操作系统用户与节点所有者，远程连接按信任账本配对登记确定角色并核验设备签名，撤销或重新配对推进认证代际使既有授权失效）；能力令牌私有字段与签发函数严格限定为 `pub(in crate::trust)`（由 `compile_fail` 测试守护），`ConnectionGrant` 按枚举隔离 `RemoteNotifier` 无读令牌；会话写入统一在 `SessionActor` 串行化点复核 `controlEpoch`。 |
+| [crates/remote-gateway](../../crates/remote-gateway/Cargo.toml) | Stage 0 已建骨架 | 免配证书热插拔纯协议远程网关：承载节点自签（SPKI 固定）/ 自定义 TLS 的 WSS 接入通道与设备 JWS 请求头鉴权的 `/api/access/v1/blobs`（支持 HTTP `Range` 分片）；由自身定义传输层窄后端端口 `RemoteBackend`（只做 `authenticate(Hello, DeviceAssertion)` 准入并返回对网关不透明的会话句柄，之后的命令与流统一交给 `control-plane::gateway`，不在端口上逐个镜像业务指令）。 | **编译期依赖图物理隔离**：仅依赖 `contract`（由 [workspace_dependency_rules.rs](../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 校验全工作区依赖方向与远程网关传递闭包），严禁依赖 `control-plane`、`host`、`platform`、`harness-driver` 或 `transcript`。 |
+| [crates/host](../../crates/host/Cargo.toml) | Stage 0 已建骨架 | 跨平台宿主装配入口与本机适配层：承载 Tauri v2 壳（进程内与本机附着双模式）、强制 `Origin` 核验的 `auriga-blob` 自定义协议、本机 Owner 通道服务、`auri` CLI 二进制及 `RemoteBackend` 装配注入。 | 将 `platform` 实现注入 `control-plane`，并把控制面唯一准入闸门 `trust::TrustGate` 绑定为 `remote-gateway` 的后端实现（会话句柄即 `ConnectionGrant`）。 |
 
 ## 4. 单一响应式共享通信层与旁路大载荷通道
 
@@ -126,7 +126,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 1. **`Command<Req, Res>`（两级有界幂等强类型指令）**：统一承载对等会话指令与本机宿主管控指令，按 **`(clientId, requestId)` 复合作用域**执行幂等去重并比对请求参数摘要（同键异参返回 `InvalidRequest` 冲突）。为消除 SQLite 单写锁争用实行两级存储：涉及 `control.db` 持久状态或向 Harness 派发外部副作用的指令，与业务变更在**同一个 `control.db` 事务**内原子写入幂等记录并按滑动窗口（如 24 小时或单客户端有界条数）自动清理；权威仅在 `SessionActor` 运行期内存且重启归零的瞬态协调指令（如 `controlEpoch` 接管/释放、临时槽位释放），在内存有界环形表（Bounded LRU）内去重，不触碰 `control.db` 写锁。宿主管控指令强制校验 `&LocalOwnerToken`，所有命令在 `RemoteNotifier` 范围下全部拒绝。
 2. **`Watch<State>`（状态快照覆盖流）**：承载容量水位、可信设备清单、待审批配对请求（仅 `LocalOwner` 范围开放）、工作区/配置目录、单主会话 `SessionControlSnapshot`（`controlEpoch`）以及面向 `RemoteNotifier` 按中继作用域过滤、定长填充且 HPKE 端到端加密的 **`AttentionDigest`**（含外层 `urgency` 投递提示）。订阅即获最新完整状态，中间旧态自动覆盖。
-3. **`CursorStream<Delta>`（带游标续接、跨交错帧索引合并与有界降级的有序增量流）**：专用于对话时间线与子 Agent 步骤流（`RemoteNotifier` 无权订阅），支持携带 `(generation, lastEventSeq)` 水位续接与换代重置通知。所有连接统一采用自适应背压：无积压时直推；出现积压时，单连接待发缓冲通过“有序队列 + `anchorSeq` 槽位索引”**跨主子交错帧 O(1) 原位合并**仍在待发窗口内的同一锚点增量（文本流执行 **`Append` 拼接**，工具/运行状态执行 **`Replace` 覆盖**，并将合并槽位移至待发队尾、更新为最新 `eventSeq` 以严格保持线上序号单调递增）。单流待发缓冲设置字节硬上限（如 `4 MiB`）：慢连接触顶时立即清空该连接积压缓冲并下发 `StreamLagged { generation, watermark }` 控制帧引导客户端分页补齐重续，绝不反压阻塞 `SessionActor` 或无限膨胀内存。
+3. **`CursorStream<Delta>`（带游标续接、跨交错帧索引合并与有界降级的有序增量流）**：专用于对话时间线与子 Agent 步骤流（`RemoteNotifier` 无权订阅），支持携带 `(generation, lastEventSeq)` 水位续接与换代重置通知。所有连接统一采用自适应背压：无积压时直推；出现积压时，单连接待发缓冲通过“有序队列 + `anchorSeq` 槽位索引”**跨主子交错帧 O(1) 原位合并**仍在待发窗口内的同一锚点增量（文本流执行 **`Append` 拼接**，工具/运行状态执行 **`Replace` 覆盖**；窗口内出现过 `Replace` 的合并帧保持 `Replace` 下发，避免客户端把完整状态再次追加；并将合并槽位移至待发队尾、更新为最新 `eventSeq` 以严格保持线上序号单调递增，线上 `eventSeq` 因此**不保证连续**）。时间线换代时丢弃旧代待发帧并向调用方返回显式换代重置信号，由流层先下发重置通知。单流待发缓冲设置字节硬上限（如 `4 MiB`）：仅当已有积压且总量触顶时判定为慢连接（空闲连接上的单个超限帧照常下发，超大载荷应由上游改走 `Blob` 旁路），立即清空该连接积压缓冲并下发 `StreamLagged { generation, watermark }` 控制帧引导客户端分页补齐重续，绝不反压阻塞 `SessionActor` 或无限膨胀内存。
 4. **大体积 `Blob` 零拷贝旁路流**：图片附件、大型工具输出与长文件 Diff 仅在时间线传递元数据与摘要引用；桌面端通过 `HostPlatformPort` 构造平台匹配的 `auriga-blob` 只读协议 URL 流式读取（宿主处理器强制校验请求 `Origin` 精确等于桌面主窗口 Origin，固定返回 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-site`，非安全位图一律以 `text/plain` 或 `application/octet-stream` 返回；附着模式下走本机只读文件直读或独立旁路短连接，不阻塞主控制管道），外部原生客户端直接在 `GET /api/access/v1/blobs/<blob-id>`（支持 HTTP `Range`）请求头携带**现有设备 JWS 签名认证头**流式拉取（随设备撤销即时失效，无需额外短期签名 URL 机制）。
 
 ## 5. 核心领域对象与数据权威边界
@@ -134,7 +134,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 | 领域事实 | 权威来源 | Auriga 平台职责 |
 |---|---|---|
 | 原生会话列表、消息、工具记录、父子关系与上下文恢复 | **Harness 原生权威** | 按标准 ACP 能力发现、重放或轻量 `session/resume` 恢复；在系统缓存目录 `transcript.db` 维护受控淘汰的结构化展示快照与 `session_subagents` 侧表，绝不解析厂商私有文件或回灌文本上下文。 |
-| 会话时间线事件定序（`TimelineEventStamp`）与最高代际 | **主子会话树共享 `SessionActor` + `control.db` 预写代际租约** | 整棵根主会话与子 Agent 树共驻同一 `SessionActor` 串行分配 `(generation, eventSeq, anchorSeq)`（上限 `2^53 - 1`）并按稳定条目键维护原位更新锚点；启用新 `generation` 前先写入 `control.db` 防崩溃脑裂与淘汰回退，配合 `transcript.db` 会话级 `active_dirty_sessions` 精准隔离异常断电缺口。 |
+| 会话时间线事件定序（`TimelineEventStamp`）与代际 | **主子会话树共享 `SessionActor` + 宿主级不透明代际分配器** | 整棵根主会话与子 Agent 树共驻同一 `SessionActor` 串行分配 `(generation, eventSeq, anchorSeq)`（序号上限 `2^53 - 1`，代际为不透明令牌）并按稳定条目键维护原位更新锚点；代际由启动随机标识保证跨重启不复用，配合 `transcript.db` 会话级 `active_dirty_sessions` 与写入缺口标记决定续接或换代。 |
 | 节点身份、客户端信任、持久命令幂等、严格审批裁决与最小审计 | **`control.db` 持久权威（应用数据目录）** | 关键控制动作与持久级幂等记录在同一事务提交后方视为生效或向 Harness 交付（纯内存协调命令由有界内存 LRU 幂等处理）；幂等表按 `(clientId, requestId)` 滑动窗口清理；不将提示词或工具输出正文永久写入控制面库。 |
 | 单主会话客户端写控制权（`SessionControlState`） | **`SessionActor` 运行期内存权威** | 按根主会话独占维护 `controllerClientId` 与 `controlEpoch`（启动代际 + 运行期全局单调计数），在 `SessionActor` 串行化点原子复核 `&SessionWriteToken`。本机桌面窗口与外部受信客户端平等参与显式接管协调，随会话释放或宿主重启归零。 |
 | 活跃进程与前台/后台工作状态 | **运行时实时观测** | 由 `harness-driver`、`platform`（Windows Job Object / Unix 进程组）与 `SessionActor` 按协议生命周期实时判定；未知结果如实标记，不伪装成功或空闲。 |

@@ -13,7 +13,7 @@
 ## 2. 开始工作与设计依据
 
 - 修改前检查 Git 状态、实际文件、相关代码和测试，识别并保护用户尚未提交的修改。
-- 总体系统方向、三平台宿主边界与对外客户端协议见 [Auriga 总体系统架构](docs/architecture/overview.md)，桌面前端两包结构与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)，能力归属与三阶段演进排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
+- 总体系统方向、三平台宿主边界与对外客户端协议见 [Auriga 总体系统架构](docs/architecture/overview.md)，桌面前端两包结构与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)，能力归属与里程碑排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)，已确认的架构决策见 [架构决策记录](docs/architecture/decisions.md)（新的架构级决策先在此登记）；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
 - 用户已明确确认的任务要求优先。文档之间出现冲突时，先查明各自负责的范围和明确的取代关系；无法判断时指出具体冲突，不自行混合两种语义。
 - 产品行为、安全边界或数据权威需要改变时，明确说明影响并请求确认。已获授权范围内的实现细节自主决定，不反复请求许可。
 - 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前跨平台（Windows / macOS / Linux）Rust 7-Crate 目标工作区与精简两包桌面前端架构审查模块边界、事务归属、平台抽象、依赖、安全与测试，不得将旧 Windows 单包强耦合、异步查库路由竞态或内置同源网页假设原样带入。
@@ -21,7 +21,7 @@
 ## 3. 实现与安全
 
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
-- 严格维护 Rust 单向依赖与双轨存储边界（应用数据目录 `control.db` 归属 `control-plane`，系统缓存目录 `transcript.db` 归属 `transcript`，三平台系统调用集中于 `platform`，下行 `harness-driver` 不反向依赖上行 `contract`）：进程内通道、短路径本机 Owner 通道与免配证书远程 WSS 统一经 `control-plane::gateway` 完成首帧 `Hello` 版本握手并授予权限范围（`AccessScope`：含 `LocalOwner`、`RemoteClient`、`RemoteNotifier`），能力令牌（`CapabilityToken`）通过 `pub(in crate::trust)` 严格限定仅由 `trust` 子模块签发，整棵主子会话树共享唯一 `SessionActor` 并在此串行化点原子复核 `controlEpoch`；远程网关 `remote-gateway` 在依赖图上仅允许依赖 `contract`（不托管静态网页，由自身定义窄后端端口并由 `host` 绑定受限连接器注入）。
+- 严格维护 Rust 单向依赖与双轨存储边界（应用数据目录 `control.db` 归属 `control-plane`，系统缓存目录 `transcript.db` 归属 `transcript`，三平台系统调用集中于 `platform`，下行 `harness-driver` 不反向依赖上行 `contract`）：进程内通道、短路径本机 Owner 通道与免配证书远程 WSS 统一经 `control-plane::gateway` 完成首帧 `Hello` 版本握手并授予权限范围（`AccessScope`：含 `LocalOwner`、`RemoteClient`、`RemoteNotifier`），能力令牌（`CapabilityToken`）通过 `pub(in crate::trust)` 严格限定仅由 `trust` 子模块签发，整棵主子会话树共享唯一 `SessionActor` 并在此串行化点原子复核 `controlEpoch`；远程网关 `remote-gateway` 在依赖图上仅允许依赖 `contract`（不托管静态网页，由自身定义窄后端端口并由 `host` 绑定控制面唯一准入闸门 `trust::TrustGate` 注入；远程权限范围只取自信任账本配对登记，不取自 `Hello` 自报）。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
 - 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；外部子进程严禁经 Shell 字符串拼接拉起，并按平台标准轻量原语绑定和回收受管进程组（Windows 绑定 Job Object，macOS 与 Linux 绑定标准 Unix 独立进程组 `-pgid`）。

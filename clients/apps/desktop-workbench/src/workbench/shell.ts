@@ -19,6 +19,7 @@ export function createDesktopHello(productVersion: string): HelloFrame {
     protocolVersion: PROTOCOL_VERSION,
     productVersion,
     clientKind: "desktop_workbench",
+    features: [],
   };
 }
 

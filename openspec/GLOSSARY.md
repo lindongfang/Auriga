@@ -33,7 +33,7 @@ _Avoid_: 为读取或审批凭空建立执行轮次
 _Avoid_: 为每个子 Agent 各自拆分独立状态机或依赖异步数据库查询路由子会话实时审批
 
 **会话事件定序戳（TimelineEventStamp）**：
-由 `SessionActor` 独占不可克隆定序器统一分配的唯一定序标识（含时间线代际 `generation`、单调事件序号 `eventSeq` 与条目首次出现位置序号 `anchorSeq`，全部收紧在跨语言安全整数上限 `2^53 - 1` 内）：启用新 `generation` 前先在 `control.db` 持久化预写代际租约防崩溃脑裂与淘汰回退，原位更新按稳定条目键映射当前代际 `anchorSeq`，供实时 `CursorStream`、跨交错帧索引合并与 `transcript.db` 批量合并落盘共同消费。
+由 `SessionActor` 独占不可克隆定序器统一分配的唯一定序标识（含不透明时间线代际 `generation`、单调事件序号 `eventSeq` 与条目首次出现位置序号 `anchorSeq`，两个序号收紧在跨语言安全整数上限 `2^53 - 1` 内）：`generation` 由宿主级分配器以“启动随机标识 + 运行期计数”签发、只做相等比较且跨重启不复用，原位更新按稳定条目键映射当前代际 `anchorSeq`，供实时 `CursorStream`、跨交错帧索引合并与 `transcript.db` 批量合并落盘共同消费。
 _Avoid_: 让实时网关与展示快照库各自维护独立编号，或在跨代更新中直接使用裸序号覆盖条目
 
 **展示快照库（TranscriptCache）**：
@@ -53,7 +53,7 @@ _Avoid_: 在协议分发层自行铸造令牌、跨模块传递裸字符串客�
 _Avoid_: 为桌面端、CLI 与外部远程端维护多套规则不一致的协议入口，或在帧合并时用覆盖语义丢弃增量文本
 
 **热插拔远程协议网关（Hot-Swappable Remote Gateway）**：
-由在 Cargo 依赖图上仅依赖 `contract` 的独立 Crate `remote-gateway` 实现、在宿主内可动态启停的免配证书纯协议网关（默认节点自签 TLS + 配对码内嵌公钥指纹执行 SPKI 固定，承载 WSS 通道与设备 JWS 请求头鉴权的 `/blobs` 流读取，不托管网页静态资源）；由自身定义窄后端端口 `RemoteBackend` 并由 `host` 绑定受限连接器注入，仅向外部独立移动端项目与推送中继授予 `RemoteClient` 或 `RemoteNotifier` 范围。
+由在 Cargo 依赖图上仅依赖 `contract` 的独立 Crate `remote-gateway` 实现、在宿主内可动态启停的免配证书纯协议网关（默认节点自签 TLS + 配对码内嵌公钥指纹执行 SPKI 固定，承载 WSS 通道与设备 JWS 请求头鉴权的 `/blobs` 流读取，不托管网页静态资源）；由自身定义传输层窄后端端口 `RemoteBackend` 并由 `host` 绑定控制面唯一准入闸门 `trust::TrustGate` 注入，仅向外部独立移动端项目与推送中继授予 `RemoteClient` 或 `RemoteNotifier` 范围（范围取自信任账本配对登记，不取自 `Hello` 自报）。
 _Avoid_: 在远程网关内耦合控制面状态，或强制要求用户预先申请公网域名 TLS 证书才能开启远程连接
 
 **待关注事项摘要（AttentionDigest）**：

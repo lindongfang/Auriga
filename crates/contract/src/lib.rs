@@ -7,6 +7,8 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 /// 产品编译期语义版本号。
 pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -15,7 +17,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// 跨语言（Rust `u64` ↔ JSON / JavaScript `Number.MAX_SAFE_INTEGER`）安全整数上限（`2^53 - 1`）。
 ///
-/// 时间线代际与事件序号在定序源头统一受此上限约束，确保 `specta` 导出的 TypeScript `number`
+/// 时间线事件序号（`eventSeq` / `anchorSeq`）在定序源头统一受此上限约束，确保导出到 TypeScript 的 `number`
 /// 在标准 `JSON.parse` 下零精度丢失（按每秒 10 万事件计算仍可连续运行逾 2850 年）。
 pub const MAX_SAFE_TIMELINE_SEQ: u64 = (1_u64 << 53) - 1;
 
@@ -26,7 +28,9 @@ pub const BLOB_URI_SCHEME: &str = "auriga-blob";
 pub const BLOB_HTTP_PREFIX: &str = "/api/access/v1/blobs";
 
 /// 跨端共享通信层的三类核心原语类别。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum PrimitiveKind {
     /// 带两级有界幂等请求标识的一元强类型请求/响应指令。
     Command,
@@ -40,7 +44,9 @@ pub enum PrimitiveKind {
 ///
 /// 本机进程内通道、本机 Owner 通道与免配证书远程 WSS 全部走同一个共享通信入口，
 /// 差异仅体现在建立连接时经底层认证核验后绑定的权限范围。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum AccessScope {
     /// 本机进程所有者范围（进程内桌面通道或经当前操作系统用户身份核验的本机 Owner 通道）：
     /// 可执行完整对等会话协同及本机宿主管控（配对指纹批准、远程网关热开关、宿主配置、备份恢复、停机）。
@@ -54,7 +60,12 @@ pub enum AccessScope {
 }
 
 /// 首帧 `Hello` 握手中声明的接入客户端形态。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+///
+/// 该字段由对端自报，**只能用于交叉校验，不能决定权限范围**：
+/// 本机连接以平台对端凭据为准，远程连接以信任账本中的配对登记为准。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum ClientKind {
     /// Tauri v2 跨平台桌面工作台（进程内或附着本机通道）。
     DesktopWorkbench,
@@ -66,8 +77,51 @@ pub enum ClientKind {
     NotifierRelay,
 }
 
+impl ClientKind {
+    /// 返回该客户端形态是否只允许经本机通道接入（经远程网关声明此类形态一律拒绝）。
+    #[must_use]
+    pub const fn is_local_only(self) -> bool {
+        matches!(self, Self::DesktopWorkbench | Self::LocalCli)
+    }
+}
+
+/// 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 的分支）。
+///
+/// 角色由本机 Owner 配对审批时登记在信任账本中，连接时以账本为准。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RemotePeerRole {
+    /// 外部独立原生协同客户端（授予 [`AccessScope::RemoteClient`]）。
+    Client,
+    /// 外部只读推送中继服务（授予 [`AccessScope::RemoteNotifier`]）。
+    Notifier,
+}
+
+impl RemotePeerRole {
+    /// 返回该远程角色对应的契约权限范围（恒不可能是 `LocalOwner`）。
+    #[must_use]
+    pub const fn granted_scope(self) -> AccessScope {
+        match self {
+            Self::Client => AccessScope::RemoteClient,
+            Self::Notifier => AccessScope::RemoteNotifier,
+        }
+    }
+
+    /// 返回该角色在首帧 `Hello` 中应当自报的客户端形态（用于交叉校验）。
+    #[must_use]
+    pub const fn expected_client_kind(self) -> ClientKind {
+        match self {
+            Self::Client => ClientKind::ExternalClient,
+            Self::Notifier => ClientKind::NotifierRelay,
+        }
+    }
+}
+
 /// `CursorStream` 在待发缓冲出现积压时对同一 `anchor_seq` 条目的跨交错帧合并语义。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum DeltaMergeMode {
     /// 文本增量（消息正文、思考片段）按顺序拼接，绝不覆盖丢字。
     Append,
@@ -76,7 +130,9 @@ pub enum DeltaMergeMode {
 }
 
 /// `Command` 幂等去重记录的存储持久性分级（消除 `control.db` 单写锁无谓争用）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum CommandDurability {
     /// 涉及 `control.db` 持久状态或向 Harness 派发外部副作用，与业务事务同原子写入 `control.db` 幂等表。
     Persistent,
@@ -85,7 +141,9 @@ pub enum CommandDurability {
 }
 
 /// 面向 `RemoteNotifier` 外层暴露的推送投递紧急度提示（无需提醒时直接静默抑制不下发帧）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum AttentionUrgency {
     /// 新增待决权限审批或执行异常中断，需响铃/弹窗提醒用户。
     Alert,
@@ -94,24 +152,30 @@ pub enum AttentionUrgency {
 }
 
 /// 连接首帧强制执行的协议版本与客户端身份能力握手帧。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct HelloFrame {
     /// 客户端支持的共享通信协议主版本号。
     pub protocol_version: u32,
     /// 客户端产品语义版本号（仅供诊断展示，不做兼容性硬锁）。
     pub product_version: String,
-    /// 客户端类型声明。
+    /// 客户端类型声明（自报，仅用于交叉校验）。
     pub client_kind: ClientKind,
+    /// 客户端声明支持的可选协议能力标识（未知能力由宿主忽略，不报错；旧客户端可省略）。
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 impl HelloFrame {
-    /// 构造与当前宿主协议版本一致的首帧握手载荷。
+    /// 构造与当前宿主协议版本一致、未声明可选能力的首帧握手载荷。
     #[must_use]
     pub fn current(client_kind: ClientKind) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION,
             product_version: PRODUCT_VERSION.to_owned(),
             client_kind,
+            features: Vec::new(),
         }
     }
 
@@ -129,6 +193,49 @@ impl HelloFrame {
     }
 }
 
+/// 宿主对首帧 `Hello` 准入成功后回送的握手确认帧。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct WelcomeFrame {
+    /// 宿主实际采用的共享通信协议主版本号。
+    pub protocol_version: u32,
+    /// 宿主产品语义版本号（仅供诊断展示）。
+    pub product_version: String,
+    /// 该连接经认证后被授予的权限范围（以平台凭据或信任账本为准，而非 `Hello` 自报）。
+    pub granted_scope: AccessScope,
+    /// 宿主接受的可选协议能力标识（客户端声明能力与宿主支持能力的交集）。
+    pub accepted_features: Vec<String>,
+}
+
+/// 远程连接随首帧提交的设备签名断言（原样交由宿主信任闸门核验）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAssertion {
+    /// 配对时由宿主登记的设备标识。
+    pub device_id: String,
+    /// 设备私钥签发的 JWS 紧凑序列化断言（严禁写入日志或错误信息）。
+    pub compact_jws: String,
+}
+
+/// “宿主启动标识 + 单次运行内全局单调计数”不透明令牌的统一编码（`<前缀>_<16 位十六进制>_<16 位十六进制>`）。
+fn encode_boot_scoped(prefix: &str, host_boot_id: u64, counter: u64) -> String {
+    format!("{prefix}_{host_boot_id:016x}_{counter:016x}")
+}
+
+/// 解析 [`encode_boot_scoped`] 生成的令牌；前缀、长度或十六进制格式不符时返回 `None`。
+fn decode_boot_scoped(prefix: &str, token: &str) -> Option<(u64, u64)> {
+    let rest = token.strip_prefix(prefix)?.strip_prefix('_')?;
+    let (boot_hex, counter_hex) = rest.split_once('_')?;
+    if boot_hex.len() != 16 || counter_hex.len() != 16 {
+        return None;
+    }
+    let host_boot_id = u64::from_str_radix(boot_hex, 16).ok()?;
+    let counter = u64::from_str_radix(counter_hex, 16).ok()?;
+    Some((host_boot_id, counter))
+}
+
 /// 单主会话写控制代际（`controlEpoch`）。
 ///
 /// 由“宿主启动代际 + 宿主单次运行内全局单调计数”组成：
@@ -143,6 +250,8 @@ pub struct ControlEpoch {
 }
 
 impl ControlEpoch {
+    const TOKEN_PREFIX: &str = "ce1";
+
     /// 由宿主启动代际与运行期全局计数构造控制代际。
     #[must_use]
     pub const fn new(host_boot_id: u64, counter: u64) -> Self {
@@ -167,23 +276,95 @@ impl ControlEpoch {
     /// 编码为线上不透明控制代际令牌字符串。
     #[must_use]
     pub fn encode_token(&self) -> String {
-        format!("ce1_{:016x}_{:016x}", self.host_boot_id, self.counter)
+        encode_boot_scoped(Self::TOKEN_PREFIX, self.host_boot_id, self.counter)
     }
 
     /// 从线上不透明控制代际令牌字符串还原结构。
     #[must_use]
     pub fn decode_token(token: &str) -> Option<Self> {
-        let rest = token.strip_prefix("ce1_")?;
-        let (boot_hex, counter_hex) = rest.split_once('_')?;
-        if boot_hex.len() != 16 || counter_hex.len() != 16 {
-            return None;
-        }
-        let host_boot_id = u64::from_str_radix(boot_hex, 16).ok()?;
-        let counter = u64::from_str_radix(counter_hex, 16).ok()?;
-        Some(Self {
+        decode_boot_scoped(Self::TOKEN_PREFIX, token)
+            .map(|(host_boot_id, counter)| Self::new(host_boot_id, counter))
+    }
+}
+
+/// 线上以不透明令牌字符串表示（`ce1_<16 位十六进制>_<16 位十六进制>`）。
+impl Serialize for ControlEpoch {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.encode_token())
+    }
+}
+
+impl<'de> Deserialize<'de> for ControlEpoch {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let token = String::deserialize(deserializer)?;
+        Self::decode_token(&token)
+            .ok_or_else(|| serde::de::Error::custom("controlEpoch 令牌格式无效"))
+    }
+}
+
+/// 会话时间线代际（`generation`）。
+///
+/// 与 [`ControlEpoch`] 同构：“宿主启动标识 + 单次运行内全局单调计数”。宿主启动标识每次启动随机生成，
+/// 因此代际跨重启、跨展示快照缓存丢失都不会复用，**无需在 `control.db` 预写代际租约**。
+///
+/// 代际只有相等比较语义：线上表示为不透明字符串，客户端续接时仅判断是否与本地游标代际相等，
+/// 不得解析、排序或比较大小。
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TimelineGeneration {
+    host_boot_id: u64,
+    counter: u64,
+}
+
+impl TimelineGeneration {
+    const TOKEN_PREFIX: &str = "tg1";
+
+    /// 由宿主启动标识与运行期全局计数构造时间线代际。
+    #[must_use]
+    pub const fn new(host_boot_id: u64, counter: u64) -> Self {
+        Self {
             host_boot_id,
             counter,
-        })
+        }
+    }
+
+    /// 返回宿主启动标识。
+    #[must_use]
+    pub const fn host_boot_id(&self) -> u64 {
+        self.host_boot_id
+    }
+
+    /// 返回宿主单次运行内的全局单调计数。
+    #[must_use]
+    pub const fn counter(&self) -> u64 {
+        self.counter
+    }
+
+    /// 编码为线上不透明时间线代际令牌字符串。
+    #[must_use]
+    pub fn encode_token(&self) -> String {
+        encode_boot_scoped(Self::TOKEN_PREFIX, self.host_boot_id, self.counter)
+    }
+
+    /// 从线上不透明时间线代际令牌字符串还原结构。
+    #[must_use]
+    pub fn decode_token(token: &str) -> Option<Self> {
+        decode_boot_scoped(Self::TOKEN_PREFIX, token)
+            .map(|(host_boot_id, counter)| Self::new(host_boot_id, counter))
+    }
+}
+
+/// 线上以不透明令牌字符串表示（`tg1_<16 位十六进制>_<16 位十六进制>`）。
+impl Serialize for TimelineGeneration {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.encode_token())
+    }
+}
+
+impl<'de> Deserialize<'de> for TimelineGeneration {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let token = String::deserialize(deserializer)?;
+        Self::decode_token(&token)
+            .ok_or_else(|| serde::de::Error::custom("generation 令牌格式无效"))
     }
 }
 
@@ -197,7 +378,7 @@ pub enum EventStampError {
         /// 当前分配的事件序号。
         event_seq: NonZeroU64,
     },
-    /// 代际或序号超出跨语言安全整数上限 [`MAX_SAFE_TIMELINE_SEQ`]（`2^53 - 1`）。
+    /// 事件序号超出跨语言安全整数上限 [`MAX_SAFE_TIMELINE_SEQ`]（`2^53 - 1`）。
     ExceedsSafeJsInteger {
         /// 超出上限的字段值。
         value: NonZeroU64,
@@ -216,7 +397,7 @@ impl fmt::Display for EventStampError {
             ),
             Self::ExceedsSafeJsInteger { value } => write!(
                 f,
-                "时间线编号 ({value}) 超出跨语言安全整数上限 ({MAX_SAFE_TIMELINE_SEQ})"
+                "时间线事件序号 ({value}) 超出跨语言安全整数上限 ({MAX_SAFE_TIMELINE_SEQ})"
             ),
         }
     }
@@ -234,12 +415,15 @@ const fn validate_safe_seq(value: NonZeroU64) -> Result<(), EventStampError> {
 
 /// 会话接入层统一签发的时间线事件定序戳（实时 `CursorStream` 推送与 `transcript.db` 历史快照共用）。
 ///
-/// - `generation`：时间线代际（从 1 开始；启用前先写入 `control.db` 预写租约，重放换代或崩溃缺口恢复时递增）；
+/// - `generation`：不透明时间线代际（重放换代或崩溃缺口恢复时由宿主分配新值，只做相等比较）；
 /// - `event_seq`：当前代际内由 `SessionActor` 严格单调递增分配的事件序号（推进流游标与快照水位）；
 /// - `anchor_seq`：目标条目首次出现时的位置序号（恒满足 `anchor_seq <= event_seq`；工具晚完成原位更新保持首次 `anchor_seq` 不变，确保不重排后续文字）。
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct TimelineEventStamp {
-    generation: NonZeroU64,
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    generation: TimelineGeneration,
     event_seq: NonZeroU64,
     anchor_seq: NonZeroU64,
 }
@@ -249,14 +433,11 @@ impl TimelineEventStamp {
     ///
     /// # Errors
     ///
-    /// 当 `generation` 或 `event_seq` 超出 [`MAX_SAFE_TIMELINE_SEQ`] 时返回 [`EventStampError::ExceedsSafeJsInteger`]。
+    /// 当 `event_seq` 超出 [`MAX_SAFE_TIMELINE_SEQ`] 时返回 [`EventStampError::ExceedsSafeJsInteger`]。
     pub const fn try_new_anchor(
-        generation: NonZeroU64,
+        generation: TimelineGeneration,
         event_seq: NonZeroU64,
     ) -> Result<Self, EventStampError> {
-        if let Err(err) = validate_safe_seq(generation) {
-            return Err(err);
-        }
         if let Err(err) = validate_safe_seq(event_seq) {
             return Err(err);
         }
@@ -271,16 +452,13 @@ impl TimelineEventStamp {
     ///
     /// # Errors
     ///
-    /// - 当任一字段超出 [`MAX_SAFE_TIMELINE_SEQ`] 时返回 [`EventStampError::ExceedsSafeJsInteger`]；
+    /// - 当任一序号超出 [`MAX_SAFE_TIMELINE_SEQ`] 时返回 [`EventStampError::ExceedsSafeJsInteger`]；
     /// - 当 `anchor_seq > event_seq` 时返回 [`EventStampError::AnchorExceedsEventSeq`]。
     pub const fn try_in_place_update(
-        generation: NonZeroU64,
+        generation: TimelineGeneration,
         event_seq: NonZeroU64,
         anchor_seq: NonZeroU64,
     ) -> Result<Self, EventStampError> {
-        if let Err(err) = validate_safe_seq(generation) {
-            return Err(err);
-        }
         if let Err(err) = validate_safe_seq(event_seq) {
             return Err(err);
         }
@@ -302,7 +480,7 @@ impl TimelineEventStamp {
 
     /// 返回时间线代际。
     #[must_use]
-    pub const fn generation(&self) -> NonZeroU64 {
+    pub const fn generation(&self) -> TimelineGeneration {
         self.generation
     }
 
@@ -325,17 +503,47 @@ impl TimelineEventStamp {
     }
 }
 
+/// [`TimelineEventStamp`] 的线上反序列化中间形态（反序列化后必须经安全整数与锚点顺序校验）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelineEventStampWire {
+    generation: TimelineGeneration,
+    event_seq: NonZeroU64,
+    anchor_seq: NonZeroU64,
+}
+
+impl TryFrom<TimelineEventStampWire> for TimelineEventStamp {
+    type Error = EventStampError;
+
+    fn try_from(wire: TimelineEventStampWire) -> Result<Self, Self::Error> {
+        Self::try_in_place_update(wire.generation, wire.event_seq, wire.anchor_seq)
+    }
+}
+
+/// 反序列化时重新执行安全整数上限与 `anchor_seq <= event_seq` 校验，拒绝越界线上数据。
+impl<'de> Deserialize<'de> for TimelineEventStamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = TimelineEventStampWire::deserialize(deserializer)?;
+        Self::try_from(wire).map_err(serde::de::Error::custom)
+    }
+}
+
 /// 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct StreamLaggedNotice {
     /// 当前活跃时间线代际。
-    pub generation: NonZeroU64,
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
     /// 丢弃积压缓冲时的最新事件水位序号。
     pub watermark_event_seq: u64,
 }
 
 /// 面向 `RemoteNotifier` 按中继管辖范围下发的端到端 HPKE 加密提醒信封。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct AttentionDigestEnvelope {
     /// 独立于真实 `deviceId` 的随机不透明推送路由标识（防多中继枚举设备列表）。
     pub push_target_id: String,
@@ -348,7 +556,9 @@ pub struct AttentionDigestEnvelope {
 }
 
 /// 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum ContractErrorCategory {
     /// 首帧 `Hello` 协议主版本与当前宿主不兼容。
     ProtocolIncompatible,
@@ -372,6 +582,58 @@ pub const fn product_version() -> &'static str {
     PRODUCT_VERSION
 }
 
+/// `Command` 原语的线上请求信封（幂等作用域为 `(clientId, requestId)`，`clientId` 由连接授权确定）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct CommandEnvelope<P> {
+    /// 客户端生成的幂等请求标识（同键异参返回 `InvalidRequest`）。
+    pub request_id: String,
+    /// 指令名称（具体指令集随会话与宿主管控能力落地后收敛为判别联合）。
+    pub action: String,
+    /// 幂等记录的存储持久性分级。
+    pub durability: CommandDurability,
+    /// 会话写指令必须携带的写控制代际令牌（只做相等比较）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, type = "ControlEpochToken"))]
+    pub control_epoch: Option<ControlEpoch>,
+    /// 指令载荷。
+    pub payload: P,
+}
+
+/// `Watch` 原语的线上状态快照帧（订阅即获最新完整状态，中间旧态自动覆盖）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct WatchFrame<S> {
+    /// 订阅主题标识。
+    pub topic: String,
+    /// 主题内单调递增的状态修订号（不超过 [`MAX_SAFE_TIMELINE_SEQ`]）。
+    pub revision: u64,
+    /// 完整状态快照。
+    pub state: S,
+}
+
+/// `CursorStream` 原语的线上有序增量帧。
+///
+/// 线上 `eventSeq` 严格单调递增但**不保证连续**：积压合并会折叠同锚点的中间事件，
+/// 客户端续接时只依赖 `(generation, lastEventSeq)` 水位比较。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct CursorStreamFrame<D> {
+    /// 流标识（会话时间线或子 Agent 步骤流）。
+    pub stream_id: String,
+    /// 统一事件定序戳。
+    pub stamp: TimelineEventStamp,
+    /// 客户端应用该增量时采用的合并语义。
+    pub merge_mode: DeltaMergeMode,
+    /// 该帧是否由积压窗口内多条增量折叠而成。
+    pub coalesced: bool,
+    /// 增量载荷。
+    pub delta: D,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,10 +652,25 @@ mod tests {
             protocol_version: PROTOCOL_VERSION + 1,
             product_version: "0.2.0".to_owned(),
             client_kind: ClientKind::ExternalClient,
+            features: Vec::new(),
         };
         assert_eq!(
             mismatch_hello.validate_version(),
             Err(ContractErrorCategory::ProtocolIncompatible)
+        );
+    }
+
+    #[test]
+    fn remote_peer_roles_never_map_to_local_owner_and_reject_local_client_kinds() {
+        for role in [RemotePeerRole::Client, RemotePeerRole::Notifier] {
+            assert_ne!(role.granted_scope(), AccessScope::LocalOwner);
+            assert!(!role.expected_client_kind().is_local_only());
+        }
+        assert!(ClientKind::DesktopWorkbench.is_local_only());
+        assert!(ClientKind::LocalCli.is_local_only());
+        assert_eq!(
+            RemotePeerRole::Notifier.expected_client_kind(),
+            ClientKind::NotifierRelay
         );
     }
 
@@ -411,8 +688,27 @@ mod tests {
     }
 
     #[test]
+    fn timeline_generation_is_opaque_and_never_collides_with_control_epoch_tokens() {
+        let before_restart = TimelineGeneration::new(0xA1, 1);
+        let after_restart = TimelineGeneration::new(0xB2, 1);
+        assert_ne!(before_restart, after_restart);
+        assert_eq!(
+            TimelineGeneration::decode_token(&before_restart.encode_token()),
+            Some(before_restart)
+        );
+        // 两类令牌前缀不同，不能互相解析。
+        let epoch_token = ControlEpoch::new(0xA1, 1).encode_token();
+        assert_eq!(TimelineGeneration::decode_token(&epoch_token), None);
+        assert_eq!(
+            ControlEpoch::decode_token(&before_restart.encode_token()),
+            None
+        );
+        assert_eq!(TimelineGeneration::decode_token("tg1_00_00"), None);
+    }
+
+    #[test]
     fn timeline_event_stamp_enforces_anchor_order_and_safe_js_integer_bounds() {
-        let g1 = NonZeroU64::MIN;
+        let g1 = TimelineGeneration::new(0xA1, 1);
         let s1 = NonZeroU64::MIN;
         let s3 = NonZeroU64::new(3).unwrap_or(NonZeroU64::MIN);
 
@@ -453,6 +749,192 @@ mod tests {
             Err(EventStampError::ExceedsSafeJsInteger {
                 value: unsafe_js_seq,
             })
+        );
+    }
+
+    #[test]
+    fn wire_format_uses_snake_case_enums_camel_case_fields_and_opaque_epoch() {
+        let scope = serde_json::to_string(&AccessScope::RemoteNotifier).ok();
+        assert_eq!(scope.as_deref(), Some("\"remote_notifier\""));
+
+        let envelope = CommandEnvelope {
+            request_id: "r1".to_owned(),
+            action: "session.prompt".to_owned(),
+            durability: CommandDurability::Persistent,
+            control_epoch: Some(ControlEpoch::new(0xA1, 2)),
+            payload: (),
+        };
+        let json = serde_json::to_value(&envelope).unwrap_or_default();
+        assert_eq!(json["requestId"], "r1");
+        assert_eq!(json["durability"], "persistent");
+        assert_eq!(
+            json["controlEpoch"],
+            "ce1_00000000000000a1_0000000000000002"
+        );
+
+        // 未携带写控制代际时省略字段而不是输出 null。
+        let read_only = CommandEnvelope {
+            control_epoch: None,
+            ..envelope
+        };
+        let json = serde_json::to_value(&read_only).unwrap_or_default();
+        assert!(json.get("controlEpoch").is_none());
+
+        assert!(serde_json::from_str::<ControlEpoch>("\"not-a-token\"").is_err());
+    }
+
+    #[test]
+    fn hello_features_default_to_empty_for_older_clients() {
+        let parsed: Result<HelloFrame, _> = serde_json::from_str(
+            r#"{"protocolVersion":1,"productVersion":"0.1.0","clientKind":"local_cli"}"#,
+        );
+        let Ok(hello) = parsed else {
+            unreachable!("缺省 features 的旧客户端 Hello 必须可解析");
+        };
+        assert!(hello.features.is_empty());
+        assert_eq!(hello.client_kind, ClientKind::LocalCli);
+    }
+
+    #[test]
+    fn timeline_event_stamp_deserialization_revalidates_invariants() {
+        let g = TimelineGeneration::new(0xA1, 1).encode_token();
+        let ok: Result<TimelineEventStamp, _> = serde_json::from_str(&format!(
+            r#"{{"generation":"{g}","eventSeq":3,"anchorSeq":1}}"#
+        ));
+        assert!(ok.is_ok_and(|stamp| stamp.is_in_place_update()));
+
+        // 锚点指向未来、超出 2^53 - 1、序号为 0 或代际不是不透明令牌的线上数据一律拒绝。
+        for raw in [
+            format!(r#"{{"generation":"{g}","eventSeq":1,"anchorSeq":3}}"#),
+            format!(r#"{{"generation":"{g}","eventSeq":9007199254740992,"anchorSeq":1}}"#),
+            format!(r#"{{"generation":"{g}","eventSeq":0,"anchorSeq":1}}"#),
+            r#"{"generation":1,"eventSeq":1,"anchorSeq":1}"#.to_owned(),
+        ] {
+            assert!(
+                serde_json::from_str::<TimelineEventStamp>(&raw).is_err(),
+                "{raw}"
+            );
+        }
+    }
+}
+
+/// TypeScript 契约生成与漂移门禁。
+///
+/// `cargo test` 会把本 Crate 的公开协议类型渲染为 TypeScript 并与已提交的
+/// `clients/packages/contract-client/src/generated/contract.ts` 逐字比对；修改契约后执行
+/// `AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p contract` 重新生成并提交。
+#[cfg(test)]
+mod ts_bindings {
+    use std::fmt::Write as _;
+    use std::path::PathBuf;
+
+    use ts_rs::{Config, TS};
+
+    use super::*;
+
+    const UPDATE_ENV: &str = "AURIGA_UPDATE_TS_BINDINGS";
+
+    fn bindings_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../clients/packages/contract-client/src/generated/contract.ts")
+    }
+
+    fn push_decl<T: TS + ?Sized>(cfg: &Config, out: &mut String) {
+        if let Some(docs) = T::docs() {
+            out.push_str(&docs);
+        }
+        out.push_str("export ");
+        out.push_str(&T::decl(cfg));
+        out.push_str("\n\n");
+    }
+
+    fn render() -> String {
+        // 契约序号已在定序源头收紧到 2^53 - 1，64 位整数统一映射为 JS number。
+        let cfg = Config::new().with_large_int("number");
+        let mut out = String::new();
+        out.push_str(
+            "// 本文件由 `crates/contract` 自动生成，请勿手工修改。\n\
+             // 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p contract\n\n",
+        );
+        let _ = writeln!(
+            out,
+            "/** 客户端—宿主共享通信协议主版本号（首帧 Hello 强校验）。 */\n\
+             export const PROTOCOL_VERSION = {PROTOCOL_VERSION} as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 跨语言安全时间线序号上限（2^53 - 1）。 */\n\
+             export const MAX_SAFE_TIMELINE_SEQ = {MAX_SAFE_TIMELINE_SEQ} as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 桌面端大载荷旁路只读协议 Scheme。 */\n\
+             export const BLOB_URI_SCHEME = \"{BLOB_URI_SCHEME}\" as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 外部原生客户端大载荷旁路只读路径前缀。 */\n\
+             export const BLOB_HTTP_PREFIX = \"{BLOB_HTTP_PREFIX}\" as const;\n"
+        );
+        out.push_str(
+            "/**\n * 单主会话写控制代际（`controlEpoch`）的线上不透明令牌。\n \
+             * 客户端只能原样回传与做相等比较，不得解析、排序或比较大小。\n */\n\
+             export type ControlEpochToken = string & { readonly __brand: \"ControlEpochToken\" };\n\n",
+        );
+        out.push_str(
+            "/**\n * 会话时间线代际（`generation`）的线上不透明令牌。\n \
+             * 客户端续接时只判断是否与本地游标代际相等，不得解析、排序或比较大小。\n */\n\
+             export type TimelineGenerationToken = string & { readonly __brand: \"TimelineGenerationToken\" };\n\n",
+        );
+
+        push_decl::<PrimitiveKind>(&cfg, &mut out);
+        push_decl::<AccessScope>(&cfg, &mut out);
+        push_decl::<ClientKind>(&cfg, &mut out);
+        push_decl::<RemotePeerRole>(&cfg, &mut out);
+        push_decl::<DeltaMergeMode>(&cfg, &mut out);
+        push_decl::<CommandDurability>(&cfg, &mut out);
+        push_decl::<AttentionUrgency>(&cfg, &mut out);
+        push_decl::<ContractErrorCategory>(&cfg, &mut out);
+        push_decl::<HelloFrame>(&cfg, &mut out);
+        push_decl::<WelcomeFrame>(&cfg, &mut out);
+        push_decl::<DeviceAssertion>(&cfg, &mut out);
+        push_decl::<TimelineEventStamp>(&cfg, &mut out);
+        push_decl::<StreamLaggedNotice>(&cfg, &mut out);
+        push_decl::<AttentionDigestEnvelope>(&cfg, &mut out);
+        push_decl::<CommandEnvelope<()>>(&cfg, &mut out);
+        push_decl::<WatchFrame<()>>(&cfg, &mut out);
+        push_decl::<CursorStreamFrame<()>>(&cfg, &mut out);
+
+        let mut normalized = out
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let trimmed_len = normalized.trim_end().len();
+        normalized.truncate(trimmed_len);
+        normalized.push('\n');
+        normalized
+    }
+
+    #[test]
+    fn generated_typescript_contract_is_up_to_date() {
+        let expected = render();
+        let path = bindings_path();
+        if std::env::var_os(UPDATE_ENV).is_some() {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .unwrap_or_else(|err| panic!("创建生成目录失败：{err}"));
+            }
+            std::fs::write(&path, &expected)
+                .unwrap_or_else(|err| panic!("写入 TypeScript 契约失败：{err}"));
+            return;
+        }
+        let actual = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", path.display()))
+            .replace("\r\n", "\n");
+        assert!(
+            actual == expected,
+            "TypeScript 契约与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p contract` 重新生成并提交"
         );
     }
 }

@@ -3,17 +3,25 @@
 //! 本 Crate 仅承载面向外部独立原生客户端（如移动端 App）与外部推送中继的纯协议网络传输壳，
 //! **不托管任何前端网页静态资源**：
 //! - 默认采用节点身份自动生成自签名 TLS 凭证（配对码内嵌 SPKI SHA-256 指纹供对端执行公钥固定），亦支持自定义证书；
-//! - 由自身定义窄后端端口 [`RemoteBackend`]，由顶层 `host` 注入受限连接器实现。
+//! - 由自身定义窄后端端口 [`RemoteBackend`]，由顶层 `host` 绑定控制面信任闸门实现。
+//!
+//! # 准入原则
+//!
+//! 远程连接的权限范围**只能**来自宿主信任账本中的配对登记：网关把首帧 [`HelloFrame`] 与设备签名断言
+//! [`DeviceAssertion`] 原样交给后端核验，`Hello` 自报的客户端形态仅用于交叉校验。
+//! 后端返回的会话句柄对网关不透明（关联类型 [`RemoteBackend::Session`]），控制面授权不会穿透到本 Crate。
 //!
 //! # 编译期物理隔离保证
 //!
 //! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `contract`**，
 //!   完全不依赖 `control-plane`、`host`、`platform`、`harness-driver` 或 `transcript`
-//!   （由 `tests/owner_isolation.rs` 强制守护），从编译器根源杜绝触碰本机 Owner 令牌或数据库句柄。
-//! - **闭合远程范围映射**：[`RemotePeerKind`] 在类型结构上仅可映射为 [`AccessScope::RemoteClient`]
+//!   （由 `crates/host/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
+//! - **闭合远程范围映射**：[`RemotePeerRole`] 在类型结构上仅可映射为 [`AccessScope::RemoteClient`]
 //!   或 [`AccessScope::RemoteNotifier`]，不存在映射为 `LocalOwner` 的分支。
 
-use contract::{AccessScope, BLOB_HTTP_PREFIX, ContractErrorCategory, HelloFrame};
+use contract::{AccessScope, BLOB_HTTP_PREFIX, ContractErrorCategory, DeviceAssertion, HelloFrame};
+
+pub use contract::RemotePeerRole;
 
 /// 外部原生客户端大载荷旁路读取路由前缀（设备 JWS 请求头鉴权，支持 HTTP `Range`）。
 pub const BLOB_ROUTE_PREFIX: &str = BLOB_HTTP_PREFIX;
@@ -36,38 +44,58 @@ pub enum RemoteGatewayMode {
     EnabledDirectTls(TlsProvisioningMode),
 }
 
-/// 经远程网关接入的对端角色分类（在类型结构上物理排除 `LocalOwner`）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RemotePeerKind {
-    /// 外部独立原生协同客户端（授予 [`AccessScope::RemoteClient`]）。
-    Client,
-    /// 外部只读推送中继服务（授予 [`AccessScope::RemoteNotifier`]）。
-    Notifier,
+/// 经宿主信任闸门准入的远程对端：账本登记的角色与对网关不透明的会话句柄。
+#[derive(Debug)]
+pub struct AdmittedRemotePeer<S> {
+    role: RemotePeerRole,
+    session: S,
 }
 
-impl RemotePeerKind {
-    /// 返回该远程对端角色对应的契约权限范围（恒不可能是 `LocalOwner`）。
+impl<S> AdmittedRemotePeer<S> {
+    /// 由后端在信任账本核验成功后构造（`role` 必须取自配对登记）。
     #[must_use]
-    pub const fn granted_scope(self) -> AccessScope {
-        match self {
-            Self::Client => AccessScope::RemoteClient,
-            Self::Notifier => AccessScope::RemoteNotifier,
-        }
+    pub const fn new(role: RemotePeerRole, session: S) -> Self {
+        Self { role, session }
+    }
+
+    /// 返回账本登记的远程对端角色。
+    #[must_use]
+    pub const fn role(&self) -> RemotePeerRole {
+        self.role
+    }
+
+    /// 返回该对端被授予的权限范围（恒不可能是 `LocalOwner`）。
+    #[must_use]
+    pub const fn granted_scope(&self) -> AccessScope {
+        self.role.granted_scope()
+    }
+
+    /// 取出宿主会话句柄，交由传输层绑定到共享通信入口。
+    #[must_use]
+    pub fn into_session(self) -> S {
+        self.session
     }
 }
 
-/// 由远程网关自身定义、由顶层宿主 `host` 绑定受限连接器实现的窄后端端口。
+/// 由远程网关自身定义、由顶层宿主 `host` 绑定控制面信任闸门实现的窄后端端口。
+///
+/// 端口保持在传输层：只负责准入，之后的命令、订阅与流全部经会话句柄交给 `control-plane::gateway`
+/// 统一处理，不在本端口逐个镜像业务指令。
 pub trait RemoteBackend: Send + Sync {
-    /// 校验远程连接首帧 `Hello` 握手并解析其对应的受限远程对端角色。
+    /// 宿主为已准入远程连接保存的不透明会话句柄（内部持有控制面授权，网关不可见）。
+    type Session: Send;
+
+    /// 将远程连接首帧 `Hello` 与设备签名断言原样交由宿主信任闸门核验。
     ///
     /// # Errors
     ///
     /// - 协议主版本不匹配时返回 [`ContractErrorCategory::ProtocolIncompatible`]；
-    /// - 声明为本机专属客户端形态（如桌面端或本机 CLI 试图走外部远程端口接入）时返回 [`ContractErrorCategory::Unauthorized`]。
-    fn classify_remote_hello(
+    /// - 设备未配对、已撤销、签名无效或自报形态与登记角色不符时返回 [`ContractErrorCategory::Unauthorized`]。
+    fn authenticate(
         &self,
         hello: &HelloFrame,
-    ) -> Result<RemotePeerKind, ContractErrorCategory>;
+        assertion: &DeviceAssertion,
+    ) -> Result<AdmittedRemotePeer<Self::Session>, ContractErrorCategory>;
 }
 
 /// 免配证书热插拔纯协议远程网关骨架。
@@ -98,65 +126,151 @@ impl<B: RemoteBackend> RemoteGateway<B> {
     pub const fn backend(&self) -> &B {
         &self.backend
     }
+
+    /// 受理一条远程连接：先在网关侧拦截不兼容版本与本机专属形态，再交由后端核验，
+    /// 最后纵深复核后端返回的账本角色与 `Hello` 自报形态一致。
+    ///
+    /// # Errors
+    ///
+    /// - 协议主版本不匹配时返回 [`ContractErrorCategory::ProtocolIncompatible`]；
+    /// - 自报本机专属形态、后端拒绝或角色与自报形态不一致时返回 [`ContractErrorCategory::Unauthorized`]。
+    pub fn admit(
+        &self,
+        hello: &HelloFrame,
+        assertion: &DeviceAssertion,
+    ) -> Result<AdmittedRemotePeer<B::Session>, ContractErrorCategory> {
+        hello.validate_version()?;
+        if hello.client_kind.is_local_only() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let admitted = self.backend.authenticate(hello, assertion)?;
+        if admitted.role().expected_client_kind() != hello.client_kind {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        Ok(admitted)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use contract::ClientKind;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use contract::{ClientKind, PROTOCOL_VERSION};
 
     use super::*;
 
-    struct StubBackend;
+    /// 测试桩：角色按设备标识查表决定（模拟信任账本），并统计后端被调用次数。
+    struct RegistryBackend {
+        calls: AtomicUsize,
+        lie_about_role: bool,
+    }
 
-    impl RemoteBackend for StubBackend {
-        fn classify_remote_hello(
+    impl RemoteBackend for RegistryBackend {
+        type Session = String;
+
+        fn authenticate(
             &self,
-            hello: &HelloFrame,
-        ) -> Result<RemotePeerKind, ContractErrorCategory> {
-            hello.validate_version()?;
-            match hello.client_kind {
-                ClientKind::ExternalClient => Ok(RemotePeerKind::Client),
-                ClientKind::NotifierRelay => Ok(RemotePeerKind::Notifier),
-                ClientKind::DesktopWorkbench | ClientKind::LocalCli => {
-                    Err(ContractErrorCategory::Unauthorized)
-                }
-            }
+            _hello: &HelloFrame,
+            assertion: &DeviceAssertion,
+        ) -> Result<AdmittedRemotePeer<String>, ContractErrorCategory> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let role = match assertion.device_id.as_str() {
+                "phone" => RemotePeerRole::Client,
+                "relay" => RemotePeerRole::Notifier,
+                _ => return Err(ContractErrorCategory::Unauthorized),
+            };
+            let role = if self.lie_about_role {
+                RemotePeerRole::Notifier
+            } else {
+                role
+            };
+            Ok(AdmittedRemotePeer::new(role, assertion.device_id.clone()))
+        }
+    }
+
+    fn assertion(device_id: &str) -> DeviceAssertion {
+        DeviceAssertion {
+            device_id: device_id.to_owned(),
+            compact_jws: "jws".to_owned(),
         }
     }
 
     #[test]
-    fn starts_local_only_and_restricts_remote_peer_scopes() {
-        let gateway = RemoteGateway::new(StubBackend);
+    fn starts_local_only_and_admits_by_registry_role() {
+        let gateway = RemoteGateway::new(RegistryBackend {
+            calls: AtomicUsize::new(0),
+            lie_about_role: false,
+        });
         assert_eq!(gateway.mode(), RemoteGatewayMode::LocalOnlyDisabled);
         assert_eq!(BLOB_ROUTE_PREFIX, "/api/access/v1/blobs");
 
-        assert_eq!(
-            RemotePeerKind::Client.granted_scope(),
-            AccessScope::RemoteClient
-        );
-        assert_eq!(
-            RemotePeerKind::Notifier.granted_scope(),
-            AccessScope::RemoteNotifier
-        );
+        let Ok(client) = gateway.admit(
+            &HelloFrame::current(ClientKind::ExternalClient),
+            &assertion("phone"),
+        ) else {
+            unreachable!("已登记客户端必须获准");
+        };
+        assert_eq!(client.granted_scope(), AccessScope::RemoteClient);
+        assert_eq!(client.into_session(), "phone");
 
-        let ext_hello = HelloFrame::current(ClientKind::ExternalClient);
-        assert_eq!(
-            gateway.backend().classify_remote_hello(&ext_hello),
-            Ok(RemotePeerKind::Client)
-        );
+        let Ok(relay) = gateway.admit(
+            &HelloFrame::current(ClientKind::NotifierRelay),
+            &assertion("relay"),
+        ) else {
+            unreachable!("已登记中继必须获准");
+        };
+        assert_eq!(relay.role(), RemotePeerRole::Notifier);
+        assert_eq!(relay.granted_scope(), AccessScope::RemoteNotifier);
 
-        let notifier_hello = HelloFrame::current(ClientKind::NotifierRelay);
-        assert_eq!(
-            gateway.backend().classify_remote_hello(&notifier_hello),
-            Ok(RemotePeerKind::Notifier)
-        );
-
-        let local_cli_over_remote = HelloFrame::current(ClientKind::LocalCli);
+        // 中继自报为协同客户端：账本角色与自报形态不符，拒绝。
         assert_eq!(
             gateway
-                .backend()
-                .classify_remote_hello(&local_cli_over_remote),
-            Err(ContractErrorCategory::Unauthorized)
+                .admit(
+                    &HelloFrame::current(ClientKind::ExternalClient),
+                    &assertion("relay"),
+                )
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn rejects_local_only_kinds_and_incompatible_versions_before_backend() {
+        let gateway = RemoteGateway::new(RegistryBackend {
+            calls: AtomicUsize::new(0),
+            lie_about_role: false,
+        });
+        for kind in [ClientKind::LocalCli, ClientKind::DesktopWorkbench] {
+            assert_eq!(
+                gateway
+                    .admit(&HelloFrame::current(kind), &assertion("phone"))
+                    .err(),
+                Some(ContractErrorCategory::Unauthorized)
+            );
+        }
+        let mut future = HelloFrame::current(ClientKind::ExternalClient);
+        future.protocol_version = PROTOCOL_VERSION + 1;
+        assert_eq!(
+            gateway.admit(&future, &assertion("phone")).err(),
+            Some(ContractErrorCategory::ProtocolIncompatible)
+        );
+        assert_eq!(gateway.backend().calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn rejects_backend_role_that_contradicts_hello_claim() {
+        let gateway = RemoteGateway::new(RegistryBackend {
+            calls: AtomicUsize::new(0),
+            lie_about_role: true,
+        });
+        assert_eq!(
+            gateway
+                .admit(
+                    &HelloFrame::current(ClientKind::ExternalClient),
+                    &assertion("phone"),
+                )
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
         );
     }
 }

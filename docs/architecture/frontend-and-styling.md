@@ -15,7 +15,7 @@
 
 前端视图层统一采用 **SolidJS + 严格模式 TypeScript（`.ts` / `.tsx`）**：
 
-1. **端到端强类型与契约自动生成**：所有包继承 [clients/tsconfig.base.json](../../clients/tsconfig.base.json)，开启 `strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes` 与 `verbatimModuleSyntax`；协议 DTO 由 Rust `contract` 经 `specta` 单一真源生成，消除手写漂移，64 位序号在定序源头严格收紧于 `MAX_SAFE_TIMELINE_SEQ`（`2^53 - 1`）内以天然对齐 JS `number`。
+1. **端到端强类型与契约自动生成**：所有包继承 [clients/tsconfig.base.json](../../clients/tsconfig.base.json)，开启 `strict`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes` 与 `verbatimModuleSyntax`；协议常量与 DTO 由 Rust `contract` 经 `ts-rs` 单一真源生成到 [contract.ts](../../clients/packages/contract-client/src/generated/contract.ts)（`cargo test` 逐字比对防漂移，禁止手写重复协议类型），64 位序号在定序源头严格收紧于 `MAX_SAFE_TIMELINE_SEQ`（`2^53 - 1`）内以天然对齐 JS `number`。
 2. **细粒度响应式直连**：依托 SolidJS 无虚拟 DOM 的编译期模板与路径级 `createStore`，`CursorStream` 流式增量（文本 `Append` 与状态 `Replace`）仅精确修改对应真实 DOM 文本或属性节点，组件函数仅在挂载时执行一次，从机制上根除流式输出导致的输入框失焦与长列表重渲染抖动。
 3. **静态防误用与内部单向分层门禁**：Stage 0 由源码静态门禁强制校验 `src/styles/ → src/components/timeline/ → src/workbench/` 单向导入；引入 SolidJS 运行时阶段同步启用 `eslint-plugin-solid`（将 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml` 设为错误级阻断）与 `no-restricted-imports`。
 4. **能力倒置与平台 URL 解耦**：业务组件不得硬编码 `window.__TAURI_INTERNALS__` 或写死自定义协议前缀（Tauri v2 在 Windows 上将自定义协议映射为 `http://auriga-blob.localhost/<id>`，而在 macOS / Linux 上映射为 `auriga-blob://localhost/<id>`），统一通过 `HostPlatformPort` 注入的适配器方法消费。

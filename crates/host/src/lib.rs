@@ -5,12 +5,17 @@
 //! - **桌面托盘宿主模式（[`HostRunMode::DesktopTray`]）**：非阻塞 `try_lock_exclusive` 抢锁成功后暴露本机 Owner 通道并驻留托盘，关窗 `destroy()` 释放 `WebView` 渲染资源；
 //! - **无头守护模式（[`HostRunMode::HeadlessDaemon`]）**：`auri daemon start` 纯命令行宿主，获取同一目录锁并暴露一致的本机 Owner 通道；
 //! - **本机通道附着模式（[`DesktopConnectionBacking::AttachedOwnerPipe`]）**：当后台宿主已持有内核文件锁时，经有界退避窗口接入本机 Owner 通道，`auriga-blob` 走旁路分流避免控制管道队头阻塞；
-//! - **免配证书纯协议远程网关（[`RemoteGateway`]）**：注入仅含 `RemoteClientConnector` 与 `RemoteNotifierConnector` 的 [`HostRemoteBackend`]。
+//! - **免配证书纯协议远程网关（[`RemoteGateway`]）**：注入绑定控制面 [`TrustGate`] 的 [`HostRemoteBackend`]，
+//!   远程权限范围以信任账本配对登记为准，会话句柄为控制面 [`ConnectionGrant`]。
 
-use contract::{AccessScope, ClientKind, ContractErrorCategory, HelloFrame, product_version};
-use control_plane::gateway::{RemoteClientConnector, RemoteNotifierConnector};
+use std::sync::Arc;
+
+use contract::{AccessScope, ContractErrorCategory, DeviceAssertion, HelloFrame, product_version};
+use control_plane::gateway::ConnectionGrant;
+use control_plane::trust::TrustGate;
 pub use remote_gateway::{
-    RemoteBackend, RemoteGateway, RemoteGatewayMode, RemotePeerKind, TlsProvisioningMode,
+    AdmittedRemotePeer, RemoteBackend, RemoteGateway, RemoteGatewayMode, RemotePeerRole,
+    TlsProvisioningMode,
 };
 
 /// CLI 命令名称常量。
@@ -57,56 +62,42 @@ impl DesktopConnectionBacking {
     }
 }
 
-/// 宿主向 `remote-gateway` 注入的受限窄后端适配器（内部零 `LocalOwnerConnector`）。
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// 宿主向 `remote-gateway` 注入的窄后端适配器：把远程准入委托给控制面唯一信任闸门。
+///
+/// 适配器本身不做任何权限判断，远程角色与权限范围完全取自 [`TrustGate`] 的配对登记。
+#[derive(Clone, Debug)]
 pub struct HostRemoteBackend {
-    client_connector: RemoteClientConnector,
-    notifier_connector: RemoteNotifierConnector,
+    trust: Arc<TrustGate>,
 }
 
 impl HostRemoteBackend {
-    /// 构造仅承载 `RemoteClient` 与 `RemoteNotifier` 受理器的受限远程后端。
+    /// 以控制面信任闸门构造远程后端适配器。
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            client_connector: RemoteClientConnector::new(),
-            notifier_connector: RemoteNotifierConnector::new(),
-        }
-    }
-
-    /// 返回远程协同客户端连接器。
-    #[must_use]
-    pub const fn client_connector(self) -> RemoteClientConnector {
-        self.client_connector
-    }
-
-    /// 返回外部推送中继受限连接器。
-    #[must_use]
-    pub const fn notifier_connector(self) -> RemoteNotifierConnector {
-        self.notifier_connector
+    pub const fn new(trust: Arc<TrustGate>) -> Self {
+        Self { trust }
     }
 }
 
 impl RemoteBackend for HostRemoteBackend {
-    fn classify_remote_hello(
+    type Session = ConnectionGrant;
+
+    fn authenticate(
         &self,
         hello: &HelloFrame,
-    ) -> Result<RemotePeerKind, ContractErrorCategory> {
-        hello.validate_version()?;
-        match hello.client_kind {
-            ClientKind::ExternalClient => Ok(RemotePeerKind::Client),
-            ClientKind::NotifierRelay => Ok(RemotePeerKind::Notifier),
-            ClientKind::DesktopWorkbench | ClientKind::LocalCli => {
-                Err(ContractErrorCategory::Unauthorized)
-            }
-        }
+        assertion: &DeviceAssertion,
+    ) -> Result<AdmittedRemotePeer<ConnectionGrant>, ContractErrorCategory> {
+        let grant = self.trust.admit_remote(hello, assertion)?;
+        let role = grant
+            .remote_role()
+            .ok_or(ContractErrorCategory::InternalUnavailable)?;
+        Ok(AdmittedRemotePeer::new(role, grant))
     }
 }
 
-/// 装配受限远程协议网关（初始处于纯本机关闭状态，不绑定外部端口）。
+/// 装配远程协议网关（初始处于纯本机关闭状态，不绑定外部端口）。
 #[must_use]
-pub const fn assemble_remote_gateway() -> RemoteGateway<HostRemoteBackend> {
-    RemoteGateway::new(HostRemoteBackend::new())
+pub const fn assemble_remote_gateway(trust: Arc<TrustGate>) -> RemoteGateway<HostRemoteBackend> {
+    RemoteGateway::new(HostRemoteBackend::new(trust))
 }
 
 /// 返回 `auri --version` 标准输出行。
@@ -117,10 +108,35 @@ pub fn format_cli_version() -> String {
 
 #[cfg(test)]
 mod tests {
+    use contract::ClientKind;
+    use control_plane::trust::{
+        DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
+        RejectAllDeviceSignatures,
+    };
+
     use super::*;
 
+    struct AcceptValidJws;
+
+    impl DeviceSignatureVerifier for AcceptValidJws {
+        fn verify(&self, _public_key: &[u8], assertion: &DeviceAssertion) -> bool {
+            assertion.compact_jws == "valid-jws"
+        }
+    }
+
+    fn owner() -> OsUserId {
+        OsUserId::new("1000").unwrap_or_else(|| unreachable!())
+    }
+
+    fn assertion(device_id: &str) -> DeviceAssertion {
+        DeviceAssertion {
+            device_id: device_id.to_owned(),
+            compact_jws: "valid-jws".to_owned(),
+        }
+    }
+
     #[test]
-    fn cli_metadata_blob_headers_and_gateway_assembly_preserve_boundaries() {
+    fn cli_metadata_blob_headers_and_desktop_scope_preserve_boundaries() {
         assert_eq!(CLI_NAME, "auri");
         assert_eq!(DEFAULT_CONFIG_FILE, "auriga.toml");
         assert!(format_cli_version().starts_with("auri "));
@@ -138,20 +154,97 @@ mod tests {
             DesktopConnectionBacking::AttachedOwnerPipe.granted_scope(),
             AccessScope::LocalOwner
         );
+    }
 
-        let remote_gw = assemble_remote_gateway();
+    #[test]
+    fn assembled_gateway_admits_remote_peers_only_through_trust_gate_registry() {
+        let trust = Arc::new(TrustGate::new(7, owner(), Box::new(AcceptValidJws)));
+        let remote_gw = assemble_remote_gateway(Arc::clone(&trust));
         assert_eq!(remote_gw.mode(), RemoteGatewayMode::LocalOnlyDisabled);
+
+        let external = HelloFrame::current(ClientKind::ExternalClient);
+        // 未配对时即使自报为外部客户端也拒绝。
         assert_eq!(
-            remote_gw
-                .backend()
-                .classify_remote_hello(&HelloFrame::current(ClientKind::ExternalClient)),
-            Ok(RemotePeerKind::Client)
+            remote_gw.admit(&external, &assertion("relay")).err(),
+            Some(ContractErrorCategory::Unauthorized)
         );
+
+        let Ok(local) = trust.admit_local(
+            &HelloFrame::current(ClientKind::LocalCli),
+            &LocalPeerEvidence::OsPeerCredential(owner()),
+        ) else {
+            unreachable!("所有者本机 CLI 必须获准");
+        };
+        let Some(owner_token) = local.owner_token() else {
+            unreachable!("本机连接必须持有 Owner 令牌");
+        };
+        assert_eq!(
+            trust.approve_pairing(
+                owner_token,
+                PairedDevice {
+                    device_id: "relay".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 9,
+                    },
+                    public_key: vec![1],
+                },
+            ),
+            Ok(())
+        );
+
+        // 已登记为推送中继的设备自报外部客户端，不能获得会话读权限。
+        assert_eq!(
+            remote_gw.admit(&external, &assertion("relay")).err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+        let Ok(admitted) = remote_gw.admit(
+            &HelloFrame::current(ClientKind::NotifierRelay),
+            &assertion("relay"),
+        ) else {
+            unreachable!("已登记推送中继必须获准");
+        };
+        assert_eq!(admitted.granted_scope(), AccessScope::RemoteNotifier);
+        let grant = admitted.into_session();
+        assert!(grant.read_token().is_none());
+        assert!(trust.is_grant_current(&grant));
+    }
+
+    #[test]
+    fn fail_closed_verifier_rejects_paired_devices() {
+        let trust = Arc::new(TrustGate::new(
+            7,
+            owner(),
+            Box::new(RejectAllDeviceSignatures),
+        ));
+        let Ok(local) = trust.admit_local(
+            &HelloFrame::current(ClientKind::DesktopWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        ) else {
+            unreachable!("进程内桌面通道必须获准");
+        };
+        let Some(owner_token) = local.owner_token() else {
+            unreachable!("本机连接必须持有 Owner 令牌");
+        };
+        assert_eq!(
+            trust.approve_pairing(
+                owner_token,
+                PairedDevice {
+                    device_id: "phone".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1],
+                },
+            ),
+            Ok(())
+        );
+        let remote_gw = assemble_remote_gateway(trust);
         assert_eq!(
             remote_gw
-                .backend()
-                .classify_remote_hello(&HelloFrame::current(ClientKind::DesktopWorkbench)),
-            Err(ContractErrorCategory::Unauthorized)
+                .admit(
+                    &HelloFrame::current(ClientKind::ExternalClient),
+                    &assertion("phone"),
+                )
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
         );
     }
 }

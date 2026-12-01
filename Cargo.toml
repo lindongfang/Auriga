@@ -22,6 +22,9 @@ transcript = { path = "crates/transcript" }
 control-plane = { path = "crates/control-plane" }
 remote-gateway = { path = "crates/remote-gateway" }
 host = { path = "crates/host" }
+serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
