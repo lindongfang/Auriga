@@ -37,47 +37,68 @@ use super::{
 };
 
 #[cfg(test)]
-use std::sync::{Mutex, OnceLock};
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, OnceLock},
+};
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum BackupFault {
     AbortBeforeFinalize,
 }
 
 #[cfg(test)]
-fn fault_slot() -> &'static Mutex<Option<BackupFault>> {
-    static SLOT: OnceLock<Mutex<Option<BackupFault>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
+fn fault_scope_key(dir: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(dir) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name())
+        && let Ok(canon_parent) = fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    dir.to_path_buf()
 }
 
 #[cfg(test)]
-pub(crate) struct BackupFaultGuard;
+fn fault_slots() -> &'static Mutex<BTreeSet<(PathBuf, BackupFault)>> {
+    static SLOTS: OnceLock<Mutex<BTreeSet<(PathBuf, BackupFault)>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
+#[cfg(test)]
+pub(crate) struct BackupFaultGuard {
+    scope_key: PathBuf,
+    fault: BackupFault,
+}
 
 #[cfg(test)]
 impl Drop for BackupFaultGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = fault_slot().lock() {
-            *guard = None;
+        if let Ok(mut guard) = fault_slots().lock() {
+            guard.remove(&(self.scope_key.clone(), self.fault));
         }
     }
 }
 
 #[cfg(test)]
-pub(crate) fn inject_fault_for_test(fault: BackupFault) -> BackupFaultGuard {
-    *fault_slot()
+pub(crate) fn inject_fault_for_test(output_dir: &Path, fault: BackupFault) -> BackupFaultGuard {
+    let scope_key = fault_scope_key(output_dir);
+    fault_slots()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fault);
-    BackupFaultGuard
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((scope_key.clone(), fault));
+    BackupFaultGuard { scope_key, fault }
 }
 
 #[cfg(test)]
-fn check_fault(target: BackupFault) -> Result<(), BackupError> {
-    let mut guard = fault_slot()
+fn check_fault(output_dir: &Path, target: BackupFault) -> Result<(), BackupError> {
+    let scope_key = fault_scope_key(output_dir);
+    let mut guard = fault_slots()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *guard == Some(target) {
-        *guard = None;
+    if guard.remove(&(scope_key, target)) {
         drop(guard);
         return Err(BackupError::InvalidManifest(
             "injected backup interruption before manifest completion".to_owned(),
@@ -596,7 +617,7 @@ pub async fn create_backup(
     }
 
     #[cfg(test)]
-    check_fault(BackupFault::AbortBeforeFinalize)?;
+    check_fault(&canonical_output, BackupFault::AbortBeforeFinalize)?;
 
     manifest.completion_state = CompletionState::Complete;
     write_json_atomic(&manifest_path, &manifest)?;

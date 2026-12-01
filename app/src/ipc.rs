@@ -868,9 +868,10 @@ async fn process_request(
             let Some(parent) = dest_path.parent() else {
                 return IpcResponse::error(request.request_id, "unsafe_destination");
             };
-            if !parent.is_dir()
+            if dest_path.file_name().is_none()
+                || !parent.is_dir()
                 || crate::backup::snapshot::check_no_reparse_ancestors(parent).is_err()
-                || dest_path.exists()
+                || std::fs::symlink_metadata(dest_path).is_ok()
             {
                 return IpcResponse::error(request.request_id, "unsafe_destination");
             }

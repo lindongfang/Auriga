@@ -1,5 +1,6 @@
 //! Isolated restore verification strictly honoring manifest component declarations (SR-005).
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -18,7 +19,8 @@ use super::{
         validate_control_plane_sqlite, write_json_atomic,
     },
     verify::{
-        read_and_validate_manifest_header, verify_native_components, verify_platform_components,
+        read_and_validate_manifest_header, verify_native_components, verify_platform_config,
+        verify_platform_management,
     },
 };
 
@@ -91,8 +93,8 @@ async fn stage_platform_components_into_target(
     canonical_target: &Path,
     manifest: &super::model::BackupManifest,
 ) -> Result<(ComponentVerifyStatus, ComponentVerifyStatus), BackupError> {
-    let (platform_cfg_status, platform_mgmt_status) =
-        verify_platform_components(canonical_backup, manifest).await?;
+    let platform_cfg_status = verify_platform_config(canonical_backup, manifest)?;
+    let platform_mgmt_status = verify_platform_management(canonical_backup, manifest).await?;
 
     let cfg_src = canonical_backup.join(ensure_safe_relative_path(
         &manifest.components.platform_config.relative_path,
@@ -196,9 +198,23 @@ fn restore_declared_native(
     })?;
     protect_private_directory(&restored_root)?;
 
+    let mut seen_scopes = HashSet::with_capacity(scopes.len());
     for scope in scopes {
+        super::native::validate_scope_id(&scope.scope_id)?;
+        if !seen_scopes.insert(scope.scope_id.as_str()) {
+            return Err(BackupError::InvalidManifest(format!(
+                "duplicate native scope_id '{}' in manifest",
+                scope.scope_id
+            )));
+        }
         let scope_src_root = ensure_safe_relative_path(&scope.relative_root)?;
         let scope_dst_root = restored_root.join(&scope.scope_id);
+        if !scope_dst_root.starts_with(&restored_root) {
+            return Err(BackupError::UnsafePath(format!(
+                "native scope target {} escapes isolated restore root",
+                scope.scope_id
+            )));
+        }
         fs::create_dir_all(&scope_dst_root).map_err(|source| BackupError::Io {
             context: "creating isolated native scope target directory",
             source,
@@ -216,6 +232,12 @@ fn restore_declared_native(
                     ))
                 })?
                 .to_path_buf();
+            if inner_rel.components().next().is_none() {
+                return Err(BackupError::UnsafePath(format!(
+                    "native file {} has empty relative path inside scope {}",
+                    entry.relative_path, scope.scope_id
+                )));
+            }
             let src = backup_dir.join(&file_rel);
             let meta = fs::symlink_metadata(&src).map_err(|source| {
                 BackupError::NativeComponentFailed(format!(

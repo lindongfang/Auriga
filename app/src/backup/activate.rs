@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use sha2::{Digest, Sha256};
 use sqlx::{
-    Connection, Row, SqliteConnection,
+    Row, SqliteConnection,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
@@ -27,47 +27,64 @@ use super::{
 };
 
 #[cfg(test)]
-use std::sync::{Mutex, OnceLock};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum ActivationFault {
     BeforeTransactionCommit,
 }
 
 #[cfg(test)]
-fn activation_fault_slot() -> &'static Mutex<Option<ActivationFault>> {
-    static SLOT: OnceLock<Mutex<Option<ActivationFault>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
+fn activation_fault_scope_key(target_dir: &Path) -> PathBuf {
+    fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf())
 }
 
 #[cfg(test)]
-pub(crate) struct ActivationFaultGuard;
+fn activation_fault_slots() -> &'static Mutex<BTreeSet<(PathBuf, ActivationFault)>> {
+    static SLOTS: OnceLock<Mutex<BTreeSet<(PathBuf, ActivationFault)>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
+#[cfg(test)]
+pub(crate) struct ActivationFaultGuard {
+    scope_key: PathBuf,
+    fault: ActivationFault,
+}
 
 #[cfg(test)]
 impl Drop for ActivationFaultGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = activation_fault_slot().lock() {
-            *guard = None;
+        if let Ok(mut guard) = activation_fault_slots().lock() {
+            guard.remove(&(self.scope_key.clone(), self.fault));
         }
     }
 }
 
 #[cfg(test)]
-pub(crate) fn inject_activation_fault_for_test(fault: ActivationFault) -> ActivationFaultGuard {
-    *activation_fault_slot()
+pub(crate) fn inject_activation_fault_for_test(
+    target_dir: &Path,
+    fault: ActivationFault,
+) -> ActivationFaultGuard {
+    let scope_key = activation_fault_scope_key(target_dir);
+    activation_fault_slots()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fault);
-    ActivationFaultGuard
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((scope_key.clone(), fault));
+    ActivationFaultGuard { scope_key, fault }
 }
 
 #[cfg(test)]
-fn check_activation_fault(target: ActivationFault) -> Result<(), BackupError> {
-    let mut guard = activation_fault_slot()
+fn check_activation_fault(target_dir: &Path, target: ActivationFault) -> Result<(), BackupError> {
+    let scope_key = activation_fault_scope_key(target_dir);
+    let mut guard = activation_fault_slots()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *guard == Some(target) {
-        *guard = None;
+    if guard.remove(&(scope_key, target)) {
         drop(guard);
         return Err(BackupError::ActivationRejected(
             "injected activation failure before transaction commit".to_owned(),
@@ -260,8 +277,7 @@ async fn run_activation_transaction(
         .await?;
 
     let result: Result<ActivationCounts, BackupError> = async {
-        let mut conn = pool.acquire().await?;
-        let mut tx = conn.begin().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
         let previous_node_id: String =
             sqlx::query_scalar("SELECT node_id FROM main.node_meta WHERE singleton = 1")
@@ -334,11 +350,13 @@ async fn run_activation_transaction(
         }
 
         #[cfg(test)]
-        check_activation_fault(ActivationFault::BeforeTransactionCommit)?;
+        if let Some(target_dir) = db_path.parent() {
+            check_activation_fault(target_dir, ActivationFault::BeforeTransactionCommit)?;
+        }
 
         tx.commit().await?;
         let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&mut *conn)
+            .execute(&pool)
             .await;
 
         Ok(ActivationCounts {

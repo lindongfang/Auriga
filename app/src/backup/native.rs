@@ -95,7 +95,7 @@ const TRANSCRIPT_CACHE_SIGNATURES: [&str; 4] = [
     "transcript_turns",
 ];
 
-fn validate_scope_id(scope_id: &str) -> Result<(), BackupError> {
+pub(crate) fn validate_scope_id(scope_id: &str) -> Result<(), BackupError> {
     if scope_id.is_empty()
         || scope_id.len() > 64
         || !scope_id

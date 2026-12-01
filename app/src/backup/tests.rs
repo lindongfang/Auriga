@@ -724,7 +724,7 @@ async fn bkr_003_interrupted_and_tampered_backups_are_rejected() {
 
     let interrupted_dir = area.path().join("interrupted-backup");
     {
-        let _fault = inject_fault_for_test(BackupFault::AbortBeforeFinalize);
+        let _fault = inject_fault_for_test(&interrupted_dir, BackupFault::AbortBeforeFinalize);
         let err = create_backup(&config, &interrupted_dir, None, None)
             .await
             .expect_err("interrupted backup must fail");
@@ -757,11 +757,56 @@ async fn bkr_003_interrupted_and_tampered_backups_are_rejected() {
     let cfg_report = verify_backup_dir(&clean_dir).await.expect("verify");
     assert!(!cfg_report.valid);
     assert_eq!(cfg_report.platform_config, ComponentVerifyStatus::Failed);
+    assert_eq!(
+        cfg_report.platform_management,
+        ComponentVerifyStatus::Verified
+    );
     fs::write(clean_dir.join("platform/config-snapshot.json"), orig_cfg).expect("restore cfg");
+
+    // Tampered manifest recovery_promise or exclusions must be rejected
+    let orig_manifest_bytes = fs::read(clean_dir.join("manifest.json")).expect("read manifest");
+    let mut bad_manifest: super::model::BackupManifest =
+        serde_json::from_slice(&orig_manifest_bytes).expect("parse manifest");
+    bad_manifest.recovery_promise.transcript_cache_excluded = false;
+    fs::write(
+        clean_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&bad_manifest).expect("encode bad manifest"),
+    )
+    .expect("write bad manifest");
+    let bad_promise_report = verify_backup_dir(&clean_dir)
+        .await
+        .expect("verify bad promise");
+    assert!(!bad_promise_report.valid);
+    let bad_promise_restore = verify_restore(
+        &clean_dir,
+        &area.path().join("iso-bad-promise"),
+        &[&data_dir],
+    )
+    .await
+    .expect_err("manifest violating exclusion flags must reject restore");
+    assert!(matches!(
+        bad_promise_restore,
+        BackupError::ProhibitedArtifact(_)
+    ));
+
+    let mut missing_excl_manifest: super::model::BackupManifest =
+        serde_json::from_slice(&orig_manifest_bytes).expect("parse manifest");
+    missing_excl_manifest.exclusions.pop();
+    fs::write(
+        clean_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&missing_excl_manifest).expect("encode missing excl"),
+    )
+    .expect("write missing excl");
+    let missing_excl_report = verify_backup_dir(&clean_dir)
+        .await
+        .expect("verify missing excl");
+    assert!(!missing_excl_report.valid);
+    fs::write(clean_dir.join("manifest.json"), orig_manifest_bytes).expect("restore manifest");
 
     fs::remove_file(clean_dir.join("platform/node.sqlite3")).expect("rm db");
     let db_report = verify_backup_dir(&clean_dir).await.expect("verify");
     assert!(!db_report.valid);
+    assert_eq!(db_report.platform_config, ComponentVerifyStatus::Verified);
     assert_eq!(db_report.platform_management, ComponentVerifyStatus::Failed);
 }
 
@@ -1074,6 +1119,68 @@ async fn bkr_005_006_isolated_restore_platform_only_and_sr005_declared_native_fa
     assert_eq!(saved_report.native, ComponentVerifyStatus::Failed);
     assert_eq!(saved_report.overall_status, RestoreOverallStatus::Failed);
     assert!(!saved_report.activatable);
+
+    let non_activatable_err = activate_restored_target(&iso_broken, true, &FakeProtector)
+        .await
+        .expect_err("non-activatable restore target must refuse activation");
+    assert!(matches!(
+        non_activatable_err,
+        BackupError::ActivationRejected(_)
+    ));
+
+    // Tampered manifest scope_id traversal / duplicate must be rejected before writing outside target
+    let escape_backup = area.path().join("escape-backup");
+    create_backup(&config, &escape_backup, Some(&spec), None)
+        .await
+        .expect("escape base backup");
+    let escape_manifest_bytes =
+        fs::read(escape_backup.join("manifest.json")).expect("read escape manifest");
+    let mut escape_manifest: super::model::BackupManifest =
+        serde_json::from_slice(&escape_manifest_bytes).expect("parse escape manifest");
+    if let super::model::NativeComponentManifest::Included { ref mut scopes, .. } =
+        escape_manifest.components.native
+    {
+        scopes[0].scope_id = "../../escaped".to_owned();
+    }
+    fs::write(
+        escape_backup.join("manifest.json"),
+        serde_json::to_vec_pretty(&escape_manifest).expect("encode escape manifest"),
+    )
+    .expect("write escape manifest");
+    let escape_verify = verify_backup_dir(&escape_backup)
+        .await
+        .expect("verify escape backup");
+    assert!(!escape_verify.valid);
+    let iso_escape = area.path().join("iso-escape-wrap/target");
+    fs::create_dir_all(iso_escape.parent().expect("parent")).expect("create wrap dir");
+    let escape_err = verify_restore(&escape_backup, &iso_escape, &[&data_dir])
+        .await
+        .expect_err("scope_id traversal must be rejected");
+    assert!(matches!(escape_err, BackupError::UnsafePath(_)));
+    assert!(!area.path().join("escaped").exists());
+
+    // Duplicate scope_id must also be rejected
+    let mut dup_manifest: super::model::BackupManifest =
+        serde_json::from_slice(&escape_manifest_bytes).expect("parse orig manifest");
+    if let super::model::NativeComponentManifest::Included { ref mut scopes, .. } =
+        dup_manifest.components.native
+    {
+        let cloned = scopes[0].clone();
+        scopes.push(cloned);
+    }
+    fs::write(
+        escape_backup.join("manifest.json"),
+        serde_json::to_vec_pretty(&dup_manifest).expect("encode dup manifest"),
+    )
+    .expect("write dup manifest");
+    let dup_verify = verify_backup_dir(&escape_backup)
+        .await
+        .expect("verify dup backup");
+    assert!(!dup_verify.valid);
+    let dup_err = verify_restore(&escape_backup, &area.path().join("iso-dup"), &[&data_dir])
+        .await
+        .expect_err("duplicate scope_id must be rejected");
+    assert!(matches!(dup_err, BackupError::InvalidManifest(_)));
 }
 
 #[tokio::test]
@@ -1136,7 +1243,8 @@ async fn bkr_007_008_activation_converges_schema17_and_rejects_old_trust_request
     assert!(matches!(no_confirm, BackupError::ActivationRejected(_)));
 
     {
-        let _fault = inject_activation_fault_for_test(ActivationFault::BeforeTransactionCommit);
+        let _fault =
+            inject_activation_fault_for_test(&iso_dir, ActivationFault::BeforeTransactionCommit);
         let rollback_err = activate_restored_target(&iso_dir, true, &protector)
             .await
             .expect_err("injected fault must roll back");
@@ -1242,6 +1350,110 @@ async fn bkr_007_008_activation_converges_schema17_and_rejects_old_trust_request
     .expect("dispatches");
     assert_eq!(open_dispatches, 0);
 
+    // Exhaustive Schema 17 convergence verification across every converged table
+    let req_ops_applying: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM node_request_operations WHERE phase = 'applying'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("node_request_operations");
+    assert_eq!(req_ops_applying, 0);
+    let active_cmds: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM product_commands WHERE status IN ('accepted', 'dispatching')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("product_commands");
+    assert_eq!(active_cmds, 0);
+    let pending_approvals: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM product_approvals WHERE state = 'pending'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("product_approvals");
+    assert_eq!(pending_approvals, 0);
+    let pending_deliveries: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM product_deliveries WHERE state IN ('not_sent', 'claimed')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("product_deliveries");
+    assert_eq!(pending_deliveries, 0);
+    let active_attempts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM product_delivery_attempts WHERE transport_state = 'claimed'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("product_delivery_attempts");
+    assert_eq!(active_attempts, 0);
+    let approval_inv_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM node_approval_invalidations")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("node_approval_invalidations");
+    assert!(approval_inv_count >= 1);
+    let approval_cmds_open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_approval_commands WHERE state = 'registered'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_approval_commands");
+    assert_eq!(approval_cmds_open, 0);
+    let delete_ops_open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_session_delete_operations WHERE retired = 0 OR phase IN ('accepted', 'coordinating', 'dispatching')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_session_delete_operations");
+    assert_eq!(delete_ops_open, 0);
+    let release_ops_open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_native_release_operations WHERE phase IN ('registered', 'releasing')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_native_release_operations");
+    assert_eq!(release_ops_open, 0);
+    let source_ops_open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_source_session_operations WHERE operation_state = 'owned'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_source_session_operations");
+    assert_eq!(source_ops_open, 0);
+    let catalog_open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_catalog_commands WHERE state = 'registered' OR intent_cipher IS NOT NULL",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_catalog_commands");
+    assert_eq!(catalog_open, 0);
+    let live_instances: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_native_source_instances WHERE lifecycle NOT IN ('closed', 'unknown')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_native_source_instances");
+    assert_eq!(live_instances, 0);
+    let unclosed_bindings: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_native_resource_bindings WHERE lifecycle NOT IN ('released', 'unknown')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_native_resource_bindings");
+    assert_eq!(unclosed_bindings, 0);
+    let armed_writes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM node_native_write_attempts WHERE transport_state = 'armed'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("node_native_write_attempts");
+    assert_eq!(armed_writes, 0);
+    let activation_audit: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM security_audit WHERE action = 'backup.restore.activated'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("security_audit");
+    assert_eq!(activation_audit, 1);
+
     schema::validate_connection(&mut conn, SCHEMA_VERSION)
         .await
         .expect("schema validate");
@@ -1254,6 +1466,15 @@ async fn bkr_007_008_activation_converges_schema17_and_rejects_old_trust_request
     );
     drop(conn);
     activated_storage.close().await;
+
+    // Re-activating an already-activated target (existing identity.key) must be rejected
+    let repeat_activate_err = activate_restored_target(&iso_dir, true, &protector)
+        .await
+        .expect_err("re-activating target with existing identity.key must fail");
+    assert!(matches!(
+        repeat_activate_err,
+        BackupError::ActivationRejected(_)
+    ));
 
     // Control comparison: original node restarts preserving original identity, trusted client, and time_floor_ms
     let orig_storage = Storage::open(&data_dir.join("node.sqlite3"))

@@ -1,11 +1,13 @@
 //! Backup manifest validation, prohibited artifact scanning, and digest verification.
-use std::{fs, path::Path};
+use std::{collections::HashSet, fs, path::Path};
+
+use crate::storage::SCHEMA_VERSION;
 
 use super::{
     error::BackupError,
     model::{
         BackupManifest, BackupVerificationReport, CompletionState, ComponentVerifyStatus,
-        MANIFEST_VERSION, NativeComponentManifest, PlatformConfigSnapshot,
+        FIXED_EXCLUSIONS, MANIFEST_VERSION, NativeComponentManifest, PlatformConfigSnapshot,
     },
     snapshot::{
         check_no_reparse_ancestors, ensure_safe_relative_path, is_reparse_or_symlink, sha256_file,
@@ -97,6 +99,12 @@ pub(crate) fn read_and_validate_manifest_header(
             manifest.manifest_version
         )));
     }
+    if manifest.source_node.control_plane_schema_version != SCHEMA_VERSION {
+        return Err(BackupError::InvalidManifest(format!(
+            "unsupported control_plane_schema_version {} (expected {SCHEMA_VERSION})",
+            manifest.source_node.control_plane_schema_version
+        )));
+    }
     if manifest.completion_state != CompletionState::Complete {
         return Err(BackupError::InvalidManifest(format!(
             "backup is not complete (completion_state={:?})",
@@ -111,6 +119,17 @@ pub(crate) fn read_and_validate_manifest_header(
             "manifest recovery_promise violates required exclusion flags".to_owned(),
         ));
     }
+    for required_exclusion in FIXED_EXCLUSIONS {
+        if !manifest
+            .exclusions
+            .iter()
+            .any(|item| item == required_exclusion)
+        {
+            return Err(BackupError::InvalidManifest(format!(
+                "manifest exclusions missing required item '{required_exclusion}'"
+            )));
+        }
+    }
     if !manifest.recovery_promise.platform_management_included {
         return Err(BackupError::InvalidManifest(
             "platform_management_included must be true".to_owned(),
@@ -120,10 +139,10 @@ pub(crate) fn read_and_validate_manifest_header(
     Ok(manifest)
 }
 
-pub(crate) async fn verify_platform_components(
+pub(crate) fn verify_platform_config(
     backup_dir: &Path,
     manifest: &BackupManifest,
-) -> Result<(ComponentVerifyStatus, ComponentVerifyStatus), BackupError> {
+) -> Result<ComponentVerifyStatus, BackupError> {
     let cfg_rel = ensure_safe_relative_path(&manifest.components.platform_config.relative_path)?;
     let cfg_path = backup_dir.join(cfg_rel);
     let (cfg_sha, cfg_len) = sha256_file(&cfg_path)
@@ -146,7 +165,13 @@ pub(crate) async fn verify_platform_components(
             "platform_config does not attest tls_key_excluded=true".to_owned(),
         ));
     }
+    Ok(ComponentVerifyStatus::Verified)
+}
 
+pub(crate) async fn verify_platform_management(
+    backup_dir: &Path,
+    manifest: &BackupManifest,
+) -> Result<ComponentVerifyStatus, BackupError> {
     let db_rel = ensure_safe_relative_path(&manifest.components.platform_management.relative_path)?;
     let db_path = backup_dir.join(db_rel);
     let (db_sha, db_len) = sha256_file(&db_path).map_err(|e| {
@@ -167,10 +192,7 @@ pub(crate) async fn verify_platform_components(
         ));
     }
 
-    Ok((
-        ComponentVerifyStatus::Verified,
-        ComponentVerifyStatus::Verified,
-    ))
+    Ok(ComponentVerifyStatus::Verified)
 }
 
 pub(crate) fn verify_native_components(
@@ -188,12 +210,26 @@ pub(crate) fn verify_native_components(
             Ok(ComponentVerifyStatus::NotIncluded)
         }
         NativeComponentManifest::Included { scopes, .. } => {
+            if !manifest.recovery_promise.native_sessions_included {
+                return Err(BackupError::InvalidManifest(
+                    "native status is included while recovery_promise.native_sessions_included is false"
+                        .to_owned(),
+                ));
+            }
             if scopes.is_empty() {
                 return Err(BackupError::NativeComponentFailed(
                     "manifest declares native included but scope list is empty".to_owned(),
                 ));
             }
+            let mut seen_scopes = HashSet::with_capacity(scopes.len());
             for scope in scopes {
+                super::native::validate_scope_id(&scope.scope_id)?;
+                if !seen_scopes.insert(scope.scope_id.as_str()) {
+                    return Err(BackupError::InvalidManifest(format!(
+                        "duplicate native scope_id '{}' in manifest",
+                        scope.scope_id
+                    )));
+                }
                 let rel_root = ensure_safe_relative_path(&scope.relative_root)?;
                 let scope_dir = backup_dir.join(&rel_root);
                 let meta = fs::symlink_metadata(&scope_dir).map_err(|source| {
@@ -268,27 +304,34 @@ pub async fn verify_backup_dir(backup_dir: &Path) -> Result<BackupVerificationRe
         }
     };
 
-    let (cfg_status, mgmt_status, platform_err) =
-        match verify_platform_components(backup_dir, &manifest).await {
-            Ok((c, m)) => (c, m, None),
-            Err(err) => (
-                ComponentVerifyStatus::Failed,
-                ComponentVerifyStatus::Failed,
-                Some(err.to_string()),
-            ),
-        };
-
-    let (native_status, native_err) = match verify_native_components(backup_dir, &manifest) {
-        Ok(s) => (s, None),
-        Err(err) => (ComponentVerifyStatus::Failed, Some(err.to_string())),
+    let mut errors = Vec::new();
+    let cfg_status = match verify_platform_config(backup_dir, &manifest) {
+        Ok(status) => status,
+        Err(err) => {
+            errors.push(err.to_string());
+            ComponentVerifyStatus::Failed
+        }
+    };
+    let mgmt_status = match verify_platform_management(backup_dir, &manifest).await {
+        Ok(status) => status,
+        Err(err) => {
+            errors.push(err.to_string());
+            ComponentVerifyStatus::Failed
+        }
+    };
+    let native_status = match verify_native_components(backup_dir, &manifest) {
+        Ok(status) => status,
+        Err(err) => {
+            errors.push(err.to_string());
+            ComponentVerifyStatus::Failed
+        }
     };
 
-    let valid = platform_err.is_none() && native_err.is_none();
-    let failure_reason = match (platform_err, native_err) {
-        (Some(p), Some(n)) => Some(format!("{p}; {n}")),
-        (Some(p), None) => Some(p),
-        (None, Some(n)) => Some(n),
-        (None, None) => None,
+    let valid = errors.is_empty();
+    let failure_reason = if errors.is_empty() {
+        None
+    } else {
+        Some(errors.join("; "))
     };
 
     Ok(BackupVerificationReport {
