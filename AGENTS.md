@@ -13,28 +13,29 @@
 ## 2. 开始工作与设计依据
 
 - 修改前检查 Git 状态、实际文件、相关代码和测试，识别并保护用户尚未提交的修改。
-- 总体系统方向见 [Auriga 总体系统架构](docs/architecture/overview.md)（专题细则见 [平台原语](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[威胁模型](docs/architecture/threat-model.md)、[运行与质量约定](docs/architecture/operations-and-quality.md)），桌面前端两包结构与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)，能力归属与里程碑排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)，架构决策见 [架构决策记录](docs/architecture/decisions.md)（新的架构级决策先在此登记）；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
+- 架构与设计权威按专题查阅：[Auriga 总体系统架构](docs/architecture/overview.md)（及其导航的 [后端模块职责](docs/architecture/modules.md)、[前端模块与样式架构](docs/architecture/frontend.md)、[平台与生命周期](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[安全与威胁模型](docs/architecture/security.md)、[运行与质量基线](docs/architecture/operations.md)、[架构决策记录](docs/architecture/decisions.md)（新的架构级决策先在此登记））、[技术选型与依赖合规](docs/dependencies.md)、[演进路线图](docs/roadmap.md) 与 [领域术语表](openspec/GLOSSARY.md)。已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（随变更归档建立）及活动变更的增量规格为唯一权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
 - 用户已明确确认的任务要求优先。文档之间出现冲突时，先查明各自负责的范围和明确的取代关系；无法判断时指出具体冲突，不自行混合两种语义。
 - 产品行为、安全边界或数据权威需要改变时，明确说明影响并请求确认。已获授权范围内的实现细节自主决定，不反复请求许可。
-- 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前跨平台（Windows / macOS / Linux）Rust 7-Crate 目标工作区与精简两包桌面前端架构审查模块边界、事务归属、平台抽象、依赖、安全与测试，不得将旧 Windows 单包强耦合、异步查库路由竞态或内置同源网页假设原样带入。
+- 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前跨平台（Windows / macOS / Linux）目标架构审查模块边界、事务归属、平台抽象、依赖、安全与测试，不得将旧 Windows 单包强耦合、异步查库路由竞态或内置同源网页假设原样带入。
 
 ## 3. 实现与安全
 
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
-- 严格维护 Rust 单向依赖与双轨存储边界（目录保持 `crates/<短名>`、包名统一冠以 `auriga-*` 前缀，见 [ADR-0018](docs/architecture/decisions.md)；宿主本地应用数据目录下 `control.db` 归属 `auriga-control-plane`、`transcript.db` 归属 `auriga-transcript`，两库物理分置并排除系统云同步，远程端零会话落库；三平台系统调用集中于 `auriga-platform`，下行 `auriga-harness-driver` 不反向依赖上行 `auriga-contract`）：进程内通道、短路径本机 Owner 通道与免配证书远程 WSS 统一经 `auriga-control-plane` 的 `ingress` 入口完成首帧 `Hello` 版本握手并授予权限范围（`AccessScope`：含 `LocalOwner`、`LocalAdmin`、`RemoteClient`、`RemoteNotifier`），能力令牌（`CapabilityToken`）与连接授权（`ConnectionGrant`）通过 `pub(in crate::domain::trust)` 严格限定仅由 `domain::trust` 子模块签发，整棵主子会话树共享唯一 `SessionActor` 串行处理多端免顶号输入与审批先到唯一裁决；远程网关 `auriga-remote-gateway` 在依赖图上仅允许依赖 `auriga-contract`（不托管静态网页，由自身定义窄后端端口并由 `auriga-host` 绑定控制面唯一准入闸门 `domain::trust::TrustGate` 注入；远程权限范围只取自信任账本配对登记，不取自 `Hello` 自报）。
+- 严格遵守 [workspace_dependency_rules.rs](crates/host/tests/workspace_dependency_rules.rs) 守护的工作区单向依赖门禁与 [后端模块职责](docs/architecture/modules.md) 的模块/存储隔离边界（目录保持 `crates/<短名>`、包名统一冠以 `auriga-*` 前缀，前端包名统一为 `@auriga/*`，见 [ADR-0018](docs/architecture/decisions.md)；双轨数据库物理分置且仅驻留宿主本地、远程端零会话落库、`auriga-remote-gateway` 传递闭包仅依赖 `auriga-contract`、三平台系统调用与下行驱动隔离按路线图收口，禁止新增反向或跨层耦合）。
+- 严格维护控制面准入与会话串行安全边界（详见 [安全与威胁模型](docs/architecture/security.md) 与 [客户端协议](docs/architecture/protocol.md)）：所有客户端通道统一经 `auriga-control-plane` 的 `ingress` 入口完成首帧 `Hello` 握手；能力令牌与连接授权（`ConnectionGrant`）严格限定仅由 `domain::trust` 子模块签发（`pub(in crate::domain::trust)`，不得绕过 `TrustGate`、缩小编译期防伪造边界或违反内部单向目录门禁），远程权限范围只取自信任账本登记而不取自客户端自报；主子会话树共享唯一 `SessionActor` 串行定序与裁决。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
-- 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；外部子进程严禁经 Shell 字符串拼接拉起，并按平台标准轻量原语绑定和回收受管进程组（Windows 绑定 Job Object，macOS 与 Linux 绑定标准 Unix 独立进程组 `-pgid`）。
-- 桌面前端统一采用严格模式 TypeScript 与 SolidJS（引入视图运行时阶段强制启用 `eslint-plugin-solid` 拦截解构 `props` 与 `innerHTML` 等误用），遵守五道跨桌面 WebView（Blink + WebKit）样式防线；严禁使用 `innerHTML` 渲染任何不可信会话或工具输出，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
-- 密钥、凭据和敏感正文不得泄漏到日志、错误、通知摘要（`AttentionDigest`）或测试快照；使用经过审查的密码学协议和实现（如 `rustls` `ring`、RustCrypto 及标准 RFC 9180 HPKE）。
-- 新增依赖前检查必要性、维护状态、许可证、三平台支持和安全风险，同步维护 [依赖与安全边界说明](docs/implementation/dependencies.md) 并纳入锁文件。
+- 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；外部子进程严禁经 Shell 字符串拼接拉起，必须按 [平台与生命周期](docs/architecture/platform.md) 绑定并回收受管进程组。
+- 桌面前端遵守 [前端模块与样式架构](docs/architecture/frontend.md)：采用严格模式 TypeScript 与 SolidJS（引入视图运行时同步启用 `eslint-plugin-solid`），遵守跨桌面 WebView 样式防线；严禁使用 `innerHTML` 渲染任何不可信内容，Tauri 桌面壳保持严格 CSP 与最小窗口 Capabilities 白名单。
+- 密钥、凭据和敏感正文不得泄漏到日志、错误、通知摘要或测试快照（脱敏要求见 [运行与质量基线](docs/architecture/operations.md)）；严禁自研密码学原语，仅使用 [技术选型与依赖合规](docs/dependencies.md) 准入的已审计实现。
+- 新增依赖前检查必要性、维护状态、许可证、三平台支持和安全风险，同步维护 [技术选型与依赖合规](docs/dependencies.md) 并纳入锁文件。
 - 不删除用户实际数据库、原生会话、密钥、本机配置或被忽略的私人文件，除非任务明确授权。已有技能与工具资源（`.agents/`）不作无关修改。
 
 ## 4. 流程与文档维护
 
-- 踩坑观察池和晋升规则以 [docs/pitfalls.md](docs/pitfalls.md) 为准；强制硬规则及审查要求以 [docs/hard-rules.md](docs/hard-rules.md) 为准。
+- 踩坑观察池和晋升规则以 [docs/governance/pitfalls.md](docs/governance/pitfalls.md) 为准；强制硬规则及审查要求以 [docs/governance/hard-rules.md](docs/governance/hard-rules.md) 为准。
 - OpenSpec 变更流程唯一来源为 [openspec/config.yaml](openspec/config.yaml)，产物结构和模板在 `openspec/schemas/`，角色职责在 `openspec/role/`。不在本文件复制流程细则。执行 OpenSpec 技能时，`openspec/config.yaml` 中的门禁停手、编码前门禁与归档四步为本仓强制规则（优先级高于 `.agents/skills/` 中的默认可选提示），严禁直接裸跑 `openspec archive` CLI 命令。
-- 新产品规格、术语、架构决策及验收用例按当前方案建立；仅在需要时创建，不预填尚未确认的能力。
+- 新产品规格、术语（维护于 [openspec/GLOSSARY.md](openspec/GLOSSARY.md)）、架构决策（维护于 [docs/architecture/decisions.md](docs/architecture/decisions.md)）及验收用例按当前方案建立；仅在需要时创建，不预填尚未确认的能力。
 - 修改行为、接口或依赖时，同步维护负责该内容的设计、规格和验证资产。重叠内容保留一个权威定义，其他位置链接引用。
 - 项目定位、可用能力、开始方式或主要目录变化时更新 README；Agent 工作方式变化时更新本文件。
 - 工具链、依赖、提交词表和持续集成配置以各自机器配置为准，不在文档中复制另一份版本号或词表。
@@ -42,6 +43,7 @@
 ## 5. 验证与交付
 
 - 检查命令从 README 和项目实际配置确定；按改动范围运行适用检查，并准确说明覆盖范围。
+- 工具调用与后台等待保持克制：同一查询意图在未产生新信息时不重复调用超过两次；长耗时任务一次等待至合理上限或等待异步通知，禁止用短超时循环轮询空转。
 - 引入产品实现时，同步建立真实编译、三平台测试、协议合同和跨内核（Chromium + WebKit）桌面前端检查。静态检查通过不能代替产品功能验收。
 - 安全、供应链、真实 Harness 和独立验收分别记录证据；未执行或环境受限时如实说明，不能用自测代签独立审查。
 - 完成后检查实际差异及格式，不混入临时文件或无关修改。交付说明包含改动、验证和实质性限制。
