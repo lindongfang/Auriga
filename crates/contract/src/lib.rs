@@ -129,17 +129,6 @@ pub enum DeltaMergeMode {
     Replace,
 }
 
-/// `Command` 幂等去重记录的存储持久性分级（消除 `control.db` 单写锁无谓争用）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum CommandDurability {
-    /// 涉及 `control.db` 持久状态或向 Harness 派发外部副作用，与业务事务同原子写入 `control.db` 幂等表。
-    Persistent,
-    /// 权威仅在运行期内存且重启归零的瞬态协调指令（如 `controlEpoch` 接管/释放），在内存有界 LRU 去重。
-    Ephemeral,
-}
-
 /// 面向 `RemoteNotifier` 外层暴露的推送投递紧急度提示（无需提醒时直接静默抑制不下发帧）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -583,16 +572,16 @@ pub const fn product_version() -> &'static str {
 }
 
 /// `Command` 原语的线上请求信封（幂等作用域为 `(clientId, requestId)`，`clientId` 由连接授权确定）。
+///
+/// 幂等记录的存储持久级别由宿主按指令类型静态确定，客户端不在线上声明（见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CommandEnvelope<P> {
     /// 客户端生成的幂等请求标识（同键异参返回 `InvalidRequest`）。
     pub request_id: String,
-    /// 指令名称（具体指令集随会话与宿主管控能力落地后收敛为判别联合）。
+    /// 指令名称（随首批会话与宿主管控指令落地收敛为强类型判别联合，见 ADR-0008）。
     pub action: String,
-    /// 幂等记录的存储持久性分级。
-    pub durability: CommandDurability,
     /// 会话写指令必须携带的写控制代际令牌（只做相等比较）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional, type = "ControlEpochToken"))]
@@ -760,13 +749,13 @@ mod tests {
         let envelope = CommandEnvelope {
             request_id: "r1".to_owned(),
             action: "session.prompt".to_owned(),
-            durability: CommandDurability::Persistent,
             control_epoch: Some(ControlEpoch::new(0xA1, 2)),
             payload: (),
         };
         let json = serde_json::to_value(&envelope).unwrap_or_default();
         assert_eq!(json["requestId"], "r1");
-        assert_eq!(json["durability"], "persistent");
+        // 持久级别由宿主按指令类型决定，不出现在线上信封中（ADR-0008）。
+        assert!(json.get("durability").is_none());
         assert_eq!(
             json["controlEpoch"],
             "ce1_00000000000000a1_0000000000000002"
@@ -781,6 +770,12 @@ mod tests {
         assert!(json.get("controlEpoch").is_none());
 
         assert!(serde_json::from_str::<ControlEpoch>("\"not-a-token\"").is_err());
+
+        // 只做加法的演进规则：接收方忽略不认识的字段（ADR-0007），旧客户端多带的字段也不会导致整帧失败。
+        let tolerant: Result<CommandEnvelope<()>, _> = serde_json::from_str(
+            r#"{"requestId":"r2","action":"session.prompt","payload":null,"durability":"persistent","futureField":1}"#,
+        );
+        assert!(tolerant.is_ok());
     }
 
     #[test]
@@ -892,7 +887,6 @@ mod ts_bindings {
         push_decl::<ClientKind>(&cfg, &mut out);
         push_decl::<RemotePeerRole>(&cfg, &mut out);
         push_decl::<DeltaMergeMode>(&cfg, &mut out);
-        push_decl::<CommandDurability>(&cfg, &mut out);
         push_decl::<AttentionUrgency>(&cfg, &mut out);
         push_decl::<ContractErrorCategory>(&cfg, &mut out);
         push_decl::<HelloFrame>(&cfg, &mut out);
