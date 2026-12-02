@@ -7,8 +7,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-#[cfg(windows)]
-use std::time::Instant;
 
 use crate::error::PlatformError;
 use crate::process::ManagedProcessRegistry;
@@ -544,6 +542,7 @@ impl LocalOwnerStream {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
+            use std::time::Instant;
             use windows_sys::Win32::Foundation::{
                 ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, HANDLE,
             };
@@ -1101,7 +1100,7 @@ mod tests {
     use std::ffi::OsString;
     #[cfg(unix)]
     use std::fs;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::process::{ManagedProcessSpec, ProcessStdio};
