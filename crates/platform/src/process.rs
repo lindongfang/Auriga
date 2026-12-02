@@ -7,9 +7,13 @@
 //! 常驻监督线程调用本模块拉起，严禁从可随时回收的临时工作线程池线程调用。
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{OsStr, OsString};
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs::File;
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -207,14 +211,17 @@ impl ManagedProcessRegistry {
                 return false;
             };
             // SAFETY: `getpgid` 仅读取内核进程表中的 PGID；返回 `-1` 说明进程不存在或无权查询。
-            let pgid = unsafe { libc::getpgid(pid_i32) };
-            if pgid <= 0 {
+            let process_group_id = unsafe { libc::getpgid(pid_i32) };
+            if process_group_id <= 0 {
                 return false;
             }
             let Ok(guard) = self.inner.lock() else {
                 return false;
             };
-            guard.pgids.values().any(|&active_pgid| active_pgid == pgid)
+            guard
+                .pgids
+                .values()
+                .any(|&active_pgid| active_pgid == process_group_id)
         }
     }
 
@@ -1346,12 +1353,12 @@ fn spawn_platform_process(
     drop(write_guard);
 
     let pid = child.id();
-    let pgid = i32::try_from(pid).map_err(|_| PlatformError::ProcessSpawnFailed {
+    let process_group_id = i32::try_from(pid).map_err(|_| PlatformError::ProcessSpawnFailed {
         reason: "Unix 子进程 PID 超出 i32 范围".to_owned(),
     })?;
 
     let token = registry.allocate_token();
-    registry.register_pgid(token, pgid);
+    registry.register_pgid(token, process_group_id);
 
     let stdout_file = child.stdout.take().map(|out| {
         use std::os::unix::io::IntoRawFd;
@@ -1370,7 +1377,7 @@ fn spawn_platform_process(
             token,
             pid,
             terminated: false,
-            pgid,
+            pgid: process_group_id,
             child: Some(child),
             liveness_read: Some(liveness_read),
         },

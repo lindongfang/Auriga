@@ -32,11 +32,10 @@ confidence-threshold = 0.8
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+allow-wildcard-paths = true
 allow = []
 deny = []
-skip = [
-  { crate = "syn@2.0.119", reason = "ts-rs-macros 12.x 传递依赖 syn 2.x，与工作区其余宏生态 syn 3.x 暂时并存" },
-]
+skip = []
 
 [sources]
 unknown-registry = "deny"

@@ -830,37 +830,38 @@ fn read_unix_peer_identity(
 
     #[cfg(target_os = "macos")]
     {
-        let mut uid: libc::uid_t = 0;
-        let mut gid: libc::gid_t = 0;
+        let mut peer_user_id: libc::uid_t = 0;
+        let mut peer_group_id: libc::gid_t = 0;
         // SAFETY: `fd` 为已连接 Unix Domain Socket，读取对端有效 UID/GID。
-        let rc_uid = unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) };
-        if rc_uid != 0 {
+        let getpeereid_rc =
+            unsafe { libc::getpeereid(fd, &raw mut peer_user_id, &raw mut peer_group_id) };
+        if getpeereid_rc != 0 {
             return Err(PlatformError::io(
                 "读取 macOS getpeereid 对端用户",
                 io::Error::last_os_error(),
             ));
         }
-        let mut pid: libc::pid_t = 0;
+        let mut peer_pid: libc::pid_t = 0;
         let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::pid_t>()).unwrap_or(4);
         // SAFETY: `LOCAL_PEERPID` 返回对端真实 PID。
-        let rc_pid = unsafe {
+        let sockopt_rc = unsafe {
             libc::getsockopt(
                 fd,
                 libc::SOL_LOCAL,
                 libc::LOCAL_PEERPID,
-                (&raw mut pid).cast::<libc::c_void>(),
+                (&raw mut peer_pid).cast::<libc::c_void>(),
                 &raw mut len,
             )
         };
-        if rc_pid != 0 {
+        if sockopt_rc != 0 {
             return Err(PlatformError::io(
                 "读取 macOS LOCAL_PEERPID 对端进程标识",
                 io::Error::last_os_error(),
             ));
         }
         Ok(LocalPeerIdentity {
-            os_user_id: uid.to_string(),
-            pid: u32::try_from(pid).unwrap_or(0),
+            os_user_id: peer_user_id.to_string(),
+            pid: u32::try_from(peer_pid).unwrap_or(0),
         })
     }
 }

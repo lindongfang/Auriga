@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -60,11 +61,48 @@ struct MetadataGraphs {
     resolve_edges: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// 读取完整离线 `cargo metadata`（解析第三方传递图，不访问网络）。
-fn load_metadata_graphs() -> MetadataGraphs {
+/// 解析当前 Rust 工具链宿主目标三元组，用于离线过滤平台特定条件依赖（其余平台由三平台 CI 并行叠加校验）。
+fn host_target_triple() -> String {
+    let rustc = option_env!("RUSTC").unwrap_or("rustc");
+    let output = Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .unwrap_or_else(|err| panic!("无法执行 rustc -vV 获取宿主目标三元组：{err}"));
+    assert!(
+        output.status.success(),
+        "rustc -vV 执行失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("host: ").map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || panic!("rustc -vV 输出缺少 host 字段：{stdout}"),
+            str::to_owned,
+        )
+}
+
+/// 读取当前平台完整离线 `cargo metadata`（解析第三方传递图并复用进程内缓存避免锁争用）。
+fn load_metadata_graphs() -> &'static MetadataGraphs {
+    static CACHE: OnceLock<MetadataGraphs> = OnceLock::new();
+    CACHE.get_or_init(compute_metadata_graphs)
+}
+
+fn compute_metadata_graphs() -> MetadataGraphs {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let host_triple = host_target_triple();
     let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version", "1", "--offline"])
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--filter-platform",
+            &host_triple,
+        ])
         .arg("--manifest-path")
         .arg(&manifest)
         .output()
@@ -134,6 +172,18 @@ fn load_metadata_graphs() -> MetadataGraphs {
         external_direct.insert(name.to_owned(), ext_deps);
     }
 
+    let resolve_edges = extract_resolve_edges(&metadata);
+
+    MetadataGraphs {
+        workspace_direct,
+        external_direct,
+        id_to_name,
+        member_name_to_id,
+        resolve_edges,
+    }
+}
+
+fn extract_resolve_edges(metadata: &Value) -> BTreeMap<String, BTreeSet<String>> {
     let mut resolve_edges = BTreeMap::new();
     let nodes = metadata["resolve"]["nodes"]
         .as_array()
@@ -155,14 +205,7 @@ fn load_metadata_graphs() -> MetadataGraphs {
         }
         resolve_edges.insert(id.to_owned(), targets);
     }
-
-    MetadataGraphs {
-        workspace_direct,
-        external_direct,
-        id_to_name,
-        member_name_to_id,
-        resolve_edges,
-    }
+    resolve_edges
 }
 
 /// 计算有向图从 `root` 出发的传递依赖闭包（不含自身）。
