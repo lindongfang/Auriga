@@ -467,9 +467,10 @@ impl OwnedPipeHandle {
 #[cfg(windows)]
 impl Drop for OwnedPipeHandle {
     fn drop(&mut self) {
-        // SAFETY: `OwnedPipeHandle` 仅包裹有效的非空命名管道句柄。
+        // SAFETY: `OwnedPipeHandle` 仅包裹有效的非空命名管道句柄；
+        // 正常连接析构直接 `CloseHandle`，避免 `DisconnectNamedPipe` 丢弃客户端尚未读完的尾帧缓冲
+        //（准入拦截路径已在各自错误分支显式调用 `DisconnectNamedPipe`）。
         unsafe {
-            windows_sys::Win32::System::Pipes::DisconnectNamedPipe(self.0);
             windows_sys::Win32::Foundation::CloseHandle(self.0);
         }
     }
@@ -549,7 +550,17 @@ impl Write for WindowsPipeStream {
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
-            Self::Server(_) => Ok(()),
+            Self::Server(pipe) => {
+                use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
+
+                // SAFETY: `pipe` 为有效命名管道句柄，`FlushFileBuffers` 确保对端读走已写入缓冲字节。
+                let ok = unsafe { FlushFileBuffers(pipe.raw()) };
+                if ok != 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            }
             Self::Client(file) => file.flush(),
         }
     }
@@ -985,14 +996,12 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            use std::os::unix::fs::PermissionsExt;
 
             let sock_bytes = endpoint.unix_socket_path().as_os_str().as_bytes().len();
             assert!(
                 sock_bytes < 104,
                 "Unix 套接字路径字节数 ({sock_bytes}) 必须严格小于 104"
             );
-            let _ = &PermissionsExt::mode;
         }
 
         let registry = ManagedProcessRegistry::new();
