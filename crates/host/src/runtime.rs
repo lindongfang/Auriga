@@ -35,7 +35,7 @@ use auriga_transcript::{TranscriptStore, TranscriptStoreConfig};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
 use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
@@ -440,10 +440,19 @@ fn run_ipc_accept_loop(mut ctx: AcceptLoopContext) {
             }
             Ok(None) => break,
             Err(err) => {
-                if !ctx.stop_flag.load(Ordering::Acquire) {
-                    error!("本机 Owner 通道受理异常: {err}");
+                if ctx.stop_flag.load(Ordering::Acquire) {
+                    break;
                 }
-                break;
+                match err {
+                    auriga_platform::PlatformError::PeerRejected { .. } => {
+                        warn!("拒绝非法本机 Owner 通道连接: {err}");
+                    }
+                    other => {
+                        // 单次客户端在内核读取对端凭据前秒断等瞬时 I/O 异常不得终止监听器或删除套接字。
+                        warn!("本机 Owner 通道单次连接受理异常（保持监听）: {other}");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
             }
         }
     }

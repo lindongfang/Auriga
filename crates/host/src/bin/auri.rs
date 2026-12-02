@@ -383,8 +383,14 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
     };
     let endpoint_str = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
         .map_or_else(|_| String::new(), |ep| ep.as_display_path());
-    let lock_active = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
-        .is_ok_and(|ep| LocalOwnerStream::connect(&ep).is_ok());
+    let lock_active = LocalOwnerEndpoint::for_data_dir(&paths.data_dir).is_ok_and(|ep| {
+        execute_local_admin_rpc(
+            &ep,
+            CommandPayload::HostStatus(EmptyCommandParams {}),
+            Duration::from_millis(300),
+        )
+        .is_ok()
+    });
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
     let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());

@@ -245,6 +245,10 @@ async fn daem_002_local_owner_ipc_rejects_workbench_spoof_and_receives_goodbye()
 
     // 在专用阻塞线程操作同步 LocalOwnerStream，避免阻塞异步任务调度。
     let mut ipc = tokio::task::spawn_blocking(move || {
+        // 先模拟一次连接后未发帧立即断开（覆盖 macOS XNU 秒断后内核读取凭据竞态），宿主必须保持监听不断裂。
+        let transient = LocalOwnerStream::connect(&endpoint).expect("connect transient probe");
+        drop(transient);
+
         let mut ipc = LocalOwnerStream::connect(&endpoint).expect("connect local owner pipe/uds");
 
         // 故意自报伪装为 LocalWorkbench：宿主必须忽略高权自报，仅授予 LocalAdmin。

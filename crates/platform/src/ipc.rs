@@ -505,14 +505,32 @@ impl LocalOwnerStream {
     pub fn connect(endpoint: &LocalOwnerEndpoint) -> Result<Self, PlatformError> {
         #[cfg(windows)]
         {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&endpoint.pipe_name)
-                .map_err(|err| PlatformError::io("连接 Windows 本机 Owner 管道", err))?;
-            Ok(Self {
-                inner: WindowsPipeStream::Client(file),
-            })
+            use std::time::Instant;
+            use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+
+            let busy_code = i32::try_from(ERROR_PIPE_BUSY).unwrap_or(231);
+            let deadline = Instant::now() + Duration::from_millis(200);
+            loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&endpoint.pipe_name)
+                {
+                    Ok(file) => {
+                        return Ok(Self {
+                            inner: WindowsPipeStream::Client(file),
+                        });
+                    }
+                    Err(err)
+                        if err.raw_os_error() == Some(busy_code) && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(err) => {
+                        return Err(PlatformError::io("连接 Windows 本机 Owner 管道", err));
+                    }
+                }
+            }
         }
 
         #[cfg(unix)]
