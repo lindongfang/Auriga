@@ -226,7 +226,7 @@
      - 保持 ADR-0013 连接 Actor 与 `SessionActor` 解耦，默认按 **1 个活跃根主会话树 : 1 个受管进程组（1:1）** 装配，确保 Windows Job Object / Unix `-pgid` 强杀隔离不误伤其他任务；
      - 取消“50 个活跃主会话名额上限”、`CapacityExhausted` 错误与容量管理界面；查看历史只读 `transcript.db`，绝不唤醒底层进程；
      - **人工交互会话**：连续空闲默认 **1 小时（`3600s`，配置为 `0` 可关闭）** 且无运行中 `Run`、无待决审批、无排队输入时，静默关闭受管进程并释放内存 `SessionActor`，再次发消息时透明 `session/resume` 唤醒；
-     - **自动派发任务（后续扩展）**：人工交互直通不限流；仅在自动任务调度器出口以异步信号量（如默认 4 许可，绑定标准 ACP `session/prompt` 即根会话活跃 `Run` 生命周期，子 Agent 共属父会话不额外占槽，尚未获许可前不拉起子进程）限制并发运行数，同物理 `cwd` 写任务串行或使用独立 Git Worktree，且自动任务在 `Run` 结束且无待决审批后立即（或短宽限期）卸载进程。
+     - **自动派发任务（后续扩展）**：人工交互直通不限流；仅在自动任务调度器出口以异步信号量（如默认 4 许可，绑定标准 ACP `session/prompt` 即根会话活跃 `Run` 生命周期，子 Agent 共属父会话不额外占槽，尚未获许可前不拉起子进程）限制并发运行数，同物理 `cwd` 写任务串行或使用独立 Git Worktree，且自动任务在 `Run` 结束且无待决审批后立即（或短宽限期）卸载进程（完整防死锁、配额冷却与句柄清理细则见 [能力地图后续演进待办池](capability-map.md)）。
   4. **取消 `controlEpoch` 单会话顶号写锁**：移除 `ControlEpoch`、`ControlEpochMismatch`、`CommandEnvelope.controlEpoch` 及控制权接管界面；持有会话写权限的连接（`LocalOwner` 与未撤销的 `RemoteClient`，经 `trust` 唯一签发的 `SessionWriteToken` 约束）可直接向会话入队输入或提交审批，由根主会话唯一 `SessionActor` 串行邮箱、`(clientId, requestId)` 幂等与审批先到唯一裁决保证并发一致。
   5. **简化外部原生会话接入**：取消独立的 `session.import` 事务与回滚向导；外部会话只读浏览零副作用，用户发消息或恢复执行时自动在 `control.db` 登记并调用 `session/resume`。
   6. **补齐 Unix 登录环境 `PATH` 快照与诊断，桌面拓扑优先独立守护进程**：`crates/platform` 在 macOS / Linux 下启动时（及显式刷新时）以非拼接参数安全采集一次用户登录 Shell 环境快照作为受管 Harness 基础继承环境（保持无 Shell 直接 `exec` 拉起），并在 `auri doctor` 输出生效 `PATH` 与 Harness 可执行文件探测结果；桌面拓扑原型验证优先以“单一独立守护进程 + 桌面自动拉起附着”为目标。

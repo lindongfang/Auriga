@@ -1,10 +1,10 @@
-//! Auriga 跨平台原生宿主、双模本机接入与免配证书远程网关装配边界。
+//! Auriga 跨平台原生宿主、本机守护附着与免配证书远程网关装配边界。
 //!
-//! 统一承载三平台单一节点运行时的宿主形态、桌面端双模接入（进程内或本机通道退避附着）、
+//! 统一承载三平台单一节点运行时的宿主形态、桌面端连接接入（优先收敛为独立守护进程 + 本机通道始终附着，见 ADR-0017）、
 //! 强制 `Origin` 核验的 `auriga-blob` 旁路响应契约以及窄后端远程网关装配：
-//! - **桌面托盘宿主模式（[`HostRunMode::DesktopTray`]）**：非阻塞 `try_lock_exclusive` 抢锁成功后暴露本机 Owner 通道并驻留托盘，关窗 `destroy()` 释放 `WebView` 渲染资源；
-//! - **无头守护模式（[`HostRunMode::HeadlessDaemon`]）**：`auri daemon start` 纯命令行宿主，获取同一目录锁并暴露一致的本机 Owner 通道；
-//! - **本机通道附着模式（[`DesktopConnectionBacking::AttachedOwnerPipe`]）**：当后台宿主已持有内核文件锁时，经有界退避窗口接入本机 Owner 通道，`auriga-blob` 走旁路分流避免控制管道队头阻塞；
+//! - **无头守护模式（[`HostRunMode::HeadlessDaemon`]，首选本地宿主形态）**：`auri daemon` 纯命令行宿主，获取目录独占锁并暴露本机 Owner 通道；桌面界面升级、刷新或退出均不中断后台运行中任务；
+//! - **本机通道附着模式（[`DesktopConnectionBacking::AttachedOwnerPipe`]，首选桌面接入形态）**：桌面端检测或自动拉起后台守护进程后，经有界退避窗口接入本机 Owner 通道，`auriga-blob` 走旁路分流避免控制管道队头阻塞；
+//! - **桌面托盘进程内候选回退形态（[`HostRunMode::DesktopTray`] / [`DesktopConnectionBacking::InProcessHost`]）**：仅作为 Milestone 3 前三平台对端桌面程序身份核验原型验证期间保留的备选回退路径（核验跑通后删除）；
 //! - **免配证书纯协议远程网关（[`RemoteGateway`]）**：注入绑定控制面 [`TrustGate`] 的 [`HostRemoteBackend`]，
 //!   远程权限范围以信任账本配对登记为准，会话句柄为控制面 [`ConnectionGrant`]。
 
