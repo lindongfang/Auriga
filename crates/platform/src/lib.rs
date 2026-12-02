@@ -1,0 +1,21 @@
+//! Auriga 三平台（Windows / macOS / Linux）底层系统原语封装边界。
+//!
+//! 本 Crate 严格保持**零工作区依赖**、**零异步运行时耦合**，并集中收口全仓所有 `unsafe`
+//! 系统调用与句柄/文件描述符生命周期守卫：
+//! - `paths`：标准应用数据与日志目录解析、macOS 云同步排除、工作区物理路径规范化与非特权账户校验；
+//! - `random`：基于操作系统密码学安全随机源的宿主启动标识；
+//! - `lock`：非阻塞数据目录文件独占锁与伴随运行态元数据管理；
+//! - `process`：无 Shell 受管子进程组拉起、环境变量线索自动剥离、受管进程树查询与确定性回收；
+//! - `env`：跨平台登录环境 `PATH` 安全快照采集与脱敏探测摘要；
+//! - `ipc`：短路径本机 Owner 通道（Windows 命名管道 / Unix 短路径 UDS）与对端用户/进程树核验。
+
+pub mod env;
+pub mod error;
+pub mod ipc;
+pub mod lock;
+pub mod paths;
+pub mod process;
+pub mod random;
+
+pub use error::PlatformError;
+pub use paths::HostPaths;

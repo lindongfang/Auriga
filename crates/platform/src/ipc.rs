@@ -1,0 +1,1134 @@
+//! 短路径本机 Owner 通道（Windows 命名管道 / Unix 短路径 UDS）与对端操作系统用户及受管进程树核验。
+
+use std::io::{self, Read, Write};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::error::PlatformError;
+use crate::process::ManagedProcessRegistry;
+
+/// Unix `sockaddr_un.sun_path` 安全字节长度上限（macOS 上限 104 字节含结尾 NUL，因此路径必须严格 `< 104`）。
+pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
+
+/// 本机通道连接对端身份（供上层准入模块比对操作系统用户标识）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalPeerIdentity {
+    /// 对端操作系统用户标识（Windows 为 SID 字符串，Unix 为十进制 `uid` 字符串）。
+    pub os_user_id: String,
+    /// 对端操作系统进程标识（PID）。
+    pub pid: u32,
+}
+
+/// 读取当前宿主进程对应的操作系统用户身份标识（Windows 返回 SID，Unix 返回十进制 `geteuid()`）。
+///
+/// # Errors
+///
+/// Windows 读取进程 Token 或转换 SID 失败时返回 [`PlatformError::Io`]。
+pub fn current_os_user_id() -> Result<String, PlatformError> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: `GetCurrentProcess()` 返回当前进程伪句柄，无需关闭。
+        let current = unsafe { GetCurrentProcess() };
+        read_windows_process_sid(current)
+    }
+
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid()` 为无参数只读 POSIX 调用。
+        let uid = unsafe { libc::geteuid() };
+        Ok(uid.to_string())
+    }
+}
+
+/// 跨平台本机 Owner 通道端点（Windows 为具名管道，Unix 为 `< 104` 字节的短路径 UDS）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalOwnerEndpoint {
+    #[cfg(windows)]
+    pipe_name: String,
+    #[cfg(unix)]
+    socket_path: PathBuf,
+    #[cfg(unix)]
+    parent_dir: PathBuf,
+}
+
+impl LocalOwnerEndpoint {
+    /// 基于宿主数据目录生成确定性、符合平台长度硬约束的本机 Owner 通道端点。
+    ///
+    /// - **Windows**：生成 `\\.\pipe\auriga-<16位十六进制哈希>`；
+    /// - **Unix**：优先尝试 `$XDG_RUNTIME_DIR/auriga/<hash>.sock`，若 `$XDG_RUNTIME_DIR` 缺失或
+    ///   拼接后总字节数达到 `104` 及以上，自动回退至 `/tmp/au-<uid>/<hash>.sock`，并严格断言 `< 104` 字节。
+    ///
+    /// # Errors
+    ///
+    /// 数据目录为空或无法生成低于 `104` 字节的合法 Unix 路径时返回错误。
+    pub fn for_data_dir(data_dir: &Path) -> Result<Self, PlatformError> {
+        if data_dir.as_os_str().is_empty() {
+            return Err(PlatformError::InvalidPath {
+                context: "派生本机通道端点时数据目录不能为空",
+            });
+        }
+        let hash = fnv1a_64(data_dir.to_string_lossy().as_bytes());
+        Self::from_tag(&format!("{hash:016x}"))
+    }
+
+    /// 按显式短标签构造端点（主要用于跨测试隔离）。
+    ///
+    /// # Errors
+    ///
+    /// 标签为空或路径超限时返回错误。
+    pub fn from_tag(tag: &str) -> Result<Self, PlatformError> {
+        let clean: String = tag
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(24)
+            .collect();
+        if clean.is_empty() {
+            return Err(PlatformError::InvalidPath {
+                context: "本机通道标签不能为空",
+            });
+        }
+
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                pipe_name: format!(r"\\.\pipe\auriga-{clean}"),
+            })
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            // SAFETY: `geteuid()` 为只读 POSIX 调用。
+            let uid = unsafe { libc::geteuid() };
+            let candidate_xdg = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|base| {
+                    let parent = base.join("auriga");
+                    let sock = parent.join(format!("{clean}.sock"));
+                    (parent, sock)
+                })
+                .filter(|(_, sock)| {
+                    sock.as_os_str().as_bytes().len() <= MAX_UNIX_SOCKET_PATH_BYTES
+                });
+
+            let (parent_dir, socket_path) = if let Some(pair) = candidate_xdg {
+                pair
+            } else {
+                let parent = PathBuf::from(format!("/tmp/au-{uid}"));
+                let sock = parent.join(format!("{clean}.sock"));
+                (parent, sock)
+            };
+
+            let byte_len = socket_path.as_os_str().as_bytes().len();
+            if byte_len > MAX_UNIX_SOCKET_PATH_BYTES {
+                return Err(PlatformError::PathTooLong {
+                    actual_bytes: byte_len,
+                    max_bytes: MAX_UNIX_SOCKET_PATH_BYTES,
+                });
+            }
+
+            Ok(Self {
+                socket_path,
+                parent_dir,
+            })
+        }
+    }
+
+    /// 返回文本形式端点表示（Windows 命名管道名或 Unix 套接字路径）。
+    #[must_use]
+    pub fn as_display_path(&self) -> String {
+        #[cfg(windows)]
+        {
+            self.pipe_name.clone()
+        }
+        #[cfg(unix)]
+        {
+            self.socket_path.to_string_lossy().into_owned()
+        }
+    }
+
+    /// 若运行在 Unix 上，返回实际套接字文件路径。
+    #[cfg(unix)]
+    #[must_use]
+    pub fn unix_socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// 若运行在 Unix 上，返回专属 `0700` 短路径父目录。
+    #[cfg(unix)]
+    #[must_use]
+    pub fn unix_parent_dir(&self) -> &Path {
+        &self.parent_dir
+    }
+}
+
+/// 跨平台核验逻辑：对端用户必须等于当前用户，且不得属于任何受管子进程树。
+pub(crate) fn verify_peer_identity(
+    peer: &LocalPeerIdentity,
+    expected_user: &str,
+    registry: &ManagedProcessRegistry,
+) -> Result<(), PlatformError> {
+    if !peer.os_user_id.eq_ignore_ascii_case(expected_user) {
+        return Err(PlatformError::PeerRejected {
+            reason: "对端操作系统用户与节点所有者不匹配",
+        });
+    }
+    if registry.is_pid_managed(peer.pid) {
+        return Err(PlatformError::PeerRejected {
+            reason: "拒绝受管 Harness 进程树连接本机 Owner 通道",
+        });
+    }
+    Ok(())
+}
+
+/// 本机 Owner 通道服务端监听器（内置对端用户与受管进程树核验）。
+#[derive(Debug)]
+pub struct LocalOwnerListener {
+    endpoint: LocalOwnerEndpoint,
+    owner_user_id: String,
+    registry: Arc<ManagedProcessRegistry>,
+    #[cfg(windows)]
+    next_pipe: Option<OwnedPipeHandle>,
+    #[cfg(unix)]
+    listener: std::os::unix::net::UnixListener,
+}
+
+impl LocalOwnerListener {
+    /// 绑定本机 Owner 通道并挂载受管进程树注册表。
+    ///
+    /// # Errors
+    ///
+    /// 端点冲突、权限不安全或底层绑定失败时返回 [`PlatformError`]。
+    pub fn bind(
+        endpoint: LocalOwnerEndpoint,
+        registry: Arc<ManagedProcessRegistry>,
+    ) -> Result<Self, PlatformError> {
+        crate::paths::ensure_non_root_user()?;
+        let owner_user_id = current_os_user_id()?;
+
+        #[cfg(windows)]
+        {
+            let first_pipe =
+                create_windows_named_pipe_instance(&endpoint.pipe_name, &owner_user_id, true)?;
+            Ok(Self {
+                endpoint,
+                owner_user_id,
+                registry,
+                next_pipe: Some(first_pipe),
+            })
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::net::UnixListener;
+
+            ensure_unix_secure_socket_dir(&endpoint.parent_dir)?;
+            if endpoint.socket_path.exists() {
+                let _ = std::fs::remove_file(&endpoint.socket_path);
+            }
+            let listener = UnixListener::bind(&endpoint.socket_path)
+                .map_err(|err| PlatformError::io("绑定 Unix 本机 Owner 套接字", err))?;
+            std::fs::set_permissions(
+                &endpoint.socket_path,
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .map_err(|err| PlatformError::io("设置 Unix 套接字 0600 权限", err))?;
+
+            Ok(Self {
+                endpoint,
+                owner_user_id,
+                registry,
+                listener,
+            })
+        }
+    }
+
+    /// 返回监听器绑定的端点引用。
+    #[must_use]
+    pub const fn endpoint(&self) -> &LocalOwnerEndpoint {
+        &self.endpoint
+    }
+
+    /// 阻塞受理一条合法客户端连接，并在核验对端用户及非受管进程树后返回双工流。
+    ///
+    /// # Errors
+    ///
+    /// - 当对端属于非当前用户或属于受管子进程树时立即断开并返回 [`PlatformError::PeerRejected`]；
+    /// - 底层监听 accept 或内核凭据查询失败时返回 [`PlatformError::Io`]。
+    pub fn accept(&mut self) -> Result<(LocalOwnerStream, LocalPeerIdentity), PlatformError> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError};
+            use windows_sys::Win32::System::Pipes::{
+                ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+            };
+
+            let pipe = match self.next_pipe.take() {
+                Some(existing) => existing,
+                None => create_windows_named_pipe_instance(
+                    &self.endpoint.pipe_name,
+                    &self.owner_user_id,
+                    false,
+                )?,
+            };
+
+            // SAFETY: `pipe` 为合法的命名管道实例，以同步模式阻塞等待对端连接。
+            let ok = unsafe { ConnectNamedPipe(pipe.raw(), std::ptr::null_mut()) };
+            if ok == 0 {
+                // SAFETY: `ConnectNamedPipe` 刚返回 0，`GetLastError()` 获取线程最后错误码。
+                let code = unsafe { GetLastError() };
+                if code != ERROR_PIPE_CONNECTED {
+                    return Err(PlatformError::io(
+                        "等待 Windows 命名管道对端连接",
+                        io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(5)),
+                    ));
+                }
+            }
+
+            // 预先挂载下一个等待实例，避免后续连接空白窗口。
+            if let Ok(next) = create_windows_named_pipe_instance(
+                &self.endpoint.pipe_name,
+                &self.owner_user_id,
+                false,
+            ) {
+                self.next_pipe = Some(next);
+            }
+
+            let mut client_pid: u32 = 0;
+            // SAFETY: 已建连管道句柄有效，`GetNamedPipeClientProcessId` 写入对端 PID。
+            let pid_ok = unsafe { GetNamedPipeClientProcessId(pipe.raw(), &raw mut client_pid) };
+            if pid_ok == 0 {
+                let err = io::Error::last_os_error();
+                // SAFETY: 核验失败立即断开连接并释放管道实例。
+                unsafe {
+                    DisconnectNamedPipe(pipe.raw());
+                }
+                return Err(PlatformError::io("读取命名管道对端 PID", err));
+            }
+
+            let peer_sid = match read_windows_pid_sid(client_pid) {
+                Ok(sid) => sid,
+                Err(err) => {
+                    // SAFETY: 核验失败立即断开连接。
+                    unsafe {
+                        DisconnectNamedPipe(pipe.raw());
+                    }
+                    return Err(err);
+                }
+            };
+            let identity = LocalPeerIdentity {
+                os_user_id: peer_sid,
+                pid: client_pid,
+            };
+            if let Err(err) = verify_peer_identity(&identity, &self.owner_user_id, &self.registry) {
+                // SAFETY: 拒绝非法或受管进程树对端并立即断开连接。
+                unsafe {
+                    DisconnectNamedPipe(pipe.raw());
+                }
+                return Err(err);
+            }
+
+            Ok((
+                LocalOwnerStream {
+                    inner: WindowsPipeStream::Server(pipe),
+                },
+                identity,
+            ))
+        }
+
+        #[cfg(unix)]
+        {
+            let (stream, _) = self
+                .listener
+                .accept()
+                .map_err(|err| PlatformError::io("受理 Unix 本机通道连接", err))?;
+            let identity = read_unix_peer_identity(&stream)?;
+            if let Err(err) = verify_peer_identity(&identity, &self.owner_user_id, &self.registry) {
+                drop(stream);
+                return Err(err);
+            }
+            Ok((LocalOwnerStream { stream }, identity))
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LocalOwnerListener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.endpoint.socket_path);
+    }
+}
+
+/// 本机 Owner 通道已核验双工流（实现同步 [`Read`] 与 [`Write`]）。
+#[derive(Debug)]
+pub struct LocalOwnerStream {
+    #[cfg(windows)]
+    inner: WindowsPipeStream,
+    #[cfg(unix)]
+    stream: std::os::unix::net::UnixStream,
+}
+
+impl LocalOwnerStream {
+    /// 从客户端连接到指定本机 Owner 通道端点。
+    ///
+    /// # Errors
+    ///
+    /// 目标通道不存在、无权限或连接失败时返回 [`PlatformError::Io`]。
+    pub fn connect(endpoint: &LocalOwnerEndpoint) -> Result<Self, PlatformError> {
+        #[cfg(windows)]
+        {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&endpoint.pipe_name)
+                .map_err(|err| PlatformError::io("连接 Windows 本机 Owner 管道", err))?;
+            Ok(Self {
+                inner: WindowsPipeStream::Client(file),
+            })
+        }
+
+        #[cfg(unix)]
+        {
+            let stream = std::os::unix::net::UnixStream::connect(&endpoint.socket_path)
+                .map_err(|err| PlatformError::io("连接 Unix 本机 Owner 套接字", err))?;
+            Ok(Self { stream })
+        }
+    }
+}
+
+impl Read for LocalOwnerStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        {
+            self.inner.read(buf)
+        }
+        #[cfg(unix)]
+        {
+            self.stream.read(buf)
+        }
+    }
+}
+
+impl Write for LocalOwnerStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        {
+            self.inner.write(buf)
+        }
+        #[cfg(unix)]
+        {
+            self.stream.write(buf)
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.inner.flush()
+        }
+        #[cfg(unix)]
+        {
+            self.stream.flush()
+        }
+    }
+}
+
+// ================================ Windows 辅助实现 ================================
+
+#[cfg(windows)]
+#[derive(Debug)]
+struct OwnedPipeHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+// SAFETY: 命名管道句柄可在线程间传递，生命周期由单一所有者掌控。
+unsafe impl Send for OwnedPipeHandle {}
+#[cfg(windows)]
+// SAFETY: 同步所有权唯一；读写与断开仅经 `&mut` 或唯一 `Drop` 执行。
+unsafe impl Sync for OwnedPipeHandle {}
+
+#[cfg(windows)]
+impl OwnedPipeHandle {
+    const fn raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OwnedPipeHandle {
+    fn drop(&mut self) {
+        // SAFETY: `OwnedPipeHandle` 仅包裹有效的非空命名管道句柄。
+        unsafe {
+            windows_sys::Win32::System::Pipes::DisconnectNamedPipe(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+enum WindowsPipeStream {
+    Server(OwnedPipeHandle),
+    Client(std::fs::File),
+}
+
+#[cfg(windows)]
+impl Read for WindowsPipeStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Server(pipe) => {
+                use windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE;
+                use windows_sys::Win32::Storage::FileSystem::ReadFile;
+
+                let to_read = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+                let mut read_bytes: u32 = 0;
+                // SAFETY: `pipe` 为有效已建连命名管道句柄，`buf` 为合法可写切片。
+                let ok = unsafe {
+                    ReadFile(
+                        pipe.raw(),
+                        buf.as_mut_ptr(),
+                        to_read,
+                        &raw mut read_bytes,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok != 0 {
+                    Ok(usize::try_from(read_bytes).unwrap_or(0))
+                } else {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() == Some(i32::try_from(ERROR_BROKEN_PIPE).unwrap_or(109)) {
+                        Ok(0)
+                    } else {
+                        Err(err)
+                    }
+                }
+            }
+            Self::Client(file) => file.read(buf),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Write for WindowsPipeStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Server(pipe) => {
+                use windows_sys::Win32::Storage::FileSystem::WriteFile;
+
+                let to_write = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+                let mut written: u32 = 0;
+                // SAFETY: `pipe` 为有效命名管道句柄，`buf` 指针在本次调用内保持有效。
+                let ok = unsafe {
+                    WriteFile(
+                        pipe.raw(),
+                        buf.as_ptr(),
+                        to_write,
+                        &raw mut written,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok != 0 {
+                    Ok(usize::try_from(written).unwrap_or(0))
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            }
+            Self::Client(file) => file.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Server(_) => Ok(()),
+            Self::Client(file) => file.flush(),
+        }
+    }
+}
+
+#[cfg(windows)]
+struct LocalFreeGuard<T>(*mut T);
+
+#[cfg(windows)]
+impl<T> Drop for LocalFreeGuard<T> {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: 指针由 Win32 安全描述符/SID 转换函数通过 LocalAlloc 分配。
+            unsafe {
+                windows_sys::Win32::Foundation::LocalFree(self.0.cast());
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_windows_named_pipe_instance(
+    pipe_name: &str,
+    owner_sid: &str,
+    first_instance: bool,
+) -> Result<OwnedPipeHandle, PlatformError> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{FALSE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+
+    let mut name_wide: Vec<u16> = OsStr::new(pipe_name).encode_wide().collect();
+    name_wide.push(0);
+
+    let sddl = format!("D:P(A;;GA;;;{owner_sid})");
+    let mut sddl_wide: Vec<u16> = OsStr::new(&sddl).encode_wide().collect();
+    sddl_wide.push(0);
+
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `sddl_wide` 为合法 SDDL 字符串，`sd` 由 Win32 分配并受 `LocalFreeGuard` 释放。
+    let sd_ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if sd_ok == 0 {
+        return Err(PlatformError::io(
+            "构造 Windows 命名管道安全描述符",
+            io::Error::last_os_error(),
+        ));
+    }
+    let _sd_guard = LocalFreeGuard(sd);
+
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(24),
+        lpSecurityDescriptor: sd,
+        bInheritHandle: FALSE,
+    };
+
+    let mut open_mode = PIPE_ACCESS_DUPLEX;
+    if first_instance {
+        open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+
+    // SAFETY: 仅首次绑定启用 `FILE_FLAG_FIRST_PIPE_INSTANCE` 防同名抢注，启用 `PIPE_REJECT_REMOTE_CLIENTS`。
+    let raw = unsafe {
+        CreateNamedPipeW(
+            name_wide.as_ptr(),
+            open_mode,
+            pipe_mode,
+            PIPE_UNLIMITED_INSTANCES,
+            64 * 1024,
+            64 * 1024,
+            0,
+            &raw const sa,
+        )
+    };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(PlatformError::io(
+            "创建 Windows 命名管道实例",
+            io::Error::last_os_error(),
+        ));
+    }
+    Ok(OwnedPipeHandle(raw))
+}
+
+#[cfg(windows)]
+struct OwnedWinHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for OwnedWinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: 仅关闭有效且由本守卫持有的 Win32 句柄。
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_pid_sid(pid: u32) -> Result<String, PlatformError> {
+    use windows_sys::Win32::Foundation::FALSE;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: 使用最小只读权限打开对端进程并由 `OwnedWinHandle` 释放。
+    let raw_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    if raw_proc.is_null() {
+        return Err(PlatformError::io(
+            "打开命名管道对端进程查询身份",
+            io::Error::last_os_error(),
+        ));
+    }
+    let proc_guard = OwnedWinHandle(raw_proc);
+    read_windows_process_sid(proc_guard.0)
+}
+
+#[cfg(windows)]
+fn read_windows_process_sid(
+    proc_handle: windows_sys::Win32::Foundation::HANDLE,
+) -> Result<String, PlatformError> {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `proc_handle` 有效，`TOKEN_QUERY` 只读查询。
+    let ok = unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &raw mut token) };
+    if ok == 0 {
+        return Err(PlatformError::io(
+            "打开进程访问令牌",
+            io::Error::last_os_error(),
+        ));
+    }
+    let _token_guard = OwnedWinHandle(token);
+
+    let mut needed: u32 = 0;
+    // SAFETY: 首次调用探测 `TokenUser` 所需字节长度。
+    unsafe {
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &raw mut needed);
+        if GetLastError() != ERROR_INSUFFICIENT_BUFFER || needed == 0 {
+            return Err(PlatformError::io(
+                "查询进程令牌 TokenUser 长度",
+                io::Error::last_os_error(),
+            ));
+        }
+    }
+
+    let mut buf = vec![0_u8; usize::try_from(needed).unwrap_or(128)];
+    // SAFETY: `buf` 满足上一步返回的字节数且按系统要求读取 `TOKEN_USER`。
+    let info_ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast::<core::ffi::c_void>(),
+            needed,
+            &raw mut needed,
+        )
+    };
+    if info_ok == 0 {
+        return Err(PlatformError::io(
+            "读取进程令牌 TokenUser",
+            io::Error::last_os_error(),
+        ));
+    }
+
+    // SAFETY: `GetTokenInformation(TokenUser)` 在缓冲区起始处写入 `TOKEN_USER`。
+    let token_user = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<TOKEN_USER>()) };
+    let mut sid_wide: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `token_user.User.Sid` 指向 `buf` 内有效 SID，`ConvertSidToStringSidW` 分配字符串由 `LocalFreeGuard` 释放。
+    let str_ok = unsafe { ConvertSidToStringSidW(token_user.User.Sid, &raw mut sid_wide) };
+    if str_ok == 0 || sid_wide.is_null() {
+        return Err(PlatformError::io(
+            "转换用户 SID 字符串",
+            io::Error::last_os_error(),
+        ));
+    }
+    let _sid_guard = LocalFreeGuard(sid_wide);
+
+    let mut len = 0_usize;
+    // SAFETY: `ConvertSidToStringSidW` 保证返回合法 NUL 结尾 UTF-16 字符串。
+    unsafe {
+        while *sid_wide.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(sid_wide, len);
+        Ok(String::from_utf16_lossy(slice))
+    }
+}
+
+// ================================ Unix 辅助实现 ================================
+
+#[cfg(unix)]
+fn ensure_unix_secure_socket_dir(dir: &Path) -> Result<(), PlatformError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    // SAFETY: `geteuid()` 为只读 POSIX 调用。
+    let current_uid = unsafe { libc::geteuid() };
+
+    if !dir.exists() {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| PlatformError::io("创建 Unix 本机通道短目录", err))?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|err| PlatformError::io("设置 Unix 短目录 0700 权限", err))?;
+    }
+
+    // 仅检验目标子目录自身，避免向上误判 macOS `/tmp -> /private/tmp` 系统符号链接。
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|err| PlatformError::io("检查 Unix 短目录元数据", err))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(PlatformError::PeerRejected {
+            reason: "Unix 本机通道目录不得为符号链接",
+        });
+    }
+    if meta.uid() != current_uid {
+        return Err(PlatformError::PeerRejected {
+            reason: "Unix 本机通道目录属主与当前用户不符",
+        });
+    }
+    if (meta.permissions().mode() & 0o077) != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|err| PlatformError::io("收紧 Unix 短目录 0700 权限", err))?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_unix_peer_identity(
+    stream: &std::os::unix::net::UnixStream,
+) -> Result<LocalPeerIdentity, PlatformError> {
+    use std::os::unix::io::AsRawFd;
+
+    let fd = stream.as_raw_fd();
+
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `ucred` 为纯 POD C 结构体，全零初始化后由 `SO_PEERCRED` 填充。
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>()).unwrap_or(12);
+        // SAFETY: `fd` 为存活的 `UnixStream`，`cred` 对齐且长度匹配 `len`。
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast::<libc::c_void>(),
+                &raw mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(PlatformError::io(
+                "读取 Linux SO_PEERCRED 对端凭据",
+                io::Error::last_os_error(),
+            ));
+        }
+        let pid = u32::try_from(cred.pid).unwrap_or(0);
+        Ok(LocalPeerIdentity {
+            os_user_id: cred.uid.to_string(),
+            pid,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        // SAFETY: `fd` 为已连接 Unix Domain Socket，读取对端有效 UID/GID。
+        let rc_uid = unsafe { libc::getpeereid(fd, &raw mut uid, &raw mut gid) };
+        if rc_uid != 0 {
+            return Err(PlatformError::io(
+                "读取 macOS getpeereid 对端用户",
+                io::Error::last_os_error(),
+            ));
+        }
+        let mut pid: libc::pid_t = 0;
+        let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::pid_t>()).unwrap_or(4);
+        // SAFETY: `LOCAL_PEERPID` 返回对端真实 PID。
+        let rc_pid = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID,
+                (&raw mut pid).cast::<libc::c_void>(),
+                &raw mut len,
+            )
+        };
+        if rc_pid != 0 {
+            return Err(PlatformError::io(
+                "读取 macOS LOCAL_PEERPID 对端进程标识",
+                io::Error::last_os_error(),
+            ));
+        }
+        Ok(LocalPeerIdentity {
+            os_user_id: uid.to_string(),
+            pid: u32::try_from(pid).unwrap_or(0),
+        })
+    }
+}
+
+const fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut idx = 0;
+    while idx < bytes.len() {
+        hash ^= bytes[idx] as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        idx += 1;
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    use std::fs;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::process::{ManagedProcessSpec, ProcessStdio};
+
+    const HELPER_ENDPOINT_ENV: &str = "AURIGA_TEST_IPC_ENDPOINT";
+    const HELPER_MODE_ENV: &str = "AURIGA_TEST_IPC_MODE";
+
+    fn unique_tag(prefix: &str) -> String {
+        let id = crate::random::generate_host_boot_id().unwrap_or(1);
+        format!("{prefix}-{:08x}", id & 0xffff_ffff)
+    }
+
+    #[test]
+    fn ipc_client_helper_anchor() {
+        let Ok(mode) = std::env::var(HELPER_MODE_ENV) else {
+            return;
+        };
+        let Ok(ep_raw) = std::env::var(HELPER_ENDPOINT_ENV) else {
+            std::process::exit(2);
+        };
+        #[cfg(windows)]
+        let endpoint = LocalOwnerEndpoint {
+            pipe_name: ep_raw.clone(),
+        };
+        #[cfg(unix)]
+        let endpoint = {
+            let path = PathBuf::from(&ep_raw);
+            let parent = path
+                .parent()
+                .map_or_else(|| PathBuf::from("/tmp"), Path::to_path_buf);
+            LocalOwnerEndpoint {
+                socket_path: path,
+                parent_dir: parent,
+            }
+        };
+
+        match mode.as_str() {
+            "ping" => {
+                let Ok(mut stream) = LocalOwnerStream::connect(&endpoint) else {
+                    std::process::exit(10);
+                };
+                if stream.write_all(b"PING").is_err() || stream.flush().is_err() {
+                    std::process::exit(11);
+                }
+                let mut reply = [0_u8; 4];
+                if stream.read_exact(&mut reply).is_err() || &reply != b"PONG" {
+                    std::process::exit(12);
+                }
+                std::process::exit(0);
+            }
+            "managed_connect" => {
+                // 受管子进程（及可能的孙进程）尝试接入本机 Owner 通道并读取：必须被服务端关闭拒绝。
+                match LocalOwnerStream::connect(&endpoint) {
+                    Err(_) => std::process::exit(0),
+                    Ok(mut stream) => {
+                        let _ = stream.write_all(b"PING");
+                        let mut buf = [0_u8; 4];
+                        if stream.read_exact(&mut buf).is_err() {
+                            std::process::exit(0);
+                        }
+                        // 如果居然读到了 PONG 说明未被拦截！
+                        std::process::exit(99);
+                    }
+                }
+            }
+            "managed_grandchild_connect" => {
+                let Ok(exe) = std::env::current_exe() else {
+                    std::process::exit(3);
+                };
+                let Ok(status) = std::process::Command::new(exe)
+                    .arg("--exact")
+                    .arg("ipc::tests::ipc_client_helper_anchor")
+                    .env(HELPER_MODE_ENV, "managed_connect")
+                    .env(HELPER_ENDPOINT_ENV, &ep_raw)
+                    .status()
+                else {
+                    std::process::exit(4);
+                };
+                std::process::exit(status.code().unwrap_or(5));
+            }
+            _ => std::process::exit(6),
+        }
+    }
+
+    #[test]
+    fn derives_short_unix_socket_for_deep_data_dir_and_exchanges_bytes() {
+        let id = crate::random::generate_host_boot_id().unwrap_or(1);
+        let deep_base = std::env::temp_dir()
+            .join(format!("auriga-deep-ipc-{}-{id:x}", std::process::id()))
+            .join("segment_alpha_1234567890")
+            .join("segment_beta_1234567890")
+            .join("segment_gamma_1234567890")
+            .join("segment_delta_1234567890");
+        assert!(deep_base.to_string_lossy().len() > 120);
+
+        let Ok(endpoint) = LocalOwnerEndpoint::for_data_dir(&deep_base) else {
+            unreachable!("深层路径必须派生合法短路径端点");
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::PermissionsExt;
+
+            let sock_bytes = endpoint.unix_socket_path().as_os_str().as_bytes().len();
+            assert!(
+                sock_bytes < 104,
+                "Unix 套接字路径字节数 ({sock_bytes}) 必须严格小于 104"
+            );
+            let _ = &PermissionsExt::mode;
+        }
+
+        let registry = ManagedProcessRegistry::new();
+        let Ok(mut listener) = LocalOwnerListener::bind(endpoint.clone(), registry) else {
+            unreachable!("绑定本机 Owner 通道失败");
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(endpoint.unix_parent_dir())
+                .map(|m| m.permissions().mode() & 0o777)
+                .ok();
+            let sock_mode = fs::metadata(endpoint.unix_socket_path())
+                .map(|m| m.permissions().mode() & 0o777)
+                .ok();
+            assert_eq!(dir_mode, Some(0o700));
+            assert_eq!(sock_mode, Some(0o600));
+        }
+
+        let ep_display = endpoint.as_display_path();
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取当前测试二进制路径");
+        };
+
+        let server_handle = std::thread::spawn(move || {
+            let Ok((mut stream, identity)) = listener.accept() else {
+                return Err("accept 失败".to_owned());
+            };
+            let mut req = [0_u8; 4];
+            if stream.read_exact(&mut req).is_err() || &req != b"PING" {
+                return Err("未收到 PING".to_owned());
+            }
+            if stream.write_all(b"PONG").is_err() || stream.flush().is_err() {
+                return Err("写回 PONG 失败".to_owned());
+            }
+            Ok(identity)
+        });
+
+        let Ok(client_status) = std::process::Command::new(exe)
+            .arg("--exact")
+            .arg("ipc::tests::ipc_client_helper_anchor")
+            .env(HELPER_MODE_ENV, "ping")
+            .env(HELPER_ENDPOINT_ENV, ep_display)
+            .status()
+        else {
+            unreachable!("拉起同用户非受管客户端失败");
+        };
+
+        let server_res = server_handle
+            .join()
+            .unwrap_or_else(|_| Err("服务端线程异常".to_owned()));
+        assert!(
+            server_res.is_ok(),
+            "服务端应完成对端校验与读写：{server_res:?}"
+        );
+        assert_eq!(client_status.code(), Some(0));
+    }
+
+    #[test]
+    fn rejects_cross_user_and_managed_process_tree_connections() {
+        let registry = ManagedProcessRegistry::new();
+        let Ok(owner) = current_os_user_id() else {
+            unreachable!("无法读取当前操作系统用户");
+        };
+        assert!(matches!(
+            verify_peer_identity(
+                &LocalPeerIdentity {
+                    os_user_id: format!("{owner}-other"),
+                    pid: std::process::id(),
+                },
+                &owner,
+                &registry,
+            ),
+            Err(PlatformError::PeerRejected { .. })
+        ));
+
+        let Ok(endpoint) = LocalOwnerEndpoint::from_tag(&unique_tag("sec")) else {
+            unreachable!("创建隔离测试端点失败");
+        };
+        let Ok(mut listener) = LocalOwnerListener::bind(endpoint.clone(), Arc::clone(&registry))
+        else {
+            unreachable!("绑定测试监听器失败");
+        };
+        let ep_display = endpoint.as_display_path();
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取测试可执行路径");
+        };
+
+        // 验证 1：直接受管子进程连入被拒；验证 2：受管孙进程连入同样被拒。
+        for mode in ["managed_connect", "managed_grandchild_connect"] {
+            let mut spec = ManagedProcessSpec::new(&exe);
+            spec.args = vec![
+                OsString::from("--exact"),
+                OsString::from("ipc::tests::ipc_client_helper_anchor"),
+            ];
+            spec.stdin = ProcessStdio::Null;
+            spec.stdout = ProcessStdio::Null;
+            spec.stderr = ProcessStdio::Null;
+            spec.env_overrides
+                .insert(HELPER_MODE_ENV.to_owned(), mode.to_owned());
+            spec.env_overrides
+                .insert(HELPER_ENDPOINT_ENV.to_owned(), ep_display.clone());
+
+            let Ok(mut managed_group) = registry.spawn(&spec) else {
+                unreachable!("拉起受管测试进程失败");
+            };
+
+            let accept_res = listener.accept();
+            assert!(
+                matches!(accept_res, Err(PlatformError::PeerRejected { .. })),
+                "模式 {mode} 必须触发 PeerRejected，实际：{accept_res:?}"
+            );
+
+            let child_exit = managed_group.wait_timeout(Duration::from_secs(5));
+            assert!(
+                matches!(child_exit, Ok(Some(0))),
+                "对端必须被拒绝关闭：{child_exit:?}"
+            );
+            let _ = managed_group.terminate_and_wait(Duration::from_secs(2));
+        }
+
+        // 验证 3：非受管同用户正常连接仍可获准收发。
+        let server_thread = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return false;
+            };
+            let mut req = [0_u8; 4];
+            stream.read_exact(&mut req).is_ok()
+                && &req == b"PING"
+                && stream.write_all(b"PONG").is_ok()
+        });
+        let Ok(normal_status) = std::process::Command::new(&exe)
+            .arg("--exact")
+            .arg("ipc::tests::ipc_client_helper_anchor")
+            .env(HELPER_MODE_ENV, "ping")
+            .env(HELPER_ENDPOINT_ENV, ep_display)
+            .status()
+        else {
+            unreachable!("拉起正常客户端失败");
+        };
+        assert_eq!(normal_status.code(), Some(0));
+        assert_eq!(server_thread.join().ok(), Some(true));
+    }
+}

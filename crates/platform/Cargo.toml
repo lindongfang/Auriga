@@ -1,0 +1,19 @@
+[package]
+name = "auriga-platform"
+description = "Auriga 三平台（Windows / macOS / Linux）系统原语、受管进程组与本机安全通道封装（零工作区依赖、纯同步阻塞边界）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

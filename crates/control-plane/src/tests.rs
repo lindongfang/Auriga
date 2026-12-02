@@ -292,16 +292,44 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
         gate.admit_local(&cli, &other_user).err(),
         Some(ContractErrorCategory::Unauthorized)
     );
-    // 本机通道上自报远程客户端形态同样拒绝。
+    // 本机通道上自报远程或未知客户端形态均必须失败关闭拒绝。
+    for bad_kind in [ClientKind::RemoteSessionClient, ClientKind::Unknown] {
+        assert_eq!(
+            gate.admit_local(&HelloFrame::current(bad_kind), &same_user)
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+        assert_eq!(
+            gate.admit_local(
+                &HelloFrame::current(bad_kind),
+                &trust::LocalPeerEvidence::InProcessChannel
+            )
+            .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+    }
+    assert!(trust::OsUserId::new("  ").is_none());
+
+    // 远程通道收到 Unknown 客户端形态即使签名有效也必须拒绝准入。
     assert_eq!(
-        gate.admit_local(
-            &HelloFrame::current(ClientKind::RemoteSessionClient),
-            &same_user
+        gate.approve_pairing(
+            cli_grant.admin_token().unwrap_or_else(|| unreachable!()),
+            trust::PairedDevice {
+                device_id: "phone-unk".to_owned(),
+                kind: trust::PairedDeviceKind::Client,
+                public_key: vec![1, 2, 3],
+            },
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        gate.admit_remote(
+            &HelloFrame::current(ClientKind::Unknown),
+            &assertion("phone-unk", "valid-jws")
         )
         .err(),
         Some(ContractErrorCategory::Unauthorized)
     );
-    assert!(trust::OsUserId::new("  ").is_none());
 
     let policy = session_hub::SessionResourcePolicy::default();
     assert_eq!(policy.idle_reclaim_seconds, 3600);

@@ -122,9 +122,9 @@ impl IndexedStreamCoalescer {
             self.buffered_bytes = self.buffered_bytes.saturating_sub(existing.payload.len());
             match merge_mode {
                 DeltaMergeMode::Append => existing.payload.push_str(&payload),
-                DeltaMergeMode::Replace => {
+                DeltaMergeMode::Replace | DeltaMergeMode::Unknown => {
                     existing.payload = payload;
-                    existing.merge_mode = DeltaMergeMode::Replace;
+                    existing.merge_mode = merge_mode;
                 }
             }
             existing.stamp = stamp;

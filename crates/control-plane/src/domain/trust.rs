@@ -651,7 +651,10 @@ impl TrustGate {
         if !self.verifier.verify(&public_key, assertion) {
             return Err(ContractErrorCategory::Unauthorized);
         }
-        if hello.client_kind != kind.role().expected_client_kind() {
+        let Some(expected_kind) = kind.role().expected_client_kind() else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+        if hello.client_kind != expected_kind {
             return Err(ContractErrorCategory::Unauthorized);
         }
         let device_id: Box<str> = assertion.device_id.as_str().into();

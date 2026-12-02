@@ -25,45 +25,60 @@ export type TimelineGenerationToken = string & { readonly __brand: "TimelineGene
 /**
  * 跨端共享通信层的三类核心原语类别。
  */
-export type PrimitiveKind = "command" | "watch" | "cursor_stream";
+export type PrimitiveKind = "command" | "watch" | "cursor_stream" | "unknown";
 
 /**
- * 共享通信连接在握手认证时被授予的权限范围。
+ * 共享通信连接在握手认证时被授予的权限范围（安全敏感枚举：`Unknown` 不持有任何权限）。
  *
  * 本机进程内通道、本机 Owner 通道与免配证书远程 WSS 全部走同一个共享通信入口，
  * 差异仅体现在建立连接时经底层认证核验后绑定的权限范围。
  */
-export type AccessScope = "local_owner" | "local_admin" | "remote_client" | "remote_notifier";
+export type AccessScope = "local_owner" | "local_admin" | "remote_client" | "remote_notifier" | "unknown";
 
 /**
- * 首帧 `Hello` 握手中声明的接入客户端形态。
+ * 首帧 `Hello` 握手中声明的接入客户端形态（安全敏感枚举：`Unknown` 在所有准入入口一律失败关闭）。
  *
  * 该字段由对端自报，**只能用于交叉校验，不能决定权限范围**：
  * 本机连接以平台对端凭据为准，远程连接以信任账本中的配对登记为准（见 ADR-0001、ADR-0018）。
  */
-export type ClientKind = "local_workbench" | "local_admin_cli" | "remote_session_client" | "remote_notifier_relay";
+export type ClientKind = "local_workbench" | "local_admin_cli" | "remote_session_client" | "remote_notifier_relay" | "unknown";
 
 /**
- * 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 或 `LocalAdmin` 的分支）。
+ * 远程网关可授予的对端角色（安全敏感枚举：`Unknown` 绝不映射为任何权限范围）。
  *
  * 角色由本机 Owner 配对审批时登记在信任账本中，连接时以账本为准。
  */
-export type RemotePeerRole = "client" | "notifier";
+export type RemotePeerRole = "client" | "notifier" | "unknown";
 
 /**
  * `CursorStream` 在待发缓冲出现积压时对同一 `anchor_seq` 条目的跨交错帧合并语义。
  */
-export type DeltaMergeMode = "append" | "replace";
+export type DeltaMergeMode = "append" | "replace" | "unknown";
 
 /**
  * 面向 `RemoteNotifier` 外层暴露的推送投递紧急度提示（无需提醒时直接静默抑制不下发帧）。
  */
-export type AttentionUrgency = "alert" | "silent";
+export type AttentionUrgency = "alert" | "silent" | "unknown";
 
 /**
  * 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
  */
-export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable";
+export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable" | "unknown";
+
+/**
+ * 宿主下发 `Goodbye` 主动断开连接时的闭合原因枚举。
+ */
+export type DisconnectReason = "host_shutdown" | "device_revoked" | "repairing_invalidated" | "protocol_incompatible" | "unauthorized" | "heartbeat_timeout" | "unknown";
+
+/**
+ * 宿主下发 `SubscriptionClosed` 关闭单个响应订阅时的原因枚举。
+ */
+export type SubscriptionCloseReason = "unsubscribed" | "session_deleted" | "lagged" | "stream_ended" | "unknown";
+
+/**
+ * `Watch` 状态快照流订阅主题枚举。
+ */
+export type WatchTopic = "host_status" | "paired_devices" | "sessions_summary" | "attention_digest" | "unknown";
 
 /**
  * 连接首帧强制执行的协议版本与客户端身份能力握手帧。
@@ -126,17 +141,13 @@ compactJws: string, };
 
 /**
  * 会话接入层统一签发的时间线事件定序戳（实时 `CursorStream` 推送与 `transcript.db` 历史快照共用）。
- *
- * - `generation`：不透明时间线代际（重放换代或崩溃缺口恢复时由宿主分配新值，只做相等比较）；
- * - `event_seq`：当前代际内由 `SessionActor` 严格单调递增分配的事件序号（推进流游标与快照水位）；
- * - `anchor_seq`：目标条目首次出现时的位置序号（恒满足 `anchor_seq <= event_seq`；工具晚完成原位更新保持首次 `anchor_seq` 不变，确保不重排后续文字）。
  */
 export type TimelineEventStamp = { generation: TimelineGenerationToken, eventSeq: number, anchorSeq: number, };
 
 /**
  * 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
  */
-export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card";
+export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card" | "unknown";
 
 /**
  * 单条结构化对话时间线条目投影模型（单一真源）。
@@ -162,6 +173,31 @@ kind: TimelineItemKind,
  * 该条目是否已结束流式输出并定稿。
  */
 isComplete: boolean, };
+
+/**
+ * `CursorStream` 下发的时间线增量载荷（承载文本增量或状态原位更新）。
+ */
+export type TimelineDelta = {
+/**
+ * 当前代际内用于原位更新定位的稳定条目键。
+ */
+itemKey: string,
+/**
+ * 目标时间线条目原子类型。
+ */
+kind: TimelineItemKind,
+/**
+ * 所属对话轮次索引（从 0 开始）。
+ */
+turnIndex: number,
+/**
+ * 该条目是否已结束流式输出并定稿。
+ */
+isComplete: boolean,
+/**
+ * 可选文本增量片段。
+ */
+textDelta: string | null, };
 
 /**
  * 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。
@@ -198,40 +234,253 @@ urgency: AttentionUrgency,
 ciphertext: string, };
 
 /**
- * `Command` 原语的线上请求信封（幂等作用域为 `(clientId, requestId)`，`clientId` 由连接授权确定）。
- *
- * 幂等记录的存储持久级别由宿主按指令类型静态确定，客户端不在线上声明（见 ADR-0008）。
+ * 无参指令统一使用的空载荷结构体（线上固定序列化为 `{}`）。
  */
-export type CommandEnvelope<P> = {
-/**
- * 客户端生成的幂等请求标识（同键异参返回 `InvalidRequest`）。
- */
-requestId: string,
-/**
- * 指令名称（随首批会话与宿主管控指令落地收敛为强类型判别联合，见 ADR-0008）。
- */
-action: string,
-/**
- * 指令载荷。
- */
-payload: P, };
+export type EmptyCommandParams = Record<symbol, never>;
 
 /**
- * `Watch` 原语的线上状态快照帧（订阅即获最新完整状态，中间旧态自动覆盖）。
+ * `session_create` 指令参数。
  */
-export type WatchFrame<S> = {
+export type SessionCreateParams = {
 /**
- * 订阅主题标识。
+ * 目标工作区物理路径。
  */
-topic: string,
+workspacePath: string,
 /**
- * 主题内单调递增的状态修订号（不超过 [`MAX_SAFE_TIMELINE_SEQ`]）。
+ * 目标 Harness 配置标识。
  */
-revision: number,
+harnessId: string,
 /**
- * 完整状态快照。
+ * 可选会话标题。
  */
-state: S, };
+title: string | null, };
+
+/**
+ * `session_prompt` 指令参数。
+ */
+export type SessionPromptParams = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 提示词正文。
+ */
+text: string,
+/**
+ * 经大载荷旁路预先上传的临时 Blob 标识列表。
+ */
+attachmentBlobIds: Array<string>, };
+
+/**
+ * `session_cancel` 指令参数。
+ */
+export type SessionCancelParams = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string, };
+
+/**
+ * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
+ */
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams };
+
+/**
+ * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
+ */
+export type HostStatusSnapshot = {
+/**
+ * 宿主权威节点标识。
+ */
+nodeId: string,
+/**
+ * 当前通信协议主版本号。
+ */
+protocolVersion: number,
+/**
+ * 当前宿主产品语义版本号。
+ */
+productVersion: string,
+/**
+ * 当前活跃主会话数量。
+ */
+activeSessions: number,
+/**
+ * 远程网关热插拔开启状态。
+ */
+remoteGatewayEnabled: boolean, };
+
+/**
+ * 简单受理型指令统一确认载荷。
+ */
+export type EmptyCommandAck = {
+/**
+ * 指令是否已被宿主受理。
+ */
+accepted: boolean, };
+
+/**
+ * `host_doctor` 返回的脱敏环境诊断概要。
+ */
+export type HostDoctorSummary = {
+/**
+ * 操作系统名称。
+ */
+os: string,
+/**
+ * 处理器架构。
+ */
+arch: string,
+/**
+ * 宿主应用数据目录与独占锁检查是否就绪。
+ */
+dataDirOk: boolean,
+/**
+ * 生效检索 `PATH` 条目数量（不含任何环境变量值）。
+ */
+pathEntriesCount: number,
+/**
+ * 操作系统密钥环/安全硬件是否可用。
+ */
+keyringAvailable: boolean, };
+
+/**
+ * `session_create` 成功响应载荷。
+ */
+export type SessionCreatedResult = {
+/**
+ * 宿主分配的新会话标识。
+ */
+sessionId: string,
+/**
+ * 会话初始时间线代际令牌。
+ */
+generation: TimelineGenerationToken, };
+
+/**
+ * `session_prompt` 成功响应载荷。
+ */
+export type SessionPromptAcceptedResult = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 宿主关联的平台 `Run` 标识。
+ */
+runId: string, };
+
+/**
+ * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
+ */
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck };
+
+/**
+ * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
+ */
+export type CommandOutcome = { "status": "ok",
+/**
+ * 强类型响应数据。
+ */
+response: CommandResponse, } | { "status": "err",
+/**
+ * 公开错误分类。
+ */
+category: ContractErrorCategory,
+/**
+ * 不含内部路径与敏感正文的公开错误描述。
+ */
+message: string, };
+
+/**
+ * 订阅 `CursorStream` 时提交的增量游标续接水位。
+ */
+export type StreamResumeCursor = {
+/**
+ * 客户端已持有的时间线代际（仅做相等比较）。
+ */
+generation: TimelineGenerationToken,
+/**
+ * 客户端已应用的最后事件序号。
+ */
+lastEventSeq: number, };
+
+/**
+ * `Subscribe` 帧订阅目标联合。
+ */
+export type SubscriptionTarget = { "kind": "watch",
+/**
+ * 目标订阅主题。
+ */
+topic: WatchTopic, } | { "kind": "cursor_stream",
+/**
+ * 目标流标识。
+ */
+streamId: string,
+/**
+ * 可选游标续接水位。
+ */
+resumeCursor: StreamResumeCursor | null, };
+
+/**
+ * 已配对设备摘要条目（用于 `WatchTopic::PairedDevices`）。
+ */
+export type PairedDeviceSummary = {
+/**
+ * 宿主分配的设备标识。
+ */
+deviceId: string,
+/**
+ * 配对审批时登记的远程角色。
+ */
+role: RemotePeerRole,
+/**
+ * 是否已被撤销。
+ */
+revoked: boolean,
+/**
+ * 当前认证代际。
+ */
+authGeneration: number, };
+
+/**
+ * 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
+ */
+export type SessionSummary = {
+/**
+ * 会话标识。
+ */
+sessionId: string,
+/**
+ * 关联工作区物理路径。
+ */
+workspacePath: string,
+/**
+ * 关联 Harness 配置标识。
+ */
+harnessId: string,
+/**
+ * 可选会话展示标题。
+ */
+title: string | null,
+/**
+ * 当前时间线代际。
+ */
+generation: TimelineGenerationToken,
+/**
+ * 是否存在活跃运行中 `Run`。
+ */
+isRunning: boolean,
+/**
+ * 待决权限审批数量。
+ */
+pendingApprovals: number, };
+
+/**
+ * `WatchUpdate` 帧下发的强类型状态快照联合。
+ */
+export type WatchState = { "topic": "host_status", "snapshot": HostStatusSnapshot } | { "topic": "paired_devices", "snapshot": Array<PairedDeviceSummary> } | { "topic": "sessions_summary", "snapshot": Array<SessionSummary> } | { "topic": "attention_digest", "snapshot": Array<AttentionDigestEnvelope> };
 
 /**
  * `CursorStream` 原语的线上有序增量帧。
@@ -260,3 +509,101 @@ coalesced: boolean,
  * 增量载荷。
  */
 delta: D, };
+
+/**
+ * 客户端 → 宿主 统一上行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。
+ */
+export type ClientFrame = { "type": "hello",
+/**
+ * 握手声明载荷。
+ */
+hello: HelloFrame,
+/**
+ * 远程连接提交的设备签名断言（本机连接传 `None`）。
+ */
+deviceAssertion: DeviceAssertion | null, } | { "type": "command",
+/**
+ * 客户端生成的幂等请求标识（同键异参返回 `InvalidRequest`）。
+ */
+requestId: string,
+/**
+ * 强类型指令载荷。
+ */
+command: CommandPayload, } | { "type": "subscribe",
+/**
+ * 连接内由客户端生成的唯一订阅标识。
+ */
+subscriptionId: string,
+/**
+ * 订阅目标与可选游标。
+ */
+target: SubscriptionTarget, } | { "type": "unsubscribe",
+/**
+ * 要关闭的订阅标识。
+ */
+subscriptionId: string, };
+
+/**
+ * 宿主 → 客户端 统一下行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。
+ */
+export type ServerFrame = { "type": "welcome",
+/**
+ * 确认详情与授予权限范围。
+ */
+welcome: WelcomeFrame, } | { "type": "command_result",
+/**
+ * 关联请求的幂等标识。
+ */
+requestId: string,
+/**
+ * 强类型执行结果。
+ */
+outcome: CommandOutcome, } | { "type": "watch_update",
+/**
+ * 关联订阅标识。
+ */
+subscriptionId: string,
+/**
+ * 主题内单调修订号。
+ */
+revision: number,
+/**
+ * 最新状态快照。
+ */
+state: WatchState, } | { "type": "stream_delta",
+/**
+ * 关联订阅标识。
+ */
+subscriptionId: string,
+/**
+ * 增量帧载荷。
+ */
+frame: CursorStreamFrame<TimelineDelta>, } | { "type": "stream_reset",
+/**
+ * 关联订阅标识。
+ */
+subscriptionId: string,
+/**
+ * 新的不透明时间线代际令牌。
+ */
+generation: TimelineGenerationToken, } | { "type": "stream_lagged",
+/**
+ * 关联订阅标识。
+ */
+subscriptionId: string,
+/**
+ * 滞后水位通知。
+ */
+notice: StreamLaggedNotice, } | { "type": "subscription_closed",
+/**
+ * 关联订阅标识。
+ */
+subscriptionId: string,
+/**
+ * 关闭原因。
+ */
+reason: SubscriptionCloseReason, } | { "type": "goodbye",
+/**
+ * 断连原因。
+ */
+reason: DisconnectReason, };

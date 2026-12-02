@@ -1,0 +1,291 @@
+{
+  "clientFrames": [
+    {
+      "type": "hello",
+      "hello": {
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "clientKind": "local_workbench"
+      },
+      "deviceAssertion": null,
+      "futureMeta": { "trace": 1 }
+    },
+    {
+      "type": "hello",
+      "hello": {
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "clientKind": "remote_session_client",
+        "features": ["blob_range_v1"]
+      },
+      "deviceAssertion": {
+        "deviceId": "dev-phone-1",
+        "compactJws": "eyJhbGciOiJFUzI1NiJ9.e30.sig"
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-host-status",
+      "command": {
+        "action": "host_status",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-host-shutdown",
+      "command": {
+        "action": "host_shutdown",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-host-doctor",
+      "command": {
+        "action": "host_doctor",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-create",
+      "command": {
+        "action": "session_create",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default",
+          "title": "M1-1"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-prompt",
+      "command": {
+        "action": "session_prompt",
+        "payload": {
+          "sessionId": "sess-01",
+          "text": "请检查模块依赖",
+          "attachmentBlobIds": ["blob-abc"]
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-cancel",
+      "command": {
+        "action": "session_cancel",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "subscribe",
+      "subscriptionId": "sub-1",
+      "target": {
+        "kind": "watch",
+        "topic": "future_topic_v2"
+      }
+    },
+    {
+      "type": "subscribe",
+      "subscriptionId": "sub-2",
+      "target": {
+        "kind": "cursor_stream",
+        "streamId": "sess-01",
+        "resumeCursor": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "lastEventSeq": 42
+        }
+      }
+    },
+    {
+      "type": "unsubscribe",
+      "subscriptionId": "sub-2"
+    }
+  ],
+  "serverFrames": [
+    {
+      "type": "welcome",
+      "welcome": {
+        "nodeId": "node_01",
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "grantedScope": "local_owner",
+        "acceptedFeatures": []
+      }
+    },
+    {
+      "type": "welcome",
+      "welcome": {
+        "nodeId": "node_01",
+        "protocolVersion": 1,
+        "productVersion": "0.1.0",
+        "grantedScope": "future_scope",
+        "acceptedFeatures": ["unknown_feat"]
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-status",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_status",
+          "data": {
+            "nodeId": "node_01",
+            "protocolVersion": 1,
+            "productVersion": "0.1.0",
+            "activeSessions": 1,
+            "remoteGatewayEnabled": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-shutdown",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_shutdown",
+          "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "windows",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 12,
+            "keyringAvailable": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-create",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_create",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000001"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-prompt",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_prompt",
+          "data": {
+            "sessionId": "sess-01",
+            "runId": "run-01"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-cancel",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_cancel",
+          "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-err",
+      "outcome": {
+        "status": "err",
+        "category": "future_error_category",
+        "message": "rejected"
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-1",
+      "revision": 3,
+      "state": {
+        "topic": "paired_devices",
+        "snapshot": [
+          {
+            "deviceId": "dev-phone-1",
+            "role": "client",
+            "revoked": false,
+            "authGeneration": 1
+          },
+          {
+            "deviceId": "dev-future",
+            "role": "future_role",
+            "revoked": false,
+            "authGeneration": 2
+          }
+        ]
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 5,
+          "anchorSeq": 5
+        },
+        "mergeMode": "append",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "item-1",
+          "kind": "future_item_kind",
+          "turnIndex": 0,
+          "isComplete": false,
+          "textDelta": "chunk"
+        }
+      }
+    },
+    {
+      "type": "stream_reset",
+      "subscriptionId": "sub-2",
+      "generation": "tg1_00000000000000b2_0000000000000001"
+    },
+    {
+      "type": "stream_lagged",
+      "subscriptionId": "sub-2",
+      "notice": {
+        "generation": "tg1_00000000000000b2_0000000000000001",
+        "watermarkEventSeq": 100
+      }
+    },
+    {
+      "type": "subscription_closed",
+      "subscriptionId": "sub-2",
+      "reason": "future_close_reason",
+      "futureExtra": "ignored"
+    },
+    {
+      "type": "goodbye",
+      "reason": "future_disconnect_reason",
+      "extra": { "code": 4001 }
+    }
+  ]
+}

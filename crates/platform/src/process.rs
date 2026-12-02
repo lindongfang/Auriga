@@ -1,0 +1,1590 @@
+//! 无 Shell 受管子进程组拉起、本机通道环境变量剥离、受管进程树查询与确定性回收。
+//!
+//! # 线程语义约束（Linux `PR_SET_PDEATHSIG`）
+//!
+//! 在 Linux 上，`prctl(PR_SET_PDEATHSIG, SIGTERM)` 监控的是调用 `fork` 的**创建线程**而非整个宿主进程；
+//! 若创建线程随后退出，内核会向子进程发送 `SIGTERM`。因此长生命周期受管进程（例如 Harness）必须由
+//! 常驻监督线程调用本模块拉起，严禁从可随时回收的临时工作线程池线程调用。
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::error::PlatformError;
+
+/// 本机 Owner 通道线索环境变量前缀（拉起受管进程时必须剥离）。
+const LOCAL_IPC_ENV_PREFIX: &str = "AURIGA_LOCAL_IPC_";
+/// 本机 Owner 通道端点环境变量名（拉起受管进程时必须剥离）。
+const LOCAL_OWNER_CHANNEL_ENV: &str = "AURIGA_OWNER_CHANNEL";
+
+/// 判断给定环境变量名是否属于应向受管子进程隐藏的本机通道线索。
+#[must_use]
+pub fn is_local_ipc_env_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case(LOCAL_OWNER_CHANNEL_ENV)
+        || key
+            .get(..LOCAL_IPC_ENV_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LOCAL_IPC_ENV_PREFIX))
+}
+
+/// 受管子进程的标准输入/输出配置。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProcessStdio {
+    /// 重定向到空设备（`NUL` / `/dev/null`）。
+    #[default]
+    Null,
+    /// 继承当前进程对应标准流。
+    Inherit,
+    /// 创建供父进程同步读取的匿名管道（仅支持 `stdout` / `stderr`）。
+    Piped,
+}
+
+/// 受管子进程拉起规格（严禁经 Shell 字符串拼接执行）。
+#[derive(Clone, Debug)]
+pub struct ManagedProcessSpec {
+    /// 可执行文件绝对或显式路径（不通过 Shell 解析）。
+    pub executable: PathBuf,
+    /// 原样传递的参数列表（不经 Shell 展开元字符）。
+    pub args: Vec<OsString>,
+    /// 可选工作目录。
+    pub cwd: Option<PathBuf>,
+    /// 基础继承环境（通常取自登录环境快照；内部会自动过滤本机通道线索）。
+    pub base_env: BTreeMap<String, String>,
+    /// 在基础环境之上覆盖的环境变量（同样自动过滤本机通道线索）。
+    pub env_overrides: BTreeMap<String, String>,
+    /// 是否继承当前父进程环境作为基础（当 `base_env` 为空且需测试继承时使用，仍强制剥离本机通道线索）。
+    pub inherit_parent_env: bool,
+    /// 标准输入策略。
+    pub stdin: ProcessStdio,
+    /// 标准输出策略。
+    pub stdout: ProcessStdio,
+    /// 标准错误策略。
+    pub stderr: ProcessStdio,
+}
+
+impl ManagedProcessSpec {
+    /// 基于可执行文件路径创建默认规格（默认空输入/空输出且自动过滤本机通道环境变量）。
+    #[must_use]
+    pub fn new(executable: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: executable.into(),
+            args: Vec::new(),
+            cwd: None,
+            base_env: BTreeMap::new(),
+            env_overrides: BTreeMap::new(),
+            inherit_parent_env: true,
+            stdin: ProcessStdio::Null,
+            stdout: ProcessStdio::Null,
+            stderr: ProcessStdio::Null,
+        }
+    }
+
+    /// 构造剥离本机通道线索后的最终干净环境变量集合。
+    #[must_use]
+    pub fn build_clean_env(&self) -> BTreeMap<String, String> {
+        let mut merged = BTreeMap::new();
+        if self.inherit_parent_env {
+            for (k, v) in std::env::vars() {
+                // Windows `cmd.exe` 会注入以 `=` 开头的内部隐藏变量（如 `=C:`、`=ExitCode`），
+                // 受管进程已有显式工作目录，不继承此类内部变量以免阻塞环境块构建。
+                if !k.starts_with('=') && !is_local_ipc_env_key(&k) {
+                    merged.insert(k, v);
+                }
+            }
+        }
+        for (k, v) in &self.base_env {
+            if !is_local_ipc_env_key(k) {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        for (k, v) in &self.env_overrides {
+            if !is_local_ipc_env_key(k) {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        merged
+    }
+}
+
+/// 进程拉起后同时返回受管进程组句柄与按需开启的输出管道读端。
+#[derive(Debug)]
+pub struct SpawnedManagedProcess {
+    /// 受管进程组控制句柄。
+    pub group: ManagedProcessGroup,
+    /// 当 `spec.stdout == ProcessStdio::Piped` 时返回管道读端。
+    pub stdout: Option<File>,
+    /// 当 `spec.stderr == ProcessStdio::Piped` 时返回管道读端。
+    pub stderr: Option<File>,
+}
+
+/// 线程安全的受管进程树注册表（供本机 Owner 通道实时核验对端是否属于受管 Harness 进程树）。
+#[derive(Debug, Default)]
+pub struct ManagedProcessRegistry {
+    next_id: AtomicU64,
+    inner: Mutex<RegistryState>,
+}
+
+#[derive(Debug, Default)]
+struct RegistryState {
+    #[cfg(windows)]
+    jobs: HashMap<u64, Arc<OwnedWindowsHandle>>,
+    #[cfg(unix)]
+    pgids: HashMap<u64, i32>,
+}
+
+impl ManagedProcessRegistry {
+    /// 创建空的受管进程树注册表。
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// 使用给定规格无 Shell 拉起受管子进程组并登记到注册表。
+    ///
+    /// # Errors
+    ///
+    /// 可执行文件路径无效、系统进程创建失败或作业对象/进程组绑定失败时返回 [`PlatformError`]。
+    pub fn spawn(
+        self: &Arc<Self>,
+        spec: &ManagedProcessSpec,
+    ) -> Result<ManagedProcessGroup, PlatformError> {
+        let spawned = self.spawn_captured(spec)?;
+        Ok(spawned.group)
+    }
+
+    /// 拉起受管子进程组并返回按需配置的标准输出/标准错误管道读端。
+    ///
+    /// # Errors
+    ///
+    /// 管道创建、进程创建或作业对象/进程组登记失败时返回 [`PlatformError`]。
+    pub fn spawn_captured(
+        self: &Arc<Self>,
+        spec: &ManagedProcessSpec,
+    ) -> Result<SpawnedManagedProcess, PlatformError> {
+        if spec.executable.as_os_str().is_empty() {
+            return Err(PlatformError::InvalidPath {
+                context: "受管进程可执行文件路径不能为空",
+            });
+        }
+        if let Some(cwd) = &spec.cwd
+            && !cwd.exists()
+        {
+            return Err(PlatformError::InvalidPath {
+                context: "受管进程工作目录不存在",
+            });
+        }
+        if matches!(spec.stdin, ProcessStdio::Piped) {
+            return Err(PlatformError::ProcessSpawnFailed {
+                reason: "标准输入不支持 Piped 模式".to_owned(),
+            });
+        }
+        spawn_platform_process(self, spec)
+    }
+
+    /// 实时判定操作系统进程 `pid` 是否属于当前注册表中任意活跃受管进程树。
+    #[must_use]
+    pub fn is_pid_managed(&self, pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            let jobs: Vec<Arc<OwnedWindowsHandle>> = {
+                let Ok(guard) = self.inner.lock() else {
+                    return false;
+                };
+                guard.jobs.values().cloned().collect()
+            };
+            is_windows_pid_in_jobs(pid, &jobs)
+        }
+
+        #[cfg(unix)]
+        {
+            let Ok(pid_i32) = libc::pid_t::try_from(pid) else {
+                return false;
+            };
+            // SAFETY: `getpgid` 仅读取内核进程表中的 PGID；返回 `-1` 说明进程不存在或无权查询。
+            let pgid = unsafe { libc::getpgid(pid_i32) };
+            if pgid <= 0 {
+                return false;
+            }
+            let Ok(guard) = self.inner.lock() else {
+                return false;
+            };
+            guard.pgids.values().any(|&active_pgid| active_pgid == pgid)
+        }
+    }
+
+    fn allocate_token(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    #[cfg(windows)]
+    fn register_job(&self, token: u64, job: Arc<OwnedWindowsHandle>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.jobs.insert(token, job);
+        }
+    }
+
+    #[cfg(windows)]
+    fn unregister_job(&self, token: u64) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.jobs.remove(&token);
+        }
+    }
+
+    #[cfg(unix)]
+    fn register_pgid(&self, token: u64, pgid: i32) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pgids.insert(token, pgid);
+        }
+    }
+
+    #[cfg(unix)]
+    fn unregister_pgid(&self, token: u64) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pgids.remove(&token);
+        }
+    }
+}
+
+/// 拥有独立作业对象/独立进程组的受管子进程组 RAII 控制句柄。
+#[derive(Debug)]
+pub struct ManagedProcessGroup {
+    registry: Arc<ManagedProcessRegistry>,
+    token: u64,
+    pid: u32,
+    terminated: bool,
+    #[cfg(windows)]
+    job: Arc<OwnedWindowsHandle>,
+    #[cfg(windows)]
+    process: Option<OwnedWindowsHandle>,
+    #[cfg(unix)]
+    pgid: i32,
+    #[cfg(unix)]
+    child: Option<std::process::Child>,
+    #[cfg(unix)]
+    liveness_read: Option<File>,
+}
+
+impl ManagedProcessGroup {
+    /// 返回受管主进程的操作系统 PID。
+    #[must_use]
+    pub const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// 非阻塞检查主进程是否已自行退出（若已退出返回退出码状态，未退出返回 `Ok(None)`）。
+    ///
+    /// # Errors
+    ///
+    /// 查询系统进程状态失败时返回 [`PlatformError::Io`]。
+    pub fn try_wait(&mut self) -> Result<Option<i32>, PlatformError> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+            let Some(proc_handle) = &self.process else {
+                return Ok(Some(0));
+            };
+            // SAFETY: `proc_handle` 为受控进程句柄，轮询超时 `0` 毫秒非阻塞检查退出。
+            let wait = unsafe { WaitForSingleObject(proc_handle.raw(), 0) };
+            if wait != WAIT_OBJECT_0 {
+                return Ok(None);
+            }
+            let mut exit_code: u32 = 0;
+            // SAFETY: 进程已处于 signaled 状态，`GetExitCodeProcess` 写入 `exit_code`。
+            let ok = unsafe { GetExitCodeProcess(proc_handle.raw(), &raw mut exit_code) };
+            if ok == 0 {
+                return Err(PlatformError::io(
+                    "读取受管进程退出码",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            Ok(Some(i32::try_from(exit_code).unwrap_or(-1)))
+        }
+
+        #[cfg(unix)]
+        {
+            let Some(child) = self.child.as_mut() else {
+                return Ok(Some(0));
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => Ok(Some(status.code().unwrap_or(-1))),
+                Ok(None) => Ok(None),
+                Err(err) => Err(PlatformError::io("非阻塞检查受管进程状态", err)),
+            }
+        }
+    }
+
+    /// 等待主进程自然退出（最多等待 `timeout`），若已退出则安全清理注册表记录；超时返回 `Ok(None)`。
+    ///
+    /// # Errors
+    ///
+    /// 系统等待失败时返回 [`PlatformError::Io`]。
+    pub fn wait_timeout(&mut self, timeout: Duration) -> Result<Option<i32>, PlatformError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(code) = self.try_wait()? {
+                #[cfg(windows)]
+                {
+                    if is_windows_job_empty(&self.job) {
+                        self.registry.unregister_job(self.token);
+                        self.terminated = true;
+                    }
+                }
+                #[cfg(unix)]
+                {
+                    self.registry.unregister_pgid(self.token);
+                    self.terminated = true;
+                }
+                return Ok(Some(code));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 确定性终止并回收整棵受管进程树（主进程及其派生的全部子孙进程）。
+    ///
+    /// - Windows：调用 `TerminateJobObject` 并等待主进程退出且 Job 内进程数归零后再释放句柄；
+    /// - Unix：在 `child.wait()` 前先向 `-pgid` 发 `SIGTERM` 并用存活探测管道等待 `EOF`，
+    ///   超时则发 `SIGKILL` 给 `-pgid` 并附加 2 秒 `EOF` 兜底等待，最后执行 `wait()` 并注销 PGID。
+    ///
+    /// # Errors
+    ///
+    /// 在超时上限内进程树仍未清空时返回 [`PlatformError::ProcessTerminationTimeout`]。
+    pub fn terminate_and_wait(&mut self, timeout: Duration) -> Result<(), PlatformError> {
+        if self.terminated {
+            return Ok(());
+        }
+        let res = self.terminate_inner(timeout);
+        self.terminated = true;
+        res
+    }
+
+    fn terminate_inner(&mut self, timeout: Duration) -> Result<(), PlatformError> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+            let deadline = Instant::now() + timeout;
+            // 在发送终止信号前先抓取当前 Job 内全部已知子孙进程同步句柄，
+            // 确保后续不仅主进程退出，全部子孙进程对象也均进入 signaled 状态。
+            let pre_handles = collect_windows_job_sync_handles(&self.job);
+
+            // SAFETY: `self.job` 为本句柄独占或共享持有的有效 Job Object 句柄，退出码 `1`。
+            let ok = unsafe { TerminateJobObject(self.job.raw(), 1) };
+            if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                self.registry.unregister_job(self.token);
+                return Err(PlatformError::io("终止 Windows 受管作业对象", err));
+            }
+
+            if let Some(proc_handle) = self.process.take() {
+                let rem_ms = u32::try_from(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(u128::from(u32::MAX)),
+                )
+                .unwrap_or(u32::MAX);
+                // SAFETY: `proc_handle` 为受管主进程句柄，等待其进入 signaled 状态。
+                let wait_res = unsafe { WaitForSingleObject(proc_handle.raw(), rem_ms) };
+                if wait_res != WAIT_OBJECT_0 {
+                    self.registry.unregister_job(self.token);
+                    return Err(PlatformError::ProcessTerminationTimeout {
+                        reason: "Windows 主受管进程在超时时间内未退出".to_owned(),
+                    });
+                }
+            }
+
+            for h in pre_handles {
+                let rem_ms = u32::try_from(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(u128::from(u32::MAX)),
+                )
+                .unwrap_or(u32::MAX);
+                // SAFETY: `h` 为受管进程树成员的同步句柄，等待其彻底退出进入 signaled 状态。
+                let wait_res = unsafe { WaitForSingleObject(h.raw(), rem_ms) };
+                if wait_res != WAIT_OBJECT_0 {
+                    self.registry.unregister_job(self.token);
+                    return Err(PlatformError::ProcessTerminationTimeout {
+                        reason: "Windows 派生子孙进程在超时时间内未退出".to_owned(),
+                    });
+                }
+            }
+
+            while !is_windows_job_empty(&self.job) {
+                if Instant::now() >= deadline {
+                    self.registry.unregister_job(self.token);
+                    return Err(PlatformError::ProcessTerminationTimeout {
+                        reason: "Windows 作业对象内派生子进程在超时时间内未归零".to_owned(),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.registry.unregister_job(self.token);
+            Ok(())
+        }
+
+        #[cfg(unix)]
+        {
+            // 先发送 SIGTERM 至整个独立进程组（-pgid），并在不提前调用 `child.wait()` 的情况下
+            // 读取存活探测管道至 EOF，避免僵尸组长导致 `kill(-pgid, 0)` 误判超时。
+            // SAFETY: `self.pgid` 由 `setpgid(0, 0)` 创建，组长句柄尚未 `wait()`，内核绝不复用该 PGID。
+            let _ = unsafe { libc::kill(-self.pgid, libc::SIGTERM) };
+
+            let drained = if let Some(read_file) = self.liveness_read.as_ref() {
+                wait_pipe_eof(read_file, timeout)
+            } else {
+                false
+            };
+
+            let mut timed_out_after_kill = false;
+            if !drained {
+                // SAFETY: 组长仍未 `wait()`，向 `-pgid` 发送 `SIGKILL` 强制清除全部残留子孙进程。
+                let _ = unsafe { libc::kill(-self.pgid, libc::SIGKILL) };
+                if let Some(read_file) = self.liveness_read.as_ref() {
+                    // 附带有限 2 秒 EOF 兜底，防止极端子孙进程脱离会话且未关写端造成永久挂起。
+                    if !wait_pipe_eof(read_file, Duration::from_secs(2)) {
+                        timed_out_after_kill = true;
+                    }
+                }
+            }
+
+            let _ = self.liveness_read.take();
+            if let Some(mut child) = self.child.take() {
+                let _ = child.wait();
+            }
+            self.registry.unregister_pgid(self.token);
+
+            if timed_out_after_kill {
+                Err(PlatformError::ProcessTerminationTimeout {
+                    reason: "SIGKILL 后进程组存活探测管道在兜底时间内未收到 EOF".to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Drop for ManagedProcessGroup {
+    fn drop(&mut self) {
+        if !self.terminated {
+            let _ = self.terminate_and_wait(Duration::from_millis(500));
+        }
+    }
+}
+
+// ================================ Windows 实现 ================================
+
+#[cfg(windows)]
+#[derive(Debug)]
+struct OwnedWindowsHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+// SAFETY: Windows 内核对象句柄（`HANDLE`）可在线程间安全传递与并发查询/关闭。
+unsafe impl Send for OwnedWindowsHandle {}
+#[cfg(windows)]
+// SAFETY: `OwnedWindowsHandle` 仅暴露只读句柄值用于内核查询，析构集中于唯一 `Drop`。
+unsafe impl Sync for OwnedWindowsHandle {}
+
+#[cfg(windows)]
+impl OwnedWindowsHandle {
+    fn from_raw(raw: windows_sys::Win32::Foundation::HANDLE) -> Option<Self> {
+        if raw.is_null() || raw == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    const fn raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OwnedWindowsHandle {
+    fn drop(&mut self) {
+        // SAFETY: `OwnedWindowsHandle` 仅在非空且非 `INVALID_HANDLE_VALUE` 时构造。
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_pid_in_jobs(pid: u32, jobs: &[Arc<OwnedWindowsHandle>]) -> bool {
+    use windows_sys::Win32::Foundation::FALSE;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    if jobs.is_empty() {
+        return false;
+    }
+    // SAFETY: 以最小只读权限 `PROCESS_QUERY_LIMITED_INFORMATION` 打开对端进程句柄并随即由 RAII 关闭。
+    let raw_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    let Some(proc_handle) = OwnedWindowsHandle::from_raw(raw_proc) else {
+        return false;
+    };
+    for job in jobs {
+        let mut in_job = FALSE;
+        // SAFETY: `proc_handle` 与 `job` 均为存活的内核句柄，`in_job` 为有效可变 `BOOL` 指针。
+        let ok = unsafe { IsProcessInJob(proc_handle.raw(), job.raw(), &raw mut in_job) };
+        if ok != 0 && in_job != FALSE {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn collect_windows_job_sync_handles(job: &OwnedWindowsHandle) -> Vec<OwnedWindowsHandle> {
+    use windows_sys::Win32::Foundation::FALSE;
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList, QueryInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+    #[repr(C)]
+    struct JobProcessListBuf {
+        header: JOBOBJECT_BASIC_PROCESS_ID_LIST,
+        extra_pids: [usize; 63],
+    }
+
+    // SAFETY: 全零初始化定长缓冲区供 `QueryInformationJobObject` 写入当前进程列表。
+    let mut buf: JobProcessListBuf = unsafe { std::mem::zeroed() };
+    let buf_size = u32::try_from(std::mem::size_of::<JobProcessListBuf>()).unwrap_or(512);
+    // SAFETY: `job` 为有效 Job Object 句柄，`buf` 对齐且尺寸精确匹配 `buf_size`。
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job.raw(),
+            JobObjectBasicProcessIdList,
+            (&raw mut buf).cast::<core::ffi::c_void>(),
+            buf_size,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 && std::io::Error::last_os_error().raw_os_error() != Some(234) {
+        return Vec::new();
+    }
+
+    let count = usize::try_from(buf.header.NumberOfProcessIdsInList).unwrap_or(0);
+    let mut handles = Vec::new();
+    for idx in 0..count.min(64) {
+        let raw_pid = if idx == 0 {
+            buf.header.ProcessIdList[0]
+        } else {
+            buf.extra_pids[idx - 1]
+        };
+        let Ok(pid) = u32::try_from(raw_pid) else {
+            continue;
+        };
+        if pid == 0 {
+            continue;
+        }
+        // SAFETY: 以只读同步权限打开进程句柄用于等待其彻底退出。
+        let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, FALSE, pid) };
+        if let Some(owned) = OwnedWindowsHandle::from_raw(h) {
+            handles.push(owned);
+        }
+    }
+    handles
+}
+
+#[cfg(windows)]
+fn is_windows_job_empty(job: &OwnedWindowsHandle) -> bool {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+        QueryInformationJobObject,
+    };
+
+    // SAFETY: `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION` 为纯 POD C 结构体。
+    let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+    let info_size =
+        u32::try_from(std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>()).unwrap_or(64);
+    // SAFETY: `job` 为有效 Job Object 句柄，`info` 尺寸与 `JobObjectBasicAccountingInformation` 匹配。
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job.raw(),
+            JobObjectBasicAccountingInformation,
+            (&raw mut info).cast::<core::ffi::c_void>(),
+            info_size,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    info.ActiveProcesses == 0
+}
+
+#[cfg(windows)]
+fn to_wide_nul(os: &OsStr) -> Result<Vec<u16>, PlatformError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut wide: Vec<u16> = os.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(PlatformError::InvalidPath {
+            context: "路径或参数包含非法空字节",
+        });
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+#[cfg(windows)]
+fn open_windows_nul_device(write: bool) -> Result<OwnedWindowsHandle, PlatformError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::TRUE;
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    let mut path: Vec<u16> = OsStr::new(r"\\.\NUL").encode_wide().collect();
+    path.push(0);
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(24),
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: TRUE,
+    };
+    let access = if write {
+        FILE_GENERIC_WRITE
+    } else {
+        FILE_GENERIC_READ
+    };
+    // SAFETY: `path` 为静态 NUL 结尾 UTF-16 设备名，参数合法；失败返回 `INVALID_HANDLE_VALUE`。
+    let raw = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &raw const sa,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    OwnedWindowsHandle::from_raw(raw).ok_or_else(|| {
+        PlatformError::io("打开 Windows NUL 标准设备", std::io::Error::last_os_error())
+    })
+}
+
+#[cfg(windows)]
+fn create_windows_inheritable_pipe() -> Result<(File, OwnedWindowsHandle), PlatformError> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{
+        FALSE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    let mut read_raw: HANDLE = INVALID_HANDLE_VALUE;
+    let mut write_raw: HANDLE = INVALID_HANDLE_VALUE;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(24),
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: FALSE,
+    };
+    // SAFETY: 先以不可继承创建双端，再仅为写端开启 `HANDLE_FLAG_INHERIT`，确保读端绝不泄入子进程。
+    let ok = unsafe { CreatePipe(&raw mut read_raw, &raw mut write_raw, &raw const sa, 0) };
+    if ok == 0 {
+        return Err(PlatformError::io(
+            "创建 Windows 标准输出管道",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    // SAFETY: `read_raw` 为刚刚创建成功的有效操作系统管道读端句柄。
+    let read_file = unsafe { File::from_raw_handle(read_raw) };
+    let write_handle = OwnedWindowsHandle::from_raw(write_raw).ok_or_else(|| {
+        PlatformError::ProcessSpawnFailed {
+            reason: "Windows 管道写端句柄无效".to_owned(),
+        }
+    })?;
+    // SAFETY: 显式标记写端句柄可继承，配合 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 白名单使用。
+    let inh_ok = unsafe {
+        SetHandleInformation(write_handle.raw(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+    };
+    if inh_ok == 0 {
+        return Err(PlatformError::io(
+            "设置 Windows 管道写端继承标志",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok((read_file, write_handle))
+}
+
+#[cfg(windows)]
+struct WindowsStdioSetup {
+    stdin: windows_sys::Win32::Foundation::HANDLE,
+    stdout: windows_sys::Win32::Foundation::HANDLE,
+    stderr: windows_sys::Win32::Foundation::HANDLE,
+    stdout_read: Option<File>,
+    stderr_read: Option<File>,
+    whitelist: Vec<windows_sys::Win32::Foundation::HANDLE>,
+    _temp_handles: Vec<OwnedWindowsHandle>,
+}
+
+#[cfg(windows)]
+fn resolve_single_stdio_handle(
+    mode: ProcessStdio,
+    is_write: bool,
+    inherited_raw: windows_sys::Win32::Foundation::HANDLE,
+    temp_handles: &mut Vec<OwnedWindowsHandle>,
+    whitelist: &mut Vec<windows_sys::Win32::Foundation::HANDLE>,
+) -> Result<(windows_sys::Win32::Foundation::HANDLE, Option<File>), PlatformError> {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    match mode {
+        ProcessStdio::Null => {
+            let h = open_windows_nul_device(is_write)?;
+            let raw = h.raw();
+            temp_handles.push(h);
+            if !whitelist.contains(&raw) {
+                whitelist.push(raw);
+            }
+            Ok((raw, None))
+        }
+        ProcessStdio::Inherit => {
+            // SAFETY: 显式标记白名单标准流句柄可继承。
+            let _ = unsafe {
+                SetHandleInformation(inherited_raw, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+            };
+            if !whitelist.contains(&inherited_raw) {
+                whitelist.push(inherited_raw);
+            }
+            Ok((inherited_raw, None))
+        }
+        ProcessStdio::Piped => {
+            let (read_file, write_handle) = create_windows_inheritable_pipe()?;
+            let raw = write_handle.raw();
+            temp_handles.push(write_handle);
+            if !whitelist.contains(&raw) {
+                whitelist.push(raw);
+            }
+            Ok((raw, Some(read_file)))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn prepare_windows_stdio(spec: &ManagedProcessSpec) -> Result<WindowsStdioSetup, PlatformError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+
+    let mut temp_handles = Vec::new();
+    let mut whitelist = Vec::new();
+
+    let (stdin, _) = resolve_single_stdio_handle(
+        spec.stdin,
+        false,
+        std::io::stdin().as_raw_handle() as HANDLE,
+        &mut temp_handles,
+        &mut whitelist,
+    )?;
+    let (stdout, stdout_read) = resolve_single_stdio_handle(
+        spec.stdout,
+        true,
+        std::io::stdout().as_raw_handle() as HANDLE,
+        &mut temp_handles,
+        &mut whitelist,
+    )?;
+    let (stderr, stderr_read) = resolve_single_stdio_handle(
+        spec.stderr,
+        true,
+        std::io::stderr().as_raw_handle() as HANDLE,
+        &mut temp_handles,
+        &mut whitelist,
+    )?;
+
+    Ok(WindowsStdioSetup {
+        stdin,
+        stdout,
+        stderr,
+        stdout_read,
+        stderr_read,
+        whitelist,
+        _temp_handles: temp_handles,
+    })
+}
+
+#[cfg(windows)]
+fn create_windows_kill_on_close_job() -> Result<OwnedWindowsHandle, PlatformError> {
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    // SAFETY: 无名作业对象由父进程持有句柄并由 `KILL_ON_JOB_CLOSE` 自动在关闭时杀光进程树。
+    let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    let job = OwnedWindowsHandle::from_raw(raw_job).ok_or_else(|| {
+        PlatformError::io("创建 Windows Job Object", std::io::Error::last_os_error())
+    })?;
+    // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` 为纯 POD C 结构体。
+    let mut limit_info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limit_info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `job` 与 `limit_info` 有效。
+    let job_set_ok = unsafe {
+        SetInformationJobObject(
+            job.raw(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limit_info).cast::<core::ffi::c_void>(),
+            u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                .unwrap_or(144),
+        )
+    };
+    if job_set_ok == 0 {
+        return Err(PlatformError::io(
+            "配置 Job Object KILL_ON_JOB_CLOSE",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(job)
+}
+
+#[cfg(windows)]
+struct AttrListGuard {
+    buf: Vec<u8>,
+    initialized: bool,
+}
+
+#[cfg(windows)]
+impl AttrListGuard {
+    fn build(whitelist: &[windows_sys::Win32::Foundation::HANDLE]) -> Result<Self, PlatformError> {
+        use windows_sys::Win32::System::Threading::{
+            InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            UpdateProcThreadAttribute,
+        };
+
+        let mut attr_size: usize = 0;
+        // SAFETY: 两步查询所需属性列表缓冲字节数。
+        unsafe {
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut attr_size);
+        }
+        let mut guard = Self {
+            buf: vec![0_u8; attr_size.max(64)],
+            initialized: false,
+        };
+        // SAFETY: 缓冲区长度满足上一步内核返回值。
+        let init_ok =
+            unsafe { InitializeProcThreadAttributeList(guard.as_ptr(), 1, 0, &raw mut attr_size) };
+        if init_ok == 0 {
+            return Err(PlatformError::io(
+                "初始化 PROC_THREAD_ATTRIBUTE_LIST",
+                std::io::Error::last_os_error(),
+            ));
+        }
+        guard.initialized = true;
+
+        let whitelist_bytes = std::mem::size_of_val(whitelist);
+        // SAFETY: `whitelist` 在属性列表生命周期内有效且字节数精确匹配。
+        let upd_ok = unsafe {
+            UpdateProcThreadAttribute(
+                guard.as_ptr(),
+                0,
+                usize::try_from(PROC_THREAD_ATTRIBUTE_HANDLE_LIST).unwrap_or(0x20002),
+                whitelist.as_ptr().cast::<core::ffi::c_void>(),
+                whitelist_bytes,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if upd_ok == 0 {
+            return Err(PlatformError::io(
+                "更新 PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
+                std::io::Error::last_os_error(),
+            ));
+        }
+        Ok(guard)
+    }
+
+    fn as_ptr(&mut self) -> windows_sys::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.buf.as_mut_ptr().cast::<core::ffi::c_void>()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for AttrListGuard {
+    fn drop(&mut self) {
+        if self.initialized {
+            // SAFETY: 仅在 `InitializeProcThreadAttributeList` 成功后调用释放。
+            unsafe {
+                windows_sys::Win32::System::Threading::DeleteProcThreadAttributeList(self.as_ptr());
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn spawn_platform_process(
+    registry: &Arc<ManagedProcessRegistry>,
+    spec: &ManagedProcessSpec,
+) -> Result<SpawnedManagedProcess, PlatformError> {
+    use windows_sys::Win32::Foundation::TRUE;
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
+        PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    };
+
+    let app_wide = to_wide_nul(spec.executable.as_os_str())?;
+    let cmd_str = format_windows_command_line(&spec.executable, &spec.args)?;
+    let mut cmd_wide = to_wide_nul(OsStr::new(&cmd_str))?;
+    let workdir_wide = match &spec.cwd {
+        Some(dir) => Some(to_wide_nul(dir.as_os_str())?),
+        None => None,
+    };
+    let clean_env = spec.build_clean_env();
+    let mut env_block = build_windows_env_block(&clean_env)?;
+
+    let mut stdio = prepare_windows_stdio(spec)?;
+    let job = create_windows_kill_on_close_job()?;
+    let mut attr_guard = AttrListGuard::build(&stdio.whitelist)?;
+
+    // SAFETY: `STARTUPINFOEXW` 为 POD C 结构体，配置 `cb`、`dwFlags`、标准流句柄与白名单属性列表。
+    let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    si.StartupInfo.cb = u32::try_from(std::mem::size_of::<STARTUPINFOEXW>()).unwrap_or(112);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = stdio.stdin;
+    si.StartupInfo.hStdOutput = stdio.stdout;
+    si.StartupInfo.hStdError = stdio.stderr;
+    si.lpAttributeList = attr_guard.as_ptr();
+
+    // SAFETY: `PROCESS_INFORMATION` 为 POD 输出结构体。
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+
+    // SAFETY: 显式传入 `lpApplicationName` 绝对路径、可变 UTF-16 `lpCommandLine`、`EXTENDED_STARTUPINFO_PRESENT`
+    // 与已配置 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 的 `STARTUPINFOEXW`，不经过任何 Shell。
+    let created = unsafe {
+        CreateProcessW(
+            app_wide.as_ptr(),
+            cmd_wide.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            TRUE,
+            flags,
+            env_block.as_mut_ptr().cast::<core::ffi::c_void>(),
+            workdir_wide.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
+            (&raw const si).cast(),
+            &raw mut pi,
+        )
+    };
+    let stdout_read = stdio.stdout_read.take();
+    let stderr_read = stdio.stderr_read.take();
+    drop(stdio);
+    drop(attr_guard);
+
+    if created == 0 {
+        return Err(PlatformError::io(
+            "CreateProcessW 拉起受管进程",
+            std::io::Error::last_os_error(),
+        ));
+    }
+
+    let proc_handle = OwnedWindowsHandle::from_raw(pi.hProcess).ok_or_else(|| {
+        PlatformError::ProcessSpawnFailed {
+            reason: "CreateProcessW 返回无效进程句柄".to_owned(),
+        }
+    })?;
+    let thread_handle = OwnedWindowsHandle::from_raw(pi.hThread).ok_or_else(|| {
+        PlatformError::ProcessSpawnFailed {
+            reason: "CreateProcessW 返回无效主线程句柄".to_owned(),
+        }
+    })?;
+
+    // SAFETY: `job` 与 `proc_handle` 均为刚刚创建且处于挂起态的有效句柄。
+    let assigned = unsafe { AssignProcessToJobObject(job.raw(), proc_handle.raw()) };
+    if assigned == 0 {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: 绑定失败时终止挂起进程防止泄漏。
+        unsafe {
+            TerminateProcess(proc_handle.raw(), 1);
+        }
+        return Err(PlatformError::io("绑定受管进程至 Job Object", err));
+    }
+
+    let token = registry.allocate_token();
+    let job_arc = Arc::new(job);
+    registry.register_job(token, Arc::clone(&job_arc));
+
+    // SAFETY: 进程已绑定到 Job Object 且已登记至注册表，立即恢复主线程并释放线程句柄。
+    let resumed = unsafe { ResumeThread(thread_handle.raw()) };
+    drop(thread_handle);
+    if resumed == u32::MAX {
+        registry.unregister_job(token);
+        return Err(PlatformError::io(
+            "唤醒挂起的受管进程主线程",
+            std::io::Error::last_os_error(),
+        ));
+    }
+
+    Ok(SpawnedManagedProcess {
+        group: ManagedProcessGroup {
+            registry: Arc::clone(registry),
+            token,
+            pid: pi.dwProcessId,
+            terminated: false,
+            job: job_arc,
+            process: Some(proc_handle),
+        },
+        stdout: stdout_read,
+        stderr: stderr_read,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn format_windows_command_line(
+    executable: &Path,
+    args: &[OsString],
+) -> Result<String, PlatformError> {
+    let mut out = String::new();
+    append_windows_escaped_arg(&mut out, executable.as_os_str())?;
+    for arg in args {
+        out.push(' ');
+        append_windows_escaped_arg(&mut out, arg)?;
+    }
+    Ok(out)
+}
+
+#[cfg(any(windows, test))]
+fn append_windows_escaped_arg(out: &mut String, arg: &OsStr) -> Result<(), PlatformError> {
+    let s = arg.to_str().ok_or(PlatformError::InvalidPath {
+        context: "Windows 命令行参数包含非 UTF-8 字符",
+    })?;
+    let needs_quotes = s.is_empty() || s.chars().any(|c| matches!(c, ' ' | '\t' | '"'));
+    if !needs_quotes {
+        out.push_str(s);
+        return Ok(());
+    }
+    out.push('"');
+    let mut backslashes: usize = 0;
+    for ch in s.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..=(backslashes * 2) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    Ok(())
+}
+
+#[cfg(windows)]
+fn build_windows_env_block(env: &BTreeMap<String, String>) -> Result<Vec<u16>, PlatformError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    pairs.sort_by_key(|a| a.0.to_ascii_uppercase());
+
+    let mut block: Vec<u16> = Vec::new();
+    for (k, v) in pairs {
+        if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+            return Err(PlatformError::ProcessSpawnFailed {
+                reason: "受管进程环境变量键或值包含非法字符".to_owned(),
+            });
+        }
+        block.extend(OsStr::new(k).encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(OsStr::new(v).encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+// ================================ Unix 实现 ================================
+
+#[cfg(unix)]
+struct OwnedFdGuard(std::os::unix::io::RawFd);
+
+#[cfg(unix)]
+impl Drop for OwnedFdGuard {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            // SAFETY: 仅关闭当前由本守卫独占所有权的合法文件描述符。
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn create_cloexec_pipe() -> Result<(File, std::os::unix::io::RawFd), PlatformError> {
+    use std::os::unix::io::FromRawFd;
+
+    let mut fds = [-1_i32; 2];
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `pipe2` 原子创建双端带 `O_CLOEXEC` 的匿名管道，防止并发 `spawn` 继承写端。
+        let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+        if rc != 0 {
+            return Err(PlatformError::io(
+                "创建 Linux 存活探测管道",
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: 创建匿名管道并立即为读端与写端设置 `FD_CLOEXEC`。
+        let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        if rc != 0 {
+            return Err(PlatformError::io(
+                "创建 Unix 存活探测管道",
+                std::io::Error::last_os_error(),
+            ));
+        }
+        for fd in fds {
+            // SAFETY: `fd` 来自刚成功返回的 `pipe()` 调用。
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+            {
+                let err = std::io::Error::last_os_error();
+                unsafe {
+                    libc::close(fds[0]);
+                    libc::close(fds[1]);
+                }
+                return Err(PlatformError::io("设置 Unix 探测管道 FD_CLOEXEC", err));
+            }
+        }
+    }
+    // SAFETY: `fds[0]` 为独占有效的管道读端且已带 `FD_CLOEXEC`。
+    let read_file = unsafe { File::from_raw_fd(fds[0]) };
+    Ok((read_file, fds[1]))
+}
+
+#[cfg(unix)]
+fn wait_pipe_eof(read_file: &File, timeout: Duration) -> bool {
+    use std::os::unix::io::AsRawFd;
+
+    let fd = read_file.as_raw_fd();
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0_u8; 64];
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let rem_ms = i32::try_from(
+            deadline
+                .saturating_duration_since(now)
+                .as_millis()
+                .min(i32::MAX as u128),
+        )
+        .unwrap_or(i32::MAX);
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN | libc::POLLHUP,
+            revents: 0,
+        };
+        // SAFETY: `pfd` 指向合法单元素栈结构，`fd` 来自存活的 `File`。
+        let rc = unsafe { libc::poll(&raw mut pfd, 1, rem_ms) };
+        if rc == 0 {
+            return false;
+        }
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        // SAFETY: `buf` 有效且可写，`fd` 来自存活的 `File`。
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
+        if n == 0 {
+            return true;
+        }
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn map_unix_stdio(kind: ProcessStdio) -> std::process::Stdio {
+    match kind {
+        ProcessStdio::Null => std::process::Stdio::null(),
+        ProcessStdio::Inherit => std::process::Stdio::inherit(),
+        ProcessStdio::Piped => std::process::Stdio::piped(),
+    }
+}
+
+#[cfg(unix)]
+fn spawn_platform_process(
+    registry: &Arc<ManagedProcessRegistry>,
+    spec: &ManagedProcessSpec,
+) -> Result<SpawnedManagedProcess, PlatformError> {
+    use std::os::unix::io::FromRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    let clean_env = spec.build_clean_env();
+    let (liveness_read, write_raw) = create_cloexec_pipe()?;
+    let write_guard = OwnedFdGuard(write_raw);
+
+    let mut cmd = Command::new(&spec.executable);
+    cmd.args(&spec.args);
+    if let Some(cwd) = &spec.cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.env_clear();
+    cmd.envs(&clean_env);
+    cmd.stdin(map_unix_stdio(spec.stdin));
+    cmd.stdout(map_unix_stdio(spec.stdout));
+    cmd.stderr(map_unix_stdio(spec.stderr));
+
+    // SAFETY: `pre_exec` 仅执行异步信号安全调用：`setpgid`、`fcntl(F_SETFD, 0)` 取消写端 `FD_CLOEXEC`
+    // （使子孙进程继承探测写端）以及 Linux 下设置 `PR_SET_PDEATHSIG(SIGTERM)`。
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(write_raw, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| PlatformError::io("拉起 Unix 受管进程", err))?;
+
+    // 子进程已创建，立即关闭父侧探测管道写端，使得仅子孙进程树持有写端引用。
+    drop(write_guard);
+
+    let pid = child.id();
+    let pgid = i32::try_from(pid).map_err(|_| PlatformError::ProcessSpawnFailed {
+        reason: "Unix 子进程 PID 超出 i32 范围".to_owned(),
+    })?;
+
+    let token = registry.allocate_token();
+    registry.register_pgid(token, pgid);
+
+    let stdout_file = child.stdout.take().map(|out| {
+        use std::os::unix::io::IntoRawFd;
+        // SAFETY: `IntoRawFd` 移交管道读端唯一所有权给 `File`。
+        unsafe { File::from_raw_fd(out.into_raw_fd()) }
+    });
+    let stderr_file = child.stderr.take().map(|err| {
+        use std::os::unix::io::IntoRawFd;
+        // SAFETY: `IntoRawFd` 移交管道读端唯一所有权给 `File`。
+        unsafe { File::from_raw_fd(err.into_raw_fd()) }
+    });
+
+    Ok(SpawnedManagedProcess {
+        group: ManagedProcessGroup {
+            registry: Arc::clone(registry),
+            token,
+            pid,
+            terminated: false,
+            pgid,
+            child: Some(child),
+            liveness_read: Some(liveness_read),
+        },
+        stdout: stdout_file,
+        stderr: stderr_file,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Read;
+
+    use super::*;
+
+    const HELPER_MODE_ENV: &str = "AURIGA_TEST_PROCESS_HELPER_MODE";
+    const HELPER_OUT_ENV: &str = "AURIGA_TEST_PROCESS_HELPER_OUT";
+    const HELPER_HOLD_MS_ENV: &str = "AURIGA_TEST_PROCESS_HOLD_MS";
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let id = crate::random::generate_host_boot_id().unwrap_or(1);
+        std::env::temp_dir().join(format!("auriga-proc-{label}-{}-{id:x}", std::process::id()))
+    }
+
+    fn test_helper_entry() {
+        let Ok(mode) = std::env::var(HELPER_MODE_ENV) else {
+            return;
+        };
+        match mode.as_str() {
+            "inspect_env_and_sleep" => {
+                if let Ok(out_path) = std::env::var(HELPER_OUT_ENV) {
+                    let keys: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
+                    let args: Vec<String> = std::env::args().skip(1).collect();
+                    let payload = format!("ARGS={}\nKEYS={}", args.join("|"), keys.join(","));
+                    let _ = fs::write(out_path, payload);
+                }
+                let hold_ms = std::env::var(HELPER_HOLD_MS_ENV)
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(0);
+                if hold_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(hold_ms));
+                }
+                std::process::exit(0);
+            }
+            "spawn_grandchild_and_sleep" => {
+                let Ok(out_path) = std::env::var(HELPER_OUT_ENV) else {
+                    std::process::exit(2);
+                };
+                let Ok(exe) = std::env::current_exe() else {
+                    std::process::exit(3);
+                };
+                let Ok(mut grand) = std::process::Command::new(exe)
+                    .arg("--exact")
+                    .arg("process::tests::helper_anchor")
+                    .env(HELPER_MODE_ENV, "grandchild_sleep")
+                    .env(HELPER_HOLD_MS_ENV, "30000")
+                    .spawn()
+                else {
+                    std::process::exit(4);
+                };
+                let payload = format!("{}\n{}", std::process::id(), grand.id());
+                let _ = fs::write(&out_path, payload);
+                let _ = grand.wait();
+                std::process::exit(0);
+            }
+            "grandchild_sleep" => {
+                std::thread::sleep(Duration::from_secs(30));
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn helper_anchor() {
+        test_helper_entry();
+    }
+
+    fn is_os_pid_alive(pid: u32) -> bool {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{CloseHandle, FALSE, WAIT_TIMEOUT};
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+            };
+            // SAFETY: 打开进程仅查询同步等待状态，随即关闭句柄。
+            let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, FALSE, pid) };
+            if h.is_null() {
+                return false;
+            }
+            // SAFETY: `h` 非空有效，`0` 毫秒非阻塞检测。
+            let alive = unsafe { WaitForSingleObject(h, 0) } == WAIT_TIMEOUT;
+            // SAFETY: 关闭刚打开的进程句柄。
+            unsafe {
+                CloseHandle(h);
+            }
+            alive
+        }
+        #[cfg(unix)]
+        {
+            let Ok(pid_i32) = libc::pid_t::try_from(pid) else {
+                return false;
+            };
+            // SAFETY: `kill(pid, 0)` 仅检测进程是否存在。
+            unsafe { libc::kill(pid_i32, 0) == 0 }
+        }
+    }
+
+    #[test]
+    fn strips_local_ipc_env_preserves_shell_metachars_and_tracks_registry() {
+        let root = unique_temp_dir("strip-env");
+        assert!(fs::create_dir_all(&root).is_ok());
+        let out_file = root.join("child-inspect.txt");
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取测试可执行路径");
+        };
+
+        let mut spec = ManagedProcessSpec::new(exe);
+        spec.args = vec![
+            OsString::from("--exact"),
+            OsString::from("process::tests::helper_anchor"),
+            OsString::from("; echo injected"),
+            OsString::from("%PATH%"),
+        ];
+        spec.env_overrides
+            .insert("AURIGA_LOCAL_IPC_ENDPOINT".to_owned(), "secret".to_owned());
+        spec.env_overrides
+            .insert("AURIGA_OWNER_CHANNEL".to_owned(), "secret2".to_owned());
+        spec.env_overrides.insert(
+            HELPER_MODE_ENV.to_owned(),
+            "inspect_env_and_sleep".to_owned(),
+        );
+        spec.env_overrides.insert(
+            HELPER_OUT_ENV.to_owned(),
+            out_file.to_string_lossy().into_owned(),
+        );
+        spec.env_overrides
+            .insert(HELPER_HOLD_MS_ENV.to_owned(), "400".to_owned());
+        spec.env_overrides
+            .insert("AURIGA_SAFE_TEST_MARKER".to_owned(), "ok".to_owned());
+
+        let registry = ManagedProcessRegistry::new();
+        let Ok(mut group) = registry.spawn(&spec) else {
+            unreachable!("拉起受管测试子进程失败");
+        };
+
+        assert!(registry.is_pid_managed(group.pid()));
+        assert!(!registry.is_pid_managed(std::process::id()));
+
+        let wait = group.wait_timeout(Duration::from_secs(5));
+        assert!(matches!(wait, Ok(Some(0))));
+
+        let Ok(content) = fs::read_to_string(&out_file) else {
+            unreachable!("子进程必须写入参数与环境检查结果");
+        };
+        assert!(content.contains("; echo injected"));
+        assert!(content.contains("%PATH%"));
+        assert!(content.contains("AURIGA_SAFE_TEST_MARKER"));
+        assert!(!content.contains("AURIGA_LOCAL_IPC_"));
+        assert!(!content.contains("AURIGA_OWNER_CHANNEL"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn terminates_managed_process_tree_including_grandchildren() {
+        let root = unique_temp_dir("tree");
+        assert!(fs::create_dir_all(&root).is_ok());
+        let pid_file = root.join("pids.txt");
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取测试可执行路径");
+        };
+
+        let mut spec = ManagedProcessSpec::new(exe);
+        spec.args = vec![
+            OsString::from("--exact"),
+            OsString::from("process::tests::helper_anchor"),
+        ];
+        spec.env_overrides.insert(
+            HELPER_MODE_ENV.to_owned(),
+            "spawn_grandchild_and_sleep".to_owned(),
+        );
+        spec.env_overrides.insert(
+            HELPER_OUT_ENV.to_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        );
+
+        let registry = ManagedProcessRegistry::new();
+        let Ok(mut group) = registry.spawn(&spec) else {
+            unreachable!("拉起生成孙进程的测试子进程失败");
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (child_pid, grand_pid) = loop {
+            if let Ok(raw) = fs::read_to_string(&pid_file) {
+                let nums: Vec<u32> = raw
+                    .lines()
+                    .filter_map(|line| line.trim().parse::<u32>().ok())
+                    .collect();
+                if nums.len() == 2 {
+                    break (nums[0], nums[1]);
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "等待测试子进程写出子/孙 PID 超时"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        assert_eq!(child_pid, group.pid());
+        assert!(registry.is_pid_managed(child_pid));
+        assert!(registry.is_pid_managed(grand_pid));
+
+        let term_res = group.terminate_and_wait(Duration::from_secs(2));
+        assert!(term_res.is_ok(), "确定性回收进程树必须成功：{term_res:?}");
+
+        assert!(!registry.is_pid_managed(child_pid));
+        assert!(!registry.is_pid_managed(grand_pid));
+        assert!(!is_os_pid_alive(child_pid), "主子进程应已被终止");
+        assert!(!is_os_pid_alive(grand_pid), "派生孙进程应已被连带回收");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn windows_command_line_escapes_spaces_and_quotes() {
+        let cmd = format_windows_command_line(
+            Path::new(r"C:\Program Files\Auriga\auri.exe"),
+            &[
+                OsString::from("simple"),
+                OsString::from("with spaces"),
+                OsString::from(r#"quote"here\"#),
+            ],
+        );
+        assert_eq!(
+            cmd.ok().as_deref(),
+            Some(r#""C:\Program Files\Auriga\auri.exe" simple "with spaces" "quote\"here\\""#)
+        );
+    }
+
+    #[test]
+    fn pipes_stdout_from_spawn_captured() {
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取测试可执行路径");
+        };
+        let mut spec = ManagedProcessSpec::new(exe);
+        spec.args = vec![OsString::from("--version")];
+        spec.stdout = ProcessStdio::Piped;
+
+        let registry = ManagedProcessRegistry::new();
+        let Ok(mut spawned) = registry.spawn_captured(&spec) else {
+            unreachable!("spawn_captured 应当成功");
+        };
+        let Some(mut out) = spawned.stdout.take() else {
+            unreachable!("Piped 模式必须返回 stdout 读端");
+        };
+        let mut text = String::new();
+        assert!(out.read_to_string(&mut text).is_ok());
+        assert!(spawned.group.wait_timeout(Duration::from_secs(5)).is_ok());
+    }
+}

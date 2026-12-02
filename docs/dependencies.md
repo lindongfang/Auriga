@@ -20,7 +20,7 @@
 | 依赖 | 允许依赖的模块 | 许可证 | 选型定位与强制特性约束 |
 |---|---|---|---|
 | `serde` | `auriga-contract`（及需序列化的后端模块） | MIT OR Apache-2.0 | 关闭默认特性，显式启用 `derive`、`std`；定义跨端唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`），反序列化边界强制执行安全整数与不变量校验。 |
-| `serde_json` | `auriga-contract` / `auriga-host`（测试期）及 JSON-RPC / 传输适配模块 | MIT OR Apache-2.0 | JSON 线上编解码、往返越界拒绝与 `cargo metadata` 依赖方向门禁测试；在 `auriga-contract` 中仅作为 `dev-dependencies`，不进入纯契约运行时依赖图。 |
+| `serde_json` | `auriga-contract`、`auriga-host` 及 JSON-RPC / 传输适配模块 | MIT OR Apache-2.0 | 承载 `auriga-contract` 长度前缀帧同步编解码、往返越界拒绝与 `cargo metadata` 依赖方向门禁测试。 |
 | `ts-rs` | `auriga-contract`（仅 `dev-dependencies`） | MIT | 仅启用 `serde-compat`，以 `cfg_attr(test, ...)` 挂载派生宏，在 `cargo test` 时生成并逐字校验 [contract.ts](../clients/packages/contract-client/src/generated/contract.ts) 防漂移（选用稳定版 `ts-rs` 而非预发布态 `specta` 2.x，且零产品构建依赖）。 |
 | `schemars`（按需） | `auriga-contract`（仅导出工具或 `dev-dependencies`） | MIT | 面向外部独立客户端项目导出标准 JSON Schema 时按需引入，不进入宿主核心运行路径。 |
 
@@ -33,7 +33,8 @@
 | RustCrypto（`p256`、`sha2`、`hkdf`、`chacha20poly1305` / HPKE、`zeroize`） | `auriga-platform`、`auriga-host`、`auriga-remote-gateway` 认证与加密适配层 | Apache-2.0 OR MIT | P-256 设备签名核验、RFC 9180 HPKE 推送摘要端到端加密及密钥内存清零。 |
 | `rustls`、`rcgen` | `auriga-remote-gateway`、`auriga-host`（远程客户端传输） | Apache-2.0 OR ISC OR MIT | 纯 Rust TLS 1.3 协议栈（**显式启用 `ring` provider**）与节点自签名 TLS 凭证生成（配合 SPKI 公钥指纹固定）。 |
 | `tracing`、`tracing-subscriber` | 后端运行时各模块（日志初始化集中于 `auriga-host`） | MIT | 结构化诊断日志与文件轮转；敏感字段必须经专用脱敏包装类型输出。 |
-| `windows-sys` 及 Unix 系统接口库 | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 封装命名管道、UDS 对端凭据、文件独占锁、DPAPI / 密钥环与受管进程组原语。 |
+| `windows-sys` 及 Unix 系统接口库（`libc`） | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 封装命名管道、UDS 对端凭据、文件独占锁、DPAPI / 密钥环与受管进程组原语（`windows-sys` 仅开启所需最小特性集）。 |
+| `getrandom` | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 仅启用 `std` 特性，读取操作系统密码学安全随机熵源生成宿主启动标识。 |
 | `tauri`（v2 核心库） | 仅限 `auriga-host` | Apache-2.0 OR MIT | 跨平台桌面窗口、原生菜单/托盘与 `auriga-blob` 自定义协议宿主容器。 |
 
 ### 2.3 桌面前端与仓库工程工具链
