@@ -1,0 +1,56 @@
+# 客户端协议
+
+本文定义 Auriga 宿主与全部客户端（桌面工作台、`auri` CLI、协议测试客户端、外部移动端与推送中继）之间的公开协议：握手、统一帧层、三类响应式原语、大载荷旁路、零中心推送接口与演进规则。线上数据结构以 [crates/contract](../../crates/contract/Cargo.toml) 为唯一真源，TypeScript 类型由其自动生成；总体结构见 [总体系统架构](overview.md)，安全边界见 [威胁模型](threat-model.md)。
+
+## 1. 连接与握手
+
+本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `control-plane::gateway` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
+
+连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { protocolVersion, productVersion, grantedScope, acceptedFeatures }`；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind` 为对端自报，仅作交叉校验。线上 JSON 格式由 `contract` 单一真源（`serde`）定义，并经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁）。JSON Schema 与仓库内供外部项目在各自 CI 中执行兼容性回归的本地模拟**协议探针宿主**随 Milestone 5（外部移动端与推送中继对接）补齐。
+
+## 2. 统一帧层
+
+（[ADR-0011](decisions.md) 提议中，随 Milestone 1 落地。）
+
+| 方向 | 帧 | 用途 |
+|---|---|---|
+| 客户端 → 宿主 | `Hello` | 首帧版本与能力握手（远程连接附带设备签名断言） |
+| 客户端 → 宿主 | `Command { requestId, … }` | 强类型指令（见第 3 节） |
+| 客户端 → 宿主 | `Subscribe { subscriptionId, target, resumeCursor? }` / `Unsubscribe { subscriptionId }` | 订阅与退订 `Watch` / `CursorStream` |
+| 宿主 → 客户端 | `Welcome` | 握手确认与授予的权限范围 |
+| 宿主 → 客户端 | `CommandResult { requestId, Ok \| Err { category } }` | 与请求一一对应的结果或公开错误分类 |
+| 宿主 → 客户端 | `WatchUpdate` / `StreamDelta` | 状态快照与有序增量 |
+| 宿主 → 客户端 | `StreamReset` / `StreamLagged` | 时间线换代重置；慢连接降级 |
+| 宿主 → 客户端 | `SubscriptionClosed { subscriptionId, reason }` / `Goodbye { reason }` | 关闭单个订阅；带原因断开连接（如设备撤销、宿主停机） |
+
+- 订阅标识由客户端在连接内生成，宿主按连接隔离，一条连接可复用多个订阅。
+- 设备撤销或重新配对时，宿主经连接注册表主动向受影响连接发送 `Goodbye` 并关闭；每个请求前的授权复核保留为第二道防线。
+- 控制权被接管时不断开连接，只更新会话控制状态的 `Watch`，旧持有者的写指令返回 `ControlEpochMismatch`。
+- 帧采用 JSON 文本编码：进程内通道与本机 Owner 通道使用长度前缀分帧，WSS 使用消息边界，三者共用一套编解码。
+
+## 3. 三类响应式原语与大载荷旁路
+
+在通过首帧 **`Hello` 版本与能力握手**后，共享入口统一承载 **3 类标准响应式原语 + 1 条受鉴权大载荷旁路流**：
+
+1. **`Command<Req, Res>`（两级有界幂等强类型指令）**：统一承载对等会话指令与本机宿主管控指令，按 **`(clientId, requestId)` 复合作用域**执行幂等去重并比对请求参数摘要（同键异参返回 `InvalidRequest` 冲突）；指令为强类型判别联合，幂等记录的持久级别由宿主按指令类型静态确定，客户端不在线上声明（见 [ADR-0008](decisions.md)）。为消除 SQLite 单写锁争用实行两级存储：涉及 `control.db` 持久状态或向 Harness 派发外部副作用的指令，与业务变更在**同一个 `control.db` 事务**内原子写入幂等记录并按滑动窗口（如 24 小时或单客户端有界条数）自动清理；权威仅在 `SessionActor` 运行期内存且重启归零的瞬态协调指令（如 `controlEpoch` 接管/释放、临时槽位释放），在内存有界环形表（Bounded LRU）内去重，不触碰 `control.db` 写锁。宿主管控指令强制校验本机管理凭证（`LocalOwner` 与 `LocalAdmin` 均持有）；会话写入、权限审批与控制权接管只对 `LocalOwner` 与 `RemoteClient` 开放，`LocalAdmin` 一律拒绝；所有命令在 `RemoteNotifier` 范围下全部拒绝。
+2. **`Watch<State>`（状态快照覆盖流）**：承载容量水位、可信设备清单、待审批配对请求（仅本机 `LocalOwner` / `LocalAdmin` 范围开放）、工作区/配置目录、单主会话 `SessionControlSnapshot`（`controlEpoch`）以及面向 `RemoteNotifier` 按中继作用域过滤、定长填充且 HPKE 端到端加密的 **`AttentionDigest`**（含外层 `urgency` 投递提示）。订阅即获最新完整状态，中间旧态自动覆盖。
+3. **`CursorStream<Delta>`（带游标续接、跨交错帧索引合并与有界降级的有序增量流）**：专用于对话时间线与子 Agent 步骤流（`RemoteNotifier` 无权订阅），支持携带 `(generation, lastEventSeq)` 水位续接与换代重置通知。所有连接统一采用自适应背压：无积压时直推；出现积压时，单连接待发缓冲通过“有序队列 + `anchorSeq` 槽位索引”**跨主子交错帧 O(1) 原位合并**仍在待发窗口内的同一锚点增量（文本流执行 **`Append` 拼接**，工具/运行状态执行 **`Replace` 覆盖**；窗口内出现过 `Replace` 的合并帧保持 `Replace` 下发，避免客户端把完整状态再次追加；并将合并槽位移至待发队尾、更新为最新 `eventSeq` 以严格保持线上序号单调递增，线上 `eventSeq` 因此**不保证连续**）。时间线换代时丢弃旧代待发帧并向调用方返回显式换代重置信号，由流层先下发重置通知。单流待发缓冲设置字节硬上限（如 `4 MiB`）：仅当已有积压且总量触顶时判定为慢连接（空闲连接上的单个超限帧照常下发，超大载荷应由上游改走 `Blob` 旁路），立即清空该连接积压缓冲并下发 `StreamLagged { generation, watermark }` 控制帧引导客户端分页补齐重续，绝不反压阻塞 `SessionActor` 或无限膨胀内存。
+4. **大体积 `Blob` 零拷贝旁路流**：图片附件、大型工具输出与长文件 Diff 仅在时间线传递元数据与摘要引用；桌面端通过 `HostPlatformPort` 构造平台匹配的 `auriga-blob` 只读协议 URL 流式读取（宿主处理器强制校验请求 `Origin` 精确等于桌面主窗口 Origin，固定返回 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-site`，非安全位图一律以 `text/plain` 或 `application/octet-stream` 返回；附着模式下走本机只读文件直读或独立旁路短连接，不阻塞主控制管道；远程节点的 `Blob` 由桌面 Rust 侧经 `/blobs` 拉取后同样经 `auriga-blob` 提供），外部原生客户端直接在 `GET /api/access/v1/blobs/<blob-id>`（支持 HTTP `Range`）请求头携带**现有设备 JWS 签名认证头**流式拉取（随设备撤销即时失效，无需额外短期签名 URL 机制）。
+
+## 4. 零中心依赖推送接口
+
+中继作用域隔离 + HPKE 定长填充加密 + 投递紧急度：
+
+- 宿主保持“不主动外连中心服务器、不存储 APNs/FCM 平台推送令牌”；
+- 外部推送中继通过标准设备配对流程（声明客户端类型为 `notifier`，经本机 Owner 指纹审批）获取受限范围 **`AccessScope::RemoteNotifier`**，`ConnectionGrant` 在编译期枚举结构上物理不含会话读令牌，仅允许订阅 **`Watch<AttentionDigest>`**；
+- 移动端配对时额外登记独立的通知加密公钥、绑定所属 `notifier` 并生成独立于真实 `deviceId` 的随机不透明路由标识 `pushTargetId`（撤销移动设备时同事务级联擦除通知公钥并停发摘要）。每个 `RemoteNotifier` 仅能观测显式委托给它的目标条目信封 `{ pushTargetId, notificationId, urgency: "alert" | "silent", ciphertext }`：外层仅暴露不透明路由标识、去重标识与投递紧急度（新增待批或异常中断标 `alert` 响铃弹窗，桌面端已处理完毕需撤回先前未读提醒时标 `silent` 静默消角标，本身无需提醒时直接静默抑制不下发网络帧，防止电脑操作导致手机误震动或向中继泄漏活跃节拍）；内层摘要（仅含待批计数与不透明标识、运行终态、控制权接管事件，**严禁含提示词、参数、路径或正文**）统一填充（Padding）至固定块长度（如 `256B`）消除密文长度侧信道，采用标准 **HPKE（RFC 9180）** 加密并将 `(nodeId, pushTargetId, revision, urgency)` 绑定为关联认证数据（AAD）防止中继篡改紧急度或重放旧密文。客户端点开提醒后，必须经正常 `RemoteClient` 协议连接宿主获取权威状态方可执行审批。
+
+## 5. 演进规则
+
+（见 [ADR-0007](decisions.md)。）
+
+- 第一个正式版本发布前，协议可以自由修改，`PROTOCOL_VERSION` 保持 1。
+- 发布后只做加法：新增字段可选且有默认值；不删除、不改名、不改类型、不改含义；新消息类型与新能力经 `features` 协商，对方未声明支持就不发送。
+- 接收方忽略未知字段；线上枚举为未知值提供兜底分支，安全相关枚举一律失败关闭。
+- 主版本保持严格相等，确需破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
+- CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息；Milestone 5 接入外部移动端时重新评估是否需要版本区间协商。

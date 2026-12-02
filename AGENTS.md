@@ -13,7 +13,7 @@
 ## 2. 开始工作与设计依据
 
 - 修改前检查 Git 状态、实际文件、相关代码和测试，识别并保护用户尚未提交的修改。
-- 总体系统方向、三平台宿主边界与对外客户端协议见 [Auriga 总体系统架构](docs/architecture/overview.md)，桌面前端两包结构与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)，能力归属与里程碑排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)，已确认的架构决策见 [架构决策记录](docs/architecture/decisions.md)（新的架构级决策先在此登记）；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
+- 总体系统方向见 [Auriga 总体系统架构](docs/architecture/overview.md)（专题细则见 [平台原语](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[威胁模型](docs/architecture/threat-model.md)、[运行与质量约定](docs/architecture/operations-and-quality.md)），桌面前端两包结构与跨 WebView 样式规范见 [桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)，能力归属与里程碑排期见 [能力地图与同步路线图](docs/architecture/capability-map.md)，架构决策见 [架构决策记录](docs/architecture/decisions.md)（新的架构级决策先在此登记）；已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（及活动变更的增量规格）为权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
 - 用户已明确确认的任务要求优先。文档之间出现冲突时，先查明各自负责的范围和明确的取代关系；无法判断时指出具体冲突，不自行混合两种语义。
 - 产品行为、安全边界或数据权威需要改变时，明确说明影响并请求确认。已获授权范围内的实现细节自主决定，不反复请求许可。
 - 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前跨平台（Windows / macOS / Linux）Rust 7-Crate 目标工作区与精简两包桌面前端架构审查模块边界、事务归属、平台抽象、依赖、安全与测试，不得将旧 Windows 单包强耦合、异步查库路由竞态或内置同源网页假设原样带入。

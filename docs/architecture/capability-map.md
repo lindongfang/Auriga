@@ -44,17 +44,17 @@ flowchart TD
 - **范围**（只做闭环必需的部分）：
   1. 新建 `crates/platform`（达成 7-Crate 工作区并在依赖方向门禁中登记）：应用数据/标准缓存目录解析（含 macOS 排除备份标记）、`try_lock_exclusive` 数据目录锁、短路径本机 Owner 通道与对端操作系统用户核验（产出 `trust::LocalPeerEvidence`）、对端进程标识与受管进程树查询（拒绝 Harness 进程树发起的连接，见 [ADR-0005](decisions.md)）、受管子进程组回收（Windows Job Object / Unix 进程组组长守卫 + Linux `PR_SET_PDEATHSIG`）、以操作系统随机源生成宿主启动标识；接入 `cargo-deny` 许可证与漏洞审计；
   2. `harness-driver` 移除对 `contract` 的过渡依赖，实现 Codex 所需的 ACP v1/v2 最高共同版本协商、会话创建、提示、流式更新与取消，保留原始 JSON 与未知扩展字段；拉起 Harness 时清除指向本机 Owner 通道的环境变量；
-  3. `control-plane` 落地监督者与单个根会话 `SessionActor`（数据结构不得排斥后续子 Agent 共驻）、`TrustGate::admit_local` 接入平台证据并区分 `LocalOwner` / `LocalAdmin`（`contract` 同步新增 `LocalAdmin`；Milestone 3 前本机 Owner 通道只授予 `LocalAdmin`）、共享通信入口的 `CursorStream` 下发（复用 `IndexedStreamCoalescer`）与续接；
+  3. `control-plane` 移除对 `harness-driver` 的过渡依赖，按 `gateway → 应用服务 → 领域 → 端口` 单向分层并建立源码门禁（见 [ADR-0013](decisions.md)），落地 `HarnessPort` / `ControlStore` 端口、监督者与单个根会话 `SessionActor`（数据结构不得排斥后续子 Agent 共驻）、`TrustGate::admit_local` 接入平台证据并区分 `LocalOwner` / `LocalAdmin`（`contract` 同步新增 `LocalAdmin`；Milestone 3 前本机 Owner 通道只授予 `LocalAdmin`）、共享通信入口的 `CursorStream` 下发（复用 `IndexedStreamCoalescer`）与续接；
   4. `transcript.db` 建立会话水位、`active_dirty_sessions` 脏表与批量合并写队列，并由 `host` 适配为 `control_plane::snapshot::SnapshotRecoverySource`；
-  5. `host` 交付 `auri daemon start | status | stop`（不含会话命令），按确定性顺序停机；建立协议测试客户端（测试支撑代码，不新增工作区成员，不随发行版分发）；
-  6. `contract` 落地统一帧层（设计在本阶段定案）、强类型指令（宿主按指令类型决定幂等持久级别，见 [ADR-0008](decisions.md)），以及未知枚举值兜底与旧版本线上消息样本测试（见 [ADR-0007](decisions.md)）。
+  5. `host` 引入 `tokio` 结构化任务树（见 [ADR-0012](decisions.md)）与 `tracing` 脱敏日志（见 [ADR-0015](decisions.md)），交付 `auri daemon start | status | stop` 与 `auri doctor`（不含会话命令），按确定性顺序停机；建立协议测试客户端（测试支撑代码，不新增工作区成员，不随发行版分发）；
+  6. `contract` 落地统一帧层（见 [ADR-0011](decisions.md) 与 [客户端协议](protocol.md)）、强类型指令（宿主按指令类型决定幂等持久级别，见 [ADR-0008](decisions.md)），以及未知枚举值兜底与旧版本线上消息样本测试（见 [ADR-0007](decisions.md)）。
 - **判据**：三平台 CI 全绿；三平台真实 Codex 会话经协议测试客户端流式输出；`auri daemon stop` 后受管进程组归零；强杀宿主再启动时脏会话分配新代际、干净会话续接；本机通道拒绝其他操作系统用户与 Harness 进程树发起的连接，且只授予 `LocalAdmin`；深层路径下短路径 UDS 可启动；无图形界面的 Linux 环境可运行无头宿主。
 - **编码前必须在本阶段变更设计中定案**：
-  1. **Harness 进程与连接复用粒度**（最先定案）：每个主会话独占进程组，还是按启动配置与接入来源复用 ACP 连接承载多会话；它决定 `SessionActor` 与容量模型。
+  1. **Harness 进程与连接复用粒度**（最先定案）：连接 Actor 与 `SessionActor` 分离（见 [ADR-0013](decisions.md)），定案首版采用 1:1 独占进程组还是按启动配置与接入来源 1:N 复用 ACP 连接。
   2. **续传数据源**：每个 `SessionActor` 维护有界内存回放环（按条数与字节双上限），续传与 `StreamLagged` 恢复优先读回放环，覆盖不到时再读 `transcript.db`，必要时先强制刷盘到请求水位，保证读到刚写入的数据。
-  3. **`control.db` 写入模型**：单个专用写线程批量提交（group commit），`SessionActor` 经有界通道提交写请求并等待提交确认；持久级幂等记录与业务变更在同一事务内写入；宿主运行期间以独占方式打开 `control.db`（见 ADR-0005）。
+  3. **`control.db` 写入与迁移模型**：经 `ControlStore` 端口访问单个专用写线程批量提交（group commit），`SessionActor` 以异步消息回执接收提交结果而不阻塞热路径（见 [ADR-0012](decisions.md)）；持久级幂等记录与业务变更在同一事务内写入；宿主运行期间以独占方式打开 `control.db`（见 [ADR-0005](decisions.md)），并预留只前进版本化迁移入口（见 [运行与质量约定](operations-and-quality.md)）。
   4. **展示快照库合并落盘窗口与空间回收**：批量合并写窗口（如 250ms）与有界队列上限、增量 vacuum 策略、超阈值 `Blob` 存放与淘汰呈现。
-  5. **威胁模型**：建立威胁模型文档，覆盖 ADR-0005 列出的 Harness 自我授权路径、各项防线的落地里程碑与已知局限。
+  5. **安全与质量门禁对齐**：对照 [威胁模型与安全边界](threat-model.md) 与 [运行与质量约定](operations-and-quality.md) 落实本阶段防线、日志脱敏断言与初始性能指标测量。
 
 ### 并行验证：三平台 Tauri v2 最小宿主原型与桌面拓扑选型
 - **范围**：在独立验证分支于 Windows（`WebView2`）、macOS（`WKWebView`）、Linux（`WebKitGTK`）搭建最小 Tauri v2 宿主原型：系统托盘（含 Linux 无托盘环境检测与回退交互）、关窗 `destroy()`、强制 `Origin` 核验与 `nosniff` 响应头的平台差异化 `auriga-blob` 自定义协议流式响应（含附着模式只读文件直读/专用旁路连接验证，确保不阻塞控制流管道），以及进程内双工通道与本机 Owner 通道共用同一套帧编解码链路。验证代码不直接合入 `main`，实测结论回写 Milestone 3 设计。
@@ -63,7 +63,7 @@ flowchart TD
 
 ### Milestone 2：完整本机控制面
 - **范围**：
-  1. `control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、容量与空闲回收、共享输入队列、严格权限审批、多客户端连接间的 `controlEpoch` 顶号接管（以协议测试客户端的多个连接验证）、`(clientId, requestId)` 两级有界幂等、显式外部会话纳管、三态删除、最小审计（审批裁决记录来源通道、本机对端程序或远程设备，见 ADR-0005）与一致性备份恢复（`auri backup` 恢复需交互式终端确认）；
+  1. `control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、连接注册表（为 Milestone 4 撤销主动踢出打底，见 [ADR-0011](decisions.md)）、容量与空闲回收、共享输入队列、严格权限审批、多客户端连接间的 `controlEpoch` 顶号接管（以协议测试客户端的多个连接验证）、`(clientId, requestId)` 两级有界幂等、显式外部会话纳管、三态删除、最小审计（审批裁决记录来源通道、本机对端程序或远程设备，见 ADR-0005）与一致性备份恢复（`auri backup` 恢复需交互式终端确认）；
   2. `transcript`：`session_subagents` 侧表、轮次分页、`Blob` 缓存与滑动淘汰；
   3. `harness-driver`：Pi 兼容与子 Agent 相关 ACP 能力。
 - **判据**：三平台通过协议测试客户端完成真实 Codex / Pi 主子会话闭环（含 `0ms` 连发子会话审批不丢单）、多子 Agent 交错输出索引合并与 `StreamLagged` 恢复、两级幂等清理、审批来源审计及 `auri backup` 备份恢复（含非交互环境拒绝恢复）端到端验证。

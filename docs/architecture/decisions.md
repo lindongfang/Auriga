@@ -126,3 +126,70 @@
   - 桌面启动流程新增分支：读取桌面偏好，纯远程模式跳过 `host.lock` 抢锁。
   - 桌面设备密钥、远程节点列表等客户端配置独立于 `control.db` 存放（客户端配置文件加系统密钥环），使纯远程模式不依赖本机节点。
   - 随 Milestone 4 落地（依赖远程客户端传输）；首次启动的默认模式在 Milestone 3 / 4 设计中确定。
+
+## ADR-0011 统一线上帧层与连接生命周期
+
+- **状态**：提议（2026-12-02）
+- **背景**：`contract` 目前只有 `HelloFrame`、`CommandEnvelope`、`WatchFrame`、`CursorStreamFrame` 这些零件：没有顶层判别联合，单条连接无法区分帧类型；没有与 `requestId` 关联的响应和错误帧；没有订阅标识与退订；Rust 侧已有的换代重置信号（`CoalesceOutcome::GenerationReset`）在线上没有对应帧；也无法表达断开原因。设备撤销只在下一次请求时复核，长订阅会继续收到推送。三种传输与桌面多节点（ADR-0006）都依赖这一层。
+- **决策**：
+  1. `contract` 定义两个带 `type` 判别字段的联合，三种传输只负责搬运，不感知业务：
+     - `ClientFrame`：`Hello` | `Command { requestId, … }` | `Subscribe { subscriptionId, target, resumeCursor? }` | `Unsubscribe { subscriptionId }`；
+     - `ServerFrame`：`Welcome` | `CommandResult { requestId, Ok | Err { category } }` | `WatchUpdate { subscriptionId, revision, state }` | `StreamDelta { subscriptionId, … }` | `StreamReset { subscriptionId, generation }` | `StreamLagged { subscriptionId, … }` | `SubscriptionClosed { subscriptionId, reason }` | `Goodbye { reason }`。
+  2. 订阅标识由客户端在连接内生成，宿主按连接隔离；一条连接可以复用多个订阅。
+  3. 断开原因是闭合枚举（如设备撤销、重新配对使授权失效、宿主停机、协议不兼容、未授权），并按 ADR-0007 为未知值提供兜底。
+  4. 撤销主动断开：`control-plane::gateway` 维护以设备标识为键的连接注册表；`TrustGate` 撤销设备或重新配对时发布认证代际变更，持有旧授权的连接发送 `Goodbye` 后关闭。每个请求前的 `is_grant_current` 复核保留为第二道防线。
+  5. 控制权被接管时不断开连接，只更新会话控制状态的 `Watch`，旧持有者的写指令返回 `ControlEpochMismatch`。
+  6. 帧采用 JSON 文本编码：进程内通道与本机 Owner 通道使用长度前缀分帧，WSS 使用消息边界；三者共用一套编解码。
+- **影响**：
+  - 前端 `SessionTransportPort` 改为基于帧联合实现；帧层与 ADR-0007 的未知值兜底、旧消息样本测试一起在 Milestone 1 落地。
+  - 连接注册表在 Milestone 2 用于本机多客户端，在 Milestone 4 接入设备撤销。
+  - 远程首帧的认证细节（挑战-响应或 TLS 通道绑定）在 Milestone 4 设计中定案，可能调整 `Hello` 的远程字段。
+
+## ADR-0012 异步运行时与任务所有权
+
+- **状态**：提议（2026-12-02）
+- **背景**：工作区尚未选定异步运行时；总体架构写明了停机顺序，但没有规定靠什么机制保证。整棵主子会话树共用一个 `SessionActor`，它一旦阻塞，整棵树的输出都会冻结。
+- **决策**：
+  1. 采用 `tokio` 多线程运行时（Tauri v2 本身基于 `tokio`），桌面与无头宿主共用。
+  2. 两个 SQLite 库各由一个专用系统线程独占写入，经有界通道接收请求；异步任务中不直接执行阻塞 I/O。
+  3. 长生命周期任务组成一棵所有权树：每个任务有唯一父级，父级持有子级的取消令牌与 `JoinSet`。宿主根任务下分为连接受理、会话监督（`SessionActor` → Harness 连接）与存储写线程三支。停机按总体架构规定的顺序逐层取消并等待退出，超时后记录未退出任务并强制回收受管进程组。
+  4. `SessionActor` 不在热路径上同步等待存储：需要 `control.db` 确认的指令进入“待提交”状态，提交结果作为消息回到 Actor；事件接收、定序与下发不因提交而停顿。
+  5. Actor 邮箱与连接发送缓冲一律有界；慢连接按 `StreamLagged` 降级，不反压 `SessionActor`。
+  6. 不跨 `await` 持有 `std::sync` 锁；`TrustGate` 这类短临界区可以继续使用标准库锁。
+- **影响**：Milestone 1 引入 `tokio` 与 `tokio-util`（取消令牌），按依赖准入规则登记；能力地图中“`SessionActor` 等待提交确认”改为以消息回执方式等待。
+
+## ADR-0013 Harness 与存储端口化，控制面内部单向分层
+
+- **状态**：提议（2026-12-02）
+- **背景**：`control-plane` 在 `Cargo.toml` 中直接依赖 `harness-driver`（代码中实际尚未使用），而 `transcript` 是经端口注入的，两边做法不一致；没有可替换的假 Harness，就无法确定性地测试“连发子会话审批不丢单”“异常中断不重发”这类时序不变量。`control-plane` 同时承载准入、会话、运维、协议入口与 `control.db`，职责持续增长。
+- **决策**：
+  1. `control-plane` 定义 `HarnessPort`（启动连接、创建 / 恢复会话、提示、取消、事件流、权限请求与应答），由 `host` 以 `harness-driver` 适配注入；`control-plane` 移除对 `harness-driver` 的依赖，测试使用确定性的假 Harness。
+  2. 进程连接与会话分为两类 Actor：Harness 连接 Actor 拥有受管进程组与 ACP JSON-RPC 多路复用，可承载一个或多个会话；`SessionActor` 只负责定序、控制权、队列与审批。“进程与连接复用粒度”（Milestone 1 定案）只影响装配方式。
+  3. `control.db` 经 `ControlStore` 端口访问（单写线程加类型化事务），领域代码不直接写 SQL；单元测试使用内存实现。
+  4. `control-plane` 内部单向分层：协议入口（`gateway`）→ 应用服务（用例编排）→ 领域（`trust` / `session_hub` / `ops`）→ 端口（`ControlStore` / `SnapshotRecoverySource` / `HarnessPort`），下层不得引用上层；随 Milestone 1 模块落地建立源码静态门禁。
+  5. `IndexedStreamCoalescer`、`SessionEventSequencer` 等纯算法组件保持零 I/O，以属性测试守护关键不变量（如 `eventSeq` 严格递增、`Replace` 之后的合并帧保持 `Replace`）。
+- **影响**：依赖方向门禁调整为 `control-plane` 只依赖 `contract`，`harness-driver` 只被 `host` 依赖；总体架构的模块图与表格同步修改。
+
+## ADR-0014 数据结构迁移策略
+
+- **状态**：提议（2026-12-02）
+- **背景**：用户升级 Auriga 后，`control.db`、`transcript.db` 与配置文件的结构可能变化；总体架构中还没有升级与回退规则。
+- **决策**：
+  1. 第一个正式版本发布前，数据结构可以直接修改，开发数据允许重置；发布后必须提供迁移。
+  2. `control.db`：内置只前进的版本化迁移（以 `PRAGMA user_version` 记录版本）。启动时先用 SQLite 在线备份接口生成迁移前备份，再在单个事务内执行迁移；迁移失败则回滚并保留备份，拒绝启动。数据库版本高于程序支持的版本（即降级运行）时拒绝启动，不触碰数据。
+  3. `transcript.db` 是可重建缓存：结构不兼容时直接重建，所有会话按既有恢复规则分配新代际。
+  4. `auriga.toml` 与桌面客户端配置携带 `schema_version`，未知配置项保留并给出警告，不静默丢弃。
+  5. 发布后，CI 以各历史版本的数据库样本验证迁移。
+- **影响**：细则见 [运行与质量约定](operations-and-quality.md)；`control.db` 写入模型（Milestone 1）需预留迁移入口。
+
+## ADR-0015 日志、诊断与脱敏
+
+- **状态**：提议（2026-12-02）
+- **背景**：AGENTS.md 要求密钥、凭据与敏感正文不得进入日志、错误、通知摘要或测试快照，但目前没有日志设计；`auri doctor` 也需要可依赖的诊断数据。
+- **决策**：
+  1. 使用 `tracing` 输出结构化日志，按平台写入标准日志目录并按大小与天数轮转；无头模式同时输出到标准错误。
+  2. 敏感值用专用包装类型承载（`Debug` / `Display` 一律输出占位符），覆盖私钥、设备签名断言、能力令牌与配对码；提示词、工具参数与输出、文件路径默认不进入任何级别的日志，调试级正文日志需要用户显式开启并在界面上持续提示。
+  3. 日志只用于运维排障，不是事实权威；审批、配对等关键动作以 `control.db` 最小审计为准。
+  4. `auri doctor` 汇总版本、平台、目录、锁状态、密钥环可用性与降级标记，可导出不含正文的诊断包。
+  5. 测试快照与诊断包纳入脱敏断言：已知敏感样本出现即测试失败。
+- **影响**：细则见 [运行与质量约定](operations-and-quality.md)；Milestone 1 引入 `tracing` 系列依赖并登记。
