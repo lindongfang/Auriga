@@ -1,12 +1,12 @@
 # 架构决策记录（ADR）
 
-本文按时间顺序记录 Auriga 已确认的架构决策。每条记录说明背景、决策、影响与状态；产品行为规则仍以 `openspec/specs/` 为权威，总体结构见 [总体系统架构](overview.md)，排期见 [能力地图与同步路线图](capability-map.md)。
+本文按时间顺序记录 Auriga 已确认的架构决策。每条记录说明背景、决策、影响与状态；产品行为规则仍以 `openspec/specs/` 为权威，总体结构见 [总体系统架构](overview.md)，分阶段排期见 [演进路线图](../roadmap.md)。
 
 约定：
 
 - 新的架构级决策（模块边界、数据权威、协议语义、安全边界、里程碑顺序）先在此登记，再修改对应架构文档；实现细节放在对应 OpenSpec 变更的设计文档中。
-- 状态取值：`提议`、`已采纳`、`已实现`、`已取代（由 ADR-xxxx 取代）`。
-- 已有记录不改写结论；决策变化时新增记录并把旧记录标为已取代。
+- 状态取值：`提议`、`已采纳`、`部分实现`、`已实现`、`已取代（由 ADR-xxxx 取代）`。
+- 已有记录不改写历史背景与原决策正文；若后续决策仅调整局部条款，新增 ADR 并在原记录顶部追加 `- **修订**：...` 指向新记录；完全推翻时将原记录状态标为已取代。
 
 ## ADR-0001 远程权限范围以信任账本为准，准入统一经 `TrustGate`
 
@@ -32,7 +32,7 @@
 
 ## ADR-0004 `auri` CLI 只做管理与应急，支持无图形界面服务器部署
 
-- **状态**：已采纳（2026-12-02）
+- **状态**：部分实现（2026-12-02）
 - **背景**：原设计把 `auri` CLI 同时当作会话客户端：Milestone 1 以“CLI 单会话闭环”验收，Milestone 2 / 3 以 CLI 完成子会话审批和控制权顶号接管。本机 Owner 通道只按操作系统用户授予完整权限，而受管 Harness 与用户属于同一操作系统用户，可以经该通道（或直接执行 `auri`）批准自己的权限请求。同时，产品需要支持没有图形界面的服务器部署。
 - **决策**：
   1. 支持无图形界面服务器部署：宿主以 `auri daemon` 无头运行，会话交互由已配对的远程客户端完成（Milestone 4）。
@@ -41,7 +41,7 @@
   4. Milestone 1 / 2 的会话验收改用**协议测试客户端**：在测试进程内装配宿主，经进程内双工通道接入（与本机 Owner 通道共用帧编解码）；它只是测试支撑代码，不新增工作区成员，不随发行版分发。本机 Owner 通道本身以 `LocalAdmin` 管理命令验收。
   5. 修订 ADR-0002：纵向切片顺序不变，Milestone 1 / 2 的验收客户端由 CLI 改为协议测试客户端。
 - **影响**：
-  - `contract` 的 `AccessScope` 与 `control-plane::trust::TrustGate::admit_local` 需新增并区分 `LocalAdmin`，随 Milestone 1 落地；Stage 0 现有代码尚未改动。
+  - `contract` 的 `AccessScope::LocalAdmin`、`LocalAdminToken` 与 `control-plane::trust::TrustGate::admit_local` 双档准入已在 Stage 0 骨架落地；真实本机通道对端凭据采集随 Milestone 1 `platform` 接入。
   - 路线图中“CLI 会话 / CLI 审批 / 桌面与 CLI 顶号接管”判据改为协议测试客户端。
   - Milestone 4 之前，无头服务器上没有会话客户端，只能管理宿主。
   - 未决：桌面工作台是否需要作为远程客户端连接无头服务器（目前远程接入只面向外部原生客户端），在 Milestone 4 设计前确认。（已由 ADR-0006 确认：需要。）
@@ -63,7 +63,7 @@
   - 实施节奏：第 1、5 项与第 6 项的独占打开随 Milestone 1 落地（`platform` 提供对端进程标识与受管进程树查询）；第 7 项与第 3 项中的恢复备份确认随 Milestone 2；第 2 项随 Milestone 3；第 3 项其余部分、第 4 项与第 6 项的账本签名随 Milestone 4。
   - Milestone 3 之前，本机 Owner 通道只授予 `LocalAdmin`。
   - 桌面拓扑选型需评估附着模式下第 2 项的可行性，不可行时倾向进程内宿主模式。
-  - 威胁模型文档在 Milestone 1 设计中建立，覆盖本记录列出的攻击路径与已知局限。
+  - 威胁模型文档见 [安全与威胁模型](security.md)，覆盖本记录列出的攻击路径与已知局限。
   - 已知局限：本方案防范的是顺手越权和提示词注入诱导的越权，不能抵御专门针对 Auriga 的同用户恶意程序；Linux 无安全硬件或使用 `0600` 密钥文件降级时，第 4、6 项的保护随之减弱。
 
 ## ADR-0006 桌面工作台同时作为多节点远程客户端
@@ -102,7 +102,7 @@
 
 ## ADR-0008 命令幂等持久级别由宿主决定，命令改为强类型
 
-- **状态**：已采纳（2026-12-02）
+- **状态**：部分实现（2026-12-02）
 - **背景**：原 `CommandEnvelope` 含客户端填写的 `durability` 字段。客户端可以把有外部副作用的命令降级为“重启即遗忘”的内存去重，宿主重启后若客户端重发，可能重复派发给 Harness。`action` 是字符串，TypeScript 的 `sendCommand<TReq, TRes>` 由调用方自选泛型，契约生成带来的类型保证因此落空。
 - **决策**：
   1. 删除线上 `durability` 字段；`CommandDurability` 移入 `control-plane::ops` 作为宿主内部类型，由宿主按指令类型静态确定。
@@ -130,7 +130,7 @@
 
 ## ADR-0011 统一线上帧层与连接生命周期
 
-- **状态**：已采纳（2026-12-02）
+- **状态**：部分实现（2026-12-02）
 - **修订**：第 6 项关于 `ControlEpochMismatch` 与控制权接管 `Watch` 的决策由 ADR-0017 取消。
 - **背景**：`contract` 目前只有 `HelloFrame`、`CommandEnvelope`、`WatchFrame`、`CursorStreamFrame` 这些零件：没有顶层判别联合，单条连接无法区分帧类型；没有与 `requestId` 关联的响应和错误帧；没有订阅标识与退订；Rust 侧已有的换代重置信号（`CoalesceOutcome::GenerationReset`）在线上没有对应帧；`WelcomeFrame` 缺少宿主权威 `nodeId`；也缺少断开原因、上行防撑爆上限与休眠唤醒后的死连接探测。设备撤销只在下一次请求时复核，长订阅会继续收到推送。三种传输与桌面多节点（ADR-0006）都依赖这一层。
 - **决策**：
@@ -142,10 +142,10 @@
   4. 断开原因是闭合枚举（如设备撤销、重新配对使授权失效、宿主停机、协议不兼容、未授权），并按 ADR-0007 为未知值提供兜底。
   5. 撤销主动断开：`control-plane::gateway` 维护以设备标识为键的连接注册表；`TrustGate` 撤销设备或重新配对时发布认证代际变更，持有旧授权的连接发送 `Goodbye` 后关闭。每个请求前的 `is_grant_current` 复核保留为第二道防线。
   6. 控制权被接管时不断开连接，只更新会话控制状态的 `Watch`，旧持有者的写指令返回 `ControlEpochMismatch`。
-  7. 帧采用 JSON 文本编码：进程内通道与本机 Owner 通道使用长度前缀分帧，WSS 使用消息边界；三者共用一套编解码。上行强制执行防撑爆硬边界：控制通道单帧最大字节硬上限（如 `256 KiB`，大体积附件一律改走 `Blob` 上行旁路）、未完成握手超时（如 `5s`）以及单连接最大并发订阅与在途命令数上限。
+  7. 帧采用 JSON 文本编码：进程内通道与本机 Owner 通道使用长度前缀分帧，WSS 使用消息边界；三者共用一套编解码。上行强制执行防撑爆硬边界：控制通道单帧最大字节硬上限（`256 KiB`，大体积附件一律改走 `Blob` 上行旁路）、未完成握手超时（`5s`）以及单连接最大并发订阅与在途命令数上限。
   8. 远程连接启用心跳保活；桌面客户端监听操作系统休眠唤醒与网络切换事件，唤醒后立即探测并在半开死连接时重连。
 - **影响**：
-  - `WelcomeFrame.nodeId` 已在 `contract` 骨架先行补齐；完整帧联合与 ADR-0007 的未知值兜底、旧消息样本测试在 Milestone 1 落地。
+  - `WelcomeFrame.nodeId` 与 `MAX_CONTROL_FRAME_BYTES` 已在 `contract` 骨架先行补齐；完整帧联合与 ADR-0007 的未知值兜底、旧消息样本测试在 Milestone 1 落地。
   - 连接注册表在 Milestone 2 用于本机多客户端，在 Milestone 4 接入设备撤销。
   - 远程首帧的认证细节（挑战-响应或 TLS 通道绑定）在 Milestone 4 设计中定案，可能调整 `Hello` 的远程字段。
 
@@ -164,7 +164,7 @@
 
 ## ADR-0013 Harness 与存储端口化，控制面内部单向分层
 
-- **状态**：已采纳（2026-12-02）
+- **状态**：部分实现（2026-12-02）
 - **修订**：默认进程装配粒度与自动派发扩展边界由 ADR-0017 定案（保持连接 Actor 与 `SessionActor` 分离，默认按 1 主会话 : 1 受管进程组装配）。
 - **背景**：`control-plane` 原先直接依赖 `harness-driver`，而 `transcript` 是经端口注入的，两边做法不一致；没有可替换的假 Harness，就无法确定性地测试“连发子会话审批不丢单”“异常中断不重发”这类时序不变量。`control-plane` 同时承载准入、会话、运维、协议入口与 `control.db`，职责持续增长。
 - **决策**：
@@ -186,7 +186,7 @@
   3. `transcript.db` 是可重建缓存：结构不兼容时直接重建，所有会话按既有恢复规则分配新代际。
   4. `auriga.toml` 与桌面客户端配置携带 `schema_version`，未知配置项保留并给出警告，不静默丢弃。
   5. 发布后，CI 以各历史版本的数据库样本验证迁移。
-- **影响**：细则见 [运行与质量约定](operations-and-quality.md)；`control.db` 写入模型（Milestone 1）需预留迁移入口。
+- **影响**：细则见 [运行与质量基线](operations.md)；`control.db` 写入模型（Milestone 1）需预留迁移入口。
 
 ## ADR-0015 日志、诊断与脱敏
 
@@ -198,7 +198,7 @@
   3. 日志只用于运维排障，不是事实权威；审批、配对等关键动作以 `control.db` 最小审计为准。
   4. `auri doctor` 汇总版本、平台、目录、锁状态、密钥环可用性与降级标记，可导出不含正文的诊断包。
   5. 测试快照与诊断包纳入脱敏断言：已知敏感样本出现即测试失败。
-- **影响**：细则见 [运行与质量约定](operations-and-quality.md)；Milestone 1 引入 `tracing` 系列依赖并登记。
+- **影响**：细则见 [运行与质量基线](operations.md)；Milestone 1 引入 `tracing` 系列依赖并登记。
 
 ## ADR-0016 跨机或密钥丢失后的备份恢复身份语义
 
@@ -213,7 +213,7 @@
 
 ## ADR-0017 会话生命周期、本地存储与跨端并发控制精简
 
-- **状态**：已采纳（2026-12-02）
+- **状态**：部分实现（2026-12-02）
 - **背景**：对照同类 Agent 控制面实践（T3 Code、Paseo）与个人单节点定位审视既有设计，发现多处源自 `v2` 的冗余复杂度与潜在踩坑点：
   1. 将 `transcript.db` 置于系统临时缓存目录并执行 30 天 / 10 GiB 自动淘汰，会导致不支持标准重放的 Harness 历史对话永久丢失，也会破坏支持重放会话的首屏秒开；而经内存窗口合并落盘后，结构化文本历史实际体积很小。
   2. 预设 50 个活跃主会话名额配额表、容量水位推送与容量管理向导，将简单的“空闲进程休眠”过度复杂化；同时过短的空闲回收会打断有状态 MCP 连接，而缺乏分级回收又会在未来自动派发短任务时堆积闲置进程。
@@ -226,11 +226,11 @@
      - 保持 ADR-0013 连接 Actor 与 `SessionActor` 解耦，默认按 **1 个活跃根主会话树 : 1 个受管进程组（1:1）** 装配，确保 Windows Job Object / Unix `-pgid` 强杀隔离不误伤其他任务；
      - 取消“50 个活跃主会话名额上限”、`CapacityExhausted` 错误与容量管理界面；查看历史只读 `transcript.db`，绝不唤醒底层进程；
      - **人工交互会话**：连续空闲默认 **1 小时（`3600s`，配置为 `0` 可关闭）** 且无运行中 `Run`、无待决审批、无排队输入时，静默关闭受管进程并释放内存 `SessionActor`，再次发消息时透明 `session/resume` 唤醒；
-     - **自动派发任务（后续扩展）**：人工交互直通不限流；仅在自动任务调度器出口以异步信号量（如默认 4 许可，绑定标准 ACP `session/prompt` 即根会话活跃 `Run` 生命周期，子 Agent 共属父会话不额外占槽，尚未获许可前不拉起子进程）限制并发运行数，同物理 `cwd` 写任务串行或使用独立 Git Worktree，且自动任务在 `Run` 结束且无待决审批后立即（或短宽限期）卸载进程（完整防死锁、配额冷却与句柄清理细则见 [能力地图后续演进待办池](capability-map.md)）。
+     - **自动派发任务（后续扩展）**：人工交互直通不限流；仅在自动任务调度器出口以异步信号量（如默认 4 许可，绑定标准 ACP `session/prompt` 即根会话活跃 `Run` 生命周期，子 Agent 共属父会话不额外占槽，尚未获许可前不拉起子进程）限制并发运行数，同物理 `cwd` 写任务串行或使用独立 Git Worktree，且自动任务在 `Run` 结束且无待决审批后立即（或短宽限期）卸载进程（完整防死锁、配额冷却与句柄清理细则见 [演进路线图后续演进待办池](../roadmap.md)）。
   4. **取消 `controlEpoch` 单会话顶号写锁**：移除 `ControlEpoch`、`ControlEpochMismatch`、`CommandEnvelope.controlEpoch` 及控制权接管界面；持有会话写权限的连接（`LocalOwner` 与未撤销的 `RemoteClient`，经 `trust` 唯一签发的 `SessionWriteToken` 约束）可直接向会话入队输入或提交审批，由根主会话唯一 `SessionActor` 串行邮箱、`(clientId, requestId)` 幂等与审批先到唯一裁决保证并发一致。
   5. **简化外部原生会话接入**：取消独立的 `session.import` 事务与回滚向导；外部会话只读浏览零副作用，用户发消息或恢复执行时自动在 `control.db` 登记并调用 `session/resume`。
   6. **补齐 Unix 登录环境 `PATH` 快照与诊断，桌面拓扑优先独立守护进程**：`crates/platform` 在 macOS / Linux 下启动时（及显式刷新时）以非拼接参数安全采集一次用户登录 Shell 环境快照作为受管 Harness 基础继承环境（保持无 Shell 直接 `exec` 拉起），并在 `auri doctor` 输出生效 `PATH` 与 Harness 可执行文件探测结果；桌面拓扑原型验证优先以“单一独立守护进程 + 桌面自动拉起附着”为目标。
 - **影响**：
-  - `contract` 移除 `ControlEpoch`、`ControlEpochMismatch`、`CapacityExhausted` 与 `CommandEnvelope.control_epoch`，重新生成 TypeScript 契约；
-  - `control-plane::trust` 的 `SessionWriteToken` 改为连接级会话写凭证（随 `LocalOwner` 与 `RemoteClient` 准入签发，绑定认证代际，`LocalAdmin` 与 `RemoteNotifier` 物理不持有）；
-  - `control-plane::session_hub` 默认空闲卸载阈值调整为 `3600s` 并移除活跃会话数上限；`transcript` 移除 `TranscriptRetentionPolicy`。
+  - `contract` 已移除 `ControlEpoch`、`ControlEpochMismatch`、`CapacityExhausted` 与 `CommandEnvelope.control_epoch`，并重新生成 TypeScript 契约；
+  - `control-plane::trust` 的 `SessionWriteToken` 已改为连接级会话写凭证（随 `LocalOwner` 与 `RemoteClient` 准入签发，绑定认证代际，`LocalAdmin` 与 `RemoteNotifier` 物理不持有）；
+  - `control-plane::session_hub` 默认空闲卸载阈值已调整为 `3600s` 并移除活跃会话数上限；`transcript` 已移除 `TranscriptRetentionPolicy`。

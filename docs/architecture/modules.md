@@ -1,0 +1,79 @@
+# 后端模块职责与单向依赖边界
+
+本文定义 Auriga 后端 Rust 工作区 **7 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`control-plane`）内部的四层单向结构。总体拓扑见 [总体系统架构](overview.md)，桌面前端模块见 [前端模块与样式架构](frontend.md)，当前工作区落地进度与演进切片见 [演进路线图](../roadmap.md)。
+
+## 1. 工作区划分原则与依赖方向图
+
+后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 7-Crate Cargo Workspace（由 [workspace_dependency_rules.rs](../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护，覆盖普通、开发与构建依赖）：
+
+```mermaid
+flowchart BT
+  Contract["contract<br/>零工作区依赖 | 纯协议契约真源"]
+  Platform["platform<br/>零工作区依赖 | 三平台系统原语与 unsafe 收口"]
+
+  Driver["harness-driver<br/>下行 ACP v1/v2 客户端引擎"]
+  Transcript["transcript<br/>transcript.db 展示快照与 Blob 存储"]
+  ControlPlane["control-plane<br/>核心控制面与响应式共享通信中枢"]
+  RemoteGW["remote-gateway<br/>免配证书纯协议远程网关"]
+
+  Host["host<br/>顶层宿主装配 | Tauri 桌面壳 | auri CLI"]
+
+  Driver --> Platform
+  Transcript --> Contract
+  Transcript --> Platform
+  ControlPlane --> Contract
+  RemoteGW --> Contract
+
+  Host --> Contract
+  Host --> Platform
+  Host --> Driver
+  Host --> Transcript
+  Host --> ControlPlane
+  Host --> RemoteGW
+```
+
+**关键依赖铁律**：
+1. **`remote-gateway` 传递闭包严格仅含 `contract`**：从 Cargo 依赖图根源保证公网/局域网暴露面物理无法触碰能力令牌构造器、平台系统原语或 SQLite 数据库句柄。
+2. **`control-plane` 与 `transcript` 互不依赖**：核心控制面库（`control.db`）与高频流式展示快照库（`transcript.db`）物理分置，恢复水位读取仅通过 `host` 适配注入的窄端口协作，快照慢查询或写入异常绝不拖垮控制面安全裁决。
+3. **`harness-driver` 不反向依赖 `contract`**：下行 Harness 驱动面向标准 ACP 协议演进，上行客户端契约面向多端交互演进，两者在 `host` 的 `HarnessPort` 适配层转换，杜绝上下行 DTO 绑死。
+4. **`platform` 独占系统调用**：除 `platform` 外，其余工作区模块禁止直接引入操作系统级 FFI 依赖（如 `windows-sys`）或散落平台条件编译原语。
+
+## 2. 七大后端 Crate 职责详解
+
+### 2.1 `contract`（[crates/contract](../../crates/contract/Cargo.toml)）
+- **核心职责**：跨端通信协议的唯一真源（Single Source of Truth）。承载协议版本常量、首帧 `Hello` / `Welcome` 握手结构、统一帧层判别联合（`ClientFrame` / `ServerFrame`）、强类型指令定义、四种连接权限范围（`AccessScope`：`LocalOwner` / `LocalAdmin` / `RemoteClient` / `RemoteNotifier`）、统一事件定序戳 `TimelineEventStamp`（受 `2^53 - 1` 跨语言安全整数上限约束）、结构化时间线条目模型与公开错误分类。
+- **边界红线**：零工作区依赖，零异步运行时、零数据库、零网络与系统调用；通过 `serde` 定义唯一线上 JSON 格式，并在测试期由 `ts-rs` 自动导出 TypeScript 契约防漂移；反序列化忽略未知字段，安全相关枚举未知值一律失败关闭（见 [客户端协议](protocol.md)）。
+
+### 2.2 `platform`（`crates/platform`）
+- **核心职责**：封装 Windows、macOS、Linux 三大操作系统的底层原语，包括宿主本地应用数据目录与日志目录解析（含排除系统云同步标记）、工作区物理路径规范化、系统密钥环与安全硬件保管（DPAPI / Keychain / Secret Service 及 Linux 无头显式 `0600` 降级）、短路径本机 Owner 通道（Named Pipe / 短路径 UDS）与对端操作系统用户/进程核验、非阻塞 `try_lock_exclusive` 文件独占锁、Unix 登录 Shell 环境 `PATH` 安全快照采集、受管子进程组无 Shell 拉起与确定性回收（Job Object / 独立进程组 `-pgid`），以及操作系统真随机启动标识生成。
+- **边界红线**：零工作区依赖，不感知 ACP 协议或控制面业务模型；集中收口全仓 `unsafe` 代码块（启用 `unsafe_op_in_unsafe_fn = "deny"`），所有句柄、锁与敏感内存均须具备 RAII 释放或清零守卫（见 [三平台原语与宿主生命周期](platform.md)）。
+
+### 2.3 `harness-driver`（[crates/harness-driver](../../crates/harness-driver/Cargo.toml)）
+- **核心职责**：纯粹的下行标准 ACP（v1/v2）客户端运行时。调用 `platform` 无 Shell 直接拉起受管 Harness 进程组（清除本机管理通道线索，注入生效环境快照），管理进程级连接 Actor、ACP 最高共同版本协商、JSON-RPC 请求/通知多路路由、会话创建/恢复/提示/取消以及权限审批请求回调。
+- **边界红线**：仅依赖 `platform`，不耦合上行客户端 `contract`；完整保留 ACP 规范定义的结构化内容、未知扩展字段与原始大数词法，未知或不支持能力明确报错，绝不静默丢弃或降级拼接为纯文本。
+
+### 2.4 `transcript`（[crates/transcript](../../crates/transcript/Cargo.toml)）
+- **核心职责**：管理宿主本地应用数据目录下的结构化历史展示快照库（`transcript.db`）与 `blobs/` 大载荷存储。通过独立专用系统写线程接收流式增量并执行内存时间窗批量合并落盘（Write Coalescing），同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与会话级 `active_dirty_sessions` 活跃脏表（精准隔离异常断电缺口）；提供零进程开销的历史首屏读取、轮次分页查询、手动删除硬清理（配合 `incremental_vacuum`）与受租约管理的 `Blob` 读写。
+- **边界红线**：仅依赖 `contract` 与 `platform`（目录及文件原语），严禁依赖 `control-plane`；只原样消费上游签发的 `TimelineEventStamp`，绝不自行分配代际或序号；队列满或磁盘异常时通过 `has_write_gap` 标记优雅降级，不阻塞上游会话执行。
+
+### 2.5 `control-plane`（[crates/control-plane](../../crates/control-plane/Cargo.toml)）
+- **核心职责**：Auriga 的核心业务大脑与单一响应式共享通信中枢，承载连接准入、多端会话协同调度、严格权限审批、幂等治理、最小审计与备份编排。
+- **内部四层单向结构**（见 [ADR-0013](decisions.md)，严禁下层反向引用上层）：
+  1. **协议入口层（`gateway`）**：统一受理进程内通道、本机 Owner 通道与远程 WSS 连接，强制执行首帧 `Hello` 握手、单帧上限与并发限流，维护按设备索引的连接注册表（支撑撤销主动下发 `Goodbye` 踢出），驱动 `Command` / `Watch` / `CursorStream` 分发，并内置 `IndexedStreamCoalescer` 执行待发窗口内按 `anchorSeq` 的跨交错帧 O(1) 原位合并与慢连接 `StreamLagged` 降级。
+  2. **应用服务层（用例编排）**：协调准入校验、持久事务提交与领域状态流转，对外暴露类型安全的用例入口。
+  3. **领域核心层（三大子域）**：
+     - **`trust`（信任与能力令牌）**：维护唯一准入闸门 `TrustGate`，按对端证据或配对信任账本核验身份并推进认证代际；通过 `pub(in crate::trust)` 编译器可见性边界**唯一签发**不可复制、不可伪造的能力令牌（`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`、`NotifierWatchToken`）与闭合授权 `ConnectionGrant`（由 `compile_fail` 文档测试守护）。
+     - **`session_hub`（会话树串行中枢）**：监督所有活跃会话树；每棵根主会话及其派生的整棵子 Agent 树共驻唯一顺序无重入的 `SessionActor`，独占不可克隆的 `SessionEventSequencer` 与宿主级不透明代际分配器，内存同步路由子会话审批、串行处理多端免顶号输入入队与审批先到唯一裁决，维护有界内存回放环及默认 1 小时无活动进程静默卸载。
+     - **`ops`（运维治理）**：执行按 `(clientId, requestId)` 隔离的两级有界命令幂等（持久副作用同事务落 `control.db`，瞬态协调落内存有界 LRU）、不含敏感正文的最小安全审计，以及 `control.db` 一致性备份与跨机身份重置恢复规则（见 [ADR-0016](decisions.md)）。
+  4. **基础设施窄端口层（`ports`）**：定义纯抽象特征——`ControlStore`（`control.db` 单写线程类型化事务端口）、`SnapshotRecoverySource`（启动/唤醒时读取快照水位与脏标记端口）与 `HarnessPort`（下行 Harness 会话驱动端口）；领域与编排代码零直接 SQL 与零进程 I/O，支持纯内存确定性并发测试。
+
+### 2.6 `remote-gateway`（[crates/remote-gateway](../../crates/remote-gateway/Cargo.toml)）
+- **核心职责**：宿主内可动态热插拔启停的免配证书纯协议远程接入网关。管理节点自签名 TLS 凭证（输出 SPKI 公钥指纹供客户端固定，同时支持自定义证书），承载公开协议 WSS 接入与携带设备 JWS 认证头的 `/api/access/v1/blobs`（支持 HTTP `Range` 上传与流式下载）；不托管任何前端静态网页资源。
+- **边界红线**：工作区传递闭包**仅依赖 `contract`**；由自身定义极窄后端特征 `RemoteBackend`（仅暴露握手认证转交与 `Blob` 受权流接口），具体实现由顶层 `host` 绑定 `control-plane::trust::TrustGate` 注入（见 [安全与威胁模型](security.md)）。
+
+### 2.7 `host`（[crates/host](../../crates/host/Cargo.toml)）
+- **核心职责**：唯一汇聚全部后端 Crate 的顶层宿主二进制与适配装配包，承担四项职责：
+  1. **依赖注入与生命周期根监督**：初始化 `tokio` 结构化任务树、`tracing` 脱敏轮转日志与 `host.lock` 选主锁，实现并组装 `ControlStore`（驱动 `control.db` 专用写线程与版本迁移）、`SnapshotRecoverySource`（桥接 `transcript`）、`HarnessPort`（桥接 `harness-driver`）与 `RemoteBackend`（桥接 `control-plane` 与 `remote-gateway`），按确定性五步顺序停机；
+  2. **`auri` 管理与应急 CLI**：提供无头守护进程启停状态（`daemon`）、配对指纹审批与撤销（`device`）、远程网关热开关（`remote`）、一致性备份恢复（`backup`）与环境诊断（`doctor`），物理不含会话读写与权限审批入口；
+  3. **Tauri v2 桌面壳适配**：管理桌面窗口、本机守护进程拉起与 `AttachedOwnerPipe` 附着接入（及备选进程内通道），提供强制校验主窗口 `Origin` 与安全响应头的 `auriga-blob` 自定义协议流处理器；
+  4. **桌面多节点远程客户端传输**：在 Rust 侧代表桌面工作台向其他远程 Auriga 节点发起 WSS（TLS SPKI 固定 + 设备签名 + 断线重连）与 `/blobs` 代理连接，按 `nodeId` 多路复用转交前端界面，实现远程会话零本地落库。
