@@ -13,7 +13,7 @@
 ## 2. 开始工作与设计依据
 
 - 修改前检查 Git 状态、实际文件、相关代码和测试，识别并保护用户尚未提交的修改。
-- 架构与设计权威按专题查阅：[Auriga 总体系统架构](docs/architecture/overview.md)（及其导航的 [后端模块职责](docs/architecture/modules.md)、[前端模块与样式架构](docs/architecture/frontend.md)、[平台与生命周期](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[安全与威胁模型](docs/architecture/security.md)、[运行与质量基线](docs/architecture/operations.md)、[架构决策记录](docs/architecture/decisions.md)（新的架构级决策先在此登记））、[技术选型与依赖合规](docs/dependencies.md)、[演进路线图](docs/roadmap.md) 与 [领域术语表](openspec/GLOSSARY.md)。已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（随变更归档建立）及活动变更的增量规格为唯一权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
+- 架构与设计权威按专题查阅：[Auriga 总体系统架构](docs/architecture/overview.md)（及其导航的 [后端模块职责](docs/architecture/modules.md)、[前端模块与样式架构](docs/architecture/frontend.md)、[平台与生命周期](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[安全与威胁模型](docs/architecture/security.md)、[运行与质量基线](docs/architecture/operations.md)、[架构决策记录](docs/architecture/decisions.md)（新的架构级决策先在此登记））、[技术选型与依赖合规](docs/dependencies.md)、[演进路线图](docs/roadmap.md) 与 [领域术语表](docs/glossary.md)。已在新架构闭环落地的产品规则以 `openspec/specs/` 长期规格（随变更归档建立）及活动变更的增量规格为唯一权威，不能假设规划设计或 `v2` 存量能力已在 `main` 完成迁移。
 - 用户已明确确认的任务要求优先。文档之间出现冲突时，先查明各自负责的范围和明确的取代关系；无法判断时指出具体冲突，不自行混合两种语义。
 - 产品行为、安全边界或数据权威需要改变时，明确说明影响并请求确认。已获授权范围内的实现细节自主决定，不反复请求许可。
 - 从 `v2` 分支或外部来源迁入/复用代码时，必须按当前跨平台（Windows / macOS / Linux）目标架构审查模块边界、事务归属、平台抽象、依赖、安全与测试，不得将旧 Windows 单包强耦合、异步查库路由竞态或内置同源网页假设原样带入。
@@ -35,7 +35,7 @@
 
 - 踩坑观察池和晋升规则以 [docs/governance/pitfalls.md](docs/governance/pitfalls.md) 为准；强制硬规则及审查要求以 [docs/governance/hard-rules.md](docs/governance/hard-rules.md) 为准。
 - OpenSpec 变更流程唯一来源为 [openspec/config.yaml](openspec/config.yaml)，产物结构和模板在 `openspec/schemas/`，角色职责在 `openspec/role/`。不在本文件复制流程细则。执行 OpenSpec 技能时，`openspec/config.yaml` 中的门禁停手、编码前门禁与归档四步为本仓强制规则（优先级高于 `.agents/skills/` 中的默认可选提示），严禁直接裸跑 `openspec archive` CLI 命令。
-- 新产品规格、术语（维护于 [openspec/GLOSSARY.md](openspec/GLOSSARY.md)）、架构决策（维护于 [docs/architecture/decisions.md](docs/architecture/decisions.md)）及验收用例按当前方案建立；仅在需要时创建，不预填尚未确认的能力。
+- 新产品规格、术语（维护于 [docs/glossary.md](docs/glossary.md)）、架构决策（维护于 [docs/architecture/decisions.md](docs/architecture/decisions.md)）及验收用例按当前方案建立；仅在需要时创建，不预填尚未确认的能力。
 - 修改行为、接口或依赖时，同步维护负责该内容的设计、规格和验证资产。重叠内容保留一个权威定义，其他位置链接引用。
 - 项目定位、可用能力、开始方式或主要目录变化时更新 README；Agent 工作方式变化时更新本文件。
 - 工具链、依赖、提交词表和持续集成配置以各自机器配置为准，不在文档中复制另一份版本号或词表。
