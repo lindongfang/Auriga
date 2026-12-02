@@ -1502,8 +1502,34 @@ mod tests {
                 return false;
             };
             // SAFETY: `kill(pid, 0)` 仅检测进程是否存在。
-            unsafe { libc::kill(pid_i32, 0) == 0 }
+            if unsafe { libc::kill(pid_i32, 0) != 0 } {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                // Linux `/proc/<pid>/stat` 第 3 列为单字符进程状态，僵尸态 `Z` / 死亡态 `X` 表示已终止等待收割。
+                let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                    return false;
+                };
+                if let Some(after_comm) = stat
+                    .rfind(')')
+                    .and_then(|idx| stat.get(idx + 1..))
+                    .map(str::trim_start)
+                    && matches!(after_comm.as_bytes().first().copied(), Some(b'Z' | b'X'))
+                {
+                    return false;
+                }
+            }
+            true
         }
+    }
+
+    fn assert_os_pid_dead(pid: u32, msg: &str) {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while is_os_pid_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!is_os_pid_alive(pid), "{msg}");
     }
 
     #[test]
@@ -1617,8 +1643,8 @@ mod tests {
 
         assert!(!registry.is_pid_managed(child_pid));
         assert!(!registry.is_pid_managed(grand_pid));
-        assert!(!is_os_pid_alive(child_pid), "主子进程应已被终止");
-        assert!(!is_os_pid_alive(grand_pid), "派生孙进程应已被连带回收");
+        assert_os_pid_dead(child_pid, "主子进程应已被终止");
+        assert_os_pid_dead(grand_pid, "派生孙进程应已被连带回收");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1714,7 +1740,7 @@ mod tests {
         let term = group.terminate_and_wait(Duration::from_secs(2));
         assert!(term.is_ok(), "剩余孙进程树必须可继续被终止回收: {term:?}");
         assert!(!registry.is_pid_managed(grand_pid));
-        assert!(!is_os_pid_alive(grand_pid), "孙进程应当已被彻底终止");
+        assert_os_pid_dead(grand_pid, "孙进程应当已被彻底终止");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -17,13 +17,13 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-auriga-contract = { path = "crates/contract" }
-auriga-platform = { path = "crates/platform" }
-auriga-harness-driver = { path = "crates/harness-driver" }
-auriga-transcript = { path = "crates/transcript" }
-auriga-control-plane = { path = "crates/control-plane" }
-auriga-remote-gateway = { path = "crates/remote-gateway" }
-auriga-host = { path = "crates/host" }
+auriga-contract = { version = "0.1.0", path = "crates/contract" }
+auriga-platform = { version = "0.1.0", path = "crates/platform" }
+auriga-harness-driver = { version = "0.1.0", path = "crates/harness-driver" }
+auriga-transcript = { version = "0.1.0", path = "crates/transcript" }
+auriga-control-plane = { version = "0.1.0", path = "crates/control-plane" }
+auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }
+auriga-host = { version = "0.1.0", path = "crates/host" }
 getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
 libc = { version = "0.2.190", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
