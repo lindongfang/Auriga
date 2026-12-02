@@ -2,7 +2,7 @@ schema: spec-driven
 context: |
   # Project Profile & Authority Routing
   仓库：Auriga（CLI 命令：`auri`），工程现状与开发命令以 `README.md` 和 `package.json` 为准，编码 Agent 行为红线以 `AGENTS.md` 为准（`.agents/` 技能资源未经授权不得修改）。
-  权威设计路由：总体架构 `docs/architecture/overview.md`；后端模块 `docs/architecture/modules.md`；前端架构 `docs/architecture/frontend.md`；平台与生命周期 `docs/architecture/platform.md`；客户端协议 `docs/architecture/protocol.md`；安全与威胁模型 `docs/architecture/security.md`；运行与质量基线 `docs/architecture/operations.md`；架构决策 `docs/architecture/decisions.md`；技术选型与依赖 `docs/dependencies.md`；演进路线图 `docs/roadmap.md`；领域术语 `openspec/GLOSSARY.md`；复盘与审查硬规则 `docs/governance/pitfalls.md`、`docs/governance/hard-rules.md`。
+  权威设计路由：总体架构 `docs/architecture/overview.md`；后端模块 `docs/architecture/modules.md`；前端架构 `docs/architecture/frontend.md`；平台与生命周期 `docs/architecture/platform.md`；客户端协议 `docs/architecture/protocol.md`；安全与威胁模型 `docs/architecture/security.md`；运行与质量基线 `docs/architecture/operations.md`；架构决策 `docs/architecture/decisions.md`；技术选型与依赖 `docs/dependencies.md`；演进路线图 `docs/roadmap.md`；领域术语 `docs/glossary.md`；复盘与审查硬规则 `docs/governance/pitfalls.md`、`docs/governance/hard-rules.md`。
   已闭环落地的产品行为以 `openspec/specs/` 各长期规格与活动变更增量规格为唯一权威；`v2` 分支存量证据不得冒充 `main` 新架构已验收证据。
 
   # Workflow Mode & Commands

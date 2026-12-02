@@ -732,9 +732,6 @@ function validateOpenSpecConfig(check) {
       }
     }
   }
-  if (exists('openspec/GLOSSARY.md')) {
-    validateMarkdownRelativeLinks('openspec/GLOSSARY.md', check);
-  }
 
   if (!exists(configPath)) return;
 
