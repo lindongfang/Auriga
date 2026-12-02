@@ -27,7 +27,7 @@
 
 ## 5. WP5：集成验收与独立交付检视
 
-- [ ] 5.1 WP5 锁定本地功能分支干净的受测集成 `commit SHA`（保持本条在受测提交中未勾选），交由不继承开发对话的独立 `tester` 与 `reviewer` 并行完成 `tests.md` 全量实测验收与交付检视；完成判据：全部适用用例通过、阻断问题在新 commit 增量复查闭环、`plan.md` 的 `Verification Results` 与 `Code Review` 更新完毕。
+- [x] 5.1 WP5 锁定本地功能分支干净的受测集成 `commit SHA`（保持本条在受测提交中未勾选），交由不继承开发对话的独立 `tester` 与 `reviewer` 并行完成 `tests.md` 全量实测验收与交付检视；完成判据：全部适用用例通过、阻断问题在新 commit 增量复查闭环、`plan.md` 的 `Verification Results` 与 `Code Review` 更新完毕。
 
 ## Workflow follow-up
 

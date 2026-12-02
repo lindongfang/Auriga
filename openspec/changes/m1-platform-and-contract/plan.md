@@ -47,7 +47,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 reviewer（Tech/Sec + Spec/QA 双视角） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 用户确认依据、7-Crate 单向边界、`auriga-platform` 安全与资源回收、`auriga-contract` 硬上限与枚举失败关闭、`tests.md` 覆盖充分性 | `verify-suite.mjs --change m1-platform-and-contract` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | 新版双视角 R1(`25e90dad` Tech/Sec + `52a2eb48` Spec/QA, clean-pass) 零新增有效高危直通（0 findings）；历史 R1(`16067ef3`) -> R2(`cfa51a29`/`9dabaa32`) 闭环 `REV-001`~`REV-012`，放行进入 WP1~WP5 编码 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（Tech/Sec + Spec/QA 双视角） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台 `unsafe` 收口、进程组与 IPC 核验、防 OOM 分配前校验、契约样本及 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | pending | 待 WP1~WP4 提交干净 `commit SHA` 后执行交付检视 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（Tech/Sec + Spec/QA 双视角 + R2 冷启动） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台 `unsafe` 收口、进程组与 IPC 核验、防 OOM 分配前校验、契约样本及 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | passed | 受测 `5c37928` → R1(`e4433bb8` Spec/QA Clean Pass；`d94cb615` Tech/Sec 检出 `R1-TS-001`~`003`) → 修复提交 `df65cf0` → 原 R1 增量核验关闭 + 独立 `tester`(`6cd9d248`) 回归通过 → R2 冷启动(`f4127c2b`, 0 findings) 放行 |
 
 ## Main E2E
 
@@ -91,17 +91,45 @@ alternative_checks:
 | REV-010 | 独立 reviewer（`cfa51a29` 冷启动重审） | minor | pre-code | Linux `PR_SET_PDEATHSIG` 绑创建线程语义、存活探测管道并发 `FD_CLOEXEC` 继承与 `SIGKILL` 后有限超时兜底需显式约束 | pre-code（修订 `design.md` / `plan.md` / `tasks.md`） | closed | 独立 reviewer（`cfa51a29`）增量复审关闭 |
 | REV-011 | 独立 reviewer（`9dabaa32` 严重问题审计） | major | pre-code | `design.md` 第 27 行 `windows-sys` 最小特性集遗漏 `Win32_System_IO`，导致 `LockFileEx`/`ReadFile`/`WriteFile`/`ConnectNamedPipe`/`OVERLAPPED` 在 Windows 必现编译失败 | pre-code（修订 `design.md`） | closed | 独立 reviewer（`9dabaa32`）增量复审关闭 |
 | REV-012 | 独立 reviewer（`9dabaa32` 严重问题审计） | major | pre-code | `design.md` 第 46 行 Windows `CreateProcessW` 传 `STARTUPINFOEXW` 遗漏 `EXTENDED_STARTUPINFO_PRESENT`，导致 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 静默失效并泄漏可继承句柄 | pre-code（修订 `design.md`） | closed | 独立 reviewer（`9dabaa32`）增量复审关闭 |
+| R1-TS-001 | 独立 R1 Tech/Sec（`d94cb615`） | major | `5c37928` | `crates/platform/src/process.rs` Unix `wait_timeout` 在主进程先于子孙进程退出时未检查探测管道 `EOF` 即提前注销 PGID 并短路后续树回收与 IPC 核验 | `df65cf0` | closed | R1(`d94cb615`) 复核关闭；R2(`f4127c2b`) 冷验 `is_unix_pipe_closed` 与 `#[cfg(unix)]` 回归测试确认关闭 |
+| R1-TS-002 | 独立 R1 Tech/Sec（`d94cb615`） | minor | `5c37928` | `crates/platform/src/ipc.rs` `verify_peer_identity` 对 `peer.pid == 0` 未显式失败关闭而绕过受管进程树判断 | `df65cf0` | closed | R1(`d94cb615`) 复核与 `tester`(`6cd9d248`) 复测 `PLAT-011` 单测通过；R2(`f4127c2b`) 确认关闭 |
+| R1-TS-003 | 独立 R1 Tech/Sec（`d94cb615`） | minor | `5c37928` | `crates/platform/src/process.rs` `AttrListGuard::buf` 使用 `Vec<u8>` 仅保证 1 字节对齐，且 `CreateProcessW` 后 `drop(stdio)` 先于 `drop(attr_guard)` | `df65cf0` | closed | 已改为 `Vec<usize>` 并先 `drop(attr_guard)`，R1(`d94cb615`) 与 R2(`f4127c2b`) 确认关闭 |
+| TEST-001 | 独立 tester（`6cd9d248`） | minor | `5c37928` | `PLAT-004` 缺少持锁子进程异常终止后重抢场景，`PROT-004` 未直接经 `codec::read_frame` 校验 | `df65cf0` | closed | `reacquires_lock_after_holder_process_is_killed` 与 `PROT-004` `read_frame` 断言在 `tester`(`6cd9d248`) 实测全绿关闭 |
 
 ## Verification Results
 
-- 受测版本：待 WP1~WP4 完成后锁定本地功能分支干净 Git `commit SHA`
-- 执行者与环境：待执行
-- 验证命令及退出码：待记录（原始日志将保存于 `testing/runs/m1-platform-and-contract/`）
+- 受测版本：`df65cf0ae29d48803d3ece25ee6577309b6b289a`（`feat/m1-platform-and-contract` 本地功能分支干净提交 `df65cf0`）
+- 执行者与环境：独立 `tester`（`6cd9d248-ce99-4fb6-97c2-7bf4ddc2c713`）；Windows 主机（未设置 `AURIGA_UPDATE_TS_BINDINGS`；未安装 `cargo-deny` CLI）
+- 验证命令及退出码（原始输出保存于 `.gitignore` 忽略目录 `testing/runs/m1-platform-and-contract/`）：
+  - `npm run check`（含 `check:spec`、`check:web`（`tsc --build`、`tsc --noEmit -p tests/tsconfig.json`、`node --test` 8/8）与 `check:rust`（`fmt --check`、`clippy -D warnings`、workspace 全部单测与 14 项 doc-tests））：退出码 `0`
+  - `npm run build:rust`（含 `build:web` + `cargo build --workspace --locked`）：退出码 `0`
+  - `cargo test -p auriga-platform --locked -- --nocapture`（18 passed, 0 failed）：退出码 `0`
+  - `cargo test -p auriga-contract -p auriga-control-plane -p auriga-remote-gateway -p auriga-host --locked -- --nocapture`（含 `auriga-contract` 14、`control-plane` 11+14 doc-tests、`remote-gateway` 3、`host` 3+3+5 `workspace_dependency_rules`）：退出码 `0`
+  - `cargo test -p auriga-contract ts_bindings --locked`（1 passed）：退出码 `0`
+  - `clients/packages/contract-client/dist/`（6 文件）与 `clients/apps/desktop-workbench/dist/`（12 文件）产物检查：零测试产物污染（退出码 `0`）
+  - `cargo deny --all-features --locked check`：本机未安装 `cargo-deny` CLI（退出码 `101`，记为 `not-run`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PLAT-001 | pending | pending | not-run | 待 WP1 落地后执行 |
-| PROT-001 | pending | pending | not-run | 待 WP2 落地后执行 |
+| PLAT-001 | 独立 tester (`6cd9d248`) | `df65cf0` | partial (Windows passed) | `resolves_default_and_isolated_host_paths` 通过（`control.db`/`transcript.db`/`blobs`/`host.lock` 及 Windows 云同步排除无副作用）；macOS `xattr` 与 Linux XDG 分支因 Windows 主机未执行（待 Unix CI 实测）；未显式断言 `%LOCALAPPDATA%` 前缀 |
+| PLAT-002 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `rejects_root_and_windows_service_accounts` 通过（`euid=0` 与 `S-1-5-18`/`19`/`20` 注入拦截返回 `RootUserForbidden`）；未以真实管理员权限跑，未在失败后直接探测磁盘无创建（源码 `HostPaths` 构造首行即阻断） |
+| PLAT-003 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `canonicalizes_workspace_paths_across_variants` 与 `normalizes_windows_extended_prefix_helper` 通过（相对段、盘符大小写、`\\?\` 前缀剥离与不存在路径报错）；Unix 符号链接分支待 Unix CI 实测 |
+| PLAT-004 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `cross_process_lock_contention_and_reacquire` 与 `reacquires_lock_after_holder_process_is_killed` 通过（含持锁子进程 `LockContention` 退码 `42`、`kill()` 强杀后重抢写入 `"host-recovered"`）；Unix `flock` 分支待 Unix CI 实测 |
+| PLAT-005 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `generates_non_zero_unique_boot_ids`（1024 次非零且唯一）与 `retries_when_random_source_returns_zero` 通过；macOS/Linux 运行待 Unix CI |
+| PLAT-006 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `strips_local_ipc_env_preserves_shell_metachars_and_tracks_registry` 通过（`"; echo injected"`/`"%PATH%"` 原样接收、`AURIGA_LOCAL_IPC_*`/`AURIGA_OWNER_CHANNEL` 剥离、`is_pid_managed` 准确）；Unix `pre_exec`/`setpgid` 待 Unix CI |
+| PLAT-007 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `terminates_managed_process_tree_including_grandchildren` 实测通过（子/孙 PID 登记、`terminate_and_wait` 后清零且存活核验为 `false`）；Unix `-pgid` 与新增 `#[cfg(unix)] unix_wait_timeout_keeps_pgid_until_grandchildren_exit` 待 Linux/macOS CI 实测 |
+| PLAT-008 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `parses_sentinel_nul_env_preserving_multiline_and_redacting_debug` 与 `capture_login_env_and_probe_redacts_secrets` 通过；Linux `env -0` 与 macOS `awk` 采样分支待 Unix CI |
+| PLAT-009 | 独立 tester (`6cd9d248`) | `df65cf0` | partial (Windows passed; Unix not-run) | Windows `capture_login_shell_env` 有界返回通过；`#[cfg(unix)] unix_blocking_login_shell_times_out_bounded`（200ms 超时与 `<1500ms` 断言）在 Windows 未编译执行，待 Unix CI |
+| PLAT-010 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `derives_short_unix_socket_for_deep_data_dir_and_exchanges_bytes` 通过（>120 字节 `data_dir` 绑定 Windows 命名管道双向收发）；未用 Win32 API 读回管道 DACL（源码使用动态用户 SID SDDL）；Unix `<104B` 与 `0700`/`0600` 待 Unix CI |
+| PLAT-011 | 独立 tester (`6cd9d248`) | `df65cf0` | passed (Windows) | `rejects_cross_user_and_managed_process_tree_connections` 通过（拦截受管子/孙进程、`verify_peer_identity` 拦截跨用户与 `pid=0`、放行非受管同用户）；Unix `SO_PEERCRED`/`getpeereid`+`LOCAL_PEERPID` 待 Unix CI |
+| PLAT-012 | 独立 tester (`6cd9d248`) | `df65cf0` | partial (静态/依赖门禁 passed; cargo-deny not-run) | `workspace_dependency_rules` 5/5（无 `--no-deps`、保 `--offline`）、`clippy -D warnings` 与 `deny.toml`/CI 配置核验通过；本机未安装 `cargo-deny` CLI（`cargo deny check` 为 `not-run`，待 CI `checks` 任务执行） |
+| PROT-001 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `client_and_server_frames_roundtrip_with_snake_case_discriminators_and_camel_case_fields`、`server_frames_roundtrip` 与 `server_watch_update_frames_roundtrip` 通过 |
+| PROT-002 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `encodes_and_decodes_frames_up_to_exact_256_kib_limit` 与 `rejects_zero_and_oversized_length_headers_before_allocating_or_reading_payload`（0 / `262145` / `u32::MAX` 短包先判报错）通过 |
+| PROT-003 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `strongly_typed_commands_cover_all_6_actions_and_reject_unknown_or_invalid`（含 6 类指令与响应、无 `durability`/`controlEpoch`、拒绝未知 action/缺参）通过 |
+| PROT-004 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `forward_compatible_unknown_fields_and_unknown_enum_variants_parse_cleanly` 通过（覆盖 8 个枚举兜底 `Unknown`、嵌套未知字段忽略及 `codec::read_frame` 解码） |
+| PROT-005 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `auriga-contract`、`auriga-control-plane`（`TrustGate::admit_local`/`admit_remote`）与 `auriga-remote-gateway`（`RemoteGateway::admit` 拒绝 `ClientKind::Unknown` 与 `UnknownRoleBackend`）全绿通过 |
+| PROT-006 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `v1_wire_fixture_samples_regress_cleanly` 解析校验 `wire_samples.json` 全量 11 个 `clientFrames` 与 15 个 `serverFrames` 通过 |
+| PROT-007 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `cargo test -p auriga-contract ts_bindings --locked`（未设更新变量）通过、`npm run check:web` 退出码 `0`（含 4 组 `// @ts-expect-error`、`noEmit: true` 与 8/8 边界检查）及 `dist/` 零测试文件污染核验通过 |
 
-- 未执行项与已知限制：当前处于编码前规划阶段，所有运行态验收待开发实现后逐例实测更新。
-- 问题关闭依据：none
+- 未执行项与已知限制：① 当前运行环境为 Windows 11，macOS 与 Linux 原生分支及 `#[cfg(unix)]` 测试用例（含 `PLAT-009` 阻塞超时测试与 `PLAT-007` Unix 组长先退回归测试）本机未编译运行，须待 GitHub Actions `rust-unix`（`ubuntu-latest` / `macos-latest`）CI 实测；② 本机未安装 `cargo-deny` CLI，`PLAT-012` 中 `cargo deny check` 为 `not-run`，须待 CI `checks` 任务执行验证。
+- 问题关闭依据：`R1-TS-001`（major）、`R1-TS-002`（minor）、`R1-TS-003`（minor）与 `TEST-001`（minor）均已由提交 `df65cf0` 修复关闭，并经原 R1(`d94cb615`)、独立 `tester`(`6cd9d248`) 与 R2 冷启动(`f4127c2b`, 0 findings) 验证放行。
