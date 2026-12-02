@@ -1,0 +1,484 @@
+//! 宿主下行 ACP 驱动适配器（实现控制面 `ports::harness::HarnessPort`）。
+//!
+//! 负责将 `HarnessLaunchSpec` 映射到脱敏后的无 Shell 子进程启动参数与 `LoginEnvSnapshot`、
+//! 通过 `auriga-harness-driver::connect_acp` 完成 ACP v1/v2 协商与 `session/new` / `session/resume` / `session/load`，
+//! 并以确定性泵任务保证全部 `session/update` 增量先于 `TurnFinished` 抵达 `SessionActor`。
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use auriga_contract::{ContractErrorCategory, DeltaMergeMode, TimelineItemKind};
+use auriga_control_plane::ports::harness::{
+    BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+    HarnessStreamEvent, OpenedHarnessSession,
+};
+use auriga_harness_driver::{
+    AcpConnection, AcpDriverError, AcpLaunchConfig, AcpUpdateEvent, SessionCancelParams,
+    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
+};
+use auriga_platform::env::{LoginEnvSnapshot, capture_login_shell_env};
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use serde_json::Value;
+use serde_json::value::RawValue;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::logging::redact_sensitive_text;
+
+/// 单个已知 Harness 的可执行路径、固定参数及可选覆写环境变量配置。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HarnessCommandSpec {
+    /// Harness 可执行文件路径（直接以 `Command::new` 拉起，禁止 Shell 字符串拼接）。
+    pub program: PathBuf,
+    /// 启动附带参数列表。
+    pub args: Vec<OsString>,
+    /// 测试或诊断覆写环境变量（严禁打印至日志）。
+    pub env_overrides: BTreeMap<String, String>,
+}
+
+/// 宿主可配置 Harness 命令注册表。
+#[derive(Clone, Debug, Default)]
+pub struct HarnessRegistryConfig {
+    entries: BTreeMap<String, HarnessCommandSpec>,
+}
+
+impl HarnessRegistryConfig {
+    /// 创建空的注册表。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 从标准环境变量构建默认注册表（如配置了 `AURIGA_CODEX_ACP_CMD` 则自动注册 `"codex"`）。
+    #[must_use]
+    pub fn from_env() -> Self {
+        let mut cfg = Self::new();
+        if let Ok(cmd) = std::env::var("AURIGA_CODEX_ACP_CMD") {
+            let trimmed = cmd.trim();
+            if !trimmed.is_empty() {
+                cfg.register(
+                    "codex",
+                    HarnessCommandSpec {
+                        program: PathBuf::from(trimmed),
+                        args: Vec::new(),
+                        env_overrides: BTreeMap::new(),
+                    },
+                );
+            }
+        }
+        cfg
+    }
+
+    /// 登记或覆盖指定 `harness_id` 的可执行启动配置。
+    pub fn register(&mut self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
+        self.entries.insert(harness_id.into(), spec);
+    }
+
+    /// 查询指定 `harness_id` 的启动配置。
+    #[must_use]
+    pub fn get(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
+        self.entries.get(harness_id)
+    }
+}
+
+/// 基于 `auriga-harness-driver` 与 [`ManagedProcessRegistry`] 的宿主下行适配器。
+pub struct HostHarnessAdapter {
+    registry: Arc<ManagedProcessRegistry>,
+    commands: RwLock<HarnessRegistryConfig>,
+    login_env: LoginEnvSnapshot,
+    request_timeout: Duration,
+}
+
+impl HostHarnessAdapter {
+    /// 构造默认宿主下行适配器（捕获脱敏登录环境变量，默认请求超时 30 秒）。
+    #[must_use]
+    pub fn new(registry: Arc<ManagedProcessRegistry>, commands: HarnessRegistryConfig) -> Self {
+        let login_env = capture_login_shell_env(Duration::from_secs(3))
+            .unwrap_or_else(|_| LoginEnvSnapshot::from_filtered_map(std::env::vars().collect()));
+        Self {
+            registry,
+            commands: RwLock::new(commands),
+            login_env,
+            request_timeout: Duration::from_secs(30),
+        }
+    }
+
+    /// 以显式环境快照和请求超时构造适配器（便于加速集成测试）。
+    #[must_use]
+    pub fn with_env_and_timeout(
+        registry: Arc<ManagedProcessRegistry>,
+        commands: HarnessRegistryConfig,
+        login_env: LoginEnvSnapshot,
+        request_timeout: Duration,
+    ) -> Self {
+        Self {
+            registry,
+            commands: RwLock::new(commands),
+            login_env,
+            request_timeout,
+        }
+    }
+
+    /// 返回关联的受管进程树注册表。
+    #[must_use]
+    pub fn process_registry(&self) -> &Arc<ManagedProcessRegistry> {
+        &self.registry
+    }
+
+    /// 动态更新指定 Harness 命令配置（仅用于测试或运行时热更新配置）。
+    pub fn set_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
+        if let Ok(mut guard) = self.commands.write() {
+            guard.register(harness_id, spec);
+        }
+    }
+
+    fn build_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+    ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
+        let cmd_spec = {
+            let guard = self
+                .commands
+                .read()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            guard.get(&spec.harness_id).cloned()
+        };
+        let Some(cmd) = cmd_spec else {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        };
+
+        let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
+        proc_spec.args.clone_from(&cmd.args);
+        proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
+        proc_spec.base_env = self.login_env.as_env_map().clone();
+        proc_spec.env_overrides.clone_from(&cmd.env_overrides);
+        proc_spec.inherit_parent_env = false;
+
+        let mut cfg = AcpLaunchConfig::new(proc_spec);
+        cfg.request_timeout = self.request_timeout;
+        Ok(cfg)
+    }
+}
+
+impl HarnessPort for HostHarnessAdapter {
+    fn connection_health(
+        &self,
+        _connection_id: &str,
+    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+        Ok(HarnessConnectionHealth::Ready)
+    }
+
+    fn start_session(
+        &self,
+        spec: HarnessLaunchSpec,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let registry = Arc::clone(&self.registry);
+        let cfg_res = self.build_launch_config(&spec);
+        Box::pin(async move {
+            let cfg = cfg_res?;
+            let (conn, update_rx) = connect_acp(registry, cfg)
+                .await
+                .map_err(|err| map_driver_error(&err))?;
+            let conn = Arc::new(conn);
+            let created = conn
+                .session_new(&SessionNewParams {
+                    cwd: spec.workspace_path,
+                    mcp_servers: None,
+                    extra: BTreeMap::new(),
+                })
+                .await
+                .map_err(|err| map_driver_error(&err))?;
+            Ok(wrap_opened_session(conn, created.session_id, update_rx))
+        })
+    }
+
+    fn resume_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let registry = Arc::clone(&self.registry);
+        let cfg_res = self.build_launch_config(&spec);
+        Box::pin(async move {
+            let cfg = cfg_res?;
+            let (conn, update_rx) = connect_acp(registry, cfg)
+                .await
+                .map_err(|err| map_driver_error(&err))?;
+            let conn = Arc::new(conn);
+            let resume_res = conn
+                .session_resume(&SessionResumeParams {
+                    session_id: native_session_id.clone(),
+                    cwd: spec.workspace_path.clone(),
+                    extra: BTreeMap::new(),
+                })
+                .await;
+            let resolved_id = match resume_res {
+                Ok(resumed) => resumed.session_id.unwrap_or(native_session_id),
+                Err(AcpDriverError::CapabilityUnsupported { .. }) => {
+                    let loaded = conn
+                        .session_load(&SessionLoadParams {
+                            session_id: native_session_id.clone(),
+                            cwd: spec.workspace_path,
+                            extra: BTreeMap::new(),
+                        })
+                        .await
+                        .map_err(|err| map_driver_error(&err))?;
+                    loaded.session_id.unwrap_or(native_session_id)
+                }
+                Err(err) => return Err(map_driver_error(&err)),
+            };
+            Ok(wrap_opened_session(conn, resolved_id, update_rx))
+        })
+    }
+}
+
+fn wrap_opened_session(
+    conn: Arc<AcpConnection>,
+    native_session_id: String,
+    update_rx: mpsc::Receiver<AcpUpdateEvent>,
+) -> OpenedHarnessSession {
+    let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+    let (prompt_tx, prompt_rx) = mpsc::channel::<(String, oneshot::Sender<()>)>(16);
+    tokio::spawn(run_session_pump(
+        Arc::clone(&conn),
+        native_session_id.clone(),
+        update_rx,
+        prompt_rx,
+        events_tx,
+    ));
+    let handle: Arc<dyn HarnessSessionHandle> = Arc::new(AcpHarnessSessionHandle {
+        conn,
+        native_session_id: native_session_id.clone(),
+        prompt_tx: Mutex::new(Some(prompt_tx)),
+    });
+    OpenedHarnessSession {
+        native_session_id: Some(native_session_id),
+        handle,
+        events: events_rx,
+    }
+}
+
+type PromptRequestTx = mpsc::Sender<(String, oneshot::Sender<()>)>;
+
+struct AcpHarnessSessionHandle {
+    conn: Arc<AcpConnection>,
+    native_session_id: String,
+    prompt_tx: Mutex<Option<PromptRequestTx>>,
+}
+
+impl HarnessSessionHandle for AcpHarnessSessionHandle {
+    fn prompt(&self, text: &str) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        let sender = self.prompt_tx.lock().ok().and_then(|g| g.clone());
+        let text = text.to_owned();
+        Box::pin(async move {
+            let Some(tx) = sender else {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            };
+            let (ack_tx, ack_rx) = oneshot::channel();
+            tx.send((text, ack_tx))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            ack_rx
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)
+        })
+    }
+
+    fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        let conn = Arc::clone(&self.conn);
+        let session_id = self.native_session_id.clone();
+        Box::pin(async move {
+            conn.session_cancel(&SessionCancelParams {
+                session_id,
+                extra: BTreeMap::new(),
+            })
+            .map_err(|err| map_driver_error(&err))
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        if let Ok(mut guard) = self.prompt_tx.lock() {
+            guard.take();
+        }
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            let _ = conn.shutdown().await;
+            Ok(())
+        })
+    }
+}
+
+async fn run_session_pump(
+    conn: Arc<AcpConnection>,
+    native_session_id: String,
+    mut update_rx: mpsc::Receiver<AcpUpdateEvent>,
+    mut prompt_rx: mpsc::Receiver<(String, oneshot::Sender<()>)>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+) {
+    let mut seq_counter: u64 = 0;
+
+    loop {
+        tokio::select! {
+            maybe_prompt = prompt_rx.recv() => {
+                let Some((text, ack)) = maybe_prompt else {
+                    break;
+                };
+                let _ = ack.send(());
+                let block_json = serde_json::json!({ "type": "text", "text": text }).to_string();
+                let Ok(raw_block) = RawValue::from_string(block_json) else {
+                    let _ = events_tx.send(HarnessStreamEvent::Failed {
+                        category: ContractErrorCategory::InvalidRequest,
+                        message: "提示词序列化失败".to_owned(),
+                    }).await;
+                    continue;
+                };
+                let params = SessionPromptParams {
+                    session_id: native_session_id.clone(),
+                    prompt: vec![raw_block],
+                    extra: BTreeMap::new(),
+                };
+                let rpc_conn = Arc::clone(&conn);
+                let (done_tx, mut done_rx) = oneshot::channel();
+                tokio::spawn(async move {
+                    let res = rpc_conn.session_prompt(&params).await;
+                    let _ = done_tx.send(res);
+                });
+
+                // 串行消费本轮期间到达的全部更新；收到 RPC 完成信号后立即先非阻塞排空 update_rx，再发 TurnFinished。
+                loop {
+                    tokio::select! {
+                        biased;
+                        maybe_u = update_rx.recv() => {
+                            if let Some(u) = maybe_u {
+                                emit_update_event(&u, &mut seq_counter, &events_tx).await;
+                            } else {
+                                break;
+                            }
+                        }
+                        res = &mut done_rx => {
+                            while let Ok(u) = update_rx.try_recv() {
+                                emit_update_event(&u, &mut seq_counter, &events_tx).await;
+                            }
+                            match res {
+                                Ok(Ok(outcome)) => {
+                                    let _ = events_tx.send(HarnessStreamEvent::TurnFinished {
+                                        stop_reason: outcome.stop_reason,
+                                    }).await;
+                                }
+                                Ok(Err(err)) => {
+                                    let _ = events_tx.send(HarnessStreamEvent::Failed {
+                                        category: map_driver_error(&err),
+                                        message: redact_sensitive_text(&format!("{err}")),
+                                    }).await;
+                                }
+                                Err(_) => {
+                                    let _ = events_tx.send(HarnessStreamEvent::Failed {
+                                        category: ContractErrorCategory::InternalUnavailable,
+                                        message: "Harness 提示词任务异常中断".to_owned(),
+                                    }).await;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            maybe_u = update_rx.recv() => {
+                if let Some(u) = maybe_u {
+                    emit_update_event(&u, &mut seq_counter, &events_tx).await;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn emit_update_event(
+    event: &AcpUpdateEvent,
+    seq_counter: &mut u64,
+    events_tx: &mpsc::Sender<HarnessStreamEvent>,
+) {
+    if let Some(mapped) = translate_acp_update(event, seq_counter) {
+        let _ = events_tx.send(mapped).await;
+    }
+}
+
+fn translate_acp_update(
+    event: &AcpUpdateEvent,
+    seq_counter: &mut u64,
+) -> Option<HarnessStreamEvent> {
+    let val: Value = serde_json::from_str(event.update.get()).ok()?;
+    let update_kind = val.get("sessionUpdate").and_then(Value::as_str);
+
+    let kind = match update_kind {
+        Some("agent_thought_chunk") => TimelineItemKind::ReasoningBlock,
+        Some("tool_call" | "tool_call_update") => TimelineItemKind::ToolCall,
+        Some("plan") => TimelineItemKind::ApprovalCard,
+        _ => TimelineItemKind::AssistantMessage,
+    };
+
+    let text = val
+        .get("content")
+        .and_then(|c| c.get("text"))
+        .and_then(Value::as_str)
+        .or_else(|| val.get("text").and_then(Value::as_str))
+        .map(str::to_owned);
+
+    let is_complete = val
+        .get("isComplete")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let item_key = val.get("itemKey").and_then(Value::as_str).map_or_else(
+        || {
+            if matches!(kind, TimelineItemKind::AssistantMessage) {
+                "assistant_stream".to_owned()
+            } else {
+                *seq_counter = seq_counter.wrapping_add(1);
+                format!("item_{seq_counter}")
+            }
+        },
+        str::to_owned,
+    );
+
+    let merge_mode = if matches!(
+        val.get("mergeMode").and_then(Value::as_str),
+        Some("replace")
+    ) {
+        DeltaMergeMode::Replace
+    } else {
+        DeltaMergeMode::Append
+    };
+
+    if text.is_none() && !is_complete {
+        return None;
+    }
+
+    Some(HarnessStreamEvent::Delta {
+        item_key,
+        kind,
+        is_complete,
+        merge_mode,
+        text_delta: text,
+    })
+}
+
+const fn map_driver_error(err: &AcpDriverError) -> ContractErrorCategory {
+    match err {
+        AcpDriverError::CapabilityUnsupported { .. } => {
+            ContractErrorCategory::CapabilityUnsupported
+        }
+        AcpDriverError::ProtocolIncompatible { .. } => ContractErrorCategory::ProtocolIncompatible,
+        AcpDriverError::InvalidPayload { .. } | AcpDriverError::LineTooLarge { .. } => {
+            ContractErrorCategory::InvalidRequest
+        }
+        AcpDriverError::ProcessSpawnFailed { .. }
+        | AcpDriverError::TransportClosed { .. }
+        | AcpDriverError::Timeout { .. }
+        | AcpDriverError::JsonRpcError { .. }
+        | AcpDriverError::ShutdownFailed { .. } => ContractErrorCategory::InternalUnavailable,
+    }
+}

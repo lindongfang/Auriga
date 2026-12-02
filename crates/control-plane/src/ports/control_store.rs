@@ -219,6 +219,19 @@ pub trait ControlStore: Send + Sync {
         title: Option<String>,
         updated_at_ms: i64,
     ) -> Result<SessionRecord, ControlStoreError>;
+
+    /// 为指定主会话绑定下行 Harness 返回的原生会话标识并更新时间戳。
+    ///
+    /// # Errors
+    ///
+    /// `session_id` 或 `native_session_id` 空白返回 [`ControlStoreError::InvalidInput`]，
+    /// 会话不存在返回 [`ControlStoreError::NotFound`]。
+    fn bind_native_session_id(
+        &self,
+        session_id: &str,
+        native_session_id: &str,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError>;
 }
 
 #[derive(Debug)]
@@ -408,6 +421,34 @@ impl ControlStore for InMemoryControlStore {
             ControlStoreError::NotFound(format!("session_id={session_id} 不存在"))
         })?;
         row.title = title;
+        row.updated_at_ms = updated_at_ms;
+        Ok(row.clone())
+    }
+
+    fn bind_native_session_id(
+        &self,
+        session_id: &str,
+        native_session_id: &str,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        if native_session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "native_session_id 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let row = guard.sessions_by_id.get_mut(session_id).ok_or_else(|| {
+            ControlStoreError::NotFound(format!("session_id={session_id} 不存在"))
+        })?;
+        row.native_session_id = Some(native_session_id.to_owned());
         row.updated_at_ms = updated_at_ms;
         Ok(row.clone())
     }

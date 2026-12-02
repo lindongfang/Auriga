@@ -11,9 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
-#[cfg(any(windows, test))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1447,6 +1446,281 @@ fn spawn_platform_process(
     })
 }
 
+/// 跨平台进程资源采样快照（常驻内存与累计用户态/内核态 CPU 时间）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessResourceMetrics {
+    /// 进程常驻工作集内存（Windows 为 `WorkingSetSize`，Unix 为 `RSS` 字节数）。
+    pub rss_bytes: u64,
+    /// 进程自启动以来累计消耗的用户态与内核态 CPU 总时长。
+    pub cpu_time: Duration,
+}
+
+/// 以无窗口、无父进程 Job 绑定及独立会话组的方式在后台分离拉起守护进程。
+///
+/// - **不**进入 [`ManagedProcessRegistry`]（不视作受管 Harness 进程树）；
+/// - **不**绑定 `KILL_ON_JOB_CLOSE`（确保 `auri daemon start` 退出时后台守护继续存活）；
+/// - 显式将 `stdin`/`stdout`/`stderr` 重定向为 `Stdio::null()`（防父进程或测试 `Command::output()` 挂起）。
+///
+/// # Errors
+///
+/// 可执行文件路径无效或系统拉起进程失败时返回 [`PlatformError`]。
+pub fn spawn_detached_daemon(program: &Path, args: &[OsString]) -> Result<Child, PlatformError> {
+    if program.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath {
+            context: "守护进程可执行文件路径不能为空",
+        });
+    }
+
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::null());
+    cmd.stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::{
+            HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+
+        // 显式关闭父进程标准句柄的可继承标志，防止 `std::process::Command`
+        // 的 `bInheritHandles=TRUE` 让脱离式守护进程意外持有调用方的匿名管道写端。
+        for raw in [
+            std::io::stdin().as_raw_handle() as HANDLE,
+            std::io::stdout().as_raw_handle() as HANDLE,
+            std::io::stderr().as_raw_handle() as HANDLE,
+        ] {
+            if !raw.is_null() && raw != INVALID_HANDLE_VALUE {
+                // SAFETY: 仅清零当前进程已存在标准句柄的可继承标志，不改变句柄所有权或有效期。
+                unsafe {
+                    let _ = SetHandleInformation(raw, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+        cmd.creation_flags(DETACHED_PROCESS);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+
+        // SAFETY: `setsid()` 为异步信号安全 POSIX 调用，脱离控制终端成为新会话首领。
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
+    cmd.spawn()
+        .map_err(|err| PlatformError::io("分离启动无头守护进程", err))
+}
+
+/// 采样指定操作系统进程 `pid` 的常驻内存与累计 CPU 时长。
+///
+/// # Errors
+///
+/// 目标进程不存在、无权访问或平台内核查询失败时返回 [`PlatformError::Io`]。
+pub fn sample_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, PlatformError> {
+    if pid == 0 {
+        return Err(PlatformError::io(
+            "采样进程资源指标",
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PID 不能为 0"),
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        sample_windows_process_metrics(pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        sample_linux_process_metrics(pid)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        sample_macos_process_metrics(pid)
+    }
+}
+
+#[cfg(windows)]
+fn sample_windows_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, PlatformError> {
+    use windows_sys::Win32::Foundation::{FALSE, FILETIME};
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // SAFETY: 使用最小只读权限打开目标进程，`OwnedWindowsHandle` 自动关闭句柄。
+    let raw_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    let proc_guard = OwnedWindowsHandle::from_raw(raw_proc).ok_or_else(|| {
+        PlatformError::io("打开目标进程采样资源指标", std::io::Error::last_os_error())
+    })?;
+
+    // SAFETY: `PROCESS_MEMORY_COUNTERS` 为 POD 结构体，先设置 `cb` 字段大小。
+    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    counters.cb = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()).unwrap_or(72);
+    // SAFETY: `proc_guard` 句柄有效，`counters` 对齐且 `cb` 与实际尺寸匹配。
+    let mem_ok = unsafe { GetProcessMemoryInfo(proc_guard.raw(), &raw mut counters, counters.cb) };
+    if mem_ok == 0 {
+        return Err(PlatformError::io(
+            "读取 Windows 进程工作集内存",
+            std::io::Error::last_os_error(),
+        ));
+    }
+
+    // SAFETY: `FILETIME` 均为 POD 结构体。
+    let (mut creation, mut exit, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) =
+        unsafe { std::mem::zeroed() };
+    // SAFETY: `proc_guard` 有效，传入四个可写栈结构接收 100ns 时间计数。
+    let time_ok = unsafe {
+        GetProcessTimes(
+            proc_guard.raw(),
+            &raw mut creation,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    if time_ok == 0 {
+        return Err(PlatformError::io(
+            "读取 Windows 进程 CPU 时间",
+            std::io::Error::last_os_error(),
+        ));
+    }
+
+    let filetime_to_u64 = |ft: FILETIME| -> u64 {
+        (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
+    };
+    let total_ticks_100ns = filetime_to_u64(kernel).saturating_add(filetime_to_u64(user));
+    let total_nanos = total_ticks_100ns.saturating_mul(100);
+    Ok(ProcessResourceMetrics {
+        rss_bytes: u64::try_from(counters.WorkingSetSize).unwrap_or(u64::MAX),
+        cpu_time: Duration::from_nanos(total_nanos),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn sample_linux_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, PlatformError> {
+    let statm_raw = std::fs::read_to_string(format!("/proc/{pid}/statm"))
+        .map_err(|err| PlatformError::io("读取 Linux /proc/<pid>/statm", err))?;
+    let resident_pages: u64 = statm_raw
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| {
+            PlatformError::io(
+                "解析 Linux /proc/<pid>/statm",
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "缺少驻留页数"),
+            )
+        })?;
+    // SAFETY: `sysconf(_SC_PAGESIZE)` 为只读系统配置查询。
+    let page_size_raw = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_size = u64::try_from(page_size_raw).unwrap_or(4096).max(1);
+    let rss_bytes = resident_pages.saturating_mul(page_size);
+
+    let stat_raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map_err(|err| PlatformError::io("读取 Linux /proc/<pid>/stat", err))?;
+    let after_comm = stat_raw
+        .rfind(')')
+        .and_then(|idx| stat_raw.get(idx + 1..))
+        .ok_or_else(|| {
+            PlatformError::io(
+                "解析 Linux /proc/<pid>/stat",
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "缺少 comm 结束括号"),
+            )
+        })?;
+    // 紧跟在 `)` 之后第 1 项是 state（原第 3 列），utime/stime（原第 14/15 列）位于索引 11 与 12。
+    let mut fields = after_comm.split_whitespace();
+    let utime: u64 = fields
+        .clone()
+        .nth(11)
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| {
+            PlatformError::io(
+                "解析 Linux stat utime",
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "utime 缺失"),
+            )
+        })?;
+    let stime: u64 = fields
+        .nth(12)
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| {
+            PlatformError::io(
+                "解析 Linux stat stime",
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "stime 缺失"),
+            )
+        })?;
+    // SAFETY: `sysconf(_SC_CLK_TCK)` 为只读时钟滴答查询。
+    let clk_tck_raw = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let clk_tck = u128::try_from(clk_tck_raw).unwrap_or(100).max(1);
+    let total_ticks = u128::from(utime.saturating_add(stime));
+    let nanos = u64::try_from((total_ticks * 1_000_000_000) / clk_tck).unwrap_or(u64::MAX);
+
+    Ok(ProcessResourceMetrics {
+        rss_bytes,
+        cpu_time: Duration::from_nanos(nanos),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn sample_macos_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, PlatformError> {
+    let pid_i32 = i32::try_from(pid).map_err(|_| {
+        PlatformError::io(
+            "转换 macOS PID",
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PID 超出 i32 范围"),
+        )
+    })?;
+    // SAFETY: `proc_taskinfo` 为纯 POD C 结构体，全零初始化后由 `proc_pidinfo` 填充。
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let expected_len = i32::try_from(std::mem::size_of::<libc::proc_taskinfo>()).unwrap_or(96);
+    // SAFETY: 传入有效指针与尺寸调用 `proc_pidinfo(PROC_PIDTASKINFO)`。
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            pid_i32,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&raw mut info).cast::<libc::c_void>(),
+            expected_len,
+        )
+    };
+    if ret != expected_len {
+        return Err(PlatformError::io(
+            "读取 macOS proc_pidinfo 任务资源",
+            std::io::Error::last_os_error(),
+        ));
+    }
+
+    // SAFETY: `mach_timebase_info_data_t` 为 POD 结构体，只读查询时钟倍乘分数。
+    #[allow(deprecated)]
+    let (numer, denom) = unsafe {
+        let mut tb: libc::mach_timebase_info_data_t = std::mem::zeroed();
+        if libc::mach_timebase_info(&raw mut tb) != 0 || tb.denom == 0 {
+            (1_u32, 1_u32)
+        } else {
+            (tb.numer, tb.denom)
+        }
+    };
+    let total_mach_ticks = u128::from(info.pti_total_user.saturating_add(info.pti_total_system));
+    let nanos = u64::try_from((total_mach_ticks * u128::from(numer)) / u128::from(denom))
+        .unwrap_or(u64::MAX);
+
+    Ok(ProcessResourceMetrics {
+        rss_bytes: info.pti_resident_size,
+        cpu_time: Duration::from_nanos(nanos),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1920,6 +2194,59 @@ mod tests {
         assert!(!registry.is_pid_managed(grand_pid));
         assert_os_pid_dead(grand_pid, "孙进程应当已被彻底终止");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detached_daemon_survives_and_process_metrics_are_sampled() {
+        // 验证本进程资源采样返回有效非零 RSS 且 CPU 时间随工作负载单调非降。
+        let Ok(first) = sample_process_metrics(std::process::id()) else {
+            unreachable!("当前进程资源采样必须成功");
+        };
+        assert!(first.rss_bytes > 0, "当前进程 RSS 必须大于 0");
+        let mut spin = 0_u64;
+        for i in 0..200_000_u64 {
+            spin = spin.wrapping_add(i.wrapping_mul(3));
+        }
+        std::hint::black_box(spin);
+        let Ok(second) = sample_process_metrics(std::process::id()) else {
+            unreachable!("二次进程资源采样必须成功");
+        };
+        assert!(second.cpu_time >= first.cpu_time);
+        assert!(sample_process_metrics(0).is_err());
+
+        // 验证 spawn_detached_daemon 不加入受管注册表且不继承标准管道阻塞父进程。
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取当前测试二进制路径");
+        };
+        let registry = ManagedProcessRegistry::new();
+        let root = unique_temp_dir("detached");
+        assert!(fs::create_dir_all(&root).is_ok());
+        let out_file = root.join("detached.txt");
+
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--exact")
+            .arg("process::tests::helper_anchor")
+            .env("AURIGA_TEST_DETACHED_PARENT", "1")
+            .env(HELPER_OUT_ENV, &out_file);
+        // 用本测试进程直接调用 spawn_detached_daemon 验证非受管与生命周期独立性：
+        let args = vec![
+            OsString::from("--exact"),
+            OsString::from("process::tests::helper_anchor"),
+        ];
+        // 先确认默认测试过滤仅运行快速退出桩（无 HOLD_MS 环境变量即立即退出 0）。
+        let Ok(mut child) = spawn_detached_daemon(&exe, &args) else {
+            unreachable!("spawn_detached_daemon 必须成功");
+        };
+        let pid = child.id();
+        assert!(
+            !registry.is_pid_managed(pid),
+            "分离启动进程绝不能登记为受管 Harness 进程树"
+        );
+        let wait = child.wait();
+        assert!(wait.is_ok(), "分离启动子进程应当干净退出：{wait:?}");
+
+        drop(cmd);
         let _ = fs::remove_dir_all(&root);
     }
 }

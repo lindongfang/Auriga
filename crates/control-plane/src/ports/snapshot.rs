@@ -7,7 +7,7 @@
 //!
 //! 写入侧端口（有界通道批量合并落盘与写入缺口标记）随 Milestone 1 存储设计落地。
 
-use auriga_contract::TimelineGeneration;
+use auriga_contract::{DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration};
 
 /// 单个主会话在 `transcript.db` `active_dirty_sessions` 表中的持久化排空状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,4 +90,43 @@ impl SnapshotRecoveryState {
 pub trait SnapshotRecoverySource: Send + Sync {
     /// 读取指定根主会话的恢复依据；任何读取故障都必须降级为 [`SnapshotRecoveryState::unavailable`]。
     fn recovery_state(&self, root_session_id: &str) -> SnapshotRecoveryState;
+}
+
+/// 展示快照库非阻塞写入端口（由 `auriga-host` 以单一 FIFO 有界队列适配 `auriga-transcript`）。
+///
+/// 遵循 ADR-0012 / ADR-0013：所有方法绝不反向阻塞上游 `SessionActor` 事件派发。
+pub trait SnapshotWriteSink: Send + Sync {
+    /// 登记会话进入活跃脏状态（`active_dirty_sessions`），实现须按 FIFO 顺序处理激活与清理。
+    fn mark_session_active(&self, root_session_id: &str);
+
+    /// 非阻塞投递一条已定序的时间线增量记录。
+    fn append_delta(
+        &self,
+        root_session_id: &str,
+        stamp: TimelineEventStamp,
+        merge_mode: DeltaMergeMode,
+        delta: TimelineDelta,
+    );
+
+    /// 排空目标会话缓冲并移除 `active_dirty_sessions` 脏标记（按 FIFO 顺序在激活之后执行）。
+    fn flush_session_clean(&self, root_session_id: &str);
+}
+
+/// 不执行任何落盘的空快照写入端口（供无需持久化的控制面测试或降级回退使用）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopSnapshotWriteSink;
+
+impl SnapshotWriteSink for NoopSnapshotWriteSink {
+    fn mark_session_active(&self, _root_session_id: &str) {}
+
+    fn append_delta(
+        &self,
+        _root_session_id: &str,
+        _stamp: TimelineEventStamp,
+        _merge_mode: DeltaMergeMode,
+        _delta: TimelineDelta,
+    ) {
+    }
+
+    fn flush_session_clean(&self, _root_session_id: &str) {}
 }

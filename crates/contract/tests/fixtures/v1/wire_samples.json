@@ -277,6 +277,12 @@
       }
     },
     {
+      "type": "subscription_rejected",
+      "subscriptionId": "sub-denied",
+      "category": "unauthorized",
+      "message": "scope insufficient"
+    },
+    {
       "type": "subscription_closed",
       "subscriptionId": "sub-2",
       "reason": "future_close_reason",

@@ -5,6 +5,8 @@ use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::error::PlatformError;
 use crate::process::ManagedProcessRegistry;
@@ -267,98 +269,216 @@ impl LocalOwnerListener {
     /// - 当对端属于非当前用户或属于受管子进程树时立即断开并返回 [`PlatformError::PeerRejected`]；
     /// - 底层监听 accept 或内核凭据查询失败时返回 [`PlatformError::Io`]。
     pub fn accept(&mut self) -> Result<(LocalOwnerStream, LocalPeerIdentity), PlatformError> {
+        let stop = AtomicBool::new(false);
+        self.accept_interruptible(&stop)?.ok_or_else(|| {
+            PlatformError::io(
+                "受理本机 Owner 通道连接",
+                io::Error::new(io::ErrorKind::Interrupted, "监听器已停止"),
+            )
+        })
+    }
+
+    /// 可中断地受理一条合法客户端连接；当 `stop` 置位并被唤醒时返回 `Ok(None)`。
+    ///
+    /// - **Windows**：若 `next_pipe` 为空先补建等待实例再查 `stop`，并在 `ConnectNamedPipe`
+    ///   返回（含 `ERROR_PIPE_CONNECTED` 与哑唤醒 `ERROR_NO_DATA`）后优先检查 `stop`，
+    ///   若已置位则立即 `DisconnectNamedPipe` 且不预建下一实例直接返回 `Ok(None)`；
+    /// - **Unix**：保持监听器标准阻塞语义兼容，使用 `libc::poll` 按 25 ms 轮询就绪（`EINTR` /
+    ///   `WouldBlock` 重查 `stop` 后继续），每次 `accept()` 后显式清除 `O_NONBLOCK` 防止 macOS 继承。
+    ///
+    /// # Errors
+    ///
+    /// 对端身份被拒绝返回 [`PlatformError::PeerRejected`]，系统错误返回 [`PlatformError::Io`]。
+    pub fn accept_interruptible(
+        &mut self,
+        stop: &AtomicBool,
+    ) -> Result<Option<(LocalOwnerStream, LocalPeerIdentity)>, PlatformError> {
         #[cfg(windows)]
         {
-            use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError};
-            use windows_sys::Win32::System::Pipes::{
-                ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-            };
+            self.accept_interruptible_windows(stop)
+        }
+        #[cfg(unix)]
+        {
+            self.accept_interruptible_unix(stop)
+        }
+    }
 
-            let pipe = match self.next_pipe.take() {
-                Some(existing) => existing,
-                None => create_windows_named_pipe_instance(
-                    &self.endpoint.pipe_name,
-                    &self.owner_user_id,
-                    false,
-                )?,
-            };
+    #[cfg(windows)]
+    fn accept_interruptible_windows(
+        &mut self,
+        stop: &AtomicBool,
+    ) -> Result<Option<(LocalOwnerStream, LocalPeerIdentity)>, PlatformError> {
+        use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GetLastError};
+        use windows_sys::Win32::System::Pipes::{
+            ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+        };
 
-            // SAFETY: `pipe` 为合法的命名管道实例，以同步模式阻塞等待对端连接。
-            let ok = unsafe { ConnectNamedPipe(pipe.raw(), std::ptr::null_mut()) };
-            if ok == 0 {
-                // SAFETY: `ConnectNamedPipe` 刚返回 0，`GetLastError()` 获取线程最后错误码。
-                let code = unsafe { GetLastError() };
-                if code != ERROR_PIPE_CONNECTED {
-                    return Err(PlatformError::io(
-                        "等待 Windows 命名管道对端连接",
-                        io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(5)),
-                    ));
-                }
-            }
-
-            // 预先挂载下一个等待实例，避免后续连接空白窗口。
-            if let Ok(next) = create_windows_named_pipe_instance(
+        if stop.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let pipe = match self.next_pipe.take() {
+            Some(existing) => existing,
+            None => create_windows_named_pipe_instance(
                 &self.endpoint.pipe_name,
                 &self.owner_user_id,
                 false,
-            ) {
-                self.next_pipe = Some(next);
-            }
-
-            let mut client_pid: u32 = 0;
-            // SAFETY: 已建连管道句柄有效，`GetNamedPipeClientProcessId` 写入对端 PID。
-            let pid_ok = unsafe { GetNamedPipeClientProcessId(pipe.raw(), &raw mut client_pid) };
-            if pid_ok == 0 {
-                let err = io::Error::last_os_error();
-                // SAFETY: 核验失败立即断开连接并释放管道实例。
-                unsafe {
-                    DisconnectNamedPipe(pipe.raw());
-                }
-                return Err(PlatformError::io("读取命名管道对端 PID", err));
-            }
-
-            let peer_sid = match read_windows_pid_sid(client_pid) {
-                Ok(sid) => sid,
-                Err(err) => {
-                    // SAFETY: 核验失败立即断开连接。
-                    unsafe {
-                        DisconnectNamedPipe(pipe.raw());
-                    }
-                    return Err(err);
-                }
-            };
-            let identity = LocalPeerIdentity {
-                os_user_id: peer_sid,
-                pid: client_pid,
-            };
-            if let Err(err) = verify_peer_identity(&identity, &self.owner_user_id, &self.registry) {
-                // SAFETY: 拒绝非法或受管进程树对端并立即断开连接。
-                unsafe {
-                    DisconnectNamedPipe(pipe.raw());
-                }
-                return Err(err);
-            }
-
-            Ok((
-                LocalOwnerStream {
-                    inner: WindowsPipeStream::Server(pipe),
-                },
-                identity,
-            ))
+            )?,
+        };
+        if stop.load(Ordering::Acquire) {
+            return Ok(None);
         }
 
-        #[cfg(unix)]
+        // SAFETY: `pipe` 为合法的命名管道实例，以同步模式等待对端或停机哑唤醒连接。
+        let ok = unsafe { ConnectNamedPipe(pipe.raw(), std::ptr::null_mut()) };
+        if ok == 0 {
+            // SAFETY: `ConnectNamedPipe` 刚返回 0，`GetLastError()` 获取线程最后错误码。
+            let code = unsafe { GetLastError() };
+            if stop.load(Ordering::Acquire)
+                && (code == ERROR_PIPE_CONNECTED || code == ERROR_NO_DATA)
+            {
+                // SAFETY: 停机哑连接唤醒，立即断开并退出，不预建下一实例。
+                unsafe {
+                    DisconnectNamedPipe(pipe.raw());
+                }
+                return Ok(None);
+            }
+            if code != ERROR_PIPE_CONNECTED {
+                return Err(PlatformError::io(
+                    "等待 Windows 命名管道对端连接",
+                    io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(5)),
+                ));
+            }
+        }
+
+        if stop.load(Ordering::Acquire) {
+            // SAFETY: 停机信号已置位，断开唤醒哑连接并返回 `Ok(None)`。
+            unsafe {
+                DisconnectNamedPipe(pipe.raw());
+            }
+            return Ok(None);
+        }
+
+        // 预先挂载下一个等待实例，避免后续正常连接空白窗口。
+        if let Ok(next) =
+            create_windows_named_pipe_instance(&self.endpoint.pipe_name, &self.owner_user_id, false)
         {
-            let (stream, _) = self
-                .listener
-                .accept()
-                .map_err(|err| PlatformError::io("受理 Unix 本机通道连接", err))?;
-            let identity = read_unix_peer_identity(&stream)?;
-            if let Err(err) = verify_peer_identity(&identity, &self.owner_user_id, &self.registry) {
-                drop(stream);
+            self.next_pipe = Some(next);
+        }
+
+        let mut client_pid: u32 = 0;
+        // SAFETY: 已建连管道句柄有效，`GetNamedPipeClientProcessId` 写入对端 PID。
+        let pid_ok = unsafe { GetNamedPipeClientProcessId(pipe.raw(), &raw mut client_pid) };
+        if pid_ok == 0 {
+            let err = io::Error::last_os_error();
+            // SAFETY: 核验失败立即断开连接并释放管道实例。
+            unsafe {
+                DisconnectNamedPipe(pipe.raw());
+            }
+            return Err(PlatformError::io("读取命名管道对端 PID", err));
+        }
+
+        let peer_sid = match read_windows_pid_sid(client_pid) {
+            Ok(sid) => sid,
+            Err(err) => {
+                // SAFETY: 核验失败立即断开连接。
+                unsafe {
+                    DisconnectNamedPipe(pipe.raw());
+                }
                 return Err(err);
             }
-            Ok((LocalOwnerStream { stream }, identity))
+        };
+        let identity = LocalPeerIdentity {
+            os_user_id: peer_sid,
+            pid: client_pid,
+        };
+        if let Err(err) = verify_peer_identity(&identity, &self.owner_user_id, &self.registry) {
+            // SAFETY: 拒绝非法或受管进程树对端并立即断开连接。
+            unsafe {
+                DisconnectNamedPipe(pipe.raw());
+            }
+            return Err(err);
+        }
+
+        Ok(Some((
+            LocalOwnerStream {
+                inner: WindowsPipeStream::Server(pipe),
+            },
+            identity,
+        )))
+    }
+
+    #[cfg(unix)]
+    fn accept_interruptible_unix(
+        &mut self,
+        stop: &AtomicBool,
+    ) -> Result<Option<(LocalOwnerStream, LocalPeerIdentity)>, PlatformError> {
+        use std::os::unix::io::AsRawFd;
+
+        let fd = self.listener.as_raw_fd();
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `pfd` 指向合法单元素栈结构，`fd` 来自存活的 `UnixListener`。
+            let rc = unsafe { libc::poll(&raw mut pfd, 1, 25) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(PlatformError::io("轮询 Unix 本机通道监听套接字", err));
+            }
+            if rc == 0 {
+                continue;
+            }
+            if stop.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    // 消除 macOS/BSD 潜在 `O_NONBLOCK` 继承，保证后续 `set_read_timeout` 正常阻塞。
+                    stream
+                        .set_nonblocking(false)
+                        .map_err(|err| PlatformError::io("重置 Unix 对端流阻塞模式", err))?;
+                    let identity = read_unix_peer_identity(&stream)?;
+                    if let Err(err) =
+                        verify_peer_identity(&identity, &self.owner_user_id, &self.registry)
+                    {
+                        drop(stream);
+                        return Err(err);
+                    }
+                    return Ok(Some((LocalOwnerStream { stream }, identity)));
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(err) => return Err(PlatformError::io("受理 Unix 本机通道连接", err)),
+            }
+        }
+    }
+
+    /// 置位停机标志并向本机通道发起一次受控唤醒，确保阻塞中的 `accept_interruptible` 及时退出。
+    pub fn wake_for_shutdown(endpoint: &LocalOwnerEndpoint, stop: &AtomicBool) {
+        stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        {
+            // Windows `ConnectNamedPipe` 为同步阻塞等待，发起一次短连接随即断开唤醒之。
+            let _ = LocalOwnerStream::connect(endpoint);
+        }
+        #[cfg(unix)]
+        {
+            let _ = endpoint;
         }
     }
 }
@@ -403,6 +523,95 @@ impl LocalOwnerStream {
             let stream = std::os::unix::net::UnixStream::connect(&endpoint.socket_path)
                 .map_err(|err| PlatformError::io("连接 Unix 本机 Owner 套接字", err))?;
             Ok(Self { stream })
+        }
+    }
+
+    /// 在最多 `timeout` 时长内等待并读取数据：
+    /// - 有可读字节时立即读取并返回 `Ok(Some(n))`（`n == 0` 表示对端已正常关闭 EOF）；
+    /// - 超时仍无数据到达时返回 `Ok(None)`，**不会阻塞同连接上的后续下行写入**。
+    ///
+    /// # Errors
+    ///
+    /// 底层管道或套接字 I/O 错误时返回 [`io::Error`]。
+    pub fn read_with_timeout(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> io::Result<Option<usize>> {
+        if buf.is_empty() {
+            return Ok(Some(0));
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::{
+                ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, HANDLE,
+            };
+            use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+            let deadline = Instant::now() + timeout;
+            loop {
+                let raw_handle: HANDLE = match &self.inner {
+                    WindowsPipeStream::Server(pipe) => pipe.raw(),
+                    WindowsPipeStream::Client(file) => file.as_raw_handle() as HANDLE,
+                };
+                let mut avail: u32 = 0;
+                // SAFETY: `raw_handle` 为有效存活的命名管道句柄，仅非阻塞窥探可用字节数。
+                let ok = unsafe {
+                    PeekNamedPipe(
+                        raw_handle,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        &raw mut avail,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    let err = io::Error::last_os_error();
+                    let raw = err.raw_os_error().unwrap_or(0);
+                    if raw == i32::try_from(ERROR_BROKEN_PIPE).unwrap_or(109)
+                        || raw == i32::try_from(ERROR_PIPE_NOT_CONNECTED).unwrap_or(233)
+                    {
+                        return Ok(Some(0));
+                    }
+                    return Err(err);
+                }
+                if avail > 0 {
+                    let n = self.read(buf)?;
+                    return Ok(Some(n));
+                }
+
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                let step = deadline
+                    .saturating_duration_since(now)
+                    .min(Duration::from_millis(5));
+                std::thread::sleep(step);
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            let bounded = timeout.max(Duration::from_millis(1));
+            self.stream.set_read_timeout(Some(bounded))?;
+            let res = self.stream.read(buf);
+            let _ = self.stream.set_read_timeout(None);
+            match res {
+                Ok(n) => Ok(Some(n)),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(err) => Err(err),
+            }
         }
     }
 }
@@ -1156,5 +1365,81 @@ mod tests {
         };
         assert_eq!(normal_status.code(), Some(0));
         assert_eq!(server_thread.join().ok(), Some(true));
+    }
+
+    #[test]
+    fn timeout_read_does_not_block_writes_and_listener_wakes_for_shutdown() {
+        let registry = ManagedProcessRegistry::new();
+        let Ok(endpoint) = LocalOwnerEndpoint::from_tag(&unique_tag("wake")) else {
+            unreachable!("创建唤醒测试端点失败");
+        };
+        let Ok(mut listener) = LocalOwnerListener::bind(endpoint.clone(), Arc::clone(&registry))
+        else {
+            unreachable!("绑定测试监听器失败");
+        };
+
+        // 1. 验证静默对端触发 read_with_timeout 返回 Ok(None) 且随后写通道不阻塞、读数据与 EOF 正常。
+        let ep_client = endpoint.clone();
+        let client_handle = std::thread::spawn(move || {
+            let Ok(mut client) = LocalOwnerStream::connect(&ep_client) else {
+                return Err("客户端连接失败".to_owned());
+            };
+            // 先保持静默让服务端超时，再读取服务端下发的帧。
+            let mut down = [0_u8; 4];
+            if client.read_exact(&mut down).is_err() || &down != b"DOWN" {
+                return Err("客户端未能收到下行 DOWN 帧".to_owned());
+            }
+            if client.write_all(b"UP").is_err() || client.flush().is_err() {
+                return Err("客户端发送 UP 失败".to_owned());
+            }
+            drop(client);
+            Ok(())
+        });
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let Ok(Some((mut server_stream, _))) = listener.accept_interruptible(&stop) else {
+            unreachable!("必须正常受理客户端连接");
+        };
+
+        let mut buf = [0_u8; 16];
+        let start = Instant::now();
+        let timed_out = server_stream.read_with_timeout(&mut buf, Duration::from_millis(50));
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(timed_out, Ok(None)),
+            "静默期间 read_with_timeout 必须返回 Ok(None)，实际：{timed_out:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(35) && elapsed < Duration::from_millis(500),
+            "超时窗口超出合理范围：{elapsed:?}"
+        );
+
+        assert!(server_stream.write_all(b"DOWN").is_ok());
+        assert!(server_stream.flush().is_ok());
+
+        let got = server_stream.read_with_timeout(&mut buf, Duration::from_secs(2));
+        assert!(matches!(got, Ok(Some(2))), "应读到 UP 字节：{got:?}");
+        assert_eq!(&buf[..2], b"UP");
+
+        let eof = server_stream.read_with_timeout(&mut buf, Duration::from_secs(2));
+        assert!(matches!(eof, Ok(Some(0))), "对端断开应返回 EOF：{eof:?}");
+        assert_eq!(client_handle.join().ok(), Some(Ok(())));
+
+        // 2. 验证 accept_interruptible 在阻塞等待时可被 wake_for_shutdown 在 <500ms 内干净退出。
+        let stop_bg = Arc::clone(&stop);
+        let bg = std::thread::spawn(move || listener.accept_interruptible(&stop_bg));
+        std::thread::sleep(Duration::from_millis(60));
+        let wake_start = Instant::now();
+        LocalOwnerListener::wake_for_shutdown(&endpoint, &stop);
+        let bg_res = bg.join().unwrap_or_else(|_| unreachable!("监听线程 panic"));
+        let wake_elapsed = wake_start.elapsed();
+        assert!(
+            matches!(bg_res, Ok(None)),
+            "停机唤醒后 accept_interruptible 必须返回 Ok(None)，实际：{bg_res:?}"
+        );
+        assert!(
+            wake_elapsed < Duration::from_millis(500),
+            "停机唤醒退出耗时过长：{wake_elapsed:?}"
+        );
     }
 }
