@@ -21,7 +21,7 @@
 
 ## 5. 集成验收与交付检视
 
-- [ ] 5.1 WP5 在所有开发任务（`1.1`~`4.2`）与入库验收测试提交至单一本地功能分支干净 `commit SHA` 后停手交接，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成全量验收与双视角交付检视，并将结论与摘要回填至 `plan.md`；完成判据：`tests.md` 必需用例通过、全部有效高危问题闭环，且 `npm run check`、`npm run build:rust` 与 `npm run check:spec` 全绿。
+- [x] 5.1 WP5 在所有开发任务（`1.1`~`4.2`）与入库验收测试提交至单一本地功能分支干净 `commit SHA` 后停手交接，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成全量验收与双视角交付检视，并将结论与摘要回填至 `plan.md`；完成判据：`tests.md` 必需用例通过、全部有效高危问题闭环，且 `npm run check`、`npm run build:rust` 与 `npm run check:spec` 全绿。
 
 ## Workflow follow-up
 

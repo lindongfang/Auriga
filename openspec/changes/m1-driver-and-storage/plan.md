@@ -47,7 +47,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 reviewer（Tech/Sec + Spec/QA 双视角 + R2 冷启动） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 三平台 `stdin` 句柄/FD 隔离、Linux `PR_SET_PDEATHSIG` 常驻线程、Windows 管道 I/O 桥接、`4 MiB` 防 OOM 与 `RawValue` 保真、SQLite 独占锁与高版本零触碰迁移、工作包隔离及 `tests.md` 覆盖真伪 | `verify-suite.mjs --change m1-driver-and-storage` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | R1 双视角(`fdfe0b7c` Tech/Sec 检出 `R1-TS-01`~`07`; `9933832c` Spec/QA 检出 `R1-QA-01`~`06`) → 修订后原 R1 复核关闭 → R2 冷启动(`9dbac99e`, 出口 ① `clean-pass`, 0 findings)，放行进入 WP1~WP4 编码 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（Tech/Sec + Spec/QA 双视角） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台生命周期与句柄清理、防 OOM/防穿越/脱敏断言、SQLite 原子回滚与高版本零触碰、`Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | pending | 待 WP1~WP4 交付受测集成 commit SHA 后执行 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（Tech/Sec + Spec/QA 双视角） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台生命周期与句柄清理、防 OOM/防穿越/脱敏断言、SQLite 原子回滚与高版本零触碰、`Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | passed | 绑定受测 SHA `1e856af0ddf612132f82e8daf2122b1d7c6ea8cc`：R1 Tech/Sec(`700f5aa9`) 给出 `clean-pass`（`0 findings`，含 `#[cfg(unix)]` 逐行静态审查）；R1 Spec/QA(`1eebe67e`) 给出 `clean-pass`（`0 blocker`、`0 major`，另记 2 条不阻断门禁的 M1-3 可选演进备注） |
 
 ## Main E2E
 
@@ -74,7 +74,7 @@ alternative_checks:
 
 - **功能分支**：`feat/m1-driver-and-storage`（基线自 `main`）。
 - **权威输入**：`AGENTS.md`、`openspec/config.yaml`、`docs/architecture/{modules,platform,protocol,security,operations}.md`、`docs/dependencies.md`、`openspec/changes/m1-driver-and-storage/{proposal,design,tests,plan,tasks}.md` 及 `specs/`。
-- **交接要求**：`coder` 完成 `WP1`~`WP4` 并勾选对应开发任务后，提交干净的受测集成 `commit SHA`（保持 `2.1 WP5` 为 `- [ ]`），不附带未提交或 `.gitignore` 忽略产物；随即将该 `commit SHA` 交接给不继承开发对话的独立 `tester` 与独立 `reviewer` 并行执行集成交付门禁。
+- **交接要求**：`coder` 完成 `WP1`~`WP4` 并勾选对应开发任务后，提交干净的受测集成 `commit SHA`（保持 `5.1 WP5` 为 `- [ ]`），不附带未提交或 `.gitignore` 忽略产物；随即将该 `commit SHA` 交接给不继承开发对话的独立 `tester` 与独立 `reviewer` 并行执行集成交付门禁。
 
 ## Findings
 
@@ -93,7 +93,44 @@ alternative_checks:
 | R1-QA-04 | 独立 R1 Spec/QA（`9933832c`） | major | pre-code | `TRNS-002`（批内/跨批合并与多页样本）及 `TRNS-005`（`incremental_vacuum` 多页释放验证）存在假阳性缺陷 | pre-code（修订 `tests.md` `TRNS-002` 与 `TRNS-005`） | closed | 原 R1(`9933832c`) 增量核验关闭 |
 | R1-QA-05 | 独立 R1 Spec/QA（`9933832c`） | major | pre-code | `TRNS-003` 后台写失败同步返回值逻辑矛盾且 Windows 文件只读法不可靠 | pre-code（修订 `tests.md` `TRNS-003` 区分两条路径并改用受控故障注入） | closed | 原 R1(`9933832c`) 增量核验关闭 |
 | R1-QA-06 | 独立 R1 Spec/QA（`9933832c`） | minor | pre-code | 补充 `ACP-002`/`ACP-003`/`TRNS-004`/`CSTR-002`/`CSTR-004` 边界精度与负向断言 | pre-code（修订 `tests.md` 对应 5 条用例） | closed | 原 R1(`9933832c`) 增量核验关闭 |
+| INT-QA-OBS | 独立 R1 Spec/QA（`1eebe67e`） | minor | `1e856af` | M1-3 演进参考建议：① 补充超 256 字节 `stderr_summary` 断连及显式 `meta.sha256_hex` 比对；② 按需暴露 `InitializeResult.agent_capabilities` 只读访问器（不阻断当前 `clean-pass` 交付） | 不改受测代码（记入 M1-3 演进参考） | closed (by-design) | R1 Tech/Sec(`700f5aa9`) 同期 `0 findings` `clean-pass` |
 
 ## Verification Results
 
-_待 `WP1`~`WP4` 完成后由独立 `tester` 基于受测集成 `commit SHA` 实测回填。_
+- **受测 Commit SHA**：`1e856af0ddf612132f82e8daf2122b1d7c6ea8cc`
+- **独立验收测试工程师**：`e600a9fc-427f-4142-9f8a-618bdb1fe636`（Windows 11 `x86_64-pc-windows-msvc`，验收全程 `git status --short` 为空；全部原始实测日志留档于被 `.gitignore` 忽略的 `testing/runs/m1-driver-and-storage/`）。
+- **综合结论**：Windows 11 本地全部可执行构建、门禁、单测与真实子进程/SQLite 集成用例通过（`passed`）；`#[cfg(unix)]` 原生分支（Unix `-pgid` 强杀、`FD_CLOEXEC` 管道、Linux `PR_SET_PDEATHSIG` 真机行为）与 `cargo deny check`（本机未安装）如实记 **`not-run`**，待 Linux/macOS CI Runner 补齐实测。
+
+### 命令实测汇总
+
+| Check | Command | Exit | Summary | Status | Log |
+| --- | --- | --- | --- | --- | --- |
+| PV1 | `npm run check:spec` | 0 | 3 项规格/变更 + 1 归档 + 2 耐久套件（19 cases，18/18 增量场景映射） | `passed` | `testing/runs/m1-driver-and-storage/check-spec.log` |
+| PV2 | `cargo test -p auriga-platform --locked` | 0 | 19 unit tests passed，0 doc-tests；Unix 分支在 Win11 未编译运行 | `passed (Win11)` / `not-run (Unix)` | `testing/runs/m1-driver-and-storage/plat-tests.log` |
+| PV3 | `cargo test -p auriga-harness-driver --locked` | 0 | 1 unit + 6 integration（`ACP-001`~`ACP-006`）passed，0 doc-tests | `passed (Win11)` / `not-run (Linux PDEATHSIG)` | `testing/runs/m1-driver-and-storage/acp-tests.log` |
+| PV4 | `cargo test -p auriga-transcript --locked` | 0 | 1 unit + 5 integration（`TRNS-001`~`TRNS-005`）passed，0 doc-tests | `passed` | `testing/runs/m1-driver-and-storage/trns-tests.log` |
+| PV5 | `cargo test -p auriga-control-plane -p auriga-host --locked` | 0 | `control-plane` 13 + `host` 3 + `auri` 3 + `storage_integration` 4（`CSTR-001`~`CSTR-004`）+ `workspace_dependency_rules` 6 + 1 doc + 13 `compile_fail` passed | `passed` | `testing/runs/m1-driver-and-storage/cstr-host-tests.log` |
+| PV6-check | `npm run check` | 0 | `check:spec` + `check:web`（`tsc` + 8/8 测试）+ `check:rust`（`fmt` + `clippy -D warnings` + 工作区 78 测试 + 14 doc-tests）全通过 | `passed` | `testing/runs/m1-driver-and-storage/npm-check.log` |
+| PV6-build | `npm run build:rust` | 0 | `build:web` + `cargo build --workspace --locked` 通过 | `passed` | `testing/runs/m1-driver-and-storage/npm-build.log` |
+| Supply-chain | `cargo deny --version` & `Cargo.lock` diff | 101 | 本机未安装 `cargo-deny`；对比 `main` 新增/更新 29 包，无新增跨版本重复包（仅 `main` 既有 `syn: [2.0.119, 3.0.10]`） | `not-run` (`cargo deny check`) | `testing/runs/m1-driver-and-storage/supply-chain.log` |
+
+### 逐例验收状态（18/18 映射用例）
+
+- **`PLAT-006`**：`passed`（真实受管子进程剥离 `AURIGA_LOCAL_IPC_*`/`AURIGA_OWNER_CHANNEL`、原样传递 Shell 元字符参数、托管 PID 精确识别）。
+- **`PLAT-007`**：`passed (Win11)` / `not-run (Unix)`（Windows Job Object 确定性回收主/孙进程并核验 OS 进程表死亡；Unix `-pgid` 与 `unix_wait_timeout_keeps_pgid_until_grandchildren_exit` 待 Linux/macOS CI）。
+- **`PLAT-013`**：`passed (Win11)` / `not-run (Unix)`（Win11 校验 `HANDLE_FLAG_INHERIT == 0`、双向回显与 `drop(stdin)` 立即投递 EOF 退出码 0；Unix `FD_CLOEXEC` 分支待 Linux/macOS CI）。
+- **`ACP-001`**：`passed (Win11)` / `not-run (Linux PR_SET_PDEATHSIG)`（临时线程退出后子进程存活并可继续 `session/new`、环境变量剥离、挂起带孙进程整树强杀与 OS 进程表无孤儿；Linux 内核 `PR_SET_PDEATHSIG` 待 Linux CI）。
+- **`ACP-002`**：`passed`（`v2_full` -> `V2`、`v1_fallback` 校验带 `protocolVersion: 2` 后回退 `V1`、`unsupported_version` 返回 `ProtocolIncompatible`）。
+- **`ACP-003`**：`passed`（`< 4 MiB` 合法换行大报文解析成功，`8 MiB` 无换行流立即截断并返回 `LineTooLarge { limit: 4 MiB }`、连接关闭且 PID 回收）。
+- **`ACP-004`**：`passed`（`initialize` / `session/new` / `session/prompt` / `session/update` 顺序交付 / 反向 `session/request_permission` 透传并回写 `allow_once` / `session/resume` / `session/load` / 续轮 `prompt` / `session/cancel`）。
+- **`ACP-005`**：`passed`（`-32601` 精确映射 `CapabilityUnsupported`、崩溃返回 `TransportClosed`、`hang_request` 超时返回 `Timeout`）。
+- **`ACP-006`**：`passed`（`x_vendor_meta` 与 `900719925474099312345` 词法保真、错误摘要脱敏无控制字符及提示词秘文、`workspace_dependency_rules` 全通过；`cargo deny check` 子项 `not-run`）。
+- **`TRNS-001`**：`passed`（`auto_vacuum=2`、`journal_mode=wal`、`user_version=1`，高版本 `99` 拒启且 SHA-256 零改写、历史数据完整）。
+- **`TRNS-002`**：`passed`（窗口批合并、跨批 `Append`、`Replace` 粘滞、`generation_2` 隔离、`ForwardFromFirst` / `BackwardFromLatest` `limit=2` 双向翻页）。
+- **`TRNS-003`**：`passed`（`queue_capacity=2` 阻塞下 64 条突发 <200ms 非阻塞返回 `DroppedWithWriteGap`、故障注入写缺口持久化与正常对照会话隔离）。
+- **`TRNS-004`**：`passed`（子进程异常退出后仅未排空会话 A 为 `is_dirty=true`、冷会话 B 保持 `is_dirty=false` 与 `last_event_seq=5`；损坏库返回 `CorruptDatabase`）。
+- **`TRNS-005`**：`passed`（`put_blob` / `read_blob_range`、过期临时 Blob 与 `.tmp-orphan` 清理、7 类路径穿越/非法 `blob_id` 拒绝、`delete_session_hard` 后 `freelist_count=0` 且 `pages_after < pages_before`、保留会话 Y 完好）。
+- **`CSTR-001`**：`passed`（同进程独立连接及独立子进程并发写均被 `SQLITE_BUSY`/`LOCKED` 拒斥，`shutdown()` 后重开数据完整）。
+- **`CSTR-002`**：`passed`（`v1->v7` 迁移与 `max_backups=5` 轮转、独立只读打开备份验真、失败迁移回滚 `user_version=1` 且 `test_v2_partial` 清除、备份保留）。
+- **`CSTR-003`**：`passed`（高版本 `99` 返回 `IncompatibleNewerSchema`，SHA-256 零字节变动且无 `-wal`/`-shm`/`backups/` 残留）。
+- **`CSTR-004`**：`passed`（`InMemoryControlStore` 与 `SqliteControlStore` 18 项操作轨迹完全一致；`HostSnapshotRecoveryAdapter` 健康/写缺口/损坏降级为 `unavailable()` 全部精确）。
