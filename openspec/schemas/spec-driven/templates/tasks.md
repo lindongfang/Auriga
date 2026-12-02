@@ -15,4 +15,4 @@
 
 ## Workflow follow-up
 
-- 归档在同一本地提交内按原子顺序执行：① 常规变更同步增量规范至 `openspec/specs/<capability>/spec.md`（`skip_specs: true` 变更跳过） → ② 移动变更目录至 `openspec/changes/archive/YYYY-MM-DD-<name>/` 并补齐内部指向变更外相对链接的 `../` 层级，同步更新 `README.md`/`docs/` 引用 → ③ 将新增/修订用例 `### <ID>` 正文合入主归属能力套件 `testing/suites/<capability>/tests.md` 并按归档目录日期升序追加 `Source definitions`，同时更新受影响能力套件的四列 `## 需求关联` 表及 `REMOVED`/`retire_capabilities` 清理（仅在 `## 需求关联` 按 ID 跨能力引用的关联套件不追加 `Source definitions`；`skip_specs: true` 无长期套件改动时跳过） → ④ 运行 `npm run check:spec` 校验通过后提交（本节保持普通列表，严禁使用 `- [ ]` 或 `- [x]` checkbox）。
+- 按 `openspec/config.yaml` 归档原子四步在同一本地提交内完成收尾（本节保持普通列表，严禁使用 `- [ ]` 或 `- [x]`）：① 同步增量规范至 `openspec/specs/<capability>/spec.md`（适用时） → ② 移动变更目录至 `openspec/changes/archive/YYYY-MM-DD-<name>/` 并修正相对链接层级与外部引用 → ③ 合并新增/修订用例至主归属 `testing/suites/<capability>/tests.md` 并更新四列 `## 需求关联` 表 → ④ 运行 `npm run check:spec` 校验全绿。

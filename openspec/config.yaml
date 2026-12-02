@@ -1,65 +1,51 @@
 schema: spec-driven
 context: |
-  # Project Profile
-  本分支（main）按 docs/architecture/overview.md 与 docs/architecture/frontend-and-styling.md 构建 Auriga（CLI 命令：auri）跨平台（Windows / macOS / Linux）模块化架构。
-  上一代单包节点存量实现封存于 v2 分支；main 分支已完成 Stage 0 工作区类型骨架初始化，按 docs/architecture/capability-map.md 分阶段提纯迁入并交付三平台原生宿主、Tauri v2 桌面工作台（双模式）、auri CLI 与纯协议远程网关（移动端与推送服务在外部独立项目通过公开客户端协议对接，本仓不内置同源网页伴侣端）。
-  已在新架构闭环落地的产品规则以 openspec/specs/ 各长期规格与活动变更的增量规格为唯一权威；工程状态与运行命令以 README.md 和 package.json 为准。
-  .agents/ 是已有技能资源，未经任务授权不得修改。
+  # Project Profile & Authority Routing
+  仓库：Auriga（CLI 命令：`auri`），工程现状与开发命令以 `README.md` 和 `package.json` 为准，编码 Agent 行为红线以 `AGENTS.md` 为准（`.agents/` 技能资源未经授权不得修改）。
+  权威设计路由：总体架构 `docs/architecture/overview.md`；后端模块 `docs/architecture/modules.md`；前端架构 `docs/architecture/frontend.md`；平台与生命周期 `docs/architecture/platform.md`；客户端协议 `docs/architecture/protocol.md`；安全与威胁模型 `docs/architecture/security.md`；运行与质量基线 `docs/architecture/operations.md`；架构决策 `docs/architecture/decisions.md`；技术选型与依赖 `docs/dependencies.md`；演进路线图 `docs/roadmap.md`；领域术语 `openspec/GLOSSARY.md`；复盘与审查硬规则 `docs/governance/pitfalls.md`、`docs/governance/hard-rules.md`。
+  已闭环落地的产品行为以 `openspec/specs/` 各长期规格与活动变更增量规格为唯一权威；`v2` 分支存量证据不得冒充 `main` 新架构已验收证据。
 
-  # Schemas, Sources and Commands
-  单一工作流 Schema（`spec-driven`）+ 远期冻结标记（`x-deferred: true`）：全仓统一使用默认 `spec-driven`（完整 6 产物：`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`）。尚未排期开工的远期规划变更在 `.openspec.yaml` 标记 `x-deferred: true`，仅维护 `proposal.md`、`specs/`、`design.md`，CLI 原生保持 `isPlanningComplete: false` 与 `apply state: "blocked"`，不参与跨变更施工陪跑。远期变更获准开工时，先移除 `.openspec.yaml` 的 `x-deferred: true`，再由独立 `tester` 生成 `tests.md`、主执行者生成 `plan.md` 与 `tasks.md`，跑通单变更门禁并在 `plan.md` `## Code Review` 表经独立 `reviewer` 编码前合审登记 `passed` 后编码。
-  能力目录命名统一采用扁平单层 `kebab-case`（如 `specs/user-auth/spec.md`），不使用多级嵌套子目录。不在变更归档前单独运行 `openspec-sync-specs` 写入新长期规格。
-  产品总体架构：docs/architecture/overview.md；前端与跨端样式架构：docs/architecture/frontend-and-styling.md；能力归属与同步路线图：docs/architecture/capability-map.md；执行与安全硬约束：AGENTS.md、docs/hard-rules.md。
-  开发检查入口：根目录 npm ci，前端工作区 npm ci --prefix clients；全仓规范、归档与长期套件校验使用 npm run check:spec，单变更实施门禁使用 node testing/suites/verify-suite.mjs --change <name>（校验远期冻结定义加 `--deferred`），完整工程检查使用 npm run check 与 npm run build:rust，Rust 工具链只读 rust-toolchain.toml。
-  提交信息词表以 commitlint.config.mjs 为准，默认主分支 main（PR squash 合并，不直推 main）。
-  新术语首次需要时维护 openspec/GLOSSARY.md。v2 存量证据不冒充新架构已验收证据；新变更的协议、安全与真实 Harness 闭环按当前变更独立验证。
+  # Workflow Mode & Commands
+  全仓统一采用 `spec-driven`（6 产物：`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`）。尚未排期开工的远期规划变更在 `.openspec.yaml` 标记 `x-deferred: true`，仅生成前 3 份产物并保持冻结；获准开工时先移除 `x-deferred: true`，补齐后 3 份产物并过编码前门禁后再编码。不在归档前单独运行 `openspec-sync-specs`。
+  检查命令：全仓规范校验 `npm run check:spec`；单变更校验 `node testing/suites/verify-suite.mjs --change <name>`（远期冻结变更附加 `--deferred`）；完整工程检查 `npm run check` 与 `npm run build:rust`。默认主分支 `main`（功能分支 PR squash 合并，提交词表遵循 `commitlint.config.mjs`）。
 
-# Artifact 规则：追加到对应 artifact 的 instructions 上，不改模板正文。
+# 项目级产物补充规则（与 schema.yaml 基础章节指令正交追加，不重复罗列章节模板）。
 rules:
   proposal:
-    - '必须在 `## Success Criteria` 节保留用户原始要求、硬约束、非目标与成功判据（建议使用 `SC1`、`SC2` 稳定编号）；后续 artifacts 与最终归档都要对照本节。'
-    - 'Capabilities 列的每个能力名必须为扁平单层 `kebab-case`，且与 `specs/<capability>/spec.md` 实际路径严格一致；带 `x-deferred: true` 的远期变更必须声明至少一个能力，不得设置 `skip_specs: true` 或 `retire_capabilities: true`。'
-    - '增加 `## Exploration` 节，记录用户确认依据、决策分支状态与理由、术语表维护与按需 ADR；不可把建议和沉默写成确认，阻断未知必须在编码前解决。'
-    - '文档采用原地收敛维护（Living Document）：以一级标题 `# <标题>` 起始，需求或决策更新时直接修改对应章节正文，不在顶部堆叠历史修订横幅或重复同名二级标题；演进历史由 Git 提交记录承载。'
+    - '带 `x-deferred: true` 的远期变更必须声明至少一个能力，严禁同时设置 `skip_specs: true` 或 `retire_capabilities: true`。'
+    - '`## Exploration` 严禁将建议或用户沉默记录为已确认，所有阻断性未知必须在编码前消除。'
+    - '采用原地收敛维护（Living Document）：以 `# <标题>` 起始，变更演进直接更新对应章节正文，不在文件顶部堆叠历史修订横幅或重复二级标题。'
   specs:
-    - '规范正文使用简体中文，但 SHALL/MUST 等英文规范关键词必须保留，并在其两侧留空格。'
-    - '每个 `### Requirement:` 至少有一个 `#### Scenario:`，场景标题恰好四个井号。'
-    - '规范只写可观察行为，不写内部类名、函数名、库选型或逐步实现细节；禁止遗留活动变更过程说明、指向变更目录的失效相对链接或指向 `.gitignore` 忽略目录的超链接。'
+    - '禁止遗留活动变更过程说明、指向变更目录的临时链接或指向 `.gitignore` 忽略目录的 Markdown 超链接。'
   design:
-    - 'design.md 是必产 artifact，按变更复杂度调整篇幅，不得省略。'
-    - '跨工作包冻结的协议 DTO、状态机或 SQLite Schema 契约直接写入 `design.md` 子章节（或落入 `docs/implementation/` 草稿），不得在 `openspec/changes/<name>/` 根下自创非 Schema 的额外 `.md` 文件（如 `*-contract.md`、`phase1.md`、`review.md`）。'
-    - '涉及部署、数据迁移或回滚时必须写 `## Migration Plan`；Open Questions 只记录可安全延后的未知项；禁止用 Markdown 超链接指向 `.gitignore` 忽略路径。'
-    - '原地维护当前有效设计（以 `# <标题>` 起始），删除已被取代的旧方案段落，不堆叠过程补丁说明。'
+    - '严禁在 `openspec/changes/<name>/` 根下自创非 Schema 的额外 `.md` 文件（如 `*-contract.md`、`phase1.md`、`review.md`）；跨工作包契约统一写在 `## Decisions` 子章节。'
+    - '原地维护当前有效设计，删除已被取代的旧方案段落；涉及本地运行产物路径（如 `testing/runs/`）一律用行内反引号文本，禁止写 Markdown 超链接。'
   plan:
-    - '仅在 `.openspec.yaml` 无 `x-deferred: true` 标记且变更进入实施准备时生成 `plan.md`；带 `x-deferred: true` 的远期变更不得创建施工排期文件。'
-    - '评估并行与写范围隔离：可并行的工作包使用独立工作区；存在写范围重叠的必须在 Merge Order 串行合入并声明集成重验项。角色职责引用 openspec/role/。'
-    - '结构完整性由 `node testing/suites/verify-suite.mjs --change <name>` 机器校验：必备章节非空、7 列 Work Packages 表、6 列 `Code Review` 表（`Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes`）、唯一 Main E2E YAML 块、WP↔tasks 双向词元绑定及相对链接合法性（严禁超链接指向 `testing/runs/` 等 `.gitignore` 忽略路径，统一用行内代码反引号路径引用）。'
-    - '收敛为两道独立门禁：① 编码前门禁（`node testing/suites/verify-suite.mjs --change <name>` 与 `npm run check:spec` 通过后，独立 reviewer 一次性合审方案与用例，并在 `## Code Review` 表将编码前门禁 `Status` 更新为 `passed`、记录规划快照依据）；② 集成交付门禁（全部开发工作包及需入库的验收测试代码提交为单一本地分支 Git commit SHA 后，由独立 tester 与 reviewer 并行验收/检视）。中间子包实现与局部缺陷修复由主执行者/coder 闭环，不逐补丁拉起独立角色微审。'
-    - '若实施途中遭遇短期无法消除的外部前置阻塞（如缺少独立真实凭据阻塞 `Main E2E: required` L6），经用户明确确认后，优先将已闭环能力拆分为独立可归档变更（或缩窄本变更范围并将受阻实证拆入后续变更），不在同一变更内并行维护 `phase1.md` 与双轨任务组。'
-    - '原地维护当前有效计划与最终 `Verification Results` 摘要（以 `# <标题>` 起始），不将日常微测日志堆入 `plan.md` 正文。'
+    - '带 `x-deferred: true` 的远期冻结变更不得创建 `plan.md`。'
+    - '收敛为两道独立门禁（角色职责见 `openspec/role/`）：① 编码前门禁（`verify-suite.mjs` 与 `npm run check:spec` 通过后，独立 `reviewer` 一次性合审 6 份产物并在 `## Code Review` 表将状态标为 `passed`）；② 集成交付门禁（绑定单一本地分支干净 Git `commit SHA`，由独立 `tester` 与 `reviewer` 并行验收/检视），中间子包迭代不插入独立微审。'
+    - '若实施途中遭遇短期无法消除的外部阻塞（如缺少独立真实凭据阻塞 L6），经用户确认后优先拆分为已闭环可归档变更与后续变更，不在同一变更内维护双轨阶段文件。'
+    - '原地维护当前有效计划与精简 `Verification Results` 摘要，不将日常微测日志堆入正文。'
   tests:
-    - '仅在 `.openspec.yaml` 无 `x-deferred: true` 标记且变更进入编码前准备阶段时，基于当前最新 `proposal/specs/design` 和真实代码树生成一份 `tests.md`（不继承 coder 对话：支持子 Agent 时委派独立 tester 子会话直接落盘；无子 Agent 的单会话环境允许在纯规划会话内一并写齐 6 份产物以保持 `npm run check:spec` 全绿，但进入 `apply` 编码必须切换新会话且经独立 reviewer 编码前合审并在 `plan.md` 登记 `passed`，严禁在同一会话兼做 `tests.md` 编写与业务编码）。'
-    - '保留稳定用例 ID 和标题（不与既有长期套件或活跃变更重复，除非显式修订所属能力既有 ID），每例正文只必填用例级别、操作步骤、预期结果；常规新变更必须使用标准四列映射表（`| specs/<capability>/spec.md | Requirement | Scenario | 用例 |`）声明增量 `Requirement`/`Scenario` 100% 覆盖，`skip_specs: true` 变更使用四列映射表（`| proposal.md | Success Criteria | SCn | 用例 |`）100% 覆盖全部 `SCn` 成功判据，先跑通 `node testing/suites/verify-suite.mjs --change <name>` 再交 reviewer 编码前语义合审。'
-    - 'LX 仅用于 Harness 无法通过代码、命令、协议探针或浏览器验证、必须由人工判断的场景，并在步骤中写明原因及最小人工范围；无此类场景不生成 LX。缺环境、凭据或入口记受阻/未执行（not-run），不自动转 LX，也不以模型推断冒充执行证据。'
-    - 'LX 仅需用户回答通过/不通过，由 Agent 记录用例 ID、受测 commit SHA 和用户原始结论；未回复记待确认，不得代签。结果与原始日志存本地被忽略的 `testing/runs/`（文档中仅用反引号文本路径提及，不使用 Markdown 超链接指向被忽略目录），仅将精简结果摘要写入 `plan.md`。'
+    - '带 `x-deferred: true` 的远期冻结变更不得创建 `tests.md`。'
+    - '保持 `tester` 独立性：支持子 Agent 时委派不继承 `coder` 对话的独立 `tester` 子会话直接生成；单会话环境可在尚无任何编码对话的纯规划会话内写齐 6 份产物，但进入 `apply` 编码必须切换全新会话（严禁在同一会话兼做 `tests.md` 起草与业务编码）。'
+    - '用例 ID 不得与既有长期套件或其他活跃变更冲突（除非显式修订所属能力既有 ID）；`LX` 严格限于工具无法自动验证且必须人工判断的场景，缺环境/凭据/入口一律记 `not-run`，不得转 `LX` 或凭推断代签。'
+    - '原始执行日志存入被忽略的 `testing/runs/<change>/`（文档内仅用反引号文本提及），仅将精简结果回填 `plan.md`。'
   tasks:
-    - '仅在 `.openspec.yaml` 无 `x-deferred: true` 标记且变更进入编码前准备阶段时生成 `tasks.md`。每个 `- [ ] X.Y` 必须在同一行写明完成判据（测试、命令、可观察行为或交付物），并按完整词元引用至少一个 `plan.md` 工作包 ID（如 `WP1`）；`plan.md` 每个工作包至少被一个真实 checkbox 引用，由 `verify-suite.mjs` 自动核验。'
-    - '每个任务组自带对应的单元测试与实现文档，不把测试和文档全部堆到最后一组。不要在正文放示例 checkbox。'
-    - '勾选实行两阶段规则：① 开发实现任务（如 `1.x`）在编码前门禁通过后实施，具备真实单测与文档证据时即可勾 `- [x]` 并随业务代码一同提交至受测集成 `commit SHA`；② 集成交付门禁任务（如 `2.1`）在受测集成 `commit SHA` 中保持 `- [ ]`（`coder` 在此停手交接，优先于 `.agents/skills/` 的循环全勾提示），待独立 `tester` 与 `reviewer` 门禁通过后，在回填 `plan.md` 结果摘要的纯文档收尾 commit 中勾 `- [x]`。归档及归档后复核放在非 tracked 的 `## Workflow follow-up` 节（严禁使用 `- [ ]` 或 `- [x]` checkbox）。'
+    - '带 `x-deferred: true` 的远期冻结变更不得创建 `tasks.md`；正文严禁保留示例占位 checkbox。'
+    - '实行两阶段勾选规则：① 开发任务（如 `1.x`）完成单测与文档后勾 `- [x]`，随业务与入库验收代码一同提交至受测集成 `commit SHA`；② 集成门禁任务（如 `2.1`）在受测 `commit SHA` 中保持 `- [ ]`（`coder` 在此停手交接，本规则优先于 `.agents/skills/` 默认循环全勾提示），待独立 `tester` 与 `reviewer` 门禁通过后在纯文档收尾 commit 中勾 `- [x]`。'
 
-# 操作层指引：apply / archive 时作为 operationGuidance 下发（优先于 .agents/skills/ 默认可选建议，不写进任何 artifact 文件）。
+# 操作层权威规程（优先于 .agents/skills/ 默认提示）。
 operations:
   apply:
     guidance:
-      - '开工前必须确认当前变更 `.openspec.yaml` 为 `schema: spec-driven`、未声明 `x-deferred: true`，且 `plan.md` `## Code Review` 表已将编码前门禁标记为 `passed`：带 `x-deferred: true` 的远期变更必须立即停止实施并保持冻结（获准开工时须先移除 `x-deferred: true`、补齐 `tests.md`/`plan.md`/`tasks.md` 并过门禁）。严禁在编写 `tests.md` 的同一会话直接进入 `coder` 编码；须在独立于 `tests.md` 起草会话的会话中编码。'
-      - '子包开发与局部修复阶段使用定向检查（如 `cargo test -p <crate> <filter>`、前端单测）快速迭代；共享只读编译缓存或避免无写冲突时的全量目录复制，并行写 Rust 时再隔离 `CARGO_TARGET_DIR`。'
-      - 'Red Check 聚焦于产品缺陷修复与核心安全/协议/状态机不变量，免除测试运行器、夹具脚手架和纯文档结构的人工退化留证。'
-      - '用本地工作分支 Git commit SHA（`git rev-parse HEAD` 且受跟踪文件工作区干净）作为正式交接与审查的唯一版本快照，废除未提交工作区的百文件手工 SHA-256 清单、源码副本归档及由此衍生的 Gitleaks 尾扫循环。在用户已授权实施该变更且工作区无无关未提交修改的前提下，允许在当前本地功能分支提交开发实现任务勾选、`tester` 需入库的自动化验收代码以及后续纯文档收尾 commit（严禁未获要求 `push`、变基或发布）；集成门禁任务保持未勾选进入受测 commit SHA，`coder` 到此停手。'
-      - '全部开发工作包集成并跑通项目完整检查入口（`npm run check`、`npm run build:rust`）后，针对同一集成 commit SHA 并行发起一次独立 tester 正式验收与独立 reviewer 交付检视；tester/reviewer 不继承 coder 开发对话。'
-      - '独立门禁发现的阻断问题按稳定 ID 修复并提交新 commit，仅对受影响范围与回归项做增量重测/复查并由原提出者关闭；未执行或受阻项如实记 `not-run`，不把证据不足写成通过。门禁通过后仅更新 `plan.md` `## Code Review` 状态与 `Verification Results` 摘要、勾选集成门禁任务及执行归档的纯文档提交（`git diff <tested-sha>..HEAD` 无任何产品/测试代码与构建配置改动），直接继承原受测 commit 结论，无需二次复审。'
+      - '开工前确认 `.openspec.yaml` 为 `schema: spec-driven`、无 `x-deferred: true`，且 `plan.md` `## Code Review` 编码前门禁已标 `passed`；严禁在起草 `tests.md` 的同一会话直接进入 `coder` 编码。'
+      - '子包迭代优先跑定向检查（如 `cargo test -p <crate> <filter>`、前端单测）；仅在确实并行写入同一代码树时隔离工作区与 `CARGO_TARGET_DIR`。'
+      - 'Red Check 聚焦产品缺陷修复与核心安全/协议/状态机不变量，免除测试运行器、夹具脚手架和纯文档结构的人工退化留证。'
+      - '以本地功能分支干净的 Git `commit SHA`（`git rev-parse HEAD`）作为正式交接与审查的唯一快照（废除手工 SHA-256 清单与源码副本入库）。用户已授权实施且无无关修改时，可在本地功能分支提交开发勾选、入库验收代码及后续纯文档收尾 commit（未获要求严禁 `push`、变基或发布）；集成门禁任务保持 `- [ ]` 时 `coder` 停手，交独立 `tester` 与 `reviewer`（不继承开发对话）针对该同一 `commit SHA` 并行验收与检视。'
+      - '门禁发现的阻断问题按稳定 ID 修复并提交新 commit，仅对受影响范围与回归项做增量重测/复查并由原提出者关闭；未执行项如实记 `not-run`。门禁通过后仅回填 `plan.md` 摘要与状态、勾选集成门禁任务及归档的纯文档提交（`git diff <tested-sha>..HEAD` 零产品/测试代码与构建配置改动），直接继承原 `<tested-sha>` 结论，无需二次复审。'
       - '修改和提交前核对 `git status` 与 `git diff --check`，保护用户无关修改，不混入临时文件或 `testing/runs/` 本地运行产物。'
   archive:
     guidance:
-      - '严禁对 `.openspec.yaml` 标记 `x-deferred: true` 的远期规划变更执行 `archive` 或 `sync-specs`，且严禁直接裸跑 `openspec archive` CLI 命令（该命令不执行本仓长期套件同步与后置校验）。仅限已完成全部 tracked 任务、集成交付门禁通过且阻断问题闭环的活跃变更归档；归档前同步核对 `docs/pitfalls.md` 是否有达到 3 次复发需晋升至 `docs/hard-rules.md` 的规则。'
-      - '归档在同一本地提交内按原子顺序执行：① 常规变更将增量 specs 同步合并到 `openspec/specs/<capability>/spec.md`（保留 `# <capability> Specification`、`## Purpose`、`## Requirements` 结构，不留增量头、过程说明或断链；若 `retire_capabilities: true` 移除某能力最后一个需求则删除该长期规格文件；`skip_specs: true` 变更跳过此步）；② 将变更目录移至 `openspec/changes/archive/YYYY-MM-DD-<name>/`，同步将变更目录内指向变更目录外的相对链接补齐一层 `../`（如 `../../../docs/` → `../../../../docs/`），并同步更新 `README.md` 与 `docs/` 中指向原活跃目录的引用；③ 常规变更按单一主归属能力将新增/修订用例 `### <ID>` 正文合并到主能力 `testing/suites/<capability>/tests.md` 并按归档目录日期升序追加 `Source definitions: openspec/changes/archive/YYYY-MM-DD-<name>/tests.md`，同步更新 `Stable IDs` 与受影响能力套件的四列 `## 需求关联` 表以 100% 覆盖长期规格场景（跨能力共用用例只在主能力套件定义 `### <ID>` 正文并登记 `Source definitions`，其他关联套件仅在 `## 需求关联` 按 ID 引用而不追加 `Source definitions`；若有 `REMOVED` 需求/场景则同步从受影响套件 `## 需求关联` 移除已删除项并清理无任何引用的废弃用例，若通过 `retire_capabilities: true` 退役能力则先迁移仍被其他能力引用的共用用例主归属后删除对应 `testing/suites/<capability>/` 目录；`skip_specs: true` 变更若未改动既有长期套件用例则无需新建能力套件）；④ 运行 `npm run check:spec` 与适用检查确保全绿。'
-      - '归档在 PR 前完成（本地工作分支提交，最终经 PR squash 合并至 main）；纯归档/结果回填提交在零产品与测试代码改动前提下直接沿用受测集成 commit SHA 的验收与检视结论。'
+      - '严禁对带 `x-deferred: true` 的远期变更执行 `archive` 或 `sync-specs`，且严禁直接裸跑 `openspec archive` CLI 命令。仅限全部 tracked 任务完成、集成门禁通过且阻断问题闭环的活跃变更归档；归档前核对 `docs/governance/pitfalls.md` 是否有满 3 次复发需晋升至 `docs/governance/hard-rules.md` 的规则。'
+      - '归档在同一本地提交内按原子四步执行：① 常规变更将增量 specs 同步合并至 `openspec/specs/<capability>/spec.md`（保留 `# <capability> Specification`、`## Purpose`、`## Requirements` 结构，不留增量头或断链；`retire_capabilities: true` 移除某能力最后需求时删除该规格文件；`skip_specs: true` 跳过此步）；② 将变更目录移至 `openspec/changes/archive/YYYY-MM-DD-<name>/`，将变更内指向外部的相对链接补齐一层 `../`，并同步更新 `README.md` 与 `docs/` 引用；③ 常规变更按单一主归属能力将新增/修订 `### <ID>` 正文合入主能力 `testing/suites/<capability>/tests.md` 并按归档目录日期升序追加 `Source definitions: openspec/changes/archive/YYYY-MM-DD-<name>/tests.md`，同步更新 `Stable IDs` 与受影响套件四列 `## 需求关联` 表以 100% 覆盖长期规格场景（跨能力共用用例仅在主套件定义正文与 `Source definitions`，关联套件仅在 `## 需求关联` 按 ID 引用；同步清理 `REMOVED` 映射与无引用废弃用例，`retire_capabilities: true` 退役能力前先迁移仍被引用的共用用例主归属再删套件目录；`skip_specs: true` 无长期套件改动时跳过）；④ 运行 `npm run check:spec` 与适用检查确保全绿。'
+      - '归档在 PR 前完成（本地功能分支提交，经 PR squash 合并至 `main`）；零产品/测试代码改动的纯归档提交直接沿用受测集成 `commit SHA` 的验收与检视结论。'

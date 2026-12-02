@@ -1,0 +1,99 @@
+# 演进路线图与里程碑排期
+
+本文维护 **Auriga** 在 `main` 分支的当前工程基线、`v2 -> main` 能力向新架构模块的承接索引、按纵向切片推进的交付里程碑（含安全防线与质量基线首次验收节点），以及远期演进待办池。
+
+- 系统目标架构与模块职责见 [总体系统架构](architecture/overview.md)、[后端模块职责](architecture/modules.md) 与 [前端模块与样式架构](architecture/frontend.md)（本文仅按模块与专题单向引用，不重复复述架构细则）；
+- 已在新架构闭环验收落地的产品行为以 `openspec/specs/` 各长期规格为唯一权威。
+
+## 1. 当前基线与待收口差距
+
+- **存量参考基线（`v2` 分支）**：封存了上一代 Windows 单平台单包节点与同源网页伴侣端的源码及验收记录（涵盖设备信任、Codex 与 Pi 会话闭环、空闲回收、持久化展示快照库、轮次分页、子 Agent 父步骤内展开、外部原生会话接入及分组件备份恢复）。
+- **当前代码现状（`main` 分支 Stage 0 骨架，已完成）**：
+  1. **工作区与依赖门禁**：已建立初始 6-Crate Rust 工作区（`contract`、`harness-driver`、`transcript`、`control-plane`、`remote-gateway`、`host`）与 2-Package 前端工作区（`@app/contract-client`、`@app/desktop-workbench`），启用基于 `cargo metadata` 的全工作区单向依赖门禁（`control-plane` 已解耦 `harness-driver`、`remote-gateway` 传递闭包仅依赖 `contract`）与前端内部三层单向导入扫描；
+  2. **准入、定序与契约门禁**：已落地唯一准入闸门 `trust::TrustGate`、五类 `pub(in crate::trust)` 防伪造能力令牌（含 `LocalOwner` / `LocalAdmin` 双档准入与 `compile_fail` 守护）、`ControlStore` / `SnapshotRecoverySource` / `HarnessPort` 抽象端口、`SessionEventSequencer` 定序器、`IndexedStreamCoalescer` 流合并器、`serde` 线上格式（已移除旧 `ControlEpoch`、`CapacityExhausted`、`durability`，补齐 `WelcomeFrame.nodeId` 与 `MAX_CONTROL_FRAME_BYTES`）及 `ts-rs` TypeScript 契约漂移门禁；
+  3. **待后续里程碑收口项**：新建 `crates/platform`（达成完整 7-Crate 工作区）、移除 `harness-driver -> contract` 唯一保留的 Stage 0 过渡依赖，以及落地真实本机/网络传输、双轨 SQLite 存储、ACP 运行时与 Tauri v2 SolidJS 桌面界面。
+
+## 2. 能力域 → 架构模块承接索引
+
+| 能力域（含 `v2` 提纯与跨端演进） | 后端承接模块（[后端模块职责](architecture/modules.md)） | 前端承接模块（[前端架构](architecture/frontend.md)） | 关联设计专题 |
+|---|---|---|---|
+| **三平台原语、节点身份与宿主接入**<br/>（`node-access` / `client-trust`） | `platform`、`control-plane::trust` & `gateway`、`host`、`remote-gateway` | `contract-client`（握手与连接状态机）、`desktop-workbench`（连接指示、配对指纹审批、远程开关） | [平台与生命周期](architecture/platform.md)、[安全与威胁模型](architecture/security.md) |
+| **标准 ACP 驱动、环境快照与进程组隔离**<br/>（`acp-platform-constraints` / `harness-management` / `pi-harness-compatibility`） | `platform`、`harness-driver`、`control-plane::session_hub` | `desktop-workbench`（Harness 与工作区配置管理） | [平台与生命周期](architecture/platform.md)、[技术选型与依赖合规](dependencies.md) |
+| **主子会话树串行协同与严格权限审批**<br/>（`workspace-registration` / `session-execution` / `permission-approvals`） | `control-plane::trust`、`control-plane::session_hub`、`control-plane::ops` | `desktop-workbench`（`components/timeline` 审批卡与队列输入交互） | [客户端协议](architecture/protocol.md)、[安全与威胁模型](architecture/security.md) |
+| **统一事件定序、永久展示快照库与历史分页**<br/>（`structured-history` / `session-transcript-cache` / `history-navigation` / `agent-session-tree`） | `control-plane::session_hub`、`transcript`、`host`、`remote-gateway` | `contract-client`（游标续接、换代重置与 `StreamLagged` 恢复）、`desktop-workbench`（时间线条目与子步骤展开） | [总体系统架构](architecture/overview.md)、[客户端协议](architecture/protocol.md) |
+| **空闲进程卸载、归档硬删除与一致性备份**<br/>（`session-lifecycle` / `backup-recovery`） | `control-plane::session_hub`、`control-plane::ops`、`host` | `desktop-workbench`（会话归档/删除确认、备份恢复向导） | [运行与质量基线](architecture/operations.md)、[ADR-0016 / 0017](architecture/decisions.md) |
+| **免配证书远程接入、桌面多节点与零中心推送**<br/>（跨项目协同边界） | `contract`、`control-plane::trust` & `gateway`、`remote-gateway`、`host`（桌面远程客户端传输） | `contract-client`（按 `nodeId` 多节点连接）、`desktop-workbench`（多节点会话汇总、配对与 `notifier` 审批） | [客户端协议](architecture/protocol.md)、[安全与威胁模型](architecture/security.md) |
+
+## 3. 纵向切片里程碑与并行验证
+
+路线图按**纵向切片**推进：每个里程碑均交付一条可在 Windows / macOS / Linux 三平台真实运行的端到端闭环（决策背景见 [ADR-0002](architecture/decisions.md)）。
+
+```mermaid
+flowchart TD
+  M0["Stage 0（已完成）：工作区骨架、准入链路、契约生成与依赖门禁"] --> M1["Milestone 1：三平台无头宿主单会话端到端闭环"]
+  M0 --> S1["并行验证：三平台 Tauri v2 最小宿主原型与桌面拓扑选型"]
+  M1 --> M2["Milestone 2：完整本机控制面"]
+  M2 --> M3["Milestone 3：Tauri v2 桌面工作台"]
+  S1 -.-> M3
+  M3 --> M4["Milestone 4：远程接入与桌面多节点"]
+  M4 -.-> M5["Milestone 5：外部移动端与推送中继对接（外部项目启动时触发）"]
+```
+
+### Milestone 1：三平台无头宿主单会话端到端闭环
+- **目标**：在三平台上，`auri daemon start | status | stop` 经本机 Owner 通道以 `LocalAdmin` 范围管理无头宿主；协议测试客户端在测试进程内装配宿主，经进程内双工通道完成 `Hello` / `Welcome` 握手，拉起真实 Codex 会话并实时接收流式输出（[ADR-0004](architecture/decisions.md)）。
+- **交付范围**：
+  1. 新建 `crates/platform`（达成 7-Crate 工作区并更新依赖门禁）：应用数据与日志目录解析（含 macOS 云同步排除标记）、`try_lock_exclusive` 文件独占锁、短路径本机 Owner 通道与对端用户/进程核验（拒绝受管 Harness 进程树连接）、Unix 登录 Shell 环境 `PATH` 快照采集、受管子进程组回收、操作系统随机启动标识；启用 `cargo-deny` 审计；
+  2. `harness-driver` 移除对 `contract` 的 Stage 0 过渡依赖，实现 Codex ACP v1/v2 协商、会话创建/提示/流式更新/取消与未知字段保真，清除本机通道环境变量线索；
+  3. `control-plane` 建立内部四层单向源码门禁（[ADR-0013](architecture/decisions.md)），落地单根会话 `SessionActor`（有界内存回放环优先续传）、本机真实平台凭据接入（Milestone 3 前本机通道一律仅授 `LocalAdmin`）及 `CursorStream` 下发续接；
+  4. `transcript` 落地 `transcript.db` 水位、`active_dirty_sessions` 脏表、批量合并写队列（开启 `PRAGMA auto_vacuum = INCREMENTAL`）及超阈值 `Blob` 存储；
+  5. `host` 引入 `tokio` 结构化任务树与 `tracing` 脱敏日志，实现 `ControlStore` 独占打开与单写线程批量提交（预留迁移入口），交付 `auri daemon` 与 `auri doctor`，按五步顺序停机，并建立进程内协议测试客户端；
+  6. `contract` 落地完整 `ClientFrame` / `ServerFrame` 联合、首批强类型指令、未知枚举兜底与历史消息样本回归测试。
+- **验收判据**：
+  - **功能与韧性**：三平台 CI 全绿；真实 Codex 会话流式输出；`auri daemon stop` 后受管进程组归零；强杀重启后脏会话换新代际、干净会话原代续接；深层路径短路径 UDS 正常启动；无桌面 Linux 环境可无头运行。
+  - **安全门禁启用**：本机通道拒绝非所有者用户与受管 Harness 进程树连接且只授 `LocalAdmin`；`control.db` 运行期独占打开；日志与诊断包脱敏断言通过（见 [安全与威胁模型](architecture/security.md)）。
+  - **质量基线首次验收**：无头启动可连 ≤ 500 ms、本机流式增量 p95 ≤ 50 ms、空闲常驻内存 ≤ 50 MB、空闲 CPU < 1%、正常停机 ≤ 5 s / 不响应子进程强杀回收 ≤ 10 s（见 [运行与质量基线](architecture/operations.md)）。
+
+### 并行验证：三平台 Tauri v2 最小宿主原型与桌面拓扑选型
+- **范围**：在独立验证分支搭建三平台最小 Tauri v2 原型（验证代码不直接合入 `main`），实测关窗 `destroy()`、严格 CSP 下平台差异化 `auriga-blob` 流式读取（含附着模式只读直读/专用旁路分流），以及**“单一独立守护进程 + 桌面自动拉起并始终附着”**目标模式（核验对端桌面程序身份获取 `LocalOwner` 的三平台可行性与桌面重启零中断表现）。
+- **判据**：输出三平台关窗内存释放、附着耗时与 `auriga-blob` 跨源拦截实测结论，敲定 Milestone 3 是否可移除备选 `InProcessHost` 分支。
+
+### Milestone 2：完整本机控制面
+- **交付范围**：
+  1. `control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、连接注册表、默认 1 小时空闲进程静默卸载与发消息透明唤醒、共享输入队列与上行临时 `Blob` 租约旁路、多连接免顶号串行排队与严格权限审批（先到唯一裁决，原样透传 ACP `PermissionOption` / `optionId`）、`(clientId, requestId)` 两级有界幂等、外部原生会话只读浏览与发消息自动登记恢复、会话归档与彻底硬删除、审批来源最小审计，以及 `auri backup` 一致性备份与隔离恢复（跨机或丢硬件密钥自动换新节点身份并清空旧配对表，见 [ADR-0016](architecture/decisions.md)）；
+  2. `transcript`：`session_subagents` 侧表、轮次分页与硬删除级联空间回收；
+  3. `harness-driver`：Pi Harness 兼容与子 Agent 相关 ACP 能力。
+- **验收判据**：
+  - **功能与安全**：三平台真实 Codex / Pi 主子会话闭环（`0ms` 子审批不丢单）、并发审批先到唯一生效、多子 Agent 交错输出索引合并与 `StreamLagged` 恢复、两级幂等与孤儿临时 `Blob` 清理、审批来源最小审计落库，以及 `auri backup` 恢复交互式真人确认（非交互环境拒绝恢复）。
+  - **质量基线首次验收**：命中有效快照会话首屏 ≤ 200 ms（零进程拉起）、每活跃主会话额外宿主内存 ≤ 5 MB、3600 s 空闲自动卸载与无感恢复（见 [运行与质量基线](architecture/operations.md)）。
+
+### Milestone 3：Tauri v2 桌面工作台
+- **交付范围**：在前端工作区引入 SolidJS、`@kobalte/core` 与 `eslint-plugin-solid`，完整实现 `@app/desktop-workbench` 多栏工作台；在 `host` 按并行验证结论落地三平台 Tauri v2 桌面壳（自动拉起/附着守护进程并经桌面可执行程序核验授予 `LocalOwner`、附着模式 `auriga-blob` 旁路分流、后台宿主异常退出提示与停机活跃任务提醒）。
+- **验收判据**：
+  - **功能与安全**：通过 Playwright `chromium`（Blink）+ `webkit`（WebKit）双内核门禁；桌面重启不中断后台运行中 `Run`；非桌面程序经本机通道无法获取 `LocalOwner`；严格 CSP、`innerHTML` 零注入与 `auriga-blob` 主窗口 `Origin` 强校验通过；真实 Codex / Pi 联合验收通过。
+  - **质量基线首次验收**：桌面冷启动到可交互 ≤ 1.5 s、宿主已就绪时桌面附着握手 ≤ 300 ms（见 [运行与质量基线](architecture/operations.md)）。
+
+### Milestone 4：远程接入与桌面多节点
+- **前置条件**：Milestone 3 交付后推进（在此之前远程准入保持 `RejectAllDeviceSignatures` 失败关闭，不绑定任何外部端口）。
+- **交付范围**：
+  1. `platform`：三平台密钥环与安全硬件不可导出密钥保管（TPM / CNG / Secure Enclave，含 Linux 无头显式 `0600` 密钥文件降级与状态标记）；
+  2. `control-plane::trust`：信任账本持久化至 `control.db` 并以节点密钥签名验签，接入 `p256` 签名核验器，交付 `auri device` 配对指纹审批/应急撤销与 `auri remote` 热开关（配对与开启远程强制要求交互式终端真人确认）；
+  3. `remote-gateway`：免配证书自签 TLS（配对码携带 SPKI 指纹，支持自定义证书）、WSS 准入转交与设备 JWS 鉴权 `/blobs` `Range` 流；
+  4. `host` & `clients`：桌面 Rust 侧多节点远程连接（SPKI 固定、设备签名、断线重连与 `/blobs` 代理）、多节点会话汇总视图与纯远程客户端模式（[ADR-0010](architecture/decisions.md)）。
+- **验收判据**：SPKI 指纹固定握手与篡改拒绝、跨版本 `Hello` 与伪报角色拒绝、撤销主动发 `Goodbye` 即时断连、离线篡改信任账本作废告警、非交互环境拒绝配对与开启远程；无图形界面服务器仅凭 CLI 完成配对开启；桌面同时连接本机与至少两个远程节点（含无头服务器）隔离运行；纯远程模式零本机数据库与管道创建。
+
+### Milestone 5：外部移动端与推送中继对接
+- **触发条件**：独立外部移动端或推送中继项目正式启动。
+- **交付范围**：登记 `notifier` 的 `pushTargetId` 与 HPKE 公钥并支持级联撤销；落地 `RemoteNotifier` 作用域过滤与定长填充 RFC 9180 HPKE 加密 `Watch<AttentionDigest>`；导出对外 JSON Schema 并提供本地模拟**协议探针宿主**；补齐桌面端 `notifier` 设备审批界面；按 [ADR-0007](architecture/decisions.md) 复评跨端协议升级策略。
+- **验收判据**：`RemoteNotifier` 中继隔离、静默抑制与定长 HPKE 摘要防篡改/防重放验证通过；外部移动端与桌面工作台同时接入同一节点免顶号串行协同。
+
+## 4. 后续演进待办池（Backlog）
+
+以下能力已明确设计约束，不阻塞 Milestone 1～3 核心闭环，按需排入后续变更：
+
+1. **活跃任务与待决审批期间防系统自动休眠（Keep Awake）**
+   - **目标**：防止个人电脑空闲睡眠挂起 CPU 与网卡导致运行中 `Run` 中断或远程端无法连入审批。
+   - **约束**：在 `crates/platform` 封装三平台防空闲睡眠 RAII 守卫（Windows `SetThreadExecutionState(ES_SYSTEM_REQUIRED)`、macOS `IOPMAssertion` `PreventUserIdleSystemSleep`、Linux DBus / `systemd-inhibit`），仅阻止系统与网络休眠、允许正常熄屏锁屏；存在活跃 `Run` 或未决审批时自动持有，归零即释放，并提供全局开关。
+2. **自动任务派发（Cron / 队列调度）与并发守卫**
+   - **人工直通与出口信号量限流**：人工交互直通不排队；仅在自动调度器出口设置异步信号量（如默认 `Semaphore(4)`），未获许可前绝不提前拉起子进程，许可绑定根会话活跃 `Run` 生命周期并由 RAII 自动归还。
+   - **防死锁与审批挂起让槽**：整棵根主会话与子 Agent 树合算父会话 1 个槽位，子 Agent 不额外申请全局槽位；自动任务若触发需真人确认的审批且超时未决，自动转入挂起态并让出调度槽位。
+   - **跑完即卸、配额冷却与目录隔离**：`Run` 结束且无待决审批后立即（或短宽限期）卸载子进程；识别上游 `429` 或配额耗尽时暂停冷却队列；同物理 `cwd` 并发写任务自动串行或启用独立 Git Worktree（Windows 下须确认 Job Object 进程归零释放句柄后再清理目录）。

@@ -2,23 +2,23 @@
 
 ## Context
 
-<!-- Current state and constraints that shape the approach. See proposal.md for motivation - don't restate it -->
+<!-- 当前工程状态与前置约束；需求动机直接引用 proposal.md，不在此重复叙述。 -->
 
 ## Goals / Non-Goals
 
 **Goals:**
-<!-- What this design aims to achieve -->
+<!-- 本次技术设计要达成的核心工程目标 -->
 
 **Non-Goals:**
-<!-- What is explicitly out of scope -->
+<!-- 明确排除在本次设计范围之外的内容 -->
 
 ## Decisions
 
-<!-- Key design decisions with rationale, alternatives considered, and any cross-package DTO/storage contracts (do not create extra top-level *-contract.md files in the change directory) -->
+<!-- 关键技术决策、取舍理由、备选方案对比，以及跨工作包冻结的协议 DTO、状态机或 SQLite Schema 契约（禁止在变更目录根下另建 *-contract.md 等额外文件）。 -->
 
 ## Risks / Trade-offs
 
-<!-- Known risks and trade-offs -->
+<!-- 已知技术风险、权衡与对应缓解措施（[风险] → 缓解措施）。 -->
 
 <!-- 按需增补章节（不适用时直接省略，无需保留空标题）：
 ## Migration Plan

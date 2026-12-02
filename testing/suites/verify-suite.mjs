@@ -869,7 +869,7 @@ function validateChangeDirectoryHygiene(changeName, changeDir, deferred, skipSpe
     } else if (entry.isFile()) {
       check(
         allowedFiles.has(entry.name),
-        `${changeDir}/${entry.name}: 不允许在变更目录根下放置非 Schema 文件（契约请写入 design.md 子章节或 docs/implementation/，过程与审查记录请写入 plan.md 或 testing/runs/）`,
+        `${changeDir}/${entry.name}: 不允许在变更目录根下放置非 Schema 文件（契约请写入 design.md 子章节，过程与审查记录请写入 plan.md 或 testing/runs/）`,
       );
     }
   }

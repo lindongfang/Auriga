@@ -1,6 +1,6 @@
 # Auriga 领域术语表
 
-本术语表统一界定原生会话、控制面协调、跨端共享通信与宿主生命周期中的核心概念。具体产品行为约束以 `openspec/specs/` 对应规格与 [Auriga 总体系统架构](../docs/architecture/overview.md) 为准。
+本术语表统一界定原生会话、控制面协调、跨端共享通信与宿主生命周期中的核心概念语义。具体产品行为约束以 `openspec/specs/` 对应规格为准，架构机制与协议契约见 [Auriga 总体系统架构](../docs/architecture/overview.md)、[后端模块职责](../docs/architecture/modules.md) 与 [客户端协议](../docs/architecture/protocol.md)。
 
 ## Language
 
@@ -29,29 +29,29 @@ _Avoid_: 将所有原生操作称为聊天轮次或 Run
 _Avoid_: 为读取或审批凭空建立执行轮次
 
 **会话串行化执行体（SessionActor）**：
-宿主运行期为每个活跃根主会话**及其派生的整棵子 Agent 执行树**共同维护的唯一串行化并发实体，独占该会话树的 `SessionEventSequencer`、共享输入队列与主/子会话待决权限审批，在内存同步完成子会话事件与审批归属路由、多客户端请求串行入队与审批先到唯一裁决，消除异步查库竞态。
-_Avoid_: 为每个子 Agent 各自拆分独立状态机，或依赖异步数据库查询路由子会话实时审批
+宿主运行期为每个活跃根主会话及其派生的整棵子 Agent 执行树共同维护的唯一串行化并发实体，统一负责该会话树的事件定序、多端输入入队与主/子会话权限审批裁决。
+_Avoid_: 为子 Agent 拆分独立会话状态机，或依赖异步查库路由实时子会话审批
 
 **会话事件定序戳（TimelineEventStamp）**：
-由 `SessionActor` 独占不可克隆定序器统一分配的唯一定序标识（含不透明时间线代际 `generation`、单调事件序号 `eventSeq` 与条目首次出现位置序号 `anchorSeq`，两个序号收紧在跨语言安全整数上限 `2^53 - 1` 内）：`generation` 由宿主级分配器以“启动随机标识 + 运行期计数”签发、只做相等比较且跨重启不复用，原位更新按稳定条目键映射当前代际 `anchorSeq`，供实时 `CursorStream`、跨交错帧索引合并与 `transcript.db` 批量合并落盘共同消费。
-_Avoid_: 让实时网关与展示快照库各自维护独立编号，或在跨代更新中直接使用裸序号覆盖条目
+由 `SessionActor` 统一签发的时间线事件唯一定序标识（由不透明时间线代际 `generation`、单调事件序号 `eventSeq` 与条目首次出现锚点序号 `anchorSeq` 组成），供实时流增量合并与历史展示快照落盘共同消费。
+_Avoid_: 让实时网关与展示快照库各自维护独立编号，或跨代际直接用裸序号覆盖条目
 
 **展示快照库（TranscriptStore）**：
-与核心控制面库（`control.db`）独立分库、统一存放于宿主节点本地应用数据目录（排除系统云同步）的持久化结构化展示库（`transcript.db`），原样消费 `TimelineEventStamp` 批量合并落盘，同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与会话级 `active_dirty_sessions` 活跃脏表（精准隔离断电写入缺口而不误伤冷会话），永久保留用户历史对话（不做按天数或总容量的自动淘汰，仅随用户手动彻底删除硬删），绝不拼回文本冒充原生模型上下文。
-_Avoid_: 将展示快照库置于易被操作系统自动抹除的临时缓存目录、在远程客户端本地镜像落库，或将展示文本拼回冒充原生模型上下文
+驻留于宿主本地应用数据目录、与核心控制面库物理分置的持久化结构化历史展示快照存储，用于支撑零进程开销的历史首屏秒开、轮次分页与跨页子 Agent 卡片还原。
+_Avoid_: 在远程客户端本地建立镜像数据库，或将展示快照文本拼回提示词伪造原生模型上下文
 
 **能力凭证令牌（CapabilityToken）**：
-控制面 `trust` 模块通过 `pub(in crate::trust)` 编译器隐私边界内部唯一签发的不可伪造、不可复制类型凭证（含 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken` 与 `NotifierWatchToken`），同 Crate 内的 `gateway` 子模块与外部 Crate 均无法自行铸造，配合连接握手绑定的权限范围（`AccessScope`：含桌面工作台完整本机范围 `LocalOwner`、CLI 管理与应急范围 `LocalAdmin`、`RemoteClient` 及只读提醒范围 `RemoteNotifier`）强制约束业务接口调用资格。
-_Avoid_: 在协议分发层自行铸造令牌、跨模块传递裸字符串客户端 ID 代替权限核验，或绕开共享通信层另建旁路直调
+仅由控制面信任子模块在完成连接身份核验后内部唯一签发的不可伪造、不可复制权限凭证，与连接授予的权限范围（`AccessScope`）绑定以静态约束业务接口调用资格。
+_Avoid_: 在协议分发层自行构造凭证、传递裸客户端 ID 代替授权核验，或绕开共享通信入口另建旁路
 
 **响应式通信三原语（Command / Watch / CursorStream）**：
-共享通信入口在通过首帧 `Hello` 版本握手后面向进程内通道、本机 Owner 通道与远程 WSS 的统一交互抽象：`Command` 表示按 `(clientId, requestId)` 两级有界幂等去重（持久副作用同事务落 `control.db`，瞬态运行期协调落内存 LRU）的强类型指令；`Watch` 表示订阅即获最新快照、中间旧态自动覆盖的状态流；`CursorStream` 表示支持水位游标续接、换代重置通知、按 `anchorSeq` 索引跨交错帧合并（文本 `Append` / 状态 `Replace`）及慢连接 `StreamLagged` 上限降级的有序对话增量流。
-_Avoid_: 为桌面端、CLI 与外部远程端维护多套规则不一致的协议入口，或在帧合并时用覆盖语义丢弃增量文本
+共享通信入口在完成首帧 `Hello` 握手后面向本机与远程通道提供的三类统一交互原语：`Command` 表示带幂等去重的强类型请求/响应指令，`Watch` 表示自动覆盖中间旧态的最新状态快照流，`CursorStream` 表示支持游标续接、换代重置与慢连接降级的有序对话增量流。
+_Avoid_: 为桌面端、CLI 与远程端分别维护语义不一致的私有协议入口，或在流合并时用覆盖语义丢弃增量文本
 
 **热插拔远程协议网关（Hot-Swappable Remote Gateway）**：
-由在 Cargo 依赖图上仅依赖 `contract` 的独立 Crate `remote-gateway` 实现、在宿主内可动态启停的免配证书纯协议网关（默认节点自签 TLS + 配对码内嵌公钥指纹执行 SPKI 固定，承载 WSS 通道与设备 JWS 请求头鉴权的 `/blobs` 流读取，不托管网页静态资源）；由自身定义传输层窄后端端口 `RemoteBackend` 并由 `host` 绑定控制面唯一准入闸门 `trust::TrustGate` 注入，仅向外部独立移动端项目与推送中继授予 `RemoteClient` 或 `RemoteNotifier` 范围（范围取自信任账本配对登记，不取自 `Hello` 自报）。
-_Avoid_: 在远程网关内耦合控制面状态，或强制要求用户预先申请公网域名 TLS 证书才能开启远程连接
+宿主内可动态启停、在依赖图上与控制面及数据库物理隔离的免配证书纯协议接入网关，仅负责外部 TLS/WSS 与大载荷旁路传输并将认证交由控制面信任闸门裁决。
+_Avoid_: 在远程网关内耦合业务状态或托管静态网页，或将客户端自报类型当作权限授予依据
 
 **待关注事项摘要（AttentionDigest）**：
-面向 `AccessScope::RemoteNotifier` 外部推送中继开放的只读 `Watch` 摘要状态，按中继管辖范围生成 `{ pushTargetId, notificationId, urgency, ciphertext }` 信封：外层仅暴露独立于真实 `deviceId` 的随机路由标识与投递紧急度（`alert` 响铃弹窗 / `silent` 撤回未读消角标，无需提醒时静默抑制不下发帧），内层摘要（仅含待批计数与不透明标识、运行终态，不含任何提示词、参数或正文）经定长填充后采用标准 HPKE（RFC 9180，绑定 `(nodeId, pushTargetId, revision, urgency)` 为 AAD 防篡改与重放）端到端加密下发。
-_Avoid_: 在通知摘要中携带会话敏感正文、向所有中继暴露全局明文设备列表、无区分触发响铃推送，或将推送通知本身当作客户端操作授权依据
+面向外部只读推送中继开放的端到端加密提醒信封状态流，仅传递脱敏的待批或异常终态计数提醒与投递紧急度，不包含任何会话提示词、参数、路径或正文。
+_Avoid_: 在推送摘要中携带会话敏感内容、向中继暴露全局设备列表，或将推送通知本身当作操作授权依据

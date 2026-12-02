@@ -1,16 +1,18 @@
 # 客户端协议
 
-本文定义 Auriga 宿主与全部客户端（桌面工作台、`auri` CLI、协议测试客户端、外部移动端与推送中继）之间的公开协议：握手、统一帧层、三类响应式原语、大载荷旁路、零中心推送接口与演进规则。线上数据结构以 [crates/contract](../../crates/contract/Cargo.toml) 为唯一真源，TypeScript 类型由其自动生成；总体结构见 [总体系统架构](overview.md)，安全边界见 [威胁模型](threat-model.md)。
+本文定义 Auriga 宿主与全部客户端（桌面工作台、`auri` CLI、协议测试客户端、外部移动端与推送中继）之间的公开协议：握手、统一帧层、三类响应式原语、大载荷旁路、零中心推送接口与演进规则。线上数据结构以 [crates/contract](../../crates/contract/Cargo.toml) 为唯一真源，TypeScript 类型由其自动生成；总体结构见 [总体系统架构](overview.md)，模块边界见 [后端模块职责](modules.md)，安全边界见 [安全与威胁模型](security.md)。
 
 ## 1. 连接与握手
 
 本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `control-plane::gateway` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
 
-连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { nodeId, protocolVersion, productVersion, grantedScope, acceptedFeatures }`（其中 `nodeId` 由节点身份公钥确定性派生，供桌面多节点跨地址识别同一宿主、拦截本机自连回环，并与推送 HPKE AAD 中的 `nodeId` 统一真源）；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind` 为对端自报，仅作交叉校验。线上 JSON 格式由 `contract` 单一真源（`serde`）定义，并经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁）。JSON Schema 与仓库内供外部项目在各自 CI 中执行兼容性回归的本地模拟**协议探针宿主**随 Milestone 5（外部移动端与推送中继对接）补齐。
+连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { nodeId, protocolVersion, productVersion, grantedScope, acceptedFeatures }`（其中 `nodeId` 由节点身份公钥确定性派生，供桌面多节点跨地址识别同一宿主、拦截本机自连回环，并与推送 HPKE AAD 中的 `nodeId` 统一真源）；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind` 为对端自报，仅作交叉校验。
+
+线上 JSON 格式由 `contract` 单一真源（`serde`）定义，经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁），并面向外部独立项目提供标准 JSON Schema 导出及仓库内本地模拟**协议探针宿主**用于跨仓 CI 兼容性回归。
 
 ## 2. 统一帧层
 
-（见 [ADR-0011](decisions.md)，完整帧联合随 Milestone 1 落地。）
+（决策背景见 [ADR-0011](decisions.md)。）
 
 | 方向 | 帧 | 用途 |
 |---|---|---|
@@ -26,7 +28,7 @@
 - 订阅标识由客户端在连接内生成，宿主按连接隔离，一条连接可复用多个订阅。
 - 设备撤销或重新配对时，宿主经连接注册表主动向受影响连接发送 `Goodbye` 并关闭；每个请求前的授权复核保留为第二道防线。
 - 帧采用 JSON 文本编码：进程内通道与本机 Owner 通道使用长度前缀分帧，WSS 使用消息边界，三者共用一套编解码。
-- **上行防撑爆与死连接探测**：上行控制通道强制执行单帧最大字节硬上限（如 `256 KiB`，大体积附件一律改走第 3 节 `Blob` 上行旁路）、未完成握手超时（如 `5s`）与单连接最大并发订阅/在途命令上限；远程连接启用心跳保活，桌面端监听系统休眠唤醒与网络切换事件并在半开死连接时立即重连。
+- **上行防撑爆与死连接探测**：上行控制通道强制执行单帧最大字节硬上限（`256 KiB`，大体积附件一律改走第 3 节 `Blob` 上行旁路）、未完成握手超时（`5s`）与单连接最大并发订阅/在途命令上限；远程连接启用心跳保活，桌面端监听系统休眠唤醒与网络切换事件并在半开死连接时立即重连。
 
 ## 3. 三类响应式原语与大载荷旁路
 
@@ -49,10 +51,10 @@
 
 ## 5. 演进规则
 
-（见 [ADR-0007](decisions.md)。）
+（决策背景见 [ADR-0007](decisions.md)。）
 
 - 第一个正式版本发布前，协议可以自由修改，`PROTOCOL_VERSION` 保持 1。
 - 发布后只做加法：新增字段可选且有默认值；不删除、不改名、不改类型、不改含义；新消息类型与新能力经 `features` 协商，对方未声明支持就不发送。
 - 接收方忽略未知字段；线上枚举为未知值提供兜底分支，安全相关枚举一律失败关闭。
-- 主版本保持严格相等，确需破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
-- CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息；Milestone 5 接入外部移动端时重新评估是否需要版本区间协商。
+- 主版本保持严格相等（默认不引入多主版本区间协商），确需破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
+- CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息。
