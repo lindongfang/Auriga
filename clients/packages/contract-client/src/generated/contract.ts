@@ -59,11 +59,6 @@ export type RemotePeerRole = "client" | "notifier";
 export type DeltaMergeMode = "append" | "replace";
 
 /**
- * `Command` 幂等去重记录的存储持久性分级（消除 `control.db` 单写锁无谓争用）。
- */
-export type CommandDurability = "persistent" | "ephemeral";
-
-/**
  * 面向 `RemoteNotifier` 外层暴露的推送投递紧急度提示（无需提醒时直接静默抑制不下发帧）。
  */
 export type AttentionUrgency = "alert" | "silent";
@@ -173,6 +168,8 @@ ciphertext: string, };
 
 /**
  * `Command` 原语的线上请求信封（幂等作用域为 `(clientId, requestId)`，`clientId` 由连接授权确定）。
+ *
+ * 幂等记录的存储持久级别由宿主按指令类型静态确定，客户端不在线上声明（见 ADR-0008）。
  */
 export type CommandEnvelope<P> = {
 /**
@@ -180,13 +177,9 @@ export type CommandEnvelope<P> = {
  */
 requestId: string,
 /**
- * 指令名称（具体指令集随会话与宿主管控能力落地后收敛为判别联合）。
+ * 指令名称（随首批会话与宿主管控指令落地收敛为强类型判别联合，见 ADR-0008）。
  */
 action: string,
-/**
- * 幂等记录的存储持久性分级。
- */
-durability: CommandDurability,
 /**
  * 会话写指令必须携带的写控制代际令牌（只做相等比较）。
  */

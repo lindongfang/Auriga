@@ -46,7 +46,8 @@ flowchart TD
   2. `harness-driver` 移除对 `contract` 的过渡依赖，实现 Codex 所需的 ACP v1/v2 最高共同版本协商、会话创建、提示、流式更新与取消，保留原始 JSON 与未知扩展字段；拉起 Harness 时清除指向本机 Owner 通道的环境变量；
   3. `control-plane` 落地监督者与单个根会话 `SessionActor`（数据结构不得排斥后续子 Agent 共驻）、`TrustGate::admit_local` 接入平台证据并区分 `LocalOwner` / `LocalAdmin`（`contract` 同步新增 `LocalAdmin`；Milestone 3 前本机 Owner 通道只授予 `LocalAdmin`）、共享通信入口的 `CursorStream` 下发（复用 `IndexedStreamCoalescer`）与续接；
   4. `transcript.db` 建立会话水位、`active_dirty_sessions` 脏表与批量合并写队列，并由 `host` 适配为 `control_plane::snapshot::SnapshotRecoverySource`；
-  5. `host` 交付 `auri daemon start | status | stop`（不含会话命令），按确定性顺序停机；建立协议测试客户端（测试支撑代码，不新增工作区成员，不随发行版分发）。
+  5. `host` 交付 `auri daemon start | status | stop`（不含会话命令），按确定性顺序停机；建立协议测试客户端（测试支撑代码，不新增工作区成员，不随发行版分发）；
+  6. `contract` 落地统一帧层（设计在本阶段定案）、强类型指令（宿主按指令类型决定幂等持久级别，见 [ADR-0008](decisions.md)），以及未知枚举值兜底与旧版本线上消息样本测试（见 [ADR-0007](decisions.md)）。
 - **判据**：三平台 CI 全绿；三平台真实 Codex 会话经协议测试客户端流式输出；`auri daemon stop` 后受管进程组归零；强杀宿主再启动时脏会话分配新代际、干净会话续接；本机通道拒绝其他操作系统用户与 Harness 进程树发起的连接，且只授予 `LocalAdmin`；深层路径下短路径 UDS 可启动；无图形界面的 Linux 环境可运行无头宿主。
 - **编码前必须在本阶段变更设计中定案**：
   1. **Harness 进程与连接复用粒度**（最先定案）：每个主会话独占进程组，还是按启动配置与接入来源复用 ACP 连接承载多会话；它决定 `SessionActor` 与容量模型。
@@ -76,11 +77,11 @@ flowchart TD
 - **范围**：
   1. `platform` 节点身份密钥与桌面设备密钥保管（DPAPI / Keychain / Secret Service，含 Linux 无头 `0600` 密钥文件降级标记；节点身份密钥与桌面设备私钥优先存入系统安全硬件且不可导出（如 Windows TPM、macOS Secure Enclave），无安全硬件时降级并在界面标记，见 ADR-0005）；
   2. `control-plane::trust` 信任账本改由 `control.db` 持久化（记录以节点密钥签名，启动时校验，签名无效即作废并提醒），交付 `auri device` 配对审批（交互式终端确认）与应急撤销、`auri remote` 远程网关开关（开启需交互式终端确认，支撑无图形界面服务器部署），以 `p256` 等经审计实现替换失败关闭核验器；
-  3. `remote-gateway` 网络绑定：默认节点自签 TLS（配对码输出 SPKI 指纹供对端固定，可选自定义证书）、WSS 准入后把会话句柄交给 `control-plane::gateway`、设备 JWS 请求头鉴权的 `/blobs` `Range` 流读取；
-  4. 桌面远程客户端：`host` 在 Rust 侧建立远程连接（SPKI 固定、设备签名、断线重连），经进程内通道按 `nodeId` 多路转给界面，并经 `auriga-blob` 代理远程 `/blobs`；`contract-client` 支持多节点连接，`desktop-workbench` 交付远程节点配对、多节点会话汇总视图，以及本机节点的配对指纹审批与远程热开关界面。
-- **判据**：免配证书 SPKI 指纹固定握手与篡改拒绝、跨版本 `Hello` 拦截、账本角色与自报形态不符拒绝、撤销即时断连、被篡改的信任账本记录作废、非交互环境下配对审批与开启远程被拒绝；无图形界面服务器只凭 CLI 即可完成配对与远程开启；桌面同时连接本机节点与至少两个远程节点（含一台无头服务器）并汇总展示，单个节点断线不影响其他节点，远程节点可做会话交互与审批但不显示管理入口。
+  3. `remote-gateway` 网络绑定（监听地址与端口可配置，网络可达性由用户自备，见 [ADR-0009](decisions.md)）：默认节点自签 TLS（配对码输出 SPKI 指纹供对端固定，可选自定义证书）、WSS 准入后把会话句柄交给 `control-plane::gateway`、设备 JWS 请求头鉴权的 `/blobs` `Range` 流读取；
+  4. 桌面远程客户端：`host` 在 Rust 侧建立远程连接（SPKI 固定、设备签名、断线重连），经进程内通道按 `nodeId` 多路转给界面，并经 `auriga-blob` 代理远程 `/blobs`；`contract-client` 支持多节点连接，`desktop-workbench` 交付远程节点配对、多节点会话汇总视图，以及本机节点的配对指纹审批与远程热开关界面；支持纯远程客户端模式（不启动本机节点，见 [ADR-0010](decisions.md)），连接失败时区分网络不可达与认证失败。
+- **判据**：免配证书 SPKI 指纹固定握手与篡改拒绝、跨版本 `Hello` 拦截、账本角色与自报形态不符拒绝、撤销即时断连、被篡改的信任账本记录作废、非交互环境下配对审批与开启远程被拒绝；无图形界面服务器只凭 CLI 即可完成配对与远程开启；桌面同时连接本机节点与至少两个远程节点（含一台无头服务器）并汇总展示，单个节点断线不影响其他节点，远程节点可做会话交互与审批但不显示管理入口；纯远程客户端模式下不创建本机数据库、不暴露本机 Owner 通道。
 
 ### Milestone 5：外部移动端与推送中继对接（外部项目启动时触发）
 - **触发条件**：外部移动端或推送中继项目正式启动。
-- **范围**：登记 `notifier` 的 `pushTargetId` 与 HPKE 公钥并级联撤销；`RemoteNotifier` 作用域过滤与定长填充 HPKE 加密 `Watch<AttentionDigest>`；对外 JSON Schema 导出与供外部项目联调的**本地模拟协议探针宿主**；桌面端补齐 `notifier` 设备审批界面。
+- **范围**：登记 `notifier` 的 `pushTargetId` 与 HPKE 公钥并级联撤销；`RemoteNotifier` 作用域过滤与定长填充 HPKE 加密 `Watch<AttentionDigest>`；对外 JSON Schema 导出与供外部项目联调的**本地模拟协议探针宿主**；桌面端补齐 `notifier` 设备审批界面；按 ADR-0007 重新评估是否需要协议版本区间协商。
 - **判据**：`RemoteNotifier` 中继隔离与定长 HPKE 摘要验证；外部移动端与桌面工作台同时接入同一节点并平等参与控制权接管。
