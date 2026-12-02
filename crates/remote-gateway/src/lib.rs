@@ -54,10 +54,16 @@ pub struct AdmittedRemotePeer<S> {
 }
 
 impl<S> AdmittedRemotePeer<S> {
-    /// 由后端在信任账本核验成功后构造（`role` 必须取自配对登记）。
-    #[must_use]
-    pub const fn new(role: RemotePeerRole, session: S) -> Self {
-        Self { role, session }
+    /// 由后端在信任账本核验成功后构造（`role` 必须取自配对登记，严禁为 `Unknown`）。
+    ///
+    /// # Errors
+    ///
+    /// 当 `role` 为 [`RemotePeerRole::Unknown`] 时按安全失败关闭原则返回 [`ContractErrorCategory::Unauthorized`]。
+    pub fn try_new(role: RemotePeerRole, session: S) -> Result<Self, ContractErrorCategory> {
+        if role.granted_scope().is_none() || role.expected_client_kind().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        Ok(Self { role, session })
     }
 
     /// 返回账本登记的远程对端角色。
@@ -66,9 +72,9 @@ impl<S> AdmittedRemotePeer<S> {
         self.role
     }
 
-    /// 返回该对端被授予的权限范围（恒不可能是 `LocalOwner`）。
+    /// 返回该对端被授予的权限范围（`Unknown` 角色返回 `None`，恒不可能是 `LocalOwner`）。
     #[must_use]
-    pub const fn granted_scope(&self) -> AccessScope {
+    pub const fn granted_scope(&self) -> Option<AccessScope> {
         self.role.granted_scope()
     }
 
@@ -142,11 +148,15 @@ impl<B: RemoteBackend> RemoteGateway<B> {
         assertion: &DeviceAssertion,
     ) -> Result<AdmittedRemotePeer<B::Session>, ContractErrorCategory> {
         hello.validate_version()?;
-        if hello.client_kind.is_local_only() {
+        // 先显式拒绝未知形态与本机专属形态，杜绝 `Unknown == Unknown` 旁路。
+        if !hello.client_kind.is_known_remote() {
             return Err(ContractErrorCategory::Unauthorized);
         }
         let admitted = self.backend.authenticate(hello, assertion)?;
-        if admitted.role().expected_client_kind() != hello.client_kind {
+        let Some(expected_kind) = admitted.role().expected_client_kind() else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+        if expected_kind != hello.client_kind {
             return Err(ContractErrorCategory::Unauthorized);
         }
         Ok(admitted)
@@ -186,7 +196,21 @@ mod tests {
             } else {
                 role
             };
-            Ok(AdmittedRemotePeer::new(role, assertion.device_id.clone()))
+            AdmittedRemotePeer::try_new(role, assertion.device_id.clone())
+        }
+    }
+
+    struct UnknownRoleBackend;
+
+    impl RemoteBackend for UnknownRoleBackend {
+        type Session = String;
+
+        fn authenticate(
+            &self,
+            _hello: &HelloFrame,
+            assertion: &DeviceAssertion,
+        ) -> Result<AdmittedRemotePeer<String>, ContractErrorCategory> {
+            AdmittedRemotePeer::try_new(RemotePeerRole::Unknown, assertion.device_id.clone())
         }
     }
 
@@ -212,7 +236,7 @@ mod tests {
         ) else {
             unreachable!("已登记客户端必须获准");
         };
-        assert_eq!(client.granted_scope(), AccessScope::RemoteClient);
+        assert_eq!(client.granted_scope(), Some(AccessScope::RemoteClient));
         assert_eq!(client.into_session(), "phone");
 
         let Ok(relay) = gateway.admit(
@@ -222,7 +246,7 @@ mod tests {
             unreachable!("已登记中继必须获准");
         };
         assert_eq!(relay.role(), RemotePeerRole::Notifier);
-        assert_eq!(relay.granted_scope(), AccessScope::RemoteNotifier);
+        assert_eq!(relay.granted_scope(), Some(AccessScope::RemoteNotifier));
 
         // 中继自报为协同客户端：账本角色与自报形态不符，拒绝。
         assert_eq!(
@@ -242,7 +266,11 @@ mod tests {
             calls: AtomicUsize::new(0),
             lie_about_role: false,
         });
-        for kind in [ClientKind::LocalAdminCli, ClientKind::LocalWorkbench] {
+        for kind in [
+            ClientKind::LocalAdminCli,
+            ClientKind::LocalWorkbench,
+            ClientKind::Unknown,
+        ] {
             assert_eq!(
                 gateway
                     .admit(&HelloFrame::current(kind), &assertion("phone"))
@@ -257,6 +285,26 @@ mod tests {
             Some(ContractErrorCategory::ProtocolIncompatible)
         );
         assert_eq!(gateway.backend().calls.load(Ordering::SeqCst), 0);
+
+        let unknown_role_gw = RemoteGateway::new(UnknownRoleBackend);
+        assert_eq!(
+            unknown_role_gw
+                .admit(
+                    &HelloFrame::current(ClientKind::RemoteSessionClient),
+                    &assertion("phone"),
+                )
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+        assert_eq!(
+            unknown_role_gw
+                .admit(
+                    &HelloFrame::current(ClientKind::Unknown),
+                    &assertion("phone"),
+                )
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
     }
 
     #[test]

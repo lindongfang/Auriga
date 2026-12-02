@@ -92,7 +92,7 @@ impl RemoteBackend for HostRemoteBackend {
         let role = grant
             .remote_role()
             .ok_or(ContractErrorCategory::InternalUnavailable)?;
-        Ok(AdmittedRemotePeer::new(role, grant))
+        AdmittedRemotePeer::try_new(role, grant)
     }
 }
 
@@ -207,7 +207,7 @@ mod tests {
         ) else {
             unreachable!("已登记推送中继必须获准");
         };
-        assert_eq!(admitted.granted_scope(), AccessScope::RemoteNotifier);
+        assert_eq!(admitted.granted_scope(), Some(AccessScope::RemoteNotifier));
         let grant = admitted.into_session();
         assert!(grant.read_token().is_none());
         assert!(trust.is_grant_current(&grant));

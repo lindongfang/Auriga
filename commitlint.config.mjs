@@ -8,6 +8,7 @@ export const SCOPES = [
   "release",
   "scripts",
   "contract",
+  "platform",
   "driver",
   "transcript",
   "control",

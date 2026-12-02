@@ -1,13 +1,18 @@
 //! Auriga 跨端协议契约真源（Single Source of Truth）。
 //!
-//! 本模块仅承载纯数据结构、首帧 `Hello` 版本握手、通信三原语（`Command` / `Watch` / `CursorStream`）载荷骨架、
-//! 连接权限范围、受跨语言安全整数上限约束的会话统一事件编号与错误分类，
+//! 本模块仅承载纯数据结构、首帧 `Hello` 版本握手、顶层统一判别联合帧（`ClientFrame` / `ServerFrame`）、
+//! 强类型宿主管控与单会话指令、受跨语言安全整数上限约束的会话统一事件编号、枚举前向兼容兜底
+//! （安全枚举未知值一律失败关闭），以及纯同步 `256 KiB` 硬上限长度前缀帧编解码器，
 //! 不包含任何异步运行时、数据库、网络传输或平台系统调用依赖。
+
+pub mod codec;
 
 use std::fmt;
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+pub use codec::{FrameCodecError, encode_frame_bytes, read_frame, write_frame};
 
 /// 产品编译期语义版本号。
 pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -41,9 +46,12 @@ pub enum PrimitiveKind {
     Watch,
     /// 带统一事件编号游标、跨交错帧索引合并与慢连接降级的有序增量流。
     CursorStream,
+    /// 未知未来原语类别（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
 }
 
-/// 共享通信连接在握手认证时被授予的权限范围。
+/// 共享通信连接在握手认证时被授予的权限范围（安全敏感枚举：`Unknown` 不持有任何权限）。
 ///
 /// 本机进程内通道、本机 Owner 通道与免配证书远程 WSS 全部走同一个共享通信入口，
 /// 差异仅体现在建立连接时经底层认证核验后绑定的权限范围。
@@ -63,9 +71,20 @@ pub enum AccessScope {
     /// 外部只读推送中继范围（经配对指纹审批的 `notifier` 连接）：
     /// 结构上无会话读令牌、禁止一切 `Command` 与 `CursorStream`，仅可订阅自身管辖范围的 HPKE 加密 `AttentionDigest`。
     RemoteNotifier,
+    /// 未知权限范围：按安全失败关闭原则不具备任何读取、写入、管理或监听权限。
+    #[serde(other)]
+    Unknown,
 }
 
-/// 首帧 `Hello` 握手中声明的接入客户端形态。
+impl AccessScope {
+    /// 返回该范围是否属于已识别的已知权限范围（`Unknown` 恒返回 `false`）。
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
+}
+
+/// 首帧 `Hello` 握手中声明的接入客户端形态（安全敏感枚举：`Unknown` 在所有准入入口一律失败关闭）。
 ///
 /// 该字段由对端自报，**只能用于交叉校验，不能决定权限范围**：
 /// 本机连接以平台对端凭据为准，远程连接以信任账本中的配对登记为准（见 ADR-0001、ADR-0018）。
@@ -81,17 +100,26 @@ pub enum ClientKind {
     RemoteSessionClient,
     /// 远程只读推送通知中继服务。
     RemoteNotifierRelay,
+    /// 未知客户端形态（前向兼容反序列化兜底，但任何准入网关均失败关闭拒绝授权）。
+    #[serde(other)]
+    Unknown,
 }
 
 impl ClientKind {
-    /// 返回该客户端形态是否只允许经本机通道接入（经远程网关声明此类形态一律拒绝）。
+    /// 返回该客户端形态是否属于已知的本机专属客户端形态（`Unknown` 返回 `false`）。
     #[must_use]
     pub const fn is_local_only(self) -> bool {
         matches!(self, Self::LocalWorkbench | Self::LocalAdminCli)
     }
+
+    /// 返回该客户端形态是否属于已知的远程客户端形态（`Unknown` 与本机形态均返回 `false`）。
+    #[must_use]
+    pub const fn is_known_remote(self) -> bool {
+        matches!(self, Self::RemoteSessionClient | Self::RemoteNotifierRelay)
+    }
 }
 
-/// 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 或 `LocalAdmin` 的分支）。
+/// 远程网关可授予的对端角色（安全敏感枚举：`Unknown` 绝不映射为任何权限范围）。
 ///
 /// 角色由本机 Owner 配对审批时登记在信任账本中，连接时以账本为准。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -102,24 +130,29 @@ pub enum RemotePeerRole {
     Client,
     /// 外部只读推送中继服务（授予 [`AccessScope::RemoteNotifier`]）。
     Notifier,
+    /// 未知远程角色（失败关闭兜底，不对应任何合法 `AccessScope`）。
+    #[serde(other)]
+    Unknown,
 }
 
 impl RemotePeerRole {
-    /// 返回该远程角色对应的契约权限范围（恒不可能是 `LocalOwner` 或 `LocalAdmin`）。
+    /// 返回该远程角色对应的契约权限范围（`Unknown` 返回 `None`，绝不可能映射到本机权限）。
     #[must_use]
-    pub const fn granted_scope(self) -> AccessScope {
+    pub const fn granted_scope(self) -> Option<AccessScope> {
         match self {
-            Self::Client => AccessScope::RemoteClient,
-            Self::Notifier => AccessScope::RemoteNotifier,
+            Self::Client => Some(AccessScope::RemoteClient),
+            Self::Notifier => Some(AccessScope::RemoteNotifier),
+            Self::Unknown => None,
         }
     }
 
-    /// 返回该角色在首帧 `Hello` 中应当自报的客户端形态（用于交叉校验）。
+    /// 返回该角色在首帧 `Hello` 中应当自报的客户端形态（`Unknown` 返回 `None`）。
     #[must_use]
-    pub const fn expected_client_kind(self) -> ClientKind {
+    pub const fn expected_client_kind(self) -> Option<ClientKind> {
         match self {
-            Self::Client => ClientKind::RemoteSessionClient,
-            Self::Notifier => ClientKind::RemoteNotifierRelay,
+            Self::Client => Some(ClientKind::RemoteSessionClient),
+            Self::Notifier => Some(ClientKind::RemoteNotifierRelay),
+            Self::Unknown => None,
         }
     }
 }
@@ -133,6 +166,9 @@ pub enum DeltaMergeMode {
     Append,
     /// 工具调用进度或运行状态快照以最新状态原位覆盖旧载荷。
     Replace,
+    /// 未知未来合并语义（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
 }
 
 /// 面向 `RemoteNotifier` 外层暴露的推送投递紧急度提示（无需提醒时直接静默抑制不下发帧）。
@@ -144,6 +180,87 @@ pub enum AttentionUrgency {
     Alert,
     /// 先前未读提醒已在桌面端或其他设备处理完毕，需静默清除客户端角标而不触发震动响铃。
     Silent,
+    /// 未知紧急度提示（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ContractErrorCategory {
+    /// 首帧 `Hello` 协议主版本与当前宿主不兼容。
+    ProtocolIncompatible,
+    /// 未认证、签名无效、设备已撤销或连接权限范围（`AccessScope`）不足。
+    Unauthorized,
+    /// 请求参数违反闭合结构契约（含同幂等键不同参数冲突）。
+    InvalidRequest,
+    /// 对端 Harness 按标准 ACP 表达不支持该能力。
+    CapabilityUnsupported,
+    /// 核心控制面存储或内部协调不可用。
+    InternalUnavailable,
+    /// 未知错误分类（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 宿主下发 `Goodbye` 主动断开连接时的闭合原因枚举。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DisconnectReason {
+    /// 宿主正在按确定性顺序停机。
+    HostShutdown,
+    /// 对端设备已被撤销信任授权。
+    DeviceRevoked,
+    /// 设备重新配对推进了认证代际，旧连接授权失效。
+    RepairingInvalidated,
+    /// 首帧 `Hello` 协议主版本不兼容。
+    ProtocolIncompatible,
+    /// 身份认证失败、未授权或授权过期。
+    Unauthorized,
+    /// 远程连接心跳保活超时。
+    HeartbeatTimeout,
+    /// 未知断开原因（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 宿主下发 `SubscriptionClosed` 关闭单个响应订阅时的原因枚举。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionCloseReason {
+    /// 客户端主动退订。
+    Unsubscribed,
+    /// 目标会话已被手动彻底删除。
+    SessionDeleted,
+    /// 慢连接降级触发流关闭，需由快照分页补齐后重新订阅。
+    Lagged,
+    /// 目标增量流已正常终结。
+    StreamEnded,
+    /// 未知订阅关闭原因（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// `Watch` 状态快照流订阅主题枚举。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WatchTopic {
+    /// 宿主节点运行概要状态。
+    HostStatus,
+    /// 可信设备列表与待审批配对概要（仅本机管理端可订阅）。
+    PairedDevices,
+    /// 活跃及历史会话摘要列表。
+    SessionsSummary,
+    /// 面向推送中继的加密待关注摘要流。
+    AttentionDigest,
+    /// 未知未来主题（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
 }
 
 /// 连接首帧强制执行的协议版本与客户端身份能力握手帧。
@@ -345,10 +462,6 @@ const fn validate_safe_seq(value: NonZeroU64) -> Result<(), EventStampError> {
 }
 
 /// 会话接入层统一签发的时间线事件定序戳（实时 `CursorStream` 推送与 `transcript.db` 历史快照共用）。
-///
-/// - `generation`：不透明时间线代际（重放换代或崩溃缺口恢复时由宿主分配新值，只做相等比较）；
-/// - `event_seq`：当前代际内由 `SessionActor` 严格单调递增分配的事件序号（推进流游标与快照水位）；
-/// - `anchor_seq`：目标条目首次出现时的位置序号（恒满足 `anchor_seq <= event_seq`；工具晚完成原位更新保持首次 `anchor_seq` 不变，确保不重排后续文字）。
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -486,55 +599,315 @@ pub struct AttentionDigestEnvelope {
     pub ciphertext: String,
 }
 
-/// 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
+/// 无参指令统一使用的空载荷结构体（线上固定序列化为 `{}`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EmptyCommandParams {}
+
+/// `session_create` 指令参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCreateParams {
+    /// 目标工作区物理路径。
+    pub workspace_path: String,
+    /// 目标 Harness 配置标识。
+    pub harness_id: String,
+    /// 可选会话标题。
+    pub title: Option<String>,
+}
+
+/// `session_prompt` 指令参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPromptParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 提示词正文。
+    pub text: String,
+    /// 经大载荷旁路预先上传的临时 Blob 标识列表。
+    pub attachment_blob_ids: Vec<String>,
+}
+
+/// `session_cancel` 指令参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCancelParams {
+    /// 目标会话标识。
+    pub session_id: String,
+}
+
+/// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "action", content = "payload", rename_all = "snake_case")]
+pub enum CommandPayload {
+    /// 查询宿主实时概要状态。
+    HostStatus(EmptyCommandParams),
+    /// 请求宿主执行确定性五步停机。
+    HostShutdown(EmptyCommandParams),
+    /// 执行宿主脱敏环境诊断。
+    HostDoctor(EmptyCommandParams),
+    /// 在已注册工作区创建新会话。
+    SessionCreate(SessionCreateParams),
+    /// 向指定会话提交用户输入。
+    SessionPrompt(SessionPromptParams),
+    /// 请求取消指定会话当前运行中任务。
+    SessionCancel(SessionCancelParams),
+}
+
+/// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HostStatusSnapshot {
+    /// 宿主权威节点标识。
+    pub node_id: String,
+    /// 当前通信协议主版本号。
+    pub protocol_version: u32,
+    /// 当前宿主产品语义版本号。
+    pub product_version: String,
+    /// 当前活跃主会话数量。
+    pub active_sessions: u32,
+    /// 远程网关热插拔开启状态。
+    pub remote_gateway_enabled: bool,
+}
+
+/// 简单受理型指令统一确认载荷。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EmptyCommandAck {
+    /// 指令是否已被宿主受理。
+    pub accepted: bool,
+}
+
+/// `host_doctor` 返回的脱敏环境诊断概要。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HostDoctorSummary {
+    /// 操作系统名称。
+    pub os: String,
+    /// 处理器架构。
+    pub arch: String,
+    /// 宿主应用数据目录与独占锁检查是否就绪。
+    pub data_dir_ok: bool,
+    /// 生效检索 `PATH` 条目数量（不含任何环境变量值）。
+    pub path_entries_count: u32,
+    /// 操作系统密钥环/安全硬件是否可用。
+    pub keyring_available: bool,
+}
+
+/// `session_create` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCreatedResult {
+    /// 宿主分配的新会话标识。
+    pub session_id: String,
+    /// 会话初始时间线代际令牌。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+}
+
+/// `session_prompt` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPromptAcceptedResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 宿主关联的平台 `Run` 标识。
+    pub run_id: String,
+}
+
+/// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "action", content = "data", rename_all = "snake_case")]
+pub enum CommandResponse {
+    /// `host_status` 响应。
+    HostStatus(HostStatusSnapshot),
+    /// `host_shutdown` 响应。
+    HostShutdown(EmptyCommandAck),
+    /// `host_doctor` 响应。
+    HostDoctor(HostDoctorSummary),
+    /// `session_create` 响应。
+    SessionCreate(SessionCreatedResult),
+    /// `session_prompt` 响应。
+    SessionPrompt(SessionPromptAcceptedResult),
+    /// `session_cancel` 响应。
+    SessionCancel(EmptyCommandAck),
+}
+
+/// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum CommandOutcome {
+    /// 指令执行成功。
+    Ok {
+        /// 强类型响应数据。
+        response: CommandResponse,
+    },
+    /// 指令被拒绝或执行失败。
+    Err {
+        /// 公开错误分类。
+        category: ContractErrorCategory,
+        /// 不含内部路径与敏感正文的公开错误描述。
+        message: String,
+    },
+}
+
+/// 订阅 `CursorStream` 时提交的增量游标续接水位。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StreamResumeCursor {
+    /// 客户端已持有的时间线代际（仅做相等比较）。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+    /// 客户端已应用的最后事件序号。
+    pub last_event_seq: u64,
+}
+
+/// `Subscribe` 帧订阅目标联合。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SubscriptionTarget {
+    /// 状态覆盖流。
+    Watch {
+        /// 目标订阅主题。
+        topic: WatchTopic,
+    },
+    /// 有序时间线或子 Agent 增量流。
+    CursorStream {
+        /// 目标流标识。
+        stream_id: String,
+        /// 可选游标续接水位。
+        resume_cursor: Option<StreamResumeCursor>,
+    },
+}
+
+/// 已配对设备摘要条目（用于 `WatchTopic::PairedDevices`）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PairedDeviceSummary {
+    /// 宿主分配的设备标识。
+    pub device_id: String,
+    /// 配对审批时登记的远程角色。
+    pub role: RemotePeerRole,
+    /// 是否已被撤销。
+    pub revoked: bool,
+    /// 当前认证代际。
+    pub auth_generation: u64,
+}
+
+/// 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    /// 会话标识。
+    pub session_id: String,
+    /// 关联工作区物理路径。
+    pub workspace_path: String,
+    /// 关联 Harness 配置标识。
+    pub harness_id: String,
+    /// 可选会话展示标题。
+    pub title: Option<String>,
+    /// 当前时间线代际。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+    /// 是否存在活跃运行中 `Run`。
+    pub is_running: bool,
+    /// 待决权限审批数量。
+    pub pending_approvals: u32,
+}
+
+/// `WatchUpdate` 帧下发的强类型状态快照联合。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "topic", content = "snapshot", rename_all = "snake_case")]
+pub enum WatchState {
+    /// 宿主运行状态快照。
+    HostStatus(HostStatusSnapshot),
+    /// 可信设备列表快照。
+    PairedDevices(Vec<PairedDeviceSummary>),
+    /// 会话摘要列表快照。
+    SessionsSummary(Vec<SessionSummary>),
+    /// 推送中继提醒信封快照。
+    AttentionDigest(Vec<AttentionDigestEnvelope>),
+}
+
+/// 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
-pub enum ContractErrorCategory {
-    /// 首帧 `Hello` 协议主版本与当前宿主不兼容。
-    ProtocolIncompatible,
-    /// 未认证、签名无效、设备已撤销或连接权限范围（`AccessScope`）不足。
-    Unauthorized,
-    /// 请求参数违反闭合结构契约（含同幂等键不同参数冲突）。
-    InvalidRequest,
-    /// 对端 Harness 按标准 ACP 表达不支持该能力。
-    CapabilityUnsupported,
-    /// 核心控制面存储或内部协调不可用。
-    InternalUnavailable,
+pub enum TimelineItemKind {
+    /// 用户提交的提示词条目。
+    UserPrompt,
+    /// 模型助手生成的消息正文条目。
+    AssistantMessage,
+    /// 模型推理/思考折叠块条目。
+    ReasoningBlock,
+    /// 工具调用条目（按稳定条目键原位更新状态）。
+    ToolCall,
+    /// 派生子 Agent 委派卡片条目。
+    SubagentDelegation,
+    /// 严格权限审批卡片条目。
+    ApprovalCard,
+    /// 未知未来时间线条目类型（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
 }
 
-/// 返回产品当前版本号。
-#[must_use]
-pub const fn product_version() -> &'static str {
-    PRODUCT_VERSION
-}
-
-/// `Command` 原语的线上请求信封（幂等作用域为 `(clientId, requestId)`，`clientId` 由连接授权确定）。
-///
-/// 幂等记录的存储持久级别由宿主按指令类型静态确定，客户端不在线上声明（见 ADR-0008）。
+/// 单条结构化对话时间线条目投影模型（单一真源）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct CommandEnvelope<P> {
-    /// 客户端生成的幂等请求标识（同键异参返回 `InvalidRequest`）。
-    pub request_id: String,
-    /// 指令名称（随首批会话与宿主管控指令落地收敛为强类型判别联合，见 ADR-0008）。
-    pub action: String,
-    /// 指令载荷。
-    pub payload: P,
+pub struct TimelineItemModel {
+    /// 当前代际内用于原位更新定位的稳定条目键。
+    pub item_key: String,
+    /// 统一事件定序戳（`anchorSeq` 锁定首次出现位置）。
+    pub stamp: TimelineEventStamp,
+    /// 所属对话轮次索引（从 0 开始）。
+    pub turn_index: u32,
+    /// 条目类型。
+    pub kind: TimelineItemKind,
+    /// 该条目是否已结束流式输出并定稿。
+    pub is_complete: bool,
 }
 
-/// `Watch` 原语的线上状态快照帧（订阅即获最新完整状态，中间旧态自动覆盖）。
+/// `CursorStream` 下发的时间线增量载荷（承载文本增量或状态原位更新）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-pub struct WatchFrame<S> {
-    /// 订阅主题标识。
-    pub topic: String,
-    /// 主题内单调递增的状态修订号（不超过 [`MAX_SAFE_TIMELINE_SEQ`]）。
-    pub revision: u64,
-    /// 完整状态快照。
-    pub state: S,
+pub struct TimelineDelta {
+    /// 当前代际内用于原位更新定位的稳定条目键。
+    pub item_key: String,
+    /// 目标时间线条目原子类型。
+    pub kind: TimelineItemKind,
+    /// 所属对话轮次索引（从 0 开始）。
+    pub turn_index: u32,
+    /// 该条目是否已结束流式输出并定稿。
+    pub is_complete: bool,
+    /// 可选文本增量片段。
+    pub text_delta: Option<String>,
 }
 
 /// `CursorStream` 原语的线上有序增量帧。
@@ -557,45 +930,131 @@ pub struct CursorStreamFrame<D> {
     pub delta: D,
 }
 
-/// 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum TimelineItemKind {
-    /// 用户提交的提示词条目。
-    UserPrompt,
-    /// 模型助手生成的消息正文条目。
-    AssistantMessage,
-    /// 模型推理/思考折叠块条目。
-    ReasoningBlock,
-    /// 工具调用条目（按稳定条目键原位更新状态）。
-    ToolCall,
-    /// 派生子 Agent 委派卡片条目。
-    SubagentDelegation,
-    /// 严格权限审批卡片条目。
-    ApprovalCard,
-}
-
-/// 单条结构化对话时间线条目投影模型（单一真源）。
+/// 客户端 → 宿主 统一上行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "camelCase")]
-pub struct TimelineItemModel {
-    /// 当前代际内用于原位更新定位的稳定条目键。
-    pub item_key: String,
-    /// 统一事件定序戳（`anchorSeq` 锁定首次出现位置）。
-    pub stamp: TimelineEventStamp,
-    /// 所属对话轮次索引（从 0 开始）。
-    pub turn_index: u32,
-    /// 条目类型。
-    pub kind: TimelineItemKind,
-    /// 该条目是否已结束流式输出并定稿。
-    pub is_complete: bool,
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ClientFrame {
+    /// 首帧版本与能力握手（远程连接另附设备签名断言）。
+    Hello {
+        /// 握手声明载荷。
+        hello: HelloFrame,
+        /// 远程连接提交的设备签名断言（本机连接传 `None`）。
+        device_assertion: Option<DeviceAssertion>,
+    },
+    /// 两级有界幂等强类型控制指令。
+    Command {
+        /// 客户端生成的幂等请求标识（同键异参返回 `InvalidRequest`）。
+        request_id: String,
+        /// 强类型指令载荷。
+        command: CommandPayload,
+    },
+    /// 订阅 `Watch` 或 `CursorStream`。
+    Subscribe {
+        /// 连接内由客户端生成的唯一订阅标识。
+        subscription_id: String,
+        /// 订阅目标与可选游标。
+        target: SubscriptionTarget,
+    },
+    /// 退订已有订阅。
+    Unsubscribe {
+        /// 要关闭的订阅标识。
+        subscription_id: String,
+    },
+}
+
+/// 宿主 → 客户端 统一下行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ServerFrame {
+    /// 握手准入确认帧。
+    Welcome {
+        /// 确认详情与授予权限范围。
+        welcome: WelcomeFrame,
+    },
+    /// 与 `Command.requestId` 一一对应的结果帧。
+    CommandResult {
+        /// 关联请求的幂等标识。
+        request_id: String,
+        /// 强类型执行结果。
+        outcome: CommandOutcome,
+    },
+    /// `Watch` 状态最新快照覆盖更新帧。
+    WatchUpdate {
+        /// 关联订阅标识。
+        subscription_id: String,
+        /// 主题内单调修订号。
+        revision: u64,
+        /// 最新状态快照。
+        state: WatchState,
+    },
+    /// `CursorStream` 有序时间线增量帧。
+    StreamDelta {
+        /// 关联订阅标识。
+        subscription_id: String,
+        /// 增量帧载荷。
+        frame: CursorStreamFrame<TimelineDelta>,
+    },
+    /// 时间线换代重置通知帧。
+    StreamReset {
+        /// 关联订阅标识。
+        subscription_id: String,
+        /// 新的不透明时间线代际令牌。
+        #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+        generation: TimelineGeneration,
+    },
+    /// 慢连接待发缓冲触顶降级通知帧。
+    StreamLagged {
+        /// 关联订阅标识。
+        subscription_id: String,
+        /// 滞后水位通知。
+        notice: StreamLaggedNotice,
+    },
+    /// 单个订阅关闭通知帧。
+    SubscriptionClosed {
+        /// 关联订阅标识。
+        subscription_id: String,
+        /// 关闭原因。
+        reason: SubscriptionCloseReason,
+    },
+    /// 带明确原因主动断开连接通知帧。
+    Goodbye {
+        /// 断连原因。
+        reason: DisconnectReason,
+    },
+}
+
+/// 返回产品当前版本号。
+#[must_use]
+pub const fn product_version() -> &'static str {
+    PRODUCT_VERSION
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+
+    fn g1() -> TimelineGeneration {
+        TimelineGeneration::new(0xA1, 1)
+    }
+
+    fn stamp1() -> TimelineEventStamp {
+        let Ok(s) = TimelineEventStamp::try_new_anchor(g1(), NonZeroU64::MIN) else {
+            unreachable!();
+        };
+        s
+    }
 
     #[test]
     fn version_hello_and_blob_constants_enforce_protocol_gate() {
@@ -632,17 +1091,388 @@ mod tests {
     }
 
     #[test]
-    fn remote_peer_roles_never_map_to_local_owner_and_reject_local_client_kinds() {
+    fn remote_peer_roles_never_map_to_local_owner_and_unknown_fails_closed() {
         for role in [RemotePeerRole::Client, RemotePeerRole::Notifier] {
-            assert_ne!(role.granted_scope(), AccessScope::LocalOwner);
-            assert_ne!(role.granted_scope(), AccessScope::LocalAdmin);
-            assert!(!role.expected_client_kind().is_local_only());
+            assert_ne!(role.granted_scope(), Some(AccessScope::LocalOwner));
+            assert_ne!(role.granted_scope(), Some(AccessScope::LocalAdmin));
+            assert!(
+                role.expected_client_kind()
+                    .is_some_and(ClientKind::is_known_remote)
+            );
         }
+        assert_eq!(RemotePeerRole::Unknown.granted_scope(), None);
+        assert_eq!(RemotePeerRole::Unknown.expected_client_kind(), None);
+
         assert!(ClientKind::LocalWorkbench.is_local_only());
         assert!(ClientKind::LocalAdminCli.is_local_only());
+        assert!(!ClientKind::Unknown.is_local_only());
+        assert!(!ClientKind::Unknown.is_known_remote());
+        assert!(!AccessScope::Unknown.is_known());
         assert_eq!(
             RemotePeerRole::Notifier.expected_client_kind(),
-            ClientKind::RemoteNotifierRelay
+            Some(ClientKind::RemoteNotifierRelay)
+        );
+    }
+
+    #[test]
+    fn client_and_server_frames_roundtrip_with_snake_case_discriminators_and_camel_case_fields() {
+        let client_frames = vec![
+            ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalWorkbench),
+                device_assertion: None,
+            },
+            ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::RemoteSessionClient),
+                device_assertion: Some(DeviceAssertion {
+                    device_id: "dev-1".to_owned(),
+                    compact_jws: "jws-token".to_owned(),
+                }),
+            },
+            ClientFrame::Command {
+                request_id: "req-1".to_owned(),
+                command: CommandPayload::HostStatus(EmptyCommandParams {}),
+            },
+            ClientFrame::Command {
+                request_id: "req-2".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: "sess-1".to_owned(),
+                    text: "hello".to_owned(),
+                    attachment_blob_ids: vec!["blob-1".to_owned()],
+                }),
+            },
+            ClientFrame::Subscribe {
+                subscription_id: "sub-w".to_owned(),
+                target: SubscriptionTarget::Watch {
+                    topic: WatchTopic::SessionsSummary,
+                },
+            },
+            ClientFrame::Subscribe {
+                subscription_id: "sub-s".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: "sess-1".to_owned(),
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: g1(),
+                        last_event_seq: 1,
+                    }),
+                },
+            },
+            ClientFrame::Unsubscribe {
+                subscription_id: "sub-s".to_owned(),
+            },
+        ];
+
+        for frame in &client_frames {
+            let Ok(val) = serde_json::to_value(frame) else {
+                unreachable!("ClientFrame 必须可序列化");
+            };
+            assert!(val["type"].is_string());
+            let Ok(json_str) = serde_json::to_string(frame) else {
+                unreachable!();
+            };
+            let decoded: Result<ClientFrame, _> = serde_json::from_str(&json_str);
+            assert_eq!(decoded.ok().as_ref(), Some(frame));
+        }
+
+        // 验证命令线格式 camelCase 属性与无客户端 durability/controlEpoch 字段。
+        let cmd_json = serde_json::to_value(&client_frames[3]).unwrap_or_default();
+        assert_eq!(cmd_json["type"], "command");
+        assert_eq!(cmd_json["requestId"], "req-2");
+        assert_eq!(cmd_json["command"]["action"], "session_prompt");
+        assert_eq!(cmd_json["command"]["payload"]["sessionId"], "sess-1");
+        assert!(cmd_json["command"]["payload"]["attachmentBlobIds"].is_array());
+        assert!(cmd_json.get("durability").is_none());
+        assert!(cmd_json.get("controlEpoch").is_none());
+    }
+
+    #[test]
+    fn server_frames_roundtrip() {
+        let host_snap = HostStatusSnapshot {
+            node_id: "node-1".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            product_version: PRODUCT_VERSION.to_owned(),
+            active_sessions: 2,
+            remote_gateway_enabled: false,
+        };
+        let server_frames = vec![
+            ServerFrame::Welcome {
+                welcome: WelcomeFrame {
+                    node_id: "node-1".to_owned(),
+                    protocol_version: PROTOCOL_VERSION,
+                    product_version: PRODUCT_VERSION.to_owned(),
+                    granted_scope: AccessScope::LocalOwner,
+                    accepted_features: vec![],
+                },
+            },
+            ServerFrame::CommandResult {
+                request_id: "req-1".to_owned(),
+                outcome: CommandOutcome::Ok {
+                    response: CommandResponse::HostStatus(host_snap),
+                },
+            },
+            ServerFrame::CommandResult {
+                request_id: "req-err".to_owned(),
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    message: "bad request".to_owned(),
+                },
+            },
+            ServerFrame::StreamDelta {
+                subscription_id: "sub-s".to_owned(),
+                frame: CursorStreamFrame {
+                    stream_id: "sess-1".to_owned(),
+                    stamp: stamp1(),
+                    merge_mode: DeltaMergeMode::Append,
+                    coalesced: false,
+                    delta: TimelineDelta {
+                        item_key: "msg-1".to_owned(),
+                        kind: TimelineItemKind::AssistantMessage,
+                        turn_index: 0,
+                        is_complete: false,
+                        text_delta: Some("hi".to_owned()),
+                    },
+                },
+            },
+            ServerFrame::StreamReset {
+                subscription_id: "sub-s".to_owned(),
+                generation: g1(),
+            },
+            ServerFrame::StreamLagged {
+                subscription_id: "sub-s".to_owned(),
+                notice: StreamLaggedNotice {
+                    generation: g1(),
+                    watermark_event_seq: 9,
+                },
+            },
+            ServerFrame::SubscriptionClosed {
+                subscription_id: "sub-s".to_owned(),
+                reason: SubscriptionCloseReason::StreamEnded,
+            },
+            ServerFrame::Goodbye {
+                reason: DisconnectReason::HostShutdown,
+            },
+        ];
+
+        for frame in &server_frames {
+            let Ok(val) = serde_json::to_value(frame) else {
+                unreachable!("ServerFrame 必须可序列化");
+            };
+            assert!(val["type"].is_string());
+            let Ok(json_str) = serde_json::to_string(frame) else {
+                unreachable!();
+            };
+            let decoded: Result<ServerFrame, _> = serde_json::from_str(&json_str);
+            assert_eq!(decoded.ok().as_ref(), Some(frame));
+        }
+    }
+
+    #[test]
+    fn server_watch_update_frames_roundtrip() {
+        let host_snap = HostStatusSnapshot {
+            node_id: "node-1".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            product_version: PRODUCT_VERSION.to_owned(),
+            active_sessions: 2,
+            remote_gateway_enabled: false,
+        };
+        let watch_frames = vec![
+            ServerFrame::WatchUpdate {
+                subscription_id: "sub-w".to_owned(),
+                revision: 5,
+                state: WatchState::HostStatus(host_snap),
+            },
+            ServerFrame::WatchUpdate {
+                subscription_id: "sub-d".to_owned(),
+                revision: 6,
+                state: WatchState::PairedDevices(vec![PairedDeviceSummary {
+                    device_id: "phone".to_owned(),
+                    role: RemotePeerRole::Client,
+                    revoked: false,
+                    auth_generation: 1,
+                }]),
+            },
+            ServerFrame::WatchUpdate {
+                subscription_id: "sub-ss".to_owned(),
+                revision: 7,
+                state: WatchState::SessionsSummary(vec![SessionSummary {
+                    session_id: "sess-1".to_owned(),
+                    workspace_path: "/work".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: Some("Task".to_owned()),
+                    generation: g1(),
+                    is_running: true,
+                    pending_approvals: 0,
+                }]),
+            },
+            ServerFrame::WatchUpdate {
+                subscription_id: "sub-ad".to_owned(),
+                revision: 8,
+                state: WatchState::AttentionDigest(vec![AttentionDigestEnvelope {
+                    push_target_id: "pt-1".to_owned(),
+                    notification_id: "n-1".to_owned(),
+                    urgency: AttentionUrgency::Alert,
+                    ciphertext: "AAAA".to_owned(),
+                }]),
+            },
+        ];
+
+        for frame in &watch_frames {
+            let Ok(json_str) = serde_json::to_string(frame) else {
+                unreachable!();
+            };
+            let decoded: Result<ServerFrame, _> = serde_json::from_str(&json_str);
+            assert_eq!(decoded.ok().as_ref(), Some(frame));
+        }
+    }
+
+    #[test]
+    fn strongly_typed_commands_cover_all_6_actions_and_reject_unknown_or_invalid() {
+        let payloads = vec![
+            CommandPayload::HostStatus(EmptyCommandParams {}),
+            CommandPayload::HostShutdown(EmptyCommandParams {}),
+            CommandPayload::HostDoctor(EmptyCommandParams {}),
+            CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: "D:/repo".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+            }),
+            CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: "s1".to_owned(),
+                text: "go".to_owned(),
+                attachment_blob_ids: vec![],
+            }),
+            CommandPayload::SessionCancel(SessionCancelParams {
+                session_id: "s1".to_owned(),
+            }),
+        ];
+        for cmd in payloads {
+            let raw = serde_json::to_string(&cmd).unwrap_or_default();
+            assert_eq!(serde_json::from_str::<CommandPayload>(&raw).ok(), Some(cmd));
+        }
+
+        let responses = vec![
+            CommandResponse::HostStatus(HostStatusSnapshot {
+                node_id: "n1".to_owned(),
+                protocol_version: 1,
+                product_version: "0.1.0".to_owned(),
+                active_sessions: 0,
+                remote_gateway_enabled: false,
+            }),
+            CommandResponse::HostShutdown(EmptyCommandAck { accepted: true }),
+            CommandResponse::HostDoctor(HostDoctorSummary {
+                os: "windows".to_owned(),
+                arch: "x86_64".to_owned(),
+                data_dir_ok: true,
+                path_entries_count: 5,
+                keyring_available: false,
+            }),
+            CommandResponse::SessionCreate(SessionCreatedResult {
+                session_id: "s1".to_owned(),
+                generation: g1(),
+            }),
+            CommandResponse::SessionPrompt(SessionPromptAcceptedResult {
+                session_id: "s1".to_owned(),
+                run_id: "r1".to_owned(),
+            }),
+            CommandResponse::SessionCancel(EmptyCommandAck { accepted: true }),
+        ];
+        for resp in responses {
+            let outcome = CommandOutcome::Ok { response: resp };
+            let raw = serde_json::to_string(&outcome).unwrap_or_default();
+            assert_eq!(
+                serde_json::from_str::<CommandOutcome>(&raw).ok(),
+                Some(outcome)
+            );
+        }
+
+        // 未知 action、参数缺字段或类型不匹配必须拒绝。
+        for bad in [
+            r#"{"action":"unknown_action","payload":{}}"#,
+            r#"{"action":"session_prompt","payload":{"text":"hi"}}"#,
+            r#"{"action":"session_create","payload":{"workspacePath":123,"harnessId":"codex","title":null}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<CommandPayload>(bad).is_err(),
+                "非法指令必须拒绝：{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn forward_compatible_unknown_fields_and_unknown_enum_variants_parse_cleanly() {
+        let unknown_str = "\"future_unknown_variant\"";
+        assert_eq!(
+            serde_json::from_str::<PrimitiveKind>(unknown_str).ok(),
+            Some(PrimitiveKind::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<DeltaMergeMode>(unknown_str).ok(),
+            Some(DeltaMergeMode::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<AttentionUrgency>(unknown_str).ok(),
+            Some(AttentionUrgency::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<ContractErrorCategory>(unknown_str).ok(),
+            Some(ContractErrorCategory::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<TimelineItemKind>(unknown_str).ok(),
+            Some(TimelineItemKind::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<WatchTopic>(unknown_str).ok(),
+            Some(WatchTopic::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<DisconnectReason>(unknown_str).ok(),
+            Some(DisconnectReason::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<SubscriptionCloseReason>(unknown_str).ok(),
+            Some(SubscriptionCloseReason::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<ClientKind>("\"future_client\"").ok(),
+            Some(ClientKind::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<RemotePeerRole>("\"future_role\"").ok(),
+            Some(RemotePeerRole::Unknown)
+        );
+        assert_eq!(
+            serde_json::from_str::<AccessScope>("\"future_scope\"").ok(),
+            Some(AccessScope::Unknown)
+        );
+
+        let raw_goodbye =
+            r#"{"type":"goodbye","reason":"future_unknown_variant","extraObj":{"nested":true}}"#;
+        assert_eq!(
+            serde_json::from_str::<ServerFrame>(raw_goodbye).ok(),
+            Some(ServerFrame::Goodbye {
+                reason: DisconnectReason::Unknown
+            })
+        );
+
+        let raw_sub_closed = r#"{"type":"subscription_closed","subscriptionId":"s1","reason":"future_unknown_variant","futureField":42}"#;
+        assert_eq!(
+            serde_json::from_str::<ServerFrame>(raw_sub_closed).ok(),
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id: "s1".to_owned(),
+                reason: SubscriptionCloseReason::Unknown
+            })
+        );
+
+        let mut framed = Vec::new();
+        let len_bytes = u32::try_from(raw_goodbye.len()).unwrap_or(0).to_be_bytes();
+        framed.extend_from_slice(&len_bytes);
+        framed.extend_from_slice(raw_goodbye.as_bytes());
+        let mut reader = std::io::Cursor::new(framed);
+        assert_eq!(
+            crate::codec::read_frame::<_, ServerFrame>(&mut reader).ok(),
+            Some(ServerFrame::Goodbye {
+                reason: DisconnectReason::Unknown
+            })
         );
     }
 
@@ -665,18 +1495,18 @@ mod tests {
 
     #[test]
     fn timeline_event_stamp_enforces_anchor_order_and_safe_js_integer_bounds() {
-        let g1 = TimelineGeneration::new(0xA1, 1);
+        let g = g1();
         let s1 = NonZeroU64::MIN;
         let s3 = NonZeroU64::new(3).unwrap_or(NonZeroU64::MIN);
 
-        let first = TimelineEventStamp::try_new_anchor(g1, s1);
+        let first = TimelineEventStamp::try_new_anchor(g, s1);
         assert!(first.is_ok());
         if let Ok(stamp) = first {
             assert!(!stamp.is_in_place_update());
             assert_eq!(stamp.anchor_seq(), s1);
         }
 
-        let update = TimelineEventStamp::try_in_place_update(g1, s3, s1);
+        let update = TimelineEventStamp::try_in_place_update(g, s3, s1);
         assert!(update.is_ok());
         if let Ok(stamp) = update {
             assert!(stamp.is_in_place_update());
@@ -684,75 +1514,31 @@ mod tests {
             assert_eq!(stamp.event_seq(), s3);
         }
 
-        // 锚点号大于当前事件序号时必须拒绝，禁止把条目指向未来位置。
         assert_eq!(
-            TimelineEventStamp::try_in_place_update(g1, s1, s3),
+            TimelineEventStamp::try_in_place_update(g, s1, s3),
             Err(EventStampError::AnchorExceedsEventSeq {
                 anchor_seq: s3,
                 event_seq: s1,
             })
         );
 
-        // 超出 JS Number.MAX_SAFE_INTEGER (2^53 - 1) 的序号必须被拒绝，防止跨端 JSON 精度丢失。
         let unsafe_js_seq = NonZeroU64::new(MAX_SAFE_TIMELINE_SEQ + 1).unwrap_or(NonZeroU64::MIN);
         assert_eq!(
-            TimelineEventStamp::try_new_anchor(g1, unsafe_js_seq),
+            TimelineEventStamp::try_new_anchor(g, unsafe_js_seq),
             Err(EventStampError::ExceedsSafeJsInteger {
                 value: unsafe_js_seq,
             })
         );
-        assert_eq!(
-            TimelineEventStamp::try_in_place_update(g1, unsafe_js_seq, s1),
-            Err(EventStampError::ExceedsSafeJsInteger {
-                value: unsafe_js_seq,
-            })
-        );
-    }
-
-    #[test]
-    fn wire_format_uses_snake_case_enums_and_camel_case_fields() {
-        let scope = serde_json::to_string(&AccessScope::RemoteNotifier).ok();
-        assert_eq!(scope.as_deref(), Some("\"remote_notifier\""));
-
-        let envelope = CommandEnvelope {
-            request_id: "r1".to_owned(),
-            action: "session.prompt".to_owned(),
-            payload: (),
-        };
-        let json = serde_json::to_value(&envelope).unwrap_or_default();
-        assert_eq!(json["requestId"], "r1");
-        // 持久级别由宿主按指令类型决定，不出现在线上信封中（ADR-0008）。
-        assert!(json.get("durability").is_none());
-        assert!(json.get("controlEpoch").is_none());
-
-        // 只做加法的演进规则：接收方忽略不认识的字段（ADR-0007），旧客户端多带的字段也不会导致整帧失败。
-        let tolerant: Result<CommandEnvelope<()>, _> = serde_json::from_str(
-            r#"{"requestId":"r2","action":"session.prompt","payload":null,"durability":"persistent","futureField":1}"#,
-        );
-        assert!(tolerant.is_ok());
-    }
-
-    #[test]
-    fn hello_features_default_to_empty_for_older_clients() {
-        let parsed: Result<HelloFrame, _> = serde_json::from_str(
-            r#"{"protocolVersion":1,"productVersion":"0.1.0","clientKind":"local_admin_cli"}"#,
-        );
-        let Ok(hello) = parsed else {
-            unreachable!("缺省 features 的旧客户端 Hello 必须可解析");
-        };
-        assert!(hello.features.is_empty());
-        assert_eq!(hello.client_kind, ClientKind::LocalAdminCli);
     }
 
     #[test]
     fn timeline_event_stamp_deserialization_revalidates_invariants() {
-        let g = TimelineGeneration::new(0xA1, 1).encode_token();
+        let g = g1().encode_token();
         let ok: Result<TimelineEventStamp, _> = serde_json::from_str(&format!(
             r#"{{"generation":"{g}","eventSeq":3,"anchorSeq":1}}"#
         ));
         assert!(ok.is_ok_and(|stamp| stamp.is_in_place_update()));
 
-        // 锚点指向未来、超出 2^53 - 1、序号为 0 或代际不是不透明令牌的线上数据一律拒绝。
         for raw in [
             format!(r#"{{"generation":"{g}","eventSeq":1,"anchorSeq":3}}"#),
             format!(r#"{{"generation":"{g}","eventSeq":9007199254740992,"anchorSeq":1}}"#),
@@ -762,6 +1548,42 @@ mod tests {
             assert!(
                 serde_json::from_str::<TimelineEventStamp>(&raw).is_err(),
                 "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn v1_wire_fixture_samples_regress_cleanly() {
+        let fixture_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/wire_samples.json");
+        let Ok(raw) = std::fs::read_to_string(&fixture_path) else {
+            unreachable!("缺少 v1 线上消息样本文件：{}", fixture_path.display());
+        };
+        let Ok(root) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            unreachable!("v1 样本文件必须是合法 JSON");
+        };
+
+        let Some(client_samples) = root["clientFrames"].as_array() else {
+            unreachable!("v1 样本必须包含 clientFrames 数组");
+        };
+        assert!(client_samples.len() >= 9, "clientFrames 样本数不足");
+        for sample in client_samples {
+            let parsed: Result<ClientFrame, _> = serde_json::from_value(sample.clone());
+            assert!(
+                parsed.is_ok(),
+                "clientFrame 样本解析失败：{sample} -> {parsed:?}"
+            );
+        }
+
+        let Some(server_samples) = root["serverFrames"].as_array() else {
+            unreachable!("v1 样本必须包含 serverFrames 数组");
+        };
+        assert!(server_samples.len() >= 14, "serverFrames 样本数不足");
+        for sample in server_samples {
+            let parsed: Result<ServerFrame, _> = serde_json::from_value(sample.clone());
+            assert!(
+                parsed.is_ok(),
+                "serverFrame 样本解析失败：{sample} -> {parsed:?}"
             );
         }
     }
@@ -843,17 +1665,38 @@ mod ts_bindings {
         push_decl::<DeltaMergeMode>(&cfg, &mut out);
         push_decl::<AttentionUrgency>(&cfg, &mut out);
         push_decl::<ContractErrorCategory>(&cfg, &mut out);
+        push_decl::<DisconnectReason>(&cfg, &mut out);
+        push_decl::<SubscriptionCloseReason>(&cfg, &mut out);
+        push_decl::<WatchTopic>(&cfg, &mut out);
         push_decl::<HelloFrame>(&cfg, &mut out);
         push_decl::<WelcomeFrame>(&cfg, &mut out);
         push_decl::<DeviceAssertion>(&cfg, &mut out);
         push_decl::<TimelineEventStamp>(&cfg, &mut out);
         push_decl::<TimelineItemKind>(&cfg, &mut out);
         push_decl::<TimelineItemModel>(&cfg, &mut out);
+        push_decl::<TimelineDelta>(&cfg, &mut out);
         push_decl::<StreamLaggedNotice>(&cfg, &mut out);
         push_decl::<AttentionDigestEnvelope>(&cfg, &mut out);
-        push_decl::<CommandEnvelope<()>>(&cfg, &mut out);
-        push_decl::<WatchFrame<()>>(&cfg, &mut out);
-        push_decl::<CursorStreamFrame<()>>(&cfg, &mut out);
+        push_decl::<EmptyCommandParams>(&cfg, &mut out);
+        push_decl::<SessionCreateParams>(&cfg, &mut out);
+        push_decl::<SessionPromptParams>(&cfg, &mut out);
+        push_decl::<SessionCancelParams>(&cfg, &mut out);
+        push_decl::<CommandPayload>(&cfg, &mut out);
+        push_decl::<HostStatusSnapshot>(&cfg, &mut out);
+        push_decl::<EmptyCommandAck>(&cfg, &mut out);
+        push_decl::<HostDoctorSummary>(&cfg, &mut out);
+        push_decl::<SessionCreatedResult>(&cfg, &mut out);
+        push_decl::<SessionPromptAcceptedResult>(&cfg, &mut out);
+        push_decl::<CommandResponse>(&cfg, &mut out);
+        push_decl::<CommandOutcome>(&cfg, &mut out);
+        push_decl::<StreamResumeCursor>(&cfg, &mut out);
+        push_decl::<SubscriptionTarget>(&cfg, &mut out);
+        push_decl::<PairedDeviceSummary>(&cfg, &mut out);
+        push_decl::<SessionSummary>(&cfg, &mut out);
+        push_decl::<WatchState>(&cfg, &mut out);
+        push_decl::<CursorStreamFrame<TimelineDelta>>(&cfg, &mut out);
+        push_decl::<ClientFrame>(&cfg, &mut out);
+        push_decl::<ServerFrame>(&cfg, &mut out);
 
         let mut normalized = out
             .lines()

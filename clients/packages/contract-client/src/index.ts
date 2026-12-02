@@ -9,24 +9,57 @@
  */
 
 import type {
-  CommandEnvelope,
+  CommandPayload,
+  CommandResponse,
   CursorStreamFrame,
   HelloFrame,
   StreamLaggedNotice,
   TimelineGenerationToken,
-  WatchFrame,
+  WatchState,
+  WatchTopic,
   WelcomeFrame,
 } from "./generated/contract.js";
 
 export * from "./generated/contract.js";
+
+/** 已定义的可执行强类型指令名称联合。 */
+export type CommandAction = CommandPayload["action"];
+
+/** 按指令 `action` 精确推导的指令载荷参数类型。 */
+export type CommandPayloadByAction<A extends CommandAction> = Extract<
+  CommandPayload,
+  { readonly action: A }
+>["payload"];
+
+/** 按指令 `action` 精确推导的成功响应数据类型。 */
+export type CommandResponseByAction<A extends CommandAction> = Extract<
+  CommandResponse,
+  { readonly action: A }
+>["data"];
+
+/** 排除未知兜底值 `"unknown"` 后的已知 `Watch` 订阅主题联合。 */
+export type KnownWatchTopic = Exclude<WatchTopic, "unknown">;
+
+/** 按 `Watch` 订阅主题精确推导的状态快照类型。 */
+export type WatchStateByTopic<T extends KnownWatchTopic> = Extract<
+  WatchState,
+  { readonly topic: T }
+>["snapshot"];
 
 /** 传输无关的单节点共享通信客户端端口（桌面工作台按 `nodeId` 多路汇总多个节点实例，见 ADR-0006）。 */
 export interface SessionTransportPort {
   /** 当前连接绑定的目标节点标识（与握手 `WelcomeFrame.nodeId` 对齐；会话标识与时间线游标均按节点隔离）。 */
   readonly nodeId: string;
   handshake(hello: HelloFrame): Promise<WelcomeFrame>;
-  sendCommand<TReq, TRes>(envelope: CommandEnvelope<TReq>): Promise<TRes>;
-  subscribeWatch<TState>(topic: string, onFrame: (frame: WatchFrame<TState>) => void): () => void;
+  sendCommand<A extends CommandAction>(
+    requestId: string,
+    action: A,
+    payload: CommandPayloadByAction<A>,
+  ): Promise<CommandResponseByAction<A>>;
+  subscribeWatch<T extends KnownWatchTopic>(
+    topic: T,
+    onUpdate: (frame: { readonly revision: number; readonly state: WatchStateByTopic<T> }) => void,
+  ): () => void;
   subscribeStream<TDelta>(
     streamId: string,
     options: {

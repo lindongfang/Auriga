@@ -69,6 +69,18 @@ jobs:
         run: npm run check:spec
       - name: 前端工作区跨平台构建与边界检查
         run: npm run check:web
+      - name: 读取 Rust 工具链版本
+        id: toolchain
+        run: |
+          channel=$(awk -F'"' '/^channel = /{print $2; exit}' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - name: Rust 供应链依赖合规门禁（cargo-deny）
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
+          command: check
+          arguments: --all-features --locked
       - name: 开发与前端工作区依赖审计
         run: |
           npm audit --audit-level=high

@@ -1,22 +1,24 @@
-//! 全工作区 Crate 依赖方向门禁（基于 `cargo metadata`，覆盖普通、开发与构建依赖）。
+//! 全工作区 Crate 依赖方向与第三方边界门禁（基于 `cargo metadata --offline`，覆盖普通、开发与构建依赖）。
 //!
 //! 规则：
-//! - 每个工作区成员只能直接依赖白名单内的工作区成员；新增成员（如 Milestone 1 的 `auriga-platform`）
-//!   必须先在 [`RULES`] 登记方向，否则本测试失败；
-//! - `auriga-remote-gateway` 的工作区传递闭包只能是 `auriga-contract`，从依赖图根源杜绝远程网关触碰控制面、
-//!   本机 Owner 令牌、平台原语或数据库句柄；
-//! - `auriga-control-plane` 与 `auriga-transcript` 互不依赖，二者经 `auriga-host` 适配的端口装配。
+//! - 每个工作区成员只能直接依赖白名单内的工作区成员；
+//! - `auriga-remote-gateway` 的工作区传递闭包只能是 `auriga-contract`；
+//! - `auriga-control-plane` 与 `auriga-transcript` 互不依赖；
+//! - `auriga-platform` 与 `auriga-contract` 保持零 `tokio`、`rusqlite`、`tracing` 传递依赖；
+//! - 除 `auriga-platform` 外，其余工作区成员严禁直接依赖系统调用库 `windows-sys` 或 `libc`。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
 /// 工作区成员 → 允许直接依赖的工作区成员（不含自身）。
 const RULES: &[(&str, &[&str])] = &[
     ("auriga-contract", &[]),
-    // 过渡依赖：Milestone 1 迁入 ACP 协议栈时移除，下行驱动不得反向依赖上行契约。
+    ("auriga-platform", &[]),
+    // 过渡依赖：Milestone 2/M1-2 迁入 ACP 协议栈时移除，下行驱动不得反向依赖上行契约。
     ("auriga-harness-driver", &["auriga-contract"]),
     ("auriga-transcript", &["auriga-contract"]),
     ("auriga-control-plane", &["auriga-contract"]),
@@ -25,6 +27,7 @@ const RULES: &[(&str, &[&str])] = &[
         "auriga-host",
         &[
             "auriga-contract",
+            "auriga-platform",
             "auriga-harness-driver",
             "auriga-transcript",
             "auriga-control-plane",
@@ -33,16 +36,72 @@ const RULES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// 读取工作区成员及其直接依赖的工作区成员（不解析第三方依赖，不访问网络）。
-fn workspace_graph() -> BTreeMap<String, BTreeSet<String>> {
+/// `auriga-platform` 与 `auriga-contract` 传递闭包禁止引入的运行时/存储/日志库。
+const FORBIDDEN_PURE_CRATE_TRANSITIVE_DEPS: &[&str] = &[
+    "tokio",
+    "tokio-util",
+    "rusqlite",
+    "tracing",
+    "tracing-subscriber",
+];
+
+/// 仅允许 `auriga-platform` 直接依赖的操作系统 FFI 接口库。
+const PLATFORM_ONLY_DIRECT_SYS_DEPS: &[&str] = &["windows-sys", "libc"];
+
+struct MetadataGraphs {
+    /// 工作区成员名 → 直接依赖的工作区成员名集合。
+    workspace_direct: BTreeMap<String, BTreeSet<String>>,
+    /// 工作区成员名 → 直接依赖的第三方 Crate 名集合。
+    external_direct: BTreeMap<String, BTreeSet<String>>,
+    /// 包 ID → 包名。
+    id_to_name: BTreeMap<String, String>,
+    /// 工作区成员名 → 包 ID。
+    member_name_to_id: BTreeMap<String, String>,
+    /// 包 ID → 解析后的直接依赖包 ID 集合（含普通、开发与构建依赖）。
+    resolve_edges: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// 解析当前 Rust 工具链宿主目标三元组，用于离线过滤平台特定条件依赖（其余平台由三平台 CI 并行叠加校验）。
+fn host_target_triple() -> String {
+    let rustc = option_env!("RUSTC").unwrap_or("rustc");
+    let output = Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .unwrap_or_else(|err| panic!("无法执行 rustc -vV 获取宿主目标三元组：{err}"));
+    assert!(
+        output.status.success(),
+        "rustc -vV 执行失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("host: ").map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || panic!("rustc -vV 输出缺少 host 字段：{stdout}"),
+            str::to_owned,
+        )
+}
+
+/// 读取当前平台完整离线 `cargo metadata`（解析第三方传递图并复用进程内缓存避免锁争用）。
+fn load_metadata_graphs() -> &'static MetadataGraphs {
+    static CACHE: OnceLock<MetadataGraphs> = OnceLock::new();
+    CACHE.get_or_init(compute_metadata_graphs)
+}
+
+fn compute_metadata_graphs() -> MetadataGraphs {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let host_triple = host_target_triple();
     let output = Command::new(env!("CARGO"))
         .args([
             "metadata",
             "--format-version",
             "1",
-            "--no-deps",
+            "--locked",
             "--offline",
+            "--filter-platform",
+            &host_triple,
         ])
         .arg("--manifest-path")
         .arg(&manifest)
@@ -55,32 +114,101 @@ fn workspace_graph() -> BTreeMap<String, BTreeSet<String>> {
     );
     let metadata: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|err| panic!("cargo metadata 输出不是合法 JSON：{err}"));
+
+    let workspace_member_ids: BTreeSet<String> = metadata["workspace_members"]
+        .as_array()
+        .unwrap_or_else(|| panic!("cargo metadata 缺少 workspace_members 字段"))
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+
     let packages = metadata["packages"]
         .as_array()
         .unwrap_or_else(|| panic!("cargo metadata 缺少 packages 字段"));
 
-    let members: BTreeSet<String> = packages
-        .iter()
-        .filter_map(|pkg| pkg["name"].as_str().map(str::to_owned))
-        .collect();
-    packages
-        .iter()
-        .filter_map(|pkg| {
-            let name = pkg["name"].as_str()?.to_owned();
-            let deps = pkg["dependencies"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|dep| dep["name"].as_str())
-                .filter(|dep| members.contains(*dep))
-                .map(str::to_owned)
-                .collect();
-            Some((name, deps))
-        })
-        .collect()
+    let mut id_to_name = BTreeMap::new();
+    let mut member_name_to_id = BTreeMap::new();
+    let mut workspace_member_names = BTreeSet::new();
+
+    for pkg in packages {
+        let Some(id) = pkg["id"].as_str() else {
+            continue;
+        };
+        let Some(name) = pkg["name"].as_str() else {
+            continue;
+        };
+        id_to_name.insert(id.to_owned(), name.to_owned());
+        if workspace_member_ids.contains(id) {
+            member_name_to_id.insert(name.to_owned(), id.to_owned());
+            workspace_member_names.insert(name.to_owned());
+        }
+    }
+
+    let mut workspace_direct = BTreeMap::new();
+    let mut external_direct = BTreeMap::new();
+    for pkg in packages {
+        let Some(id) = pkg["id"].as_str() else {
+            continue;
+        };
+        if !workspace_member_ids.contains(id) {
+            continue;
+        }
+        let Some(name) = pkg["name"].as_str() else {
+            continue;
+        };
+        let mut ws_deps = BTreeSet::new();
+        let mut ext_deps = BTreeSet::new();
+        for dep in pkg["dependencies"].as_array().into_iter().flatten() {
+            let Some(dep_name) = dep["name"].as_str() else {
+                continue;
+            };
+            if workspace_member_names.contains(dep_name) {
+                ws_deps.insert(dep_name.to_owned());
+            } else {
+                ext_deps.insert(dep_name.to_owned());
+            }
+        }
+        workspace_direct.insert(name.to_owned(), ws_deps);
+        external_direct.insert(name.to_owned(), ext_deps);
+    }
+
+    let resolve_edges = extract_resolve_edges(&metadata);
+
+    MetadataGraphs {
+        workspace_direct,
+        external_direct,
+        id_to_name,
+        member_name_to_id,
+        resolve_edges,
+    }
 }
 
-/// 计算成员的工作区传递依赖闭包（不含自身）。
+fn extract_resolve_edges(metadata: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let mut resolve_edges = BTreeMap::new();
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("cargo metadata 缺少 resolve.nodes 字段"));
+    for node in nodes {
+        let Some(id) = node["id"].as_str() else {
+            continue;
+        };
+        let mut targets = BTreeSet::new();
+        for dep in node["deps"].as_array().into_iter().flatten() {
+            if let Some(target_id) = dep["pkg"].as_str() {
+                targets.insert(target_id.to_owned());
+            }
+        }
+        for dep in node["dependencies"].as_array().into_iter().flatten() {
+            if let Some(target_id) = dep.as_str() {
+                targets.insert(target_id.to_owned());
+            }
+        }
+        resolve_edges.insert(id.to_owned(), targets);
+    }
+    resolve_edges
+}
+
+/// 计算有向图从 `root` 出发的传递依赖闭包（不含自身）。
 fn closure(graph: &BTreeMap<String, BTreeSet<String>>, root: &str) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut stack: Vec<&str> = graph
@@ -99,14 +227,14 @@ fn closure(graph: &BTreeMap<String, BTreeSet<String>>, root: &str) -> BTreeSet<S
 
 #[test]
 fn every_workspace_member_follows_declared_dependency_direction() {
-    let graph = workspace_graph();
+    let graphs = load_metadata_graphs();
     let rules: BTreeMap<&str, BTreeSet<&str>> = RULES
         .iter()
         .map(|(name, allowed)| (*name, allowed.iter().copied().collect()))
         .collect();
 
     let mut violations = Vec::new();
-    for (member, deps) in &graph {
+    for (member, deps) in &graphs.workspace_direct {
         let Some(allowed) = rules.get(member.as_str()) else {
             violations.push(format!(
                 "工作区成员 {member} 未在依赖方向规则中登记，请先在 RULES 中声明其允许的依赖"
@@ -120,7 +248,7 @@ fn every_workspace_member_follows_declared_dependency_direction() {
         }
     }
     for name in rules.keys() {
-        if !graph.contains_key(*name) {
+        if !graphs.workspace_direct.contains_key(*name) {
             violations.push(format!("规则中的 {name} 已不是工作区成员，请清理过期规则"));
         }
     }
@@ -133,8 +261,8 @@ fn every_workspace_member_follows_declared_dependency_direction() {
 
 #[test]
 fn remote_gateway_transitively_depends_only_on_contract() {
-    let graph = workspace_graph();
-    let reachable = closure(&graph, "auriga-remote-gateway");
+    let graphs = load_metadata_graphs();
+    let reachable = closure(&graphs.workspace_direct, "auriga-remote-gateway");
     assert_eq!(
         reachable,
         BTreeSet::from(["auriga-contract".to_owned()]),
@@ -144,14 +272,59 @@ fn remote_gateway_transitively_depends_only_on_contract() {
 
 #[test]
 fn control_plane_and_transcript_never_depend_on_each_other() {
-    let graph = workspace_graph();
-    assert!(!closure(&graph, "auriga-control-plane").contains("auriga-transcript"));
-    assert!(!closure(&graph, "auriga-control-plane").contains("auriga-harness-driver"));
-    assert!(!closure(&graph, "auriga-transcript").contains("auriga-control-plane"));
+    let graphs = load_metadata_graphs();
+    assert!(
+        !closure(&graphs.workspace_direct, "auriga-control-plane").contains("auriga-transcript")
+    );
+    assert!(
+        !closure(&graphs.workspace_direct, "auriga-control-plane")
+            .contains("auriga-harness-driver")
+    );
+    assert!(
+        !closure(&graphs.workspace_direct, "auriga-transcript").contains("auriga-control-plane")
+    );
     for upper in ["auriga-host", "auriga-remote-gateway"] {
         assert!(
-            !closure(&graph, "auriga-control-plane").contains(upper),
+            !closure(&graphs.workspace_direct, "auriga-control-plane").contains(upper),
             "auriga-control-plane 不得依赖上层 {upper}"
         );
+    }
+}
+
+#[test]
+fn pure_crates_forbid_async_storage_and_logging_transitive_deps() {
+    let graphs = load_metadata_graphs();
+    for crate_name in ["auriga-platform", "auriga-contract"] {
+        let pkg_id = graphs
+            .member_name_to_id
+            .get(crate_name)
+            .unwrap_or_else(|| panic!("未找到工作区成员 {crate_name}"));
+        let reachable_ids = closure(&graphs.resolve_edges, pkg_id);
+        let reachable_names: BTreeSet<&str> = reachable_ids
+            .iter()
+            .filter_map(|id| graphs.id_to_name.get(id).map(String::as_str))
+            .collect();
+        for forbidden in FORBIDDEN_PURE_CRATE_TRANSITIVE_DEPS {
+            assert!(
+                !reachable_names.contains(forbidden),
+                "{crate_name} 的传递依赖中禁止出现 {forbidden}"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_platform_crate_directly_depends_on_os_syscall_crates() {
+    let graphs = load_metadata_graphs();
+    for (member, ext_deps) in &graphs.external_direct {
+        if member == "auriga-platform" {
+            continue;
+        }
+        for forbidden in PLATFORM_ONLY_DIRECT_SYS_DEPS {
+            assert!(
+                !ext_deps.contains(*forbidden),
+                "除 auriga-platform 外，工作区成员 {member} 不得直接依赖系统调用库 {forbidden}"
+            );
+        }
     }
 }

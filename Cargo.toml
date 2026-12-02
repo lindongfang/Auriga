@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/contract",
+    "crates/platform",
     "crates/harness-driver",
     "crates/transcript",
     "crates/control-plane",
@@ -16,15 +17,28 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-auriga-contract = { path = "crates/contract" }
-auriga-harness-driver = { path = "crates/harness-driver" }
-auriga-transcript = { path = "crates/transcript" }
-auriga-control-plane = { path = "crates/control-plane" }
-auriga-remote-gateway = { path = "crates/remote-gateway" }
-auriga-host = { path = "crates/host" }
+auriga-contract = { version = "0.1.0", path = "crates/contract" }
+auriga-platform = { version = "0.1.0", path = "crates/platform" }
+auriga-harness-driver = { version = "0.1.0", path = "crates/harness-driver" }
+auriga-transcript = { version = "0.1.0", path = "crates/transcript" }
+auriga-control-plane = { version = "0.1.0", path = "crates/control-plane" }
+auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }
+auriga-host = { version = "0.1.0", path = "crates/host" }
+getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
+libc = { version = "0.2.190", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
