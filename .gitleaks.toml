@@ -158,3 +158,19 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^ultra-secret-prompt-marker-sdl012$''']
 paths = ['''^app/src/node/tests/session_data_lifecycle_wss_cases\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；DAEM-003 脱敏验收文档预设假环境变量样本，2026-12-02 修复者核对，来源 9c7fe532601c 与 2cdfef670e6c；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_IPC_SECRET_001122$''']
+paths = ['''^openspec/changes/m1-headless-session-loop/tests\.md$''', '''^openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；DAEM-003 日志零泄漏回归测试使用的假 OpenAI Key 占位哨兵，2026-12-02 修复者核对，来源 948310409f01；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^sk-secret-tok-99887766$''']
+paths = ['''^crates/host/tests/headless_session_loop\.rs$''']

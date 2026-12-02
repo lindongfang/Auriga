@@ -6,7 +6,9 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use crate::error::PlatformError;
 use crate::process::ManagedProcessRegistry;
@@ -459,10 +461,7 @@ impl LocalOwnerListener {
                     if matches!(
                         err.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                    ) => {}
                 Err(err) => return Err(PlatformError::io("受理 Unix 本机通道连接", err)),
             }
         }

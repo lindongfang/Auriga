@@ -35,7 +35,10 @@ wildcards = "deny"
 allow-wildcard-paths = true
 allow = []
 deny = []
-skip = []
+skip = [
+  # 仅用于 dev-dependency `ts-rs-macros 12.0.1`（上游尚未迁移至 syn 3）；生产依赖闭包已移除未使用的 tracing attributes 特性确保零 syn 2。
+  { crate = "syn@2.0.119", reason = "dev-only ts-rs-macros 12.0.1 still depends on syn 2 while serde/thiserror/tokio use syn 3" },
+]
 
 [sources]
 unknown-registry = "deny"

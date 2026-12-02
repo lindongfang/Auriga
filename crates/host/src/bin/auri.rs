@@ -186,7 +186,7 @@ async fn wait_os_shutdown_signal() {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = async {
-                if let Some(ref mut s) = sigterm {
+                if let Some(s) = sigterm.as_mut() {
                     s.recv().await;
                 } else {
                     std::future::pending::<()>().await;

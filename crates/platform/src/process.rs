@@ -1612,9 +1612,9 @@ fn sample_windows_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Pl
 
 #[cfg(target_os = "linux")]
 fn sample_linux_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, PlatformError> {
-    let statm_raw = std::fs::read_to_string(format!("/proc/{pid}/statm"))
+    let mem_statm_text = std::fs::read_to_string(format!("/proc/{pid}/statm"))
         .map_err(|err| PlatformError::io("读取 Linux /proc/<pid>/statm", err))?;
-    let resident_pages: u64 = statm_raw
+    let resident_pages: u64 = mem_statm_text
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse::<u64>().ok())
@@ -1629,11 +1629,11 @@ fn sample_linux_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Plat
     let page_size = u64::try_from(page_size_raw).unwrap_or(4096).max(1);
     let rss_bytes = resident_pages.saturating_mul(page_size);
 
-    let stat_raw = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+    let cpu_stat_text = std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .map_err(|err| PlatformError::io("读取 Linux /proc/<pid>/stat", err))?;
-    let after_comm = stat_raw
+    let after_comm = cpu_stat_text
         .rfind(')')
-        .and_then(|idx| stat_raw.get(idx + 1..))
+        .and_then(|idx| cpu_stat_text.get(idx + 1..))
         .ok_or_else(|| {
             PlatformError::io(
                 "解析 Linux /proc/<pid>/stat",
@@ -1642,7 +1642,7 @@ fn sample_linux_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Plat
         })?;
     // 紧跟在 `)` 之后第 1 项是 state（原第 3 列），utime/stime（原第 14/15 列）位于索引 11 与 12。
     let mut fields = after_comm.split_whitespace();
-    let utime: u64 = fields
+    let user_ticks: u64 = fields
         .clone()
         .nth(11)
         .and_then(|s| s.parse::<u64>().ok())
@@ -1652,7 +1652,7 @@ fn sample_linux_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Plat
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "utime 缺失"),
             )
         })?;
-    let stime: u64 = fields
+    let kernel_ticks: u64 = fields
         .nth(12)
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or_else(|| {
@@ -1664,7 +1664,7 @@ fn sample_linux_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Plat
     // SAFETY: `sysconf(_SC_CLK_TCK)` 为只读时钟滴答查询。
     let clk_tck_raw = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let clk_tck = u128::try_from(clk_tck_raw).unwrap_or(100).max(1);
-    let total_ticks = u128::from(utime.saturating_add(stime));
+    let total_ticks = u128::from(user_ticks.saturating_add(kernel_ticks));
     let nanos = u64::try_from((total_ticks * 1_000_000_000) / clk_tck).unwrap_or(u64::MAX);
 
     Ok(ProcessResourceMetrics {
