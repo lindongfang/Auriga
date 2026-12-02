@@ -43,5 +43,5 @@ M1-1 已完成 `auriga-platform` 三平台系统原语底座、`auriga-contract`
 
 - **用户明确确认的推进指令**：用户于 `2026-12-02` 明确确认 M1-1 已实现并合入，指示启动推进 **M1-2**（对应原已对齐的 M1-1 → M1-2 → M1-3 分步路线）。
 - **既有架构决策依据**：本变更严格承接已采纳的 `ADR-0002`（纵向切片与 M1-2 范围）、`ADR-0003`（不透明代际，无预写租约）、`ADR-0005`（清除通道环境变量线索与 `control.db` 运行期独占打开）、`ADR-0012`（`tokio` 异步运行时、双库各占专用单写线程有界通道、不阻塞运行时）、`ADR-0013`（`HarnessPort` / `ControlStore` / `SnapshotRecoverySource` 依赖反转）、`ADR-0014`（只前进 `user_version` 迁移、迁移前在线备份、高版本拒启）、`ADR-0015`（错误与诊断脱敏）、`ADR-0017`（本地应用数据目录双库分置、永久保留展示快照、`auto_vacuum = INCREMENTAL`、1:1 受管进程组装配）及 `ADR-0018`（工作区 `auriga-*` 命名空间与单向目录分层）；无需新增或修订 ADR。
-- **术语表复核**：已核对 [docs/glossary.md](../../../docs/glossary.md)（`SessionActor`、`TimelineEventStamp`、`transcript.db` 等术语边界与本变更完全一致，无需新增或修改术语条目）。
+- **术语表复核**：已核对 [docs/glossary.md](../../../../docs/glossary.md)（`SessionActor`、`TimelineEventStamp`、`transcript.db` 等术语边界与本变更完全一致，无需新增或修改术语条目）。
 - **阻断性未知消除情况**：已检查 `crates/platform/src/process.rs` 与 `crates/control-plane/src/ports/` 实际源码，确认 `ProcessStdio::Piped` 目前显式拒绝 `stdin`，且 `workspace_dependency_rules.rs` 为移除 `auriga-harness-driver -> auriga-contract` 预留了明确注释；上述两项已完整纳入 M1-2 范围，无残余阻断性未知。

@@ -6,9 +6,15 @@ Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client
 
 ## 当前状态
 
-`main` 分支已完成 **Stage 0 工作区初始骨架、三平台架构规范基线**，当前功能分支进一步完成 **M1-1 三平台系统原语、统一协议帧契约与供应链门禁**：
+`main` 分支（含已归档的 **M1-1** 与正在合入的 **M1-2**）已完成 **Stage 0 工作区初始骨架、三平台系统原语、统一协议契约、标准 ACP 下行驱动与双轨持久化存储**：
 
-- **Rust 工作区（7 Crates；目录 `crates/<短名>`，包名 `auriga-*`）**：已建立并收紧 `auriga-platform`（Windows / macOS / Linux 三平台目录与云同步排除、非特权校验、非阻塞目录锁、无 Shell 受管进程组拉起与回收、登录环境有界采样、短路径本机 Owner 通道与受管进程树拦截）、`auriga-contract`（`ClientFrame`/`ServerFrame` 顶层判别联合、256 KiB 硬上限长度前缀同步编解码、首批 6 类强类型指令、安全枚举 `Unknown` 失败关闭与 v1 线上样本回归）、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`（含 `ingress → domain → ports` 单向目录门禁）、`auriga-remote-gateway` 与 `auriga-host`（含 `auri` 管理与应急 CLI 入口），具备 `cargo metadata` 全工作区单向依赖与传递依赖禁令门禁、根目录 [deny.toml](deny.toml) 与 CI `cargo-deny` 合规门禁、`TrustGate` 唯一准入与 `pub(in crate::domain::trust)` 能力令牌防伪造边界（`compile_fail` 守护），以及 `ts-rs` 契约漂移门禁；真实传输、双轨 SQLite 存储与无头守护进程按路线图在后续里程碑落地。
+- **Rust 工作区（7 Crates；目录 `crates/<短名>`，包名 `auriga-*`）**：
+  - `auriga-platform`：Windows / macOS / Linux 三平台目录与云同步排除、非特权校验、非阻塞目录锁、无 Shell 受管进程组拉起与回收（含 `ProcessStdio::Piped` 受管 `stdin` 双向管道与写端关闭 EOF 投递）、登录环境有界采样、短路径本机 Owner 通道与受管进程树拦截；
+  - `auriga-contract`：`ClientFrame`/`ServerFrame` 顶层判别联合、256 KiB 硬上限长度前缀同步编解码、首批 6 类强类型指令、安全枚举 `Unknown` 失败关闭与 v1 线上样本回归；
+  - `auriga-harness-driver`（零 `auriga-contract` 依赖，已收紧 7-Crate 依赖门禁）：常驻拉起监督线程、三线程管道桥接、单行 `4 MiB` 防 OOM、ACP v2/v1 协商、会话调度与反向权限审批透传、`Box<RawValue>` 大数与扩展保真及诊断脱敏；
+  - `auriga-transcript`：物理分置本地 `transcript.db`（`auto_vacuum = INCREMENTAL`、WAL、高版本只读拒启、专用单写线程时间窗合并、过载零阻塞 `has_write_gap`、会话级 `active_dirty_sessions` 脏表、只读双向分页）与 `blobs/` 原子大载荷存储、路径防穿越及硬删除增量回收；
+  - `auriga-control-plane` 与 `auriga-host`（含 `auri` 管理与应急 CLI 入口、独占单写 `SqliteControlStore` 与在线备份/单事务迁移、展示快照恢复降级适配器、`TrustGate` 唯一准入与 `pub(in crate::domain::trust)` 能力令牌 `compile_fail` 边界、`ingress → domain → ports` 单向目录门禁）与 `auriga-remote-gateway`；
+  - 仓库全量启用 `cargo metadata` 单向依赖与传递依赖禁令门禁、根目录 [deny.toml](deny.toml) 与 CI `cargo-deny` 合规门禁以及 `ts-rs` 契约漂移门禁；`auriga-control-plane::app` / `SessionActor`、无头守护进程运行循环（`auri daemon`）与真实 Codex CLI 联调随 M1-3 及后续里程碑落地。
 - **前端工作区（精简 2 Packages，包名 `@auriga/*`）**：已建立纯协议内核 `@auriga/contract-client`（[clients/packages/contract-client](clients/packages/contract-client/package.json)，`ES2023` 零 DOM / Tauri 绑定，含强类型 `SessionTransportPort` 与 `tests/tsconfig.json` 双向类型断言校验）与桌面工作台 `@auriga/desktop-workbench`（[clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json)，内部单向分层门禁）类型骨架；SolidJS 视图与 Tauri 窗口集成随 Milestone 3 落地。
 - **演进排期**：上一代单平台实现封存于 `v2` 分支；后续按 [演进路线图](docs/roadmap.md) 的纵向切片里程碑（Milestone 1 为三平台无头宿主单会话端到端闭环），经标准 OpenSpec 流程逐步实现并独立验收归档至 `openspec/specs/`。
 
