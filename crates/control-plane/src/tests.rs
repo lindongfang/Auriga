@@ -824,3 +824,134 @@ fn coalescer_signals_generation_reset_instead_of_silently_dropping_pending_frame
     assert_eq!(batch[0].payload, "new");
     assert_eq!(batch[0].stamp.generation(), generation(2));
 }
+
+#[test]
+fn in_memory_control_store_enforces_workspace_contracts() {
+    use crate::ports::control_store::{
+        ControlStore, ControlStoreError, InMemoryControlStore, StoreReadiness, WorkspaceRecord,
+    };
+
+    let store = InMemoryControlStore::new();
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 1 }));
+
+    let ws1 = WorkspaceRecord {
+        workspace_id: "ws-1".to_owned(),
+        canonical_path: "D:/work/alpha".to_owned(),
+        display_name: "Alpha".to_owned(),
+        created_at_ms: 100,
+    };
+    assert_eq!(store.register_workspace(ws1.clone()), Ok(ws1.clone()));
+
+    // 同路径换 ID 应幂等返回已有工作区。
+    let ws1_dup_path = WorkspaceRecord {
+        workspace_id: "ws-other".to_owned(),
+        canonical_path: "D:/work/alpha".to_owned(),
+        display_name: "Ignored".to_owned(),
+        created_at_ms: 200,
+    };
+    assert_eq!(store.register_workspace(ws1_dup_path), Ok(ws1.clone()));
+
+    // 同 ID 换路径应返回 AlreadyExists。
+    let ws1_conflict = WorkspaceRecord {
+        workspace_id: "ws-1".to_owned(),
+        canonical_path: "D:/work/beta".to_owned(),
+        display_name: "Conflict".to_owned(),
+        created_at_ms: 300,
+    };
+    assert!(matches!(
+        store.register_workspace(ws1_conflict),
+        Err(ControlStoreError::AlreadyExists(_))
+    ));
+
+    // 空输入校验。
+    let ws_blank = WorkspaceRecord {
+        workspace_id: "  ".to_owned(),
+        canonical_path: "D:/work/gamma".to_owned(),
+        display_name: "Gamma".to_owned(),
+        created_at_ms: 300,
+    };
+    assert!(matches!(
+        store.register_workspace(ws_blank),
+        Err(ControlStoreError::InvalidInput(_))
+    ));
+
+    assert_eq!(store.get_workspace("ws-1"), Ok(Some(ws1)));
+    assert_eq!(store.list_workspaces().map(|v| v.len()), Ok(1));
+}
+
+#[test]
+fn in_memory_control_store_enforces_session_contracts_and_error_mapping() {
+    use crate::ports::control_store::{
+        ControlStore, ControlStoreError, InMemoryControlStore, SessionRecord, WorkspaceRecord,
+    };
+
+    let store = InMemoryControlStore::new();
+    let ws1 = WorkspaceRecord {
+        workspace_id: "ws-1".to_owned(),
+        canonical_path: "D:/work/alpha".to_owned(),
+        display_name: "Alpha".to_owned(),
+        created_at_ms: 100,
+    };
+    assert_eq!(store.register_workspace(ws1.clone()), Ok(ws1));
+
+    // 引用不存在的工作区应返回 NotFound。
+    let orphan_session = SessionRecord {
+        session_id: "s-orphan".to_owned(),
+        workspace_id: "ws-missing".to_owned(),
+        harness_id: "codex".to_owned(),
+        native_session_id: None,
+        title: None,
+        archived: false,
+        created_at_ms: 10,
+        updated_at_ms: 10,
+    };
+    assert!(matches!(
+        store.create_session(orphan_session),
+        Err(ControlStoreError::NotFound(_))
+    ));
+
+    let s1 = SessionRecord {
+        session_id: "s-1".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        harness_id: "codex".to_owned(),
+        native_session_id: None,
+        title: Some("First".to_owned()),
+        archived: false,
+        created_at_ms: 10,
+        updated_at_ms: 10,
+    };
+    let s2 = SessionRecord {
+        session_id: "s-2".to_owned(),
+        workspace_id: "ws-1".to_owned(),
+        harness_id: "codex".to_owned(),
+        native_session_id: Some("native-2".to_owned()),
+        title: None,
+        archived: true,
+        created_at_ms: 20,
+        updated_at_ms: 50,
+    };
+    assert_eq!(store.create_session(s1.clone()), Ok(s1));
+    assert_eq!(store.create_session(s2.clone()), Ok(s2));
+
+    assert_eq!(store.list_sessions(false).map(|v| v.len()), Ok(1));
+    assert_eq!(store.list_sessions(true).map(|v| v.len()), Ok(2));
+
+    let updated = store
+        .update_session_title("s-1", Some("Renamed".to_owned()), 99)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(updated.title.as_deref(), Some("Renamed"));
+    assert_eq!(updated.updated_at_ms, 99);
+    assert!(matches!(
+        store.update_session_title("missing", None, 100),
+        Err(ControlStoreError::NotFound(_))
+    ));
+
+    assert_eq!(
+        ContractErrorCategory::from(ControlStoreError::Unavailable("down".to_owned())),
+        ContractErrorCategory::InternalUnavailable
+    );
+    assert_eq!(
+        ContractErrorCategory::from(ControlStoreError::AlreadyExists("dup".to_owned())),
+        ContractErrorCategory::InvalidRequest
+    );
+}

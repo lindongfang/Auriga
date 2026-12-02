@@ -17,11 +17,14 @@ path = "src/bin/auri.rs"
 [dependencies]
 auriga-contract.workspace = true
 auriga-platform.workspace = true
+auriga-transcript.workspace = true
 auriga-control-plane.workspace = true
 auriga-remote-gateway.workspace = true
+rusqlite.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

@@ -18,9 +18,8 @@ use serde_json::Value;
 const RULES: &[(&str, &[&str])] = &[
     ("auriga-contract", &[]),
     ("auriga-platform", &[]),
-    // 过渡依赖：Milestone 2/M1-2 迁入 ACP 协议栈时移除，下行驱动不得反向依赖上行契约。
-    ("auriga-harness-driver", &["auriga-contract"]),
-    ("auriga-transcript", &["auriga-contract"]),
+    ("auriga-harness-driver", &["auriga-platform"]),
+    ("auriga-transcript", &["auriga-contract", "auriga-platform"]),
     ("auriga-control-plane", &["auriga-contract"]),
     ("auriga-remote-gateway", &["auriga-contract"]),
     (
@@ -289,6 +288,17 @@ fn control_plane_and_transcript_never_depend_on_each_other() {
             "auriga-control-plane 不得依赖上层 {upper}"
         );
     }
+}
+
+#[test]
+fn harness_driver_depends_only_on_platform_and_never_on_contract() {
+    let graphs = load_metadata_graphs();
+    let reachable = closure(&graphs.workspace_direct, "auriga-harness-driver");
+    assert_eq!(
+        reachable,
+        BTreeSet::from(["auriga-platform".to_owned()]),
+        "auriga-harness-driver 的工作区传递依赖只能是 auriga-platform（严禁依赖 auriga-contract）"
+    );
 }
 
 #[test]

@@ -1,24 +1,24 @@
 //! 标准 ACP（Agent Client Protocol）下行协议驱动与受管进程树运行时边界。
 //!
-//! 本模块仅负责拉起受控子进程（如 Windows Job Object 整树归属）并与 Codex / Pi 等
-//! Harness 进行原始 JSON 保真的 ACP v1/v2 协商与通信，不感知上层多客户端权限或业务数据库。
+//! 本模块仅依赖 `auriga-platform` 与异步 JSON-RPC 传输原语，不耦合上行客户端契约
+//! （`auriga-contract`）或控制面数据库：负责以常驻监督线程无 Shell 拉起受管子进程组、
+//! 协商 ACP v1/v2、通过有界 `4 MiB` 单行硬上限读取防 OOM、双向透传权限审批请求、
+//! 完整保真未知扩展字段与超 `2^53` 大整数词法，以及在停机或异常时确定性回收整棵进程树。
 
-/// 平台已纳入兼容范围的标准 ACP 协议主版本。
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum AcpProtocolGeneration {
-    /// ACP v1 标准协议。
-    V1,
-    /// ACP v2 标准协议（含原生前后台生命周期与子身份扩展）。
-    V2,
-}
+pub mod connection;
+pub mod error;
+pub mod protocol;
+mod spawner;
 
-impl AcpProtocolGeneration {
-    /// 返回新连接初始化时优先发起协商的最高已声明协议版本。
-    #[must_use]
-    pub const fn preferred_highest() -> Self {
-        Self::V2
-    }
-}
+pub use connection::{AcpConnection, AcpLaunchConfig, PermissionCallback, connect_acp};
+pub use error::AcpDriverError;
+pub use protocol::{
+    AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest, AcpProtocolGeneration,
+    AcpUpdateEvent, ClientInfo, InitializeParams, InitializeResult, JsonRpcId, MAX_ACP_LINE_BYTES,
+    PermissionDecisionOutcome, PromptOutcome, SessionCancelParams, SessionCreated,
+    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
+    clone_extra_map,
+};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
