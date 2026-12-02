@@ -453,6 +453,7 @@ fn help_text() -> String {
          选项:\n  \
            --data-dir <PATH>  指定宿主数据目录\n  \
            --log-dir <PATH>   指定宿主轮转日志目录\n  \
+           --harness <BIN>    配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
            --foreground       配合 daemon start 在前台阻塞运行\n  \
            --json             以结构化 JSON 格式输出诊断或状态\n  \
            -h, --help         显示帮助信息\n  \

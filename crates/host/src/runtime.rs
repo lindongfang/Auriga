@@ -321,6 +321,8 @@ impl HeadlessHost {
         tokio::select! {
             () = ctrl_trigger.cancelled() => {
                 info!("收到控制面 HostShutdown 指令，准备停机");
+                // 让出短暂调度时间，确保 HostShutdown CommandResult 先入站写出后再触发停机广播。
+                tokio::time::sleep(Duration::from_millis(15)).await;
             }
             () = os_signal => {
                 info!("收到系统终止信号，准备停机");
@@ -516,23 +518,38 @@ fn pump_local_owner_stream(
     mut out_rx: mpsc::Receiver<ServerFrame>,
     cancel: &CancellationToken,
 ) {
-    let mut goodbye_sent = false;
+    let mut cancel_deadline: Option<Instant> = None;
     loop {
-        while let Ok(frame) = out_rx.try_recv() {
-            let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
-            if write_contract_frame(&mut stream, &frame).is_err() {
-                return;
+        let mut channel_disconnected = false;
+        let mut goodbye_sent = false;
+        loop {
+            match out_rx.try_recv() {
+                Ok(frame) => {
+                    let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
+                    if write_contract_frame(&mut stream, &frame).is_err() {
+                        return;
+                    }
+                    if is_goodbye {
+                        goodbye_sent = true;
+                        break;
+                    }
+                }
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    channel_disconnected = true;
+                    break;
+                }
             }
-            if is_goodbye {
-                goodbye_sent = true;
+        }
+        if goodbye_sent || channel_disconnected {
+            break;
+        }
+        if cancel.is_cancelled() {
+            let deadline =
+                cancel_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
+            if Instant::now() >= *deadline {
                 break;
             }
-        }
-        if goodbye_sent {
-            break;
-        }
-        if cancel.is_cancelled() && out_rx.is_empty() {
-            break;
         }
         match read_client_frame_poll(&mut stream, Duration::from_millis(20)) {
             Ok(Some(client_frame)) => {

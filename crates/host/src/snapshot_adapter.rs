@@ -3,8 +3,9 @@
 //! 物理分置的 `transcript.db` 出现任何损坏、缺失或读取故障时，绝不阻塞主会话启动，
 //! 保守降级返回 [`SnapshotRecoveryState::unavailable`] 以强制控制面分配全新时间线代际。
 
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use auriga_contract::{DeltaMergeMode, TimelineDelta, TimelineEventStamp};
@@ -89,13 +90,22 @@ enum SnapshotWriteCmd {
     DrainAndShutdown(SyncSender<()>),
 }
 
-/// 宿主展示快照非阻塞单序写入适配器（严格通过单一有界 FIFO 队列向 [`TranscriptStore`] 保序转发）。
+struct SinkQueueState {
+    ops: VecDeque<SnapshotWriteCmd>,
+    pending_deltas: usize,
+    closed: bool,
+}
+
+type SharedSinkQueue = Arc<(Mutex<SinkQueueState>, Condvar)>;
+
+/// 宿主展示快照非阻塞单序写入适配器（严格通过单一 FIFO 队列向 [`TranscriptStore`] 保序转发）。
 ///
 /// 通过同一通道序列化 `mark_session_active`、`append_delta` 与 `flush_session_clean`，
-/// 避免脏标切换与增量写入之间产生乱序竞态，并在停机 Step 4 提供同步排空入口。
+/// 保证高突发增量下永不丢弃会话级脏/净控制指令，增量队列触顶时直接非阻塞提交至底层以触发 `has_write_gap`，
+/// 并在停机 Step 4 提供同步排空入口。
 pub struct HostSnapshotWriteAdapter {
     store: Option<Arc<TranscriptStore>>,
-    tx: Mutex<Option<SyncSender<SnapshotWriteCmd>>>,
+    queue: Option<SharedSinkQueue>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -103,15 +113,23 @@ impl HostSnapshotWriteAdapter {
     /// 基于已打开的 [`TranscriptStore`] 启动单一 FIFO 保序转发线程并构建写入适配器。
     #[must_use]
     pub fn new(store: Arc<TranscriptStore>) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<SnapshotWriteCmd>(SNAPSHOT_SINK_QUEUE_CAPACITY);
+        let queue: SharedSinkQueue = Arc::new((
+            Mutex::new(SinkQueueState {
+                ops: VecDeque::with_capacity(256),
+                pending_deltas: 0,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
         let worker_store = Arc::clone(&store);
+        let worker_queue = Arc::clone(&queue);
         let handle = std::thread::Builder::new()
             .name("auriga-host-snapshot-sink".to_owned())
-            .spawn(move || run_snapshot_sink_loop(&worker_store, &rx))
+            .spawn(move || run_snapshot_sink_loop(&worker_store, &worker_queue))
             .ok();
         Self {
             store: Some(store),
-            tx: Mutex::new(Some(tx)),
+            queue: Some(queue),
             worker: Mutex::new(handle),
         }
     }
@@ -121,25 +139,33 @@ impl HostSnapshotWriteAdapter {
     pub const fn unavailable() -> Self {
         Self {
             store: None,
-            tx: Mutex::new(None),
+            queue: None,
             worker: Mutex::new(None),
         }
     }
 
     /// 阻塞等待 FIFO 队列内全部先发命令转发落盘，并有序回收内部转发线程（五步停机 Step 4 调用）。
     pub fn drain_and_shutdown(&self) {
-        let sender = {
-            let Ok(mut guard) = self.tx.lock() else {
-                return;
+        if let Some(shared) = &self.queue {
+            let (lock, cv) = &**shared;
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            let pushed = if let Ok(mut state) = lock.lock() {
+                if state.closed {
+                    false
+                } else {
+                    state.closed = true;
+                    state
+                        .ops
+                        .push_back(SnapshotWriteCmd::DrainAndShutdown(ack_tx));
+                    cv.notify_one();
+                    true
+                }
+            } else {
+                false
             };
-            guard.take()
-        };
-        if let Some(tx) = sender {
-            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-            if tx.send(SnapshotWriteCmd::DrainAndShutdown(ack_tx)).is_ok() {
+            if pushed {
                 let _ = ack_rx.recv();
             }
-            drop(tx);
         }
         if let Ok(mut guard) = self.worker.lock()
             && let Some(handle) = guard.take()
@@ -157,13 +183,19 @@ impl Drop for HostSnapshotWriteAdapter {
 
 impl SnapshotWriteSink for HostSnapshotWriteAdapter {
     fn mark_session_active(&self, root_session_id: &str) {
-        let Ok(guard) = self.tx.lock() else {
+        let Some(shared) = &self.queue else {
             return;
         };
-        let Some(tx) = guard.as_ref() else {
-            return;
-        };
-        let _ = tx.try_send(SnapshotWriteCmd::MarkActive(root_session_id.to_owned()));
+        let (lock, cv) = &**shared;
+        if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            // 会话级脏标控制指令低频且不可丢失，无条件入队保持与增量的 FIFO 顺序。
+            state
+                .ops
+                .push_back(SnapshotWriteCmd::MarkActive(root_session_id.to_owned()));
+            cv.notify_one();
+        }
     }
 
     fn append_delta(
@@ -179,36 +211,71 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
             merge_mode,
             delta,
         };
-        let sent = {
-            let Ok(guard) = self.tx.lock() else {
-                return;
-            };
-            if let Some(tx) = guard.as_ref() {
-                tx.try_send(SnapshotWriteCmd::AppendDelta(entry.clone()))
-                    .is_ok()
+        let queued = if let Some(shared) = &self.queue {
+            let (lock, cv) = &**shared;
+            if let Ok(mut state) = lock.lock()
+                && !state.closed
+                && state.pending_deltas < SNAPSHOT_SINK_QUEUE_CAPACITY
+            {
+                state.pending_deltas += 1;
+                state
+                    .ops
+                    .push_back(SnapshotWriteCmd::AppendDelta(entry.clone()));
+                cv.notify_one();
+                true
             } else {
                 false
             }
+        } else {
+            false
         };
-        if !sent && let Some(store) = &self.store {
-            // 适配队列瞬时饱和时直接非阻塞提交（允许底层 TranscriptStore 记入写入缺口，绝不阻塞会话主循环）。
+        if !queued && let Some(store) = &self.store {
+            // 仅对超过有界容量的突发增量走非阻塞直投并触发 TranscriptStore::append_delta 记缺口。
             let _ = store.append_delta(entry);
         }
     }
 
     fn flush_session_clean(&self, root_session_id: &str) {
-        let Ok(guard) = self.tx.lock() else {
+        let Some(shared) = &self.queue else {
             return;
         };
-        let Some(tx) = guard.as_ref() else {
-            return;
-        };
-        let _ = tx.try_send(SnapshotWriteCmd::FlushClean(root_session_id.to_owned()));
+        let (lock, cv) = &**shared;
+        if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            // 会话级清脏控制指令必须保序且永不静默丢弃。
+            state
+                .ops
+                .push_back(SnapshotWriteCmd::FlushClean(root_session_id.to_owned()));
+            cv.notify_one();
+        }
     }
 }
 
-fn run_snapshot_sink_loop(store: &TranscriptStore, rx: &mpsc::Receiver<SnapshotWriteCmd>) {
-    while let Ok(cmd) = rx.recv() {
+fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
+    let (lock, cv) = &**shared;
+    loop {
+        let cmd = {
+            let Ok(mut state) = lock.lock() else {
+                break;
+            };
+            loop {
+                if let Some(next) = state.ops.pop_front() {
+                    if matches!(next, SnapshotWriteCmd::AppendDelta(_)) {
+                        state.pending_deltas = state.pending_deltas.saturating_sub(1);
+                    }
+                    break next;
+                }
+                if state.closed {
+                    return;
+                }
+                let Ok(next_state) = cv.wait(state) else {
+                    return;
+                };
+                state = next_state;
+            }
+        };
+
         match cmd {
             SnapshotWriteCmd::MarkActive(sid) => {
                 let _ = store.mark_session_active(&sid);

@@ -146,6 +146,13 @@ pub async fn serve_connection(
         tokio::select! {
             biased;
             () = shutdown_token.cancelled() => {
+                while let Ok((req_id, fp, outcome)) = cmd_done_rx.try_recv() {
+                    idempotency.record(&req_id, fp, outcome.clone());
+                    let _ = tx_frames.try_send(ServerFrame::CommandResult {
+                        request_id: req_id,
+                        outcome,
+                    });
+                }
                 if !goodbye_sent {
                     let _ = tx_frames.try_send(ServerFrame::Goodbye {
                         reason: DisconnectReason::HostShutdown,

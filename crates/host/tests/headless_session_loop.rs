@@ -12,8 +12,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    CommandPayload, CommandResponse, ContractErrorCategory, ServerFrame, SessionCancelParams,
-    SessionCreateParams, SessionPromptParams, StreamResumeCursor,
+    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, DisconnectReason, HelloFrame, ServerFrame, SessionCancelParams,
+    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget, WatchTopic,
+    codec::{read_frame, write_frame},
 };
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, init_host_logging};
@@ -52,6 +54,46 @@ fn daem_001_cli_daemon_lifecycle_and_doctor() {
     let data_dir = tmp.sub("data");
     let log_dir = tmp.sub("logs");
     let auri = auri_bin_path();
+
+    // 0. 离线基线验证：--help、offline status 拒连、offline doctor --json、未落地应急组与禁止的会话命令
+    let out_help = Command::new(&auri).arg("--help").output().expect("help");
+    assert!(out_help.status.success());
+    let help_str = String::from_utf8_lossy(&out_help.stdout);
+    assert!(help_str.contains("--harness"));
+    assert!(!help_str.contains("session "));
+
+    let out_offline_status = Command::new(&auri)
+        .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+        .output()
+        .expect("offline status");
+    assert!(
+        !out_offline_status.status.success(),
+        "离线 status 必须失败退出"
+    );
+
+    let out_offline_doc = Command::new(&auri)
+        .args([
+            "doctor",
+            "--json",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("offline doctor");
+    assert!(out_offline_doc.status.success());
+    let off_doc: Value =
+        serde_json::from_slice(&out_offline_doc.stdout).expect("offline doctor JSON");
+    assert_eq!(off_doc["lockActive"], Value::Bool(false));
+
+    for unimpl_cmd in ["device", "remote", "backup"] {
+        let out_unimpl = Command::new(&auri)
+            .arg(unimpl_cmd)
+            .output()
+            .expect("unimpl");
+        assert_eq!(out_unimpl.status.code(), Some(2));
+    }
 
     // 1. 后台脱离式启动无头守护
     let out_start = Command::new(&auri)
@@ -104,12 +146,25 @@ fn daem_001_cli_daemon_lifecycle_and_doctor() {
         "同一目录第二宿主竞争独占锁必须拒启"
     );
 
-    // 4. status 查询在线
+    // 4. daemon status / status 查询在线，且外部直连 control.db 写事务必被独占锁拒接
     let out_status = Command::new(&auri)
-        .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+        .args([
+            "daemon",
+            "status",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+        ])
         .output()
-        .expect("run auri status");
+        .expect("run auri daemon status");
     assert!(out_status.status.success());
+
+    let ext_conn = rusqlite::Connection::open(data_dir.join("control.db")).expect("open ext db");
+    let _ = ext_conn.busy_timeout(Duration::from_millis(50));
+    assert!(
+        ext_conn.execute_batch("BEGIN IMMEDIATE;").is_err(),
+        "宿主独占锁定期间外部写事务必须失败"
+    );
+    drop(ext_conn);
 
     // 5. doctor --json 冻结 Schema 与无环境泄密验证
     let out_doc = Command::new(&auri)
@@ -153,14 +208,19 @@ fn daem_001_cli_daemon_lifecycle_and_doctor() {
         assert_eq!(out_bad.status.code(), Some(2));
     }
 
-    // 7. stop 优雅停机，停机后 status 失败
+    // 7. daemon stop 优雅停机，停机后 status 失败
     let out_stop = Command::new(&auri)
-        .args(["stop", "--data-dir", data_dir.to_string_lossy().as_ref()])
+        .args([
+            "daemon",
+            "stop",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+        ])
         .output()
-        .expect("run auri stop");
+        .expect("run auri daemon stop");
     assert!(
         out_stop.status.success(),
-        "auri stop failed: {}",
+        "auri daemon stop failed: {}",
         String::from_utf8_lossy(&out_stop.stderr)
     );
 
@@ -169,6 +229,128 @@ fn daem_001_cli_daemon_lifecycle_and_doctor() {
         .output()
         .expect("status after stop");
     assert!(!out_after.status.success(), "停机后 status 必须不可达");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daem_002_local_owner_ipc_rejects_workbench_spoof_and_receives_goodbye() {
+    let tmp = TempTestDir::new("daem002-ipc-spoof");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("create ws");
+
+    let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
+    let endpoint = host.endpoint().clone();
+    let ws_str = ws.to_string_lossy().into_owned();
+
+    // 在专用阻塞线程操作同步 LocalOwnerStream，避免阻塞异步任务调度。
+    let mut ipc = tokio::task::spawn_blocking(move || {
+        let mut ipc = LocalOwnerStream::connect(&endpoint).expect("connect local owner pipe/uds");
+
+        // 故意自报伪装为 LocalWorkbench：宿主必须忽略高权自报，仅授予 LocalAdmin。
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalWorkbench),
+                device_assertion: None,
+            },
+        )
+        .expect("write spoof hello");
+        let welcome: ServerFrame = read_frame(&mut ipc).expect("read welcome");
+        match welcome {
+            ServerFrame::Welcome { welcome } => {
+                assert_eq!(
+                    welcome.granted_scope,
+                    AccessScope::LocalAdmin,
+                    "未验证程序的本机通道不得提权为 LocalOwner"
+                );
+            }
+            other => panic!("预期 Welcome，实际={other:?}"),
+        }
+
+        // 越权发送 SessionCreate 必须返回 CommandOutcome::Err(Unauthorized) 且不断连。
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Command {
+                request_id: "spoof-create".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: ws_str,
+                    harness_id: "mock".to_owned(),
+                    title: None,
+                }),
+            },
+        )
+        .expect("write spoof create");
+        let cmd_res: ServerFrame = read_frame(&mut ipc).expect("read cmd err");
+        assert!(matches!(
+            cmd_res,
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // 越权订阅 SessionsSummary 与 CursorStream 均须单订阅拒绝，保持连接存活。
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Subscribe {
+                subscription_id: "sub-ws".to_owned(),
+                target: SubscriptionTarget::Watch {
+                    topic: WatchTopic::SessionsSummary,
+                },
+            },
+        )
+        .expect("write sub watch");
+        let rej_ws: ServerFrame = read_frame(&mut ipc).expect("read rej_ws");
+        assert!(matches!(
+            rej_ws,
+            ServerFrame::SubscriptionRejected {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Subscribe {
+                subscription_id: "sub-cur".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: "any-session".to_owned(),
+                    resume_cursor: None,
+                },
+            },
+        )
+        .expect("write sub cursor");
+        let rej_cur: ServerFrame = read_frame(&mut ipc).expect("read rej_cur");
+        assert!(matches!(
+            rej_cur,
+            ServerFrame::SubscriptionRejected {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+        ipc
+    })
+    .await
+    .expect("ipc client checks");
+
+    // 保持连接活跃执行优雅停机，确认本机通道客户端真实收到 Goodbye(HostShutdown)。
+    let read_goodbye_task =
+        tokio::task::spawn_blocking(move || read_frame::<LocalOwnerStream, ServerFrame>(&mut ipc));
+    host.shutdown().await;
+    let goodbye = read_goodbye_task
+        .await
+        .expect("join read goodbye")
+        .expect("read Goodbye frame");
+    assert!(matches!(
+        goodbye,
+        ServerFrame::Goodbye {
+            reason: DisconnectReason::HostShutdown
+        }
+    ));
 }
 
 #[tokio::test]
@@ -499,10 +681,26 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
         );
 
         ts.set_block_writer_for_test(false);
+        // 在宿主停机前显式卸载会话，真实验证运行期 FlushClean 未被满队丢弃并保留 has_write_gap == true。
+        host.app().unload_session(&sid).await;
+        let check_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(snap) = ts.recovery_snapshot(&sid)
+                && !snap.is_dirty
+                && snap.watermark.is_some_and(|wm| wm.has_write_gap)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < check_deadline,
+                "运行期 unload_session 后必须排空清脏并保留 has_write_gap=true"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
         drop(client);
         host.shutdown().await;
 
-        // 重开确认停机已清理 active_dirty_sessions 并落盘了 has_write_gap 标记
         let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("paths");
         let ts_check = auriga_transcript::TranscriptStore::open(
             &paths.transcript_db,
@@ -512,6 +710,10 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
         .expect("reopen ts");
         let snap = ts_check.recovery_snapshot(&sid).expect("snap");
         assert!(!snap.is_dirty, "五步停机后 active_dirty_sessions 必须清空");
+        assert!(
+            snap.watermark.is_some_and(|wm| wm.has_write_gap),
+            "队列饱和降级后重启必须保留 has_write_gap=true"
+        );
         let _ = ts_check.shutdown();
     }
 
@@ -941,6 +1143,16 @@ async fn daem_007_real_codex_acp_e2e() {
         cmd_path.is_file(),
         "AURIGA_CODEX_ACP_CMD 指向路径不存在: {}",
         cmd_path.display()
+    );
+    let home_dir = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .expect("缺少 USERPROFILE/HOME，无法核验本地 ~/.codex/auth.json 凭据");
+    let auth_path = home_dir.join(".codex").join("auth.json");
+    assert!(
+        auth_path.is_file(),
+        "缺少本地 Codex 认证凭据文件 {}，禁止假绿跳过",
+        auth_path.display()
     );
 
     let tmp = TempTestDir::new("daem007-codex");

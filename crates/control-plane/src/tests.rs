@@ -1568,6 +1568,66 @@ mod runtime_tests {
                 ..
             })
         ));
+
+        // 4. 本机 OsPeerCredential 通道故意伪装自报 ClientKind::LocalWorkbench 时仅授予 LocalAdmin，禁止会话操作。
+        let (spoof_tx, spoof_rx) = mpsc::channel(16);
+        let (spoof_out_tx, mut spoof_out_rx) = mpsc::channel(16);
+        let spoof_owner = OsUserId::new("owner-1000").unwrap_or_else(|| unreachable!());
+        tokio::spawn(serve_connection(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            IngressPeerAuth::Local(LocalPeerEvidence::OsPeerCredential(spoof_owner)),
+            spoof_rx,
+            spoof_out_tx,
+            shutdown.child_token(),
+        ));
+        let _ = spoof_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            spoof_out_rx.recv().await,
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_contract::AccessScope::LocalAdmin
+        ));
+        let _ = spoof_tx
+            .send(ClientFrame::Command {
+                request_id: "spoof-create".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            })
+            .await;
+        assert!(matches!(
+            spoof_out_rx.recv().await,
+            Some(ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            })
+        ));
+        let _ = spoof_tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "spoof-sub".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: "s-1".to_owned(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        assert!(matches!(
+            spoof_out_rx.recv().await,
+            Some(ServerFrame::SubscriptionRejected {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            })
+        ));
+
         shutdown.cancel();
         app.shutdown_sessions().await;
     }
@@ -2012,6 +2072,91 @@ mod runtime_tests {
 
         shutdown.cancel();
         app.shutdown_sessions().await;
+
+        // 4. 干净冷重启（空回放环 + Clean last_event_seq=5）：低游标 last_event_seq=1 必须安全判定 Lagged 而不下溢。
+        let clean_gen = TimelineGeneration::new(0xBEEF, 3);
+        let (app_cold, reg_cold, _, _, store_cold) = build_test_app(
+            FakeMode::EmitAndFinish { count: 1 },
+            SnapshotRecoveryState {
+                watermark: Some(crate::ports::snapshot::SnapshotWatermark::continuous(
+                    clean_gen, 5,
+                )),
+                dirty: crate::ports::snapshot::SessionDirtyState::Clean,
+            },
+            16,
+            1024 * 1024,
+        );
+        let _ = store_cold.register_workspace(crate::ports::control_store::WorkspaceRecord {
+            workspace_id: "ws-cold".to_owned(),
+            canonical_path: "D:/repo".to_owned(),
+            display_name: "repo".to_owned(),
+            created_at_ms: 1,
+        });
+        let _ = store_cold.create_session(crate::ports::control_store::SessionRecord {
+            session_id: "sess-cold".to_owned(),
+            workspace_id: "ws-cold".to_owned(),
+            harness_id: "codex".to_owned(),
+            native_session_id: None,
+            title: None,
+            archived: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        });
+        let shut_cold = CancellationToken::new();
+        let (tc, mut rc) = open_in_process_channel(
+            Arc::clone(&app_cold),
+            Arc::clone(&reg_cold),
+            shut_cold.child_token(),
+        );
+        let _ = tc
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        let _ = rc.recv().await;
+        let _ = tc
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s-cold-lag".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: "sess-cold".to_owned(),
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: clean_gen,
+                        last_event_seq: 1,
+                    }),
+                },
+            })
+            .await;
+        let mut cold_lag = false;
+        let mut cold_closed = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(300), rc.recv()).await
+        {
+            match frame {
+                ServerFrame::StreamLagged {
+                    subscription_id,
+                    notice,
+                } if subscription_id == "s-cold-lag" => {
+                    assert_eq!(notice.generation, clean_gen);
+                    assert_eq!(notice.watermark_event_seq, 5);
+                    cold_lag = true;
+                }
+                ServerFrame::SubscriptionClosed {
+                    subscription_id,
+                    reason: SubscriptionCloseReason::Lagged,
+                } if subscription_id == "s-cold-lag" => {
+                    cold_closed = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            cold_lag && cold_closed,
+            "干净冷重启空环低游标必须触发 Lagged 闭环"
+        );
+        shut_cold.cancel();
+        app_cold.shutdown_sessions().await;
     }
 
     #[tokio::test]
