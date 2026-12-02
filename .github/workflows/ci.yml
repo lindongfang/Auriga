@@ -1,9 +1,10 @@
 name: CI
 on:
-  # 推送事件只监听 main；功能分支由 pull_request 触发，避免同一提交重复运行两轮。
+  # 推送事件只监听 main；功能分支由 pull_request 触发（含标题编辑），避免同一提交重复运行两轮。
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   schedule:
     - cron: "17 3 * * *"
 permissions:
@@ -31,13 +32,8 @@ jobs:
       - name: Rust 与前端工作区格式、静态、测试和构建
         run: |
           . ./testing/ci/windows-owner.ps1
-          npm run check
-      - name: 全特性 Rust Clippy 门禁
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - name: 开发与前端工作区依赖审计
-        run: |
-          npm audit --audit-level=high
-          npm --prefix clients audit --audit-level=high
+          npm run check:web
+          npm run check:rust
   rust-unix:
     name: Rust 工作区检查（${{ matrix.os }}）
     strategy:
@@ -64,11 +60,19 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            clients/package-lock.json
       - run: npm ci
+      - run: npm ci --prefix clients
       - name: 规范与计划结构校验
         run: npm run check:spec
-      - name: 开发工具依赖审计
-        run: npm audit --audit-level=high
+      - name: 前端工作区跨平台构建与边界检查
+        run: npm run check:web
+      - name: 开发与前端工作区依赖审计
+        run: |
+          npm audit --audit-level=high
+          npm --prefix clients audit --audit-level=high
   secrets:
     name: 密钥扫描
     runs-on: ubuntu-latest
@@ -85,6 +89,9 @@ jobs:
   commits:
     name: 提交信息规范
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -94,6 +101,22 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - name: 校验 PR Squash 标题格式与长度
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE_FALLBACK: ${{ github.event.pull_request.title }}
+        run: |
+          PR_TITLE="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}" --jq .title 2>/dev/null || true)"
+          [ -n "$PR_TITLE" ] || PR_TITLE="$PR_TITLE_FALLBACK"
+          if [[ "$PR_TITLE" =~ \(#[0-9]+\)$ ]]; then
+            SQUASH_HEADER="$PR_TITLE"
+          else
+            SQUASH_HEADER="${PR_TITLE} (#${PR_NUMBER})"
+          fi
+          printf '%s\n' "$SQUASH_HEADER" | npm run --silent lint:commits -- --verbose
       - name: 校验当前提交范围
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}

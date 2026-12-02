@@ -8,6 +8,22 @@ updates:
       prefix: "build(deps)"
     cooldown:
       default-days: 7
+  - package-ecosystem: npm
+    directory: "/clients"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "build(deps)"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "build(deps)"
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

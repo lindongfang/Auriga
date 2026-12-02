@@ -1,6 +1,7 @@
 #!/usr/bin/env sh
-if [ ! -f "node_modules/@commitlint/cli/cli.js" ]; then
+export PATH="node_modules/.bin:$PATH"
+if ! command -v commitlint >/dev/null 2>&1; then
   echo "commit-msg: 请先运行 npm ci 安装提交校验工具。" >&2
   exit 1
 fi
-npx --no -- commitlint --edit "$1"
+commitlint --edit "$1"
