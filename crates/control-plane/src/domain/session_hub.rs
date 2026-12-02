@@ -5,9 +5,9 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use contract::{MAX_SAFE_TIMELINE_SEQ, TimelineEventStamp, TimelineGeneration};
+use auriga_contract::{MAX_SAFE_TIMELINE_SEQ, TimelineEventStamp, TimelineGeneration};
 
-use crate::snapshot::{SessionDirtyState, SnapshotRecoveryState, SnapshotWatermark};
+use crate::ports::snapshot::{SessionDirtyState, SnapshotRecoveryState, SnapshotWatermark};
 
 /// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（1 小时，`0` 表示关闭自动空闲卸载）。
 pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 60 * 60;

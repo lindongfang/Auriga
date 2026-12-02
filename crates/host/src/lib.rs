@@ -10,10 +10,11 @@
 
 use std::sync::Arc;
 
-use contract::{AccessScope, ContractErrorCategory, DeviceAssertion, HelloFrame, product_version};
-use control_plane::gateway::ConnectionGrant;
-use control_plane::trust::TrustGate;
-pub use remote_gateway::{
+use auriga_contract::{
+    AccessScope, ContractErrorCategory, DeviceAssertion, HelloFrame, product_version,
+};
+use auriga_control_plane::domain::trust::{ConnectionGrant, TrustGate};
+pub use auriga_remote_gateway::{
     AdmittedRemotePeer, RemoteBackend, RemoteGateway, RemoteGatewayMode, RemotePeerRole,
     TlsProvisioningMode,
 };
@@ -109,8 +110,8 @@ pub fn format_cli_version() -> String {
 
 #[cfg(test)]
 mod tests {
-    use contract::ClientKind;
-    use control_plane::trust::{
+    use auriga_contract::ClientKind;
+    use auriga_control_plane::domain::trust::{
         DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
         RejectAllDeviceSignatures,
     };
@@ -163,15 +164,15 @@ mod tests {
         let remote_gw = assemble_remote_gateway(Arc::clone(&trust));
         assert_eq!(remote_gw.mode(), RemoteGatewayMode::LocalOnlyDisabled);
 
-        let external = HelloFrame::current(ClientKind::ExternalClient);
-        // 未配对时即使自报为外部客户端也拒绝。
+        let external = HelloFrame::current(ClientKind::RemoteSessionClient);
+        // 未配对时即使自报为远程协同客户端也拒绝。
         assert_eq!(
             remote_gw.admit(&external, &assertion("relay")).err(),
             Some(ContractErrorCategory::Unauthorized)
         );
 
         let Ok(local) = trust.admit_local(
-            &HelloFrame::current(ClientKind::LocalCli),
+            &HelloFrame::current(ClientKind::LocalAdminCli),
             &LocalPeerEvidence::OsPeerCredential(owner()),
         ) else {
             unreachable!("所有者本机 CLI 必须获准");
@@ -195,13 +196,13 @@ mod tests {
             Ok(())
         );
 
-        // 已登记为推送中继的设备自报外部客户端，不能获得会话读权限。
+        // 已登记为推送中继的设备自报远程协同客户端，不能获得会话读权限。
         assert_eq!(
             remote_gw.admit(&external, &assertion("relay")).err(),
             Some(ContractErrorCategory::Unauthorized)
         );
         let Ok(admitted) = remote_gw.admit(
-            &HelloFrame::current(ClientKind::NotifierRelay),
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
             &assertion("relay"),
         ) else {
             unreachable!("已登记推送中继必须获准");
@@ -220,7 +221,7 @@ mod tests {
             Box::new(RejectAllDeviceSignatures),
         ));
         let Ok(local) = trust.admit_local(
-            &HelloFrame::current(ClientKind::DesktopWorkbench),
+            &HelloFrame::current(ClientKind::LocalWorkbench),
             &LocalPeerEvidence::InProcessChannel,
         ) else {
             unreachable!("进程内桌面通道必须获准");
@@ -243,7 +244,7 @@ mod tests {
         assert_eq!(
             remote_gw
                 .admit(
-                    &HelloFrame::current(ClientKind::ExternalClient),
+                    &HelloFrame::current(ClientKind::RemoteSessionClient),
                     &assertion("phone"),
                 )
                 .err(),

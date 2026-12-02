@@ -41,7 +41,7 @@ _Avoid_: 让实时网关与展示快照库各自维护独立编号，或在跨�
 _Avoid_: 将展示快照库置于易被操作系统自动抹除的临时缓存目录、在远程客户端本地镜像落库，或将展示文本拼回冒充原生模型上下文
 
 **能力凭证令牌（CapabilityToken）**：
-控制面 `trust` 模块通过 `pub(in crate::trust)` 编译器隐私边界内部唯一签发的不可伪造、不可复制类型凭证（含 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken` 与 `NotifierWatchToken`），同 Crate 内的 `gateway` 子模块与外部 Crate 均无法自行铸造，配合连接握手绑定的权限范围（`AccessScope`：含桌面工作台完整本机范围 `LocalOwner`、CLI 管理与应急范围 `LocalAdmin`、`RemoteClient` 及只读提醒范围 `RemoteNotifier`）强制约束业务接口调用资格。
+控制面 `domain::trust` 模块通过 `pub(in crate::domain::trust)` 编译器隐私边界内部唯一签发的不可伪造、不可复制类型凭证（含 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`、`NotifierWatchToken` 及连接授权句柄 `ConnectionGrant`），同 Crate 内的 `ingress` 等其他模块与外部 Crate 均无法自行铸造或拼装，配合连接握手绑定的权限范围（`AccessScope`：含桌面工作台完整本机范围 `LocalOwner`、CLI 管理与应急范围 `LocalAdmin`、`RemoteClient` 及只读提醒范围 `RemoteNotifier`）强制约束业务接口调用资格。
 _Avoid_: 在协议分发层自行铸造令牌、跨模块传递裸字符串客户端 ID 代替权限核验，或绕开共享通信层另建旁路直调
 
 **响应式通信三原语（Command / Watch / CursorStream）**：
@@ -49,7 +49,7 @@ _Avoid_: 在协议分发层自行铸造令牌、跨模块传递裸字符串客�
 _Avoid_: 为桌面端、CLI 与外部远程端维护多套规则不一致的协议入口，或在帧合并时用覆盖语义丢弃增量文本
 
 **热插拔远程协议网关（Hot-Swappable Remote Gateway）**：
-由在 Cargo 依赖图上仅依赖 `contract` 的独立 Crate `remote-gateway` 实现、在宿主内可动态启停的免配证书纯协议网关（默认节点自签 TLS + 配对码内嵌公钥指纹执行 SPKI 固定，承载 WSS 通道与设备 JWS 请求头鉴权的 `/blobs` 流读取，不托管网页静态资源）；由自身定义传输层窄后端端口 `RemoteBackend` 并由 `host` 绑定控制面唯一准入闸门 `trust::TrustGate` 注入，仅向外部独立移动端项目与推送中继授予 `RemoteClient` 或 `RemoteNotifier` 范围（范围取自信任账本配对登记，不取自 `Hello` 自报）。
+由在 Cargo 依赖图上仅依赖 `auriga-contract` 的独立 Crate `auriga-remote-gateway` 实现、在宿主内可动态启停的免配证书纯协议网关（默认节点自签 TLS + 配对码内嵌公钥指纹执行 SPKI 固定，承载 WSS 通道与设备 JWS 请求头鉴权的 `/blobs` 流读取，不托管网页静态资源）；由自身定义传输层窄后端端口 `RemoteBackend` 并由 `auriga-host` 绑定控制面唯一准入闸门 `domain::trust::TrustGate` 注入，仅向远程协同端与推送中继授予 `RemoteClient` 或 `RemoteNotifier` 范围（范围取自信任账本配对登记，不取自 `Hello` 自报）。
 _Avoid_: 在远程网关内耦合控制面状态，或强制要求用户预先申请公网域名 TLS 证书才能开启远程连接
 
 **待关注事项摘要（AttentionDigest）**：

@@ -1,5 +1,5 @@
 [package]
-name = "harness-driver"
+name = "auriga-harness-driver"
 description = "Auriga 标准 ACP (v1/v2) 协议客户端引擎与子进程树沙箱驱动"
 version.workspace = true
 edition.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-contract.workspace = true
+auriga-contract.workspace = true
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
 // 本文件由 `crates/contract` 自动生成，请勿手工修改。
-// 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p contract
+// 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract
 
 /** 客户端—宿主共享通信协议主版本号（首帧 Hello 强校验）。 */
 export const PROTOCOL_VERSION = 1 as const;
@@ -39,9 +39,9 @@ export type AccessScope = "local_owner" | "local_admin" | "remote_client" | "rem
  * 首帧 `Hello` 握手中声明的接入客户端形态。
  *
  * 该字段由对端自报，**只能用于交叉校验，不能决定权限范围**：
- * 本机连接以平台对端凭据为准，远程连接以信任账本中的配对登记为准。
+ * 本机连接以平台对端凭据为准，远程连接以信任账本中的配对登记为准（见 ADR-0001、ADR-0018）。
  */
-export type ClientKind = "desktop_workbench" | "local_cli" | "external_client" | "notifier_relay";
+export type ClientKind = "local_workbench" | "local_admin_cli" | "remote_session_client" | "remote_notifier_relay";
 
 /**
  * 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 或 `LocalAdmin` 的分支）。

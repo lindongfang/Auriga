@@ -14,8 +14,8 @@ import {
   loadWorkspaces,
 } from "./support/source-scan.mjs";
 
-const CONTRACT_PKG = "@app/contract-client";
-const DESKTOP_APP = "@app/desktop-workbench";
+const CONTRACT_PKG = "@auriga/contract-client";
+const DESKTOP_APP = "@auriga/desktop-workbench";
 const workspaces = loadWorkspaces();
 
 /** 扫描一组工作区包的 `src/`，返回 `路径:行号 规则` 形式的违规列表。 */
@@ -97,7 +97,7 @@ test("全部前端源码禁止原始 HTML 注入接口", () => {
   assert.deepEqual(violations, [], `发现原始 HTML 注入：\n${violations.join("\n")}`);
 });
 
-test("纯协议内核包 (@app/contract-client) 保持零 Tauri 与零 DOM 编译库绑定", () => {
+test("纯协议内核包 (@auriga/contract-client) 保持零 Tauri 与零 DOM 编译库绑定", () => {
   const contractWs = workspaces.get(CONTRACT_PKG);
   const manifestViolations = declaredDependencies(contractWs.pkg)
     .filter((dep) => dep.startsWith("@tauri-apps/"))
@@ -109,14 +109,14 @@ test("纯协议内核包 (@app/contract-client) 保持零 Tauri 与零 DOM 编�
 
   const tsconfig = JSON.parse(readFileSync(join(contractWs.dir, "tsconfig.json"), "utf8"));
   const libs = (tsconfig.compilerOptions?.lib ?? []).map((x) => String(x).toUpperCase());
-  assert.ok(libs.length > 0, "@app/contract-client 必须显式声明 compilerOptions.lib 以隔离默认 DOM 库");
+  assert.ok(libs.length > 0, "@auriga/contract-client 必须显式声明 compilerOptions.lib 以隔离默认 DOM 库");
   assert.ok(
     !libs.some((lib) => lib.includes("DOM")),
-    `@app/contract-client 的 compilerOptions.lib 不得包含 DOM：${libs.join(", ")}`,
+    `@auriga/contract-client 的 compilerOptions.lib 不得包含 DOM：${libs.join(", ")}`,
   );
 });
 
-test("桌面工作台 (@app/desktop-workbench) 内部遵守 styles -> components -> workbench 单向导入", () => {
+test("桌面工作台 (@auriga/desktop-workbench) 内部遵守 styles -> components -> workbench 单向导入", () => {
   const srcRoot = join(workspaces.get(DESKTOP_APP).dir, "src");
   const violations = [];
   for (const file of listSourceFiles(srcRoot)) {

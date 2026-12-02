@@ -5,7 +5,7 @@
  * 配对 SPKI 指纹审批弹窗、免配证书远程网关热开关与一致性备份向导。
  */
 
-import { BLOB_URI_SCHEME, PROTOCOL_VERSION, type HelloFrame } from "@app/contract-client";
+import { BLOB_URI_SCHEME, PROTOCOL_VERSION, type HelloFrame } from "@auriga/contract-client";
 import type { TimelineItemModel } from "../components/timeline/model.js";
 import type { DesktopPlatformTag } from "../styles/theme.js";
 
@@ -18,7 +18,7 @@ export function createDesktopHello(productVersion: string): HelloFrame {
   return {
     protocolVersion: PROTOCOL_VERSION,
     productVersion,
-    clientKind: "desktop_workbench",
+    clientKind: "local_workbench",
     features: [],
   };
 }

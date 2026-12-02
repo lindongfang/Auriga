@@ -13,8 +13,8 @@ Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client
 
 `main` 分支已完成 **Stage 0 工作区初始骨架与三平台架构规范基线**：
 
-- **Rust 工作区（初始 6 Crates，目标 7 Crates）**：已建立 `contract`、`harness-driver`、`transcript`、`control-plane`、`remote-gateway` 与 `host`（含 `auri` 管理与应急 CLI 入口），具备 `cargo metadata` 全工作区单向依赖门禁、`TrustGate` 唯一准入与 `pub(in crate::trust)` 能力令牌编译期防伪造边界（`compile_fail` 守护）、`SessionEventSequencer` 定序器与 `IndexedStreamCoalescer` 流合并器，以及 `ts-rs` 契约漂移门禁；`crates/platform`、真实传输与双轨 SQLite 存储按路线图在后续里程碑落地。
-- **前端工作区（精简 2 Packages）**：已建立纯协议内核 [clients/packages/contract-client](clients/packages/contract-client/package.json)（`ES2023` 零 DOM / Tauri 绑定）与桌面工作台 [clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json)（内部单向分层门禁）类型骨架；SolidJS 视图与 Tauri 窗口集成随 Milestone 3 落地。
+- **Rust 工作区（初始 6 Crates，目标 7 Crates）**：已建立 `auriga-contract`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`（含 `ingress → domain → ports` 单向目录门禁）、`auriga-remote-gateway` 与 `auriga-host`（含 `auri` 管理与应急 CLI 入口），具备 `cargo metadata` 全工作区单向依赖门禁、`TrustGate` 唯一准入与 `pub(in crate::domain::trust)` 能力令牌及连接授权编译期防伪造边界（`compile_fail` 守护）、`SessionEventSequencer` 定序器与 `IndexedStreamCoalescer` 流合并器，以及 `ts-rs` 契约漂移门禁；`crates/platform`（`auriga-platform`）、真实传输与双轨 SQLite 存储按路线图在后续里程碑落地。
+- **前端工作区（精简 2 Packages）**：已建立纯协议内核 `@auriga/contract-client`（[clients/packages/contract-client](clients/packages/contract-client/package.json)，`ES2023` 零 DOM / Tauri 绑定）与桌面工作台 `@auriga/desktop-workbench`（[clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json)，内部单向分层门禁）类型骨架；SolidJS 视图与 Tauri 窗口集成随 Milestone 3 落地。
 - **演进排期**：上一代单平台实现封存于 `v2` 分支；后续按 [能力地图与同步路线图](docs/architecture/capability-map.md) 的纵向切片里程碑（Milestone 1 为三平台无头宿主单会话端到端闭环），经标准 OpenSpec 流程逐步实现并独立验收归档至 `openspec/specs/`。
 
 ## 开始参与
@@ -40,14 +40,14 @@ npm run check
 - `npm run check:web`：`clients/` 全工作区 TypeScript Project References 编译检查、单元测试与安全边界源码扫描
 - `npm run check:rust`：Rust 全工作区 `rustfmt`、`clippy -D warnings`、单元测试与文档测试（含能力令牌与连接授权 `compile_fail` 边界、基于 `cargo metadata` 的全工作区依赖方向门禁及 Rust/TS 契约漂移门禁）
 
-修改 `crates/contract` 的公开协议类型后，执行 `AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p contract` 重新生成 TypeScript 契约并一同提交。
-- `npm run build:rust`：编译 `host` 与 `auri` CLI 二进制
+修改 `crates/contract`（`auriga-contract`）的公开协议类型后，执行 `AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract` 重新生成 TypeScript 契约并一同提交。
+- `npm run build:rust`：编译 `auriga-host` 与 `auri` CLI 二进制
 
 查看当前 `auri` CLI 骨架入口帮助与版本：
 
 ```sh
-cargo run -p host --bin auri -- --help
-cargo run -p host --bin auri -- --version
+cargo run -p auriga-host --bin auri -- --help
+cargo run -p auriga-host --bin auri -- --version
 ```
 
 依赖准入原则与跨平台底层安全边界见 [依赖与安全边界说明](docs/implementation/dependencies.md)。

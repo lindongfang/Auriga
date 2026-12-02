@@ -35,7 +35,7 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Wind
 ```mermaid
 flowchart TB
   subgraph LocalClients["本仓库交付客户端（Windows / macOS / Linux）"]
-    DesktopUI["@app/desktop-workbench (SolidJS + TS)<br/>多栏工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
+    DesktopUI["@auriga/desktop-workbench (SolidJS + TS)<br/>多栏工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
     LocalCLI["auri CLI（管理与应急）<br/>无头启停 / 状态 / 配对审批 / 应急撤销 / 远程开关 / 备份 / 诊断"]
   end
 
@@ -44,21 +44,21 @@ flowchart TB
     PushRelay["推送中继服务 (APNs / FCM)<br/>TLS SPKI 指纹固定 | AccessScope::RemoteNotifier"]
   end
 
-  subgraph HostProcess["跨平台单一 Rust 原生宿主进程（host：桌面模式 / daemon 无头模式）"]
+  subgraph HostProcess["跨平台单一 Rust 原生宿主进程（auriga-host：daemon 无头模式 / 桌面壳适配）"]
     TauriShell["Tauri v2 桌面壳适配器<br/>进程内通道 / 本机附着 / 纯远程模式 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
-    LocalIPC["本机 Owner 通道（platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
-    RemoteGW["remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 contract | 定义窄端口 RemoteBackend"]
+    LocalIPC["本机 Owner 通道（auriga-platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
+    RemoteGW["auriga-remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 auriga-contract | 定义窄端口 RemoteBackend"]
 
-    subgraph ControlPlane["control-plane（内部单向分层：gateway → 应用服务 → 领域 → 端口）"]
-      Gateway["gateway：首帧 Hello | 统一帧层 | 连接注册表 | 跨帧索引合并"]
-      Domains["业务域：trust（唯一签发令牌）| session_hub（SessionActor/定序/审批/空闲卸载）| ops（幂等/审计/备份）"]
-      Ports["窄端口：ControlStore | SnapshotRecoverySource | HarnessPort"]
+    subgraph ControlPlane["auriga-control-plane（内部单向目录：ingress → 应用服务 → domain → ports）"]
+      Ingress["ingress：首帧 Hello | 统一帧层 | 连接注册表 | 跨帧索引合并"]
+      Domains["domain：trust（唯一签发令牌与授权）| session_hub（SessionActor/定序/审批/空闲卸载）| ops（幂等/审计/备份）"]
+      Ports["ports：ControlStore | SnapshotRecoverySource | HarnessPort"]
     end
 
-    Transcript["transcript（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
-    Driver["harness-driver<br/>零契约耦合 ACP v1/v2 客户端与连接路由"]
-    Platform["platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
-    Contract["contract<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
+    Transcript["auriga-transcript（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
+    Driver["auriga-harness-driver<br/>零契约耦合 ACP v1/v2 客户端与连接路由"]
+    Platform["auriga-platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
+    Contract["auriga-contract<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
   end
 
   DesktopUI <==>|"进程内通道 或 本机 Owner 通道"| TauriShell
@@ -68,16 +68,16 @@ flowchart TB
   PushRelay -.->|"转发 HPKE 加密提醒"| ExtApp
   TauriShell <==>|"远程客户端连接：WSS + SPKI 固定（RemoteClient）"| RemoteNodes["其他 Auriga 节点<br/>无头服务器 / 其他电脑"]
 
-  TauriShell --> Gateway
-  LocalIPC --> Gateway
-  RemoteGW --> Gateway
-  Gateway --> Domains
+  TauriShell --> Ingress
+  LocalIPC --> Ingress
+  RemoteGW --> Ingress
+  Ingress --> Domains
   Domains --> Ports
-  Ports -.->|"由 host 适配注入"| Transcript
-  Ports -.->|"由 host 适配注入"| Driver
+  Ports -.->|"由 auriga-host 适配注入"| Transcript
+  Ports -.->|"由 auriga-host 适配注入"| Driver
   Driver --> Platform
   LocalIPC --> Platform
-  Gateway -.-> Contract
+  Ingress -.-> Contract
 ```
 
 - **宿主运行形态（进程内 / 无头 / 附着 / 纯远程）、`tokio` 任务树与确定性停机顺序**：见 [三平台原语与宿主生命周期](platform.md)。
@@ -85,17 +85,17 @@ flowchart TB
 
 ## 3. Rust 7-Crate 模块划分与单向依赖边界
 
-后端按 **「存储事务边界」**、**「平台系统调用隔离」** 与 **「远程暴露面隔离」** 组织为单向依赖的 **7-Crate** Cargo Workspace（由 [workspace_dependency_rules.rs](../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 门禁守护）：
+后端按 **「存储事务边界」**、**「平台系统调用隔离」** 与 **「远程暴露面隔离」** 组织为单向依赖的 **7-Crate** Cargo Workspace（目录保持 `crates/<短名>`、包名统一采用 `auriga-*` 前缀，见 [ADR-0018](decisions.md)，并由 [workspace_dependency_rules.rs](../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 门禁守护）：
 
-| 模块路径 | 状态 | 职责边界 | 依赖与安全约束 |
+| 模块路径（包名） | 状态 | 职责边界 | 依赖与安全约束 |
 |---|---|---|---|
-| [crates/contract](../../crates/contract/Cargo.toml) | Stage 0 已建骨架 | 跨端协议单一真源：`Hello` / `Welcome`、统一帧联合、强类型指令、四种 `AccessScope`（`LocalOwner` / `LocalAdmin` / `RemoteClient` / `RemoteNotifier`）、`TimelineEventStamp`（上限 `2^53 - 1`）、时间线条目模型与公开错误分类。 | **零工作区依赖**，零异步、零数据库、零系统调用；经 `ts-rs` 生成 TypeScript 契约并由测试防漂移；未知字段忽略、安全枚举未知值失败关闭。 |
-| `crates/platform` | Milestone 1 新增 | 三平台系统原语：本地应用数据与日志目录解析（含排除系统云同步标记）、密钥保管、短路径本机 Owner 通道与对端用户/进程核验、`try_lock_exclusive` 文件锁、Unix 登录 Shell 环境快照采集、受管进程组回收及随机启动标识。 | **零工作区依赖**；收口全仓系统调用与 `unsafe` 边界（`unsafe_op_in_unsafe_fn = "deny"`），不感知 ACP 或业务模型。 |
-| [crates/harness-driver](../../crates/harness-driver/Cargo.toml) | Stage 0 已建骨架 | 纯粹的下行 ACP 运行时：通过 `platform` 无 Shell 直接拉起受管进程组，维护句柄白名单、连接 Actor 路由与 ACP v1/v2 原始 JSON 保真通信。 | 仅依赖 `platform`（移除 Stage 0 对 `contract` 的过渡依赖），杜绝上下行契约耦合；保留未知扩展字段与原始大数词法。 |
-| [crates/transcript](../../crates/transcript/Cargo.toml) | Stage 0 已建骨架 | 宿主本地应用数据目录下的独立展示快照库（`transcript.db`）：专用写线程窗口批量合并落盘、维护 `session_subagents` 侧表与 `active_dirty_sessions` 脏表、永久保留历史时间线（`incremental_vacuum` 回收已删空间）、轮次分页及 `Blob` 存储。 | 仅依赖 `contract`（及 `platform` 目录原语），不依赖 `control-plane`；不自行生成序号或代际，慢查询或写入异常通过有界通道与 `has_write_gap` 降级。 |
-| [crates/control-plane](../../crates/control-plane/Cargo.toml) | Stage 0 已建骨架 | 核心控制面，内部按 `gateway → 应用服务 → 领域（trust / session_hub / ops）→ 端口（ControlStore / SnapshotRecoverySource / HarnessPort）` 单向分层（[ADR-0013](decisions.md)）。 | 仅依赖 `contract`（移除对 `harness-driver` 的过渡依赖）；`trust::TrustGate` 唯一准入，`pub(in crate::trust)` 唯一签发能力令牌（`compile_fail` 守护）；领域层不直接写 SQL。 |
-| [crates/remote-gateway](../../crates/remote-gateway/Cargo.toml) | Stage 0 已建骨架 | 免配证书热插拔纯协议远程网关：承载自签（SPKI 固定）/ 自定义 TLS 的 WSS 与设备 JWS 鉴权 `/api/access/v1/blobs`（支持 `Range`）；定义窄端口 `RemoteBackend`。 | **传递闭包仅依赖 `contract`**，物理隔离控制面令牌、平台原语与数据库句柄。 |
-| [crates/host](../../crates/host/Cargo.toml) | Stage 0 已建骨架 | 宿主装配入口与本机适配层：承载 Tauri v2 桌面壳、多节点远程客户端传输（零本地会话落库）、`Origin` 强校验 `auriga-blob`、`auri` 管理与应急 CLI，以及 `ControlStore`、`SnapshotRecoverySource`、`HarnessPort`、`RemoteBackend` 装配注入。 | 唯一汇聚全部工作区 Crate 的顶层装配包。 |
+| [crates/contract](../../crates/contract/Cargo.toml)<br/>（`auriga-contract`） | Stage 0 已建骨架 | 跨端协议单一真源：`Hello` / `Welcome`、对称客户端形态 `ClientKind`、统一帧联合、强类型指令、四种 `AccessScope`（`LocalOwner` / `LocalAdmin` / `RemoteClient` / `RemoteNotifier`）、`TimelineEventStamp`（上限 `2^53 - 1`）、时间线条目模型与公开错误分类。 | **零工作区依赖**，零异步、零数据库、零系统调用；经 `ts-rs` 生成 TypeScript 契约并由测试防漂移；未知字段忽略、安全枚举未知值失败关闭。 |
+| `crates/platform`<br/>（`auriga-platform`） | Milestone 1 新增 | 三平台系统原语：本地应用数据与日志目录解析（含排除系统云同步标记）、密钥保管、短路径本机 Owner 通道与对端用户/进程核验、`try_lock_exclusive` 文件锁、Unix 登录 Shell 环境快照采集、受管进程组回收及随机启动标识。 | **零工作区依赖**；收口全仓系统调用与 `unsafe` 边界（`unsafe_op_in_unsafe_fn = "deny"`），不感知 ACP 或业务模型。 |
+| [crates/harness-driver](../../crates/harness-driver/Cargo.toml)<br/>（`auriga-harness-driver`） | Stage 0 已建骨架 | 纯粹的下行 ACP 运行时：通过 `auriga-platform` 无 Shell 直接拉起受管进程组，维护句柄白名单、连接 Actor 路由与 ACP v1/v2 原始 JSON 保真通信。 | 仅依赖 `auriga-platform`（移除 Stage 0 对 `auriga-contract` 的过渡依赖），杜绝上下行契约耦合；保留未知扩展字段与原始大数词法。 |
+| [crates/transcript](../../crates/transcript/Cargo.toml)<br/>（`auriga-transcript`） | Stage 0 已建骨架 | 宿主本地应用数据目录下的独立展示快照库（`transcript.db`）：专用写线程窗口批量合并落盘、维护 `session_subagents` 侧表与 `active_dirty_sessions` 脏表、永久保留历史时间线（`incremental_vacuum` 回收已删空间）、轮次分页及 `Blob` 存储。 | 仅依赖 `auriga-contract`（及 `auriga-platform` 目录原语），不依赖 `auriga-control-plane`；不自行生成序号或代际，慢查询或写入异常通过有界通道与 `has_write_gap` 降级。 |
+| [crates/control-plane](../../crates/control-plane/Cargo.toml)<br/>（`auriga-control-plane`） | Stage 0 已建骨架 | 核心控制面，物理目录按 `ingress → 应用服务 → domain（trust / session_hub / ops）→ ports（control_store / snapshot / harness）` 单向分层（[ADR-0013](decisions.md)、[ADR-0018](decisions.md)）。 | 仅依赖 `auriga-contract`；`domain::trust::TrustGate` 唯一准入，`pub(in crate::domain::trust)` 唯一签发能力令牌与 `ConnectionGrant`（`compile_fail` 与内部单向导入门禁双重守护）；领域层不直接写 SQL。 |
+| [crates/remote-gateway](../../crates/remote-gateway/Cargo.toml)<br/>（`auriga-remote-gateway`） | Stage 0 已建骨架 | 免配证书热插拔纯协议远程网关：承载自签（SPKI 固定）/ 自定义 TLS 的 WSS 与设备 JWS 鉴权 `/api/access/v1/blobs`（支持 `Range`）；定义窄端口 `RemoteBackend`。 | **传递闭包仅依赖 `auriga-contract`**，物理隔离控制面令牌、平台原语与数据库句柄。 |
+| [crates/host](../../crates/host/Cargo.toml)<br/>（`auriga-host`） | Stage 0 已建骨架 | 宿主装配入口与本机适配层：承载无头守护进程、Tauri v2 桌面壳、多节点远程客户端传输（零本地会话落库）、`Origin` 强校验 `auriga-blob`、`auri` 管理与应急 CLI，以及 `ControlStore`、`SnapshotRecoverySource`、`HarnessPort`、`RemoteBackend` 装配注入。 | 唯一汇聚全部工作区 Crate 的顶层装配包。 |
 
 ## 4. 核心领域对象与数据权威边界
 

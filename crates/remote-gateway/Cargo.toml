@@ -1,5 +1,5 @@
 [package]
-name = "remote-gateway"
+name = "auriga-remote-gateway"
 description = "Auriga 免配证书热插拔纯协议远程网关（TLS + WSS + /blobs 旁路流，编译期依赖图物理隔离控制面与本机 Owner 权限面）"
 version.workspace = true
 edition.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-contract.workspace = true
+auriga-contract.workspace = true
 
 [lints]
 workspace = true

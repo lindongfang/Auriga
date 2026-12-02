@@ -1,9 +1,14 @@
-use super::*;
-use contract::{
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use auriga_contract::{
     AccessScope, ClientKind, ContractErrorCategory, DeltaMergeMode, DeviceAssertion, HelloFrame,
     MAX_SAFE_TIMELINE_SEQ, RemotePeerRole, TimelineGeneration,
 };
-use snapshot::{SessionDirtyState, SnapshotRecoveryState, SnapshotWatermark};
+
+use crate::domain::{ops, session_hub, trust};
+use crate::ingress;
+use crate::ports::snapshot::{SessionDirtyState, SnapshotRecoveryState, SnapshotWatermark};
 
 /// 测试使用的本次宿主启动标识。
 const BOOT: u64 = 0xA1;
@@ -41,6 +46,200 @@ fn assertion(device_id: &str, jws: &str) -> DeviceAssertion {
     }
 }
 
+/// 去除 Rust 源码中的行注释、支持嵌套的块注释及字符串字面量，仅保留代码词法与换行以便扫描单向导入边界。
+fn strip_rust_comments_and_strings(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0;
+
+    while i < n {
+        let b = bytes[i];
+        if b == b'\n' {
+            out.push('\n');
+            i += 1;
+            continue;
+        }
+        // 行注释 //
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // 嵌套块注释 /* ... */
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut depth = 1_usize;
+            i += 2;
+            while i < n && depth > 0 {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // 原始字符串 r"..." / r#"..."# / br#"..."#
+        if b == b'r' || ((b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'r')) {
+            let r_pos = if b == b'r' { i } else { i + 1 };
+            let mut k = r_pos + 1;
+            while k < n && bytes[k] == b'#' {
+                k += 1;
+            }
+            if k < n && bytes[k] == b'"' {
+                let hashes = k - (r_pos + 1);
+                i = k + 1;
+                while i < n {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    if bytes[i] == b'"'
+                        && i + hashes < n
+                        && bytes[i + 1..=i + hashes].iter().all(|&ch| ch == b'#')
+                    {
+                        i += 1 + hashes;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push(' ');
+                continue;
+            }
+        }
+        // 普通字符串 "..."
+        if b == b'"' {
+            i += 1;
+            while i < n && bytes[i] != b'"' {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                if bytes[i] == b'\\' && i + 1 < n {
+                    if bytes[i + 1] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            if i < n {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+
+        out.push(b as char);
+        i += 1;
+    }
+    out
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries =
+        fs::read_dir(dir).unwrap_or_else(|err| panic!("无法读取目录 {}: {err}", dir.display()));
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn scan_forbidden_layer_references(
+    source: &str,
+    forbidden_patterns: &[&str],
+) -> Vec<(usize, String)> {
+    let cleaned = strip_rust_comments_and_strings(source);
+    let mut hits = Vec::new();
+    for (idx, line) in cleaned.lines().enumerate() {
+        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        for &pattern in forbidden_patterns {
+            if compact.contains(pattern) {
+                hits.push((idx + 1, pattern.to_owned()));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn control_plane_internal_directories_enforce_one_way_layering() {
+    // 扫描器自检：忽略注释与字符串，拦截真实反向模块路径（含换行空白变体）。
+    assert!(
+        scan_forbidden_layer_references(
+            "//! 允许在文档注释提及 crate::ingress\nconst S: &str = \"crate::ingress\";",
+            &["crate::ingress"]
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        scan_forbidden_layer_references(
+            "use crate :: ingress :: IndexedStreamCoalescer;",
+            &["crate::ingress"]
+        )
+        .len(),
+        1
+    );
+
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let rules: &[(&str, &[&str])] = &[
+        (
+            "ports",
+            &[
+                "crate::domain",
+                "crate::ingress",
+                "super::domain",
+                "super::ingress",
+            ],
+        ),
+        ("domain", &["crate::ingress", "super::ingress"]),
+    ];
+
+    let mut violations = Vec::new();
+    for &(layer, forbidden) in rules {
+        let layer_dir = src_dir.join(layer);
+        let mut files = Vec::new();
+        collect_rs_files(&layer_dir, &mut files);
+        assert!(!files.is_empty(), "控制面分层目录 {layer} 不能为空");
+        for file in files {
+            let content = fs::read_to_string(&file)
+                .unwrap_or_else(|err| panic!("无法读取 {}: {err}", file.display()));
+            for (line, pattern) in scan_forbidden_layer_references(&content, forbidden) {
+                let rel = file.strip_prefix(&src_dir).unwrap_or(&file);
+                violations.push(format!(
+                    "src/{}:{} 违反单向分层（{} 不得引用上层 {}）",
+                    rel.display(),
+                    line,
+                    layer,
+                    pattern
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "auriga-control-plane 内部目录反向依赖违规：\n{}",
+        violations.join("\n")
+    );
+}
+
 #[test]
 fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind() {
     let gate = trust::TrustGate::new(0xA1, owner(), Box::new(FixedJwsVerifier));
@@ -49,7 +248,7 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     assert_eq!(test_read.auth_generation(), 3);
     assert_eq!(write_tok.auth_generation(), 3);
 
-    let desktop = HelloFrame::current(ClientKind::DesktopWorkbench);
+    let desktop = HelloFrame::current(ClientKind::LocalWorkbench);
     let Ok(in_process) = gate.admit_local(&desktop, &trust::LocalPeerEvidence::InProcessChannel)
     else {
         unreachable!("进程内桌面通道必须获准");
@@ -64,7 +263,7 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     assert!(gate.is_grant_current(&in_process));
 
     // 进程内通道不接受自报 CLI 形态。
-    let cli = HelloFrame::current(ClientKind::LocalCli);
+    let cli = HelloFrame::current(ClientKind::LocalAdminCli);
     assert_eq!(
         gate.admit_local(&cli, &trust::LocalPeerEvidence::InProcessChannel)
             .err(),
@@ -95,8 +294,11 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     );
     // 本机通道上自报远程客户端形态同样拒绝。
     assert_eq!(
-        gate.admit_local(&HelloFrame::current(ClientKind::ExternalClient), &same_user)
-            .err(),
+        gate.admit_local(
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
+            &same_user
+        )
+        .err(),
         Some(ContractErrorCategory::Unauthorized)
     );
     assert!(trust::OsUserId::new("  ").is_none());
@@ -116,10 +318,10 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
 }
 
 /// 创建已由本机管理端配对 `phone`（协同客户端）与 `relay`（推送中继）的信任闸门。
-fn paired_gate() -> (trust::TrustGate, gateway::ConnectionGrant) {
+fn paired_gate() -> (trust::TrustGate, trust::ConnectionGrant) {
     let gate = trust::TrustGate::new(0xA1, owner(), Box::new(FixedJwsVerifier));
     let Ok(local) = gate.admit_local(
-        &HelloFrame::current(ClientKind::DesktopWorkbench),
+        &HelloFrame::current(ClientKind::LocalWorkbench),
         &trust::LocalPeerEvidence::InProcessChannel,
     ) else {
         unreachable!("进程内桌面通道必须获准");
@@ -165,8 +367,8 @@ fn paired_gate() -> (trust::TrustGate, gateway::ConnectionGrant) {
 #[test]
 fn trust_gate_derives_remote_scope_from_paired_registry_not_from_hello_claim() {
     let (gate, _local) = paired_gate();
-    let external = HelloFrame::current(ClientKind::ExternalClient);
-    let relay_hello = HelloFrame::current(ClientKind::NotifierRelay);
+    let external = HelloFrame::current(ClientKind::RemoteSessionClient);
+    let relay_hello = HelloFrame::current(ClientKind::RemoteNotifierRelay);
 
     let Ok(client_grant) = gate.admit_remote(&external, &assertion("phone", "valid-jws")) else {
         unreachable!("已配对客户端必须获准");
@@ -205,7 +407,7 @@ fn trust_gate_derives_remote_scope_from_paired_registry_not_from_hello_claim() {
         (&external, "stranger", "valid-jws"),
         (&external, "phone", "forged"),
         (
-            &HelloFrame::current(ClientKind::DesktopWorkbench),
+            &HelloFrame::current(ClientKind::LocalWorkbench),
             "phone",
             "valid-jws",
         ),
@@ -225,7 +427,7 @@ fn revocation_and_repairing_invalidate_existing_remote_grants() {
     let Some(admin_token) = local.admin_token() else {
         unreachable!("本机连接必须持有管理令牌");
     };
-    let external = HelloFrame::current(ClientKind::ExternalClient);
+    let external = HelloFrame::current(ClientKind::RemoteSessionClient);
     let Ok(client_grant) = gate.admit_remote(&external, &assertion("phone", "valid-jws")) else {
         unreachable!("已配对客户端必须获准");
     };
@@ -265,7 +467,7 @@ fn revocation_and_repairing_invalidate_existing_remote_grants() {
 fn reject_all_verifier_fails_closed_for_every_remote_device() {
     let gate = trust::TrustGate::new(1, owner(), Box::new(trust::RejectAllDeviceSignatures));
     let Ok(local) = gate.admit_local(
-        &HelloFrame::current(ClientKind::LocalCli),
+        &HelloFrame::current(ClientKind::LocalAdminCli),
         &trust::LocalPeerEvidence::OsPeerCredential(owner()),
     ) else {
         unreachable!("所有者本机 CLI 必须获准");
@@ -287,7 +489,7 @@ fn reject_all_verifier_fails_closed_for_every_remote_device() {
     );
     assert_eq!(
         gate.admit_remote(
-            &HelloFrame::current(ClientKind::ExternalClient),
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
             &assertion("phone", "valid-jws"),
         )
         .err(),
@@ -408,7 +610,7 @@ fn indexed_stream_coalescer_folds_interleaved_subagents_and_enforces_byte_cap() 
         return;
     };
     let seq = &mut recovery.sequencer;
-    let mut coalescer = gateway::IndexedStreamCoalescer::with_max_bytes(64);
+    let mut coalescer = ingress::IndexedStreamCoalescer::with_max_bytes(64);
 
     // 模拟两个子 Agent 与一个工具状态交错输出：[SubA#1, SubB#2, Tool#3, SubA#1, SubB#2, Tool#3]
     let Ok(s1) = seq.upsert_keyed_item("sub_a_msg") else {
@@ -432,27 +634,27 @@ fn indexed_stream_coalescer_folds_interleaved_subagents_and_enforces_byte_cap() 
 
     assert_eq!(
         coalescer.push(s1, DeltaMergeMode::Append, "Hello ".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     assert_eq!(
         coalescer.push(s2, DeltaMergeMode::Append, "World".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     assert_eq!(
         coalescer.push(s3, DeltaMergeMode::Replace, "running_v1".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     assert_eq!(
         coalescer.push(s4, DeltaMergeMode::Append, "Auriga!".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     assert_eq!(
         coalescer.push(s5, DeltaMergeMode::Append, "!".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     assert_eq!(
         coalescer.push(s6, DeltaMergeMode::Replace, "done".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
 
     assert_eq!(coalescer.pending_len(), 3);
@@ -480,7 +682,7 @@ fn indexed_stream_coalescer_folds_interleaved_subagents_and_enforces_byte_cap() 
     };
     assert_eq!(
         coalescer.push(s7, DeltaMergeMode::Append, "backlog".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     let Ok(s8) = seq.assign_new_anchor() else {
         return;
@@ -489,7 +691,7 @@ fn indexed_stream_coalescer_folds_interleaved_subagents_and_enforces_byte_cap() 
     let outcome = coalescer.push(s8, DeltaMergeMode::Append, oversized);
     assert_eq!(
         outcome,
-        gateway::CoalesceOutcome::Lagged(contract::StreamLaggedNotice {
+        ingress::CoalesceOutcome::Lagged(auriga_contract::StreamLaggedNotice {
             generation: s8.generation(),
             watermark_event_seq: 8,
         })
@@ -506,7 +708,7 @@ fn coalescer_keeps_replace_semantics_when_append_follows_replace_in_window() {
         return;
     };
     let seq = &mut recovery.sequencer;
-    let mut coalescer = gateway::IndexedStreamCoalescer::with_max_bytes(1024);
+    let mut coalescer = ingress::IndexedStreamCoalescer::with_max_bytes(1024);
 
     let Ok(first) = seq.upsert_keyed_item("item") else {
         return;
@@ -533,7 +735,7 @@ fn coalescer_does_not_flag_single_oversized_frame_on_idle_connection_as_lagged()
         return;
     };
     let seq = &mut recovery.sequencer;
-    let mut coalescer = gateway::IndexedStreamCoalescer::with_max_bytes(8);
+    let mut coalescer = ingress::IndexedStreamCoalescer::with_max_bytes(8);
 
     let Ok(big) = seq.assign_new_anchor() else {
         return;
@@ -541,7 +743,7 @@ fn coalescer_does_not_flag_single_oversized_frame_on_idle_connection_as_lagged()
     // 空闲连接上的单个超限帧不是慢连接积压，不得触发 StreamLagged。
     assert_eq!(
         coalescer.push(big, DeltaMergeMode::Append, "x".repeat(32)),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     assert_eq!(coalescer.pending_len(), 1);
 
@@ -551,7 +753,7 @@ fn coalescer_does_not_flag_single_oversized_frame_on_idle_connection_as_lagged()
     };
     assert!(matches!(
         coalescer.push(next, DeltaMergeMode::Append, "y".to_owned()),
-        gateway::CoalesceOutcome::Lagged(_)
+        ingress::CoalesceOutcome::Lagged(_)
     ));
     assert_eq!(coalescer.pending_len(), 0);
 }
@@ -564,14 +766,14 @@ fn coalescer_signals_generation_reset_instead_of_silently_dropping_pending_frame
         return;
     };
     let seq = &mut recovery.sequencer;
-    let mut coalescer = gateway::IndexedStreamCoalescer::with_max_bytes(1024);
+    let mut coalescer = ingress::IndexedStreamCoalescer::with_max_bytes(1024);
 
     let Ok(old_gen_frame) = seq.assign_new_anchor() else {
         return;
     };
     assert_eq!(
         coalescer.push(old_gen_frame, DeltaMergeMode::Append, "old".to_owned()),
-        gateway::CoalesceOutcome::Buffered
+        ingress::CoalesceOutcome::Buffered
     );
     let Ok(_) = seq.advance_generation(&allocator) else {
         return;
@@ -583,7 +785,7 @@ fn coalescer_signals_generation_reset_instead_of_silently_dropping_pending_frame
     // 换代丢弃旧代待发帧时必须显式告知调用方，以便向客户端下发换代重置通知。
     assert_eq!(
         outcome,
-        gateway::CoalesceOutcome::GenerationReset {
+        ingress::CoalesceOutcome::GenerationReset {
             previous_generation: generation(1),
             dropped_frames: 1,
         }

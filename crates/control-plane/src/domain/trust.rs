@@ -2,22 +2,22 @@
 //!
 //! # 准入链路
 //!
-//! [`TrustGate`] 是控制面**唯一**的连接准入入口，令牌只在核验成功时签发：
-//! - 本机连接：宿主适配层提交 [`LocalPeerEvidence`]（进程内通道或 `platform` 读取的对端操作系统用户），
+//! [`TrustGate`] 是控制面**唯一**的连接准入入口，令牌与连接授权凭证只在核验成功时签发：
+//! - 本机连接：宿主适配层提交 [`LocalPeerEvidence`]（进程内通道或 `auriga-platform` 读取的对端操作系统用户），
 //!   与节点所有者身份比对后按通道证据授予 `LocalOwner` 或 `LocalAdmin`；
-//! - 远程连接：`remote-gateway` 原样转交 `Hello` 与设备签名断言，由信任账本查出配对登记的角色并核验签名，
+//! - 远程连接：`auriga-remote-gateway` 原样转交 `Hello` 与设备签名断言，由信任账本查出配对登记的角色并核验签名，
 //!   `Hello` 自报的客户端形态只做交叉校验，不能决定权限范围。
 //!
 //! # 编译期能力边界
 //!
-//! 能力令牌与连接授权凭证只能由 `trust` 子模块在核验后签发（`pub(in crate::trust)`）。
-//! 同 Crate 的其他子模块（含 `gateway`）与外部 Crate 均不能凭空构造或复制令牌：
+//! 能力令牌与连接授权凭证 [`ConnectionGrant`] 均只能由 `domain::trust` 子模块在核验后签发
+//! （`pub(in crate::domain::trust)`）。同 Crate 的其他子模块（含 `ingress`、`session_hub`、`ops`）与外部 Crate
+//! 均不能凭空构造、拼装或复制令牌：
 //!
 //! ```
-//! use control_plane::gateway::ConnectionGrant;
-//! use control_plane::trust::{
-//!     ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken, SessionWriteToken,
-//!     TrustGate,
+//! use auriga_control_plane::domain::trust::{
+//!     ClientReadToken, ConnectionGrant, LocalAdminToken, LocalOwnerToken, NotifierWatchToken,
+//!     SessionWriteToken, TrustGate,
 //! };
 //!
 //! fn _accepts(
@@ -34,7 +34,7 @@
 //! 外部不得凭空获取本机 Owner 令牌：
 //!
 //! ```compile_fail,E0624
-//! use control_plane::trust::LocalOwnerToken;
+//! use auriga_control_plane::domain::trust::LocalOwnerToken;
 //!
 //! let _owner = LocalOwnerToken::mint_verified();
 //! ```
@@ -42,7 +42,7 @@
 //! 外部不得凭空获取本机管理令牌：
 //!
 //! ```compile_fail,E0624
-//! use control_plane::trust::LocalAdminToken;
+//! use auriga_control_plane::domain::trust::LocalAdminToken;
 //!
 //! let _admin = LocalAdminToken::mint_verified();
 //! ```
@@ -50,7 +50,7 @@
 //! 外部不得绕过核验直接签发客户端读写令牌：
 //!
 //! ```compile_fail,E0425
-//! use control_plane::trust;
+//! use auriga_control_plane::domain::trust;
 //!
 //! let _tokens = trust::mint_verified_tokens_for_test(1);
 //! ```
@@ -58,7 +58,7 @@
 //! 外部不得通过结构体字面量伪造只读令牌：
 //!
 //! ```compile_fail,E0451
-//! use control_plane::trust::ClientReadToken;
+//! use auriga_control_plane::domain::trust::ClientReadToken;
 //!
 //! let _read = ClientReadToken { auth_generation: 1 };
 //! ```
@@ -66,7 +66,7 @@
 //! 外部不得通过结构体字面量伪造推送中继监听令牌：
 //!
 //! ```compile_fail,E0451
-//! use control_plane::trust::NotifierWatchToken;
+//! use auriga_control_plane::domain::trust::NotifierWatchToken;
 //!
 //! let _notifier = NotifierWatchToken {
 //!     notifier_scope_id: 1,
@@ -77,7 +77,7 @@
 //! 会话写令牌不可复制：
 //!
 //! ```compile_fail,E0382
-//! use control_plane::trust::SessionWriteToken;
+//! use auriga_control_plane::domain::trust::SessionWriteToken;
 //!
 //! fn _duplicate(token: SessionWriteToken) -> (SessionWriteToken, SessionWriteToken) {
 //!     (token, token)
@@ -87,7 +87,7 @@
 //! 读令牌不可复制：
 //!
 //! ```compile_fail,E0382
-//! use control_plane::trust::ClientReadToken;
+//! use auriga_control_plane::domain::trust::ClientReadToken;
 //!
 //! fn _duplicate(token: ClientReadToken) -> (ClientReadToken, ClientReadToken) {
 //!     (token, token)
@@ -97,7 +97,7 @@
 //! 本机 Owner 令牌不可复制：
 //!
 //! ```compile_fail,E0382
-//! use control_plane::trust::LocalOwnerToken;
+//! use auriga_control_plane::domain::trust::LocalOwnerToken;
 //!
 //! fn _duplicate(token: LocalOwnerToken) -> (LocalOwnerToken, LocalOwnerToken) {
 //!     (token, token)
@@ -107,7 +107,7 @@
 //! 本机管理令牌不可复制：
 //!
 //! ```compile_fail,E0382
-//! use control_plane::trust::LocalAdminToken;
+//! use auriga_control_plane::domain::trust::LocalAdminToken;
 //!
 //! fn _duplicate(token: LocalAdminToken) -> (LocalAdminToken, LocalAdminToken) {
 //!     (token, token)
@@ -117,19 +117,18 @@
 //! 推送中继监听令牌不可复制：
 //!
 //! ```compile_fail,E0382
-//! use control_plane::trust::NotifierWatchToken;
+//! use auriga_control_plane::domain::trust::NotifierWatchToken;
 //!
 //! fn _duplicate(token: NotifierWatchToken) -> (NotifierWatchToken, NotifierWatchToken) {
 //!     (token, token)
 //! }
 //! ```
 //!
-//! 外部即使持有令牌也无法绕过 `TrustGate` 自行拼装连接授权：
+//! 外部（及同 Crate 非 `trust` 模块）即使持有令牌也无法绕过 `TrustGate` 自行拼装连接授权：
 //!
 //! ```compile_fail,E0624
-//! use control_plane::gateway::ConnectionGrant;
-//! use control_plane::trust::{
-//!     ClientReadToken, LocalAdminToken, LocalOwnerToken, SessionWriteToken,
+//! use auriga_control_plane::domain::trust::{
+//!     ClientReadToken, ConnectionGrant, LocalAdminToken, LocalOwnerToken, SessionWriteToken,
 //! };
 //!
 //! fn _forge(
@@ -145,8 +144,7 @@
 //! 外部不得从连接授权句柄中按值移出内部 `LocalOwnerToken` 另作他用：
 //!
 //! ```compile_fail,E0507
-//! use control_plane::gateway::ConnectionGrant;
-//! use control_plane::trust::LocalOwnerToken;
+//! use auriga_control_plane::domain::trust::{ConnectionGrant, LocalOwnerToken};
 //!
 //! fn _steal(grant: &ConnectionGrant) -> Option<LocalOwnerToken> {
 //!     grant.owner_token().map(|tok| *tok)
@@ -156,7 +154,7 @@
 //! 会话事件定序器不可克隆，防止分叉出双定序器重复发号：
 //!
 //! ```compile_fail,E0599
-//! use control_plane::session_hub::SessionEventSequencer;
+//! use auriga_control_plane::domain::session_hub::SessionEventSequencer;
 //!
 //! fn _fork_sequencer(seq: &SessionEventSequencer) -> SessionEventSequencer {
 //!     seq.clone()
@@ -167,16 +165,16 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::RwLock;
 
-use contract::{ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame, RemotePeerRole};
-
-use crate::gateway::ConnectionGrant;
+use auriga_contract::{
+    AccessScope, ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame, RemotePeerRole,
+};
 
 /// 本机 Owner 连接绑定的固定认证代际（本机连接不经设备账本，不随撤销换代）。
 const LOCAL_OWNER_AUTH_GENERATION: u64 = 0;
 
 /// 已通过身份与未撤销状态核验的客户端只读访问凭证（`LocalAdmin` 与 `RemoteNotifier` 绝不持有）。
 ///
-/// 构造函数严格限定为 `pub(in crate::trust)`，同 Crate 的 `gateway` 子模块同样无法自行伪造。
+/// 构造函数严格限定为 `pub(in crate::domain::trust)`，同 Crate 的 `ingress` 等其他模块同样无法自行伪造。
 #[derive(Debug, Eq, PartialEq)]
 pub struct ClientReadToken {
     auth_generation: u64,
@@ -190,7 +188,7 @@ impl ClientReadToken {
     }
 
     #[must_use]
-    pub(in crate::trust) const fn mint(auth_generation: u64) -> Self {
+    pub(in crate::domain::trust) const fn mint(auth_generation: u64) -> Self {
         Self { auth_generation }
     }
 }
@@ -211,7 +209,7 @@ impl SessionWriteToken {
     }
 
     #[must_use]
-    pub(in crate::trust) const fn mint(auth_generation: u64) -> Self {
+    pub(in crate::domain::trust) const fn mint(auth_generation: u64) -> Self {
         Self { auth_generation }
     }
 }
@@ -224,7 +222,7 @@ pub struct LocalOwnerToken {
 
 impl LocalOwnerToken {
     #[must_use]
-    pub(in crate::trust) const fn mint_verified() -> Self {
+    pub(in crate::domain::trust) const fn mint_verified() -> Self {
         Self { _private: () }
     }
 }
@@ -239,7 +237,7 @@ pub struct LocalAdminToken {
 
 impl LocalAdminToken {
     #[must_use]
-    pub(in crate::trust) const fn mint_verified() -> Self {
+    pub(in crate::domain::trust) const fn mint_verified() -> Self {
         Self { _private: () }
     }
 }
@@ -267,10 +265,194 @@ impl NotifierWatchToken {
     }
 
     #[must_use]
-    pub(in crate::trust) const fn mint(notifier_scope_id: u64, auth_generation: u64) -> Self {
+    pub(in crate::domain::trust) const fn mint(
+        notifier_scope_id: u64,
+        auth_generation: u64,
+    ) -> Self {
         Self {
             notifier_scope_id,
             auth_generation,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum GrantInner {
+    LocalOwner {
+        read: ClientReadToken,
+        write: SessionWriteToken,
+        owner: LocalOwnerToken,
+        admin: LocalAdminToken,
+    },
+    LocalAdmin {
+        admin: LocalAdminToken,
+    },
+    RemoteClient {
+        device_id: Box<str>,
+        read: ClientReadToken,
+        write: SessionWriteToken,
+    },
+    RemoteNotifier {
+        device_id: Box<str>,
+        notifier: NotifierWatchToken,
+    },
+}
+
+/// 单个已建立连接在协议入口内持有的不可伪造权限凭证（闭合枚举隔离）。
+///
+/// 只能由 [`TrustGate`] 在准入核验成功后构造（构造函数严格受 `pub(in crate::domain::trust)` 保护，见 ADR-0018）：
+/// - `LocalOwner`：桌面工作台完整权限，持有会话读写令牌、本机 Owner 令牌与本机管理令牌；
+/// - `LocalAdmin`：CLI 等本机管理与应急权限（见 ADR-0004），仅持有本机管理令牌
+///   （结构上**物理不含 `ClientReadToken`、`SessionWriteToken` 与 `LocalOwnerToken`**，无法读写会话或执行会话审批）；
+/// - `RemoteClient`：持有绑定设备标识的会话读写令牌（`owner_token()` 与 `admin_token()` 恒为 `None`）；
+/// - `RemoteNotifier`：仅持有中继作用域提醒监听令牌（结构上**物理不含 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken` 与 `LocalAdminToken`**）。
+#[derive(Debug)]
+pub struct ConnectionGrant {
+    inner: GrantInner,
+}
+
+impl ConnectionGrant {
+    pub(in crate::domain::trust) const fn local_owner(
+        read: ClientReadToken,
+        write: SessionWriteToken,
+        owner: LocalOwnerToken,
+        admin: LocalAdminToken,
+    ) -> Self {
+        Self {
+            inner: GrantInner::LocalOwner {
+                read,
+                write,
+                owner,
+                admin,
+            },
+        }
+    }
+
+    pub(in crate::domain::trust) const fn local_admin(admin: LocalAdminToken) -> Self {
+        Self {
+            inner: GrantInner::LocalAdmin { admin },
+        }
+    }
+
+    pub(in crate::domain::trust) const fn remote_client(
+        device_id: Box<str>,
+        read: ClientReadToken,
+        write: SessionWriteToken,
+    ) -> Self {
+        Self {
+            inner: GrantInner::RemoteClient {
+                device_id,
+                read,
+                write,
+            },
+        }
+    }
+
+    pub(in crate::domain::trust) const fn remote_notifier(
+        device_id: Box<str>,
+        notifier: NotifierWatchToken,
+    ) -> Self {
+        Self {
+            inner: GrantInner::RemoteNotifier {
+                device_id,
+                notifier,
+            },
+        }
+    }
+
+    /// 返回该连接在握手时被授予的权限范围。
+    #[must_use]
+    pub const fn access_scope(&self) -> AccessScope {
+        match &self.inner {
+            GrantInner::LocalOwner { .. } => AccessScope::LocalOwner,
+            GrantInner::LocalAdmin { .. } => AccessScope::LocalAdmin,
+            GrantInner::RemoteClient { .. } => AccessScope::RemoteClient,
+            GrantInner::RemoteNotifier { .. } => AccessScope::RemoteNotifier,
+        }
+    }
+
+    /// 返回远程连接的对端角色（本机连接恒为 `None`）。
+    #[must_use]
+    pub const fn remote_role(&self) -> Option<RemotePeerRole> {
+        match &self.inner {
+            GrantInner::LocalOwner { .. } | GrantInner::LocalAdmin { .. } => None,
+            GrantInner::RemoteClient { .. } => Some(RemotePeerRole::Client),
+            GrantInner::RemoteNotifier { .. } => Some(RemotePeerRole::Notifier),
+        }
+    }
+
+    /// 返回远程连接绑定的已配对设备标识（本机连接恒为 `None`）。
+    #[must_use]
+    pub fn device_id(&self) -> Option<&str> {
+        match &self.inner {
+            GrantInner::LocalOwner { .. } | GrantInner::LocalAdmin { .. } => None,
+            GrantInner::RemoteClient { device_id, .. }
+            | GrantInner::RemoteNotifier { device_id, .. } => Some(device_id),
+        }
+    }
+
+    /// 返回授权签发时绑定的认证代际（供 [`TrustGate::is_grant_current`] 复核撤销）。
+    #[must_use]
+    pub const fn auth_generation(&self) -> u64 {
+        match &self.inner {
+            GrantInner::LocalOwner { read, .. } | GrantInner::RemoteClient { read, .. } => {
+                read.auth_generation()
+            }
+            GrantInner::LocalAdmin { .. } => 0,
+            GrantInner::RemoteNotifier { notifier, .. } => notifier.auth_generation(),
+        }
+    }
+
+    /// 借用连接持有的已核验会话只读凭证（`LocalAdmin` 与 `RemoteNotifier` 恒返回 `None`）。
+    #[must_use]
+    pub const fn read_token(&self) -> Option<&ClientReadToken> {
+        match &self.inner {
+            GrantInner::LocalOwner { read, .. } | GrantInner::RemoteClient { read, .. } => {
+                Some(read)
+            }
+            GrantInner::LocalAdmin { .. } | GrantInner::RemoteNotifier { .. } => None,
+        }
+    }
+
+    /// 借用连接持有的已核验会话写与审批凭证（`LocalAdmin` 与 `RemoteNotifier` 恒返回 `None`）。
+    #[must_use]
+    pub const fn write_token(&self) -> Option<&SessionWriteToken> {
+        match &self.inner {
+            GrantInner::LocalOwner { write, .. } | GrantInner::RemoteClient { write, .. } => {
+                Some(write)
+            }
+            GrantInner::LocalAdmin { .. } | GrantInner::RemoteNotifier { .. } => None,
+        }
+    }
+
+    /// 借用桌面工作台完整本机 Owner 凭证（`LocalAdmin`、`RemoteClient` 与 `RemoteNotifier` 恒返回 `None`）。
+    #[must_use]
+    pub const fn owner_token(&self) -> Option<&LocalOwnerToken> {
+        match &self.inner {
+            GrantInner::LocalOwner { owner, .. } => Some(owner),
+            GrantInner::LocalAdmin { .. }
+            | GrantInner::RemoteClient { .. }
+            | GrantInner::RemoteNotifier { .. } => None,
+        }
+    }
+
+    /// 借用本机管理与应急凭证（`LocalOwner` 与 `LocalAdmin` 返回 `Some`，远程连接恒返回 `None`）。
+    #[must_use]
+    pub const fn admin_token(&self) -> Option<&LocalAdminToken> {
+        match &self.inner {
+            GrantInner::LocalOwner { admin, .. } | GrantInner::LocalAdmin { admin } => Some(admin),
+            GrantInner::RemoteClient { .. } | GrantInner::RemoteNotifier { .. } => None,
+        }
+    }
+
+    /// 借用外部推送中继摘要监听凭证（仅 `RemoteNotifier` 返回 `Some`）。
+    #[must_use]
+    pub const fn notifier_token(&self) -> Option<&NotifierWatchToken> {
+        match &self.inner {
+            GrantInner::RemoteNotifier { notifier, .. } => Some(notifier),
+            GrantInner::LocalOwner { .. }
+            | GrantInner::LocalAdmin { .. }
+            | GrantInner::RemoteClient { .. } => None,
         }
     }
 }
@@ -303,7 +485,7 @@ impl OsUserId {
 pub enum LocalPeerEvidence {
     /// Tauri 桌面壳进程内双工通道（与控制面同进程，无需对端凭据）。
     InProcessChannel,
-    /// 本机 Owner 通道由 `platform` 读取的对端操作系统用户凭据
+    /// 本机 Owner 通道由 `auriga-platform` 读取的对端操作系统用户凭据
     /// （Windows Named Pipe 客户端 SID / Linux `SO_PEERCRED` / macOS `getpeereid`）。
     OsPeerCredential(OsUserId),
 }
@@ -311,7 +493,7 @@ pub enum LocalPeerEvidence {
 /// 已配对远程设备在信任账本中登记的类型（由本机 Owner 配对审批时确定，而非连接时自报）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairedDeviceKind {
-    /// 外部协同客户端。
+    /// 远程会话协同客户端（桌面远程模式或外部移动端）。
     Client,
     /// 外部推送中继，绑定其管辖的隔离作用域。
     Notifier {
@@ -407,7 +589,7 @@ impl TrustGate {
     }
 
     /// 受理本机连接：校验协议版本、拒绝远程专属客户端形态，并按通道证据区分桌面 `LocalOwner` 与管理 `LocalAdmin`（见 ADR-0004、ADR-0005）：
-    /// - 进程内通道（仅限 `DesktopWorkbench`）：授予完整 `LocalOwner`；
+    /// - 进程内通道（仅限 `LocalWorkbench`）：授予完整 `LocalOwner`；
     /// - 本机 Owner 通道（比对对端操作系统用户等于节点所有者）：Milestone 3 对端桌面程序核验落地前一律只授予 `LocalAdmin`（无会话读写与审批权）。
     ///
     /// # Errors
@@ -425,7 +607,7 @@ impl TrustGate {
         }
         match evidence {
             LocalPeerEvidence::InProcessChannel => {
-                if hello.client_kind != ClientKind::DesktopWorkbench {
+                if hello.client_kind != ClientKind::LocalWorkbench {
                     return Err(ContractErrorCategory::Unauthorized);
                 }
                 Ok(ConnectionGrant::local_owner(

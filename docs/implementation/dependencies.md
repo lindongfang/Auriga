@@ -12,13 +12,13 @@
 ## 2. 当前基线已启用工程依赖（Stage 0 工作区骨架）
 
 ### 2.1 Rust 工作区
-当前 Stage 0 的 6 个初始工作区 Crate（`contract`、`harness-driver`、`transcript`、`control-plane`、`remote-gateway`、`host`）除下表外仅使用 Rust 标准库；Milestone 1 新建 `crates/platform` 后形成 7-Crate 完整工作区，其余第三方依赖随 Milestone 1–3 按需逐批准入并同步更新本表。
+当前 Stage 0 的 6 个初始工作区 Crate（`auriga-contract`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`）除下表外仅使用 Rust 标准库；Milestone 1 新建 `crates/platform`（`auriga-platform`）后形成 7-Crate 完整工作区，其余第三方依赖随 Milestone 1–3 按需逐批准入并同步更新本表。
 
 | 依赖 | 使用范围 | 许可证 | 用途与边界 |
 |---|---|---|---|
-| `serde`（启用 `derive`、`std`，关闭默认特性） | `contract` 运行时依赖 | MIT OR Apache-2.0 | 定义跨端协议的唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`、时间线代际不透明字符串）；`TimelineEventStamp` 反序列化时重新执行安全整数与锚点顺序校验。 |
-| `serde_json` | `contract` 仅开发期（`dev-dependencies`） | MIT OR Apache-2.0 | 线上格式往返与越界拒绝单元测试，不进入产品构建。 |
-| `ts-rs`（仅启用 `serde-compat`） | `contract` 仅开发期（`dev-dependencies`，派生宏以 `cfg_attr(test, ...)` 挂载） | MIT | `cargo test` 时从 `contract` 渲染 [contract.ts](../../clients/packages/contract-client/src/generated/contract.ts) 并逐字比对，作为 Rust/TS 契约漂移门禁；64 位整数统一映射为 JS `number`（序号已在源头收紧到 `2^53 - 1`）。选用理由：原预设的 `specta` 2.x 截至准入时仍为预发布版本，`ts-rs` 为稳定版且不进入产品依赖图。 |
+| `serde`（启用 `derive`、`std`，关闭默认特性） | `auriga-contract` 运行时依赖 | MIT OR Apache-2.0 | 定义跨端协议的唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`、时间线代际不透明字符串）；`TimelineEventStamp` 反序列化时重新执行安全整数与锚点顺序校验。 |
+| `serde_json` | `auriga-contract` / `auriga-host` 仅开发期（`dev-dependencies`） | MIT OR Apache-2.0 | 线上格式往返、越界拒绝与 `cargo metadata` 依赖规则单元测试，不进入产品构建。 |
+| `ts-rs`（仅启用 `serde-compat`） | `auriga-contract` 仅开发期（`dev-dependencies`，派生宏以 `cfg_attr(test, ...)` 挂载） | MIT | `cargo test` 时从 `auriga-contract` 渲染 [contract.ts](../../clients/packages/contract-client/src/generated/contract.ts) 并逐字比对，作为 Rust/TS 契约漂移门禁；64 位整数统一映射为 JS `number`（序号已在源头收紧到 `2^53 - 1`）。选用理由：原预设的 `specta` 2.x 截至准入时仍为预发布版本，`ts-rs` 为稳定版且不进入产品依赖图。 |
 
 ### 2.2 前端与仓库工程开发依赖
 
@@ -31,8 +31,8 @@
 
 - **契约导出（已于 Stage 0 落地）**：`ts-rs` 生成 TypeScript 类型（见 2.1）；对外 JSON Schema 随 Milestone 5 协议探针宿主按需补充，届时再评估 `schemars` 等依赖。
 - **后端核心异步运行时、嵌入式数据库与观测（Milestone 1）**：`tokio` 与 `tokio-util`（MIT，多线程异步运行时与结构化任务树取消令牌）、`rusqlite`（MIT，**强制启用 `bundled` 静态编译内置 SQLite**，保证 Windows、macOS、Linux 三平台的 WAL 并发、在线备份接口与 JSON/FTS 行为完全一致，不依赖发行版系统动态库）、`tracing` 与 `tracing-subscriber`（MIT，结构化脱敏日志）。
-- **桌面前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 与 `innerHTML` 等误用）、`@kobalte/core`（MIT，跨桌面 WebView 无样式可访问性弹出层/选择器原语）。前端工作区固定保持 `@app/contract-client`（`lib: ["ES2023"]`，严禁依赖 `@tauri-apps/*` 或浏览器 DOM）与 `@app/desktop-workbench` 两个包。
-- **跨平台桌面宿主容器（Milestone 3）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `host` 与 `@app/desktop-workbench` 使用。
+- **桌面前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 与 `innerHTML` 等误用）、`@kobalte/core`（MIT，跨桌面 WebView 无样式可访问性弹出层/选择器原语）。前端工作区固定保持 `@auriga/contract-client`（`lib: ["ES2023"]`，严禁依赖 `@tauri-apps/*` 或浏览器 DOM）与 `@auriga/desktop-workbench` 两个包。
+- **跨平台桌面宿主容器（Milestone 3）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `auriga-host` 与 `@auriga/desktop-workbench` 使用。
 
 ## 4. 迁入底层模块时必须保持的跨平台安全不变量
 

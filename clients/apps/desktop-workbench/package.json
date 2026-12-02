@@ -1,9 +1,9 @@
 {
-  "name": "@app/desktop-workbench",
+  "name": "@auriga/desktop-workbench",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@app/contract-client": "0.1.0"
+    "@auriga/contract-client": "0.1.0"
   }
 }

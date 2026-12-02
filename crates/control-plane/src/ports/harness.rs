@@ -1,12 +1,12 @@
 //! 下行 ACP Harness 运行时端口（依赖反转边界）。
 //!
-//! `control-plane` 仅依赖本模块定义的窄端口与生命周期事件，不依赖 `harness-driver` 具体实现（见 ADR-0013）：
-//! - 生产环境由顶层 `host` 将 `harness-driver` 适配注入；
+//! `auriga-control-plane` 仅依赖本模块定义的窄端口与生命周期事件，不依赖 `auriga-harness-driver` 具体实现（见 ADR-0013）：
+//! - 生产环境由顶层 `auriga-host` 将 `auriga-harness-driver` 适配注入；
 //! - 控制面单元与并发测试注入确定性的假 Harness，可复现验证 `0ms` 连发子会话审批、异常中断不盲目重发等时序不变量。
 //!
 //! 会话创建、流式提示与权限请求回调方法随 Milestone 1 单会话闭环落地。
 
-use contract::ContractErrorCategory;
+use auriga_contract::ContractErrorCategory;
 
 /// 受管 Harness 实例连接健康状态摘要。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

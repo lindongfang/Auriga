@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "contract"
+name = "auriga-contract"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -12,27 +12,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "control-plane"
+name = "auriga-control-plane"
 version = "0.1.0"
 dependencies = [
- "contract",
+ "auriga-contract",
 ]
 
 [[package]]
-name = "harness-driver"
+name = "auriga-harness-driver"
 version = "0.1.0"
 dependencies = [
- "contract",
+ "auriga-contract",
 ]
 
 [[package]]
-name = "host"
+name = "auriga-host"
 version = "0.1.0"
 dependencies = [
- "contract",
- "control-plane",
- "remote-gateway",
+ "auriga-contract",
+ "auriga-control-plane",
+ "auriga-remote-gateway",
  "serde_json",
+]
+
+[[package]]
+name = "auriga-remote-gateway"
+version = "0.1.0"
+dependencies = [
+ "auriga-contract",
+]
+
+[[package]]
+name = "auriga-transcript"
+version = "0.1.0"
+dependencies = [
+ "auriga-contract",
 ]
 
 [[package]]
@@ -63,13 +77,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
-]
-
-[[package]]
-name = "remote-gateway"
-version = "0.1.0"
-dependencies = [
- "contract",
 ]
 
 [[package]]
@@ -164,13 +171,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "transcript"
-version = "0.1.0"
-dependencies = [
- "contract",
 ]
 
 [[package]]

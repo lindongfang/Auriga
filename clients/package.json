@@ -1,8 +1,8 @@
 {
-  "name": "@app/clients-workspace",
+  "name": "@auriga/clients-workspace",
   "version": "0.1.0",
   "private": true,
-  "description": "Auriga 桌面前端精简两包工作区（纯协议传输内核 @app/contract-client + Tauri v2 桌面工作台 @app/desktop-workbench）",
+  "description": "Auriga 桌面前端精简两包工作区（纯协议传输内核 @auriga/contract-client + Tauri v2 桌面工作台 @auriga/desktop-workbench）",
   "type": "module",
   "workspaces": [
     "packages/*",
@@ -15,5 +15,8 @@
   },
   "devDependencies": {
     "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "auriga": "file:.."
   }
 }
