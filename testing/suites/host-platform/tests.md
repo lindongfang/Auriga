@@ -1,8 +1,8 @@
 # host-platform 长期验收套件
 
 - 对应长期规格：openspec/specs/host-platform/spec.md
-- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012
-- Source definitions: openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
+- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
 
 ## 需求关联
 
@@ -14,6 +14,7 @@
 | openspec/specs/host-platform/spec.md | 非阻塞数据目录独占锁与真随机启动标识 | 并发非阻塞抢锁与释放后重抢 | PLAT-004 |
 | openspec/specs/host-platform/spec.md | 非阻塞数据目录独占锁与真随机启动标识 | 宿主启动标识取自安全随机源 | PLAT-005 |
 | openspec/specs/host-platform/spec.md | 受管子进程组无 Shell 拉起与确定性回收 | 自动剥离本机通道环境变量并按受管进程树登记 | PLAT-006 |
+| openspec/specs/host-platform/spec.md | 受管子进程组无 Shell 拉起与确定性回收 | 标准输入管道双向通信与写端关闭投递 EOF | PLAT-013 |
 | openspec/specs/host-platform/spec.md | 受管子进程组无 Shell 拉起与确定性回收 | 确定性回收含子孙进程的受管进程树 | PLAT-007 |
 | openspec/specs/host-platform/spec.md | 登录环境 PATH 快照采集与脱敏摘要 | Unix 登录环境安全采集与脱敏摘要 | PLAT-008 |
 | openspec/specs/host-platform/spec.md | 登录环境 PATH 快照采集与脱敏摘要 | 登录 Shell 挂起超时有界返回 | PLAT-009 |
@@ -94,3 +95,9 @@
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-host --test workspace_dependency_rules`（验证 `workspace_dependency_rules.rs` 去掉 `--no-deps`、保持 `--offline` 解析全工作区传递依赖图）、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与 `cargo deny check`（覆盖 `advisories`、`licenses`、`bans`、`sources` 全部维度），并核查 `deny.toml`、`commitlint.config.mjs` 与 `.github/workflows/ci.yml` 配置。
 - 预期结果：`workspace_dependency_rules` 全绿通过，确认 `auriga-platform` 零工作区依赖、`auriga-remote-gateway` 传递闭包仍严格只含 `auriga-contract`、`auriga-platform` 与 `auriga-contract` 零 `tokio`/`rusqlite`/`tracing` 传递依赖，且除 `auriga-platform` 外其余工作区成员均未直接依赖 `windows-sys` 或 `libc`；`clippy` 零警告通过；`cargo deny check` 退出码为 `0`（全部直接与传递依赖满足宽松许可证白名单、无未处理漏洞且来源仅限官方 crates.io 索引）；`.github/workflows/ci.yml` 包含完整的 `cargo-deny` 门禁步骤。
+
+### PLAT-013 标准输入管道双向通信与写端关闭投递 EOF
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/platform` 集成测试中配置 `ManagedProcessSpec`（`stdin: ProcessStdio::Piped`、`stdout: ProcessStdio::Piped`、`stderr: ProcessStdio::Piped`），通过 `ManagedProcessRegistry::spawn_captured` 拉起读取标准输入至 EOF 并将每行回显至标准输出的受管测试子进程；分别验证：① 获取 `SpawnedManagedProcess.stdin`（`Some(File)`），写入多条请求行并 `flush()` 后从 `stdout` 读取响应；② 在子进程阻塞读取下一行期间 `drop(stdin)` 显式关闭父侧写端；③ 在 Windows 上核查父侧写端句柄不可继承（仅读端纳入 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 白名单）、在 Unix 上核查父侧写端带有 `FD_CLOEXEC`（若子进程继续派生孙进程，父侧关闭写端不会因孙进程继承写端而阻塞 EOF）。测试结束后等待子进程退出并清理进程组与临时资源。
+- 预期结果：子进程完整收到全部请求行并按序通过 `stdout` 管道返回响应；父侧关闭 `stdin` 写端后，子进程标准输入在毫秒级立即收到 EOF（读返回 `0` 字节）并正常退出（退出码 `0`），不挂起等待超时；三平台均无句柄或文件描述符泄漏。

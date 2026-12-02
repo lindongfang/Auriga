@@ -1,0 +1,40 @@
+# control-store 长期验收套件
+
+- 对应长期规格：openspec/specs/control-store/spec.md
+- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md
+
+## 需求关联
+
+| 长期规格路径 | Requirement | Scenario | 用例 |
+| --- | --- | --- | --- |
+| openspec/specs/control-store/spec.md | 控制面存储运行期独占打开与单写线程序列化 | 运行期独占锁定拒绝并发写入及有序停机释放 | CSTR-001 |
+| openspec/specs/control-store/spec.md | 只前进版本化迁移与高版本降级保护 | 迁移前在线备份成功升级与失败原子回滚 | CSTR-002 |
+| openspec/specs/control-store/spec.md | 只前进版本化迁移与高版本降级保护 | 高版本控制面数据库零触碰拒启 | CSTR-003 |
+| openspec/specs/control-store/spec.md | 工作区与会话记录类型化端口及双轨存储装配 | 内存替身与真实 SQLite 实现语义一致及恢复降级适配 | CSTR-004 |
+
+## Cases
+
+### CSTR-001 运行期独占锁定拒绝并发写入及有序停机释放
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录打开 `SqliteControlStore`，提交若干工作区与会话创建记录并确认落盘；在 `SqliteControlStore` 保持运行打开期间，在独立连接（及独立子进程打开同一 `control.db`）上尝试执行写事务（如 `INSERT INTO workspaces ...`）并校验 `PRAGMA locking_mode`；随后调用 `SqliteControlStore::shutdown()` 执行有序停机（排空在途队列请求并 `join()` 专用 `auriga-control-writer` 写线程），停机返回后由新的 `SqliteControlStore` 实例重新打开同一 `control.db` 并查询先前写入的工作区与会话记录，结束后停机并清理临时目录。
+- 预期结果：运行期间外部独立连接向同一 `control.db` 发起的任何写入尝试均被 SQLite `EXCLUSIVE` 独占锁立即拒绝报错（返回锁冲突错误 `SQLITE_BUSY` / 不可写），不影响既有数据；调用 `shutdown()` 后所有已受理请求完整落盘、写线程彻底退出并释放文件锁；新实例可立即重新独占打开且先前提交的全部数据完整持久可读。
+
+### CSTR-002 迁移前在线备份成功升级与失败原子回滚
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录准备初始 `user_version = 1` 且已存有真实工作区与会话记录的 `control.db`：① 通过受控迁移注册表（`open_with_migrations`）注入合法增量迁移步骤（`v1 -> v2`，新增兼容列/测试表并更新结构版本至 `2`），执行打开并重复验证多轮迁移时的备份轮转上限（保留最近有界份数如 `5` 份）；检查同目录 `backups/` 下生成的在线备份文件是否可被独立 SQLite 只读打开且包含迁移前完整数据，并核验主库 `user_version == 2` 与原业务行完整；② 另取 `v1` 库注入含多条语句的失败迁移步骤（第 1 条实际建表 `CREATE TABLE test_v2_partial(id INTEGER)` 产生结构副作用，第 2 条触发约束错误或非法 SQL 失败），调用 `open_with_migrations` 并检查返回错误、主库精确内容与 `user_version`、`test_v2_partial` 是否被回滚清除以及备份文件留存，完成后清理临时目录。
+- 预期结果：常规升级先通过 `rusqlite::backup::Backup` 生成独立完整可打开的在线备份副本（超限旧备份按时间有序轮转清理，总数不超上限），并在单个 `BEGIN IMMEDIATE` 事务内原子推进版本号至 `2`、保留全部既有数据；失败迁移触发全事务回滚，主库 `user_version` 仍为 `1`、`test_v2_partial` 表不存在且无任何半成品结构残缺，迁移前在线备份文件完整保留且明确返回 `ControlStoreInitError::MigrationFailed` 拒绝启动。
+
+### CSTR-003 高版本控制面数据库零触碰拒启
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录创建一个非空有效的 SQLite `control.db`（包含表数据），以独立连接将 `PRAGMA user_version` 置为高于当前程序支持版本的值（如 `99`）并关闭写连接（确保非 WAL 零辅助文件基准状态）；计算打开前该文件及目录快照的完整字节 SHA-256 哈希，随后调用 `SqliteControlStore::open` 尝试打开该文件，记录返回错误后再次计算原 `control.db` 文件的字节 SHA-256 哈希并列举所在目录文件，最后清理临时目录。
+- 预期结果：`SqliteControlStore::open` 立即拒绝打开并返回 `ControlStoreInitError::IncompatibleNewerSchema`；拒启前后 `control.db` 的内容字节级 SHA-256 哈希完全一致（零字节改写、未切换为 WAL 或修改文件头页），且目录内未残留任何新创建的 `-wal`、`-shm` 或备份文件。
+
+### CSTR-004 内存替身与真实 SQLite 实现语义一致及恢复降级适配
+
+- 用例级别：L3/L4/L5
+- 操作步骤：在隔离临时目录执行两项对照与适配验证：① 使用完全相同的一组领域调用序列同时驱动 `InMemoryControlStore` 与 `SqliteControlStore`（覆盖 `readiness()`、`register_workspace` 同一规范化物理路径幂等重注册、同 `workspace_id` 不同路径冲突校验以及传入空 `workspace_id` 或空 `canonical_path` 触发 `InvalidInput`、`get_workspace`、`list_workspaces`、`create_session`（含引用不存在工作区时的外键/引用校验失败）、`get_session`、`list_sessions(false/true)` 含归档过滤、`update_session_title` 更新及对不存在会话更新返回 `NotFound`），逐项比对返回值与 `ControlStoreError` 映射结果；② 构建 `HostSnapshotRecoveryAdapter` 分别绑定：正常排空干净的 `TranscriptStore`、存在 `has_write_gap` 或残留在 `active_dirty_sessions` 的 `TranscriptStore`、以及文件损坏/不可读/底层故障的快照库，调用 `SnapshotRecoverySource::recovery_state`，完成后停机并清理临时目录。
+- 预期结果：`InMemoryControlStore` 与 `SqliteControlStore` 在所有正向持久结果、幂等行为、冲突拒绝与 `NotFound`/`InvalidInput`/`AlreadyExists` 错误类型上语义完全一致；`HostSnapshotRecoveryAdapter` 对健康库精确映射对应 `SnapshotWatermark` 与 `SessionDirtyState`，而在 `transcript.db` 损坏或读取故障时无阻塞、不 panic，保守降级返回 `SnapshotRecoveryState::unavailable()`（`watermark: None` 与 `SessionDirtyState::DirtyUnclosed`）。

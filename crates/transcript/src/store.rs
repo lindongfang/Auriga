@@ -1,0 +1,1415 @@
+//! 专用单写线程展示快照库（`transcript.db`）、时间窗合并落盘与轮次游标分页。
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+use auriga_contract::{
+    DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+};
+use auriga_platform::paths::exclude_from_cloud_backup;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+
+use crate::TurnPageDirection;
+use crate::blob::{
+    read_blob_slice, remove_blob_file, remove_stale_orphan_tmps, validate_blob_id,
+    write_blob_atomic,
+};
+use crate::error::TranscriptError;
+use crate::schema::{check_newer_schema_read_only, initialize_schema, map_open_or_corrupt};
+
+/// 展示快照库运行配置。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TranscriptStoreConfig {
+    /// 有界写入队列容量（默认 `1024`，过载立即零阻塞丢弃并标记 `has_write_gap`）。
+    pub queue_capacity: usize,
+    /// 后台批量合并刷新时间窗口（默认 `50 ms`）。
+    pub flush_window: Duration,
+    /// 单批次最多累积合并的条目数（默认 `64`）。
+    pub max_batch_size: usize,
+    /// 孤儿 `.tmp-*` 临时文件清理安全宽限时长（默认 `60 s`）。
+    pub orphan_tmp_grace: Duration,
+}
+
+impl Default for TranscriptStoreConfig {
+    fn default() -> Self {
+        Self {
+            queue_capacity: 1024,
+            flush_window: Duration::from_millis(50),
+            max_batch_size: 64,
+            orphan_tmp_grace: Duration::from_secs(60),
+        }
+    }
+}
+
+/// 上游提交给展示快照库的单条时间线增量记录（原样携带控制面签发的定序戳）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptDeltaEntry {
+    /// 所属根主会话标识。
+    pub root_session_id: String,
+    /// 由控制面 `SessionActor` 签发的统一事件定序戳。
+    pub stamp: TimelineEventStamp,
+    /// 合并语义（`Append` 顺序拼接；`Replace` 覆盖且粘滞）。
+    pub merge_mode: DeltaMergeMode,
+    /// 结构化增量载荷。
+    pub delta: TimelineDelta,
+}
+
+/// 上游非阻塞投递增量事件时的受理结果。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriteAcceptance {
+    /// 已成功放入有界异步落盘队列。
+    Queued,
+    /// 队列饱和或后台不可用，为避免阻塞实时会话已丢弃本次落盘并标记会话 `has_write_gap = true`。
+    DroppedWithWriteGap,
+}
+
+/// 单个会话在 `transcript.db` 中的持久化水位快照。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TranscriptWatermark {
+    /// 最近落盘代际。
+    pub generation: TimelineGeneration,
+    /// 最近落盘事件序号。
+    pub last_event_seq: u64,
+    /// 当前代际内是否发生过队列丢弃或写盘失败导致的写入缺口。
+    pub has_write_gap: bool,
+}
+
+/// 展示快照库恢复依据读取结果。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TranscriptRecoverySnapshot {
+    /// 已落盘事件水位（从未落盘或代际令牌无效时为 `None`）。
+    pub watermark: Option<TranscriptWatermark>,
+    /// 该会话是否仍登记在 `active_dirty_sessions` 活跃脏表中。
+    pub is_dirty: bool,
+}
+
+/// 存储在 `transcript.db` 中的结构化时间线条目。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredTimelineItem {
+    /// 所属根主会话标识。
+    pub root_session_id: String,
+    /// 时间线代际令牌字符串。
+    pub generation: TimelineGeneration,
+    /// 首次位置锚点序号。
+    pub anchor_seq: u64,
+    /// 最新事件序号。
+    pub event_seq: u64,
+    /// 所属轮次索引。
+    pub turn_index: u32,
+    /// 稳定条目键。
+    pub item_key: String,
+    /// 原子条目类型。
+    pub kind: TimelineItemKind,
+    /// 当前记录保留的合并模式。
+    pub merge_mode: DeltaMergeMode,
+    /// 是否已完成定稿。
+    pub is_complete: bool,
+    /// 合并后的完整文本内容。
+    pub text: String,
+}
+
+/// 轮次分页查询结果。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TurnPage {
+    /// 当前页内始终按时间正序排列的条目列表。
+    pub items: Vec<StoredTimelineItem>,
+    /// 下一页游标轮次索引（若已无更多页则为 `None`）。
+    pub next_cursor_turn: Option<u32>,
+}
+
+/// 写入成功后的 `Blob` 元数据记录。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredBlobMeta {
+    /// 合法 `Blob` 标识。
+    pub blob_id: String,
+    /// 关联的根会话标识（孤立临时附件可为 `None`）。
+    pub root_session_id: Option<String>,
+    /// 媒体类型。
+    pub media_type: String,
+    /// 字节长度。
+    pub byte_len: u64,
+    /// SHA-256 十六进制摘要。
+    pub sha256_hex: String,
+    /// 是否为带过期租约的临时附件。
+    pub is_ephemeral: bool,
+    /// 过期时间戳（Unix 毫秒）。
+    pub expires_at_ms: Option<i64>,
+}
+
+/// 按 `(root_session_id, generation)` 记录内存态不可逆 `has_write_gap`。
+type GapMap = Arc<Mutex<HashMap<String, String>>>;
+
+enum WriteCmd {
+    AppendDelta(TranscriptDeltaEntry),
+    MarkActive {
+        root_session_id: String,
+        reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+    FlushSessionClean {
+        root_session_id: String,
+        reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+    PutBlob {
+        blob_id: String,
+        root_session_id: Option<String>,
+        media_type: String,
+        bytes: Vec<u8>,
+        expires_at_ms: Option<i64>,
+        reply: mpsc::SyncSender<Result<StoredBlobMeta, TranscriptError>>,
+    },
+    PurgeExpiredBlobs {
+        now_ms: i64,
+        reply: mpsc::SyncSender<Result<usize, TranscriptError>>,
+    },
+    DeleteSessionHard {
+        root_session_id: String,
+        reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+    Shutdown {
+        reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+}
+
+/// 物理分置的本地 `transcript.db` 与 `blobs/` 展示快照存储句柄。
+pub struct TranscriptStore {
+    db_path: PathBuf,
+    blobs_dir: PathBuf,
+    orphan_tmp_grace: Duration,
+    tx: Mutex<Option<SyncSender<WriteCmd>>>,
+    writer_handle: Mutex<Option<JoinHandle<()>>>,
+    /// `root_session_id -> generation_token_with_write_gap`（同一代际内永不重置回 false）。
+    gap_sessions: GapMap,
+    /// 受控测试故障开关：下一次后台落盘批事务模拟写入失败并标记 `has_write_gap`。
+    fail_next_write: Arc<AtomicBool>,
+    /// 受控测试阻塞门闩：测试可阻塞后台写线程以确定性制造队列饱和场景。
+    block_writer_flag: Arc<AtomicBool>,
+}
+
+impl TranscriptStore {
+    /// 打开或初始化位于指定路径的 `transcript.db` 与 `blobs/` 目录，并启动专用单写线程。
+    ///
+    /// # Errors
+    ///
+    /// 若已有库版本高于支持版本则返回 [`TranscriptError::IncompatibleNewerSchema`]（零改写），
+    /// 若文件损坏、目录创建或 SQLite 初始化失败则返回对应 [`TranscriptError`]。
+    pub fn open(
+        db_path: impl AsRef<Path>,
+        blobs_dir: impl AsRef<Path>,
+        config: TranscriptStoreConfig,
+    ) -> Result<Self, TranscriptError> {
+        let db_path = db_path.as_ref().to_path_buf();
+        let blobs_dir = blobs_dir.as_ref().to_path_buf();
+
+        if let Some(parent) = db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| TranscriptError::io("创建 transcript 父目录", err))?;
+        }
+        std::fs::create_dir_all(&blobs_dir)
+            .map_err(|err| TranscriptError::io("创建 blobs 目录", err))?;
+
+        check_newer_schema_read_only(&db_path)?;
+        exclude_from_cloud_backup(&blobs_dir)?;
+        exclude_from_cloud_backup(&db_path)?;
+
+        let mut conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|err| map_open_or_corrupt("打开 transcript.db", err))?;
+        initialize_schema(&mut conn)?;
+
+        let queue_cap = config.queue_capacity.max(1);
+        let (tx, rx) = mpsc::sync_channel::<WriteCmd>(queue_cap);
+        let gap_sessions: GapMap = Arc::new(Mutex::new(HashMap::new()));
+        let fail_next_write = Arc::new(AtomicBool::new(false));
+        let block_writer_flag = Arc::new(AtomicBool::new(false));
+
+        let ctx = WriterLoopContext {
+            conn,
+            blobs_dir: blobs_dir.clone(),
+            config,
+            gap_sessions: Arc::clone(&gap_sessions),
+            fail_next_write: Arc::clone(&fail_next_write),
+            block_writer_flag: Arc::clone(&block_writer_flag),
+        };
+        let handle = std::thread::Builder::new()
+            .name("auriga-transcript-writer".to_owned())
+            .spawn(move || run_writer_loop(ctx, &rx))
+            .map_err(|err| TranscriptError::io("启动 transcript 专用写线程", err))?;
+
+        Ok(Self {
+            db_path,
+            blobs_dir,
+            orphan_tmp_grace: config.orphan_tmp_grace,
+            tx: Mutex::new(Some(tx)),
+            writer_handle: Mutex::new(Some(handle)),
+            gap_sessions,
+            fail_next_write,
+            block_writer_flag,
+        })
+    }
+
+    /// 非阻塞提交单条时间线增量（队列满或后台断开时立即标记缺口并返回，绝不阻塞上游）。
+    ///
+    /// # Errors
+    ///
+    /// 仅当参数非法（如空会话标识）时返回错误；队列满或写通道失效一律通过 [`WriteAcceptance::DroppedWithWriteGap`] 降级返回。
+    pub fn append_delta(
+        &self,
+        entry: TranscriptDeltaEntry,
+    ) -> Result<WriteAcceptance, TranscriptError> {
+        if entry.root_session_id.is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        let gen_token = entry.stamp.generation().encode_token();
+        let sid = entry.root_session_id.clone();
+
+        let guard = self.tx.lock().map_err(|_| TranscriptError::StoreClosed)?;
+        let Some(sender) = guard.as_ref() else {
+            record_memory_gap(&self.gap_sessions, &sid, &gen_token);
+            return Ok(WriteAcceptance::DroppedWithWriteGap);
+        };
+        match sender.try_send(WriteCmd::AppendDelta(entry)) {
+            Ok(()) => Ok(WriteAcceptance::Queued),
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                record_memory_gap(&self.gap_sessions, &sid, &gen_token);
+                Ok(WriteAcceptance::DroppedWithWriteGap)
+            }
+        }
+    }
+
+    /// 将指定根会话登记至 `active_dirty_sessions` 活跃脏表。
+    ///
+    /// # Errors
+    ///
+    /// 写线程已关闭或 SQLite 写入失败时返回 [`TranscriptError`]。
+    pub fn mark_session_active(&self, root_session_id: &str) -> Result<(), TranscriptError> {
+        if root_session_id.is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        self.send_sync_cmd(|reply| WriteCmd::MarkActive {
+            root_session_id: root_session_id.to_owned(),
+            reply,
+        })
+    }
+
+    /// 排空目标会话待写缓冲、同步落盘缺失标记并将该会话从 `active_dirty_sessions` 中清除。
+    ///
+    /// # Errors
+    ///
+    /// 写线程已关闭或落盘事务失败时返回 [`TranscriptError`]。
+    pub fn flush_session_clean(&self, root_session_id: &str) -> Result<(), TranscriptError> {
+        if root_session_id.is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        self.send_sync_cmd(|reply| WriteCmd::FlushSessionClean {
+            root_session_id: root_session_id.to_owned(),
+            reply,
+        })
+    }
+
+    /// 只读查询目标会话的恢复依据（合并库内持久化与内存实时缺口状态，绝不拉起外部进程）。
+    ///
+    /// # Errors
+    ///
+    /// 若数据库文件缺失、损坏或查询失败则返回 [`TranscriptError`]。
+    pub fn recovery_snapshot(
+        &self,
+        root_session_id: &str,
+    ) -> Result<TranscriptRecoverySnapshot, TranscriptError> {
+        if !self.db_path.exists() {
+            return Err(TranscriptError::CorruptDatabase {
+                reason: "transcript.db 文件不存在".to_owned(),
+            });
+        }
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|err| map_open_or_corrupt("只读打开恢复查询", err))?;
+        let _ = conn.busy_timeout(Duration::from_millis(200));
+
+        let is_dirty: bool = conn
+            .query_row(
+                "SELECT 1 FROM active_dirty_sessions WHERE root_session_id = ?1 LIMIT 1",
+                params![root_session_id],
+                |_row| Ok(true),
+            )
+            .optional()
+            .map_err(|err| map_open_or_corrupt("查询 active_dirty_sessions", err))?
+            .unwrap_or(false);
+
+        let row_opt: Option<(String, i64, i64)> = conn
+            .query_row(
+                "SELECT generation, last_event_seq, has_write_gap
+                 FROM transcript_sessions
+                 WHERE root_session_id = ?1",
+                params![root_session_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|err| map_open_or_corrupt("查询 transcript_sessions", err))?;
+
+        let mem_gap_gen = self
+            .gap_sessions
+            .lock()
+            .ok()
+            .and_then(|g| g.get(root_session_id).cloned());
+
+        let watermark = match row_opt {
+            Some((gen_str, seq_i64, db_gap_i64)) => {
+                let Some(gen_val) = TimelineGeneration::decode_token(&gen_str) else {
+                    return Ok(TranscriptRecoverySnapshot {
+                        watermark: None,
+                        is_dirty: true,
+                    });
+                };
+                let seq = u64::try_from(seq_i64).unwrap_or(0);
+                let mem_gap = mem_gap_gen.as_deref() == Some(gen_str.as_str());
+                Some(TranscriptWatermark {
+                    generation: gen_val,
+                    last_event_seq: seq,
+                    has_write_gap: db_gap_i64 != 0 || mem_gap,
+                })
+            }
+            None => mem_gap_gen
+                .as_deref()
+                .and_then(TimelineGeneration::decode_token)
+                .map(|gen_val| TranscriptWatermark {
+                    generation: gen_val,
+                    last_event_seq: 0,
+                    has_write_gap: true,
+                }),
+        };
+
+        Ok(TranscriptRecoverySnapshot {
+            watermark,
+            is_dirty,
+        })
+    }
+
+    /// 按轮次分页只读检索展示时间线条目（页内始终保持从早到晚顺序，零进程拉起）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法或数据库读取失败时返回 [`TranscriptError`]。
+    pub fn query_turns_page(
+        &self,
+        root_session_id: &str,
+        generation: TimelineGeneration,
+        direction: TurnPageDirection,
+        cursor_turn: Option<u32>,
+        turns_per_page: u16,
+    ) -> Result<TurnPage, TranscriptError> {
+        let limit_turns = i64::from(turns_per_page.max(1));
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|err| map_open_or_corrupt("只读打开分页查询", err))?;
+        let gen_token = generation.encode_token();
+
+        let mut selected_turns = select_page_turns(
+            &conn,
+            root_session_id,
+            &gen_token,
+            direction,
+            cursor_turn,
+            limit_turns,
+        )?;
+
+        let limit_usize = usize::try_from(limit_turns).unwrap_or(10);
+        let next_cursor_turn = if selected_turns.len() > limit_usize {
+            let next = selected_turns[limit_usize];
+            selected_turns.truncate(limit_usize);
+            Some(next)
+        } else {
+            None
+        };
+
+        if selected_turns.is_empty() {
+            return Ok(TurnPage {
+                items: Vec::new(),
+                next_cursor_turn: None,
+            });
+        }
+        selected_turns.sort_unstable();
+        let items = load_turn_items(
+            &conn,
+            root_session_id,
+            generation,
+            &gen_token,
+            &selected_turns,
+        )?;
+        Ok(TurnPage {
+            items,
+            next_cursor_turn,
+        })
+    }
+
+    /// 原子写入 `Blob` 并同事务登记元信息。
+    ///
+    /// # Errors
+    ///
+    /// 当 `blob_id` 包含非法或路径穿越字符、磁盘写盘或数据库事务失败时返回 [`TranscriptError`]。
+    pub fn put_blob(
+        &self,
+        blob_id: &str,
+        root_session_id: Option<&str>,
+        media_type: &str,
+        bytes: &[u8],
+        expires_at_ms: Option<i64>,
+    ) -> Result<StoredBlobMeta, TranscriptError> {
+        validate_blob_id(blob_id)?;
+        let blob_id = blob_id.to_owned();
+        let root_session_id = root_session_id.map(str::to_owned);
+        let media_type = media_type.to_owned();
+        let bytes = bytes.to_vec();
+        self.send_sync_cmd(|reply| WriteCmd::PutBlob {
+            blob_id,
+            root_session_id,
+            media_type,
+            bytes,
+            expires_at_ms,
+            reply,
+        })
+    }
+
+    /// 校验 `blob_id` 并按偏移与上限只读读取 `Blob` 数据切片。
+    ///
+    /// # Errors
+    ///
+    /// `blob_id` 非法时立即返回 [`TranscriptError::InvalidBlobId`]，文件不存在返回 [`TranscriptError::BlobNotFound`]。
+    pub fn read_blob_range(
+        &self,
+        blob_id: &str,
+        offset: u64,
+        max_len: usize,
+    ) -> Result<Vec<u8>, TranscriptError> {
+        read_blob_slice(&self.blobs_dir, blob_id, offset, max_len)
+    }
+
+    /// 清理已过期的临时租约 `Blob` 及超时孤儿 `.tmp-*` 临时文件。
+    ///
+    /// # Errors
+    ///
+    /// 数据库或文件系统清理异常时返回 [`TranscriptError`]。
+    pub fn purge_expired_ephemeral_blobs(&self, now_ms: i64) -> Result<usize, TranscriptError> {
+        self.send_sync_cmd(|reply| WriteCmd::PurgeExpiredBlobs { now_ms, reply })
+    }
+
+    /// 彻底硬删除指定会话的全部时间线记录、脏状态与关联磁盘 `Blob`，并触发 `PRAGMA incremental_vacuum` 回收空闲页。
+    ///
+    /// # Errors
+    ///
+    /// 会话标识为空或数据库/文件删除失败时返回 [`TranscriptError`]。
+    pub fn delete_session_hard(&self, root_session_id: &str) -> Result<(), TranscriptError> {
+        if root_session_id.is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        self.send_sync_cmd(|reply| WriteCmd::DeleteSessionHard {
+            root_session_id: root_session_id.to_owned(),
+            reply,
+        })
+    }
+
+    /// 有序排空全部队列并等待专用单写线程退出。
+    ///
+    /// # Errors
+    ///
+    /// 排空落盘异常时返回 [`TranscriptError`]。
+    pub fn shutdown(&self) -> Result<(), TranscriptError> {
+        let sender = {
+            let mut guard = self.tx.lock().map_err(|_| TranscriptError::StoreClosed)?;
+            guard.take()
+        };
+        if let Some(tx) = sender {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            let _ = tx.send(WriteCmd::Shutdown { reply: reply_tx });
+            drop(tx);
+            let res = reply_rx.recv().unwrap_or(Ok(()));
+            if let Ok(mut h_guard) = self.writer_handle.lock()
+                && let Some(handle) = h_guard.take()
+            {
+                let _ = handle.join();
+            }
+            return res;
+        }
+        Ok(())
+    }
+
+    /// 返回关联的 `blobs/` 根目录。
+    #[must_use]
+    pub fn blobs_dir(&self) -> &Path {
+        &self.blobs_dir
+    }
+
+    /// 返回关联的 `transcript.db` 文件路径。
+    #[must_use]
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+
+    /// 返回配置的孤儿临时文件宽限时长。
+    #[must_use]
+    pub const fn orphan_tmp_grace(&self) -> Duration {
+        self.orphan_tmp_grace
+    }
+
+    /// 仅用于测试验证：令下一次后台批事务写入模拟失败以核验零阻塞与 `has_write_gap` 降级。
+    #[doc(hidden)]
+    pub fn inject_fail_next_write_for_test(&self) {
+        self.fail_next_write.store(true, Ordering::SeqCst);
+    }
+
+    /// 仅用于测试验证：暂停/恢复后台写线程以确定性制造有界队列满场景。
+    #[doc(hidden)]
+    pub fn set_block_writer_for_test(&self, block: bool) {
+        self.block_writer_flag.store(block, Ordering::SeqCst);
+    }
+
+    fn send_sync_cmd<T>(
+        &self,
+        build: impl FnOnce(mpsc::SyncSender<Result<T, TranscriptError>>) -> WriteCmd,
+    ) -> Result<T, TranscriptError> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let sender = {
+            let guard = self.tx.lock().map_err(|_| TranscriptError::StoreClosed)?;
+            guard.clone().ok_or(TranscriptError::StoreClosed)?
+        };
+        sender
+            .send(build(reply_tx))
+            .map_err(|_| TranscriptError::StoreClosed)?;
+        reply_rx.recv().map_err(|_| TranscriptError::StoreClosed)?
+    }
+}
+
+impl Drop for TranscriptStore {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+fn select_page_turns(
+    conn: &Connection,
+    root_session_id: &str,
+    gen_token: &str,
+    direction: TurnPageDirection,
+    cursor_turn: Option<u32>,
+    limit_turns: i64,
+) -> Result<Vec<u32>, TranscriptError> {
+    match direction {
+        TurnPageDirection::ForwardFromFirst => {
+            let start_turn = i64::from(cursor_turn.unwrap_or(0));
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT turn_index FROM transcript_events
+                     WHERE root_session_id = ?1 AND generation = ?2 AND turn_index >= ?3
+                     ORDER BY turn_index ASC LIMIT ?4",
+                )
+                .map_err(|err| map_open_or_corrupt("准备正序轮次查询", err))?;
+            let rows = stmt
+                .query_map(
+                    params![root_session_id, gen_token, start_turn, limit_turns + 1],
+                    |row| row.get::<_, u32>(0),
+                )
+                .map_err(|err| map_open_or_corrupt("执行正序轮次查询", err))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|err| map_open_or_corrupt("读取轮次结果", err))
+        }
+        TurnPageDirection::BackwardFromLatest => {
+            if let Some(bound) = cursor_turn {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT DISTINCT turn_index FROM transcript_events
+                         WHERE root_session_id = ?1 AND generation = ?2 AND turn_index <= ?3
+                         ORDER BY turn_index DESC LIMIT ?4",
+                    )
+                    .map_err(|err| map_open_or_corrupt("准备倒序轮次查询", err))?;
+                let rows = stmt
+                    .query_map(
+                        params![
+                            root_session_id,
+                            gen_token,
+                            i64::from(bound),
+                            limit_turns + 1
+                        ],
+                        |row| row.get::<_, u32>(0),
+                    )
+                    .map_err(|err| map_open_or_corrupt("执行倒序轮次查询", err))?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| map_open_or_corrupt("读取轮次结果", err))
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT DISTINCT turn_index FROM transcript_events
+                         WHERE root_session_id = ?1 AND generation = ?2
+                         ORDER BY turn_index DESC LIMIT ?3",
+                    )
+                    .map_err(|err| map_open_or_corrupt("准备最新轮次查询", err))?;
+                let rows = stmt
+                    .query_map(
+                        params![root_session_id, gen_token, limit_turns + 1],
+                        |row| row.get::<_, u32>(0),
+                    )
+                    .map_err(|err| map_open_or_corrupt("执行最新轮次查询", err))?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| map_open_or_corrupt("读取轮次结果", err))
+            }
+        }
+    }
+}
+
+fn load_turn_items(
+    conn: &Connection,
+    root_session_id: &str,
+    generation: TimelineGeneration,
+    gen_token: &str,
+    selected_turns: &[u32],
+) -> Result<Vec<StoredTimelineItem>, TranscriptError> {
+    let min_turn = i64::from(selected_turns[0]);
+    let max_turn = i64::from(*selected_turns.last().unwrap_or(&selected_turns[0]));
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT anchor_seq, event_seq, turn_index, item_kind, merge_mode, is_complete, payload_json
+             FROM transcript_events
+             WHERE root_session_id = ?1 AND generation = ?2
+               AND turn_index >= ?3 AND turn_index <= ?4
+             ORDER BY anchor_seq ASC",
+        )
+        .map_err(|err| map_open_or_corrupt("准备分页明细查询", err))?;
+
+    let rows = stmt
+        .query_map(
+            params![root_session_id, gen_token, min_turn, max_turn],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            },
+        )
+        .map_err(|err| map_open_or_corrupt("执行分页明细查询", err))?;
+
+    let mut items = Vec::new();
+    for row_res in rows {
+        let (anchor_i64, event_i64, turn_idx, kind_str, merge_str, complete_i64, payload_str) =
+            row_res.map_err(|err| map_open_or_corrupt("扫描分页行", err))?;
+        if !selected_turns.contains(&turn_idx) {
+            continue;
+        }
+        let delta: TimelineDelta =
+            serde_json::from_str(&payload_str).map_err(|_| TranscriptError::CorruptDatabase {
+                reason: "payload_json 解析失败".to_owned(),
+            })?;
+        let kind: TimelineItemKind =
+            serde_json::from_str(&format!("\"{kind_str}\"")).unwrap_or(TimelineItemKind::Unknown);
+        let merge_mode: DeltaMergeMode =
+            serde_json::from_str(&format!("\"{merge_str}\"")).unwrap_or(DeltaMergeMode::Unknown);
+        items.push(StoredTimelineItem {
+            root_session_id: root_session_id.to_owned(),
+            generation,
+            anchor_seq: u64::try_from(anchor_i64).unwrap_or(0),
+            event_seq: u64::try_from(event_i64).unwrap_or(0),
+            turn_index: turn_idx,
+            item_key: delta.item_key,
+            kind,
+            merge_mode,
+            is_complete: complete_i64 != 0,
+            text: delta.text_delta.unwrap_or_default(),
+        });
+    }
+    Ok(items)
+}
+
+fn record_memory_gap(gap_sessions: &GapMap, root_session_id: &str, gen_token: &str) {
+    if let Ok(mut map) = gap_sessions.lock() {
+        map.insert(root_session_id.to_owned(), gen_token.to_owned());
+    }
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+// ================================= 专用单写线程与时间窗合并 =================================
+
+struct WriterLoopContext {
+    conn: Connection,
+    blobs_dir: PathBuf,
+    config: TranscriptStoreConfig,
+    gap_sessions: GapMap,
+    fail_next_write: Arc<AtomicBool>,
+    block_writer_flag: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingAnchor {
+    root_session_id: String,
+    generation_token: String,
+    anchor_seq: u64,
+    event_seq: u64,
+    turn_index: u32,
+    item_kind: TimelineItemKind,
+    merge_mode: DeltaMergeMode,
+    is_complete: bool,
+    item_key: String,
+    text: String,
+}
+
+type BatchKey = (String, String, u64);
+
+fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: TranscriptDeltaEntry) {
+    let gen_token = entry.stamp.generation().encode_token();
+    let key = (
+        entry.root_session_id.clone(),
+        gen_token.clone(),
+        entry.stamp.anchor_seq().get(),
+    );
+    let new_text = entry.delta.text_delta.unwrap_or_default();
+
+    if let Some(existing) = batch.get_mut(&key) {
+        existing.event_seq = existing.event_seq.max(entry.stamp.event_seq().get());
+        existing.turn_index = entry.delta.turn_index;
+        existing.item_kind = entry.delta.kind;
+        existing.is_complete |= entry.delta.is_complete;
+        existing.item_key = entry.delta.item_key;
+        match entry.merge_mode {
+            DeltaMergeMode::Replace => {
+                existing.merge_mode = DeltaMergeMode::Replace;
+                existing.text = new_text;
+            }
+            DeltaMergeMode::Append | DeltaMergeMode::Unknown => {
+                // 若批内已有记录为 Replace，追加正文后必须粘滞保持 Replace 语义！
+                existing.text.push_str(&new_text);
+            }
+        }
+    } else {
+        batch.insert(
+            key,
+            PendingAnchor {
+                root_session_id: entry.root_session_id,
+                generation_token: gen_token,
+                anchor_seq: entry.stamp.anchor_seq().get(),
+                event_seq: entry.stamp.event_seq().get(),
+                turn_index: entry.delta.turn_index,
+                item_kind: entry.delta.kind,
+                merge_mode: entry.merge_mode,
+                is_complete: entry.delta.is_complete,
+                item_key: entry.delta.item_key,
+                text: new_text,
+            },
+        );
+    }
+}
+
+struct BatchAccumulator {
+    batch: BTreeMap<BatchKey, PendingAnchor>,
+    count: usize,
+    window_start: Option<Instant>,
+}
+
+impl BatchAccumulator {
+    const fn new() -> Self {
+        Self {
+            batch: BTreeMap::new(),
+            count: 0,
+            window_start: None,
+        }
+    }
+
+    fn flush_into(&mut self, ctx: &mut WriterLoopContext) {
+        flush_batch(ctx, &mut self.batch);
+        self.count = 0;
+        self.window_start = None;
+    }
+}
+
+fn run_writer_loop(mut ctx: WriterLoopContext, rx: &mpsc::Receiver<WriteCmd>) {
+    let mut acc = BatchAccumulator::new();
+
+    loop {
+        while ctx.block_writer_flag.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let cmd = if let Some(started) = acc.window_start {
+            let rem = ctx.config.flush_window.saturating_sub(started.elapsed());
+            if rem.is_zero() || acc.count >= ctx.config.max_batch_size {
+                acc.flush_into(&mut ctx);
+                continue;
+            }
+            match rx.recv_timeout(rem) {
+                Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => {
+                    acc.flush_into(&mut ctx);
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    acc.flush_into(&mut ctx);
+                    break;
+                }
+            }
+        } else {
+            match rx.recv() {
+                Ok(c) => c,
+                Err(_) => break,
+            }
+        };
+
+        if handle_writer_command(&mut ctx, &mut acc, cmd) {
+            break;
+        }
+    }
+}
+
+fn handle_writer_command(
+    ctx: &mut WriterLoopContext,
+    acc: &mut BatchAccumulator,
+    cmd: WriteCmd,
+) -> bool {
+    match cmd {
+        WriteCmd::AppendDelta(entry) => {
+            if acc.window_start.is_none() {
+                acc.window_start = Some(Instant::now());
+            }
+            merge_into_batch(&mut acc.batch, entry);
+            acc.count += 1;
+            if acc.count >= ctx.config.max_batch_size {
+                acc.flush_into(ctx);
+            }
+            false
+        }
+        WriteCmd::MarkActive {
+            root_session_id,
+            reply,
+        } => {
+            acc.flush_into(ctx);
+            let _ = reply.send(exec_mark_active(&ctx.conn, &root_session_id));
+            false
+        }
+        WriteCmd::FlushSessionClean {
+            root_session_id,
+            reply,
+        } => {
+            acc.flush_into(ctx);
+            let _ = reply.send(exec_flush_session_clean(ctx, &root_session_id));
+            false
+        }
+        WriteCmd::PutBlob {
+            blob_id,
+            root_session_id,
+            media_type,
+            bytes,
+            expires_at_ms,
+            reply,
+        } => {
+            let res = exec_put_blob(
+                ctx,
+                &blob_id,
+                root_session_id.as_deref(),
+                &media_type,
+                &bytes,
+                expires_at_ms,
+            );
+            let _ = reply.send(res);
+            false
+        }
+        WriteCmd::PurgeExpiredBlobs { now_ms, reply } => {
+            let _ = reply.send(exec_purge_expired_blobs(ctx, now_ms));
+            false
+        }
+        WriteCmd::DeleteSessionHard {
+            root_session_id,
+            reply,
+        } => {
+            acc.batch.retain(|(sid, _, _), _| sid != &root_session_id);
+            acc.flush_into(ctx);
+            let _ = reply.send(exec_delete_session_hard(ctx, &root_session_id));
+            false
+        }
+        WriteCmd::Shutdown { reply } => {
+            acc.flush_into(ctx);
+            let _ = reply.send(exec_shutdown_clean(ctx));
+            true
+        }
+    }
+}
+
+fn flush_batch(ctx: &mut WriterLoopContext, batch: &mut BTreeMap<BatchKey, PendingAnchor>) {
+    if batch.is_empty() {
+        return;
+    }
+    let items: Vec<PendingAnchor> = std::mem::take(batch).into_values().collect();
+    if ctx.fail_next_write.swap(false, Ordering::SeqCst) {
+        mark_batch_gap(ctx, &items);
+        return;
+    }
+    if apply_batch_tx(&mut ctx.conn, &ctx.gap_sessions, &items).is_err() {
+        mark_batch_gap(ctx, &items);
+    }
+}
+
+fn mark_batch_gap(ctx: &mut WriterLoopContext, items: &[PendingAnchor]) {
+    let mut seen: HashMap<String, String> = HashMap::new();
+    for item in items {
+        record_memory_gap(
+            &ctx.gap_sessions,
+            &item.root_session_id,
+            &item.generation_token,
+        );
+        seen.insert(item.root_session_id.clone(), item.generation_token.clone());
+    }
+    let now = now_unix_ms();
+    if let Ok(tx) = ctx.conn.transaction() {
+        for (sid, gen_tok) in seen {
+            let _ = persist_session_gap_row(&tx, &sid, &gen_tok, now);
+        }
+        let _ = tx.commit();
+    }
+}
+
+fn persist_session_gap_row(
+    tx: &rusqlite::Transaction<'_>,
+    root_session_id: &str,
+    gen_token: &str,
+    now_ms: i64,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "INSERT INTO transcript_sessions (root_session_id, generation, last_event_seq, has_write_gap, updated_at_ms)
+         VALUES (?1, ?2, 0, 1, ?3)
+         ON CONFLICT(root_session_id) DO UPDATE SET
+           has_write_gap = CASE WHEN transcript_sessions.generation = excluded.generation THEN 1 ELSE excluded.has_write_gap END,
+           generation = excluded.generation,
+           updated_at_ms = excluded.updated_at_ms",
+        params![root_session_id, gen_token, now_ms],
+    )?;
+    Ok(())
+}
+
+fn apply_batch_tx(
+    conn: &mut Connection,
+    gap_sessions: &GapMap,
+    items: &[PendingAnchor],
+) -> Result<(), TranscriptError> {
+    let now_ms = now_unix_ms();
+    let tx = conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启批量落盘事务", err))?;
+
+    let mut session_watermarks: HashMap<String, (String, u64)> = HashMap::new();
+    for item in items {
+        upsert_single_anchor_event(&tx, item)?;
+        let entry = session_watermarks
+            .entry(item.root_session_id.clone())
+            .or_insert_with(|| (item.generation_token.clone(), item.event_seq));
+        if entry.0 == item.generation_token {
+            entry.1 = entry.1.max(item.event_seq);
+        } else {
+            *entry = (item.generation_token.clone(), item.event_seq);
+        }
+    }
+
+    let gap_snapshot = gap_sessions
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    for (sid, (gen_tok, seq)) in session_watermarks {
+        upsert_session_watermark(&tx, &sid, &gen_tok, seq, &gap_snapshot, now_ms)?;
+    }
+
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交批量落盘事务", err))?;
+    Ok(())
+}
+
+fn upsert_single_anchor_event(
+    tx: &rusqlite::Transaction<'_>,
+    item: &PendingAnchor,
+) -> Result<(), TranscriptError> {
+    let item_kind_str = enum_to_snake_str(&item.item_kind);
+    let merge_str = enum_to_snake_str(&item.merge_mode);
+
+    let existing: Option<(String, String)> = tx
+        .query_row(
+            "SELECT merge_mode, payload_json FROM transcript_events
+             WHERE root_session_id = ?1 AND generation = ?2 AND anchor_seq = ?3",
+            params![
+                item.root_session_id,
+                item.generation_token,
+                i64::try_from(item.anchor_seq).unwrap_or(i64::MAX),
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| TranscriptError::sqlite("查询已有锚点事件", err))?;
+
+    let (final_merge_str, final_text) =
+        match existing {
+            Some((old_merge, old_payload_json)) => {
+                if item.merge_mode == DeltaMergeMode::Replace {
+                    ("replace".to_owned(), item.text.clone())
+                } else {
+                    let old_delta: TimelineDelta = serde_json::from_str(&old_payload_json)
+                        .map_err(|_| TranscriptError::CorruptDatabase {
+                            reason: "已有 payload_json 损坏".to_owned(),
+                        })?;
+                    let mut combined = old_delta.text_delta.unwrap_or_default();
+                    combined.push_str(&item.text);
+                    // 跨批粘滞规则：若库内原行已是 Replace，追加文本后仍必须保持 Replace！
+                    let sticky_merge = if old_merge == "replace" {
+                        "replace".to_owned()
+                    } else {
+                        merge_str
+                    };
+                    (sticky_merge, combined)
+                }
+            }
+            None => (merge_str, item.text.clone()),
+        };
+
+    let delta_payload = TimelineDelta {
+        item_key: item.item_key.clone(),
+        kind: item.item_kind,
+        turn_index: item.turn_index,
+        is_complete: item.is_complete,
+        text_delta: Some(final_text),
+    };
+    let payload_json =
+        serde_json::to_string(&delta_payload).map_err(|_| TranscriptError::InvalidArgument {
+            context: "序列化 TimelineDelta 失败",
+        })?;
+
+    tx.execute(
+        "INSERT INTO transcript_events (
+            root_session_id, generation, anchor_seq, event_seq, turn_index,
+            item_kind, merge_mode, is_complete, payload_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(root_session_id, generation, anchor_seq) DO UPDATE SET
+            event_seq = MAX(transcript_events.event_seq, excluded.event_seq),
+            turn_index = excluded.turn_index,
+            item_kind = excluded.item_kind,
+            merge_mode = excluded.merge_mode,
+            is_complete = MAX(transcript_events.is_complete, excluded.is_complete),
+            payload_json = excluded.payload_json",
+        params![
+            item.root_session_id,
+            item.generation_token,
+            i64::try_from(item.anchor_seq).unwrap_or(i64::MAX),
+            i64::try_from(item.event_seq).unwrap_or(i64::MAX),
+            i64::from(item.turn_index),
+            item_kind_str,
+            final_merge_str,
+            i64::from(u8::from(item.is_complete)),
+            payload_json,
+        ],
+    )
+    .map_err(|err| TranscriptError::sqlite("写入 transcript_events", err))?;
+    Ok(())
+}
+
+fn upsert_session_watermark(
+    tx: &rusqlite::Transaction<'_>,
+    sid: &str,
+    gen_tok: &str,
+    seq: u64,
+    gap_snapshot: &HashMap<String, String>,
+    now_ms: i64,
+) -> Result<(), TranscriptError> {
+    let mem_gap = i64::from(u8::from(
+        gap_snapshot.get(sid).map(String::as_str) == Some(gen_tok),
+    ));
+    let prev: Option<(String, i64, i64)> = tx
+        .query_row(
+            "SELECT generation, last_event_seq, has_write_gap FROM transcript_sessions
+             WHERE root_session_id = ?1",
+            params![sid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|err| TranscriptError::sqlite("查询会话水位", err))?;
+
+    let (final_seq, final_gap) = match prev {
+        Some((old_gen, old_seq, old_gap)) if old_gen == gen_tok => (
+            seq.max(u64::try_from(old_seq).unwrap_or(0)),
+            i64::from(old_gap != 0 || mem_gap != 0),
+        ),
+        _ => (seq, mem_gap),
+    };
+
+    tx.execute(
+        "INSERT INTO transcript_sessions (root_session_id, generation, last_event_seq, has_write_gap, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(root_session_id) DO UPDATE SET
+           generation = excluded.generation,
+           last_event_seq = excluded.last_event_seq,
+           has_write_gap = excluded.has_write_gap,
+           updated_at_ms = excluded.updated_at_ms",
+        params![
+            sid,
+            gen_tok,
+            i64::try_from(final_seq).unwrap_or(i64::MAX),
+            final_gap,
+            now_ms,
+        ],
+    )
+    .map_err(|err| TranscriptError::sqlite("更新 transcript_sessions 水位", err))?;
+    Ok(())
+}
+
+fn enum_to_snake_str<T: serde::Serialize>(val: &T) -> String {
+    serde_json::to_string(val)
+        .unwrap_or_else(|_| String::from("\"unknown\""))
+        .trim_matches('"')
+        .to_owned()
+}
+
+fn exec_mark_active(conn: &Connection, root_session_id: &str) -> Result<(), TranscriptError> {
+    let now_ms = now_unix_ms();
+    conn.execute(
+        "INSERT INTO active_dirty_sessions (root_session_id, marked_at_ms)
+         VALUES (?1, ?2)
+         ON CONFLICT(root_session_id) DO UPDATE SET marked_at_ms = excluded.marked_at_ms",
+        params![root_session_id, now_ms],
+    )
+    .map_err(|err| TranscriptError::sqlite("登记 active_dirty_sessions", err))?;
+    Ok(())
+}
+
+fn exec_flush_session_clean(
+    ctx: &mut WriterLoopContext,
+    root_session_id: &str,
+) -> Result<(), TranscriptError> {
+    let now_ms = now_unix_ms();
+    let gap_gen = ctx
+        .gap_sessions
+        .lock()
+        .ok()
+        .and_then(|g| g.get(root_session_id).cloned());
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启清理脏表事务", err))?;
+    if let Some(gen_tok) = gap_gen {
+        persist_session_gap_row(&tx, root_session_id, &gen_tok, now_ms)
+            .map_err(|err| TranscriptError::sqlite("持久化写入缺口", err))?;
+    }
+    tx.execute(
+        "DELETE FROM active_dirty_sessions WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("移除 active_dirty_sessions", err))?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交清理脏表事务", err))?;
+    Ok(())
+}
+
+fn exec_shutdown_clean(ctx: &mut WriterLoopContext) -> Result<(), TranscriptError> {
+    let now_ms = now_unix_ms();
+    let gaps: Vec<(String, String)> = ctx
+        .gap_sessions
+        .lock()
+        .ok()
+        .map(|g| g.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启停机排空事务", err))?;
+    for (sid, gen_tok) in gaps {
+        persist_session_gap_row(&tx, &sid, &gen_tok, now_ms)
+            .map_err(|err| TranscriptError::sqlite("停机持久化缺口", err))?;
+    }
+    tx.execute("DELETE FROM active_dirty_sessions", [])
+        .map_err(|err| TranscriptError::sqlite("停机清空 active_dirty_sessions", err))?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交停机排空事务", err))?;
+    Ok(())
+}
+
+fn exec_put_blob(
+    ctx: &mut WriterLoopContext,
+    blob_id: &str,
+    root_session_id: Option<&str>,
+    media_type: &str,
+    bytes: &[u8],
+    expires_at_ms: Option<i64>,
+) -> Result<StoredBlobMeta, TranscriptError> {
+    let (sha256_hex, byte_len) = write_blob_atomic(&ctx.blobs_dir, blob_id, bytes)?;
+    let is_ephemeral = expires_at_ms.is_some();
+    let now_ms = now_unix_ms();
+
+    let db_res = ctx.conn.execute(
+        "INSERT INTO blobs (blob_id, root_session_id, media_type, byte_len, sha256_hex, is_ephemeral, expires_at_ms, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(blob_id) DO UPDATE SET
+           root_session_id = excluded.root_session_id,
+           media_type = excluded.media_type,
+           byte_len = excluded.byte_len,
+           sha256_hex = excluded.sha256_hex,
+           is_ephemeral = excluded.is_ephemeral,
+           expires_at_ms = excluded.expires_at_ms",
+        params![
+            blob_id,
+            root_session_id,
+            media_type,
+            i64::try_from(byte_len).unwrap_or(i64::MAX),
+            sha256_hex,
+            i64::from(u8::from(is_ephemeral)),
+            expires_at_ms,
+            now_ms,
+        ],
+    );
+    if let Err(err) = db_res {
+        let _ = remove_blob_file(&ctx.blobs_dir, blob_id);
+        return Err(TranscriptError::sqlite("写入 Blob 元数据", err));
+    }
+
+    Ok(StoredBlobMeta {
+        blob_id: blob_id.to_owned(),
+        root_session_id: root_session_id.map(str::to_owned),
+        media_type: media_type.to_owned(),
+        byte_len,
+        sha256_hex,
+        is_ephemeral,
+        expires_at_ms,
+    })
+}
+
+fn exec_purge_expired_blobs(
+    ctx: &mut WriterLoopContext,
+    now_ms: i64,
+) -> Result<usize, TranscriptError> {
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启清理过期 Blob 事务", err))?;
+    let ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT blob_id FROM blobs
+                 WHERE is_ephemeral = 1 AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?1",
+            )
+            .map_err(|err| TranscriptError::sqlite("查询过期 Blob", err))?;
+        let rows = stmt
+            .query_map(params![now_ms], |r| r.get::<_, String>(0))
+            .map_err(|err| TranscriptError::sqlite("遍历过期 Blob", err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| TranscriptError::sqlite("读取过期 Blob ID", err))?
+    };
+
+    tx.execute(
+        "DELETE FROM blobs
+         WHERE is_ephemeral = 1 AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?1",
+        params![now_ms],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除过期 Blob 元数据", err))?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交过期 Blob 清理", err))?;
+
+    let mut deleted_count = 0_usize;
+    for id in &ids {
+        if validate_blob_id(id).is_ok() && remove_blob_file(&ctx.blobs_dir, id).is_ok() {
+            deleted_count += 1;
+        }
+    }
+    let tmp_removed = remove_stale_orphan_tmps(&ctx.blobs_dir, now_ms, ctx.config.orphan_tmp_grace);
+    Ok(deleted_count + tmp_removed)
+}
+
+fn exec_delete_session_hard(
+    ctx: &mut WriterLoopContext,
+    root_session_id: &str,
+) -> Result<(), TranscriptError> {
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启硬删除事务", err))?;
+
+    let blob_ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT blob_id FROM blobs WHERE root_session_id = ?1")
+            .map_err(|err| TranscriptError::sqlite("查询会话关联 Blob", err))?;
+        let rows = stmt
+            .query_map(params![root_session_id], |r| r.get::<_, String>(0))
+            .map_err(|err| TranscriptError::sqlite("遍历会话关联 Blob", err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| TranscriptError::sqlite("读取会话 Blob ID", err))?
+    };
+
+    tx.execute(
+        "DELETE FROM transcript_events WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除 transcript_events", err))?;
+    tx.execute(
+        "DELETE FROM transcript_sessions WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除 transcript_sessions", err))?;
+    tx.execute(
+        "DELETE FROM active_dirty_sessions WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除 active_dirty_sessions", err))?;
+    tx.execute(
+        "DELETE FROM blobs WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除 blobs 元数据", err))?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交硬删除事务", err))?;
+
+    if let Ok(mut g) = ctx.gap_sessions.lock() {
+        g.remove(root_session_id);
+    }
+    for id in &blob_ids {
+        if validate_blob_id(id).is_ok() {
+            let _ = remove_blob_file(&ctx.blobs_dir, id);
+        }
+    }
+    // 触发增量空间回收，循环排空全部空闲页直到归还完毕。
+    {
+        let mut stmt = ctx
+            .conn
+            .prepare("PRAGMA incremental_vacuum(0);")
+            .map_err(|err| TranscriptError::sqlite("准备 PRAGMA incremental_vacuum", err))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|err| TranscriptError::sqlite("执行 PRAGMA incremental_vacuum", err))?;
+        while rows
+            .next()
+            .map_err(|err| TranscriptError::sqlite("迭代 PRAGMA incremental_vacuum", err))?
+            .is_some()
+        {}
+    }
+    Ok(())
+}

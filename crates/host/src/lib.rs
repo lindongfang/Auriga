@@ -10,6 +10,9 @@
 
 use std::sync::Arc;
 
+pub mod control_store;
+pub mod snapshot_adapter;
+
 use auriga_contract::{
     AccessScope, ContractErrorCategory, DeviceAssertion, HelloFrame, product_version,
 };

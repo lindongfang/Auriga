@@ -42,7 +42,7 @@ pub enum ProcessStdio {
     Null,
     /// 继承当前进程对应标准流。
     Inherit,
-    /// 创建供父进程同步读取的匿名管道（仅支持 `stdout` / `stderr`）。
+    /// 创建供父进程同步读写的匿名管道（支持 `stdin`、`stdout` 与 `stderr`）。
     Piped,
 }
 
@@ -113,11 +113,13 @@ impl ManagedProcessSpec {
     }
 }
 
-/// 进程拉起后同时返回受管进程组句柄与按需开启的输出管道读端。
+/// 进程拉起后同时返回受管进程组句柄与按需开启的输入/输出管道端。
 #[derive(Debug)]
 pub struct SpawnedManagedProcess {
     /// 受管进程组控制句柄。
     pub group: ManagedProcessGroup,
+    /// 当 `spec.stdin == ProcessStdio::Piped` 时返回管道写端（父侧关闭即向子进程投递 EOF）。
+    pub stdin: Option<File>,
     /// 当 `spec.stdout == ProcessStdio::Piped` 时返回管道读端。
     pub stdout: Option<File>,
     /// 当 `spec.stderr == ProcessStdio::Piped` 时返回管道读端。
@@ -178,11 +180,6 @@ impl ManagedProcessRegistry {
         {
             return Err(PlatformError::InvalidPath {
                 context: "受管进程工作目录不存在",
-            });
-        }
-        if matches!(spec.stdin, ProcessStdio::Piped) {
-            return Err(PlatformError::ProcessSpawnFailed {
-                reason: "标准输入不支持 Piped 模式".to_owned(),
             });
         }
         spawn_platform_process(self, spec)
@@ -741,10 +738,55 @@ fn create_windows_inheritable_pipe() -> Result<(File, OwnedWindowsHandle), Platf
 }
 
 #[cfg(windows)]
+fn create_windows_inheritable_stdin_pipe() -> Result<(OwnedWindowsHandle, File), PlatformError> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{
+        FALSE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    let mut read_raw: HANDLE = INVALID_HANDLE_VALUE;
+    let mut write_raw: HANDLE = INVALID_HANDLE_VALUE;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(24),
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: FALSE,
+    };
+    // SAFETY: 先以不可继承创建双端，再仅为子进程读端开启 `HANDLE_FLAG_INHERIT`，确保父侧写端绝不泄入任何子进程。
+    let ok = unsafe { CreatePipe(&raw mut read_raw, &raw mut write_raw, &raw const sa, 0) };
+    if ok == 0 {
+        return Err(PlatformError::io(
+            "创建 Windows 标准输入管道",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    // SAFETY: `write_raw` 为刚刚创建成功的有效操作系统管道写端句柄。
+    let write_file = unsafe { File::from_raw_handle(write_raw) };
+    let read_handle = OwnedWindowsHandle::from_raw(read_raw).ok_or_else(|| {
+        PlatformError::ProcessSpawnFailed {
+            reason: "Windows 标准输入管道读端句柄无效".to_owned(),
+        }
+    })?;
+    // SAFETY: 显式标记读端句柄可继承，配合 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 白名单使用。
+    let inh_ok = unsafe {
+        SetHandleInformation(read_handle.raw(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+    };
+    if inh_ok == 0 {
+        return Err(PlatformError::io(
+            "设置 Windows 标准输入管道读端继承标志",
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok((read_handle, write_file))
+}
+
+#[cfg(windows)]
 struct WindowsStdioSetup {
     stdin: windows_sys::Win32::Foundation::HANDLE,
     stdout: windows_sys::Win32::Foundation::HANDLE,
     stderr: windows_sys::Win32::Foundation::HANDLE,
+    stdin_write: Option<File>,
     stdout_read: Option<File>,
     stderr_read: Option<File>,
     whitelist: Vec<windows_sys::Win32::Foundation::HANDLE>,
@@ -782,13 +824,23 @@ fn resolve_single_stdio_handle(
             Ok((inherited_raw, None))
         }
         ProcessStdio::Piped => {
-            let (read_file, write_handle) = create_windows_inheritable_pipe()?;
-            let raw = write_handle.raw();
-            temp_handles.push(write_handle);
-            if !whitelist.contains(&raw) {
-                whitelist.push(raw);
+            if is_write {
+                let (read_file, write_handle) = create_windows_inheritable_pipe()?;
+                let raw = write_handle.raw();
+                temp_handles.push(write_handle);
+                if !whitelist.contains(&raw) {
+                    whitelist.push(raw);
+                }
+                Ok((raw, Some(read_file)))
+            } else {
+                let (read_handle, write_file) = create_windows_inheritable_stdin_pipe()?;
+                let raw = read_handle.raw();
+                temp_handles.push(read_handle);
+                if !whitelist.contains(&raw) {
+                    whitelist.push(raw);
+                }
+                Ok((raw, Some(write_file)))
             }
-            Ok((raw, Some(read_file)))
         }
     }
 }
@@ -801,7 +853,7 @@ fn prepare_windows_stdio(spec: &ManagedProcessSpec) -> Result<WindowsStdioSetup,
     let mut temp_handles = Vec::new();
     let mut whitelist = Vec::new();
 
-    let (stdin, _) = resolve_single_stdio_handle(
+    let (stdin, stdin_write) = resolve_single_stdio_handle(
         spec.stdin,
         false,
         std::io::stdin().as_raw_handle() as HANDLE,
@@ -827,6 +879,7 @@ fn prepare_windows_stdio(spec: &ManagedProcessSpec) -> Result<WindowsStdioSetup,
         stdin,
         stdout,
         stderr,
+        stdin_write,
         stdout_read,
         stderr_read,
         whitelist,
@@ -997,6 +1050,7 @@ fn spawn_platform_process(
             &raw mut pi,
         )
     };
+    let stdin_write = stdio.stdin_write.take();
     let stdout_read = stdio.stdout_read.take();
     let stderr_read = stdio.stderr_read.take();
     drop(attr_guard);
@@ -1055,6 +1109,7 @@ fn spawn_platform_process(
             job: job_arc,
             process: Some(proc_handle),
         },
+        stdin: stdin_write,
         stdout: stdout_read,
         stderr: stderr_read,
     })
@@ -1360,6 +1415,11 @@ fn spawn_platform_process(
     let token = registry.allocate_token();
     registry.register_pgid(token, process_group_id);
 
+    let stdin_file = child.stdin.take().map(|inn| {
+        use std::os::unix::io::IntoRawFd;
+        // SAFETY: `IntoRawFd` 移交标准输入管道写端唯一所有权给 `File`（Unix `std::process::Command` 默认已置 `FD_CLOEXEC`）。
+        unsafe { File::from_raw_fd(inn.into_raw_fd()) }
+    });
     let stdout_file = child.stdout.take().map(|out| {
         use std::os::unix::io::IntoRawFd;
         // SAFETY: `IntoRawFd` 移交管道读端唯一所有权给 `File`。
@@ -1381,6 +1441,7 @@ fn spawn_platform_process(
             child: Some(child),
             liveness_read: Some(liveness_read),
         },
+        stdin: stdin_file,
         stdout: stdout_file,
         stderr: stderr_file,
     })
@@ -1446,6 +1507,20 @@ mod tests {
             }
             "grandchild_sleep" => {
                 std::thread::sleep(Duration::from_secs(30));
+                std::process::exit(0);
+            }
+            "stdin_echo_until_eof" => {
+                use std::io::{BufRead, Write};
+                let stdin = std::io::stdin();
+                let mut stdout = std::io::stdout();
+                for line in stdin.lock().lines() {
+                    let Ok(line) = line else {
+                        std::process::exit(10);
+                    };
+                    if writeln!(stdout, "echo:{line}").is_err() || stdout.flush().is_err() {
+                        std::process::exit(11);
+                    }
+                }
                 std::process::exit(0);
             }
             "spawn_grandchild_and_exit_immediately" => {
@@ -1601,6 +1676,8 @@ mod tests {
         spec.args = vec![
             OsString::from("--exact"),
             OsString::from("process::tests::helper_anchor"),
+            OsString::from("--nocapture"),
+            OsString::from("-q"),
         ];
         spec.env_overrides.insert(
             HELPER_MODE_ENV.to_owned(),
@@ -1681,9 +1758,108 @@ mod tests {
         let Some(mut out) = spawned.stdout.take() else {
             unreachable!("Piped 模式必须返回 stdout 读端");
         };
-        let mut text = String::new();
-        assert!(out.read_to_string(&mut text).is_ok());
+        let mut out_file_text = String::new();
+        assert!(out.read_to_string(&mut out_file_text).is_ok());
+        assert!(spawned.stdin.is_none());
         assert!(spawned.group.wait_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn pipes_stdin_bidirectional_and_delivers_eof_on_drop() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取测试可执行路径");
+        };
+        let mut spec = ManagedProcessSpec::new(exe);
+        spec.args = vec![
+            OsString::from("--exact"),
+            OsString::from("process::tests::helper_anchor"),
+            OsString::from("--nocapture"),
+            OsString::from("-q"),
+        ];
+        spec.stdin = ProcessStdio::Piped;
+        spec.stdout = ProcessStdio::Piped;
+        spec.stderr = ProcessStdio::Piped;
+        spec.env_overrides.insert(
+            HELPER_MODE_ENV.to_owned(),
+            "stdin_echo_until_eof".to_owned(),
+        );
+
+        let registry = ManagedProcessRegistry::new();
+        let Ok(mut spawned) = registry.spawn_captured(&spec) else {
+            unreachable!("以 stdin/stdout/stderr Piped 模式拉起受管进程失败");
+        };
+        let Some(mut stdin) = spawned.stdin.take() else {
+            unreachable!("stdin Piped 模式必须返回写端 File");
+        };
+        let Some(stdout) = spawned.stdout.take() else {
+            unreachable!("stdout Piped 模式必须返回读端 File");
+        };
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::{
+                GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+            };
+            let mut flags = 0_u32;
+            // SAFETY: `stdin` 为当前进程持有的有效管道写端句柄。
+            let ok =
+                unsafe { GetHandleInformation(stdin.as_raw_handle() as HANDLE, &raw mut flags) };
+            assert_ne!(ok, 0, "查询父侧 stdin 写端句柄属性必须成功");
+            assert_eq!(
+                flags & HANDLE_FLAG_INHERIT,
+                0,
+                "父侧 stdin 写端绝不能标记 HANDLE_FLAG_INHERIT"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: `stdin` 为当前进程持有的有效管道写端描述符。
+            let flags = unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0, "查询父侧 stdin 写端 FD 标志必须成功");
+            assert_ne!(
+                flags & libc::FD_CLOEXEC,
+                0,
+                "父侧 stdin 写端必须带有 FD_CLOEXEC"
+            );
+        }
+
+        assert!(writeln!(stdin, "ping-1").is_ok());
+        assert!(writeln!(stdin, "ping-2").is_ok());
+        assert!(stdin.flush().is_ok());
+
+        let mut reader = BufReader::new(stdout);
+        let mut echoed = Vec::new();
+        while echoed.len() < 2 {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).unwrap_or(0);
+            assert!(
+                n > 0,
+                "在收到全部回显前 stdout 意外 EOF，已收到：{echoed:?}"
+            );
+            let trimmed = line.trim_end();
+            if trimmed.starts_with("echo:") {
+                echoed.push(trimmed.to_owned());
+            }
+        }
+        assert_eq!(echoed, vec!["echo:ping-1", "echo:ping-2"]);
+
+        // 显式关闭父侧写端：子进程必须立即读到 EOF 并正常退出。
+        drop(stdin);
+        let start = Instant::now();
+        let wait = spawned.group.wait_timeout(Duration::from_secs(3));
+        assert!(
+            matches!(wait, Ok(Some(0))),
+            "关闭 stdin 写端后子进程必须在收到 EOF 后正常退出，实际：{wait:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "EOF 投递等待耗时过长：{:?}",
+            start.elapsed()
+        );
     }
 
     #[cfg(unix)]
@@ -1700,6 +1876,8 @@ mod tests {
         spec.args = vec![
             OsString::from("--exact"),
             OsString::from("process::tests::helper_anchor"),
+            OsString::from("--nocapture"),
+            OsString::from("-q"),
         ];
         spec.env_overrides.insert(
             HELPER_MODE_ENV.to_owned(),
