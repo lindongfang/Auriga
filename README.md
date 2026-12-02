@@ -6,10 +6,10 @@ Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client
 
 ## 当前状态
 
-`main` 分支已完成 **Stage 0 工作区初始骨架与三平台架构规范基线**：
+`main` 分支已完成 **Stage 0 工作区初始骨架、三平台架构规范基线**，当前功能分支进一步完成 **M1-1 三平台系统原语、统一协议帧契约与供应链门禁**：
 
-- **Rust 工作区（当前 6 Crates，目标 7 Crates；目录 `crates/<短名>`，包名 `auriga-*`）**：已建立 `auriga-contract`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`（含 `ingress → domain → ports` 单向目录门禁）、`auriga-remote-gateway` 与 `auriga-host`（含 `auri` 管理与应急 CLI 入口），具备 `cargo metadata` 全工作区单向依赖门禁、`TrustGate` 唯一准入与 `pub(in crate::domain::trust)` 能力令牌及连接授权编译期防伪造边界（`compile_fail` 守护）、`SessionEventSequencer` 定序器与 `IndexedStreamCoalescer` 流合并器，以及 `ts-rs` 契约漂移门禁；`crates/platform`（`auriga-platform`）、真实传输与双轨 SQLite 存储按路线图在后续里程碑落地。
-- **前端工作区（精简 2 Packages，包名 `@auriga/*`）**：已建立纯协议内核 `@auriga/contract-client`（[clients/packages/contract-client](clients/packages/contract-client/package.json)，`ES2023` 零 DOM / Tauri 绑定）与桌面工作台 `@auriga/desktop-workbench`（[clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json)，内部单向分层门禁）类型骨架；SolidJS 视图与 Tauri 窗口集成随 Milestone 3 落地。
+- **Rust 工作区（7 Crates；目录 `crates/<短名>`，包名 `auriga-*`）**：已建立并收紧 `auriga-platform`（Windows / macOS / Linux 三平台目录与云同步排除、非特权校验、非阻塞目录锁、无 Shell 受管进程组拉起与回收、登录环境有界采样、短路径本机 Owner 通道与受管进程树拦截）、`auriga-contract`（`ClientFrame`/`ServerFrame` 顶层判别联合、256 KiB 硬上限长度前缀同步编解码、首批 6 类强类型指令、安全枚举 `Unknown` 失败关闭与 v1 线上样本回归）、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`（含 `ingress → domain → ports` 单向目录门禁）、`auriga-remote-gateway` 与 `auriga-host`（含 `auri` 管理与应急 CLI 入口），具备 `cargo metadata` 全工作区单向依赖与传递依赖禁令门禁、根目录 [deny.toml](deny.toml) 与 CI `cargo-deny` 合规门禁、`TrustGate` 唯一准入与 `pub(in crate::domain::trust)` 能力令牌防伪造边界（`compile_fail` 守护），以及 `ts-rs` 契约漂移门禁；真实传输、双轨 SQLite 存储与无头守护进程按路线图在后续里程碑落地。
+- **前端工作区（精简 2 Packages，包名 `@auriga/*`）**：已建立纯协议内核 `@auriga/contract-client`（[clients/packages/contract-client](clients/packages/contract-client/package.json)，`ES2023` 零 DOM / Tauri 绑定，含强类型 `SessionTransportPort` 与 `tests/tsconfig.json` 双向类型断言校验）与桌面工作台 `@auriga/desktop-workbench`（[clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json)，内部单向分层门禁）类型骨架；SolidJS 视图与 Tauri 窗口集成随 Milestone 3 落地。
 - **演进排期**：上一代单平台实现封存于 `v2` 分支；后续按 [演进路线图](docs/roadmap.md) 的纵向切片里程碑（Milestone 1 为三平台无头宿主单会话端到端闭环），经标准 OpenSpec 流程逐步实现并独立验收归档至 `openspec/specs/`。
 
 ## 开始参与
@@ -55,7 +55,8 @@ cargo run -p auriga-host --bin auri -- --version
 
 | 位置 | 用途 |
 |---|---|
-| [Cargo.toml](Cargo.toml) / `crates/` | Rust 工作区（目录 `crates/<短名>`，包名 `auriga-*`；当前 6 Crates 骨架，目标 7 Crates）：契约真源、ACP 驱动、展示快照库、核心控制面、免配证书纯协议远程网关及 `auriga-host`（含 `auri` 管理与应急 CLI） |
+| [Cargo.toml](Cargo.toml) / `crates/` | Rust 工作区（目录 `crates/<短名>`，包名 `auriga-*`；7 Crates）：契约真源、三平台系统原语、ACP 驱动、展示快照库、核心控制面、免配证书纯协议远程网关及 `auriga-host`（含 `auri` 管理与应急 CLI） |
+| [deny.toml](deny.toml) | Rust 供应链安全漏洞、宽松许可证白名单、多版本冲突与官方 crates.io 来源门禁策略 |
 | [clients/](clients/package.json) | 桌面前端两包工作区：纯协议传输内核 `@auriga/contract-client` 与桌面工作台 `@auriga/desktop-workbench`（当前为类型与边界骨架） |
 | `docs/architecture/` | 项目架构与模块职责：[总体系统架构](docs/architecture/overview.md)、[后端模块职责](docs/architecture/modules.md)、[前端架构](docs/architecture/frontend.md)、[平台与生命周期](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[安全与威胁模型](docs/architecture/security.md)、[运行与质量基线](docs/architecture/operations.md) 与 [架构决策记录](docs/architecture/decisions.md) |
 | `docs/governance/` | 研发复盘与审查治理：[强制硬规则](docs/governance/hard-rules.md) 与 [踩坑观察池](docs/governance/pitfalls.md) |
