@@ -8,7 +8,9 @@ use contract::{
     TimelineGeneration,
 };
 
-use crate::trust::{ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken};
+use crate::trust::{
+    ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken, SessionWriteToken,
+};
 
 /// 单条 `CursorStream` 慢连接待发缓冲区的默认字节硬上限（4 MiB）。
 pub const DEFAULT_MAX_STREAM_BUFFER_BYTES: usize = 4 * 1024 * 1024;
@@ -17,6 +19,7 @@ pub const DEFAULT_MAX_STREAM_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 enum GrantInner {
     LocalOwner {
         read: ClientReadToken,
+        write: SessionWriteToken,
         owner: LocalOwnerToken,
         admin: LocalAdminToken,
     },
@@ -26,6 +29,7 @@ enum GrantInner {
     RemoteClient {
         device_id: Box<str>,
         read: ClientReadToken,
+        write: SessionWriteToken,
     },
     RemoteNotifier {
         device_id: Box<str>,
@@ -36,11 +40,11 @@ enum GrantInner {
 /// 单个已建立连接在共享通信入口内持有的不可伪造权限凭证（闭合枚举隔离）。
 ///
 /// 只能由 [`crate::trust::TrustGate`] 在准入核验成功后构造：
-/// - `LocalOwner`：桌面工作台完整权限，持有会话读令牌、本机 Owner 令牌与本机管理令牌；
+/// - `LocalOwner`：桌面工作台完整权限，持有会话读写令牌、本机 Owner 令牌与本机管理令牌；
 /// - `LocalAdmin`：CLI 等本机管理与应急权限（见 ADR-0004），仅持有本机管理令牌
-///   （结构上**物理不含 `ClientReadToken` 与 `LocalOwnerToken`**，无法读写会话或执行会话审批）；
-/// - `RemoteClient`：持有绑定设备标识的会话读令牌（`owner_token()` 与 `admin_token()` 恒为 `None`）；
-/// - `RemoteNotifier`：仅持有中继作用域提醒监听令牌（结构上**物理不含 `ClientReadToken`、`LocalOwnerToken` 与 `LocalAdminToken`**）。
+///   （结构上**物理不含 `ClientReadToken`、`SessionWriteToken` 与 `LocalOwnerToken`**，无法读写会话或执行会话审批）；
+/// - `RemoteClient`：持有绑定设备标识的会话读写令牌（`owner_token()` 与 `admin_token()` 恒为 `None`）；
+/// - `RemoteNotifier`：仅持有中继作用域提醒监听令牌（结构上**物理不含 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken` 与 `LocalAdminToken`**）。
 #[derive(Debug)]
 pub struct ConnectionGrant {
     inner: GrantInner,
@@ -49,11 +53,17 @@ pub struct ConnectionGrant {
 impl ConnectionGrant {
     pub(crate) const fn local_owner(
         read: ClientReadToken,
+        write: SessionWriteToken,
         owner: LocalOwnerToken,
         admin: LocalAdminToken,
     ) -> Self {
         Self {
-            inner: GrantInner::LocalOwner { read, owner, admin },
+            inner: GrantInner::LocalOwner {
+                read,
+                write,
+                owner,
+                admin,
+            },
         }
     }
 
@@ -63,9 +73,17 @@ impl ConnectionGrant {
         }
     }
 
-    pub(crate) const fn remote_client(device_id: Box<str>, read: ClientReadToken) -> Self {
+    pub(crate) const fn remote_client(
+        device_id: Box<str>,
+        read: ClientReadToken,
+        write: SessionWriteToken,
+    ) -> Self {
         Self {
-            inner: GrantInner::RemoteClient { device_id, read },
+            inner: GrantInner::RemoteClient {
+                device_id,
+                read,
+                write,
+            },
         }
     }
 
@@ -127,6 +145,17 @@ impl ConnectionGrant {
         match &self.inner {
             GrantInner::LocalOwner { read, .. } | GrantInner::RemoteClient { read, .. } => {
                 Some(read)
+            }
+            GrantInner::LocalAdmin { .. } | GrantInner::RemoteNotifier { .. } => None,
+        }
+    }
+
+    /// 借用连接持有的已核验会话写与审批凭证（`LocalAdmin` 与 `RemoteNotifier` 恒返回 `None`）。
+    #[must_use]
+    pub const fn write_token(&self) -> Option<&SessionWriteToken> {
+        match &self.inner {
+            GrantInner::LocalOwner { write, .. } | GrantInner::RemoteClient { write, .. } => {
+                Some(write)
             }
             GrantInner::LocalAdmin { .. } | GrantInner::RemoteNotifier { .. } => None,
         }

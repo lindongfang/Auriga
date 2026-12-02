@@ -1,7 +1,7 @@
 use super::*;
 use contract::{
-    AccessScope, ClientKind, ContractErrorCategory, ControlEpoch, DeltaMergeMode, DeviceAssertion,
-    HelloFrame, MAX_SAFE_TIMELINE_SEQ, RemotePeerRole, TimelineGeneration,
+    AccessScope, ClientKind, ContractErrorCategory, DeltaMergeMode, DeviceAssertion, HelloFrame,
+    MAX_SAFE_TIMELINE_SEQ, RemotePeerRole, TimelineGeneration,
 };
 use snapshot::{SessionDirtyState, SnapshotRecoveryState, SnapshotWatermark};
 
@@ -45,9 +45,9 @@ fn assertion(device_id: &str, jws: &str) -> DeviceAssertion {
 fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind() {
     let gate = trust::TrustGate::new(0xA1, owner(), Box::new(FixedJwsVerifier));
     assert_eq!(gate.host_boot_id(), 0xA1);
-    let epoch = ControlEpoch::new(0xA1, 7);
-    let (_test_read, write_tok) = trust::mint_verified_tokens_for_test(3, epoch);
-    assert_eq!(write_tok.control_epoch(), epoch);
+    let (test_read, write_tok) = trust::mint_verified_tokens_for_test(3);
+    assert_eq!(test_read.auth_generation(), 3);
+    assert_eq!(write_tok.auth_generation(), 3);
 
     let desktop = HelloFrame::current(ClientKind::DesktopWorkbench);
     let Ok(in_process) = gate.admit_local(&desktop, &trust::LocalPeerEvidence::InProcessChannel)
@@ -56,6 +56,7 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     };
     assert_eq!(in_process.access_scope(), AccessScope::LocalOwner);
     assert!(in_process.read_token().is_some());
+    assert!(in_process.write_token().is_some());
     assert!(in_process.owner_token().is_some());
     assert!(in_process.admin_token().is_some());
     assert!(in_process.notifier_token().is_none());
@@ -71,7 +72,7 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     );
 
     // 本机 Owner 通道在 Milestone 3 对端桌面程序核验落地前一律授予 LocalAdmin：
-    // 持有管理令牌，但结构上物理不含会话读令牌与 LocalOwner 令牌（ADR-0004、ADR-0005）。
+    // 持有管理令牌，但结构上物理不含会话读写令牌与 LocalOwner 令牌（ADR-0004、ADR-0005）。
     let same_user = trust::LocalPeerEvidence::OsPeerCredential(owner());
     let Ok(cli_grant) = gate.admit_local(&cli, &same_user) else {
         unreachable!("所有者本机 CLI 必须获准 LocalAdmin");
@@ -79,6 +80,7 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     assert_eq!(cli_grant.access_scope(), AccessScope::LocalAdmin);
     assert!(cli_grant.admin_token().is_some());
     assert!(cli_grant.read_token().is_none());
+    assert!(cli_grant.write_token().is_none());
     assert!(cli_grant.owner_token().is_none());
     assert!(cli_grant.notifier_token().is_none());
     assert!(gate.is_grant_current(&cli_grant));
@@ -100,18 +102,17 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     assert!(trust::OsUserId::new("  ").is_none());
 
     let policy = session_hub::SessionResourcePolicy::default();
-    assert_eq!(policy.max_active_sessions, 50);
+    assert_eq!(policy.idle_reclaim_seconds, 3600);
     assert_eq!(
         session_hub::SessionResourcePolicy {
-            max_active_sessions: 0,
-            idle_reclaim_seconds: 10,
+            idle_reclaim_seconds: 0,
             max_queued_inputs_per_session: 0,
         }
         .sanitized()
-        .max_active_sessions,
+        .max_queued_inputs_per_session,
         1
     );
-    const { assert!(ops::BACKUP_EXCLUDES_TRANSCRIPT_CACHE) };
+    const { assert!(ops::BACKUP_EXCLUDES_TRANSCRIPT_DB) };
 }
 
 /// 创建已由本机管理端配对 `phone`（协同客户端）与 `relay`（推送中继）的信任闸门。
@@ -173,6 +174,8 @@ fn trust_gate_derives_remote_scope_from_paired_registry_not_from_hello_claim() {
     assert_eq!(client_grant.access_scope(), AccessScope::RemoteClient);
     assert_eq!(client_grant.remote_role(), Some(RemotePeerRole::Client));
     assert_eq!(client_grant.device_id(), Some("phone"));
+    assert!(client_grant.read_token().is_some());
+    assert!(client_grant.write_token().is_some());
     assert!(client_grant.owner_token().is_none());
     assert!(client_grant.admin_token().is_none());
     assert!(client_grant.notifier_token().is_none());
@@ -182,8 +185,9 @@ fn trust_gate_derives_remote_scope_from_paired_registry_not_from_hello_claim() {
         unreachable!("已配对推送中继必须获准");
     };
     assert_eq!(notifier_grant.access_scope(), AccessScope::RemoteNotifier);
-    // RemoteNotifier 在结构上物理无 ClientReadToken 与 LocalOwnerToken。
+    // RemoteNotifier 在结构上物理无会话读写令牌与 LocalOwnerToken。
     assert!(notifier_grant.read_token().is_none());
+    assert!(notifier_grant.write_token().is_none());
     assert!(notifier_grant.owner_token().is_none());
     assert!(notifier_grant.admin_token().is_none());
     assert_eq!(

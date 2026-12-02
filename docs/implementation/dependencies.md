@@ -16,7 +16,7 @@
 
 | 依赖 | 使用范围 | 许可证 | 用途与边界 |
 |---|---|---|---|
-| `serde`（启用 `derive`、`std`，关闭默认特性） | `contract` 运行时依赖 | MIT OR Apache-2.0 | 定义跨端协议的唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`、`controlEpoch` 不透明字符串）；`TimelineEventStamp` 反序列化时重新执行安全整数与锚点顺序校验。 |
+| `serde`（启用 `derive`、`std`，关闭默认特性） | `contract` 运行时依赖 | MIT OR Apache-2.0 | 定义跨端协议的唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`、时间线代际不透明字符串）；`TimelineEventStamp` 反序列化时重新执行安全整数与锚点顺序校验。 |
 | `serde_json` | `contract` 仅开发期（`dev-dependencies`） | MIT OR Apache-2.0 | 线上格式往返与越界拒绝单元测试，不进入产品构建。 |
 | `ts-rs`（仅启用 `serde-compat`） | `contract` 仅开发期（`dev-dependencies`，派生宏以 `cfg_attr(test, ...)` 挂载） | MIT | `cargo test` 时从 `contract` 渲染 [contract.ts](../../clients/packages/contract-client/src/generated/contract.ts) 并逐字比对，作为 Rust/TS 契约漂移门禁；64 位整数统一映射为 JS `number`（序号已在源头收紧到 `2^53 - 1`）。选用理由：原预设的 `specta` 2.x 截至准入时仍为预发布版本，`ts-rs` 为稳定版且不进入产品依赖图。 |
 
@@ -41,4 +41,4 @@
 1. **三平台节点私钥保管与无头降级约束**：节点私钥在 Windows 使用当前用户范围 DPAPI（`CRYPTPROTECT_UI_FORBIDDEN`，严禁 `CRYPTPROTECT_LOCAL_MACHINE`），在 macOS 使用 Keychain，在 Linux 使用 Secret Service；当 Linux 无头环境不存在系统密钥环时**默认拒绝启动**，仅允许显式指定权限为 `0600` 且属主为当前用户的密钥文件时放行，并在节点运行状态中明确标记降级保护。
 2. **短路径本机 Owner 通道、非阻塞选主与对端身份核验**：宿主启动第一步执行非阻塞 `try_lock_exclusive()`，仅在内核确认锁被占时经有界退避窗口附着本机通道；Windows Named Pipe 强制核验对端当前用户 SID；macOS Unix Domain Socket 置于当前用户专属 `0700` 短临时目录（规避内核 `sun_path` **104 字节**上限，校验目录属主与非符号链接，并在数据目录锁文件中记录实际地址）并核验 `LOCAL_PEERCRED` / `getpeereid`；Linux Unix Domain Socket 置于 `$XDG_RUNTIME_DIR/auriga/` 并核验 `SO_PEERCRED`。
 3. **无 Shell 拉起与标准轻量进程组回收守卫**：外部 Harness 严禁经 Shell 字符串拼接拉起，句柄继承仅限显式 `stdio` 白名单；Windows 挂起绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 作业对象，macOS 与 Linux 启动时绑定标准 Unix 独立进程组（`process_group(0)`，Linux 额外设置 `PR_SET_PDEATHSIG(SIGTERM)`），关闭时先走 ACP 协议优雅停止，超时按作业对象或 `-pgid`（`SIGTERM` → `SIGKILL`）回收受管进程组（Unix 严禁在完成 `-pgid` 信号与组排空前 `wait` 释放根子进程句柄，彻底阻断 PGID 复用误杀）。
-4. **应用数据与缓存目录分置、确定性停机与会话级崩溃缺口隔离**：`control.db` 置于系统应用数据目录，`transcript.db` 与 `Blob` 缓存置于系统标准缓存目录（macOS 标记 `NSURLIsExcludedFromBackupKey`）；宿主启动标识（用于 `controlEpoch` 与时间线代际）必须取自操作系统随机源；数据库关闭请求与后台工作线程物理 `join` 分离跟踪，`transcript.db` 维护会话级 `active_dirty_sessions` 活跃脏表并在工作线程正常排空后清空，宿主在确认全部数据库线程退出前不得释放目录文件锁。
+4. **本地应用数据目录双库分置、确定性停机与会话级崩溃缺口隔离**：`control.db`、`transcript.db` 与 `Blob` 存储统一置于宿主本地系统应用数据目录（两库独立文件与独立写线程隔离，`transcript.db` 与 `blobs/` 在 macOS 标记 `NSURLIsExcludedFromBackupKey` 排除系统云同步）；宿主启动标识（用于时间线代际）必须取自操作系统随机源；数据库关闭请求与后台工作线程物理 `join` 分离跟踪，`transcript.db` 维护会话级 `active_dirty_sessions` 活跃脏表并在工作线程正常排空后清空，宿主在确认全部数据库线程退出前不得释放目录文件锁。

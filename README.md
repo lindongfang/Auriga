@@ -1,8 +1,8 @@
 # Auriga
 
-**Auriga**（CLI 命令：`auri`）是面向个人使用的跨平台（**Windows、macOS、Linux**）单节点 Harness 控制面平台，围绕用户控制的本机节点统一管理会话、执行、单会话写控制权、严格权限审批、结构化历史展示快照、审计与一致性备份。
+**Auriga**（CLI 命令：`auri`）是面向个人使用的跨平台（**Windows、macOS、Linux**）单节点 Harness 控制面平台，围绕用户控制的宿主节点统一管理会话调度、多端无缝协同、严格权限审批、永久保留的结构化历史展示快照、审计与一致性备份。
 
-Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client Protocol）是 Auriga 与这些程序交互的标准协议，重点支持 Codex 与 Pi。系统采用 **跨平台单一 Rust 原生宿主 + 单一响应式共享通信入口 + Tauri v2 桌面工作台（SolidJS + TypeScript，支持进程内宿主与本机附着双模式，并可作为远程客户端同时连接多个节点）+ 免配证书热插拔纯协议远程网关** 架构（移动端 App 与推送服务在独立外部项目通过公开客户端协议接入，本仓库不内置网页伴侣端）：
+Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client Protocol）是 Auriga 与这些程序交互的标准协议，重点支持 Codex 与 Pi。系统采用 **跨平台单一 Rust 原生宿主 + 单一响应式共享通信入口 + Tauri v2 桌面工作台（SolidJS + TypeScript，优先附着本地独立守护进程，并可作为纯内存流式远程客户端同时连接多个节点）+ 免配证书热插拔纯协议远程网关** 架构（移动端 App 与推送服务在独立外部项目通过公开客户端协议接入，本仓库不内置网页伴侣端）：
 
 - **系统总体架构与专题导航**：[Auriga 总体系统架构](docs/architecture/overview.md)（含 [平台原语](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[威胁模型](docs/architecture/threat-model.md) 与 [运行与质量约定](docs/architecture/operations-and-quality.md)）
 - **桌面前端两包架构与跨 WebView 样式防线**：[桌面前端与跨平台样式架构](docs/architecture/frontend-and-styling.md)

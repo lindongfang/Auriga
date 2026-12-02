@@ -17,12 +17,6 @@ export const BLOB_URI_SCHEME = "auriga-blob" as const;
 export const BLOB_HTTP_PREFIX = "/api/access/v1/blobs" as const;
 
 /**
- * 单主会话写控制代际（`controlEpoch`）的线上不透明令牌。
- * 客户端只能原样回传与做相等比较，不得解析、排序或比较大小。
- */
-export type ControlEpochToken = string & { readonly __brand: "ControlEpochToken" };
-
-/**
  * 会话时间线代际（`generation`）的线上不透明令牌。
  * 客户端续接时只判断是否与本地游标代际相等，不得解析、排序或比较大小。
  */
@@ -69,7 +63,7 @@ export type AttentionUrgency = "alert" | "silent";
 /**
  * 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
  */
-export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "control_epoch_mismatch" | "invalid_request" | "capacity_exhausted" | "capability_unsupported" | "internal_unavailable";
+export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable";
 
 /**
  * 连接首帧强制执行的协议版本与客户端身份能力握手帧。
@@ -217,10 +211,6 @@ requestId: string,
  * 指令名称（随首批会话与宿主管控指令落地收敛为强类型判别联合，见 ADR-0008）。
  */
 action: string,
-/**
- * 会话写指令必须携带的写控制代际令牌（只做相等比较）。
- */
-controlEpoch?: ControlEpochToken,
 /**
  * 指令载荷。
  */

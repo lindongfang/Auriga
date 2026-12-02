@@ -1,4 +1,4 @@
-//! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、容量治理、共享队列与严格审批边界。
+//! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、空闲进程卸载策略、共享队列与严格审批边界。
 
 use std::collections::HashMap;
 use std::fmt;
@@ -9,46 +9,39 @@ use contract::{MAX_SAFE_TIMELINE_SEQ, TimelineEventStamp, TimelineGeneration};
 
 use crate::snapshot::{SessionDirtyState, SnapshotRecoveryState, SnapshotWatermark};
 
-/// 默认活跃加载主会话名额上限（子 Agent 会话共驻所属主会话 `SessionActor`，不单独占用名额）。
-pub const DEFAULT_MAX_ACTIVE_SESSIONS: usize = 50;
-
-/// 可安全释放主会话的默认无活动自动回收阈值（30 分钟）。
-pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 30 * 60;
+/// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（1 小时，`0` 表示关闭自动空闲卸载）。
+pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 60 * 60;
 
 /// 单个主会话共享输入队列的默认最大等待槽位数。
 pub const MAX_QUEUED_INPUTS_PER_SESSION: usize = 3;
 
-/// 由宿主配置文件解析并注入控制面监督者的会话资源治理策略。
+/// 由宿主配置文件解析并注入控制面监督者的会话运行期策略（见 ADR-0017）。
+///
+/// 不设置活跃会话数量上限：查看历史只读本地 `transcript.db` 不拉起底层进程；
+/// 人工交互会话按 [`Self::idle_reclaim_seconds`] 静默卸载空闲进程与内存 `SessionActor`
+/// （后续自动派发任务在调度器出口以异步信号量限制并发活跃 `Run` 数，且跑完即刻卸载进程）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionResourcePolicy {
-    /// 同时处于活跃加载态的根主会话上限（至少为 1）。
-    pub max_active_sessions: usize,
-    /// 空闲主会话自动回收阈值（秒）。
+    /// 人工交互主会话连续无活动自动卸载阈值（秒，`0` 表示不自动卸载）。
     pub idle_reclaim_seconds: u64,
     /// 单个活跃主会话允许排队的待发送输入槽位数（至少为 1）。
     pub max_queued_inputs_per_session: usize,
 }
 
 impl SessionResourcePolicy {
-    /// 返回架构规格定义的标准默认资源治理策略。
+    /// 返回架构规格定义的标准默认会话运行期策略。
     #[must_use]
     pub const fn standard() -> Self {
         Self {
-            max_active_sessions: DEFAULT_MAX_ACTIVE_SESSIONS,
             idle_reclaim_seconds: DEFAULT_IDLE_RECLAIM_SECONDS,
             max_queued_inputs_per_session: MAX_QUEUED_INPUTS_PER_SESSION,
         }
     }
 
-    /// 归一化配置值，确保名额与队列容量至少为 1。
+    /// 归一化配置值，确保输入队列容量至少为 1。
     #[must_use]
     pub const fn sanitized(self) -> Self {
         Self {
-            max_active_sessions: if self.max_active_sessions == 0 {
-                1
-            } else {
-                self.max_active_sessions
-            },
             idle_reclaim_seconds: self.idle_reclaim_seconds,
             max_queued_inputs_per_session: if self.max_queued_inputs_per_session == 0 {
                 1

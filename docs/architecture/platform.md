@@ -8,23 +8,23 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 | 平台能力 | Windows | macOS | Linux |
 |---|---|---|---|
-| **应用数据与缓存目录分置** | `%LOCALAPPDATA%`（`control.db`）与 `Cache` 子目录（`transcript.db`） | `~/Library/Application Support`（`control.db`）与 `~/Library/Caches`（`transcript.db`，标记 `NSURLIsExcludedFromBackupKey`） | `$XDG_DATA_HOME`（`control.db`）与 `$XDG_CACHE_HOME`（`transcript.db`） |
+| **宿主本地应用数据目录（双库物理分置）** | `%LOCALAPPDATA%\Auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`，排除漫游配置） | `~/Library/Application Support/Auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`；`transcript.db` 与 `blobs/` 标记 `NSURLIsExcludedFromBackupKey` 排除系统云同步） | `$XDG_DATA_HOME/auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`） |
 | **节点与设备密钥保管** | DPAPI（当前用户范围，`CRYPTPROTECT_UI_FORBIDDEN`；优先 TPM / CNG 不可导出密钥） | Keychain（优先 Secure Enclave 不可导出密钥） | Secret Service（无桌面密钥环环境**默认拒绝启动**；仅显式指定权限为 `0600` 且属主为当前用户的密钥文件时降级放行，并在节点状态与界面明确标记降级保护） |
 | **本机 Owner 通道与短路径约束** | Named Pipe + 当前用户 SID 精确校验 + `GetNamedPipeClientProcessId` 对端进程核验 | 用户专属 `0700` 短临时目录 Unix Domain Socket（规避 `sun_path` **104 字节**内核上限，锁文件记录实际地址）+ `LOCAL_PEERCRED` / `getpeereid` 与 `LOCAL_PEERPID` 核验 | `$XDG_RUNTIME_DIR/auriga/` 短路径 Unix Domain Socket（规避 108 字节上限）+ `SO_PEERCRED`（uid + pid）核验 |
 | **数据目录独占锁** | 操作系统文件独占锁（`LockFileEx`） | `flock` 文件独占锁 | `flock` 文件独占锁 |
 | **受管子进程回收** | `CREATE_SUSPENDED` 绑定 `KILL_ON_JOB_CLOSE` 作业对象（兼作 `IsProcessInJob` 进程树身份核对） | 标准 Unix 独立进程组（`process_group(0)` + 组长未 `wait` 前 `-pgid` `SIGTERM` → `SIGKILL` + `stdin` EOF） | 标准 Unix 独立进程组（同 macOS，额外挂载 `PR_SET_PDEATHSIG(SIGTERM)` 防宿主强杀孤儿化） |
 
 - 拉起受管 Harness 子进程时严禁经过 Shell 字符串拼接，采用可执行文件绝对路径与句柄白名单直接拉起，并清除指向本机 Owner 通道的环境变量（见 [ADR-0005](decisions.md)）。
-- **工作区路径规范化**：`crates/platform` 统一封装三平台物理路径规范化规则（消除 Windows 盘符大小写与 `\\?\` 扩展长路径前缀差异，解析 macOS `/var` → `/private/var` 等系统级符号链接），确保工作区注册与外部原生会话纳管按同一物理目录准确归组。
+- **登录环境 `PATH` 安全快照采集**：针对 macOS / Linux 下桌面双击启动或服务模式不加载用户 `.zshrc` / `.bashrc` 导致工具链（如 Homebrew、`cargo`、`node`、`pnpm`、`mise`）缺失的问题，`crates/platform` 在宿主启动时（及收到显式环境刷新指令时）以非拼接参数安全调用一次用户登录 Shell（如 `$SHELL -ilc 'env -0'`）采集基础环境快照，拉起 Harness 时仍采用无 Shell 直接 `exec` 注入并支持启动配置按项覆盖（见 [ADR-0017](decisions.md)）。
+- **工作区路径规范化**：`crates/platform` 统一封装三平台物理路径规范化规则（消除 Windows 盘符大小写与 `\\?\` 扩展长路径前缀差异，解析 macOS `/var` → `/private/var` 等系统级符号链接），确保工作区注册与外部原生会话按同一物理目录准确归组。
 
 ## 2. 宿主运行形态与桌面接入模式
 
-桌面端在三平台上统一支持本机宿主、本机附着与纯远程客户端模式，所有连接**共用同一套协议帧编解码**（后端只维护单一协议路径）：
+桌面端在三平台上统一通过同一套协议帧编解码接入宿主（原型验证优先收敛为“单一独立守护进程 + 桌面始终附着”，见 [ADR-0017](decisions.md) 与 [能力地图](capability-map.md)）：
 
-1. **确定性选主与进程内宿主模式（`InProcessHost`）**：启动第一步对 `host.lock` 执行非阻塞 `try_lock_exclusive()`；抢锁成功说明无存活宿主（可安全清理残留短路径 UDS 文件），桌面进程直接暴露本机 Owner 通道并驻留系统托盘。关闭主窗口时调用 `destroy()` 释放 WebView 渲染资源（Linux 无系统托盘桌面环境关闭窗口时，显式提示用户选择“继续后台运行”或“退出节点”）；主动退出节点前若存在活跃 `Run` 或待决审批，必须显式提醒用户确认。
-2. **无头守护模式（`auri daemon start`）**：跳过 Tauri GUI 初始化，以纯命令行宿主执行相同的非阻塞抢锁并暴露一致的本机 Owner 通道；若已有宿主在线则明确报告运行状态而不重复抢锁。该形态支撑无图形界面服务器部署：会话交互由已配对远程客户端（桌面或移动端）完成，本机 CLI 只做管理与应急（见 [ADR-0004](decisions.md)）。
-3. **本机通道附着模式（`AttachedOwnerPipe`）**：当 `try_lock_exclusive()` 返回内核锁冲突（说明有存活宿主持有文件描述符）时，桌面端在有界指数退避窗口（总计 `500ms~1s`，规避守护进程刚抢到锁尚未完成 Socket `listen` 的冷启动竞态）连接本机 Owner 通道，核验对端身份、桌面程序身份与首帧 `Hello` 协议版本后以本机客户端模式附着接入。`auriga-blob` 旁路读取不与控制流混用同一条管道连接，优先由同用户桌面壳凭控制面只读定位元数据直接按 `Range` 只读打开本机缓存文件（Windows 启用 `FILE_SHARE_READ | FILE_SHARE_DELETE` 兼容后台并发淘汰）或走专用短连接旁路，根除大载荷队头阻塞。若附着期间后台宿主意外退出，桌面端**不静默自升格**，而是明确提示原宿主已终止并由用户确认是否启动新本地宿主；若内核锁确认被占且退避重试后通道仍不可达，则明确报错退出，不自动删除锁文件。
-4. **纯远程客户端模式**：只用于连接远程节点的电脑可以跳过 `host.lock` 抢锁：不创建双轨数据库，不暴露本机 Owner 通道，也不拉起 Harness，只经 Rust 侧远程客户端传输连接已配对节点；用户可随时在界面中开启本机节点切换为宿主模式（见 [ADR-0010](decisions.md)）。
+1. **无头守护进程与首选本地宿主形态（`auri daemon`）**：启动第一步对 `host.lock` 执行非阻塞 `try_lock_exclusive()`；抢锁成功说明无存活宿主（可安全清理残留短路径 UDS 文件），暴露本机 Owner 通道。该形态既支撑无图形界面服务器部署（会话交互由已配对远程客户端完成，本机 CLI 只做管理与应急，见 [ADR-0004](decisions.md)），也是桌面端自动拉起并附着的首选本地宿主形态，使桌面界面升级、刷新或退出均不中断后台运行中的 `Run` 与受管子进程。
+2. **本机通道附着模式（`AttachedOwnerPipe`）**：桌面端检测或拉起本地守护进程后，在有界指数退避窗口（总计 `500ms~1s`，规避守护进程刚抢到锁尚未完成 Socket `listen` 的冷启动竞态）连接本机 Owner 通道，核验对端身份、桌面程序身份与首帧 `Hello` 协议版本后以 `LocalOwner` 范围附着接入（若并行验证中某平台桌面程序核验受阻，保留 `InProcessHost` 进程内宿主作为备选回退）。`auriga-blob` 旁路读取不与控制流混用同一条管道连接，优先由同用户桌面壳凭只读定位元数据直接按 `Range` 只读打开宿主本地 `blobs/` 文件（Windows 启用 `FILE_SHARE_READ | FILE_SHARE_DELETE`）或走专用短连接旁路，根除大载荷队头阻塞。若附着期间后台宿主意外退出，桌面端明确提示原宿主已终止并由用户确认是否重新拉起；若内核锁确认被占且退避重试后通道仍不可达，则明确报错退出，不自动删除锁文件。
+3. **纯远程客户端模式**：只用于连接远程节点的电脑跳过本地宿主拉起与 `host.lock` 抢锁：不创建本地 `control.db` / `transcript.db`，不暴露本机 Owner 通道，也不拉起 Harness，只经 Rust 侧远程客户端传输在内存流式连接已配对节点（零本地会话落库）；用户可随时在界面中开启本机节点（见 [ADR-0010](decisions.md)、[ADR-0017](decisions.md)）。
 
 ## 3. 异步运行时、任务所有权与确定性停机
 

@@ -1,8 +1,11 @@
-//! 物理隔离的受管展示快照库（`transcript.db`）与轮次分页引擎边界。
+//! 物理分置的结构化展示快照库（`transcript.db`）与轮次分页引擎边界。
 //!
-//! 本模块独立于核心控制面数据库（`control.db`），存放于操作系统标准缓存目录，
-//! 仅承担首屏快照秒开、流式增量窗口批量合并落盘（Write Coalescing）、`session_subagents` 侧表维护、
-//! 可证明轮次游标切片与大块 `Blob` 引用缓存；读写故障在模块内降级，不阻塞控制面安全裁决。
+//! 本模块独立于核心控制面数据库（`control.db`），统一存放在宿主节点本地应用数据目录（排除操作系统云同步，
+//! 不置于易被系统自动抹除的临时缓存目录），承担首屏快照秒开（查看历史零进程开销）、流式增量窗口批量合并落盘
+//! （Write Coalescing）、`session_subagents` 侧表维护、可证明轮次游标切片与大块 `Blob` 引用存储。
+//!
+//! 用户对话历史时间线默认永久保留，不做按天数或总容量的自动淘汰，仅在用户主动彻底删除会话时硬删对应记录与关联 `Blob`
+//! （启用 SQLite `PRAGMA auto_vacuum = INCREMENTAL` 回收空间）；读写故障在模块内降级，不阻塞控制面安全裁决。
 //!
 //! # 统一事件编号与会话级崩溃缺口隔离
 //!
@@ -17,12 +20,6 @@
 
 pub use contract::TimelineEventStamp;
 
-/// 默认展示快照滑动保留天数（仅随实际写入或发现实质变更的原生同步刷新）。
-pub const DEFAULT_RETENTION_DAYS: u32 = 30;
-
-/// 默认展示快照库总磁盘容量上限（10 GiB）。
-pub const DEFAULT_MAX_STORAGE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-
 /// 默认单页轮次数量。
 pub const DEFAULT_TURNS_PER_PAGE: u16 = 10;
 
@@ -35,41 +32,12 @@ pub enum TurnPageDirection {
     ForwardFromFirst,
 }
 
-/// 展示快照库治理策略配置。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TranscriptRetentionPolicy {
-    /// 滑动保留期（天）。
-    pub retention_days: u32,
-    /// 总磁盘占用上限（字节）。
-    pub max_storage_bytes: u64,
-}
-
-impl TranscriptRetentionPolicy {
-    /// 返回架构规格定义的默认快照保留策略。
-    #[must_use]
-    pub const fn standard() -> Self {
-        Self {
-            retention_days: DEFAULT_RETENTION_DAYS,
-            max_storage_bytes: DEFAULT_MAX_STORAGE_BYTES,
-        }
-    }
-}
-
-impl Default for TranscriptRetentionPolicy {
-    fn default() -> Self {
-        Self::standard()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn default_retention_policy_and_page_size_preserve_invariants() {
-        let policy = TranscriptRetentionPolicy::default();
-        assert_eq!(policy.retention_days, 30);
-        assert_eq!(policy.max_storage_bytes, 10_737_418_240);
+    fn default_turn_page_size_and_directions_preserve_invariants() {
         assert_eq!(DEFAULT_TURNS_PER_PAGE, 10);
         assert_ne!(
             TurnPageDirection::BackwardFromLatest,
