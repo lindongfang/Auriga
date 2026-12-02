@@ -6,7 +6,7 @@
 
 - 执行：主执行者统筹，`coder` 实现并完成子包自测闭环，集成后由独立 `tester` 验收、独立 `reviewer` 检视。
 - 隔离：`tester`/`reviewer` 不继承 `coder` 开发对话；仅在真正并行写入时隔离工作区与 `CARGO_TARGET_DIR`。
-- 门禁：只设两道独立门禁——① 编码前（`node testing/suites/verify-suite.mjs --change <name>` 与 `npm run check:spec` 通过后一次性合审方案与用例）；② 集成交付（本地分支固定单一 Git `commit SHA` 后并行验收与检视）。
+- 门禁：只设两道独立门禁——① 编码前（`node testing/suites/verify-suite.mjs --change <name>` 与 `npm run check:spec` 通过后按绑定 `[Lens-*]` 靶点审阅方案与用例并完成受控两步收敛）；② 集成交付（本地分支固定单一 Git `commit SHA` 后并行验收与靶向收敛检视）。
 
 ## Parallel Assessment
 
@@ -32,12 +32,12 @@
 
 ## Code Review
 
-<!-- 两道独立门禁：① 编码前合审方案与用例；② 集成 commit SHA 交付检视。机械结构交由 node testing/suites/verify-suite.mjs --change <name> 与 npm run check:spec 校验。编码前门禁通过后须将对应行 Status 更新为 passed 并记录规划快照依据（才能启动 coder 编码）。 -->
+<!-- 两道独立门禁：① 编码前靶向审阅方案与用例；② 集成 commit SHA 交付检视。机械结构交由 node testing/suites/verify-suite.mjs --change <name> 与 npm run check:spec 校验。存在有效 blocker/major 问题时须经唯一一次 R2 冷启动收敛审达成闭环后，方可将对应行 Status 更新为 passed（编码前门禁标 passed 后才能启动 coder 编码）。 -->
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| <!-- 编码前门禁 --> | <!-- 独立 reviewer --> | <!-- 需求依据、协议安全边界、测试充分性 --> | <!-- verify-suite.mjs --change <name> 与 npm run check:spec 通过且无阻断问题 --> | <!-- pending / passed / blocked --> | <!-- 规划基线快照或本地审查路径（反引号文本） --> |
-| <!-- 集成交付门禁 --> | <!-- 独立 reviewer --> | <!-- 集成 commit diff、验收代码真实性、协议语义、资源清理与证据 --> | <!-- 全部阻断问题在新 commit 复查闭环 --> | <!-- pending / passed / blocked --> | <!-- 受测集成 commit SHA 与复查结论 --> |
+| <!-- 编码前门禁 --> | <!-- 独立 reviewer（复杂变更拆 Tech/Sec 与 Spec/QA 双视角） --> | <!-- 必含 [Lens-Platform] / [Lens-Contract] / [Lens-Security] / [Lens-Frontend] / [Lens-Governance] 及高危核查点 --> | <!-- verify-suite.mjs --change <name> 与 npm run check:spec 通过且达成收敛放行判据 --> | <!-- pending / passed / blocked --> | <!-- R1 / R2 (clean-pass) 收敛轨迹与规划快照依据（反引号文本） --> |
+| <!-- 集成交付门禁 --> | <!-- 独立 reviewer（复杂变更拆双视角） --> | <!-- 必含适用 [Lens-*] 标签，聚焦集成 commit diff、验收代码真实性、资源清理与证据 --> | <!-- 全部有效高危问题达成两步收敛闭环 --> | <!-- pending / passed / blocked --> | <!-- 受测集成 commit SHA 与 R1 / R2 收敛结论 --> |
 
 ## Main E2E
 
@@ -62,7 +62,7 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
-<!-- 问题由独立提出者针对修复 commit 增量复核关闭，coder 不得代关。 -->
+<!-- 问题由独立提出者针对修复核验关闭，coder 不得代关。Severity 取 blocker | major | minor；Status 取 open | closed | closed (invalid) | closed (by-design)；Source 标明轮次与视角（如 R1 reviewer / R2 clean-pass reviewer）。 -->
 
 ## Verification Results
 

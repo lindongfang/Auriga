@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Universal structural & traceability validator for OpenSpec changes, archived changes, and durable test suites.
 // Checks schema boundaries, x-deferred roadmap isolation, Living Document hygiene, relative links (no gitignored targets),
-// 6-column Code Review table, WP↔tasks bindings, Main E2E YAML, global Case ID uniqueness, and 100% spec/SC coverage.
+// 6-column Code Review table ([Lens-*] focus & R2 convergence gate), 8-column Findings hygiene, WP↔tasks bindings,
+// Main E2E YAML, global Case ID uniqueness, and 100% spec/SC coverage.
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -59,6 +60,16 @@ const ALLOWED_NA_REASONS = new Set([
   'no-user-surface',
   'isolated-internal-module',
 ]);
+const REVIEW_LENS_RE = /\[Lens-(?:Platform|Contract|Security|Frontend|Governance)\]/;
+const ALLOWED_FINDING_SEVERITIES = new Set(['blocker', 'major', 'minor']);
+const ALLOWED_FINDING_STATUSES = new Set([
+  'open',
+  'closed',
+  'closed (invalid)',
+  'closed (by-design)',
+]);
+const PENDING_PLACEHOLDER_RE = /^(?:pending|todo|tbd|待办|待修复|待补充|待复审)$/i;
+const R2_CONVERGENCE_TOKEN_RE = /\bR2\b|clean-pass/i;
 
 const abs = relPath => path.join(root, relPath);
 const exists = relPath => fs.existsSync(abs(relPath));
@@ -1475,6 +1486,75 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
   }
 
   if (!LEGACY_HYGIENE_EXEMPT_CHANGES.has(changeName)) {
+    const findingsTables = parseMarkdownTables(planSections.get('Findings') ?? '');
+    const findingsTable = findingsTables.find(
+      t => t.length >= 2 && t[0].length === 8 && isSeparatorRow(t[1]),
+    );
+    check(
+      Boolean(findingsTable),
+      `${planPath}: "## Findings" 必须包含 8 列 Markdown 表（ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review）`,
+    );
+
+    const parsedFindings = [];
+    if (findingsTable) {
+      const seenFindingIds = new Set();
+      for (const fRow of findingsTable.slice(2)) {
+        check(fRow.length === 8, `${planPath}: "## Findings" 行列数不为 8 (${fRow[0] ?? ''})`);
+        if (fRow.length !== 8) continue;
+        const fId = (fRow[0] ?? '').replace(/^`|`$/g, '').trim();
+        const fSeverity = (fRow[2] ?? '').replace(/^`|`$/g, '').trim().toLowerCase();
+        const fCommitSha = (fRow[3] ?? '').replace(/^`|`$/g, '').trim();
+        const fFixCommit = (fRow[5] ?? '').replace(/^`|`$/g, '').trim();
+        const fStatus = (fRow[6] ?? '')
+          .replace(/^`|`$/g, '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        const fRetest = (fRow[7] ?? '').trim();
+
+        check(fId.length > 0, `${planPath}: "## Findings" 问题行缺少稳定 ID`);
+        if (fId) {
+          check(!seenFindingIds.has(fId), `${planPath}: "## Findings" 存在重复问题 ID "${fId}"`);
+          seenFindingIds.add(fId);
+        }
+        check(
+          ALLOWED_FINDING_SEVERITIES.has(fSeverity),
+          `${planPath}: Finding "${fId}" Severity 必须属于 blocker | major | minor（当前为 "${fRow[2] ?? ''}"）`,
+        );
+        check(
+          ALLOWED_FINDING_STATUSES.has(fStatus),
+          `${planPath}: Finding "${fId}" Status 必须属于 open | closed | closed (invalid) | closed (by-design)（当前为 "${fRow[6] ?? ''}"）`,
+        );
+        if (fStatus === 'closed') {
+          check(
+            fFixCommit.length > 0 && !PENDING_PLACEHOLDER_RE.test(fFixCommit),
+            `${planPath}: Finding "${fId}" 已标为 closed，第 6 列 Fix Commit 不得为空或 pending`,
+          );
+          check(
+            fRetest.length > 0 && !PENDING_PLACEHOLDER_RE.test(fRetest),
+            `${planPath}: Finding "${fId}" 已标为 closed，第 8 列 Retest / Re-review 必须记录独立复核依据（不得为空或 pending）`,
+          );
+        } else if (fStatus === 'closed (invalid)' || fStatus === 'closed (by-design)') {
+          check(
+            fRetest.length > 0 && !PENDING_PLACEHOLDER_RE.test(fRetest),
+            `${planPath}: Finding "${fId}" 已标为 ${fStatus}，第 8 列 Retest / Re-review 必须记录原审阅者核实依据（不得为空或 pending）`,
+          );
+        }
+
+        const isPreCode = /^pre-code\b/i.test(fCommitSha);
+        const isEffectiveHighSeverity =
+          (fSeverity === 'blocker' || fSeverity === 'major') &&
+          fStatus !== 'closed (invalid)' &&
+          fStatus !== 'closed (by-design)';
+        parsedFindings.push({
+          id: fId || '<unknown>',
+          status: fStatus,
+          isPreCode,
+          isEffectiveHighSeverity,
+        });
+      }
+    }
+
     const reviewTables = parseMarkdownTables(planSections.get('Code Review') ?? '');
     const reviewTable = reviewTables.find(
       t => t.length >= 4 && t[0].length === 6 && isSeparatorRow(t[1]),
@@ -1484,10 +1564,19 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
       `${planPath}: "## Code Review" 必须包含 6 列 Markdown 表（含编码前门禁与集成交付门禁两行）`,
     );
     if (reviewTable) {
-      for (const row of reviewTable.slice(2)) {
+      const reviewRows = reviewTable.slice(2);
+      let preCodePassed = false;
+      for (let rIdx = 0; rIdx < reviewRows.length; rIdx += 1) {
+        const row = reviewRows[rIdx];
         check(row.length === 6, `${planPath}: "## Code Review" 行列数不为 6 (${row[0] ?? ''})`);
+        const gateVal = (row[0] ?? '').trim();
+        const focusVal = (row[2] ?? '').trim();
         const statusVal = (row[4] ?? '').trim();
         const snapshotVal = (row[5] ?? '').trim();
+        check(
+          REVIEW_LENS_RE.test(focusVal),
+          `${planPath}: "## Code Review" 第 3 列 Review Focus 必须显式绑定至少一个专项靶点标签 [Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance]（当前行: "${gateVal}"）`,
+        );
         check(
           /^(?:pending|passed|blocked)\b/i.test(statusVal),
           `${planPath}: "## Code Review" 第 5 列 Status 必须以 pending / passed / blocked 开头（当前为 "${statusVal}"）`,
@@ -1496,6 +1585,54 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
           snapshotVal.length > 0,
           `${planPath}: "## Code Review" 第 6 列 Reviewed Snapshot / Notes 不能为空`,
         );
+
+        const isPassed = /^passed\b/i.test(statusVal);
+        const isPreCodeGate =
+          /编码前|pre-code/i.test(gateVal) ||
+          (rIdx === 0 && !/集成|交付|integration|delivery/i.test(gateVal));
+        const isIntegrationGate =
+          /集成|交付|integration|delivery/i.test(gateVal) || (rIdx === 1 && !isPreCodeGate);
+
+        if (isPreCodeGate && isPassed) {
+          preCodePassed = true;
+          const openPreIds = parsedFindings
+            .filter(f => f.isPreCode && f.status === 'open')
+            .map(f => f.id);
+          check(
+            openPreIds.length === 0,
+            `${planPath}: 编码前门禁已标 passed，但 "## Findings" 仍存在未关闭的编码前问题 (${openPreIds.join(', ')})`,
+          );
+          const effectiveHighPreIds = parsedFindings
+            .filter(f => f.isPreCode && f.isEffectiveHighSeverity)
+            .map(f => f.id);
+          if (effectiveHighPreIds.length > 0) {
+            check(
+              R2_CONVERGENCE_TOKEN_RE.test(snapshotVal),
+              `${planPath}: 编码前门禁存在有效 blocker/major 问题 (${effectiveHighPreIds.join(', ')})，须经 R2 冷启动收敛审并在第 6 列 Reviewed Snapshot / Notes 登记 "R2" 或 "clean-pass" 收敛轨迹后方可标 passed`,
+            );
+          }
+        }
+
+        if (isIntegrationGate && isPassed) {
+          check(
+            preCodePassed,
+            `${planPath}: 集成交付门禁已标 passed，但编码前门禁尚未标为 passed`,
+          );
+          const openAllIds = parsedFindings.filter(f => f.status === 'open').map(f => f.id);
+          check(
+            openAllIds.length === 0,
+            `${planPath}: 集成交付门禁已标 passed，但 "## Findings" 仍存在未关闭的问题 (${openAllIds.join(', ')})`,
+          );
+          const effectiveHighPostIds = parsedFindings
+            .filter(f => !f.isPreCode && f.isEffectiveHighSeverity)
+            .map(f => f.id);
+          if (effectiveHighPostIds.length > 0) {
+            check(
+              R2_CONVERGENCE_TOKEN_RE.test(snapshotVal),
+              `${planPath}: 集成交付门禁存在有效 blocker/major 问题 (${effectiveHighPostIds.join(', ')})，须经 R2 冷启动收敛审并在第 6 列 Reviewed Snapshot / Notes 登记 "R2" 或 "clean-pass" 收敛轨迹后方可标 passed`,
+            );
+          }
+        }
       }
     }
   }
