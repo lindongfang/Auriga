@@ -178,6 +178,11 @@ pub(crate) fn verify_peer_identity(
             reason: "对端操作系统用户与节点所有者不匹配",
         });
     }
+    if peer.pid == 0 {
+        return Err(PlatformError::PeerRejected {
+            reason: "无法识别对端有效进程标识",
+        });
+    }
     if registry.is_pid_managed(peer.pid) {
         return Err(PlatformError::PeerRejected {
             reason: "拒绝受管 Harness 进程树连接本机 Owner 通道",
@@ -1057,6 +1062,17 @@ mod tests {
                 &LocalPeerIdentity {
                     os_user_id: format!("{owner}-other"),
                     pid: std::process::id(),
+                },
+                &owner,
+                &registry,
+            ),
+            Err(PlatformError::PeerRejected { .. })
+        ));
+        assert!(matches!(
+            verify_peer_identity(
+                &LocalPeerIdentity {
+                    os_user_id: owner.clone(),
+                    pid: 0,
                 },
                 &owner,
                 &registry,

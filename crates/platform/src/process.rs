@@ -339,8 +339,12 @@ impl ManagedProcessGroup {
                 }
                 #[cfg(unix)]
                 {
-                    self.registry.unregister_pgid(self.token);
-                    self.terminated = true;
+                    // 仅当存活探测管道到达 EOF（主进程及全部受管子孙进程均已退出）时才注销 PGID；
+                    // 若组内仍有派生子孙进程存活，必须保留注册表与清理句柄防止孤儿逃逸或绕过 IPC 核验。
+                    if self.liveness_read.as_ref().is_none_or(is_unix_pipe_closed) {
+                        self.registry.unregister_pgid(self.token);
+                        self.terminated = true;
+                    }
                 }
                 return Ok(Some(code));
             }
@@ -859,7 +863,7 @@ fn create_windows_kill_on_close_job() -> Result<OwnedWindowsHandle, PlatformErro
 
 #[cfg(windows)]
 struct AttrListGuard {
-    buf: Vec<u8>,
+    buf: Vec<usize>,
     initialized: bool,
 }
 
@@ -876,8 +880,9 @@ impl AttrListGuard {
         unsafe {
             InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut attr_size);
         }
+        let words = attr_size.div_ceil(std::mem::size_of::<usize>()).max(8);
         let mut guard = Self {
-            buf: vec![0_u8; attr_size.max(64)],
+            buf: vec![0_usize; words],
             initialized: false,
         };
         // SAFETY: 缓冲区长度满足上一步内核返回值。
@@ -987,8 +992,8 @@ fn spawn_platform_process(
     };
     let stdout_read = stdio.stdout_read.take();
     let stderr_read = stdio.stderr_read.take();
-    drop(stdio);
     drop(attr_guard);
+    drop(stdio);
 
     if created == 0 {
         return Err(PlatformError::io(
@@ -1186,6 +1191,47 @@ fn create_cloexec_pipe() -> Result<(File, std::os::unix::io::RawFd), PlatformErr
     // SAFETY: `fds[0]` 为独占有效的管道读端且已带 `FD_CLOEXEC`。
     let read_file = unsafe { File::from_raw_fd(fds[0]) };
     Ok((read_file, fds[1]))
+}
+
+#[cfg(unix)]
+fn is_unix_pipe_closed(read_file: &File) -> bool {
+    use std::os::unix::io::AsRawFd;
+
+    let fd = read_file.as_raw_fd();
+    let mut buf = [0_u8; 64];
+    loop {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN | libc::POLLHUP,
+            revents: 0,
+        };
+        // SAFETY: `pfd` 指向合法单元素栈结构，`fd` 来自存活的 `File`。
+        let rc = unsafe { libc::poll(&raw mut pfd, 1, 0) };
+        if rc == 0 {
+            return false;
+        }
+        if rc < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        if (pfd.revents & libc::POLLIN) != 0 {
+            // SAFETY: `buf` 有效且可写，`fd` 来自存活的 `File`。
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
+            if n == 0 {
+                return true;
+            }
+            if n > 0 {
+                continue;
+            }
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        return (pfd.revents & libc::POLLHUP) != 0;
+    }
 }
 
 #[cfg(unix)]
@@ -1395,6 +1441,25 @@ mod tests {
                 std::thread::sleep(Duration::from_secs(30));
                 std::process::exit(0);
             }
+            "spawn_grandchild_and_exit_immediately" => {
+                let Ok(out_path) = std::env::var(HELPER_OUT_ENV) else {
+                    std::process::exit(2);
+                };
+                let Ok(exe) = std::env::current_exe() else {
+                    std::process::exit(3);
+                };
+                let Ok(grand) = std::process::Command::new(exe)
+                    .arg("--exact")
+                    .arg("process::tests::helper_anchor")
+                    .env(HELPER_MODE_ENV, "grandchild_sleep")
+                    .spawn()
+                else {
+                    std::process::exit(4);
+                };
+                let payload = format!("{}\n{}", std::process::id(), grand.id());
+                let _ = fs::write(&out_path, payload);
+                std::process::exit(0);
+            }
             _ => {}
         }
     }
@@ -1586,5 +1651,64 @@ mod tests {
         let mut text = String::new();
         assert!(out.read_to_string(&mut text).is_ok());
         assert!(spawned.group.wait_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_wait_timeout_keeps_pgid_until_grandchildren_exit() {
+        let root = unique_temp_dir("wait-timeout-tree");
+        assert!(fs::create_dir_all(&root).is_ok());
+        let pid_file = root.join("pids.txt");
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取测试可执行路径");
+        };
+
+        let mut spec = ManagedProcessSpec::new(exe);
+        spec.args = vec![
+            OsString::from("--exact"),
+            OsString::from("process::tests::helper_anchor"),
+        ];
+        spec.env_overrides.insert(
+            HELPER_MODE_ENV.to_owned(),
+            "spawn_grandchild_and_exit_immediately".to_owned(),
+        );
+        spec.env_overrides.insert(
+            HELPER_OUT_ENV.to_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        );
+
+        let registry = ManagedProcessRegistry::new();
+        let Ok(mut group) = registry.spawn(&spec) else {
+            unreachable!("拉起测试受管进程失败");
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let grand_pid = loop {
+            if let Ok(raw) = fs::read_to_string(&pid_file) {
+                let nums: Vec<u32> = raw
+                    .lines()
+                    .filter_map(|line| line.trim().parse::<u32>().ok())
+                    .collect();
+                if nums.len() == 2 {
+                    break nums[1];
+                }
+            }
+            assert!(Instant::now() < deadline, "等待测试写出孙进程 PID 超时");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        let waited = group.wait_timeout(Duration::from_secs(5));
+        assert!(matches!(waited, Ok(Some(0))));
+        assert!(
+            registry.is_pid_managed(grand_pid),
+            "组长退出但孙进程仍存活时绝不能提前注销 PGID"
+        );
+
+        let term = group.terminate_and_wait(Duration::from_secs(2));
+        assert!(term.is_ok(), "剩余孙进程树必须可继续被终止回收: {term:?}");
+        assert!(!registry.is_pid_managed(grand_pid));
+        assert!(!is_os_pid_alive(grand_pid), "孙进程应当已被彻底终止");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

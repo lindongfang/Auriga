@@ -235,6 +235,24 @@ mod tests {
 
     const HELPER_LOCK_ENV: &str = "AURIGA_TEST_LOCK_HELPER_PATH";
     const HELPER_META_ENV: &str = "AURIGA_TEST_LOCK_HELPER_META";
+    const HELPER_READY_ENV: &str = "AURIGA_TEST_LOCK_HELPER_READY";
+
+    fn maybe_run_lock_helper() {
+        if let Ok(target_lock) = std::env::var(HELPER_LOCK_ENV) {
+            let meta = std::env::var(HELPER_META_ENV).ok();
+            match DirectoryLock::try_acquire(Path::new(&target_lock), meta.as_deref()) {
+                Ok(_guard) => {
+                    if let Ok(ready_path) = std::env::var(HELPER_READY_ENV) {
+                        let _ = fs::write(ready_path, b"ready");
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                    }
+                    std::process::exit(0);
+                }
+                Err(PlatformError::LockContention { .. }) => std::process::exit(42),
+                Err(_) => std::process::exit(99),
+            }
+        }
+    }
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         let id = crate::random::generate_host_boot_id().unwrap_or(1);
@@ -243,14 +261,7 @@ mod tests {
 
     #[test]
     fn cross_process_lock_contention_and_reacquire() {
-        if let Ok(target_lock) = std::env::var(HELPER_LOCK_ENV) {
-            let meta = std::env::var(HELPER_META_ENV).ok();
-            match DirectoryLock::try_acquire(Path::new(&target_lock), meta.as_deref()) {
-                Ok(_guard) => std::process::exit(0),
-                Err(PlatformError::LockContention { .. }) => std::process::exit(42),
-                Err(_) => std::process::exit(99),
-            }
-        }
+        maybe_run_lock_helper();
 
         let root = unique_temp_dir("contention");
         let lock_path = root.join("host.lock");
@@ -313,6 +324,59 @@ mod tests {
                 .as_deref(),
             Some("host-b")
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reacquires_lock_after_holder_process_is_killed() {
+        maybe_run_lock_helper();
+
+        let root = unique_temp_dir("crash-recover");
+        let lock_path = root.join("host.lock");
+        let ready_path = root.join("crash-ready.txt");
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取当前测试二进制路径");
+        };
+
+        let Ok(mut crash_holder) = Command::new(&exe)
+            .arg("--exact")
+            .arg("lock::tests::reacquires_lock_after_holder_process_is_killed")
+            .arg("--nocapture")
+            .env(HELPER_LOCK_ENV, &lock_path)
+            .env(HELPER_META_ENV, "host-crashed")
+            .env(HELPER_READY_ENV, &ready_path)
+            .spawn()
+        else {
+            unreachable!("拉起持锁待终止子进程失败");
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready_path.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "等待持锁子进程就绪标志超时"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(matches!(
+            DirectoryLock::try_acquire(&lock_path, Some("should-fail")),
+            Err(PlatformError::LockContention { .. })
+        ));
+        assert!(crash_holder.kill().is_ok());
+        assert!(crash_holder.wait().is_ok());
+
+        let Ok(guard_after_crash) = DirectoryLock::try_acquire(&lock_path, Some("host-recovered"))
+        else {
+            unreachable!("持锁进程异常退出后必须可立即重抢锁");
+        };
+        assert_eq!(
+            DirectoryLock::read_metadata(&lock_path)
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("host-recovered")
+        );
+        drop(guard_after_crash);
 
         let _ = fs::remove_dir_all(&root);
     }

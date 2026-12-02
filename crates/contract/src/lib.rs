@@ -1462,6 +1462,18 @@ mod tests {
                 reason: SubscriptionCloseReason::Unknown
             })
         );
+
+        let mut framed = Vec::new();
+        let len_bytes = u32::try_from(raw_goodbye.len()).unwrap_or(0).to_be_bytes();
+        framed.extend_from_slice(&len_bytes);
+        framed.extend_from_slice(raw_goodbye.as_bytes());
+        let mut reader = std::io::Cursor::new(framed);
+        assert_eq!(
+            crate::codec::read_frame::<_, ServerFrame>(&mut reader).ok(),
+            Some(ServerFrame::Goodbye {
+                reason: DisconnectReason::Unknown
+            })
+        );
     }
 
     #[test]
