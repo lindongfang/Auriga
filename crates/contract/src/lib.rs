@@ -68,26 +68,26 @@ pub enum AccessScope {
 /// 首帧 `Hello` 握手中声明的接入客户端形态。
 ///
 /// 该字段由对端自报，**只能用于交叉校验，不能决定权限范围**：
-/// 本机连接以平台对端凭据为准，远程连接以信任账本中的配对登记为准。
+/// 本机连接以平台对端凭据为准，远程连接以信任账本中的配对登记为准（见 ADR-0001、ADR-0018）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ClientKind {
-    /// Tauri v2 跨平台桌面工作台（进程内或附着本机通道）。
-    DesktopWorkbench,
-    /// 本机 `auri` 命令行工具。
-    LocalCli,
-    /// 外部独立原生客户端（如移动端 App）。
-    ExternalClient,
-    /// 外部推送通知中继服务。
-    NotifierRelay,
+    /// Tauri v2 跨平台本机桌面工作台（进程内或附着本机通道）。
+    LocalWorkbench,
+    /// 本机 `auri` 管理与应急命令行工具。
+    LocalAdminCli,
+    /// 远程会话协同客户端（涵盖远程连接模式下的桌面工作台与外部独立移动端 App）。
+    RemoteSessionClient,
+    /// 远程只读推送通知中继服务。
+    RemoteNotifierRelay,
 }
 
 impl ClientKind {
     /// 返回该客户端形态是否只允许经本机通道接入（经远程网关声明此类形态一律拒绝）。
     #[must_use]
     pub const fn is_local_only(self) -> bool {
-        matches!(self, Self::DesktopWorkbench | Self::LocalCli)
+        matches!(self, Self::LocalWorkbench | Self::LocalAdminCli)
     }
 }
 
@@ -118,8 +118,8 @@ impl RemotePeerRole {
     #[must_use]
     pub const fn expected_client_kind(self) -> ClientKind {
         match self {
-            Self::Client => ClientKind::ExternalClient,
-            Self::Notifier => ClientKind::NotifierRelay,
+            Self::Client => ClientKind::RemoteSessionClient,
+            Self::Notifier => ClientKind::RemoteNotifierRelay,
         }
     }
 }
@@ -616,13 +616,13 @@ mod tests {
         assert_eq!(welcome_json["nodeId"], "node_test_01");
         assert_eq!(welcome_json["grantedScope"], "local_owner");
 
-        let valid_hello = HelloFrame::current(ClientKind::DesktopWorkbench);
+        let valid_hello = HelloFrame::current(ClientKind::LocalWorkbench);
         assert_eq!(valid_hello.validate_version(), Ok(()));
 
         let mismatch_hello = HelloFrame {
             protocol_version: PROTOCOL_VERSION + 1,
             product_version: "0.2.0".to_owned(),
-            client_kind: ClientKind::ExternalClient,
+            client_kind: ClientKind::RemoteSessionClient,
             features: Vec::new(),
         };
         assert_eq!(
@@ -638,11 +638,11 @@ mod tests {
             assert_ne!(role.granted_scope(), AccessScope::LocalAdmin);
             assert!(!role.expected_client_kind().is_local_only());
         }
-        assert!(ClientKind::DesktopWorkbench.is_local_only());
-        assert!(ClientKind::LocalCli.is_local_only());
+        assert!(ClientKind::LocalWorkbench.is_local_only());
+        assert!(ClientKind::LocalAdminCli.is_local_only());
         assert_eq!(
             RemotePeerRole::Notifier.expected_client_kind(),
-            ClientKind::NotifierRelay
+            ClientKind::RemoteNotifierRelay
         );
     }
 
@@ -735,13 +735,13 @@ mod tests {
     #[test]
     fn hello_features_default_to_empty_for_older_clients() {
         let parsed: Result<HelloFrame, _> = serde_json::from_str(
-            r#"{"protocolVersion":1,"productVersion":"0.1.0","clientKind":"local_cli"}"#,
+            r#"{"protocolVersion":1,"productVersion":"0.1.0","clientKind":"local_admin_cli"}"#,
         );
         let Ok(hello) = parsed else {
             unreachable!("缺省 features 的旧客户端 Hello 必须可解析");
         };
         assert!(hello.features.is_empty());
-        assert_eq!(hello.client_kind, ClientKind::LocalCli);
+        assert_eq!(hello.client_kind, ClientKind::LocalAdminCli);
     }
 
     #[test]
@@ -771,7 +771,7 @@ mod tests {
 ///
 /// `cargo test` 会把本 Crate 的公开协议类型渲染为 TypeScript 并与已提交的
 /// `clients/packages/contract-client/src/generated/contract.ts` 逐字比对；修改契约后执行
-/// `AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p contract` 重新生成并提交。
+/// `AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract` 重新生成并提交。
 #[cfg(test)]
 mod ts_bindings {
     use std::fmt::Write as _;
@@ -803,7 +803,7 @@ mod ts_bindings {
         let mut out = String::new();
         out.push_str(
             "// 本文件由 `crates/contract` 自动生成，请勿手工修改。\n\
-             // 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p contract\n\n",
+             // 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract\n\n",
         );
         let _ = writeln!(
             out,
@@ -884,7 +884,7 @@ mod ts_bindings {
             .replace("\r\n", "\n");
         assert!(
             actual == expected,
-            "TypeScript 契约与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p contract` 重新生成并提交"
+            "TypeScript 契约与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p auriga-contract` 重新生成并提交"
         );
     }
 }

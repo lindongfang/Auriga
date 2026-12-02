@@ -2,7 +2,7 @@
 
 use std::{env, process::ExitCode};
 
-use host::{CLI_NAME, DEFAULT_CONFIG_FILE, format_cli_version};
+use auriga_host::{CLI_NAME, DEFAULT_CONFIG_FILE, format_cli_version};
 
 /// CLI 解析后的动作意图。
 #[derive(Clone, Debug, Eq, PartialEq)]

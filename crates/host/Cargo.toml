@@ -1,13 +1,13 @@
 [package]
-name = "host"
-description = "Auriga 统一原生宿主：Tauri v2 桌面托盘壳、本机 Owner 通道、远程网关装配与 auri CLI"
+name = "auriga-host"
+description = "Auriga 统一原生宿主：无头守护进程、Tauri v2 桌面壳适配、远程网关装配与 auri CLI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [lib]
-name = "host"
+name = "auriga_host"
 path = "src/lib.rs"
 
 [[bin]]
@@ -15,9 +15,9 @@ name = "auri"
 path = "src/bin/auri.rs"
 
 [dependencies]
-contract.workspace = true
-control-plane.workspace = true
-remote-gateway.workspace = true
+auriga-contract.workspace = true
+auriga-control-plane.workspace = true
+auriga-remote-gateway.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

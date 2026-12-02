@@ -15,10 +15,10 @@
 //!
 //! # 依赖方向
 //!
-//! 本 Crate 不依赖 `control-plane`，`control-plane` 也不依赖本 Crate：恢复依据由 `host` 适配为
-//! `control_plane::snapshot::SnapshotRecoverySource` 注入，读取失败时降级为“快照不可用”，由控制面保守换代。
+//! 本 Crate 不依赖 `auriga-control-plane`，`auriga-control-plane` 也不依赖本 Crate：恢复依据由 `auriga-host` 适配为
+//! `auriga_control_plane::ports::snapshot::SnapshotRecoverySource` 注入，读取失败时降级为“快照不可用”，由控制面保守换代。
 
-pub use contract::TimelineEventStamp;
+pub use auriga_contract::TimelineEventStamp;
 
 /// 默认单页轮次数量。
 pub const DEFAULT_TURNS_PER_PAGE: u16 = 10;

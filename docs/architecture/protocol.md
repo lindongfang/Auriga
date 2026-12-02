@@ -1,14 +1,14 @@
 # 客户端协议
 
-本文定义 Auriga 宿主与全部客户端（桌面工作台、`auri` CLI、协议测试客户端、外部移动端与推送中继）之间的公开协议：握手、统一帧层、三类响应式原语、大载荷旁路、零中心推送接口与演进规则。线上数据结构以 [crates/contract](../../crates/contract/Cargo.toml) 为唯一真源，TypeScript 类型由其自动生成；总体结构见 [总体系统架构](overview.md)，模块边界见 [后端模块职责](modules.md)，安全边界见 [安全与威胁模型](security.md)。
+本文定义 Auriga 宿主与全部客户端（桌面工作台、`auri` CLI、协议测试客户端、外部移动端与推送中继）之间的公开协议：握手、统一帧层、三类响应式原语、大载荷旁路、零中心推送接口与演进规则。线上数据结构以 [crates/contract](../../crates/contract/Cargo.toml)（`auriga-contract`）为唯一真源，TypeScript 类型由其自动生成；总体结构见 [总体系统架构](overview.md)，模块边界见 [后端模块职责](modules.md)，安全边界见 [安全与威胁模型](security.md)。
 
 ## 1. 连接与握手
 
-本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `control-plane::gateway` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
+本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `auriga-control-plane` 的 `ingress` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
 
-连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { nodeId, protocolVersion, productVersion, grantedScope, acceptedFeatures }`（其中 `nodeId` 由节点身份公钥确定性派生，供桌面多节点跨地址识别同一宿主、拦截本机自连回环，并与推送 HPKE AAD 中的 `nodeId` 统一真源）；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind` 为对端自报，仅作交叉校验。
+连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { nodeId, protocolVersion, productVersion, grantedScope, acceptedFeatures }`（其中 `nodeId` 由节点身份公钥确定性派生，供桌面多节点跨地址识别同一宿主、拦截本机自连回环，并与推送 HPKE AAD 中的 `nodeId` 统一真源）；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind`（`LocalWorkbench` / `LocalAdminCli` / `RemoteSessionClient` / `RemoteNotifierRelay`，见 [ADR-0018](decisions.md)）为对端自报，仅作交叉校验。
 
-线上 JSON 格式由 `contract` 单一真源（`serde`）定义，经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁），并面向外部独立项目提供标准 JSON Schema 导出及仓库内本地模拟**协议探针宿主**用于跨仓 CI 兼容性回归。
+线上 JSON 格式由 `auriga-contract` 单一真源（`serde`）定义，经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁），并面向外部独立项目提供标准 JSON Schema 导出及仓库内本地模拟**协议探针宿主**用于跨仓 CI 兼容性回归。
 
 ## 2. 统一帧层
 

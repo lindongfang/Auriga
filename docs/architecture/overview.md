@@ -2,7 +2,7 @@
 
 本文定义 **Auriga**（CLI 命令：`auri`）的产品定位、十大核心架构原则、跨平台单节点物理运行拓扑与核心领域数据权威。已正式交付落地的产品行为以 `openspec/specs/` 长期规格为唯一权威；模块职责与各专题细则拆分至以下权威文档维护（不重复定义）：
 
-- **后端 7-Crate 模块职责与内部四层边界**：[后端模块职责](modules.md)
+- **后端 7-Crate 模块职责与内部单向边界**：[后端模块职责](modules.md)
 - **桌面前端两包职责与跨 WebView 样式防线**：[前端模块与样式架构](frontend.md)
 - **三平台原语、宿主运行形态与停机顺序**：[三平台原语与宿主生命周期](platform.md)
 - **客户端通信协议、统一帧层与零中心推送**：[客户端协议](protocol.md)
@@ -35,7 +35,7 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Wind
 ```mermaid
 flowchart TB
   subgraph LocalClients["本仓库交付客户端（Windows / macOS / Linux）"]
-    DesktopUI["@app/desktop-workbench (SolidJS + TS)<br/>多栏工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
+    DesktopUI["@auriga/desktop-workbench (SolidJS + TS)<br/>多栏工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
     LocalCLI["auri CLI（管理与应急）<br/>无头启停 / 状态 / 配对审批 / 应急撤销 / 远程开关 / 备份 / 诊断"]
   end
 
@@ -44,21 +44,21 @@ flowchart TB
     PushRelay["推送中继服务 (APNs / FCM)<br/>TLS SPKI 指纹固定 | AccessScope::RemoteNotifier"]
   end
 
-  subgraph HostProcess["跨平台单一 Rust 原生宿主进程（host：桌面附着模式 / daemon 无头模式）"]
+  subgraph HostProcess["跨平台单一 Rust 原生宿主进程（auriga-host：daemon 无头模式 / 桌面壳适配）"]
     TauriShell["Tauri v2 桌面壳适配器<br/>本机附着 / 进程内备选 / 纯远程模式 + auriga-blob<br/>多节点远程客户端传输（按 nodeId 多路）"]
-    LocalIPC["本机 Owner 通道（platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
-    RemoteGW["remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 contract | 定义窄端口 RemoteBackend"]
+    LocalIPC["本机 Owner 通道（auriga-platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
+    RemoteGW["auriga-remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 auriga-contract | 定义窄端口 RemoteBackend"]
 
-    subgraph ControlPlane["control-plane（内部单向分层：gateway → 应用服务 → 领域 → 端口）"]
-      Gateway["gateway：首帧 Hello | 统一帧层 | 连接注册表 | 跨帧索引合并"]
-      Domains["业务域：trust（唯一签发令牌）| session_hub（SessionActor/定序/审批/空闲卸载）| ops（幂等/审计/备份）"]
-      Ports["窄端口：ControlStore | SnapshotRecoverySource | HarnessPort"]
+    subgraph ControlPlane["auriga-control-plane（内部单向目录：ingress → app → domain → ports）"]
+      Ingress["ingress：首帧 Hello | 统一帧层 | 连接注册表 | 跨帧索引合并"]
+      Domains["domain：trust（唯一签发令牌与授权）| session_hub（SessionActor/定序/审批/空闲卸载）| ops（幂等/审计/备份）"]
+      Ports["ports：ControlStore | SnapshotRecoverySource | HarnessPort"]
     end
 
-    Transcript["transcript（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
-    Driver["harness-driver<br/>零契约耦合 ACP v1/v2 客户端与连接路由"]
-    Platform["platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
-    Contract["contract<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
+    Transcript["auriga-transcript（本地应用数据目录 transcript.db）<br/>批量合并落盘 / 脏关闭检测 / 轮次分页 / Blob 存储"]
+    Driver["auriga-harness-driver<br/>零契约耦合 ACP v1/v2 客户端与连接路由"]
+    Platform["auriga-platform<br/>密钥环 / 短路径本机通道 / 文件锁 / 登录环境快照 / 受管进程组回收"]
+    Contract["auriga-contract<br/>单一真源 DTO、统一帧联合、定序戳与错误分类"]
   end
 
   DesktopUI <==>|"本机 Owner 通道 或 进程内通道"| TauriShell
@@ -68,20 +68,20 @@ flowchart TB
   PushRelay -.->|"转发 HPKE 加密提醒"| ExtApp
   TauriShell <==>|"远程客户端连接：WSS + SPKI 固定（RemoteClient）"| RemoteNodes["其他 Auriga 节点<br/>无头服务器 / 其他电脑"]
 
-  TauriShell --> Gateway
-  LocalIPC --> Gateway
-  RemoteGW --> Gateway
-  Gateway --> Domains
+  TauriShell --> Ingress
+  LocalIPC --> Ingress
+  RemoteGW --> Ingress
+  Ingress --> Domains
   Domains --> Ports
-  Ports -.->|"由 host 适配注入"| Transcript
-  Ports -.->|"由 host 适配注入"| Driver
+  Ports -.->|"由 auriga-host 适配注入"| Transcript
+  Ports -.->|"由 auriga-host 适配注入"| Driver
   Driver --> Platform
   LocalIPC --> Platform
-  Gateway -.-> Contract
+  Ingress -.-> Contract
 ```
 
-- **后端 7-Crate（`contract` / `platform` / `harness-driver` / `transcript` / `control-plane` / `remote-gateway` / `host`）各模块职责与单向依赖图**：见 [后端模块职责](modules.md)。
-- **前端 2-Package（`@app/contract-client` / `@app/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend.md)。
+- **后端 7-Crate（`auriga-contract` / `auriga-platform` / `auriga-harness-driver` / `auriga-transcript` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-host`）各模块职责与单向依赖图**：见 [后端模块职责](modules.md)。
+- **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。
 

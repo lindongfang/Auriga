@@ -21,8 +21,8 @@
 ## 3. 实现与安全
 
 - 编码前补齐任务所需的设计与验收依据；产品规则放在对应设计或规格中，不在 README、本文件和代码注释中维护重复的权威定义。
-- 严格遵守 [workspace_dependency_rules.rs](crates/host/tests/workspace_dependency_rules.rs) 守护的工作区单向依赖门禁与 [后端模块职责](docs/architecture/modules.md) 的模块/存储隔离边界（双轨数据库物理分置且仅驻留宿主本地、远程端零会话落库、`remote-gateway` 传递闭包仅依赖 `contract`、三平台系统调用与下行驱动隔离按路线图收口，禁止新增反向或跨层耦合）。
-- 严格维护控制面准入与会话串行安全边界（详见 [安全与威胁模型](docs/architecture/security.md) 与 [客户端协议](docs/architecture/protocol.md)）：所有客户端通道统一经 `control-plane::gateway` 完成首帧 `Hello` 握手；能力令牌严格限定仅由 `trust` 子模块签发（不得绕过 `TrustGate` 或缩小编译期防伪造边界），远程权限范围只取自信任账本登记而不取自客户端自报；主子会话树共享唯一 `SessionActor` 串行定序与裁决。
+- 严格遵守 [workspace_dependency_rules.rs](crates/host/tests/workspace_dependency_rules.rs) 守护的工作区单向依赖门禁与 [后端模块职责](docs/architecture/modules.md) 的模块/存储隔离边界（目录保持 `crates/<短名>`、包名统一冠以 `auriga-*` 前缀，前端包名统一为 `@auriga/*`，见 [ADR-0018](docs/architecture/decisions.md)；双轨数据库物理分置且仅驻留宿主本地、远程端零会话落库、`auriga-remote-gateway` 传递闭包仅依赖 `auriga-contract`、三平台系统调用与下行驱动隔离按路线图收口，禁止新增反向或跨层耦合）。
+- 严格维护控制面准入与会话串行安全边界（详见 [安全与威胁模型](docs/architecture/security.md) 与 [客户端协议](docs/architecture/protocol.md)）：所有客户端通道统一经 `auriga-control-plane` 的 `ingress` 入口完成首帧 `Hello` 握手；能力令牌与连接授权（`ConnectionGrant`）严格限定仅由 `domain::trust` 子模块签发（`pub(in crate::domain::trust)`，不得绕过 `TrustGate`、缩小编译期防伪造边界或违反内部单向目录门禁），远程权限范围只取自信任账本登记而不取自客户端自报；主子会话树共享唯一 `SessionActor` 串行定序与裁决。
 - 保留标准 ACP 规定的语义、结构化内容和必要原始扩展字段。未知或不支持的能力按协议明确处理，不能静默丢弃、降为文本或虚报支持。
 - Rust 正常运行路径不用 `unwrap`/`expect` 或无说明的 `panic`；库边界使用有语义的错误类型。
 - 异步任务和外部进程必须有所有者、取消路径和确定性关闭顺序；外部子进程严禁经 Shell 字符串拼接拉起，必须按 [平台与生命周期](docs/architecture/platform.md) 绑定并回收受管进程组。

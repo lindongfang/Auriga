@@ -41,7 +41,7 @@
   4. Milestone 1 / 2 的会话验收改用**协议测试客户端**：在测试进程内装配宿主，经进程内双工通道接入（与本机 Owner 通道共用帧编解码）；它只是测试支撑代码，不新增工作区成员，不随发行版分发。本机 Owner 通道本身以 `LocalAdmin` 管理命令验收。
   5. 修订 ADR-0002：纵向切片顺序不变，Milestone 1 / 2 的验收客户端由 CLI 改为协议测试客户端。
 - **影响**：
-  - `contract` 的 `AccessScope::LocalAdmin`、`LocalAdminToken` 与 `control-plane::trust::TrustGate::admit_local` 双档准入已在 Stage 0 骨架落地；真实本机通道对端凭据采集随 Milestone 1 `platform` 接入。
+  - `AccessScope::LocalAdmin`、`LocalAdminToken` 与 `TrustGate::admit_local` 双档准入已在 Stage 0 骨架落地；真实本机通道对端凭据采集随 Milestone 1 `auriga-platform` 接入。
   - 路线图中“CLI 会话 / CLI 审批 / 桌面与 CLI 顶号接管”判据改为协议测试客户端。
   - Milestone 4 之前，无头服务器上没有会话客户端，只能管理宿主。
   - 未决：桌面工作台是否需要作为远程客户端连接无头服务器（目前远程接入只面向外部原生客户端），在 Milestone 4 设计前确认。（已由 ADR-0006 确认：需要。）
@@ -69,7 +69,7 @@
 ## ADR-0006 桌面工作台同时作为多节点远程客户端
 
 - **状态**：已采纳（2026-12-02）
-- **修订**：其中关于单会话控制权接管与 `controlEpoch` 的表述由 ADR-0017 修订（取消 `controlEpoch` 显式顶号锁，远程端保持零本地会话数据库）。
+- **修订**：其中关于单会话控制权接管与 `controlEpoch` 的表述由 ADR-0017 修订（取消 `controlEpoch` 显式顶号锁，远程端保持零本地会话数据库）；关于 `ClientKind` 远程握手机制的遗留命名由 ADR-0018 提前收敛。
 - **背景**：ADR-0004 支持无图形界面服务器部署后，无头服务器在远程接入落地前没有会话界面；而原远程接入只面向外部原生客户端。需要桌面工作台既能管理本机节点，又能远程连接其他节点（无头服务器，或开启远程访问的其他电脑），并与外部移动端同时接入同一节点。
 - **决策**：
   1. 桌面工作台同时承担两种角色：本机节点的宿主或附着客户端（`LocalOwner`，机制不变），以及远程节点的协同客户端。
@@ -131,7 +131,7 @@
 ## ADR-0011 统一线上帧层与连接生命周期
 
 - **状态**：部分实现（2026-12-02）
-- **修订**：第 6 项关于 `ControlEpochMismatch` 与控制权接管 `Watch` 的决策由 ADR-0017 取消。
+- **修订**：第 6 项关于 `ControlEpochMismatch` 与控制权接管 `Watch` 的决策由 ADR-0017 取消；第 5 项中控制面协议入口子模块名称由 ADR-0018 对齐为 `ingress`。
 - **背景**：`contract` 目前只有 `HelloFrame`、`CommandEnvelope`、`WatchFrame`、`CursorStreamFrame` 这些零件：没有顶层判别联合，单条连接无法区分帧类型；没有与 `requestId` 关联的响应和错误帧；没有订阅标识与退订；Rust 侧已有的换代重置信号（`CoalesceOutcome::GenerationReset`）在线上没有对应帧；`WelcomeFrame` 缺少宿主权威 `nodeId`；也缺少断开原因、上行防撑爆上限与休眠唤醒后的死连接探测。设备撤销只在下一次请求时复核，长订阅会继续收到推送。三种传输与桌面多节点（ADR-0006）都依赖这一层。
 - **决策**：
   1. `contract` 定义两个带 `type` 判别字段的联合，三种传输只负责搬运，不感知业务：
@@ -165,7 +165,7 @@
 ## ADR-0013 Harness 与存储端口化，控制面内部单向分层
 
 - **状态**：部分实现（2026-12-02）
-- **修订**：默认进程装配粒度与自动派发扩展边界由 ADR-0017 定案（保持连接 Actor 与 `SessionActor` 分离，默认按 1 主会话 : 1 受管进程组装配）。
+- **修订**：默认进程装配粒度与自动派发扩展边界由 ADR-0017 定案（保持连接 Actor 与 `SessionActor` 分离，默认按 1 主会话 : 1 受管进程组装配）；控制面内部物理目录分层、`ingress` 命名及 `ConnectionGrant` 归属由 ADR-0018 对齐。
 - **背景**：`control-plane` 原先直接依赖 `harness-driver`，而 `transcript` 是经端口注入的，两边做法不一致；没有可替换的假 Harness，就无法确定性地测试“连发子会话审批不丢单”“异常中断不重发”这类时序不变量。`control-plane` 同时承载准入、会话、运维、协议入口与 `control.db`，职责持续增长。
 - **决策**：
   1. `control-plane` 定义 `HarnessPort`（启动连接、创建 / 恢复会话、提示、取消、事件流、权限请求与应答），由 `host` 以 `harness-driver` 适配注入；`control-plane` 移除对 `harness-driver` 的依赖，测试使用确定性的假 Harness。
@@ -173,7 +173,7 @@
   3. `control.db` 经 `ControlStore` 端口访问（单写线程加类型化事务），领域代码不直接写 SQL；单元测试使用内存实现。
   4. `control-plane` 内部单向分层：协议入口（`gateway`）→ 应用服务（用例编排）→ 领域（`trust` / `session_hub` / `ops`）→ 端口（`ControlStore` / `SnapshotRecoverySource` / `HarnessPort`），下层不得引用上层；随 Milestone 1 模块落地建立源码静态门禁。
   5. `IndexedStreamCoalescer`、`SessionEventSequencer` 等纯算法组件保持零 I/O，以属性测试守护关键不变量（如 `eventSeq` 严格递增、`Replace` 之后的合并帧保持 `Replace`）。
-- **影响**：依赖方向门禁已收紧为 `control-plane` 只依赖 `contract`，`HarnessPort` 与 `ControlStore` 骨架已建。
+- **影响**：依赖方向门禁已收紧为 `auriga-control-plane` 只依赖 `auriga-contract`，`HarnessPort`、`ControlStore` 与内部单向导入静态门禁均已在骨架就位。
 
 ## ADR-0014 数据结构迁移策略
 
@@ -231,6 +231,24 @@
   5. **简化外部原生会话接入**：取消独立的 `session.import` 事务与回滚向导；外部会话只读浏览零副作用，用户发消息或恢复执行时自动在 `control.db` 登记并调用 `session/resume`。
   6. **补齐 Unix 登录环境 `PATH` 快照与诊断，桌面拓扑优先独立守护进程**：`crates/platform` 在 macOS / Linux 下启动时（及显式刷新时）以非拼接参数安全采集一次用户登录 Shell 环境快照作为受管 Harness 基础继承环境（保持无 Shell 直接 `exec` 拉起），并在 `auri doctor` 输出生效 `PATH` 与 Harness 可执行文件探测结果；桌面拓扑原型验证优先以“单一独立守护进程 + 桌面自动拉起附着”为目标。
 - **影响**：
-  - `contract` 已移除 `ControlEpoch`、`ControlEpochMismatch`、`CapacityExhausted` 与 `CommandEnvelope.control_epoch`，并重新生成 TypeScript 契约；
-  - `control-plane::trust` 的 `SessionWriteToken` 已改为连接级会话写凭证（随 `LocalOwner` 与 `RemoteClient` 准入签发，绑定认证代际，`LocalAdmin` 与 `RemoteNotifier` 物理不持有）；
-  - `control-plane::session_hub` 默认空闲卸载阈值已调整为 `3600s` 并移除活跃会话数上限；`transcript` 已移除 `TranscriptRetentionPolicy`。
+  - `auriga-contract` 已移除 `ControlEpoch`、`ControlEpochMismatch`、`CapacityExhausted` 与 `CommandEnvelope.control_epoch`，并重新生成 TypeScript 契约；
+  - `auriga-control-plane` 的 `SessionWriteToken` 已改为连接级会话写凭证（随 `LocalOwner` 与 `RemoteClient` 准入签发，绑定认证代际，`LocalAdmin` 与 `RemoteNotifier` 物理不持有）；
+  - `auriga-control-plane` 默认空闲卸载阈值已调整为 `3600s` 并移除活跃会话数上限；`auriga-transcript` 已移除 `TranscriptRetentionPolicy`。
+
+## ADR-0018 工作区包命名空间、控制面分层目录与客户端形态枚举对齐
+
+- **状态**：已实现（2026-12-02）
+- **背景**：审视 Stage 0 工作区包名与内部模块目录时，存在四处职责与命名摩擦：
+  1. 前端工作区包使用脚手架占位前缀 `@app/*`，不仅缺乏项目辨识度，还将纯协议基础库 `contract-client` 冠以“应用（`@app`）”作用域；Rust 工作区 Crate 使用无前缀通用词（`contract`、`platform`、`host` 等），不利于统一按 `auriga_*` 前缀过滤 `tracing` 日志及后续外部独立项目通过 Git 依赖复用契约包。
+  2. 顶层 Crate `remote-gateway`（外部网络 TLS/WSS/`/blobs` 边缘网关）与控制面内部 `control-plane::gateway`（传输无关的内部协议入口）同名异层，概念易混淆。
+  3. `crates/control-plane/src/` 顶层平铺了入口、领域与抽象端口模块，且连接授权凭证 `ConnectionGrant` 置于上层 `gateway.rs` 中，导致下层 `trust.rs` 反向依赖 `gateway.rs`，违背 ADR-0013 的单向分层约束。
+  4. `ClientKind` 枚举沿用早期 `DesktopWorkbench` / `LocalCli` / `ExternalClient` / `NotifierRelay` 命名，桌面工作台以远程客户端身份连接其他节点时被迫自报为“外部客户端（`ExternalClient`）”。
+- **决策**：
+  1. **目录短名 + 统一品牌包名空间，保留 `auri` CLI**：Rust 工作区物理目录保持 `crates/<短名>`（含 Milestone 1 的 `crates/platform`），Cargo `[package] name` 统一采用 `auriga-*` 前缀（`auriga-contract`、`auriga-platform`、`auriga-harness-driver`、`auriga-transcript`、`auriga-control-plane`、`auriga-remote-gateway`、`auriga-host`），管理与应急 CLI 二进制名保持为 `auri`；前端工作区包名统一改为 `@auriga/contract-client` 与 `@auriga/desktop-workbench`（根工作区为 `@auriga/clients-workspace`）。
+  2. **消除双 `gateway` 重名**：顶层保留唯一边缘网关 `auriga-remote-gateway`；控制面内部协议分发与流缓冲合并入口重命名为 `ingress`（`crates/control-plane/src/ingress/`）。
+  3. **控制面目录按单向分层物理归位，斩断反向依赖**：`crates/control-plane/src/` 按 ADR-0013 组织为 `ingress/`（协议入口与 `IndexedStreamCoalescer`）→ `domain/`（`trust`、`session_hub`、`ops`；Milestone 1 引入用例编排时增设 `app/` 层）→ `ports/`（`control_store`、`snapshot`、`harness` 窄端口）；将 `ConnectionGrant` 迁入 `domain::trust` 并将构造函数从 `pub(crate)` 收紧为 `pub(in crate::domain::trust)`，消除 `trust` 对上层的反向引用。
+  4. **`ClientKind` 按通道角色对称命名**：趁第一个正式版本发布前（ADR-0007）将 `ClientKind` 收敛为 `LocalWorkbench`、`LocalAdminCli`、`RemoteSessionClient`（统一涵盖远程连接的桌面工作台与外部移动端 App）、`RemoteNotifierRelay`。
+- **影响**：
+  - 全仓 Cargo 清单、依赖方向门禁（`workspace_dependency_rules.rs`）、前端 `package.json` 与边界扫描测试同步切换至 `auriga-*` 与 `@auriga/*`；
+  - `auriga-control-plane` 公开路径收敛为 `ingress`、`domain::{trust, session_hub, ops}` 与 `ports::{control_store, snapshot, harness}`，并在 `auriga-control-plane` 测试中补充内部目录单向导入静态断言；
+  - 重新生成 `contract.ts` 并更新桌面握手测试断言。

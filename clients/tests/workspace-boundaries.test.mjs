@@ -24,5 +24,5 @@ test("aligns desktop blob scheme, safe integer cap, and Hello handshake with con
 
   const hello = createDesktopHello("0.1.0");
   assert.equal(hello.protocolVersion, PROTOCOL_VERSION);
-  assert.equal(hello.clientKind, "desktop_workbench");
+  assert.equal(hello.clientKind, "local_workbench");
 });

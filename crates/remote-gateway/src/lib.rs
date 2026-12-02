@@ -13,15 +13,17 @@
 //!
 //! # 编译期物理隔离保证
 //!
-//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `contract`**，
-//!   完全不依赖 `control-plane`、`host`、`platform`、`harness-driver` 或 `transcript`
+//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-contract`**，
+//!   完全不依赖 `auriga-control-plane`、`auriga-host`、`auriga-platform`、`auriga-harness-driver` 或 `auriga-transcript`
 //!   （由 `crates/host/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
 //! - **闭合远程范围映射**：[`RemotePeerRole`] 在类型结构上仅可映射为 [`AccessScope::RemoteClient`]
 //!   或 [`AccessScope::RemoteNotifier`]，不存在映射为 `LocalOwner` 的分支。
 
-use contract::{AccessScope, BLOB_HTTP_PREFIX, ContractErrorCategory, DeviceAssertion, HelloFrame};
+use auriga_contract::{
+    AccessScope, BLOB_HTTP_PREFIX, ContractErrorCategory, DeviceAssertion, HelloFrame,
+};
 
-pub use contract::RemotePeerRole;
+pub use auriga_contract::RemotePeerRole;
 
 /// 外部原生客户端大载荷旁路读取路由前缀（设备 JWS 请求头鉴权，支持 HTTP `Range`）。
 pub const BLOB_ROUTE_PREFIX: &str = BLOB_HTTP_PREFIX;
@@ -77,9 +79,9 @@ impl<S> AdmittedRemotePeer<S> {
     }
 }
 
-/// 由远程网关自身定义、由顶层宿主 `host` 绑定控制面信任闸门实现的窄后端端口。
+/// 由远程网关自身定义、由顶层宿主 `auriga-host` 绑定控制面信任闸门实现的窄后端端口。
 ///
-/// 端口保持在传输层：只负责准入，之后的命令、订阅与流全部经会话句柄交给 `control-plane::gateway`
+/// 端口保持在传输层：只负责准入，之后的命令、订阅与流全部经会话句柄交给 `auriga_control_plane::ingress`
 /// 统一处理，不在本端口逐个镜像业务指令。
 pub trait RemoteBackend: Send + Sync {
     /// 宿主为已准入远程连接保存的不透明会话句柄（内部持有控制面授权，网关不可见）。
@@ -155,7 +157,7 @@ impl<B: RemoteBackend> RemoteGateway<B> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use contract::{ClientKind, PROTOCOL_VERSION};
+    use auriga_contract::{ClientKind, PROTOCOL_VERSION};
 
     use super::*;
 
@@ -205,7 +207,7 @@ mod tests {
         assert_eq!(BLOB_ROUTE_PREFIX, "/api/access/v1/blobs");
 
         let Ok(client) = gateway.admit(
-            &HelloFrame::current(ClientKind::ExternalClient),
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
             &assertion("phone"),
         ) else {
             unreachable!("已登记客户端必须获准");
@@ -214,7 +216,7 @@ mod tests {
         assert_eq!(client.into_session(), "phone");
 
         let Ok(relay) = gateway.admit(
-            &HelloFrame::current(ClientKind::NotifierRelay),
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
             &assertion("relay"),
         ) else {
             unreachable!("已登记中继必须获准");
@@ -226,7 +228,7 @@ mod tests {
         assert_eq!(
             gateway
                 .admit(
-                    &HelloFrame::current(ClientKind::ExternalClient),
+                    &HelloFrame::current(ClientKind::RemoteSessionClient),
                     &assertion("relay"),
                 )
                 .err(),
@@ -240,7 +242,7 @@ mod tests {
             calls: AtomicUsize::new(0),
             lie_about_role: false,
         });
-        for kind in [ClientKind::LocalCli, ClientKind::DesktopWorkbench] {
+        for kind in [ClientKind::LocalAdminCli, ClientKind::LocalWorkbench] {
             assert_eq!(
                 gateway
                     .admit(&HelloFrame::current(kind), &assertion("phone"))
@@ -248,7 +250,7 @@ mod tests {
                 Some(ContractErrorCategory::Unauthorized)
             );
         }
-        let mut future = HelloFrame::current(ClientKind::ExternalClient);
+        let mut future = HelloFrame::current(ClientKind::RemoteSessionClient);
         future.protocol_version = PROTOCOL_VERSION + 1;
         assert_eq!(
             gateway.admit(&future, &assertion("phone")).err(),
@@ -266,7 +268,7 @@ mod tests {
         assert_eq!(
             gateway
                 .admit(
-                    &HelloFrame::current(ClientKind::ExternalClient),
+                    &HelloFrame::current(ClientKind::RemoteSessionClient),
                     &assertion("phone"),
                 )
                 .err(),

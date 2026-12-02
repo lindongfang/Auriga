@@ -1,13 +1,13 @@
 //! 展示快照库恢复端口（依赖反转边界）。
 //!
-//! `control-plane` 只依赖本模块定义的端口与类型，不依赖 `transcript` 具体实现：
-//! 由 `host` 把 `transcript.db` 适配为 [`SnapshotRecoverySource`] 注入。展示快照库独立于 `control.db`，
+//! `auriga-control-plane` 只依赖本模块定义的端口与类型，不依赖 `auriga-transcript` 具体实现：
+//! 由 `auriga-host` 把 `transcript.db` 适配为 [`SnapshotRecoverySource`] 注入。展示快照库独立于 `control.db`，
 //! 端口实现**不得因 I/O 异常阻塞或报错**，读取失败时返回 [`SnapshotRecoveryState::unavailable`]，
 //! 由定序器保守地分配新代际。
 //!
 //! 写入侧端口（有界通道批量合并落盘与写入缺口标记）随 Milestone 1 存储设计落地。
 
-use contract::TimelineGeneration;
+use auriga_contract::TimelineGeneration;
 
 /// 单个主会话在 `transcript.db` `active_dirty_sessions` 表中的持久化排空状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,7 +86,7 @@ impl SnapshotRecoveryState {
     }
 }
 
-/// 展示快照库恢复读取端口（由 `host` 以 `transcript` 实现注入）。
+/// 展示快照库恢复读取端口（由 `auriga-host` 以 `auriga-transcript` 实现注入）。
 pub trait SnapshotRecoverySource: Send + Sync {
     /// 读取指定根主会话的恢复依据；任何读取故障都必须降级为 [`SnapshotRecoveryState::unavailable`]。
     fn recovery_state(&self, root_session_id: &str) -> SnapshotRecoveryState;

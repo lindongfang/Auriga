@@ -10,7 +10,7 @@
 
 1. **最小必要与锁文件固化**：仅在标准库或现有已准入库无法可靠满足时引入第三方依赖；所有 Rust 与前端依赖必须固定于锁文件，并通过自动化供应链漏洞与许可证审计（`npm audit` 与 `cargo-deny`）。
 2. **密码学与 TLS 严禁自研**：网络传输、设备身份认证与推送摘要加密固定采用已审计的 RustCrypto 家族与 `rustls`（显式固定 `ring` 密码学后端，关闭 `aws-lc-rs` 与 OpenSSL），严禁手写椭圆曲线、AEAD、哈希或随机数原语。
-3. **系统调用依赖集中隔离**：操作系统级 FFI 绑定库（如 Windows `windows-sys` 及对应 Unix 系统调用封装）严格限定仅由 `crates/platform` 直接依赖，配合全工作区 `unsafe_op_in_unsafe_fn = "deny"` 收口 `unsafe` 边界，业务与协议模块严禁直接引入系统调用依赖。
+3. **系统调用依赖集中隔离**：操作系统级 FFI 绑定库（如 Windows `windows-sys` 及对应 Unix 系统调用封装）严格限定仅由 `crates/platform`（`auriga-platform`）直接依赖，配合全工作区 `unsafe_op_in_unsafe_fn = "deny"` 收口 `unsafe` 边界，业务与协议模块严禁直接引入系统调用依赖。
 4. **Tauri 宿主插件极简克制**：桌面端仅引入 Tauri v2 核心运行时包，严禁向 WebView 挂载开放任意命令执行（`plugin-shell`）或宽泛文件系统读写的社区插件；系统原生目录选择与自定义协议流读取统一在 Rust 宿主内受控封装。
 
 ## 2. 准入技术栈与模块调用边界
@@ -19,32 +19,32 @@
 
 | 依赖 | 允许依赖的模块 | 许可证 | 选型定位与强制特性约束 |
 |---|---|---|---|
-| `serde` | `crates/contract`（及需序列化的后端模块） | MIT OR Apache-2.0 | 关闭默认特性，显式启用 `derive`、`std`；定义跨端唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`），反序列化边界强制执行安全整数与不变量校验。 |
-| `serde_json` | `crates/contract`（测试期）及 JSON-RPC / 传输适配模块 | MIT OR Apache-2.0 | JSON 线上编解码与往返测试；在 `crates/contract` 中仅作为 `dev-dependencies`，不进入纯契约运行时依赖图。 |
-| `ts-rs` | `crates/contract`（仅 `dev-dependencies`） | MIT | 仅启用 `serde-compat`，以 `cfg_attr(test, ...)` 挂载派生宏，在 `cargo test` 时生成并逐字校验 [contract.ts](../clients/packages/contract-client/src/generated/contract.ts) 防漂移（选用稳定版 `ts-rs` 而非预发布态 `specta` 2.x，且零产品构建依赖）。 |
-| `schemars`（按需） | `crates/contract`（仅导出工具或 `dev-dependencies`） | MIT | 面向外部独立客户端项目导出标准 JSON Schema 时按需引入，不进入宿主核心运行路径。 |
+| `serde` | `auriga-contract`（及需序列化的后端模块） | MIT OR Apache-2.0 | 关闭默认特性，显式启用 `derive`、`std`；定义跨端唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`），反序列化边界强制执行安全整数与不变量校验。 |
+| `serde_json` | `auriga-contract` / `auriga-host`（测试期）及 JSON-RPC / 传输适配模块 | MIT OR Apache-2.0 | JSON 线上编解码、往返越界拒绝与 `cargo metadata` 依赖方向门禁测试；在 `auriga-contract` 中仅作为 `dev-dependencies`，不进入纯契约运行时依赖图。 |
+| `ts-rs` | `auriga-contract`（仅 `dev-dependencies`） | MIT | 仅启用 `serde-compat`，以 `cfg_attr(test, ...)` 挂载派生宏，在 `cargo test` 时生成并逐字校验 [contract.ts](../clients/packages/contract-client/src/generated/contract.ts) 防漂移（选用稳定版 `ts-rs` 而非预发布态 `specta` 2.x，且零产品构建依赖）。 |
+| `schemars`（按需） | `auriga-contract`（仅导出工具或 `dev-dependencies`） | MIT | 面向外部独立客户端项目导出标准 JSON Schema 时按需引入，不进入宿主核心运行路径。 |
 
 ### 2.2 后端运行时、存储、密码学与宿主层
 
 | 依赖 | 允许依赖的模块 | 许可证 | 选型定位与强制特性约束 |
 |---|---|---|---|
-| `tokio`、`tokio-util` | `crates/host`、`crates/control-plane`、`crates/harness-driver`、`crates/remote-gateway` | MIT | 多线程异步运行时（与 Tauri v2 共用）及结构化任务树取消令牌（`CancellationToken` / `JoinSet`）；`crates/contract` 与 `crates/platform` 纯同步原语保持零异步运行时耦合。 |
-| `rusqlite` | 存储适配层（`crates/transcript`、`crates/host` 控制面存储实现） | MIT | **强制启用 `bundled` 特性静态编译内置 SQLite**，确保 Windows、macOS、Linux 三平台的 WAL 并发、在线备份接口、`incremental_vacuum` 与 JSON/FTS 行为完全一致，不依赖系统动态库。 |
-| RustCrypto（`p256`、`sha2`、`hkdf`、`chacha20poly1305` / HPKE、`zeroize`） | `crates/platform`、`crates/host`、`crates/remote-gateway` 认证与加密适配层 | Apache-2.0 OR MIT | P-256 设备签名核验、RFC 9180 HPKE 推送摘要端到端加密及密钥内存清零。 |
-| `rustls`、`rcgen` | `crates/remote-gateway`、`crates/host`（远程客户端传输） | Apache-2.0 OR ISC OR MIT | 纯 Rust TLS 1.3 协议栈（**显式启用 `ring` provider**）与节点自签名 TLS 凭证生成（配合 SPKI 公钥指纹固定）。 |
-| `tracing`、`tracing-subscriber` | 后端运行时各模块（日志初始化集中于 `crates/host`） | MIT | 结构化诊断日志与文件轮转；敏感字段必须经专用脱敏包装类型输出。 |
-| `windows-sys` 及 Unix 系统接口库 | 仅限 `crates/platform` | MIT OR Apache-2.0 | 封装命名管道、UDS 对端凭据、文件独占锁、DPAPI / 密钥环与受管进程组原语。 |
-| `tauri`（v2 核心库） | 仅限 `crates/host` | Apache-2.0 OR MIT | 跨平台桌面窗口、原生菜单/托盘与 `auriga-blob` 自定义协议宿主容器。 |
+| `tokio`、`tokio-util` | `auriga-host`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-remote-gateway` | MIT | 多线程异步运行时（与 Tauri v2 共用）及结构化任务树取消令牌（`CancellationToken` / `JoinSet`）；`auriga-contract` 与 `auriga-platform` 纯同步原语保持零异步运行时耦合。 |
+| `rusqlite` | 存储适配层（`auriga-transcript`、`auriga-host` 控制面存储实现） | MIT | **强制启用 `bundled` 特性静态编译内置 SQLite**，确保 Windows、macOS、Linux 三平台的 WAL 并发、在线备份接口、`incremental_vacuum` 与 JSON/FTS 行为完全一致，不依赖系统动态库。 |
+| RustCrypto（`p256`、`sha2`、`hkdf`、`chacha20poly1305` / HPKE、`zeroize`） | `auriga-platform`、`auriga-host`、`auriga-remote-gateway` 认证与加密适配层 | Apache-2.0 OR MIT | P-256 设备签名核验、RFC 9180 HPKE 推送摘要端到端加密及密钥内存清零。 |
+| `rustls`、`rcgen` | `auriga-remote-gateway`、`auriga-host`（远程客户端传输） | Apache-2.0 OR ISC OR MIT | 纯 Rust TLS 1.3 协议栈（**显式启用 `ring` provider**）与节点自签名 TLS 凭证生成（配合 SPKI 公钥指纹固定）。 |
+| `tracing`、`tracing-subscriber` | 后端运行时各模块（日志初始化集中于 `auriga-host`） | MIT | 结构化诊断日志与文件轮转；敏感字段必须经专用脱敏包装类型输出。 |
+| `windows-sys` 及 Unix 系统接口库 | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 封装命名管道、UDS 对端凭据、文件独占锁、DPAPI / 密钥环与受管进程组原语。 |
+| `tauri`（v2 核心库） | 仅限 `auriga-host` | Apache-2.0 OR MIT | 跨平台桌面窗口、原生菜单/托盘与 `auriga-blob` 自定义协议宿主容器。 |
 
 ### 2.3 桌面前端与仓库工程工具链
 
 | 依赖 | 允许依赖的范围 | 许可证 | 选型定位与强制边界约束 |
 |---|---|---|---|
-| `TypeScript` | `clients/` 全工作区（开发期） | Apache-2.0 | 严格模式静态类型检查与 Project References 单向依赖门禁；`@app/contract-client` 固定 `"lib": ["ES2023"]`，严禁引入 DOM 或 `@tauri-apps/*` 类型。 |
-| `solid-js`、`vite`、`vite-plugin-solid` | 仅限 `@app/desktop-workbench` | MIT | 无虚拟 DOM 细粒度响应式视图内核与前端构建工具。 |
+| `TypeScript` | `clients/` 全工作区（开发期） | Apache-2.0 | 严格模式静态类型检查与 Project References 单向依赖门禁；`@auriga/contract-client` 固定 `"lib": ["ES2023"]`，严禁引入 DOM 或 `@tauri-apps/*` 类型。 |
+| `solid-js`、`vite`、`vite-plugin-solid` | 仅限 `@auriga/desktop-workbench` | MIT | 无虚拟 DOM 细粒度响应式视图内核与前端构建工具。 |
 | `eslint-plugin-solid` | `clients/`（开发期） | MIT | 静态阻断解构 `props`、破坏响应式追踪及 `innerHTML` 原始注入等误用。 |
-| `@kobalte/core` | 仅限 `@app/desktop-workbench` | MIT | 无样式可访问性交互原语（替代跨平台外观分裂的原生 `<select>`、复选框等控件）。 |
-| `@tauri-apps/api` | 仅限 `@app/desktop-workbench` 平台适配层 | Apache-2.0 OR MIT | 桌面端与 `crates/host` 的桥接调用；业务与时间线组件通过 `HostPlatformPort` 消费，不得直接耦合底层全局对象。 |
+| `@kobalte/core` | 仅限 `@auriga/desktop-workbench` | MIT | 无样式可访问性交互原语（替代跨平台外观分裂的原生 `<select>`、复选框等控件）。 |
+| `@tauri-apps/api` | 仅限 `@auriga/desktop-workbench` 平台适配层 | Apache-2.0 OR MIT | 桌面端与 `auriga-host` 的桥接调用；业务与时间线组件通过 `HostPlatformPort` 消费，不得直接耦合底层全局对象。 |
 | `vitest`、`@playwright/test` | `clients/`（开发与 CI 期） | MIT / Apache-2.0 | 前端单测及 `chromium`（Blink）+ `webkit`（WebKit）双内核跨平台样式与交互门禁。 |
 | `@fission-ai/openspec`、`@commitlint/*`、`husky` | 根工程（开发与 CI 期） | MIT | OpenSpec 规范校验与 Git 提交信息门禁，不进入任何产品分发产物。 |
 
