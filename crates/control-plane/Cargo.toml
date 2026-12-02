@@ -8,7 +8,6 @@ license.workspace = true
 
 [dependencies]
 contract.workspace = true
-harness-driver.workspace = true
 
 [lints]
 workspace = true

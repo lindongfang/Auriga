@@ -8,7 +8,7 @@ use contract::{
     TimelineGeneration,
 };
 
-use crate::trust::{ClientReadToken, LocalOwnerToken, NotifierWatchToken};
+use crate::trust::{ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken};
 
 /// 单条 `CursorStream` 慢连接待发缓冲区的默认字节硬上限（4 MiB）。
 pub const DEFAULT_MAX_STREAM_BUFFER_BYTES: usize = 4 * 1024 * 1024;
@@ -18,6 +18,10 @@ enum GrantInner {
     LocalOwner {
         read: ClientReadToken,
         owner: LocalOwnerToken,
+        admin: LocalAdminToken,
+    },
+    LocalAdmin {
+        admin: LocalAdminToken,
     },
     RemoteClient {
         device_id: Box<str>,
@@ -32,18 +36,30 @@ enum GrantInner {
 /// 单个已建立连接在共享通信入口内持有的不可伪造权限凭证（闭合枚举隔离）。
 ///
 /// 只能由 [`crate::trust::TrustGate`] 在准入核验成功后构造：
-/// - `LocalOwner`：持有会话读令牌与本机 Owner 管控令牌；
-/// - `RemoteClient`：持有绑定设备标识的会话读令牌（`owner_token()` 恒为 `None`）；
-/// - `RemoteNotifier`：仅持有中继作用域提醒监听令牌（结构上**物理不含 `ClientReadToken` 与 `LocalOwnerToken`**）。
+/// - `LocalOwner`：桌面工作台完整权限，持有会话读令牌、本机 Owner 令牌与本机管理令牌；
+/// - `LocalAdmin`：CLI 等本机管理与应急权限（见 ADR-0004），仅持有本机管理令牌
+///   （结构上**物理不含 `ClientReadToken` 与 `LocalOwnerToken`**，无法读写会话或执行会话审批）；
+/// - `RemoteClient`：持有绑定设备标识的会话读令牌（`owner_token()` 与 `admin_token()` 恒为 `None`）；
+/// - `RemoteNotifier`：仅持有中继作用域提醒监听令牌（结构上**物理不含 `ClientReadToken`、`LocalOwnerToken` 与 `LocalAdminToken`**）。
 #[derive(Debug)]
 pub struct ConnectionGrant {
     inner: GrantInner,
 }
 
 impl ConnectionGrant {
-    pub(crate) const fn local_owner(read: ClientReadToken, owner: LocalOwnerToken) -> Self {
+    pub(crate) const fn local_owner(
+        read: ClientReadToken,
+        owner: LocalOwnerToken,
+        admin: LocalAdminToken,
+    ) -> Self {
         Self {
-            inner: GrantInner::LocalOwner { read, owner },
+            inner: GrantInner::LocalOwner { read, owner, admin },
+        }
+    }
+
+    pub(crate) const fn local_admin(admin: LocalAdminToken) -> Self {
+        Self {
+            inner: GrantInner::LocalAdmin { admin },
         }
     }
 
@@ -67,6 +83,7 @@ impl ConnectionGrant {
     pub const fn access_scope(&self) -> AccessScope {
         match &self.inner {
             GrantInner::LocalOwner { .. } => AccessScope::LocalOwner,
+            GrantInner::LocalAdmin { .. } => AccessScope::LocalAdmin,
             GrantInner::RemoteClient { .. } => AccessScope::RemoteClient,
             GrantInner::RemoteNotifier { .. } => AccessScope::RemoteNotifier,
         }
@@ -76,7 +93,7 @@ impl ConnectionGrant {
     #[must_use]
     pub const fn remote_role(&self) -> Option<RemotePeerRole> {
         match &self.inner {
-            GrantInner::LocalOwner { .. } => None,
+            GrantInner::LocalOwner { .. } | GrantInner::LocalAdmin { .. } => None,
             GrantInner::RemoteClient { .. } => Some(RemotePeerRole::Client),
             GrantInner::RemoteNotifier { .. } => Some(RemotePeerRole::Notifier),
         }
@@ -86,7 +103,7 @@ impl ConnectionGrant {
     #[must_use]
     pub fn device_id(&self) -> Option<&str> {
         match &self.inner {
-            GrantInner::LocalOwner { .. } => None,
+            GrantInner::LocalOwner { .. } | GrantInner::LocalAdmin { .. } => None,
             GrantInner::RemoteClient { device_id, .. }
             | GrantInner::RemoteNotifier { device_id, .. } => Some(device_id),
         }
@@ -99,26 +116,38 @@ impl ConnectionGrant {
             GrantInner::LocalOwner { read, .. } | GrantInner::RemoteClient { read, .. } => {
                 read.auth_generation()
             }
+            GrantInner::LocalAdmin { .. } => 0,
             GrantInner::RemoteNotifier { notifier, .. } => notifier.auth_generation(),
         }
     }
 
-    /// 借用连接持有的已核验会话只读凭证（`RemoteNotifier` 恒返回 `None`）。
+    /// 借用连接持有的已核验会话只读凭证（`LocalAdmin` 与 `RemoteNotifier` 恒返回 `None`）。
     #[must_use]
     pub const fn read_token(&self) -> Option<&ClientReadToken> {
         match &self.inner {
             GrantInner::LocalOwner { read, .. } | GrantInner::RemoteClient { read, .. } => {
                 Some(read)
             }
-            GrantInner::RemoteNotifier { .. } => None,
+            GrantInner::LocalAdmin { .. } | GrantInner::RemoteNotifier { .. } => None,
         }
     }
 
-    /// 借用本机 Owner 凭证（`RemoteClient` 与 `RemoteNotifier` 恒返回 `None`）。
+    /// 借用桌面工作台完整本机 Owner 凭证（`LocalAdmin`、`RemoteClient` 与 `RemoteNotifier` 恒返回 `None`）。
     #[must_use]
     pub const fn owner_token(&self) -> Option<&LocalOwnerToken> {
         match &self.inner {
             GrantInner::LocalOwner { owner, .. } => Some(owner),
+            GrantInner::LocalAdmin { .. }
+            | GrantInner::RemoteClient { .. }
+            | GrantInner::RemoteNotifier { .. } => None,
+        }
+    }
+
+    /// 借用本机管理与应急凭证（`LocalOwner` 与 `LocalAdmin` 返回 `Some`，远程连接恒返回 `None`）。
+    #[must_use]
+    pub const fn admin_token(&self) -> Option<&LocalAdminToken> {
+        match &self.inner {
+            GrantInner::LocalOwner { admin, .. } | GrantInner::LocalAdmin { admin } => Some(admin),
             GrantInner::RemoteClient { .. } | GrantInner::RemoteNotifier { .. } => None,
         }
     }
@@ -128,7 +157,9 @@ impl ConnectionGrant {
     pub const fn notifier_token(&self) -> Option<&NotifierWatchToken> {
         match &self.inner {
             GrantInner::RemoteNotifier { notifier, .. } => Some(notifier),
-            GrantInner::LocalOwner { .. } | GrantInner::RemoteClient { .. } => None,
+            GrantInner::LocalOwner { .. }
+            | GrantInner::LocalAdmin { .. }
+            | GrantInner::RemoteClient { .. } => None,
         }
     }
 }

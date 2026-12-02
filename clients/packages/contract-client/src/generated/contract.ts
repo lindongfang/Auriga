@@ -36,7 +36,7 @@ export type PrimitiveKind = "command" | "watch" | "cursor_stream";
  * 本机进程内通道、本机 Owner 通道与免配证书远程 WSS 全部走同一个共享通信入口，
  * 差异仅体现在建立连接时经底层认证核验后绑定的权限范围。
  */
-export type AccessScope = "local_owner" | "remote_client" | "remote_notifier";
+export type AccessScope = "local_owner" | "local_admin" | "remote_client" | "remote_notifier";
 
 /**
  * 首帧 `Hello` 握手中声明的接入客户端形态。
@@ -47,7 +47,7 @@ export type AccessScope = "local_owner" | "remote_client" | "remote_notifier";
 export type ClientKind = "desktop_workbench" | "local_cli" | "external_client" | "notifier_relay";
 
 /**
- * 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 的分支）。
+ * 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 或 `LocalAdmin` 的分支）。
  *
  * 角色由本机 Owner 配对审批时登记在信任账本中，连接时以账本为准。
  */
@@ -131,6 +131,36 @@ compactJws: string, };
  * - `anchor_seq`：目标条目首次出现时的位置序号（恒满足 `anchor_seq <= event_seq`；工具晚完成原位更新保持首次 `anchor_seq` 不变，确保不重排后续文字）。
  */
 export type TimelineEventStamp = { generation: TimelineGenerationToken, eventSeq: number, anchorSeq: number, };
+
+/**
+ * 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
+ */
+export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card";
+
+/**
+ * 单条结构化对话时间线条目投影模型（单一真源）。
+ */
+export type TimelineItemModel = {
+/**
+ * 当前代际内用于原位更新定位的稳定条目键。
+ */
+itemKey: string,
+/**
+ * 统一事件定序戳（`anchorSeq` 锁定首次出现位置）。
+ */
+stamp: TimelineEventStamp,
+/**
+ * 所属对话轮次索引（从 0 开始）。
+ */
+turnIndex: number,
+/**
+ * 条目类型。
+ */
+kind: TimelineItemKind,
+/**
+ * 该条目是否已结束流式输出并定稿。
+ */
+isComplete: boolean, };
 
 /**
  * 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。

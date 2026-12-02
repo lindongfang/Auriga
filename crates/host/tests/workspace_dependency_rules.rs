@@ -19,7 +19,7 @@ const RULES: &[(&str, &[&str])] = &[
     // 过渡依赖：Milestone 1 迁入 ACP 协议栈时移除，下行驱动不得反向依赖上行契约。
     ("harness-driver", &["contract"]),
     ("transcript", &["contract"]),
-    ("control-plane", &["contract", "harness-driver"]),
+    ("control-plane", &["contract"]),
     ("remote-gateway", &["contract"]),
     (
         "host",
@@ -146,6 +146,7 @@ fn remote_gateway_transitively_depends_only_on_contract() {
 fn control_plane_and_transcript_never_depend_on_each_other() {
     let graph = workspace_graph();
     assert!(!closure(&graph, "control-plane").contains("transcript"));
+    assert!(!closure(&graph, "control-plane").contains("harness-driver"));
     assert!(!closure(&graph, "transcript").contains("control-plane"));
     for upper in ["host", "remote-gateway"] {
         assert!(

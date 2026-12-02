@@ -57,15 +57,33 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     assert_eq!(in_process.access_scope(), AccessScope::LocalOwner);
     assert!(in_process.read_token().is_some());
     assert!(in_process.owner_token().is_some());
+    assert!(in_process.admin_token().is_some());
     assert!(in_process.notifier_token().is_none());
     assert!(in_process.device_id().is_none());
     assert!(gate.is_grant_current(&in_process));
 
+    // 进程内通道不接受自报 CLI 形态。
     let cli = HelloFrame::current(ClientKind::LocalCli);
-    let same_user = trust::LocalPeerEvidence::OsPeerCredential(owner());
-    assert!(gate.admit_local(&cli, &same_user).is_ok());
+    assert_eq!(
+        gate.admit_local(&cli, &trust::LocalPeerEvidence::InProcessChannel)
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
 
-    // 同机其他操作系统用户不得获得 LocalOwner。
+    // 本机 Owner 通道在 Milestone 3 对端桌面程序核验落地前一律授予 LocalAdmin：
+    // 持有管理令牌，但结构上物理不含会话读令牌与 LocalOwner 令牌（ADR-0004、ADR-0005）。
+    let same_user = trust::LocalPeerEvidence::OsPeerCredential(owner());
+    let Ok(cli_grant) = gate.admit_local(&cli, &same_user) else {
+        unreachable!("所有者本机 CLI 必须获准 LocalAdmin");
+    };
+    assert_eq!(cli_grant.access_scope(), AccessScope::LocalAdmin);
+    assert!(cli_grant.admin_token().is_some());
+    assert!(cli_grant.read_token().is_none());
+    assert!(cli_grant.owner_token().is_none());
+    assert!(cli_grant.notifier_token().is_none());
+    assert!(gate.is_grant_current(&cli_grant));
+
+    // 同机其他操作系统用户不得获得本机授权。
     let other_user = trust::LocalPeerEvidence::OsPeerCredential(
         trust::OsUserId::new("S-1-5-21-other").unwrap_or_else(|| unreachable!()),
     );
@@ -81,11 +99,22 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     );
     assert!(trust::OsUserId::new("  ").is_none());
 
-    assert_eq!(session_hub::DEFAULT_MAX_ACTIVE_SESSIONS, 50);
+    let policy = session_hub::SessionResourcePolicy::default();
+    assert_eq!(policy.max_active_sessions, 50);
+    assert_eq!(
+        session_hub::SessionResourcePolicy {
+            max_active_sessions: 0,
+            idle_reclaim_seconds: 10,
+            max_queued_inputs_per_session: 0,
+        }
+        .sanitized()
+        .max_active_sessions,
+        1
+    );
     const { assert!(ops::BACKUP_EXCLUDES_TRANSCRIPT_CACHE) };
 }
 
-/// 创建已由本机 Owner 配对 `phone`（协同客户端）与 `relay`（推送中继）的信任闸门。
+/// 创建已由本机管理端配对 `phone`（协同客户端）与 `relay`（推送中继）的信任闸门。
 fn paired_gate() -> (trust::TrustGate, gateway::ConnectionGrant) {
     let gate = trust::TrustGate::new(0xA1, owner(), Box::new(FixedJwsVerifier));
     let Ok(local) = gate.admit_local(
@@ -94,8 +123,8 @@ fn paired_gate() -> (trust::TrustGate, gateway::ConnectionGrant) {
     ) else {
         unreachable!("进程内桌面通道必须获准");
     };
-    let Some(owner_token) = local.owner_token() else {
-        unreachable!("本机连接必须持有 Owner 令牌");
+    let Some(admin_token) = local.admin_token() else {
+        unreachable!("本机桌面连接必须持有管理令牌");
     };
     for (device_id, kind) in [
         ("phone", trust::PairedDeviceKind::Client),
@@ -108,7 +137,7 @@ fn paired_gate() -> (trust::TrustGate, gateway::ConnectionGrant) {
     ] {
         assert_eq!(
             gate.approve_pairing(
-                owner_token,
+                admin_token,
                 trust::PairedDevice {
                     device_id: device_id.to_owned(),
                     kind,
@@ -120,7 +149,7 @@ fn paired_gate() -> (trust::TrustGate, gateway::ConnectionGrant) {
     }
     assert_eq!(
         gate.approve_pairing(
-            owner_token,
+            admin_token,
             trust::PairedDevice {
                 device_id: String::new(),
                 kind: trust::PairedDeviceKind::Client,
@@ -145,6 +174,7 @@ fn trust_gate_derives_remote_scope_from_paired_registry_not_from_hello_claim() {
     assert_eq!(client_grant.remote_role(), Some(RemotePeerRole::Client));
     assert_eq!(client_grant.device_id(), Some("phone"));
     assert!(client_grant.owner_token().is_none());
+    assert!(client_grant.admin_token().is_none());
     assert!(client_grant.notifier_token().is_none());
 
     let Ok(notifier_grant) = gate.admit_remote(&relay_hello, &assertion("relay", "valid-jws"))
@@ -155,6 +185,7 @@ fn trust_gate_derives_remote_scope_from_paired_registry_not_from_hello_claim() {
     // RemoteNotifier 在结构上物理无 ClientReadToken 与 LocalOwnerToken。
     assert!(notifier_grant.read_token().is_none());
     assert!(notifier_grant.owner_token().is_none());
+    assert!(notifier_grant.admin_token().is_none());
     assert_eq!(
         notifier_grant
             .notifier_token()
@@ -187,8 +218,8 @@ fn trust_gate_derives_remote_scope_from_paired_registry_not_from_hello_claim() {
 #[test]
 fn revocation_and_repairing_invalidate_existing_remote_grants() {
     let (gate, local) = paired_gate();
-    let Some(owner_token) = local.owner_token() else {
-        unreachable!("本机连接必须持有 Owner 令牌");
+    let Some(admin_token) = local.admin_token() else {
+        unreachable!("本机连接必须持有管理令牌");
     };
     let external = HelloFrame::current(ClientKind::ExternalClient);
     let Ok(client_grant) = gate.admit_remote(&external, &assertion("phone", "valid-jws")) else {
@@ -197,8 +228,8 @@ fn revocation_and_repairing_invalidate_existing_remote_grants() {
 
     // 撤销后既有连接授权立即失效，新连接也被拒绝。
     assert!(gate.is_grant_current(&client_grant));
-    assert_eq!(gate.revoke_device(owner_token, "phone"), Ok(true));
-    assert_eq!(gate.revoke_device(owner_token, "phone"), Ok(false));
+    assert_eq!(gate.revoke_device(admin_token, "phone"), Ok(true));
+    assert_eq!(gate.revoke_device(admin_token, "phone"), Ok(false));
     assert!(!gate.is_grant_current(&client_grant));
     assert_eq!(
         gate.admit_remote(&external, &assertion("phone", "valid-jws"))
@@ -209,7 +240,7 @@ fn revocation_and_repairing_invalidate_existing_remote_grants() {
     // 重新配对推进认证代际：旧授权保持失效，新授权有效。
     assert_eq!(
         gate.approve_pairing(
-            owner_token,
+            admin_token,
             trust::PairedDevice {
                 device_id: "phone".to_owned(),
                 kind: trust::PairedDeviceKind::Client,
@@ -235,12 +266,13 @@ fn reject_all_verifier_fails_closed_for_every_remote_device() {
     ) else {
         unreachable!("所有者本机 CLI 必须获准");
     };
-    let Some(owner_token) = local.owner_token() else {
-        unreachable!("本机连接必须持有 Owner 令牌");
+    assert_eq!(local.access_scope(), AccessScope::LocalAdmin);
+    let Some(admin_token) = local.admin_token() else {
+        unreachable!("本机 CLI 连接必须持有管理令牌");
     };
     assert_eq!(
         gate.approve_pairing(
-            owner_token,
+            admin_token,
             trust::PairedDevice {
                 device_id: "phone".to_owned(),
                 kind: trust::PairedDeviceKind::Client,

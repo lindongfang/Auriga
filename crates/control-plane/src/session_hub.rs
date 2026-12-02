@@ -18,6 +18,53 @@ pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 30 * 60;
 /// 单个主会话共享输入队列的默认最大等待槽位数。
 pub const MAX_QUEUED_INPUTS_PER_SESSION: usize = 3;
 
+/// 由宿主配置文件解析并注入控制面监督者的会话资源治理策略。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionResourcePolicy {
+    /// 同时处于活跃加载态的根主会话上限（至少为 1）。
+    pub max_active_sessions: usize,
+    /// 空闲主会话自动回收阈值（秒）。
+    pub idle_reclaim_seconds: u64,
+    /// 单个活跃主会话允许排队的待发送输入槽位数（至少为 1）。
+    pub max_queued_inputs_per_session: usize,
+}
+
+impl SessionResourcePolicy {
+    /// 返回架构规格定义的标准默认资源治理策略。
+    #[must_use]
+    pub const fn standard() -> Self {
+        Self {
+            max_active_sessions: DEFAULT_MAX_ACTIVE_SESSIONS,
+            idle_reclaim_seconds: DEFAULT_IDLE_RECLAIM_SECONDS,
+            max_queued_inputs_per_session: MAX_QUEUED_INPUTS_PER_SESSION,
+        }
+    }
+
+    /// 归一化配置值，确保名额与队列容量至少为 1。
+    #[must_use]
+    pub const fn sanitized(self) -> Self {
+        Self {
+            max_active_sessions: if self.max_active_sessions == 0 {
+                1
+            } else {
+                self.max_active_sessions
+            },
+            idle_reclaim_seconds: self.idle_reclaim_seconds,
+            max_queued_inputs_per_session: if self.max_queued_inputs_per_session == 0 {
+                1
+            } else {
+                self.max_queued_inputs_per_session
+            },
+        }
+    }
+}
+
+impl Default for SessionResourcePolicy {
+    fn default() -> Self {
+        Self::standard()
+    }
+}
+
 /// 会话接入统一事件定序器可能返回的错误。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SequencerError {

@@ -1,7 +1,7 @@
 /**
  * L2-3 多栏生产力外壳与本机宿主管控中心骨架。
  *
- * 汇聚会话树侧栏、分屏时间线、原始 ACP 载荷检查器（RawInspector）、双模连接状态、
+ * 汇聚多节点会话树侧栏、分屏时间线、原始 ACP 载荷检查器（RawInspector）、双模连接状态、
  * 配对 SPKI 指纹审批弹窗、免配证书远程网关热开关与一致性备份向导。
  */
 
@@ -23,8 +23,9 @@ export function createDesktopHello(productVersion: string): HelloFrame {
   };
 }
 
-/** 工作台激活会话视图最小骨架状态。 */
+/** 工作台激活会话视图最小骨架状态（按 `(nodeId, sessionId)` 命名空间隔离，见 ADR-0006）。 */
 export interface WorkbenchSessionPaneState {
+  readonly nodeId: string;
   readonly sessionId: string;
   readonly items: readonly TimelineItemModel[];
 }

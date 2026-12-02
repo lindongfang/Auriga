@@ -48,10 +48,13 @@ pub enum PrimitiveKind {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AccessScope {
-    /// 本机进程所有者范围（进程内桌面通道或经当前操作系统用户身份核验的本机 Owner 通道）：
+    /// 桌面工作台完整本机范围（进程内桌面通道，或经对端桌面程序核验通过的本机 Owner 通道）：
     /// 可执行完整对等会话协同及本机宿主管控（配对指纹批准、远程网关热开关、宿主配置、备份恢复、停机）。
     LocalOwner,
-    /// 外部受信客户端范围（经 TLS SPKI 固定与应用层设备 JWS 身份核验的远程连接）：
+    /// 本机管理与应急范围（授予 `auri` CLI 等未通过桌面程序核验的本机同用户连接，见 ADR-0004）：
+    /// 仅可执行宿主管控与应急治理（启停状态、配对审批、设备撤销、远程开关、备份恢复），不含会话读写、权限审批与控制权接管。
+    LocalAdmin,
+    /// 外部受信客户端范围（经 TLS SPKI 固定与应用层设备 JWS 身份核验的远程连接，含远程桌面工作台与移动端）：
     /// 可执行授权范围内的会话协同（浏览、接管 `controlEpoch`、队列输入、严格审批裁决）及常规设备/容量查看与释放。
     RemoteClient,
     /// 外部只读推送中继范围（经配对指纹审批的 `notifier` 连接）：
@@ -85,7 +88,7 @@ impl ClientKind {
     }
 }
 
-/// 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 的分支）。
+/// 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 或 `LocalAdmin` 的分支）。
 ///
 /// 角色由本机 Owner 配对审批时登记在信任账本中，连接时以账本为准。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -99,7 +102,7 @@ pub enum RemotePeerRole {
 }
 
 impl RemotePeerRole {
-    /// 返回该远程角色对应的契约权限范围（恒不可能是 `LocalOwner`）。
+    /// 返回该远程角色对应的契约权限范围（恒不可能是 `LocalOwner` 或 `LocalAdmin`）。
     #[must_use]
     pub const fn granted_scope(self) -> AccessScope {
         match self {
@@ -623,6 +626,42 @@ pub struct CursorStreamFrame<D> {
     pub delta: D,
 }
 
+/// 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineItemKind {
+    /// 用户提交的提示词条目。
+    UserPrompt,
+    /// 模型助手生成的消息正文条目。
+    AssistantMessage,
+    /// 模型推理/思考折叠块条目。
+    ReasoningBlock,
+    /// 工具调用条目（按稳定条目键原位更新状态）。
+    ToolCall,
+    /// 派生子 Agent 委派卡片条目。
+    SubagentDelegation,
+    /// 严格权限审批卡片条目。
+    ApprovalCard,
+}
+
+/// 单条结构化对话时间线条目投影模型（单一真源）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineItemModel {
+    /// 当前代际内用于原位更新定位的稳定条目键。
+    pub item_key: String,
+    /// 统一事件定序戳（`anchorSeq` 锁定首次出现位置）。
+    pub stamp: TimelineEventStamp,
+    /// 所属对话轮次索引（从 0 开始）。
+    pub turn_index: u32,
+    /// 条目类型。
+    pub kind: TimelineItemKind,
+    /// 该条目是否已结束流式输出并定稿。
+    pub is_complete: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,6 +692,7 @@ mod tests {
     fn remote_peer_roles_never_map_to_local_owner_and_reject_local_client_kinds() {
         for role in [RemotePeerRole::Client, RemotePeerRole::Notifier] {
             assert_ne!(role.granted_scope(), AccessScope::LocalOwner);
+            assert_ne!(role.granted_scope(), AccessScope::LocalAdmin);
             assert!(!role.expected_client_kind().is_local_only());
         }
         assert!(ClientKind::DesktopWorkbench.is_local_only());
@@ -893,6 +933,8 @@ mod ts_bindings {
         push_decl::<WelcomeFrame>(&cfg, &mut out);
         push_decl::<DeviceAssertion>(&cfg, &mut out);
         push_decl::<TimelineEventStamp>(&cfg, &mut out);
+        push_decl::<TimelineItemKind>(&cfg, &mut out);
+        push_decl::<TimelineItemModel>(&cfg, &mut out);
         push_decl::<StreamLaggedNotice>(&cfg, &mut out);
         push_decl::<AttentionDigestEnvelope>(&cfg, &mut out);
         push_decl::<CommandEnvelope<()>>(&cfg, &mut out);
