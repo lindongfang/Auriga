@@ -61,7 +61,8 @@ cargo run -p auriga-host --bin auri -- --version
 | `docs/governance/` | 研发复盘与审查治理：[强制硬规则](docs/governance/hard-rules.md) 与 [踩坑观察池](docs/governance/pitfalls.md) |
 | [docs/dependencies.md](docs/dependencies.md) | 技术选型、第三方依赖准入原则与许可证合规边界 |
 | [docs/roadmap.md](docs/roadmap.md) | 演进路线图：Stage 0 基线、能力→模块承接索引、纵向切片里程碑与演进待办池 |
-| `openspec/` | OpenSpec 变更流程与门禁配置（[config.yaml](openspec/config.yaml)）、产物模板（`schemas/`）、独立角色职责（`role/`）与 [领域术语表](openspec/GLOSSARY.md) |
+| [docs/glossary.md](docs/glossary.md) | 领域术语表：全仓核心领域概念统一定义与反面混用约束 |
+| `openspec/` | OpenSpec 变更流程与门禁配置（[config.yaml](openspec/config.yaml)）、产物模板（`schemas/`）、独立角色职责（`role/`）与长期行为规格（`specs/`） |
 | `testing/` | 规范、文档链接与套件结构校验器（[verify-suite.mjs](testing/suites/verify-suite.mjs)）、CI 辅助脚本（`testing/ci/`）及归档沉淀的长期验收套件目录 |
 | [AGENTS.md](AGENTS.md) | 编码 Agent 的工作方式、安全红线与权威文档路由 |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | 跨平台持续集成、供应链依赖审计、密钥扫描与提交规范检查 |
