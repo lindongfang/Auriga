@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   BLOB_HTTP_PREFIX,
   BLOB_URI_SCHEME,
+  MAX_CONTROL_FRAME_BYTES,
   MAX_SAFE_TIMELINE_SEQ,
   PROTOCOL_VERSION,
 } from "../packages/contract-client/dist/index.js";
@@ -18,6 +19,7 @@ test("aligns desktop blob scheme, safe integer cap, and Hello handshake with con
   assert.equal(DESKTOP_BLOB_SCHEME, "auriga-blob");
   assert.equal(BLOB_HTTP_PREFIX, "/api/access/v1/blobs");
   assert.equal(MAX_SAFE_TIMELINE_SEQ, Number.MAX_SAFE_INTEGER);
+  assert.equal(MAX_CONTROL_FRAME_BYTES, 262_144);
   assert.equal(DEFAULT_DESKTOP_PLATFORM, "tauri-windows");
 
   const hello = createDesktopHello("0.1.0");

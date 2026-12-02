@@ -7,17 +7,14 @@ export const PROTOCOL_VERSION = 1 as const;
 /** 跨语言安全时间线序号上限（2^53 - 1）。 */
 export const MAX_SAFE_TIMELINE_SEQ = 9007199254740991 as const;
 
+/** 控制通道单条协议帧的最大字节硬上限（256 KiB）。 */
+export const MAX_CONTROL_FRAME_BYTES = 262144 as const;
+
 /** 桌面端大载荷旁路只读协议 Scheme。 */
 export const BLOB_URI_SCHEME = "auriga-blob" as const;
 
 /** 外部原生客户端大载荷旁路只读路径前缀。 */
 export const BLOB_HTTP_PREFIX = "/api/access/v1/blobs" as const;
-
-/**
- * 单主会话写控制代际（`controlEpoch`）的线上不透明令牌。
- * 客户端只能原样回传与做相等比较，不得解析、排序或比较大小。
- */
-export type ControlEpochToken = string & { readonly __brand: "ControlEpochToken" };
 
 /**
  * 会话时间线代际（`generation`）的线上不透明令牌。
@@ -36,7 +33,7 @@ export type PrimitiveKind = "command" | "watch" | "cursor_stream";
  * 本机进程内通道、本机 Owner 通道与免配证书远程 WSS 全部走同一个共享通信入口，
  * 差异仅体现在建立连接时经底层认证核验后绑定的权限范围。
  */
-export type AccessScope = "local_owner" | "remote_client" | "remote_notifier";
+export type AccessScope = "local_owner" | "local_admin" | "remote_client" | "remote_notifier";
 
 /**
  * 首帧 `Hello` 握手中声明的接入客户端形态。
@@ -47,7 +44,7 @@ export type AccessScope = "local_owner" | "remote_client" | "remote_notifier";
 export type ClientKind = "desktop_workbench" | "local_cli" | "external_client" | "notifier_relay";
 
 /**
- * 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 的分支）。
+ * 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 或 `LocalAdmin` 的分支）。
  *
  * 角色由本机 Owner 配对审批时登记在信任账本中，连接时以账本为准。
  */
@@ -66,7 +63,7 @@ export type AttentionUrgency = "alert" | "silent";
 /**
  * 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
  */
-export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "control_epoch_mismatch" | "invalid_request" | "capacity_exhausted" | "capability_unsupported" | "internal_unavailable";
+export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable";
 
 /**
  * 连接首帧强制执行的协议版本与客户端身份能力握手帧。
@@ -93,6 +90,10 @@ features: Array<string>, };
  * 宿主对首帧 `Hello` 准入成功后回送的握手确认帧。
  */
 export type WelcomeFrame = {
+/**
+ * 由宿主节点身份公钥确定性派生的权威节点标识（用于多节点跨地址去重、本机自连回环拦截及绑定推送 HPKE AAD）。
+ */
+nodeId: string,
 /**
  * 宿主实际采用的共享通信协议主版本号。
  */
@@ -131,6 +132,36 @@ compactJws: string, };
  * - `anchor_seq`：目标条目首次出现时的位置序号（恒满足 `anchor_seq <= event_seq`；工具晚完成原位更新保持首次 `anchor_seq` 不变，确保不重排后续文字）。
  */
 export type TimelineEventStamp = { generation: TimelineGenerationToken, eventSeq: number, anchorSeq: number, };
+
+/**
+ * 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
+ */
+export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card";
+
+/**
+ * 单条结构化对话时间线条目投影模型（单一真源）。
+ */
+export type TimelineItemModel = {
+/**
+ * 当前代际内用于原位更新定位的稳定条目键。
+ */
+itemKey: string,
+/**
+ * 统一事件定序戳（`anchorSeq` 锁定首次出现位置）。
+ */
+stamp: TimelineEventStamp,
+/**
+ * 所属对话轮次索引（从 0 开始）。
+ */
+turnIndex: number,
+/**
+ * 条目类型。
+ */
+kind: TimelineItemKind,
+/**
+ * 该条目是否已结束流式输出并定稿。
+ */
+isComplete: boolean, };
 
 /**
  * 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。
@@ -180,10 +211,6 @@ requestId: string,
  * 指令名称（随首批会话与宿主管控指令落地收敛为强类型判别联合，见 ADR-0008）。
  */
 action: string,
-/**
- * 会话写指令必须携带的写控制代际令牌（只做相等比较）。
- */
-controlEpoch?: ControlEpochToken,
 /**
  * 指令载荷。
  */

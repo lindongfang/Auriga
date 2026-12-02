@@ -18,7 +18,7 @@
 ## ADR-0002 路线图按纵向切片推进，远程接入后移
 
 - **状态**：已采纳（2026-12-02）
-- **修订**：Milestone 1 / 2 的会话验收客户端由 ADR-0004 改为协议测试客户端，纵向切片顺序不变；Milestone 4 的触发条件与范围由 ADR-0006 修订（Milestone 3 之后推进远程接入与桌面多节点，推送中继拆为 Milestone 5）。
+- **修订**：Milestone 1 / 2 的会话验收客户端由 ADR-0004 改为协议测试客户端，纵向切片顺序不变；Milestone 4 的触发条件与范围由 ADR-0006 修订（Milestone 3 之后推进远程接入与桌面多节点，推送中继拆为 Milestone 5）；Harness 进程装配粒度与存储目录策略由 ADR-0017 进一步定案。
 - **背景**：原路线图按层推进（平台与存储 → 控制面与远程网关 → 桌面），第一个端到端闭环要到第二个里程碑末尾才出现；远程网关与推送服务的外部消费方尚未启动。
 - **决策**：Milestone 1 交付三平台 CLI 单会话端到端闭环；Milestone 2 完整本机控制面；Milestone 3 桌面工作台；远程接入、推送与协议探针宿主移至 Milestone 4，由外部项目启动触发。桌面拓扑（双模式或始终附着守护进程）由并行的 Tauri 原型验证后决定。
 - **影响**：Milestone 1 设计必须先定案 Harness 进程与连接复用粒度、续传数据源（`SessionActor` 有界回放环优先）、`control.db` 单写线程批量提交模型与快照合并落盘窗口。
@@ -69,6 +69,7 @@
 ## ADR-0006 桌面工作台同时作为多节点远程客户端
 
 - **状态**：已采纳（2026-12-02）
+- **修订**：其中关于单会话控制权接管与 `controlEpoch` 的表述由 ADR-0017 修订（取消 `controlEpoch` 显式顶号锁，远程端保持零本地会话数据库）。
 - **背景**：ADR-0004 支持无图形界面服务器部署后，无头服务器在远程接入落地前没有会话界面；而原远程接入只面向外部原生客户端。需要桌面工作台既能管理本机节点，又能远程连接其他节点（无头服务器，或开启远程访问的其他电脑），并与外部移动端同时接入同一节点。
 - **决策**：
   1. 桌面工作台同时承担两种角色：本机节点的宿主或附着客户端（`LocalOwner`，机制不变），以及远程节点的协同客户端。
@@ -126,3 +127,110 @@
   - 桌面启动流程新增分支：读取桌面偏好，纯远程模式跳过 `host.lock` 抢锁。
   - 桌面设备密钥、远程节点列表等客户端配置独立于 `control.db` 存放（客户端配置文件加系统密钥环），使纯远程模式不依赖本机节点。
   - 随 Milestone 4 落地（依赖远程客户端传输）；首次启动的默认模式在 Milestone 3 / 4 设计中确定。
+
+## ADR-0011 统一线上帧层与连接生命周期
+
+- **状态**：已采纳（2026-12-02）
+- **修订**：第 6 项关于 `ControlEpochMismatch` 与控制权接管 `Watch` 的决策由 ADR-0017 取消。
+- **背景**：`contract` 目前只有 `HelloFrame`、`CommandEnvelope`、`WatchFrame`、`CursorStreamFrame` 这些零件：没有顶层判别联合，单条连接无法区分帧类型；没有与 `requestId` 关联的响应和错误帧；没有订阅标识与退订；Rust 侧已有的换代重置信号（`CoalesceOutcome::GenerationReset`）在线上没有对应帧；`WelcomeFrame` 缺少宿主权威 `nodeId`；也缺少断开原因、上行防撑爆上限与休眠唤醒后的死连接探测。设备撤销只在下一次请求时复核，长订阅会继续收到推送。三种传输与桌面多节点（ADR-0006）都依赖这一层。
+- **决策**：
+  1. `contract` 定义两个带 `type` 判别字段的联合，三种传输只负责搬运，不感知业务：
+     - `ClientFrame`：`Hello` | `Command { requestId, … }` | `Subscribe { subscriptionId, target, resumeCursor? }` | `Unsubscribe { subscriptionId }`；
+     - `ServerFrame`：`Welcome { nodeId, … }` | `CommandResult { requestId, Ok | Err { category } }` | `WatchUpdate { subscriptionId, revision, state }` | `StreamDelta { subscriptionId, … }` | `StreamReset { subscriptionId, generation }` | `StreamLagged { subscriptionId, … }` | `SubscriptionClosed { subscriptionId, reason }` | `Goodbye { reason }`。
+  2. `Welcome` 必须返回由节点身份公钥确定性派生的宿主权威 `nodeId`，供桌面多节点跨网络地址识别同一宿主、拦截本机自连回环，并与推送 HPKE AAD 中的 `nodeId` 统一真源。
+  3. 订阅标识由客户端在连接内生成，宿主按连接隔离；一条连接可以复用多个订阅。
+  4. 断开原因是闭合枚举（如设备撤销、重新配对使授权失效、宿主停机、协议不兼容、未授权），并按 ADR-0007 为未知值提供兜底。
+  5. 撤销主动断开：`control-plane::gateway` 维护以设备标识为键的连接注册表；`TrustGate` 撤销设备或重新配对时发布认证代际变更，持有旧授权的连接发送 `Goodbye` 后关闭。每个请求前的 `is_grant_current` 复核保留为第二道防线。
+  6. 控制权被接管时不断开连接，只更新会话控制状态的 `Watch`，旧持有者的写指令返回 `ControlEpochMismatch`。
+  7. 帧采用 JSON 文本编码：进程内通道与本机 Owner 通道使用长度前缀分帧，WSS 使用消息边界；三者共用一套编解码。上行强制执行防撑爆硬边界：控制通道单帧最大字节硬上限（如 `256 KiB`，大体积附件一律改走 `Blob` 上行旁路）、未完成握手超时（如 `5s`）以及单连接最大并发订阅与在途命令数上限。
+  8. 远程连接启用心跳保活；桌面客户端监听操作系统休眠唤醒与网络切换事件，唤醒后立即探测并在半开死连接时重连。
+- **影响**：
+  - `WelcomeFrame.nodeId` 已在 `contract` 骨架先行补齐；完整帧联合与 ADR-0007 的未知值兜底、旧消息样本测试在 Milestone 1 落地。
+  - 连接注册表在 Milestone 2 用于本机多客户端，在 Milestone 4 接入设备撤销。
+  - 远程首帧的认证细节（挑战-响应或 TLS 通道绑定）在 Milestone 4 设计中定案，可能调整 `Hello` 的远程字段。
+
+## ADR-0012 异步运行时与任务所有权
+
+- **状态**：已采纳（2026-12-02）
+- **背景**：工作区尚未选定异步运行时；总体架构写明了停机顺序，但没有规定靠什么机制保证。整棵主子会话树共用一个 `SessionActor`，需要同时避免阻塞运行时线程与引入复杂的异步状态机重入竞态。
+- **决策**：
+  1. 采用 `tokio` 多线程运行时（Tauri v2 本身基于 `tokio`），桌面与无头宿主共用。
+  2. 两个 SQLite 库各由一个专用系统线程独占写入，经有界通道接收请求；异步任务中不直接执行阻塞 I/O。
+  3. 长生命周期任务组成一棵所有权树：每个任务有唯一父级，父级持有子级的取消令牌与 `JoinSet`。宿主根任务下分为连接受理、会话监督（`SessionActor` → Harness 连接）与存储写线程三支。停机按总体架构规定的顺序逐层取消并等待退出，超时后记录未退出任务并强制回收受管进程组。
+  4. `SessionActor` 一次完整处理完一条消息再取下一条：高频模型流式输出只经内存广播与 `transcript.db` 后台缓冲，不触碰 `control.db`；仅低频人工控制指令（审批裁决、提示词入队等）需写入 `control.db`，此时 `SessionActor` 直接在异步任务中经 `oneshot` 等待专用写线程返回提交确认（本地 WAL 约 `1ms`，附超时兜底防磁盘故障卡死），确认落盘并通知 Harness 后再处理下一条消息，从根源消除等待落盘窗口内的顶号、取消与重复提交重入竞态。
+  5. Actor 邮箱与连接发送缓冲一律有界；慢连接按 `StreamLagged` 降级，不反压 `SessionActor`。
+  6. 不跨 `await` 持有 `std::sync` 锁；`TrustGate` 这类短临界区可以继续使用标准库锁。
+- **影响**：Milestone 1 引入 `tokio` 与 `tokio-util`（取消令牌），按依赖准入规则登记。
+
+## ADR-0013 Harness 与存储端口化，控制面内部单向分层
+
+- **状态**：已采纳（2026-12-02）
+- **修订**：默认进程装配粒度与自动派发扩展边界由 ADR-0017 定案（保持连接 Actor 与 `SessionActor` 分离，默认按 1 主会话 : 1 受管进程组装配）。
+- **背景**：`control-plane` 原先直接依赖 `harness-driver`，而 `transcript` 是经端口注入的，两边做法不一致；没有可替换的假 Harness，就无法确定性地测试“连发子会话审批不丢单”“异常中断不重发”这类时序不变量。`control-plane` 同时承载准入、会话、运维、协议入口与 `control.db`，职责持续增长。
+- **决策**：
+  1. `control-plane` 定义 `HarnessPort`（启动连接、创建 / 恢复会话、提示、取消、事件流、权限请求与应答），由 `host` 以 `harness-driver` 适配注入；`control-plane` 移除对 `harness-driver` 的依赖，测试使用确定性的假 Harness。
+  2. 进程连接与会话分为两类 Actor：Harness 连接 Actor 拥有受管进程组与 ACP JSON-RPC 多路复用，可承载一个或多个会话；`SessionActor` 只负责定序、控制权、队列与审批。“进程与连接复用粒度”（Milestone 1 定案）只影响装配方式。
+  3. `control.db` 经 `ControlStore` 端口访问（单写线程加类型化事务），领域代码不直接写 SQL；单元测试使用内存实现。
+  4. `control-plane` 内部单向分层：协议入口（`gateway`）→ 应用服务（用例编排）→ 领域（`trust` / `session_hub` / `ops`）→ 端口（`ControlStore` / `SnapshotRecoverySource` / `HarnessPort`），下层不得引用上层；随 Milestone 1 模块落地建立源码静态门禁。
+  5. `IndexedStreamCoalescer`、`SessionEventSequencer` 等纯算法组件保持零 I/O，以属性测试守护关键不变量（如 `eventSeq` 严格递增、`Replace` 之后的合并帧保持 `Replace`）。
+- **影响**：依赖方向门禁已收紧为 `control-plane` 只依赖 `contract`，`HarnessPort` 与 `ControlStore` 骨架已建。
+
+## ADR-0014 数据结构迁移策略
+
+- **状态**：已采纳（2026-12-02）
+- **修订**：第 3 项关于 `transcript.db` 升级直接重建的规则由 ADR-0017 修订（迁入本地应用数据目录后，正式版发布后的常规版本升级执行只前进结构迁移，仅在文件损坏无法恢复时按新代际重建）。
+- **背景**：用户升级 Auriga 后，`control.db`、`transcript.db` 与配置文件的结构可能变化；总体架构中还没有升级与回退规则。
+- **决策**：
+  1. 第一个正式版本发布前，数据结构可以直接修改，开发数据允许重置；发布后必须提供迁移。
+  2. `control.db`：内置只前进的版本化迁移（以 `PRAGMA user_version` 记录版本）。启动时先用 SQLite 在线备份接口生成迁移前备份，再在单个事务内执行迁移；迁移失败则回滚并保留备份，拒绝启动。数据库版本高于程序支持的版本（即降级运行）时拒绝启动，不触碰数据。
+  3. `transcript.db` 是可重建缓存：结构不兼容时直接重建，所有会话按既有恢复规则分配新代际。
+  4. `auriga.toml` 与桌面客户端配置携带 `schema_version`，未知配置项保留并给出警告，不静默丢弃。
+  5. 发布后，CI 以各历史版本的数据库样本验证迁移。
+- **影响**：细则见 [运行与质量约定](operations-and-quality.md)；`control.db` 写入模型（Milestone 1）需预留迁移入口。
+
+## ADR-0015 日志、诊断与脱敏
+
+- **状态**：已采纳（2026-12-02）
+- **背景**：AGENTS.md 要求密钥、凭据与敏感正文不得进入日志、错误、通知摘要或测试快照，但目前没有日志设计；`auri doctor` 也需要可依赖的诊断数据。
+- **决策**：
+  1. 使用 `tracing` 输出结构化日志，按平台写入标准日志目录并按大小与天数轮转；无头模式同时输出到标准错误。
+  2. 敏感值用专用包装类型承载（`Debug` / `Display` 一律输出占位符），覆盖私钥、设备签名断言、能力令牌与配对码；提示词、工具参数与输出、文件路径默认不进入任何级别的日志，调试级正文日志需要用户显式开启并在界面上持续提示。
+  3. 日志只用于运维排障，不是事实权威；审批、配对等关键动作以 `control.db` 最小审计为准。
+  4. `auri doctor` 汇总版本、平台、目录、锁状态、密钥环可用性与降级标记，可导出不含正文的诊断包。
+  5. 测试快照与诊断包纳入脱敏断言：已知敏感样本出现即测试失败。
+- **影响**：细则见 [运行与质量约定](operations-and-quality.md)；Milestone 1 引入 `tracing` 系列依赖并登记。
+
+## ADR-0016 跨机或密钥丢失后的备份恢复身份语义
+
+- **状态**：已采纳（2026-12-02）
+- **修订**：第 3 项中 `transcript.db` 的存放目录描述由 ADR-0017 修订（统一置于宿主本地应用数据目录，备份包仍默认排除 `transcript.db` 以控制体积）。
+- **背景**：ADR-0005 规定节点身份密钥优先存入系统安全硬件（TPM / Secure Enclave）且不可导出，同时规定 `control.db` 中的信任账本记录由该密钥签名、验签失败即作废；而系统提供 `auri backup` 对 `control.db` 执行备份与恢复。当用户重装系统或迁移到新机器恢复备份时，原安全硬件中的节点私钥无法随备份迁出，若不明确恢复语义，备份恢复与账本验签就会互相冲突。
+- **决策**：
+  1. **同机且原节点私钥仍在安全硬件中**：`auri backup` 恢复 `control.db` 后原信任账本签名依然有效，既有远程配对设备继续保留。
+  2. **跨机恢复或原安全硬件私钥已丢失**：恢复流程正常还原工作区注册、配置、最小审计与原生会话映射，同时**重新生成全新的节点身份密钥（产生新的 `nodeId` 与 TLS SPKI 指纹），清空因缺少旧密钥而无法验签的原远程配对设备与推送目标记录**，并在恢复完成输出与桌面状态中明确提示所有远程设备需重新配对。
+  3. `transcript.db` 作为缓存不纳入备份包；恢复后首次打开支持标准重放的会话按需后台重放重建，不支持标准重放的 Harness 会话如实标记展示快照已随迁移清空。
+- **影响**：Milestone 2 实现 `auri backup` 隔离恢复时按本语义处理节点身份与配对表，Milestone 4 接入硬件密钥与账本签名时无缝衔接。
+
+## ADR-0017 会话生命周期、本地存储与跨端并发控制精简
+
+- **状态**：已采纳（2026-12-02）
+- **背景**：对照同类 Agent 控制面实践（T3 Code、Paseo）与个人单节点定位审视既有设计，发现多处源自 `v2` 的冗余复杂度与潜在踩坑点：
+  1. 将 `transcript.db` 置于系统临时缓存目录并执行 30 天 / 10 GiB 自动淘汰，会导致不支持标准重放的 Harness 历史对话永久丢失，也会破坏支持重放会话的首屏秒开；而经内存窗口合并落盘后，结构化文本历史实际体积很小。
+  2. 预设 50 个活跃主会话名额配额表、容量水位推送与容量管理向导，将简单的“空闲进程休眠”过度复杂化；同时过短的空闲回收会打断有状态 MCP 连接，而缺乏分级回收又会在未来自动派发短任务时堆积闲置进程。
+  3. 个人单用户跨端接力（如电脑发起任务、手机直接点审批）场景下，强制单端独占 `controlEpoch` 显式顶号锁增加了操作摩擦与协议状态机负担。
+  4. 独立的 `session.import` 回滚向导与三态原生删除审计子系统超出单节点工具所需；而 Unix 下 GUI / 服务无 Shell 启动丢失用户登录 `PATH` 则是高频排障盲区。
+- **决策**：
+  1. **存储仅驻留宿主节点本地应用数据目录，远程端零落库**：`control.db`、`transcript.db` 与 `Blob` 存储统一置于运行 Harness 的宿主节点本地应用数据目录（两库继续物理分置、独立单写线程隔离 I/O，标记排除操作系统云同步备份，`auri backup` 默认仍仅打包 `control.db`）；远程客户端（桌面远程模式与外部移动端）仅在内存流式订阅与按页读取，不在本地建立镜像会话库。
+  2. **取消历史数据自动淘汰，简化归档与硬删除**：移除 `transcript.db` 的 30 天滑动保留期与 10 GiB 容量自动淘汰；用户不删除则历史时间线永久保留，正式版升级时对 `transcript.db` 执行只前进迁移（仅在数据库损坏不可恢复时按新代际重建）。日常收纳使用归档（仅隐藏列表）；手动彻底删除直接停进程并硬删本地会话记录、时间线明细与关联 `Blob`（开启 `PRAGMA auto_vacuum = INCREMENTAL`），尽力调用原生删除，取消三态原生删除审计向导。仅对内部瞬态防重记录（命令幂等键）、孤儿临时 `Blob` 与轮转日志执行静默清理。
+  3. **进程装配与双档生命周期（支持未来自动派发）**：
+     - 保持 ADR-0013 连接 Actor 与 `SessionActor` 解耦，默认按 **1 个活跃根主会话树 : 1 个受管进程组（1:1）** 装配，确保 Windows Job Object / Unix `-pgid` 强杀隔离不误伤其他任务；
+     - 取消“50 个活跃主会话名额上限”、`CapacityExhausted` 错误与容量管理界面；查看历史只读 `transcript.db`，绝不唤醒底层进程；
+     - **人工交互会话**：连续空闲默认 **1 小时（`3600s`，配置为 `0` 可关闭）** 且无运行中 `Run`、无待决审批、无排队输入时，静默关闭受管进程并释放内存 `SessionActor`，再次发消息时透明 `session/resume` 唤醒；
+     - **自动派发任务（后续扩展）**：人工交互直通不限流；仅在自动任务调度器出口以异步信号量（如默认 4 许可，绑定标准 ACP `session/prompt` 即根会话活跃 `Run` 生命周期，子 Agent 共属父会话不额外占槽，尚未获许可前不拉起子进程）限制并发运行数，同物理 `cwd` 写任务串行或使用独立 Git Worktree，且自动任务在 `Run` 结束且无待决审批后立即（或短宽限期）卸载进程。
+  4. **取消 `controlEpoch` 单会话顶号写锁**：移除 `ControlEpoch`、`ControlEpochMismatch`、`CommandEnvelope.controlEpoch` 及控制权接管界面；持有会话写权限的连接（`LocalOwner` 与未撤销的 `RemoteClient`，经 `trust` 唯一签发的 `SessionWriteToken` 约束）可直接向会话入队输入或提交审批，由根主会话唯一 `SessionActor` 串行邮箱、`(clientId, requestId)` 幂等与审批先到唯一裁决保证并发一致。
+  5. **简化外部原生会话接入**：取消独立的 `session.import` 事务与回滚向导；外部会话只读浏览零副作用，用户发消息或恢复执行时自动在 `control.db` 登记并调用 `session/resume`。
+  6. **补齐 Unix 登录环境 `PATH` 快照与诊断，桌面拓扑优先独立守护进程**：`crates/platform` 在 macOS / Linux 下启动时（及显式刷新时）以非拼接参数安全采集一次用户登录 Shell 环境快照作为受管 Harness 基础继承环境（保持无 Shell 直接 `exec` 拉起），并在 `auri doctor` 输出生效 `PATH` 与 Harness 可执行文件探测结果；桌面拓扑原型验证优先以“单一独立守护进程 + 桌面自动拉起附着”为目标。
+- **影响**：
+  - `contract` 移除 `ControlEpoch`、`ControlEpochMismatch`、`CapacityExhausted` 与 `CommandEnvelope.control_epoch`，重新生成 TypeScript 契约；
+  - `control-plane::trust` 的 `SessionWriteToken` 改为连接级会话写凭证（随 `LocalOwner` 与 `RemoteClient` 准入签发，绑定认证代际，`LocalAdmin` 与 `RemoteNotifier` 物理不持有）；
+  - `control-plane::session_hub` 默认空闲卸载阈值调整为 `3600s` 并移除活跃会话数上限；`transcript` 移除 `TranscriptRetentionPolicy`。

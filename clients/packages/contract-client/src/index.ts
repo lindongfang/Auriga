@@ -9,20 +9,22 @@
  */
 
 import type {
-  AccessScope,
   CommandEnvelope,
   CursorStreamFrame,
   HelloFrame,
   StreamLaggedNotice,
   TimelineGenerationToken,
   WatchFrame,
+  WelcomeFrame,
 } from "./generated/contract.js";
 
 export * from "./generated/contract.js";
 
-/** 传输无关的统一共享通信客户端端口。 */
+/** 传输无关的单节点共享通信客户端端口（桌面工作台按 `nodeId` 多路汇总多个节点实例，见 ADR-0006）。 */
 export interface SessionTransportPort {
-  handshake(hello: HelloFrame): Promise<AccessScope>;
+  /** 当前连接绑定的目标节点标识（与握手 `WelcomeFrame.nodeId` 对齐；会话标识与时间线游标均按节点隔离）。 */
+  readonly nodeId: string;
+  handshake(hello: HelloFrame): Promise<WelcomeFrame>;
   sendCommand<TReq, TRes>(envelope: CommandEnvelope<TReq>): Promise<TRes>;
   subscribeWatch<TState>(topic: string, onFrame: (frame: WatchFrame<TState>) => void): () => void;
   subscribeStream<TDelta>(
@@ -34,6 +36,8 @@ export interface SessionTransportPort {
         readonly lastEventSeq: number;
       };
       readonly onFrame: (frame: CursorStreamFrame<TDelta>) => void;
+      /** 收到宿主时间线换代重置信号时回调（见 ADR-0011）。 */
+      readonly onReset?: (newGeneration: TimelineGenerationToken) => void;
       readonly onLagged?: (notice: StreamLaggedNotice) => void;
     },
   ): () => void;
@@ -41,9 +45,11 @@ export interface SessionTransportPort {
 
 /** 宿主平台渐进增强能力接口（桌面壳按平台注入，彻底解耦自定义协议 URL 差异与系统对话框）。 */
 export interface HostPlatformPort {
-  readonly resolveBlobUrl: (blobId: string) => string;
+  /** 按节点与大载荷标识构造平台匹配的只读 `auriga-blob` URL（远程节点大载荷由桌面 Rust 侧代理）。 */
+  readonly resolveBlobUrl: (nodeId: string, blobId: string) => string;
   readonly pickLocalDirectory?: () => Promise<string | null>;
   readonly notifyPendingApproval?: (summary: {
+    readonly nodeId: string;
     readonly sessionId: string;
     readonly toolName: string;
   }) => void;

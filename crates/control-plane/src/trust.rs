@@ -1,10 +1,10 @@
-//! 身份信任、连接准入、会话控制权锁与编译期防越权能力令牌模块。
+//! 身份信任、连接准入与编译期防越权能力令牌模块。
 //!
 //! # 准入链路
 //!
 //! [`TrustGate`] 是控制面**唯一**的连接准入入口，令牌只在核验成功时签发：
 //! - 本机连接：宿主适配层提交 [`LocalPeerEvidence`]（进程内通道或 `platform` 读取的对端操作系统用户），
-//!   与节点所有者身份比对后授予 `LocalOwner`；
+//!   与节点所有者身份比对后按通道证据授予 `LocalOwner` 或 `LocalAdmin`；
 //! - 远程连接：`remote-gateway` 原样转交 `Hello` 与设备签名断言，由信任账本查出配对登记的角色并核验签名，
 //!   `Hello` 自报的客户端形态只做交叉校验，不能决定权限范围。
 //!
@@ -16,13 +16,15 @@
 //! ```
 //! use control_plane::gateway::ConnectionGrant;
 //! use control_plane::trust::{
-//!     ClientReadToken, LocalOwnerToken, NotifierWatchToken, SessionWriteToken, TrustGate,
+//!     ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken, SessionWriteToken,
+//!     TrustGate,
 //! };
 //!
 //! fn _accepts(
 //!     _: &ClientReadToken,
-//!     _: SessionWriteToken,
+//!     _: &SessionWriteToken,
 //!     _: &LocalOwnerToken,
+//!     _: &LocalAdminToken,
 //!     _: &NotifierWatchToken,
 //!     _: &ConnectionGrant,
 //!     _: &TrustGate,
@@ -37,12 +39,20 @@
 //! let _owner = LocalOwnerToken::mint_verified();
 //! ```
 //!
+//! 外部不得凭空获取本机管理令牌：
+//!
+//! ```compile_fail,E0624
+//! use control_plane::trust::LocalAdminToken;
+//!
+//! let _admin = LocalAdminToken::mint_verified();
+//! ```
+//!
 //! 外部不得绕过核验直接签发客户端读写令牌：
 //!
 //! ```compile_fail,E0425
 //! use control_plane::trust;
 //!
-//! let _tokens = trust::mint_verified_tokens_for_test(1, contract::ControlEpoch::new(1, 1));
+//! let _tokens = trust::mint_verified_tokens_for_test(1);
 //! ```
 //!
 //! 外部不得通过结构体字面量伪造只读令牌：
@@ -64,7 +74,7 @@
 //! };
 //! ```
 //!
-//! 写控制令牌不可复制，防止被顶号后继续缓存复用：
+//! 会话写令牌不可复制：
 //!
 //! ```compile_fail,E0382
 //! use control_plane::trust::SessionWriteToken;
@@ -94,6 +104,16 @@
 //! }
 //! ```
 //!
+//! 本机管理令牌不可复制：
+//!
+//! ```compile_fail,E0382
+//! use control_plane::trust::LocalAdminToken;
+//!
+//! fn _duplicate(token: LocalAdminToken) -> (LocalAdminToken, LocalAdminToken) {
+//!     (token, token)
+//! }
+//! ```
+//!
 //! 推送中继监听令牌不可复制：
 //!
 //! ```compile_fail,E0382
@@ -108,10 +128,17 @@
 //!
 //! ```compile_fail,E0624
 //! use control_plane::gateway::ConnectionGrant;
-//! use control_plane::trust::{ClientReadToken, LocalOwnerToken};
+//! use control_plane::trust::{
+//!     ClientReadToken, LocalAdminToken, LocalOwnerToken, SessionWriteToken,
+//! };
 //!
-//! fn _forge(read: ClientReadToken, owner: LocalOwnerToken) -> ConnectionGrant {
-//!     ConnectionGrant::local_owner(read, owner)
+//! fn _forge(
+//!     read: ClientReadToken,
+//!     write: SessionWriteToken,
+//!     owner: LocalOwnerToken,
+//!     admin: LocalAdminToken,
+//! ) -> ConnectionGrant {
+//!     ConnectionGrant::local_owner(read, write, owner, admin)
 //! }
 //! ```
 //!
@@ -140,14 +167,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::RwLock;
 
-use contract::{ContractErrorCategory, ControlEpoch, DeviceAssertion, HelloFrame, RemotePeerRole};
+use contract::{ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame, RemotePeerRole};
 
 use crate::gateway::ConnectionGrant;
 
 /// 本机 Owner 连接绑定的固定认证代际（本机连接不经设备账本，不随撤销换代）。
 const LOCAL_OWNER_AUTH_GENERATION: u64 = 0;
 
-/// 已通过身份与未撤销状态核验的客户端只读访问凭证（`RemoteNotifier` 绝不持有）。
+/// 已通过身份与未撤销状态核验的客户端只读访问凭证（`LocalAdmin` 与 `RemoteNotifier` 绝不持有）。
 ///
 /// 构造函数严格限定为 `pub(in crate::trust)`，同 Crate 的 `gateway` 子模块同样无法自行伪造。
 #[derive(Debug, Eq, PartialEq)]
@@ -168,38 +195,49 @@ impl ClientReadToken {
     }
 }
 
-/// 已核验持有目标主会话独占写控制权的凭证（绑定签发时的 `ControlEpoch`）。
+/// 已通过身份与未撤销状态核验的连接级会话写与审批凭证（仅 `LocalOwner` 与 `RemoteClient` 持有，见 ADR-0017）。
 ///
-/// 不实现 `Clone` / `Copy`；实际写入时仍须在 `SessionActor` 串行化点原子复核最新 `ControlEpoch`。
+/// 不实现 `Clone` / `Copy`；多客户端会话写入与审批统一交由根主会话唯一 `SessionActor` 串行执行。
 #[derive(Debug, Eq, PartialEq)]
 pub struct SessionWriteToken {
-    control_epoch: ControlEpoch,
+    auth_generation: u64,
 }
 
 impl SessionWriteToken {
-    /// 返回签发时核验的会话控制代际。
+    /// 返回凭证绑定的认证代际。
     #[must_use]
-    pub const fn control_epoch(&self) -> ControlEpoch {
-        self.control_epoch
+    pub const fn auth_generation(&self) -> u64 {
+        self.auth_generation
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "会话写指令核验随 Milestone 2 SessionActor 落地")
-    )]
     #[must_use]
-    pub(in crate::trust) const fn mint(control_epoch: ControlEpoch) -> Self {
-        Self { control_epoch }
+    pub(in crate::trust) const fn mint(auth_generation: u64) -> Self {
+        Self { auth_generation }
     }
 }
 
-/// 仅限本机进程所有者（Tauri 进程内桌面通道或经当前用户凭据核验的本机 Owner 通道）持有的宿主管控凭证。
+/// 仅限桌面工作台完整本机连接（Tauri 进程内桌面通道，或 Milestone 3 经桌面程序核验通过的本机附着通道）持有的完整本机凭证。
 #[derive(Debug, Eq, PartialEq)]
 pub struct LocalOwnerToken {
     _private: (),
 }
 
 impl LocalOwnerToken {
+    #[must_use]
+    pub(in crate::trust) const fn mint_verified() -> Self {
+        Self { _private: () }
+    }
+}
+
+/// 本机宿主管控与应急治理凭证（`LocalOwner` 与 `LocalAdmin` 均持有，远程连接绝不持有，见 ADR-0004）。
+///
+/// 允许执行宿主启停状态查询、配对审批、应急设备撤销、远程开关与备份恢复；不含会话读写与权限审批资格。
+#[derive(Debug, Eq, PartialEq)]
+pub struct LocalAdminToken {
+    _private: (),
+}
+
+impl LocalAdminToken {
     #[must_use]
     pub(in crate::trust) const fn mint_verified() -> Self {
         Self { _private: () }
@@ -368,12 +406,14 @@ impl TrustGate {
         self.host_boot_id
     }
 
-    /// 受理本机连接：校验协议版本、拒绝远程专属客户端形态，并以平台对端凭据比对节点所有者。
+    /// 受理本机连接：校验协议版本、拒绝远程专属客户端形态，并按通道证据区分桌面 `LocalOwner` 与管理 `LocalAdmin`（见 ADR-0004、ADR-0005）：
+    /// - 进程内通道（仅限 `DesktopWorkbench`）：授予完整 `LocalOwner`；
+    /// - 本机 Owner 通道（比对对端操作系统用户等于节点所有者）：Milestone 3 对端桌面程序核验落地前一律只授予 `LocalAdmin`（无会话读写与审批权）。
     ///
     /// # Errors
     ///
     /// - 协议主版本不兼容时返回 [`ContractErrorCategory::ProtocolIncompatible`]；
-    /// - 对端用户不是节点所有者，或自报为远程客户端形态时返回 [`ContractErrorCategory::Unauthorized`]。
+    /// - 对端用户不是节点所有者、进程内通道自报非桌面形态，或自报为远程客户端形态时返回 [`ContractErrorCategory::Unauthorized`]。
     pub fn admit_local(
         &self,
         hello: &HelloFrame,
@@ -384,16 +424,22 @@ impl TrustGate {
             return Err(ContractErrorCategory::Unauthorized);
         }
         match evidence {
-            LocalPeerEvidence::InProcessChannel => {}
-            LocalPeerEvidence::OsPeerCredential(user) if *user == self.owner => {}
-            LocalPeerEvidence::OsPeerCredential(_) => {
-                return Err(ContractErrorCategory::Unauthorized);
+            LocalPeerEvidence::InProcessChannel => {
+                if hello.client_kind != ClientKind::DesktopWorkbench {
+                    return Err(ContractErrorCategory::Unauthorized);
+                }
+                Ok(ConnectionGrant::local_owner(
+                    ClientReadToken::mint(LOCAL_OWNER_AUTH_GENERATION),
+                    SessionWriteToken::mint(LOCAL_OWNER_AUTH_GENERATION),
+                    LocalOwnerToken::mint_verified(),
+                    LocalAdminToken::mint_verified(),
+                ))
             }
+            LocalPeerEvidence::OsPeerCredential(user) if *user == self.owner => Ok(
+                ConnectionGrant::local_admin(LocalAdminToken::mint_verified()),
+            ),
+            LocalPeerEvidence::OsPeerCredential(_) => Err(ContractErrorCategory::Unauthorized),
         }
-        Ok(ConnectionGrant::local_owner(
-            ClientReadToken::mint(LOCAL_OWNER_AUTH_GENERATION),
-            LocalOwnerToken::mint_verified(),
-        ))
     }
 
     /// 受理远程连接：权限范围由信任账本中的配对登记决定，`Hello` 自报形态只做交叉校验。
@@ -428,9 +474,11 @@ impl TrustGate {
         }
         let device_id: Box<str> = assertion.device_id.as_str().into();
         Ok(match kind {
-            PairedDeviceKind::Client => {
-                ConnectionGrant::remote_client(device_id, ClientReadToken::mint(auth_generation))
-            }
+            PairedDeviceKind::Client => ConnectionGrant::remote_client(
+                device_id,
+                ClientReadToken::mint(auth_generation),
+                SessionWriteToken::mint(auth_generation),
+            ),
             PairedDeviceKind::Notifier { notifier_scope_id } => ConnectionGrant::remote_notifier(
                 device_id,
                 NotifierWatchToken::mint(notifier_scope_id, auth_generation),
@@ -438,7 +486,7 @@ impl TrustGate {
         })
     }
 
-    /// 本机 Owner 批准设备配对（重复配对同一设备会推进认证代际，使旧连接授权失效）。
+    /// 本机管理端（桌面工作台或 `auri` CLI）批准设备配对（重复配对同一设备会推进认证代际，使旧连接授权失效）。
     ///
     /// # Errors
     ///
@@ -446,7 +494,7 @@ impl TrustGate {
     /// - 信任账本不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub fn approve_pairing(
         &self,
-        _owner: &LocalOwnerToken,
+        _admin: &LocalAdminToken,
         device: PairedDevice,
     ) -> Result<(), ContractErrorCategory> {
         if device.device_id.trim().is_empty() || device.public_key.is_empty() {
@@ -472,14 +520,14 @@ impl TrustGate {
         Ok(())
     }
 
-    /// 本机 Owner 撤销设备；返回该设备此前是否处于已配对且未撤销状态。
+    /// 本机管理端（桌面工作台或 `auri` CLI）撤销设备；返回该设备此前是否处于已配对且未撤销状态。
     ///
     /// # Errors
     ///
     /// 信任账本不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub fn revoke_device(
         &self,
-        _owner: &LocalOwnerToken,
+        _admin: &LocalAdminToken,
         device_id: &str,
     ) -> Result<bool, ContractErrorCategory> {
         let mut devices = self
@@ -518,10 +566,9 @@ impl TrustGate {
 #[must_use]
 pub(crate) const fn mint_verified_tokens_for_test(
     auth_generation: u64,
-    control_epoch: ControlEpoch,
 ) -> (ClientReadToken, SessionWriteToken) {
     (
         ClientReadToken::mint(auth_generation),
-        SessionWriteToken::mint(control_epoch),
+        SessionWriteToken::mint(auth_generation),
     )
 }

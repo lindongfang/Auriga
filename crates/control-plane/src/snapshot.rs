@@ -1,7 +1,7 @@
 //! 展示快照库恢复端口（依赖反转边界）。
 //!
 //! `control-plane` 只依赖本模块定义的端口与类型，不依赖 `transcript` 具体实现：
-//! 由 `host` 把 `transcript.db` 适配为 [`SnapshotRecoverySource`] 注入。展示快照库是可重建缓存，
+//! 由 `host` 把 `transcript.db` 适配为 [`SnapshotRecoverySource`] 注入。展示快照库独立于 `control.db`，
 //! 端口实现**不得因 I/O 异常阻塞或报错**，读取失败时返回 [`SnapshotRecoveryState::unavailable`]，
 //! 由定序器保守地分配新代际。
 //!

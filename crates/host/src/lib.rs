@@ -48,12 +48,13 @@ pub enum HostRunMode {
 pub enum DesktopConnectionBacking {
     /// 本进程非阻塞抢锁成功，通过进程内双工通道直接接入本进程控制面（授予 `AccessScope::LocalOwner`）。
     InProcessHost,
-    /// 内核文件锁已被当前用户后台宿主持有，经有界退避窗口连接本机 Owner 通道附着接入（同样授予 `AccessScope::LocalOwner`）。
+    /// 内核文件锁已被当前用户后台宿主持有，经有界退避窗口连接本机 Owner 通道附着接入
+    /// （经 Milestone 3 对端桌面程序核验通过后授予 `AccessScope::LocalOwner`；未通过核验的本机通道连接只获 `LocalAdmin`）。
     AttachedOwnerPipe,
 }
 
 impl DesktopConnectionBacking {
-    /// 无论进程内承载还是附着已有后台宿主，桌面端连接均走统一通信入口并获得 [`AccessScope::LocalOwner`] 权限范围。
+    /// 桌面工作台在进程内承载或经桌面程序核验附着本机宿主时，目标授予 [`AccessScope::LocalOwner`] 权限范围。
     #[must_use]
     pub const fn granted_scope(self) -> AccessScope {
         match self {
@@ -175,12 +176,14 @@ mod tests {
         ) else {
             unreachable!("所有者本机 CLI 必须获准");
         };
-        let Some(owner_token) = local.owner_token() else {
-            unreachable!("本机连接必须持有 Owner 令牌");
+        assert_eq!(local.access_scope(), AccessScope::LocalAdmin);
+        assert!(local.read_token().is_none());
+        let Some(admin_token) = local.admin_token() else {
+            unreachable!("本机 CLI 连接必须持有管理令牌");
         };
         assert_eq!(
             trust.approve_pairing(
-                owner_token,
+                admin_token,
                 PairedDevice {
                     device_id: "relay".to_owned(),
                     kind: PairedDeviceKind::Notifier {
@@ -222,12 +225,12 @@ mod tests {
         ) else {
             unreachable!("进程内桌面通道必须获准");
         };
-        let Some(owner_token) = local.owner_token() else {
-            unreachable!("本机连接必须持有 Owner 令牌");
+        let Some(admin_token) = local.admin_token() else {
+            unreachable!("本机桌面连接必须持有管理令牌");
         };
         assert_eq!(
             trust.approve_pairing(
-                owner_token,
+                admin_token,
                 PairedDevice {
                     device_id: "phone".to_owned(),
                     kind: PairedDeviceKind::Client,

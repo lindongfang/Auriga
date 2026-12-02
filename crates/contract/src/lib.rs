@@ -21,6 +21,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// 在标准 `JSON.parse` 下零精度丢失（按每秒 10 万事件计算仍可连续运行逾 2850 年）。
 pub const MAX_SAFE_TIMELINE_SEQ: u64 = (1_u64 << 53) - 1;
 
+/// 控制通道单条协议帧的最大字节硬上限（`256 KiB`，大体积附件一律改走 `Blob` 旁路，见 ADR-0011）。
+pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
+
 /// 桌面端大体积二进制与长文本旁路只读协议 Scheme。
 pub const BLOB_URI_SCHEME: &str = "auriga-blob";
 
@@ -48,11 +51,14 @@ pub enum PrimitiveKind {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AccessScope {
-    /// 本机进程所有者范围（进程内桌面通道或经当前操作系统用户身份核验的本机 Owner 通道）：
+    /// 桌面工作台完整本机范围（进程内桌面通道，或经对端桌面程序核验通过的本机 Owner 通道）：
     /// 可执行完整对等会话协同及本机宿主管控（配对指纹批准、远程网关热开关、宿主配置、备份恢复、停机）。
     LocalOwner,
-    /// 外部受信客户端范围（经 TLS SPKI 固定与应用层设备 JWS 身份核验的远程连接）：
-    /// 可执行授权范围内的会话协同（浏览、接管 `controlEpoch`、队列输入、严格审批裁决）及常规设备/容量查看与释放。
+    /// 本机管理与应急范围（授予 `auri` CLI 等未通过桌面程序核验的本机同用户连接，见 ADR-0004）：
+    /// 仅可执行宿主管控与应急治理（启停状态、配对审批、设备撤销、远程开关、备份恢复），不含会话读写、权限审批与控制权接管。
+    LocalAdmin,
+    /// 外部受信客户端范围（经 TLS SPKI 固定与应用层设备 JWS 身份核验的远程连接，含远程桌面工作台与移动端）：
+    /// 可执行授权范围内的会话协同（浏览、免顶号串行队列输入、严格审批裁决）及常规状态查看。
     RemoteClient,
     /// 外部只读推送中继范围（经配对指纹审批的 `notifier` 连接）：
     /// 结构上无会话读令牌、禁止一切 `Command` 与 `CursorStream`，仅可订阅自身管辖范围的 HPKE 加密 `AttentionDigest`。
@@ -85,7 +91,7 @@ impl ClientKind {
     }
 }
 
-/// 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 的分支）。
+/// 远程网关可授予的对端角色（类型结构上不存在映射为 `LocalOwner` 或 `LocalAdmin` 的分支）。
 ///
 /// 角色由本机 Owner 配对审批时登记在信任账本中，连接时以账本为准。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -99,7 +105,7 @@ pub enum RemotePeerRole {
 }
 
 impl RemotePeerRole {
-    /// 返回该远程角色对应的契约权限范围（恒不可能是 `LocalOwner`）。
+    /// 返回该远程角色对应的契约权限范围（恒不可能是 `LocalOwner` 或 `LocalAdmin`）。
     #[must_use]
     pub const fn granted_scope(self) -> AccessScope {
         match self {
@@ -187,6 +193,8 @@ impl HelloFrame {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WelcomeFrame {
+    /// 由宿主节点身份公钥确定性派生的权威节点标识（用于多节点跨地址去重、本机自连回环拦截及绑定推送 HPKE AAD）。
+    pub node_id: String,
     /// 宿主实际采用的共享通信协议主版本号。
     pub protocol_version: u32,
     /// 宿主产品语义版本号（仅供诊断展示）。
@@ -225,76 +233,10 @@ fn decode_boot_scoped(prefix: &str, token: &str) -> Option<(u64, u64)> {
     Some((host_boot_id, counter))
 }
 
-/// 单主会话写控制代际（`controlEpoch`）。
-///
-/// 由“宿主启动代际 + 宿主单次运行内全局单调计数”组成：
-/// - `host_boot_id`：每次宿主启动时生成的新标识，重启后必然变化，旧代际永远不会与新代际相等；
-/// - `counter`：在宿主单次运行内对全部会话全局单调递增，不随会话释放、空闲回收或重新加载重置。
-///
-/// 对外线上表示为不透明字符串，客户端只能原样回传与做相等比较，不得解析或比较大小。
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ControlEpoch {
-    host_boot_id: u64,
-    counter: u64,
-}
-
-impl ControlEpoch {
-    const TOKEN_PREFIX: &str = "ce1";
-
-    /// 由宿主启动代际与运行期全局计数构造控制代际。
-    #[must_use]
-    pub const fn new(host_boot_id: u64, counter: u64) -> Self {
-        Self {
-            host_boot_id,
-            counter,
-        }
-    }
-
-    /// 返回宿主启动代际。
-    #[must_use]
-    pub const fn host_boot_id(&self) -> u64 {
-        self.host_boot_id
-    }
-
-    /// 返回宿主单次运行内的全局单调计数。
-    #[must_use]
-    pub const fn counter(&self) -> u64 {
-        self.counter
-    }
-
-    /// 编码为线上不透明控制代际令牌字符串。
-    #[must_use]
-    pub fn encode_token(&self) -> String {
-        encode_boot_scoped(Self::TOKEN_PREFIX, self.host_boot_id, self.counter)
-    }
-
-    /// 从线上不透明控制代际令牌字符串还原结构。
-    #[must_use]
-    pub fn decode_token(token: &str) -> Option<Self> {
-        decode_boot_scoped(Self::TOKEN_PREFIX, token)
-            .map(|(host_boot_id, counter)| Self::new(host_boot_id, counter))
-    }
-}
-
-/// 线上以不透明令牌字符串表示（`ce1_<16 位十六进制>_<16 位十六进制>`）。
-impl Serialize for ControlEpoch {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.encode_token())
-    }
-}
-
-impl<'de> Deserialize<'de> for ControlEpoch {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let token = String::deserialize(deserializer)?;
-        Self::decode_token(&token)
-            .ok_or_else(|| serde::de::Error::custom("controlEpoch 令牌格式无效"))
-    }
-}
-
 /// 会话时间线代际（`generation`）。
 ///
-/// 与 [`ControlEpoch`] 同构：“宿主启动标识 + 单次运行内全局单调计数”。宿主启动标识每次启动随机生成，
-/// 因此代际跨重启、跨展示快照缓存丢失都不会复用，**无需在 `control.db` 预写代际租约**。
+/// 由“宿主启动标识 + 单次运行内全局单调计数”组成。宿主启动标识每次启动随机生成，
+/// 因此代际跨重启、跨数据库损坏重建都不会复用，**无需在 `control.db` 预写代际租约**。
 ///
 /// 代际只有相等比较语义：线上表示为不透明字符串，客户端续接时仅判断是否与本地游标代际相等，
 /// 不得解析、排序或比较大小。
@@ -553,12 +495,8 @@ pub enum ContractErrorCategory {
     ProtocolIncompatible,
     /// 未认证、签名无效、设备已撤销或连接权限范围（`AccessScope`）不足。
     Unauthorized,
-    /// 当前客户端未持有目标主会话的写控制权或 `controlEpoch` 不匹配。
-    ControlEpochMismatch,
     /// 请求参数违反闭合结构契约（含同幂等键不同参数冲突）。
     InvalidRequest,
-    /// 节点活跃主会话名额已满且无可安全回收候选。
-    CapacityExhausted,
     /// 对端 Harness 按标准 ACP 表达不支持该能力。
     CapabilityUnsupported,
     /// 核心控制面存储或内部协调不可用。
@@ -582,10 +520,6 @@ pub struct CommandEnvelope<P> {
     pub request_id: String,
     /// 指令名称（随首批会话与宿主管控指令落地收敛为强类型判别联合，见 ADR-0008）。
     pub action: String,
-    /// 会话写指令必须携带的写控制代际令牌（只做相等比较）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional, type = "ControlEpochToken"))]
-    pub control_epoch: Option<ControlEpoch>,
     /// 指令载荷。
     pub payload: P,
 }
@@ -623,6 +557,42 @@ pub struct CursorStreamFrame<D> {
     pub delta: D,
 }
 
+/// 会话时间线条目原子类型枚举（跨桌面工作台与外部移动端共享的单一真源）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineItemKind {
+    /// 用户提交的提示词条目。
+    UserPrompt,
+    /// 模型助手生成的消息正文条目。
+    AssistantMessage,
+    /// 模型推理/思考折叠块条目。
+    ReasoningBlock,
+    /// 工具调用条目（按稳定条目键原位更新状态）。
+    ToolCall,
+    /// 派生子 Agent 委派卡片条目。
+    SubagentDelegation,
+    /// 严格权限审批卡片条目。
+    ApprovalCard,
+}
+
+/// 单条结构化对话时间线条目投影模型（单一真源）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineItemModel {
+    /// 当前代际内用于原位更新定位的稳定条目键。
+    pub item_key: String,
+    /// 统一事件定序戳（`anchorSeq` 锁定首次出现位置）。
+    pub stamp: TimelineEventStamp,
+    /// 所属对话轮次索引（从 0 开始）。
+    pub turn_index: u32,
+    /// 条目类型。
+    pub kind: TimelineItemKind,
+    /// 该条目是否已结束流式输出并定稿。
+    pub is_complete: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,6 +603,18 @@ mod tests {
         assert_eq!(BLOB_URI_SCHEME, "auriga-blob");
         assert!(BLOB_HTTP_PREFIX.starts_with('/'));
         assert_eq!(MAX_SAFE_TIMELINE_SEQ, 9_007_199_254_740_991);
+        assert_eq!(MAX_CONTROL_FRAME_BYTES, 262_144);
+
+        let welcome = WelcomeFrame {
+            node_id: "node_test_01".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            product_version: product_version().to_owned(),
+            granted_scope: AccessScope::LocalOwner,
+            accepted_features: Vec::new(),
+        };
+        let welcome_json = serde_json::to_value(&welcome).unwrap_or_default();
+        assert_eq!(welcome_json["nodeId"], "node_test_01");
+        assert_eq!(welcome_json["grantedScope"], "local_owner");
 
         let valid_hello = HelloFrame::current(ClientKind::DesktopWorkbench);
         assert_eq!(valid_hello.validate_version(), Ok(()));
@@ -653,6 +635,7 @@ mod tests {
     fn remote_peer_roles_never_map_to_local_owner_and_reject_local_client_kinds() {
         for role in [RemotePeerRole::Client, RemotePeerRole::Notifier] {
             assert_ne!(role.granted_scope(), AccessScope::LocalOwner);
+            assert_ne!(role.granted_scope(), AccessScope::LocalAdmin);
             assert!(!role.expected_client_kind().is_local_only());
         }
         assert!(ClientKind::DesktopWorkbench.is_local_only());
@@ -664,20 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn control_epoch_never_matches_across_host_restarts_and_roundtrips_token() {
-        let before_restart = ControlEpoch::new(0xA1, 5);
-        let after_restart = ControlEpoch::new(0xB2, 5);
-        assert_ne!(before_restart, after_restart);
-        assert_ne!(before_restart.encode_token(), after_restart.encode_token());
-        assert_eq!(
-            ControlEpoch::decode_token(&before_restart.encode_token()),
-            Some(before_restart)
-        );
-        assert_eq!(ControlEpoch::decode_token("invalid"), None);
-    }
-
-    #[test]
-    fn timeline_generation_is_opaque_and_never_collides_with_control_epoch_tokens() {
+    fn timeline_generation_is_opaque_and_never_matches_across_host_restarts() {
         let before_restart = TimelineGeneration::new(0xA1, 1);
         let after_restart = TimelineGeneration::new(0xB2, 1);
         assert_ne!(before_restart, after_restart);
@@ -685,14 +655,12 @@ mod tests {
             TimelineGeneration::decode_token(&before_restart.encode_token()),
             Some(before_restart)
         );
-        // 两类令牌前缀不同，不能互相解析。
-        let epoch_token = ControlEpoch::new(0xA1, 1).encode_token();
-        assert_eq!(TimelineGeneration::decode_token(&epoch_token), None);
         assert_eq!(
-            ControlEpoch::decode_token(&before_restart.encode_token()),
+            TimelineGeneration::decode_token("other_00000000000000a1_0000000000000001"),
             None
         );
         assert_eq!(TimelineGeneration::decode_token("tg1_00_00"), None);
+        assert_eq!(TimelineGeneration::decode_token("invalid"), None);
     }
 
     #[test]
@@ -742,34 +710,20 @@ mod tests {
     }
 
     #[test]
-    fn wire_format_uses_snake_case_enums_camel_case_fields_and_opaque_epoch() {
+    fn wire_format_uses_snake_case_enums_and_camel_case_fields() {
         let scope = serde_json::to_string(&AccessScope::RemoteNotifier).ok();
         assert_eq!(scope.as_deref(), Some("\"remote_notifier\""));
 
         let envelope = CommandEnvelope {
             request_id: "r1".to_owned(),
             action: "session.prompt".to_owned(),
-            control_epoch: Some(ControlEpoch::new(0xA1, 2)),
             payload: (),
         };
         let json = serde_json::to_value(&envelope).unwrap_or_default();
         assert_eq!(json["requestId"], "r1");
         // 持久级别由宿主按指令类型决定，不出现在线上信封中（ADR-0008）。
         assert!(json.get("durability").is_none());
-        assert_eq!(
-            json["controlEpoch"],
-            "ce1_00000000000000a1_0000000000000002"
-        );
-
-        // 未携带写控制代际时省略字段而不是输出 null。
-        let read_only = CommandEnvelope {
-            control_epoch: None,
-            ..envelope
-        };
-        let json = serde_json::to_value(&read_only).unwrap_or_default();
         assert!(json.get("controlEpoch").is_none());
-
-        assert!(serde_json::from_str::<ControlEpoch>("\"not-a-token\"").is_err());
 
         // 只做加法的演进规则：接收方忽略不认识的字段（ADR-0007），旧客户端多带的字段也不会导致整帧失败。
         let tolerant: Result<CommandEnvelope<()>, _> = serde_json::from_str(
@@ -863,6 +817,11 @@ mod ts_bindings {
         );
         let _ = writeln!(
             out,
+            "/** 控制通道单条协议帧的最大字节硬上限（256 KiB）。 */\n\
+             export const MAX_CONTROL_FRAME_BYTES = {MAX_CONTROL_FRAME_BYTES} as const;\n"
+        );
+        let _ = writeln!(
+            out,
             "/** 桌面端大载荷旁路只读协议 Scheme。 */\n\
              export const BLOB_URI_SCHEME = \"{BLOB_URI_SCHEME}\" as const;\n"
         );
@@ -870,11 +829,6 @@ mod ts_bindings {
             out,
             "/** 外部原生客户端大载荷旁路只读路径前缀。 */\n\
              export const BLOB_HTTP_PREFIX = \"{BLOB_HTTP_PREFIX}\" as const;\n"
-        );
-        out.push_str(
-            "/**\n * 单主会话写控制代际（`controlEpoch`）的线上不透明令牌。\n \
-             * 客户端只能原样回传与做相等比较，不得解析、排序或比较大小。\n */\n\
-             export type ControlEpochToken = string & { readonly __brand: \"ControlEpochToken\" };\n\n",
         );
         out.push_str(
             "/**\n * 会话时间线代际（`generation`）的线上不透明令牌。\n \
@@ -893,6 +847,8 @@ mod ts_bindings {
         push_decl::<WelcomeFrame>(&cfg, &mut out);
         push_decl::<DeviceAssertion>(&cfg, &mut out);
         push_decl::<TimelineEventStamp>(&cfg, &mut out);
+        push_decl::<TimelineItemKind>(&cfg, &mut out);
+        push_decl::<TimelineItemModel>(&cfg, &mut out);
         push_decl::<StreamLaggedNotice>(&cfg, &mut out);
         push_decl::<AttentionDigestEnvelope>(&cfg, &mut out);
         push_decl::<CommandEnvelope<()>>(&cfg, &mut out);
