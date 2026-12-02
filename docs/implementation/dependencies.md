@@ -30,6 +30,7 @@
 ## 3. 预设准入的技术栈边界（随里程碑落地时纳入）
 
 - **契约导出（已于 Stage 0 落地）**：`ts-rs` 生成 TypeScript 类型（见 2.1）；对外 JSON Schema 随 Milestone 5 协议探针宿主按需补充，届时再评估 `schemars` 等依赖。
+- **后端核心异步运行时、嵌入式数据库与观测（Milestone 1）**：`tokio` 与 `tokio-util`（MIT，多线程异步运行时与结构化任务树取消令牌）、`rusqlite`（MIT，**强制启用 `bundled` 静态编译内置 SQLite**，保证 Windows、macOS、Linux 三平台的 WAL 并发、在线备份接口与 JSON/FTS 行为完全一致，不依赖发行版系统动态库）、`tracing` 与 `tracing-subscriber`（MIT，结构化脱敏日志）。
 - **桌面前端构建、视图与无头原语（Milestone 3）**：`vite`（MIT）、`vitest`（MIT）、`solid-js`（MIT，细粒度响应式视图内核）、`vite-plugin-solid`（MIT）、`eslint-plugin-solid`（MIT，强制拦截解构 `props` 与 `innerHTML` 等误用）、`@kobalte/core`（MIT，跨桌面 WebView 无样式可访问性弹出层/选择器原语）。前端工作区固定保持 `@app/contract-client`（`lib: ["ES2023"]`，严禁依赖 `@tauri-apps/*` 或浏览器 DOM）与 `@app/desktop-workbench` 两个包。
 - **跨平台桌面宿主容器（Milestone 3）**：`tauri` v2 核心库与 `@tauri-apps/api`（Apache-2.0 OR MIT），仅限 `host` 与 `@app/desktop-workbench` 使用。
 

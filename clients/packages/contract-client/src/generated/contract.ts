@@ -7,6 +7,9 @@ export const PROTOCOL_VERSION = 1 as const;
 /** 跨语言安全时间线序号上限（2^53 - 1）。 */
 export const MAX_SAFE_TIMELINE_SEQ = 9007199254740991 as const;
 
+/** 控制通道单条协议帧的最大字节硬上限（256 KiB）。 */
+export const MAX_CONTROL_FRAME_BYTES = 262144 as const;
+
 /** 桌面端大载荷旁路只读协议 Scheme。 */
 export const BLOB_URI_SCHEME = "auriga-blob" as const;
 
@@ -93,6 +96,10 @@ features: Array<string>, };
  * 宿主对首帧 `Hello` 准入成功后回送的握手确认帧。
  */
 export type WelcomeFrame = {
+/**
+ * 由宿主节点身份公钥确定性派生的权威节点标识（用于多节点跨地址去重、本机自连回环拦截及绑定推送 HPKE AAD）。
+ */
+nodeId: string,
 /**
  * 宿主实际采用的共享通信协议主版本号。
  */

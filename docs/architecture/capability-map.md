@@ -52,7 +52,7 @@ flowchart TD
 - **编码前必须在本阶段变更设计中定案**：
   1. **Harness 进程与连接复用粒度**（最先定案）：连接 Actor 与 `SessionActor` 分离（见 [ADR-0013](decisions.md)），定案首版采用 1:1 独占进程组还是按启动配置与接入来源 1:N 复用 ACP 连接。
   2. **续传数据源**：每个 `SessionActor` 维护有界内存回放环（按条数与字节双上限），续传与 `StreamLagged` 恢复优先读回放环，覆盖不到时再读 `transcript.db`，必要时先强制刷盘到请求水位，保证读到刚写入的数据。
-  3. **`control.db` 写入与迁移模型**：经 `ControlStore` 端口访问单个专用写线程批量提交（group commit），`SessionActor` 以异步消息回执接收提交结果而不阻塞热路径（见 [ADR-0012](decisions.md)）；持久级幂等记录与业务变更在同一事务内写入；宿主运行期间以独占方式打开 `control.db`（见 [ADR-0005](decisions.md)），并预留只前进版本化迁移入口（见 [运行与质量约定](operations-and-quality.md)）。
+  3. **`control.db` 写入与迁移模型**：经 `ControlStore` 端口访问单个专用写线程批量提交（group commit），`SessionActor` 处理低频持久命令时直接经 `oneshot` 异步等待写线程提交确认（附超时兜底）后再取下一条消息，零重入竞态（见 [ADR-0012](decisions.md)）；持久级幂等记录与业务变更在同一事务内写入；宿主运行期间以独占方式打开 `control.db`（见 [ADR-0005](decisions.md)），并预留只前进版本化迁移入口（见 [运行与质量约定](operations-and-quality.md)）。
   4. **展示快照库合并落盘窗口与空间回收**：批量合并写窗口（如 250ms）与有界队列上限、增量 vacuum 策略、超阈值 `Blob` 存放与淘汰呈现。
   5. **安全与质量门禁对齐**：对照 [威胁模型与安全边界](threat-model.md) 与 [运行与质量约定](operations-and-quality.md) 落实本阶段防线、日志脱敏断言与初始性能指标测量。
 
@@ -63,7 +63,7 @@ flowchart TD
 
 ### Milestone 2：完整本机控制面
 - **范围**：
-  1. `control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、连接注册表（为 Milestone 4 撤销主动踢出打底，见 [ADR-0011](decisions.md)）、容量与空闲回收、共享输入队列、严格权限审批、多客户端连接间的 `controlEpoch` 顶号接管（以协议测试客户端的多个连接验证）、`(clientId, requestId)` 两级有界幂等、显式外部会话纳管、三态删除、最小审计（审批裁决记录来源通道、本机对端程序或远程设备，见 ADR-0005）与一致性备份恢复（`auri backup` 恢复需交互式终端确认）；
+  1. `control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、连接注册表（为 Milestone 4 撤销主动踢出打底，见 [ADR-0011](decisions.md)）、容量与空闲回收、共享输入队列（含上行临时 `Blob` 附件旁路与租约回收，见 [客户端协议](protocol.md)）、严格权限审批、多客户端连接间的 `controlEpoch` 顶号接管（以协议测试客户端的多个连接验证）、`(clientId, requestId)` 两级有界幂等、显式外部会话纳管、三态删除、最小审计（审批裁决记录来源通道、本机对端程序或远程设备，见 ADR-0005）与一致性备份恢复（`auri backup` 恢复需交互式终端确认，跨机或丢失硬件密钥恢复时自动换新节点身份并清空旧配对表，见 [ADR-0016](decisions.md)）；
   2. `transcript`：`session_subagents` 侧表、轮次分页、`Blob` 缓存与滑动淘汰；
   3. `harness-driver`：Pi 兼容与子 Agent 相关 ACP 能力。
 - **判据**：三平台通过协议测试客户端完成真实 Codex / Pi 主子会话闭环（含 `0ms` 连发子会话审批不丢单）、多子 Agent 交错输出索引合并与 `StreamLagged` 恢复、两级幂等清理、审批来源审计及 `auri backup` 备份恢复（含非交互环境拒绝恢复）端到端验证。

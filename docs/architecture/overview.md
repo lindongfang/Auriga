@@ -8,7 +8,7 @@
 - **数据结构迁移、日志脱敏与质量指标**：[运行与质量约定](operations-and-quality.md)
 - **桌面前端两包结构与跨 WebView 样式防线**：[桌面前端与跨平台样式架构](frontend-and-styling.md)
 - **能力映射与纵向切片路线图**：[能力地图与同步路线图](capability-map.md)
-- **已确认与提议中的架构决策**：[架构决策记录](decisions.md)
+- **已采纳的架构决策**：[架构决策记录](decisions.md)
 - **领域统一术语**：[领域术语表](../../openspec/GLOSSARY.md)
 
 ## 1. 一页摘要与核心原则

@@ -6,18 +6,18 @@
 
 本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `control-plane::gateway` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
 
-连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { protocolVersion, productVersion, grantedScope, acceptedFeatures }`；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind` 为对端自报，仅作交叉校验。线上 JSON 格式由 `contract` 单一真源（`serde`）定义，并经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁）。JSON Schema 与仓库内供外部项目在各自 CI 中执行兼容性回归的本地模拟**协议探针宿主**随 Milestone 5（外部移动端与推送中继对接）补齐。
+连接首帧通过 `Hello { protocolVersion, productVersion, clientKind, features }` 完成版本与可选能力协商，宿主准入后回送 `Welcome { nodeId, protocolVersion, productVersion, grantedScope, acceptedFeatures }`（其中 `nodeId` 由节点身份公钥确定性派生，供桌面多节点跨地址识别同一宿主、拦截本机自连回环，并与推送 HPKE AAD 中的 `nodeId` 统一真源）；远程连接另随首帧提交设备签名断言 `DeviceAssertion`，权限范围只以信任账本中的配对登记为准，`clientKind` 为对端自报，仅作交叉校验。线上 JSON 格式由 `contract` 单一真源（`serde`）定义，并经 `ts-rs` 自动生成 TypeScript 类型（`cargo test` 逐字比对生成文件作为漂移门禁）。JSON Schema 与仓库内供外部项目在各自 CI 中执行兼容性回归的本地模拟**协议探针宿主**随 Milestone 5（外部移动端与推送中继对接）补齐。
 
 ## 2. 统一帧层
 
-（[ADR-0011](decisions.md) 提议中，随 Milestone 1 落地。）
+（见 [ADR-0011](decisions.md)，完整帧联合随 Milestone 1 落地。）
 
 | 方向 | 帧 | 用途 |
 |---|---|---|
 | 客户端 → 宿主 | `Hello` | 首帧版本与能力握手（远程连接附带设备签名断言） |
 | 客户端 → 宿主 | `Command { requestId, … }` | 强类型指令（见第 3 节） |
 | 客户端 → 宿主 | `Subscribe { subscriptionId, target, resumeCursor? }` / `Unsubscribe { subscriptionId }` | 订阅与退订 `Watch` / `CursorStream` |
-| 宿主 → 客户端 | `Welcome` | 握手确认与授予的权限范围 |
+| 宿主 → 客户端 | `Welcome { nodeId, … }` | 握手确认、宿主权威标识与授予的权限范围 |
 | 宿主 → 客户端 | `CommandResult { requestId, Ok \| Err { category } }` | 与请求一一对应的结果或公开错误分类 |
 | 宿主 → 客户端 | `WatchUpdate` / `StreamDelta` | 状态快照与有序增量 |
 | 宿主 → 客户端 | `StreamReset` / `StreamLagged` | 时间线换代重置；慢连接降级 |
@@ -27,6 +27,7 @@
 - 设备撤销或重新配对时，宿主经连接注册表主动向受影响连接发送 `Goodbye` 并关闭；每个请求前的授权复核保留为第二道防线。
 - 控制权被接管时不断开连接，只更新会话控制状态的 `Watch`，旧持有者的写指令返回 `ControlEpochMismatch`。
 - 帧采用 JSON 文本编码：进程内通道与本机 Owner 通道使用长度前缀分帧，WSS 使用消息边界，三者共用一套编解码。
+- **上行防撑爆与死连接探测**：上行控制通道强制执行单帧最大字节硬上限（如 `256 KiB`，大体积附件一律改走第 3 节 `Blob` 上行旁路）、未完成握手超时（如 `5s`）与单连接最大并发订阅/在途命令上限；远程连接启用心跳保活，桌面端监听系统休眠唤醒与网络切换事件并在半开死连接时立即重连。
 
 ## 3. 三类响应式原语与大载荷旁路
 
@@ -35,7 +36,9 @@
 1. **`Command<Req, Res>`（两级有界幂等强类型指令）**：统一承载对等会话指令与本机宿主管控指令，按 **`(clientId, requestId)` 复合作用域**执行幂等去重并比对请求参数摘要（同键异参返回 `InvalidRequest` 冲突）；指令为强类型判别联合，幂等记录的持久级别由宿主按指令类型静态确定，客户端不在线上声明（见 [ADR-0008](decisions.md)）。为消除 SQLite 单写锁争用实行两级存储：涉及 `control.db` 持久状态或向 Harness 派发外部副作用的指令，与业务变更在**同一个 `control.db` 事务**内原子写入幂等记录并按滑动窗口（如 24 小时或单客户端有界条数）自动清理；权威仅在 `SessionActor` 运行期内存且重启归零的瞬态协调指令（如 `controlEpoch` 接管/释放、临时槽位释放），在内存有界环形表（Bounded LRU）内去重，不触碰 `control.db` 写锁。宿主管控指令强制校验本机管理凭证（`LocalOwner` 与 `LocalAdmin` 均持有）；会话写入、权限审批与控制权接管只对 `LocalOwner` 与 `RemoteClient` 开放，`LocalAdmin` 一律拒绝；所有命令在 `RemoteNotifier` 范围下全部拒绝。
 2. **`Watch<State>`（状态快照覆盖流）**：承载容量水位、可信设备清单、待审批配对请求（仅本机 `LocalOwner` / `LocalAdmin` 范围开放）、工作区/配置目录、单主会话 `SessionControlSnapshot`（`controlEpoch`）以及面向 `RemoteNotifier` 按中继作用域过滤、定长填充且 HPKE 端到端加密的 **`AttentionDigest`**（含外层 `urgency` 投递提示）。订阅即获最新完整状态，中间旧态自动覆盖。
 3. **`CursorStream<Delta>`（带游标续接、跨交错帧索引合并与有界降级的有序增量流）**：专用于对话时间线与子 Agent 步骤流（`RemoteNotifier` 无权订阅），支持携带 `(generation, lastEventSeq)` 水位续接与换代重置通知。所有连接统一采用自适应背压：无积压时直推；出现积压时，单连接待发缓冲通过“有序队列 + `anchorSeq` 槽位索引”**跨主子交错帧 O(1) 原位合并**仍在待发窗口内的同一锚点增量（文本流执行 **`Append` 拼接**，工具/运行状态执行 **`Replace` 覆盖**；窗口内出现过 `Replace` 的合并帧保持 `Replace` 下发，避免客户端把完整状态再次追加；并将合并槽位移至待发队尾、更新为最新 `eventSeq` 以严格保持线上序号单调递增，线上 `eventSeq` 因此**不保证连续**）。时间线换代时丢弃旧代待发帧并向调用方返回显式换代重置信号，由流层先下发重置通知。单流待发缓冲设置字节硬上限（如 `4 MiB`）：仅当已有积压且总量触顶时判定为慢连接（空闲连接上的单个超限帧照常下发，超大载荷应由上游改走 `Blob` 旁路），立即清空该连接积压缓冲并下发 `StreamLagged { generation, watermark }` 控制帧引导客户端分页补齐重续，绝不反压阻塞 `SessionActor` 或无限膨胀内存。
-4. **大体积 `Blob` 零拷贝旁路流**：图片附件、大型工具输出与长文件 Diff 仅在时间线传递元数据与摘要引用；桌面端通过 `HostPlatformPort` 构造平台匹配的 `auriga-blob` 只读协议 URL 流式读取（宿主处理器强制校验请求 `Origin` 精确等于桌面主窗口 Origin，固定返回 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-site`，非安全位图一律以 `text/plain` 或 `application/octet-stream` 返回；附着模式下走本机只读文件直读或独立旁路短连接，不阻塞主控制管道；远程节点的 `Blob` 由桌面 Rust 侧经 `/blobs` 拉取后同样经 `auriga-blob` 提供），外部原生客户端直接在 `GET /api/access/v1/blobs/<blob-id>`（支持 HTTP `Range`）请求头携带**现有设备 JWS 签名认证头**流式拉取（随设备撤销即时失效，无需额外短期签名 URL 机制）。
+4. **双向受鉴权大体积 `Blob` 旁路流**：图片附件、大型工具输出与长文件 Diff 绝不塞入控制流 JSON 帧，仅在指令与时间线中传递元数据与摘要引用：
+   - **下行只读流**：桌面端通过 `HostPlatformPort` 构造平台匹配的 `auriga-blob` URL 流式读取（宿主处理器强制精确校验主窗口 `Origin`，固定返回 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-site`，非安全位图一律降级为 `text/plain` 或 `application/octet-stream`；本机附着模式走缓存文件 `Range` 直读或独立短连接，远程节点 `Blob` 由桌面 Rust 侧经 `/blobs` 流式 `Range` 透传代理并在断连或撤销时清理临时缓冲）；外部原生客户端在 `GET /api/access/v1/blobs/<blob-id>`（支持 HTTP `Range`）请求头携带现有设备 JWS 签名认证头流式拉取（随设备撤销即时失效）。
+   - **上行临时附件旁路**：客户端向会话发送截图或大附件（含桌面发往远程无头服务器）时，先经独立旁路流（远程走设备 JWS 鉴权的 `POST /api/access/v1/blobs`，本机走专用旁路）流式写入目标节点缓存目录并校验单附件字节上限，换取带租约的临时 `blobId`，随后在 `Prompt` 指令中仅携带引用；未在租约期内被指令正式引用的临时上传按 TTL 或连接断开自动回收，重复显式释放保持有界幂等。
 
 ## 4. 零中心依赖推送接口
 

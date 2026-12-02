@@ -15,6 +15,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 | **受管子进程回收** | `CREATE_SUSPENDED` 绑定 `KILL_ON_JOB_CLOSE` 作业对象（兼作 `IsProcessInJob` 进程树身份核对） | 标准 Unix 独立进程组（`process_group(0)` + 组长未 `wait` 前 `-pgid` `SIGTERM` → `SIGKILL` + `stdin` EOF） | 标准 Unix 独立进程组（同 macOS，额外挂载 `PR_SET_PDEATHSIG(SIGTERM)` 防宿主强杀孤儿化） |
 
 - 拉起受管 Harness 子进程时严禁经过 Shell 字符串拼接，采用可执行文件绝对路径与句柄白名单直接拉起，并清除指向本机 Owner 通道的环境变量（见 [ADR-0005](decisions.md)）。
+- **工作区路径规范化**：`crates/platform` 统一封装三平台物理路径规范化规则（消除 Windows 盘符大小写与 `\\?\` 扩展长路径前缀差异，解析 macOS `/var` → `/private/var` 等系统级符号链接），确保工作区注册与外部原生会话纳管按同一物理目录准确归组。
 
 ## 2. 宿主运行形态与桌面接入模式
 
@@ -27,10 +28,10 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 ## 3. 异步运行时、任务所有权与确定性停机
 
-（[ADR-0012](decisions.md) 提议中，随 Milestone 1 落地。）
+（见 [ADR-0012](decisions.md)，随 Milestone 1 落地。）
 
 - **运行时与线程边界**：宿主统一采用 `tokio` 多线程异步运行时；`control.db` 与 `transcript.db` 各由一个专用系统线程独占写入，经有界通道接收请求，异步任务内严禁直接执行阻塞文件或数据库 I/O。
-- **非阻塞 `SessionActor`**：需要 `control.db` 持久确认的指令进入“待提交”状态，提交结果作为消息异步回到 `SessionActor`，事件接收、定序与实时流下发不因事务提交而停顿；所有邮箱与连接缓冲均有界，不跨 `await` 持有标准库同步锁。
+- **顺序无重入 `SessionActor`**：高频模型流式输出只走内存广播与 `transcript.db` 有界缓冲，不触碰 `control.db`；仅低频人工控制指令需写入 `control.db`，此时 `SessionActor` 直接在异步任务中经 `oneshot` 等待专用写线程返回提交确认（附超时兜底），确认落盘并向 Harness 交付后再处理邮箱下一条消息，既不阻塞运行时线程，又彻底消除等待落盘窗口内的并发重入竞态；所有邮箱与连接缓冲均有界，不跨 `await` 持有标准库同步锁。
 - **结构化任务树与停机顺序**：所有长生命周期任务挂在宿主根任务下（分为连接受理、会话监督树、双轨存储写线程三支），每层父任务持有子任务的取消令牌与 `JoinSet`。宿主收到退出指令或系统信号时，严格按以下顺序收敛：
   1. 停止网络与本机 Owner 通道的新连接受理；
   2. 向活跃连接下发停机 `Goodbye` 并排空客户端连接；

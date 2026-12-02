@@ -9,22 +9,22 @@
  */
 
 import type {
-  AccessScope,
   CommandEnvelope,
   CursorStreamFrame,
   HelloFrame,
   StreamLaggedNotice,
   TimelineGenerationToken,
   WatchFrame,
+  WelcomeFrame,
 } from "./generated/contract.js";
 
 export * from "./generated/contract.js";
 
 /** 传输无关的单节点共享通信客户端端口（桌面工作台按 `nodeId` 多路汇总多个节点实例，见 ADR-0006）。 */
 export interface SessionTransportPort {
-  /** 当前连接绑定的目标节点标识（会话标识、游标与控制代际均按节点隔离）。 */
+  /** 当前连接绑定的目标节点标识（与握手 `WelcomeFrame.nodeId` 对齐；会话标识、游标与控制代际均按节点隔离）。 */
   readonly nodeId: string;
-  handshake(hello: HelloFrame): Promise<AccessScope>;
+  handshake(hello: HelloFrame): Promise<WelcomeFrame>;
   sendCommand<TReq, TRes>(envelope: CommandEnvelope<TReq>): Promise<TRes>;
   subscribeWatch<TState>(topic: string, onFrame: (frame: WatchFrame<TState>) => void): () => void;
   subscribeStream<TDelta>(

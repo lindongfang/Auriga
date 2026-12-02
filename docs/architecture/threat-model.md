@@ -22,13 +22,14 @@
 | 在伪终端调用 CLI 配对新设备、开启远程或恢复篡改备份 | CLI 高风险管理命令（设备配对审批、开启远程网关、恢复备份）强制要求交互式终端真人确认并回显设备指纹，非交互环境直接拒绝 | 恢复确认 Milestone 2；配对与远程确认 Milestone 4 |
 | 窃取本机桌面设备私钥，连往远程节点审批（[ADR-0006](decisions.md)） | 节点身份密钥与桌面设备私钥优先存入系统安全硬件（Windows TPM / CNG、macOS Secure Enclave）并标记不可导出；无安全硬件环境显式降级并在界面持续标记 | Milestone 4 |
 | 枚举本机通道地址 | 拉起 Harness 时执行句柄白名单并清除指向本机 Owner 通道的环境变量 | Milestone 1 |
-| 直接篡改用户目录下的 `control.db` 注入受信任设备 | 宿主运行期独占打开 `control.db`；信任账本记录以节点密钥签名并在启动时验签，签名失效记录一律作废并向用户告警 | 独占打开 Milestone 1；账本签名 Milestone 4 |
+| 直接篡改用户目录下的 `control.db` 注入受信任设备 | 宿主运行期独占打开 `control.db`；信任账本记录以节点密钥签名并在启动时验签，签名失效记录一律作废并向用户告警；跨机或原安全硬件私钥丢失后恢复备份时自动换新节点身份并清空旧远程配对表（[ADR-0016](decisions.md)） | 独占打开 Milestone 1；恢复身份语义 Milestone 2；账本签名 Milestone 4 |
 | 越权绕行后隐匿痕迹 | 每次审批裁决在 `control.db` 最小审计中记录来源（连接通道、本机对端程序或远程设备标识），不含敏感正文 | Milestone 2 |
 
 ## 3. 远程准入、编译期能力隔离与中继隐私
 
-- **编译期防伪造能力令牌**：`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`（Milestone 1 新增）与 `NotifierWatchToken` 仅能由 `control-plane::trust` 内部签发（`pub(in crate::trust)` 且禁止 `Clone` / `Copy`，由 `compile_fail` 测试守护）。
+- **编译期防伪造能力令牌**：`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken` 与 `NotifierWatchToken` 仅能由 `control-plane::trust` 内部签发（`pub(in crate::trust)` 且禁止 `Clone` / `Copy`，由 `compile_fail` 测试守护）。
 - **信任账本唯一准入与主动踢出**：`TrustGate` 是唯一准入入口，远程权限范围完全取决于配对登记角色，`Hello.clientKind` 仅作交叉校验（[ADR-0001](decisions.md)）；线上未知枚举值对安全相关分支一律失败关闭（[ADR-0007](decisions.md)）。设备撤销或重新配对推进认证代际，经连接注册表主动下发 `Goodbye` 断开长订阅，并以每请求 `is_grant_current` 复核兜底（[ADR-0011](decisions.md)）。
+- **上行协议资源耗尽防护**：控制通道强制执行单帧字节硬上限（阻断超长帧头诱导 OOM）、未完成握手超时（阻断慢速占坑）与单连接并发订阅/在途命令上限（[ADR-0011](decisions.md)）。
 - **远程网关依赖图物理隔离**：`remote-gateway` 在 Cargo 依赖图上仅允许依赖 `contract`（由 `cargo metadata` 门禁守护），物理无法触碰控制面令牌或数据库句柄。
 - **推送中继隔离与侧信道消除**：`ConnectionGrant::RemoteNotifier` 结构上不含会话读令牌，仅能订阅自身管辖作用域内的 `pushTargetId` 信封；内层摘要不含任何正文，定长填充并使用绑定 `(nodeId, pushTargetId, revision, urgency)` AAD 的 RFC 9180 HPKE 端到端加密；无需提醒时静默抑制不下发网络帧。
 

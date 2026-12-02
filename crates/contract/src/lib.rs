@@ -21,6 +21,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// 在标准 `JSON.parse` 下零精度丢失（按每秒 10 万事件计算仍可连续运行逾 2850 年）。
 pub const MAX_SAFE_TIMELINE_SEQ: u64 = (1_u64 << 53) - 1;
 
+/// 控制通道单条协议帧的最大字节硬上限（`256 KiB`，大体积附件一律改走 `Blob` 旁路，见 ADR-0011）。
+pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
+
 /// 桌面端大体积二进制与长文本旁路只读协议 Scheme。
 pub const BLOB_URI_SCHEME: &str = "auriga-blob";
 
@@ -190,6 +193,8 @@ impl HelloFrame {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WelcomeFrame {
+    /// 由宿主节点身份公钥确定性派生的权威节点标识（用于多节点跨地址去重、本机自连回环拦截及绑定推送 HPKE AAD）。
+    pub node_id: String,
     /// 宿主实际采用的共享通信协议主版本号。
     pub protocol_version: u32,
     /// 宿主产品语义版本号（仅供诊断展示）。
@@ -672,6 +677,18 @@ mod tests {
         assert_eq!(BLOB_URI_SCHEME, "auriga-blob");
         assert!(BLOB_HTTP_PREFIX.starts_with('/'));
         assert_eq!(MAX_SAFE_TIMELINE_SEQ, 9_007_199_254_740_991);
+        assert_eq!(MAX_CONTROL_FRAME_BYTES, 262_144);
+
+        let welcome = WelcomeFrame {
+            node_id: "node_test_01".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            product_version: product_version().to_owned(),
+            granted_scope: AccessScope::LocalOwner,
+            accepted_features: Vec::new(),
+        };
+        let welcome_json = serde_json::to_value(&welcome).unwrap_or_default();
+        assert_eq!(welcome_json["nodeId"], "node_test_01");
+        assert_eq!(welcome_json["grantedScope"], "local_owner");
 
         let valid_hello = HelloFrame::current(ClientKind::DesktopWorkbench);
         assert_eq!(valid_hello.validate_version(), Ok(()));
@@ -900,6 +917,11 @@ mod ts_bindings {
             out,
             "/** 跨语言安全时间线序号上限（2^53 - 1）。 */\n\
              export const MAX_SAFE_TIMELINE_SEQ = {MAX_SAFE_TIMELINE_SEQ} as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 控制通道单条协议帧的最大字节硬上限（256 KiB）。 */\n\
+             export const MAX_CONTROL_FRAME_BYTES = {MAX_CONTROL_FRAME_BYTES} as const;\n"
         );
         let _ = writeln!(
             out,
