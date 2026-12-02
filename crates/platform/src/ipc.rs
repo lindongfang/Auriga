@@ -612,21 +612,51 @@ impl LocalOwnerStream {
 
         #[cfg(unix)]
         {
-            let bounded = timeout.max(Duration::from_millis(1));
-            self.stream.set_read_timeout(Some(bounded))?;
-            let res = self.stream.read(buf);
-            let _ = self.stream.set_read_timeout(None);
-            match res {
-                Ok(n) => Ok(Some(n)),
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    Ok(None)
+            use std::os::unix::io::AsRawFd;
+            use std::time::Instant;
+
+            let fd = self.stream.as_raw_fd();
+            let deadline = Instant::now() + timeout;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let wait_ms = if remaining.is_zero() {
+                    0
+                } else {
+                    i32::try_from(remaining.as_millis().max(1)).unwrap_or(i32::MAX)
+                };
+                let mut pfd = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `pfd` 为有效栈上结构，`fd` 来自存活的 `UnixStream`。
+                let rc = unsafe { libc::poll(&raw mut pfd, 1, wait_ms) };
+                if rc < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted && Instant::now() < deadline {
+                        continue;
+                    }
+                    return Err(err);
                 }
-                Err(err) => Err(err),
+                if rc == 0 {
+                    return Ok(None);
+                }
+                match self.stream.read(buf) {
+                    Ok(n) => return Ok(Some(n)),
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::Interrupted
+                                | io::ErrorKind::WouldBlock
+                                | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if Instant::now() >= deadline {
+                            return Ok(None);
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         }
     }
