@@ -18,7 +18,7 @@
 |---|---|---|---|
 | **三平台原语、节点身份与宿主接入**<br/>（`node-access` / `client-trust`） | 宿主本地应用数据目录下双库物理分置（`control.db` 与 `transcript.db` 独立写锁，macOS 排除系统云同步）、`try_lock_exclusive` 非阻塞抢锁优先 + 附着指数退避窗口、三平台密钥环（含 Linux 无头显式 `0600` 密钥文件降级标记）、短路径本机 Owner 通道（规避 macOS UDS 104 字节上限）及对端身份核验、首帧 `Hello` 握手、单一协议帧编解码、P-256 设备认证与撤销即时断连 | `crates/platform`（M1 新增）<br/>`control-plane::trust` & `gateway`<br/>`host` & `remote-gateway` | `contract-client`（`Hello` 握手与连接状态机）<br/>`desktop-workbench`（连接模式指示、配对指纹审批、远程开关） |
 | **标准 ACP 驱动、环境快照与进程组隔离**<br/>（`acp-platform-constraints` / `harness-management` / `pi-harness-compatibility`） | 无 Shell 直接拉起、Unix 登录 Shell 环境 `PATH` 安全快照采集与刷新、默认 1 活跃根主会话 : 1 受管进程组隔离并按平台标准原语回收（Windows Job Object / macOS & Linux 独立进程组组长生命周期守卫 + Linux `PR_SET_PDEATHSIG`）、解除下行驱动对上行 `contract` 的依赖、ACP v1/v2 最高共同版本协商、原始 JSON 与未知扩展保真、Codex 与 Pi 兼容 | `crates/platform`<br/>`harness-driver`<br/>`control-plane::session_hub` | `desktop-workbench`（Harness 与工作区配置管理） |
-| **整棵主子会话树共享 `SessionActor`、多端免顶号协同与严格审批**<br/>（`workspace-registration` / `session-execution` / `permission-approvals`） | 根主会话与整棵子 Agent 树共驻唯一 `SessionActor`（内存同步路由消除 `0ms` 子审批丢单竞态）、受信会话端（持有 `SessionWriteToken`）免顶号直连串行入队与审批先到唯一裁决、可配置队列槽位、`(clientId, requestId)` 两级有界幂等（持久副作用同事务落 `control.db`，瞬态运行期协调落内存 LRU）、前台/空闲取消区分、异常中断不盲目重发 | `control-plane::trust`<br/>`control-plane::session_hub`<br/>`control-plane::ops` | `desktop-workbench`（`components/timeline` 审批卡与队列输入交互） |
+| **整棵主子会话树共享 `SessionActor`、多端免顶号协同与严格审批**<br/>（`workspace-registration` / `session-execution` / `permission-approvals`） | 根主会话与整棵子 Agent 树共驻唯一 `SessionActor`（内存同步路由消除 `0ms` 子审批丢单竞态）、受信会话端（持有 `SessionWriteToken`）免顶号直连串行入队与审批先到唯一裁决（原样透传标准 ACP `PermissionOption` 选项列表并回传 `optionId`，按需透传 `session/set_mode`，不压扁为布尔开关、不自研权限规则引擎）、可配置队列槽位、`(clientId, requestId)` 两级有界幂等（持久副作用同事务落 `control.db`，瞬态运行期协调落内存 LRU）、前台/空闲取消区分、异常中断不盲目重发 | `control-plane::trust`<br/>`control-plane::session_hub`<br/>`control-plane::ops` | `desktop-workbench`（`components/timeline` 审批卡与队列输入交互） |
 | **防复用统一事件定序、永久保留快照库与历史分页**<br/>（`structured-history` / `session-transcript-cache` / `history-navigation` / `agent-session-tree`） | `SessionActor` 独占不可克隆定序器（序号上限 `2^53 - 1`）、宿主级不透明代际（启动随机标识 + 运行期计数，跨重启不复用）、`transcript.db` 会话级 `active_dirty_sessions` 精准隔离断电缺口、稳定条目键原位更新、流式增量窗口批量合并落盘（Write Coalescing）、永久保留用户历史时间线（不设自动淘汰，查看历史零进程开销）、`session_subagents` 侧表 O(1) 还原跨页委派卡片、按 `anchorSeq` 索引跨交错帧合并（`Append` / `Replace`）与 `StreamLagged` 慢流上限降级、强制 `Origin` 校验及附着分流的 `auriga-blob` 与设备 JWS 鉴权 `/blobs`（支持 `Range`） | `control-plane::session_hub`<br/>`transcript`<br/>`host` & `remote-gateway` | `contract-client`（水位游标续接、换代重置与 `StreamLagged` 恢复）<br/>`desktop-workbench`（`components/timeline` 结构化条目与子步骤展开） |
 | **1 小时空闲卸载、归档硬删除与备份恢复**<br/>（`session-lifecycle` / `backup-recovery`） | 人工会话默认连续空闲 1 小时（`3600s`）静默卸载底层进程与内存 `SessionActor`（后续自动派发扩展按根会话活跃 `Run` 信号量限流且跑完即卸）、外部原生会话只读浏览与发消息自动登记恢复、会话归档隐藏与手动彻底硬删除（`incremental_vacuum` 空间回收）、不含正文最小审计、仅对内部幂等/孤儿临时 `Blob` 静默清理、默认排除 `transcript.db` 的 `control.db` 一致性备份与隔离恢复 | `control-plane::session_hub`<br/>`control-plane::ops` | `desktop-workbench`（会话归档/删除确认、备份恢复向导） |
 | **免配证书远程接入、桌面多节点、协议产品化与零中心推送接口**<br/>（跨项目协同边界） | 远程网关默认节点自签 TLS + 配对码内嵌公钥指纹执行 SPKI 固定（可选自定义证书）、远程客户端零本地会话落库、`contract` 单一真源（`serde` 线上格式 + `ts-rs` 生成 TS 契约，Stage 0 已落地）与 JSON Schema 导出、本地模拟协议探针宿主、按中继隔离 `pushTargetId` 的只读 `AccessScope::RemoteNotifier`、定长填充 HPKE（RFC 9180，绑定 AAD）加密与静默抑制的 `Watch<AttentionDigest>` | `contract`<br/>`control-plane::trust` & `gateway`<br/>`remote-gateway`<br/>`host`（桌面远程客户端传输） | `contract-client`（按 `nodeId` 多路的多节点连接）<br/>`desktop-workbench`（多节点会话汇总视图、远程节点配对、展示配对码指纹、审批 `notifier` 设备与远程开关） |
@@ -62,7 +62,7 @@ flowchart TD
 
 ### Milestone 2：完整本机控制面
 - **范围**：
-  1. `control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、连接注册表（为 Milestone 4 撤销主动踢出打底，见 [ADR-0011](decisions.md)）、人工会话默认 1 小时无活动静默卸载进程（查看历史零进程唤醒，发消息透明恢复）、共享输入队列（含上行临时 `Blob` 附件旁路与租约回收，见 [客户端协议](protocol.md)）、多连接免顶号串行排队与严格权限审批（先到唯一裁决，重复提交幂等返回已处理，见 [ADR-0017](decisions.md)）、`(clientId, requestId)` 两级有界幂等、外部原生会话只读浏览与发消息自动登记恢复、会话归档与彻底硬删除、最小审计（审批裁决记录来源通道、本机对端程序或远程设备，见 ADR-0005）与一致性备份恢复（`auri backup` 恢复需交互式终端确认，跨机或丢失硬件密钥恢复时自动换新节点身份并清空旧配对表，见 [ADR-0016](decisions.md)）；
+  1. `control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、连接注册表（为 Milestone 4 撤销主动踢出打底，见 [ADR-0011](decisions.md)）、人工会话默认 1 小时无活动静默卸载进程（查看历史零进程唤醒，发消息透明恢复）、共享输入队列（含上行临时 `Blob` 附件旁路与租约回收，见 [客户端协议](protocol.md)）、多连接免顶号串行排队与严格权限审批（先到唯一裁决，原样透传标准 ACP `PermissionOption` / `optionId` 及 `session/set_mode`，重复提交幂等返回已处理，见 [ADR-0017](decisions.md)）、`(clientId, requestId)` 两级有界幂等、外部原生会话只读浏览与发消息自动登记恢复、会话归档与彻底硬删除、最小审计（审批裁决记录来源通道、本机对端程序或远程设备，见 ADR-0005）与一致性备份恢复（`auri backup` 恢复需交互式终端确认，跨机或丢失硬件密钥恢复时自动换新节点身份并清空旧配对表，见 [ADR-0016](decisions.md)）；
   2. `transcript`：`session_subagents` 侧表、轮次分页、`Blob` 存储与删除级联硬清理（开启 `incremental_vacuum`，不做自动过期淘汰）；
   3. `harness-driver`：Pi 兼容与子 Agent 相关 ACP 能力。
 - **判据**：三平台通过协议测试客户端完成真实 Codex / Pi 主子会话闭环（含 `0ms` 连发子会话审批不丢单）、多连接并发提交同一审批先到唯一生效、1 小时空闲进程卸载与发消息无感恢复、多子 Agent 交错输出索引合并与 `StreamLagged` 恢复、两级幂等与孤儿临时 `Blob` 清理、审批来源审计及 `auri backup` 备份恢复（含非交互环境拒绝恢复）端到端验证。
@@ -83,4 +83,16 @@ flowchart TD
 ### Milestone 5：外部移动端与推送中继对接（外部项目启动时触发）
 - **触发条件**：外部移动端或推送中继项目正式启动。
 - **范围**：登记 `notifier` 的 `pushTargetId` 与 HPKE 公钥并级联撤销；`RemoteNotifier` 作用域过滤与定长填充 HPKE 加密 `Watch<AttentionDigest>`；对外 JSON Schema 导出与供外部项目联调的**本地模拟协议探针宿主**；桌面端补齐 `notifier` 设备审批界面；按 ADR-0007 重新评估是否需要协议版本区间协商。
-- **判据**：`RemoteNotifier` 中继隔离与定长 HPKE 摘要验证；外部移动端与桌面工作台同时接入同一节点并平等参与控制权接管。
+- **判据**：`RemoteNotifier` 中继隔离与定长 HPKE 摘要验证；外部移动端与桌面工作台同时接入同一节点并平等参与多端免顶号串行输入与审批协同。
+
+## 4. 后续演进待办池（Backlog）
+
+以下能力已确认设计边界与防踩坑约束，暂不阻塞 Milestone 1～3 核心闭环，按需在后续里程碑排期落地：
+
+1. **活跃任务与待决审批期间防系统自动休眠（Keep Awake）**
+   - **背景**：宿主运行在个人电脑或笔记本上时，若用户离开工位期间操作系统触发自动空闲睡眠（OS Idle Sleep），CPU 与网卡被挂起会导致运行中 `Run` 中断且外部远程客户端无法连入审批。
+   - **约束**：在 `crates/platform` 封装三平台防空闲睡眠 RAII 守卫（Windows `SetThreadExecutionState(ES_SYSTEM_REQUIRED)`、macOS `IOPMAssertion` `PreventUserIdleSystemSleep`、Linux DBus / `systemd-inhibit`），**仅阻止操作系统挂起系统与网络，允许屏幕正常熄灭和锁屏**；当宿主存在活跃 `Run` 或未决权限审批时自动持有，计数归零即自动释放，并提供全局配置开关。
+2. **自动任务派发（Cron / 队列调度）与并发守卫**
+   - **人工直通与调度出口信号量限流**：人工主动发起的交互直通放行、绝不排自动队列的队；仅在自动任务调度器派发出口设置异步计数信号量（如默认 `Semaphore(4)`，可配置），未拿到许可的任务仅留在队列中、**绝不提前拉起底层子进程**，许可直接绑定 `ActiveRun` 并在结束时由 RAII 自动归还。
+   - **精确并发单位识别与防死锁**：严格绑定标准 ACP 一次 `session/prompt` 请求生命周期（即根主会话活跃 `Run`）作为唯一计槽单位，查看历史与空闲保活不占槽；整棵根主会话及其派生的全部子 Agent 树合算父会话 1 个槽位，子 Agent 绝不额外申请全局槽位（防止父等子死锁）；自动任务须显式配置会话权限模式，若运行期触发需真人确认的权限审批且超时未决，自动转入待人工处理挂起态并让出调度槽位，防止卡死后续队列。
+   - **跑完即卸、限流冷却与 Worktree 清理顺序**：自动任务在 `Run` 结束且无待决审批后立即（或短宽限期）卸载底层子进程，避免高频短任务堆积闲置进程；识别上游配额耗尽或速率限制（如 `429` 或滚动窗口上限）时暂停冷却队列至窗口重置或人工恢复，避免连续盲发将排队任务刷成失败；指向同一物理目录（`cwd`）的并发写任务自动串行执行，或启用可选独立 Git Worktree 隔离（禁止使用跨平台脆弱的目录软链接共享依赖，Windows 下严格在确认受管进程组 Job Object 归零释放文件句柄后再清理目录）。
