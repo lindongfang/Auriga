@@ -47,7 +47,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 reviewer（Tech/Sec `d701473a` + Spec/QA `8dda361b` 双视角 R1 + R2 冷启动 `c224bdbc`） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` Windows `PeekNamedPipe`/哑自连唤醒/Job 分离、Unix `poll` 清除 `O_NONBLOCK`、`SubscriptionRejected` 契约、`tracing-subscriber` 安全与多版本、控制面四层与回放环边界、`DAEM-006` Release 独立性及 `tests.md` 覆盖真伪 | `verify-suite.mjs --change m1-headless-session-loop` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 -> R2 (clean-pass)`: R1 双视角(`8dda361b`, `d701473a`)检出全部已修复并经原 R1 核验关闭；冷启动 R2(`c224bdbc`) 给出出口 ① `0 findings / clean-pass` 放行编码 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（Tech/Sec + Spec/QA 双视角 + 按需 R2） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、五步停机与进程树归零、能力令牌防伪造、脱敏断言、Release 质量基线与 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | pending | 待受测集成 `commit SHA` 锁定后执行 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（Tech/Sec + Spec/QA 双视角 + 按需 R2） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、五步停机与进程树归零、能力令牌防伪造、脱敏断言、Release 质量基线与 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | passed | 受测 SHA `91fa91c05c4f2c39123e93b131ba5aa89ed205f1`：独立 `tester`（`c6dbec3f-a10f-4d15-9442-d18a6d439986`）验证通过；R1 Spec/QA（`df3a2e04`）与 Tech/Sec（`70a4bc06`）6 项发现全闭环；独立冷启动 `R2`（`f5060ee0`）裁定 `0 findings / clean-pass` |
 
 ## Main E2E
 
@@ -87,16 +87,46 @@ mode: required
 | R1-TS-05 | 独立 R1 Tech/Sec（`d701473a`） | minor | pre-code | `crates/host/Cargo.toml` 缺失 `serde`/`serde_json` 正式依赖与 `auri doctor --json` 包装定义 | pre-code（补入 `WP3` 写范围及 `design.md` §3.5） | closed | 原 R1 Tech/Sec(`d701473a`) 复核关闭 |
 | R1-TS-06 | 独立 R1 Tech/Sec（`d701473a`） | minor | pre-code | `SnapshotWriteSink` 需保证活跃与清理调用顺序（与 `R1-QA-05` 同根收敛） | pre-code（纳入 `design.md` §2.3 & §2.4 单 FIFO 队列序列化） | closed | 原 R1 Tech/Sec(`d701473a`) 复核关闭 |
 | R1-QA-M01~03 | 独立 R1 Spec/QA（`8dda361b`） | minor | pre-code | 补充 `RemoteNotifier` `WatchTopic` 断言、本机伪报 `LocalWorkbench` 拦截断言、限流错误分类与 `PLAT-014` 窗口放宽 | pre-code（吸收进 `design.md` §2.5 及 `tests.md`） | closed | 原 R1 Spec/QA(`8dda361b`) 复核关闭 |
+| R1-QA-M1 | 独立 R1 Spec/QA（`df3a2e04`） | major | 9483104 | `HostSnapshotWriteAdapter` 满队静默丢弃 `mark_session_active`/`flush_session_clean` 及 `daem_004` 停机后断言掩盖脏标问题 | 91fa91c0（无丢弃 FIFO 队列 `Mutex + Condvar` + 停机前显式 `unload_session`） | closed | 原 R1 Spec/QA(`df3a2e04`) 核销关闭；冷启动 R2(`f5060ee0`) `clean-pass` |
+| R1-QA-M2 | 独立 R1 Spec/QA（`df3a2e04`） | major | 9483104 | 停机广播与本机通道 `Goodbye`/最后一个 `CommandResult` 竞争丢帧 | 91fa91c0（`serve_connection` 先非阻塞排空 `cmd_done_rx` + `run_until_shutdown` `15ms` 让渡 + `pump_local_owner_stream` `500ms` 兜底） | closed | 原 R1 Spec/QA(`df3a2e04`) 核销关闭；冷启动 R2(`f5060ee0`) `clean-pass` |
+| R1-QA-M3 | 独立 R1 Spec/QA（`df3a2e04`） | major | 9483104 | 本机通道自报伪装 `LocalWorkbench` 与并发写 `control.db`/冷重启空环低游标测试覆盖不足 | 91fa91c0（补齐 `sess_002`~`sess_006`、`DAEM-001` 与 `DAEM-002` 断言） | closed | 原 R1 Spec/QA(`df3a2e04`) 核销关闭；冷启动 R2(`f5060ee0`) `clean-pass` |
+| R1-TS-M01 | 独立 R1 Tech/Sec（`70a4bc06`） | major | 9483104 | `HostShutdown` 竞态下 `CommandResult` 与 `Goodbye` 帧乱序或提前断流（与 `R1-QA-M2` 同根收敛） | 91fa91c0（收敛 `ingress/session.rs` 与 `runtime.rs`） | closed | 原 R1 Tech/Sec(`70a4bc06`) 核销关闭；冷启动 R2(`f5060ee0`) `clean-pass` |
+| R1-QA-m1 | 独立 R1 Spec/QA（`df3a2e04`） | minor | 9483104 | `auri doctor --help` 缺少 `--harness` 参数帮助说明 | 91fa91c0（补齐 `crates/host/src/bin/auri.rs` 帮助文本） | closed | 原 R1 Spec/QA(`df3a2e04`) 核销关闭；冷启动 R2(`f5060ee0`) `clean-pass` |
+| R1-QA-m2 | 独立 R1 Spec/QA（`df3a2e04`） | minor | 9483104 | `DAEM-007` 缺失前置条件守卫与边界用例细节加固 | 91fa91c0（补齐显式 `panic!` 守卫与边界验证） | closed | 原 R1 Spec/QA(`df3a2e04`) 核销关闭；冷启动 R2(`f5060ee0`) `clean-pass` |
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待独立 `tester` 执行
-- 验证命令及退出码：待执行
+- 受测版本：`91fa91c05c4f2c39123e93b131ba5aa89ed205f1`（分支 `feat/m1-headless-session-loop`）
+- 执行者与环境：独立 `openspec-tester`（`c6dbec3f-a10f-4d15-9442-d18a6d439986`），Windows 11 本地实测；详细运行日志位于 `testing/runs/m1-headless-session-loop/`
+- 验证命令及退出码：
+  - `npm run check:spec`（`0`）：6 specs + 2 archived + 5 durable suites（35 cases, 34/34 scenarios）；`node testing/suites/verify-suite.mjs --change m1-headless-session-loop`（`0`，19 cases）
+  - `npm run check:web`（`0`）：`tsc --build` + `tsc --noEmit -p tests/tsconfig.json` + 8/8 测试通过
+  - `npm run check`（`0`）：全仓 `rustfmt`、`clippy -D warnings`、`cargo test --workspace --all-targets --locked` 与 `--doc --locked`（含 13 `compile_fail` doctests）全绿
+  - `npm run build:rust`（`0`）：前端与 Rust 全工作区构建通过
+  - `PV7` Release 串行基准（`cargo build --release -p auriga-host --locked` + `cargo test --release -p auriga-host -- --ignored daem_006_ --test-threads=1 --nocapture`，退出码 `0`）：`PV7_STARTUP_MS=138.48 ms`（≤ 500 ms）、`PV7_IDLE_RSS_MB=9.60 MB`（≤ 50 MB）、`PV7_IDLE_CPU_PCT=0.000 %`（< 1%）、`PV7_CLEAN_STOP_MS=98.48 ms`（≤ 5 s）、`PV7_STREAM_P95_MS=0.12 ms`（≤ 50 ms）、`PV7_KILL_REAP_MS=519.66 ms`（≤ 10 s）
+  - `cargo deny --version`（`101`）：本机未安装 `cargo-deny`，`cargo deny check` 记为 `not-run`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PLAT-010 | 待执行 | - | pending | - |
+| PROT-001 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | `crates/contract` 单元测试与 `npm run check` 全绿 |
+| PROT-002 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | `crates/contract` `codec` 长度头越界拦截全绿 |
+| PROT-008 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | `SubscriptionRejected` 编解码、`wire_samples.json` 与 `ts_bindings` / `check:web` 全绿 |
+| PLAT-010 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) / not-run (Unix) | Windows 11 深层路径管道收发全绿；`#[cfg(unix)]` `< 104B` 路径待 Linux/macOS CI |
+| PLAT-011 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) / not-run (Unix) | Windows 11 拒绝受管子/孙进程与非同用户全绿；`#[cfg(unix)]` 待 Linux/macOS CI |
+| PLAT-014 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) / not-run (Unix) | Windows 11 超时读/停机唤醒/`spawn_detached_daemon`/`sample_process_metrics` 全绿；`#[cfg(unix)]` 待 Linux/macOS CI |
+| SESS-001 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | 控制面四层单向静态检查与 `workspace_dependency_rules` 全绿 |
+| SESS-002 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | `LocalAdmin`/`RemoteNotifier` 越权拒绝与 `LocalOwner` / 幂等校验全绿 |
+| SESS-003 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | 5 秒握手超时、非 `Hello`、`ProtocolIncompatible` 与 `ClientKind::Unknown` 拒连全绿 |
+| SESS-004 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | `256 KiB` 帧上限、16 并发订阅与 16 在途命令限流全绿 |
+| SESS-005 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | `SessionActor` 非阻塞串行定序、写入阻塞门闩、回放环无缝续传与无下溢 `StreamLagged` / `StreamReset` 全绿 |
+| SESS-006 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed | 慢连接 `StreamLagged` 隔离、`SessionCancel` 与 `HostShutdown` `Goodbye` 全绿 |
+| DAEM-001 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) / not-run (Unix) | Windows 11 选主互斥、外部 `control.db` 写拒绝与五步停机进程树归零全绿；`#[cfg(unix)]` 待 CI |
+| DAEM-002 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) / not-run (Unix) | `auri daemon/status/stop/doctor` 闭环与伪装 `LocalWorkbench` 拦截全绿；`#[cfg(unix)]` 待 CI |
+| DAEM-003 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) | 轮转日志文件、`stderr`、`doctor --json` 与错误输出预设敏感样本零泄漏全绿 |
+| DAEM-004 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) | `InProcessProtocolClient` 单会话流式闭环、取消、队列降级清理与正常重启保代续接全绿 |
+| DAEM-005 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11) / not-run (Unix) | 超 `120B` 路径自举强杀后脏会话换代 `StreamReset` 与冷会话保代全绿；`#[cfg(unix)]` 待 CI |
+| DAEM-006 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11 Release) | `PV7` 串行实测全部 6 项指标大幅优于 Milestone 1 阈值；详细数据存于 `testing/runs/m1-headless-session-loop/` |
+| DAEM-007 | openspec-tester (`c6dbec3f`) | 91fa91c0 | not-run | 本机未配置 `AURIGA_CODEX_ACP_CMD`（`~/.codex/auth.json` 存在）；源码含显式 `panic!` 守卫防假阳性 |
 
-- 未执行项与已知限制：待填写
-- 问题关闭依据：none
+- 未执行项与已知限制：`DAEM-007` 因缺少 `AURIGA_CODEX_ACP_CMD` 未执行（`not-run`）；`#[cfg(unix)]` 原生实现（Unix 短路径权限、`-pgid` 进程组、`/proc` 与 `proc_pidinfo` 资源采样）在 Windows 11 宿主机无法运行（`not-run`），交远端 Linux/macOS CI 核验；本机未安装 `cargo-deny`，`cargo deny check` 为 `not-run`。
+- 问题关闭依据：R1 Spec/QA（`df3a2e04`）与 Tech/Sec（`70a4bc06`）共 6 项发现已在 `91fa91c0` 全部核销关闭；全新冷启动 `R2`（`f5060ee0`）复审全部产物后给出 `0 findings / clean-pass` 结论。

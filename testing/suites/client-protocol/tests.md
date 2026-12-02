@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007
-- Source definitions: openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
 
 ## 需求关联
 
@@ -10,6 +10,7 @@
 | --- | --- | --- | --- |
 | openspec/specs/client-protocol/spec.md | 统一顶层协议帧联合与长度前缀硬上限编解码 | 统一帧联合往返序列化与判别字段对齐 | PROT-001 |
 | openspec/specs/client-protocol/spec.md | 统一顶层协议帧联合与长度前缀硬上限编解码 | 长度头超过 256 KiB 硬上限或为零时拒绝分配内存 | PROT-002 |
+| openspec/specs/client-protocol/spec.md | 统一顶层协议帧联合与长度前缀硬上限编解码 | 单订阅拒绝帧携带分类错误与消息往返对齐 | PROT-008 |
 | openspec/specs/client-protocol/spec.md | 首批强类型宿主管控与单会话指令契约 | 强类型指令与对应结果响应序列化校验 | PROT-003 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 含未知扩展字段与未知非安全枚举值的前向兼容解析 | PROT-004 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 未知客户端形态与未知权限范围失败关闭 | PROT-005 |
@@ -58,3 +59,9 @@
 - 用例级别：L1/L3
 - 操作步骤：在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings`，核对 Rust 真源渲染输出与 `clients/packages/contract-client/src/generated/contract.ts`；随后执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json` 严格类型检查与 `clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs`），在位于 `clients/tests/` 独立 `tsconfig.json`（`noEmit: true`，不向应用 `dist/` 产生任何构建产物）的 `.ts` 类型测试文件中，同时覆盖 `SessionTransportPort.sendCommand` 与基于 `KnownWatchTopic` 推导 `WatchState` 的 `SessionTransportPort.subscribeWatch` 的正向匹配调用，以及各自至少一组带有 `// @ts-expect-error` 负向类型断言的不匹配调用（`sendCommand` 错误 `(action, payload)` 或错误响应类型；`subscribeWatch` 传入 `"unknown"` 或不匹配主题的 `WatchState` 快照类型）。
 - 预期结果：`ts_bindings` 漂移检测测试通过，确认 `contract.ts` 与 Rust 真源逐字一致；`npm run check:web`（含 `tsc --build tsconfig.json --pretty false` 与 `tsc --noEmit -p tests/tsconfig.json`）全量退出码为 `0`（若 `sendCommand` 或 `subscribeWatch` 未在编译期对不匹配参数或响应/快照类型报错则 `// @ts-expect-error` 触发 TS2578 unused directive 编译失败），且应用生产构建 `dist/` 不包含任何测试文件，证实 `@auriga/contract-client`、`@auriga/desktop-workbench` 及强类型 `SessionTransportPort` 正反双向类型约束均严格生效。
+
+### PROT-008 单订阅拒绝帧携带分类错误与消息往返对齐
+
+- 用例级别：L2/L3
+- 操作步骤：在 `crates/contract` 中构造包含 `subscription_id`、`category`（分别覆盖 `ContractErrorCategory::Unauthorized` 与 `ContractErrorCategory::InvalidRequest`）及脱敏 `message` 的 `ServerFrame::SubscriptionRejected` 变体执行 JSON 与 `codec` 长度前缀帧往返测试；检查 `crates/contract/tests/fixtures/v1/wire_samples.json` 中新增的 `"subscription_rejected"` 样本解析回归；随后在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract --locked` 与 `npm run check:web`，核对 `clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源的一致性。
+- 预期结果：`ServerFrame::SubscriptionRejected` 序列化结果精确携带 `type: "subscription_rejected"` 与 `camelCase` 属性键（`subscriptionId`、`category`、`message`），反序列化与 `wire_samples.json` 回归完全还原无损；`ts_bindings` 漂移检测与 `npm run check:web` 全绿退出码为 `0`，证实 TypeScript 联合类型 `ServerFrame` 已同步包含 `subscription_rejected` 分支。
