@@ -204,12 +204,23 @@ fn control_plane_internal_directories_enforce_one_way_layering() {
             "ports",
             &[
                 "crate::domain",
+                "crate::app",
                 "crate::ingress",
                 "super::domain",
+                "super::app",
                 "super::ingress",
             ],
         ),
-        ("domain", &["crate::ingress", "super::ingress"]),
+        (
+            "domain",
+            &[
+                "crate::app",
+                "crate::ingress",
+                "super::app",
+                "super::ingress",
+            ],
+        ),
+        ("app", &["crate::ingress", "super::ingress"]),
     ];
 
     let mut violations = Vec::new();
@@ -954,4 +965,1376 @@ fn in_memory_control_store_enforces_session_contracts_and_error_mapping() {
         ContractErrorCategory::from(ControlStoreError::AlreadyExists("dup".to_owned())),
         ContractErrorCategory::InvalidRequest
     );
+
+    let bound = store
+        .bind_native_session_id("s-1", "native-bound-1", 120)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(bound.native_session_id.as_deref(), Some("native-bound-1"));
+    assert_eq!(bound.updated_at_ms, 120);
+    assert!(matches!(
+        store.bind_native_session_id("s-1", "  ", 121),
+        Err(ControlStoreError::InvalidInput(_))
+    ));
+}
+
+#[allow(clippy::too_many_lines)]
+mod runtime_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use auriga_contract::{
+        ClientFrame, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+        DeltaMergeMode, DisconnectReason, HelloFrame, PROTOCOL_VERSION, ServerFrame,
+        SessionCancelParams, SessionCreateParams, SessionPromptParams, StreamResumeCursor,
+        SubscriptionCloseReason, SubscriptionTarget, TimelineDelta, TimelineEventStamp,
+        TimelineGeneration, TimelineItemKind, WatchTopic,
+    };
+    use tokio::sync::{Notify, mpsc};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::session_hub::SessionResourcePolicy;
+    use crate::domain::trust::{
+        LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind, RejectAllDeviceSignatures,
+        TrustGate,
+    };
+    use crate::ingress::{
+        ConnectionRegistry, HANDSHAKE_TIMEOUT, IngressPeerAuth,
+        MAX_CONCURRENT_SUBSCRIPTIONS_PER_CONN, MAX_IN_FLIGHT_COMMANDS_PER_CONN,
+        open_in_process_channel, serve_connection,
+    };
+    use crate::ports::control_store::{ControlStore, InMemoryControlStore};
+    use crate::ports::harness::{
+        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+        HarnessStreamEvent, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
+    };
+
+    struct StaticRecovery(SnapshotRecoveryState);
+
+    impl SnapshotRecoverySource for StaticRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            self.0
+        }
+    }
+
+    struct BlockingGateSnapshotSink {
+        blocked: Arc<AtomicBool>,
+        active_calls: AtomicUsize,
+        delta_calls: AtomicUsize,
+        flush_calls: AtomicUsize,
+    }
+
+    impl BlockingGateSnapshotSink {
+        fn new(blocked: Arc<AtomicBool>) -> Self {
+            Self {
+                blocked,
+                active_calls: AtomicUsize::new(0),
+                delta_calls: AtomicUsize::new(0),
+                flush_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SnapshotWriteSink for BlockingGateSnapshotSink {
+        fn mark_session_active(&self, _root_session_id: &str) {
+            self.active_calls.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn append_delta(
+            &self,
+            _root_session_id: &str,
+            _stamp: TimelineEventStamp,
+            _merge_mode: DeltaMergeMode,
+            _delta: TimelineDelta,
+        ) {
+            // 即使后台写入管线被测试门闩阻塞，控制面侧的 append_delta 也必须非阻塞立即返回。
+            let _is_blocked = self.blocked.load(Ordering::Acquire);
+            self.delta_calls.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn flush_session_clean(&self, _root_session_id: &str) {
+            self.flush_calls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    enum FakeMode {
+        /// 每次 prompt 发出指定条数 Delta 并结束回合。
+        EmitAndFinish { count: usize },
+        /// 挂起 prompt 响应直至被显式取消或释放门闩。
+        HangPromptUntilRelease { release: Arc<Notify> },
+        /// prompt 立即返回，持续流式发射直至 cancel。
+        StreamUntilCancel,
+    }
+
+    struct FakeHarnessSession {
+        mode: Arc<FakeMode>,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+        cancelled: Arc<AtomicBool>,
+        shutdown_called: Arc<AtomicBool>,
+    }
+
+    impl HarnessSessionHandle for FakeHarnessSession {
+        fn prompt(&self, text: &str) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            let mode = Arc::clone(&self.mode);
+            let tx = self.events_tx.clone();
+            let text_owned = text.to_owned();
+            let cancelled = Arc::clone(&self.cancelled);
+            Box::pin(async move {
+                match &*mode {
+                    FakeMode::EmitAndFinish { count } => {
+                        let count = *count;
+                        tokio::spawn(async move {
+                            for i in 0..count {
+                                let key = if i % 2 == 0 { "msg_a" } else { "tool_b" };
+                                let merge = if i % 2 == 0 {
+                                    DeltaMergeMode::Append
+                                } else {
+                                    DeltaMergeMode::Replace
+                                };
+                                let _ = tx
+                                    .send(HarnessStreamEvent::Delta {
+                                        item_key: key.to_owned(),
+                                        kind: if i % 2 == 0 {
+                                            TimelineItemKind::AssistantMessage
+                                        } else {
+                                            TimelineItemKind::ToolCall
+                                        },
+                                        is_complete: i + 1 == count,
+                                        merge_mode: merge,
+                                        text_delta: Some(format!("[{text_owned}:{i}]")),
+                                    })
+                                    .await;
+                            }
+                            let _ = tx
+                                .send(HarnessStreamEvent::TurnFinished {
+                                    stop_reason: "end_turn".to_owned(),
+                                })
+                                .await;
+                        });
+                        Ok(())
+                    }
+                    FakeMode::HangPromptUntilRelease { release } => {
+                        release.notified().await;
+                        let _ = tx
+                            .send(HarnessStreamEvent::TurnFinished {
+                                stop_reason: "end_turn".to_owned(),
+                            })
+                            .await;
+                        Ok(())
+                    }
+                    FakeMode::StreamUntilCancel => {
+                        tokio::spawn(async move {
+                            for i in 0..50_usize {
+                                if cancelled.load(Ordering::Acquire) {
+                                    let _ = tx
+                                        .send(HarnessStreamEvent::TurnFinished {
+                                            stop_reason: "cancelled".to_owned(),
+                                        })
+                                        .await;
+                                    return;
+                                }
+                                let _ = tx
+                                    .send(HarnessStreamEvent::Delta {
+                                        item_key: format!("chunk_{i}"),
+                                        kind: TimelineItemKind::AssistantMessage,
+                                        is_complete: false,
+                                        merge_mode: DeltaMergeMode::Append,
+                                        text_delta: Some("x".repeat(48)),
+                                    })
+                                    .await;
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                            }
+                            let _ = tx
+                                .send(HarnessStreamEvent::TurnFinished {
+                                    stop_reason: "end_turn".to_owned(),
+                                })
+                                .await;
+                        });
+                        Ok(())
+                    }
+                }
+            })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            let cancelled = Arc::clone(&self.cancelled);
+            let tx = self.events_tx.clone();
+            Box::pin(async move {
+                cancelled.store(true, Ordering::Release);
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnFinished {
+                        stop_reason: "cancelled".to_owned(),
+                    })
+                    .await;
+                Ok(())
+            })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            let shutdown_called = Arc::clone(&self.shutdown_called);
+            Box::pin(async move {
+                shutdown_called.store(true, Ordering::Release);
+                Ok(())
+            })
+        }
+    }
+
+    struct FakeHarnessPort {
+        mode: Arc<FakeMode>,
+        start_calls: AtomicUsize,
+    }
+
+    impl FakeHarnessPort {
+        fn new(mode: FakeMode) -> Self {
+            Self {
+                mode: Arc::new(mode),
+                start_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl HarnessPort for FakeHarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            let calls = self.start_calls.fetch_add(1, Ordering::Relaxed) + 1;
+            let mode = Arc::clone(&self.mode);
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(128);
+                let handle = Arc::new(FakeHarnessSession {
+                    mode,
+                    events_tx: tx,
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    shutdown_called: Arc::new(AtomicBool::new(false)),
+                });
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(format!("native-{calls}")),
+                    handle,
+                    events: rx,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            let mode = Arc::clone(&self.mode);
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(128);
+                let handle = Arc::new(FakeHarnessSession {
+                    mode,
+                    events_tx: tx,
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    shutdown_called: Arc::new(AtomicBool::new(false)),
+                });
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_session_id),
+                    handle,
+                    events: rx,
+                })
+            })
+        }
+    }
+
+    type TestAppBundle = (
+        Arc<ControlPlaneApp>,
+        Arc<ConnectionRegistry>,
+        Arc<FakeHarnessPort>,
+        Arc<BlockingGateSnapshotSink>,
+        Arc<InMemoryControlStore>,
+    );
+
+    fn build_test_app(
+        mode: FakeMode,
+        recovery: SnapshotRecoveryState,
+        replay_cap: usize,
+        coalescer_bytes: usize,
+    ) -> TestAppBundle {
+        build_test_app_with_verifier(
+            mode,
+            recovery,
+            replay_cap,
+            coalescer_bytes,
+            Box::new(RejectAllDeviceSignatures),
+        )
+    }
+
+    fn build_test_app_with_verifier(
+        mode: FakeMode,
+        recovery: SnapshotRecoveryState,
+        replay_cap: usize,
+        coalescer_bytes: usize,
+        verifier: Box<dyn crate::domain::trust::DeviceSignatureVerifier>,
+    ) -> TestAppBundle {
+        let owner_id = OsUserId::new("owner-1000").unwrap_or_else(|| unreachable!());
+        let trust = Arc::new(TrustGate::new(0xB007, owner_id, verifier));
+        let control_store = Arc::new(InMemoryControlStore::new());
+        let rec = Arc::new(StaticRecovery(recovery));
+        let sink = Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+            false,
+        ))));
+        let harness = Arc::new(FakeHarnessPort::new(mode));
+        let mut cfg = AppConfig::new("node-test");
+        cfg.policy = SessionResourcePolicy::standard();
+        cfg.replay_ring_capacity = replay_cap;
+        cfg.stream_coalescer_max_bytes = coalescer_bytes;
+        let app = Arc::new(ControlPlaneApp::new(
+            cfg,
+            trust,
+            control_store.clone(),
+            rec,
+            sink.clone(),
+            harness.clone(),
+        ));
+        let registry = ConnectionRegistry::new();
+        (app, registry, harness, sink, control_store)
+    }
+
+    #[tokio::test]
+    async fn sess_002_capability_tokens_block_unauthorized_actions_and_idempotency_conflicts() {
+        struct AllowVerifier;
+        impl crate::domain::trust::DeviceSignatureVerifier for AllowVerifier {
+            fn verify(&self, _pk: &[u8], _a: &auriga_contract::DeviceAssertion) -> bool {
+                true
+            }
+        }
+        let (app, registry, harness, _sink, _store) = build_test_app_with_verifier(
+            FakeMode::EmitAndFinish { count: 2 },
+            super::fresh_session(),
+            64,
+            1024 * 1024,
+            Box::new(AllowVerifier),
+        );
+        let shutdown = CancellationToken::new();
+
+        // 1. LocalAdmin 通道：允许 HostStatus/HostDoctor，禁止任何会话读写与订阅。
+        let (adm_tx, adm_rx) = mpsc::channel(32);
+        let (adm_out_tx, mut adm_out_rx) = mpsc::channel(32);
+        let owner_id = OsUserId::new("owner-1000").unwrap_or_else(|| unreachable!());
+        tokio::spawn(serve_connection(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            IngressPeerAuth::Local(LocalPeerEvidence::OsPeerCredential(owner_id.clone())),
+            adm_rx,
+            adm_out_tx,
+            shutdown.child_token(),
+        ));
+
+        assert!(
+            adm_tx
+                .send(ClientFrame::Hello {
+                    hello: HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                    device_assertion: None,
+                })
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            adm_out_rx.recv().await,
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_contract::AccessScope::LocalAdmin
+        ));
+
+        for (rid, cmd) in [
+            (
+                "adm-1",
+                CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+            ),
+            (
+                "adm-2",
+                CommandPayload::HostDoctor(auriga_contract::EmptyCommandParams {}),
+            ),
+        ] {
+            let _ = adm_tx
+                .send(ClientFrame::Command {
+                    request_id: rid.to_owned(),
+                    command: cmd,
+                })
+                .await;
+            assert!(matches!(
+                adm_out_rx.recv().await,
+                Some(ServerFrame::CommandResult {
+                    outcome: CommandOutcome::Ok { .. },
+                    ..
+                })
+            ));
+        }
+
+        for (rid, cmd) in [
+            (
+                "adm-bad-1",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            ),
+            (
+                "adm-bad-2",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: "s1".to_owned(),
+                    text: "hi".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            ),
+            (
+                "adm-bad-3",
+                CommandPayload::SessionCancel(SessionCancelParams {
+                    session_id: "s1".to_owned(),
+                }),
+            ),
+        ] {
+            let _ = adm_tx
+                .send(ClientFrame::Command {
+                    request_id: rid.to_owned(),
+                    command: cmd,
+                })
+                .await;
+            assert!(matches!(
+                adm_out_rx.recv().await,
+                Some(ServerFrame::CommandResult {
+                    outcome: CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    },
+                    ..
+                })
+            ));
+        }
+        assert_eq!(harness.start_calls.load(Ordering::Relaxed), 0);
+
+        for (sid, target) in [
+            (
+                "sub-adm-1",
+                SubscriptionTarget::Watch {
+                    topic: WatchTopic::SessionsSummary,
+                },
+            ),
+            (
+                "sub-adm-2",
+                SubscriptionTarget::CursorStream {
+                    stream_id: "s1".to_owned(),
+                    resume_cursor: None,
+                },
+            ),
+        ] {
+            let _ = adm_tx
+                .send(ClientFrame::Subscribe {
+                    subscription_id: sid.to_owned(),
+                    target,
+                })
+                .await;
+            assert!(matches!(
+                adm_out_rx.recv().await,
+                Some(ServerFrame::SubscriptionRejected {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                })
+            ));
+        }
+
+        // 2. RemoteNotifier 模拟授权连接：仅可订阅 AttentionDigest，禁止会话操作与其他 WatchTopic。
+        let notifier_grant = {
+            let local = app
+                .trust()
+                .admit_local(
+                    &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                    &LocalPeerEvidence::OsPeerCredential(owner_id),
+                )
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let _ = app.trust().approve_pairing(
+                local.admin_token().unwrap_or_else(|| unreachable!()),
+                PairedDevice {
+                    device_id: "relay-1".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 7,
+                    },
+                    public_key: vec![1],
+                },
+            );
+            app.trust()
+                .admit_remote(
+                    &HelloFrame::current(auriga_contract::ClientKind::RemoteNotifierRelay),
+                    &auriga_contract::DeviceAssertion {
+                        device_id: "relay-1".to_owned(),
+                        compact_jws: "ok".to_owned(),
+                    },
+                )
+                .unwrap_or_else(|_| unreachable!())
+        };
+        let (not_tx, not_rx) = mpsc::channel(16);
+        let (not_out_tx, mut not_out_rx) = mpsc::channel(16);
+        tokio::spawn(serve_connection(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            IngressPeerAuth::PreAuthorized(notifier_grant),
+            not_rx,
+            not_out_tx,
+            shutdown.child_token(),
+        ));
+        let _ = not_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::RemoteNotifierRelay),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            not_out_rx.recv().await,
+            Some(ServerFrame::Welcome { .. })
+        ));
+        for topic in [
+            WatchTopic::HostStatus,
+            WatchTopic::PairedDevices,
+            WatchTopic::SessionsSummary,
+        ] {
+            let _ = not_tx
+                .send(ClientFrame::Subscribe {
+                    subscription_id: format!("not-{topic:?}"),
+                    target: SubscriptionTarget::Watch { topic },
+                })
+                .await;
+            assert!(matches!(
+                not_out_rx.recv().await,
+                Some(ServerFrame::SubscriptionRejected {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                })
+            ));
+        }
+
+        // 3. LocalOwner 通道正常创建并校验同 request_id 异参数幂等冲突。
+        let (own_tx, mut own_rx) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let _ = own_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            own_rx.recv().await,
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_contract::AccessScope::LocalOwner
+        ));
+        let _ = own_tx
+            .send(ClientFrame::Command {
+                request_id: "dup-req".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: Some("one".to_owned()),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            own_rx.recv().await,
+            Some(ServerFrame::CommandResult {
+                outcome: CommandOutcome::Ok { .. },
+                ..
+            })
+        ));
+        let _ = own_tx
+            .send(ClientFrame::Command {
+                request_id: "dup-req".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-other".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: Some("two".to_owned()),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            own_rx.recv().await,
+            Some(ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        // 4. 本机 OsPeerCredential 通道故意伪装自报 ClientKind::LocalWorkbench 时仅授予 LocalAdmin，禁止会话操作。
+        let (spoof_tx, spoof_rx) = mpsc::channel(16);
+        let (spoof_out_tx, mut spoof_out_rx) = mpsc::channel(16);
+        let spoof_owner = OsUserId::new("owner-1000").unwrap_or_else(|| unreachable!());
+        tokio::spawn(serve_connection(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            IngressPeerAuth::Local(LocalPeerEvidence::OsPeerCredential(spoof_owner)),
+            spoof_rx,
+            spoof_out_tx,
+            shutdown.child_token(),
+        ));
+        let _ = spoof_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            spoof_out_rx.recv().await,
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_contract::AccessScope::LocalAdmin
+        ));
+        let _ = spoof_tx
+            .send(ClientFrame::Command {
+                request_id: "spoof-create".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            })
+            .await;
+        assert!(matches!(
+            spoof_out_rx.recv().await,
+            Some(ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            })
+        ));
+        let _ = spoof_tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "spoof-sub".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: "s-1".to_owned(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        assert!(matches!(
+            spoof_out_rx.recv().await,
+            Some(ServerFrame::SubscriptionRejected {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            })
+        ));
+
+        shutdown.cancel();
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_003_enforces_5s_handshake_timeout_non_hello_and_bad_version() {
+        assert_eq!(HANDSHAKE_TIMEOUT, Duration::from_secs(5));
+        let (app, registry, _, _, _) = build_test_app(
+            FakeMode::EmitAndFinish { count: 1 },
+            super::fresh_session(),
+            64,
+            1024 * 1024,
+        );
+        let shutdown = CancellationToken::new();
+
+        // 1. 静默超时（真实 5s 窗口）
+        let (silent_tx, mut silent_rx) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let start = Instant::now();
+        let res = silent_rx.recv().await;
+        let elapsed = start.elapsed();
+        assert!(res.is_none(), "静默超时必须直接断开连接而不发 Welcome");
+        assert!(
+            elapsed >= Duration::from_millis(4800) && elapsed < Duration::from_secs(7),
+            "握手超时计时异常：{elapsed:?}"
+        );
+        drop(silent_tx);
+
+        // 2. 首帧非 Hello
+        let (bad_first_tx, mut bad_first_rx) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let _ = bad_first_tx
+            .send(ClientFrame::Command {
+                request_id: "r1".to_owned(),
+                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+            })
+            .await;
+        assert!(matches!(
+            bad_first_rx.recv().await,
+            Some(ServerFrame::Goodbye {
+                reason: DisconnectReason::Unauthorized
+            })
+        ));
+
+        // 3. 协议主版本不兼容
+        let (bad_ver_tx, mut bad_ver_rx) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let _ = bad_ver_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame {
+                    protocol_version: PROTOCOL_VERSION + 1,
+                    product_version: "0.1.0".to_owned(),
+                    client_kind: auriga_contract::ClientKind::LocalWorkbench,
+                    features: vec![],
+                },
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            bad_ver_rx.recv().await,
+            Some(ServerFrame::Goodbye {
+                reason: DisconnectReason::ProtocolIncompatible
+            })
+        ));
+
+        // 4. Unknown 客户端形态失败关闭
+        let (unk_tx, mut unk_rx) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let _ = unk_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::Unknown),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            unk_rx.recv().await,
+            Some(ServerFrame::Goodbye {
+                reason: DisconnectReason::Unauthorized
+            })
+        ));
+
+        shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn sess_004_enforces_max_concurrent_subscriptions_and_in_flight_commands() {
+        assert_eq!(MAX_CONCURRENT_SUBSCRIPTIONS_PER_CONN, 16);
+        assert_eq!(MAX_IN_FLIGHT_COMMANDS_PER_CONN, 16);
+
+        let release = Arc::new(Notify::new());
+        let (app, registry, _, _, _) = build_test_app(
+            FakeMode::HangPromptUntilRelease {
+                release: Arc::clone(&release),
+            },
+            super::fresh_session(),
+            64,
+            1024 * 1024,
+        );
+        let shutdown = CancellationToken::new();
+        let (tx, mut rx) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let _ = tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+
+        // 先创建会话。
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "create-1".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            })
+            .await;
+        let session_id = match rx.recv().await {
+            Some(ServerFrame::CommandResult {
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(res),
+                    },
+                ..
+            }) => res.session_id,
+            other => unreachable!("期望 SessionCreate 成功，实际：{other:?}"),
+        };
+
+        // 并发订阅上限 16
+        for i in 0..16 {
+            let _ = tx
+                .send(ClientFrame::Subscribe {
+                    subscription_id: format!("sub-{i}"),
+                    target: SubscriptionTarget::CursorStream {
+                        stream_id: session_id.clone(),
+                        resume_cursor: None,
+                    },
+                })
+                .await;
+        }
+        let _ = tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "sub-16".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: session_id.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(ServerFrame::SubscriptionRejected {
+                ref subscription_id,
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }) if subscription_id == "sub-16"
+        ));
+        let _ = tx
+            .send(ClientFrame::Unsubscribe {
+                subscription_id: "sub-0".to_owned(),
+            })
+            .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(ServerFrame::SubscriptionClosed {
+                reason: SubscriptionCloseReason::Unsubscribed,
+                ..
+            })
+        ));
+        let _ = tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "sub-16-retry".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: session_id.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+
+        // 在途命令上限 16
+        for i in 0..16 {
+            let _ = tx
+                .send(ClientFrame::Command {
+                    request_id: format!("p-{i}"),
+                    command: CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: session_id.clone(),
+                        text: format!("msg {i}"),
+                        attachment_blob_ids: vec![],
+                    }),
+                })
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "p-overflow".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: session_id.clone(),
+                    text: "overflow".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+
+        let mut got_overflow = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
+        {
+            if let ServerFrame::CommandResult {
+                request_id,
+                outcome:
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::InvalidRequest,
+                        ..
+                    },
+            } = frame
+                && request_id == "p-overflow"
+            {
+                got_overflow = true;
+                break;
+            }
+        }
+        assert!(got_overflow, "第 17 条并发在途命令必须返回 InvalidRequest");
+
+        release.notify_waiters();
+        shutdown.cancel();
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_005_replay_ring_resume_lagged_and_generation_reset() {
+        // 设定回放环上限为 10 帧，方便测试超环下界与非阻塞快照写入。
+        let (app, registry, _, sink, store) = build_test_app(
+            FakeMode::EmitAndFinish { count: 20 },
+            super::fresh_session(),
+            10,
+            1024 * 1024,
+        );
+        sink.blocked.store(true, Ordering::Release);
+        let shutdown = CancellationToken::new();
+        let (tx, mut rx) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let _ = tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "c1".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            })
+            .await;
+        let (sid, gen1) = match rx.recv().await {
+            Some(ServerFrame::CommandResult {
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(r),
+                    },
+                ..
+            }) => (r.session_id, r.generation),
+            other => unreachable!("{other:?}"),
+        };
+
+        let _ = tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s-live".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "p1".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid.clone(),
+                    text: "run1".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+
+        let mut seqs = Vec::new();
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
+        {
+            if let ServerFrame::StreamDelta { frame, .. } = frame {
+                seqs.push(frame.stamp.event_seq().get());
+                if seqs.len() >= 15 {
+                    break;
+                }
+            }
+        }
+        assert!(seqs.len() >= 15);
+        for pair in seqs.windows(2) {
+            assert!(pair[1] > pair[0], "eventSeq 必须严格单调递增：{pair:?}");
+        }
+        assert!(sink.delta_calls.load(Ordering::Relaxed) >= 15);
+        let stored_row = store
+            .get_session(&sid)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(stored_row.native_session_id.as_deref(), Some("native-1"));
+
+        // 1. 环内游标续接（总共有 22 帧左右，回放环保留最近 10 帧，取第 15 条仍在环内）。
+        let seq_mid = seqs[14];
+        let _ = tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s-ring-ok".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid.clone(),
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: gen1,
+                        last_event_seq: seq_mid,
+                    }),
+                },
+            })
+            .await;
+        let mut resumed_seqs = Vec::new();
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+        {
+            match frame {
+                ServerFrame::StreamReset {
+                    subscription_id, ..
+                } if subscription_id == "s-ring-ok" => {
+                    panic!("同代际环内续接绝不该下发 StreamReset");
+                }
+                ServerFrame::StreamDelta {
+                    subscription_id,
+                    frame,
+                } if subscription_id == "s-ring-ok" => {
+                    resumed_seqs.push(frame.stamp.event_seq().get());
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            resumed_seqs.iter().all(|&s| s > seq_mid),
+            "仅补发高于游标的增量：{resumed_seqs:?}"
+        );
+
+        // 2. 过旧游标（超出 10 帧环下界）必须返回 StreamLagged + SubscriptionClosed(Lagged)。
+        let _ = tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s-too-old".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid.clone(),
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: gen1,
+                        last_event_seq: 1,
+                    }),
+                },
+            })
+            .await;
+        let mut got_lag = false;
+        let mut got_close = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+        {
+            match frame {
+                ServerFrame::StreamLagged {
+                    subscription_id, ..
+                } if subscription_id == "s-too-old" => {
+                    got_lag = true;
+                }
+                ServerFrame::SubscriptionClosed {
+                    subscription_id,
+                    reason: SubscriptionCloseReason::Lagged,
+                } if subscription_id == "s-too-old" => {
+                    got_close = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            got_lag && got_close,
+            "超下界必须下发 StreamLagged 与 Lagged 关闭"
+        );
+
+        // 3. 错误代际必须先下发 StreamReset。
+        let _ = tx
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s-wrong-gen".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid,
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: TimelineGeneration::new(0xDEAD, 99),
+                        last_event_seq: 1,
+                    }),
+                },
+            })
+            .await;
+        let mut got_reset = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+        {
+            if let ServerFrame::StreamReset {
+                subscription_id,
+                generation,
+            } = frame
+                && subscription_id == "s-wrong-gen"
+            {
+                assert_eq!(generation, gen1);
+                got_reset = true;
+                break;
+            }
+        }
+        assert!(got_reset, "跨代际游标必须下发 StreamReset");
+
+        shutdown.cancel();
+        app.shutdown_sessions().await;
+
+        // 4. 干净冷重启（空回放环 + Clean last_event_seq=5）：低游标 last_event_seq=1 必须安全判定 Lagged 而不下溢。
+        let clean_gen = TimelineGeneration::new(0xBEEF, 3);
+        let (app_cold, reg_cold, _, _, store_cold) = build_test_app(
+            FakeMode::EmitAndFinish { count: 1 },
+            SnapshotRecoveryState {
+                watermark: Some(crate::ports::snapshot::SnapshotWatermark::continuous(
+                    clean_gen, 5,
+                )),
+                dirty: crate::ports::snapshot::SessionDirtyState::Clean,
+            },
+            16,
+            1024 * 1024,
+        );
+        let _ = store_cold.register_workspace(crate::ports::control_store::WorkspaceRecord {
+            workspace_id: "ws-cold".to_owned(),
+            canonical_path: "D:/repo".to_owned(),
+            display_name: "repo".to_owned(),
+            created_at_ms: 1,
+        });
+        let _ = store_cold.create_session(crate::ports::control_store::SessionRecord {
+            session_id: "sess-cold".to_owned(),
+            workspace_id: "ws-cold".to_owned(),
+            harness_id: "codex".to_owned(),
+            native_session_id: None,
+            title: None,
+            archived: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        });
+        let shut_cold = CancellationToken::new();
+        let (tc, mut rc) = open_in_process_channel(
+            Arc::clone(&app_cold),
+            Arc::clone(&reg_cold),
+            shut_cold.child_token(),
+        );
+        let _ = tc
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        let _ = rc.recv().await;
+        let _ = tc
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s-cold-lag".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: "sess-cold".to_owned(),
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: clean_gen,
+                        last_event_seq: 1,
+                    }),
+                },
+            })
+            .await;
+        let mut cold_lag = false;
+        let mut cold_closed = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(300), rc.recv()).await
+        {
+            match frame {
+                ServerFrame::StreamLagged {
+                    subscription_id,
+                    notice,
+                } if subscription_id == "s-cold-lag" => {
+                    assert_eq!(notice.generation, clean_gen);
+                    assert_eq!(notice.watermark_event_seq, 5);
+                    cold_lag = true;
+                }
+                ServerFrame::SubscriptionClosed {
+                    subscription_id,
+                    reason: SubscriptionCloseReason::Lagged,
+                } if subscription_id == "s-cold-lag" => {
+                    cold_closed = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            cold_lag && cold_closed,
+            "干净冷重启空环低游标必须触发 Lagged 闭环"
+        );
+        shut_cold.cancel();
+        app_cold.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_006_slow_stream_lagged_cancel_and_goodbye_broadcast() {
+        // 设定极小的流合并缓冲字节上限（128 B）与小出站缓冲验证慢连接触发 StreamLagged 而不拖垮健康连接。
+        let (app, registry, _, sink, _) = build_test_app(
+            FakeMode::StreamUntilCancel,
+            super::fresh_session(),
+            256,
+            128,
+        );
+        let shutdown = CancellationToken::new();
+
+        // 先启动健康连接 A 创建会话并订阅。
+        let (tx_a, mut rx_a) = open_in_process_channel(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.child_token(),
+        );
+        let _ = tx_a
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            rx_a.recv().await,
+            Some(ServerFrame::Welcome { .. })
+        ));
+
+        let _ = tx_a
+            .send(ClientFrame::Command {
+                request_id: "c1".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            })
+            .await;
+        let sid = match rx_a.recv().await {
+            Some(ServerFrame::CommandResult {
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(r),
+                    },
+                ..
+            }) => r.session_id,
+            other => unreachable!("{other:?}"),
+        };
+
+        // 连接 B（极小出站通道容量 = 2 且停止消费）作为慢连接。
+        let (tx_b_in, rx_b_in) = mpsc::channel(16);
+        let (tx_b_out, mut rx_b_out) = mpsc::channel(2);
+        tokio::spawn(serve_connection(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            IngressPeerAuth::Local(LocalPeerEvidence::InProcessChannel),
+            rx_b_in,
+            tx_b_out,
+            shutdown.child_token(),
+        ));
+        let _ = tx_b_in
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            rx_b_out.recv().await,
+            Some(ServerFrame::Welcome { .. })
+        ));
+        let _ = tx_b_in
+            .send(ClientFrame::Subscribe {
+                subscription_id: "sub-slow".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+
+        let _ = tx_a
+            .send(ClientFrame::Subscribe {
+                subscription_id: "sub-fast".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        let _ = tx_a
+            .send(ClientFrame::Command {
+                request_id: "p1".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid.clone(),
+                    text: "stream".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+
+        // 健康连接 A 快速消费至少 5 帧，期间不读取 B，让 B 通道饱和积压。
+        let mut fast_frames = 0_usize;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(600), rx_a.recv()).await
+        {
+            if matches!(frame, ServerFrame::StreamDelta { .. }) {
+                fast_frames += 1;
+                if fast_frames >= 5 {
+                    break;
+                }
+            }
+        }
+        assert!(fast_frames >= 5, "健康端 A 不得受慢连接 B 阻塞");
+
+        // 通过 A 取消执行，随后停机广播 Goodbye。
+        let _ = tx_a
+            .send(ClientFrame::Command {
+                request_id: "cancel-1".to_owned(),
+                command: CommandPayload::SessionCancel(SessionCancelParams { session_id: sid }),
+            })
+            .await;
+
+        let mut saw_cancel_ack = false;
+        let mut saw_complete = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(500), rx_a.recv()).await
+        {
+            match frame {
+                ServerFrame::CommandResult {
+                    request_id,
+                    outcome: CommandOutcome::Ok { .. },
+                } if request_id == "cancel-1" => saw_cancel_ack = true,
+                ServerFrame::StreamDelta { frame, .. } if frame.delta.is_complete => {
+                    saw_complete = true;
+                }
+                _ => {}
+            }
+            if saw_cancel_ack && saw_complete {
+                break;
+            }
+        }
+        assert!(saw_cancel_ack && saw_complete);
+        assert!(sink.flush_calls.load(Ordering::Relaxed) >= 1);
+
+        // 检查慢连接 B 最终收到了 StreamLagged + SubscriptionClosed(Lagged)（或等待片刻排出 B 队列）。
+        let mut saw_b_lagged = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(200), rx_b_out.recv()).await
+        {
+            if matches!(frame, ServerFrame::StreamLagged { .. }) {
+                saw_b_lagged = true;
+            }
+        }
+        assert!(saw_b_lagged, "慢连接 B 必须触发 StreamLagged 降级");
+
+        // 广播停机 Goodbye。
+        registry
+            .broadcast_goodbye_and_drain(DisconnectReason::HostShutdown, Duration::from_millis(100))
+            .await;
+        let mut saw_goodbye = false;
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(200), rx_a.recv()).await
+        {
+            if matches!(
+                frame,
+                ServerFrame::Goodbye {
+                    reason: DisconnectReason::HostShutdown
+                }
+            ) {
+                saw_goodbye = true;
+                break;
+            }
+        }
+        assert!(saw_goodbye, "活跃连接必须收到停机 Goodbye 帧");
+
+        shutdown.cancel();
+        app.shutdown_sessions().await;
+    }
 }

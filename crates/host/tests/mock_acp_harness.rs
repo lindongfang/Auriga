@@ -1,0 +1,463 @@
+//! 仅测试编译的纯净标准 ACP 模拟子进程桩与 `DAEM-005` 强杀工作子进程。
+//!
+//! 本目标设置了 `harness = false`，不输出任何 Rust 测试框架文本污染 stdout，
+//! 通过环境变量或 `--role=...` 参数进入对应模式。
+
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use auriga_contract::{
+    ClientFrame, CommandOutcome, CommandPayload, CommandResponse, HelloFrame, ServerFrame,
+    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget,
+};
+use auriga_host::{
+    HeadlessHost, HeadlessHostConfig,
+    harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig},
+};
+use auriga_platform::HostPaths;
+use auriga_platform::lock::DirectoryLock;
+use serde_json::Value;
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--role=grandchild-sleep") {
+        run_grandchild_sleep();
+        return;
+    }
+    if args.iter().any(|a| a == "--role=crash-worker") {
+        run_crash_worker();
+        return;
+    }
+    if env::var_os("AURIGA_HOST_TEST_MOCK_ACP").is_some() {
+        run_mock_acp_stdio();
+        return;
+    }
+    println!("mock_acp_harness: standby (requires role arg or AURIGA_HOST_TEST_MOCK_ACP=1)");
+}
+
+fn run_grandchild_sleep() {
+    let _lock = env::var_os("AURIGA_GRANDCHILD_LOCK_PATH")
+        .and_then(|p| DirectoryLock::try_acquire(&PathBuf::from(p), Some("grandchild")).ok());
+    if let Some(pid_path) = env::var_os("AURIGA_GRANDCHILD_PID_FILE") {
+        let _ = fs::write(pid_path, std::process::id().to_string());
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+fn run_crash_worker() {
+    let data_dir = PathBuf::from(env::var_os("AURIGA_CRASH_DATA_DIR").expect("data_dir"));
+    let mock_exe = PathBuf::from(env::var_os("AURIGA_CRASH_MOCK_EXE").expect("mock_exe"));
+    let signal_file = PathBuf::from(env::var_os("AURIGA_CRASH_SIGNAL_FILE").expect("signal"));
+    let ids_out = PathBuf::from(env::var_os("AURIGA_CRASH_IDS_OUT").expect("ids_out"));
+    let grandchild_lock = PathBuf::from(
+        env::var_os("AURIGA_CRASH_GRANDCHILD_LOCK")
+            .unwrap_or_else(|| data_dir.join("gc.lock").into()),
+    );
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+
+    rt.block_on(async move {
+        let mut harness_reg = HarnessRegistryConfig::new();
+        let mut envs = std::collections::BTreeMap::new();
+        envs.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+        envs.insert(
+            "AURIGA_GRANDCHILD_LOCK_PATH".to_owned(),
+            grandchild_lock.to_string_lossy().into_owned(),
+        );
+        harness_reg.register(
+            "mock",
+            HarnessCommandSpec {
+                program: mock_exe,
+                args: Vec::new(),
+                env_overrides: envs,
+            },
+        );
+        let paths = HostPaths::from_data_dir(&data_dir, data_dir.join("logs")).expect("paths");
+        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        cfg.harness_registry = harness_reg;
+        let host = HeadlessHost::start(cfg).expect("start crash-worker host");
+
+        let (tx, mut rx) = host.open_in_process_channel();
+        tx.send(ClientFrame::Hello {
+            hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+            device_assertion: None,
+        })
+        .await
+        .expect("send hello");
+        assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+
+        // 会话 B：完成一整轮后卸载排空，确保从 active_dirty_sessions 移除。
+        let sid_b = create_session_rpc(&tx, &mut rx, &data_dir, "clean-b").await;
+        sub_session_rpc(&tx, "sub-b", &sid_b, None).await;
+        send_prompt_rpc(&tx, &mut rx, &sid_b, "hello clean").await;
+        wait_turn_done(&mut rx, "sub-b").await;
+        host.app().unload_session(&sid_b).await;
+        let ts = host.transcript_store().expect("transcript");
+        wait_until_dirty_state(ts, &sid_b, false).await;
+
+        // 会话 A：发送阻塞慢提示词，收到首条流式输出且确认落入 active_dirty_sessions 后挂起等待被强杀。
+        let sid_a = create_session_rpc(&tx, &mut rx, &data_dir, "dirty-a").await;
+        sub_session_rpc(&tx, "sub-a", &sid_a, None).await;
+        send_prompt_rpc(&tx, &mut rx, &sid_a, "[SLOW_HOLD] keep active").await;
+        loop {
+            if let Some(ServerFrame::StreamDelta {
+                subscription_id, ..
+            }) = rx.recv().await
+                && subscription_id == "sub-a"
+            {
+                break;
+            }
+        }
+        wait_until_dirty_with_watermark(ts, &sid_a).await;
+
+        fs::write(&ids_out, format!("{sid_a}\n{sid_b}")).expect("write ids");
+        fs::write(&signal_file, "READY").expect("write signal");
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
+}
+
+async fn wait_until_dirty_with_watermark(ts: &auriga_transcript::TranscriptStore, sid: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(snap) = ts.recovery_snapshot(sid)
+            && snap.is_dirty
+            && snap.watermark.is_some()
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "等待会话 {sid} dirty=true 且写入水位落盘超时"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_until_dirty_state(
+    ts: &auriga_transcript::TranscriptStore,
+    sid: &str,
+    expected_dirty: bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(snap) = ts.recovery_snapshot(sid)
+            && snap.is_dirty == expected_dirty
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "等待会话 {sid} dirty={expected_dirty} 超时"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn create_session_rpc(
+    tx: &tokio::sync::mpsc::Sender<ClientFrame>,
+    rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
+    ws: &std::path::Path,
+    title: &str,
+) -> String {
+    let req_id = format!("cr-{title}");
+    tx.send(ClientFrame::Command {
+        request_id: req_id.clone(),
+        command: CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: Some(title.to_owned()),
+        }),
+    })
+    .await
+    .expect("send create");
+    while let Some(frame) = rx.recv().await {
+        if let ServerFrame::CommandResult {
+            request_id,
+            outcome:
+                CommandOutcome::Ok {
+                    response: CommandResponse::SessionCreate(res),
+                },
+        } = frame
+            && request_id == req_id
+        {
+            return res.session_id;
+        }
+    }
+    panic!("create_session_rpc closed unexpectedly");
+}
+
+async fn sub_session_rpc(
+    tx: &tokio::sync::mpsc::Sender<ClientFrame>,
+    sub_id: &str,
+    sid: &str,
+    cursor: Option<StreamResumeCursor>,
+) {
+    tx.send(ClientFrame::Subscribe {
+        subscription_id: sub_id.to_owned(),
+        target: SubscriptionTarget::CursorStream {
+            stream_id: sid.to_owned(),
+            resume_cursor: cursor,
+        },
+    })
+    .await
+    .expect("send sub");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+async fn send_prompt_rpc(
+    tx: &tokio::sync::mpsc::Sender<ClientFrame>,
+    rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
+    sid: &str,
+    text: &str,
+) {
+    let req_id = format!("pr-{sid}");
+    tx.send(ClientFrame::Command {
+        request_id: req_id.clone(),
+        command: CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.to_owned(),
+            text: text.to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+    })
+    .await
+    .expect("send prompt");
+    while let Some(frame) = rx.recv().await {
+        if let ServerFrame::CommandResult { request_id, .. } = frame
+            && request_id == req_id
+        {
+            return;
+        }
+    }
+}
+
+async fn wait_turn_done(rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>, sub_id: &str) {
+    while let Some(frame) = rx.recv().await {
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame: f,
+        } = frame
+            && subscription_id == sub_id
+            && f.delta.item_key.ends_with(":turn_end")
+        {
+            return;
+        }
+    }
+}
+
+// ============================= 纯净 ACP stdio 模拟桩 =============================
+
+fn run_mock_acp_stdio() {
+    let (line_tx, line_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut reader = BufReader::new(stdin.lock());
+        let mut buf = String::new();
+        while reader.read_line(&mut buf).unwrap_or(0) > 0 {
+            let trimmed = buf.trim().to_owned();
+            buf.clear();
+            if !trimmed.is_empty() && line_tx.send(trimmed).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut stdout = std::io::stdout();
+    let mut seq = 0u64;
+    let mut active_session = String::new();
+
+    while let Ok(raw_line) = line_rx.recv() {
+        let Ok(msg) = serde_json::from_str::<Value>(&raw_line) else {
+            continue;
+        };
+        let method = msg["method"].as_str().unwrap_or("");
+        let id = msg.get("id").cloned();
+
+        match method {
+            "initialize" => {
+                write_json(
+                    &mut stdout,
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": 2 }
+                    }),
+                );
+            }
+            "session/new" => {
+                seq += 1;
+                active_session = format!("mock-native-{}-{}", std::process::id(), seq);
+                write_json(
+                    &mut stdout,
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "sessionId": active_session }
+                    }),
+                );
+            }
+            "session/resume" => {
+                let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
+                req_sid.clone_into(&mut active_session);
+                if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
+                    && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
+                {
+                    let _ = writeln!(f, "resume:{req_sid}");
+                }
+                write_json(
+                    &mut stdout,
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "sessionId": active_session }
+                    }),
+                );
+            }
+            "session/prompt" => {
+                let text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+                let sid = msg["params"]["sessionId"]
+                    .as_str()
+                    .unwrap_or(&active_session);
+                handle_mock_prompt(sid, text, id.as_ref(), &line_rx, &mut stdout);
+            }
+            _ => {
+                if let Some(id) = id {
+                    write_json(
+                        &mut stdout,
+                        &serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": format!("Method not found: {method}") }
+                        }),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn handle_mock_prompt(
+    sid: &str,
+    text: &str,
+    id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
+    if text.starts_with("[SLOW_HOLD]") {
+        emit_chunk(stdout, sid, "holding-chunk-1");
+        let _ = id;
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    if text.starts_with("[SLOW_CANCEL]") {
+        emit_chunk(stdout, sid, "started-work ");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut cancelled = false;
+        while Instant::now() < deadline {
+            match line_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(line) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line)
+                        && v["method"].as_str() == Some("session/cancel")
+                    {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let reason = if cancelled { "cancelled" } else { "end_turn" };
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": reason }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[HANG_GRANDCHILD]") {
+        if let Ok(exe) = env::current_exe() {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--role=grandchild-sleep")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = cmd.spawn();
+        }
+        emit_chunk(stdout, sid, "grandchild-spawned");
+        let _ = id;
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    if let Some(rest) = text.strip_prefix("[BURST:")
+        && let Some((num_str, _)) = rest.split_once(']')
+    {
+        let count: usize = num_str.trim().parse().unwrap_or(50);
+        for i in 0..count {
+            emit_chunk(stdout, sid, &format!("b{i}|"));
+        }
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    // 默认回复时，刻意不把原文秘文原封不动写进任何日志；正常分三块返回固定格式或脱敏安全响应。
+    emit_chunk(stdout, sid, "ack:");
+    emit_chunk(stdout, sid, "safe-chunk-1 ");
+    emit_chunk(stdout, sid, "safe-chunk-2");
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "stopReason": "end_turn" }
+        }),
+    );
+}
+
+fn emit_chunk(stdout: &mut impl Write, sid: &str, chunk_text: &str) {
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": chunk_text }
+                }
+            }
+        }),
+    );
+}
+
+fn write_json(stdout: &mut impl Write, val: &Value) {
+    let _ = writeln!(stdout, "{val}");
+    let _ = stdout.flush();
+}

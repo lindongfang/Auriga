@@ -181,6 +181,21 @@ impl IndexedStreamCoalescer {
         out
     }
 
+    /// 弹出当前最旧的待发送帧（与 `drain()` 同序），供单槽位非阻塞预约发送复用合并窗。
+    pub fn pop_front(&mut self) -> Option<BufferedStreamDelta> {
+        while let Some(slot_id) = self.order.pop_front() {
+            if let Some(delta) = self.slots_by_id.remove(&slot_id) {
+                let anchor = delta.stamp.anchor_seq();
+                if self.slot_id_by_anchor.get(&anchor) == Some(&slot_id) {
+                    self.slot_id_by_anchor.remove(&anchor);
+                }
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(delta.payload.len());
+                return Some(delta);
+            }
+        }
+        None
+    }
+
     const fn alloc_slot_id(&mut self) -> u64 {
         let id = self.next_slot_id;
         self.next_slot_id = self.next_slot_id.wrapping_add(1);

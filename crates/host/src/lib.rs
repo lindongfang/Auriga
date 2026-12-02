@@ -11,7 +11,13 @@
 use std::sync::Arc;
 
 pub mod control_store;
+pub mod harness_adapter;
+pub mod logging;
+pub mod runtime;
 pub mod snapshot_adapter;
+
+pub use runtime::{HeadlessHost, HeadlessHostConfig, HostStartError, execute_local_admin_rpc};
+pub use snapshot_adapter::{HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter};
 
 use auriga_contract::{
     AccessScope, ContractErrorCategory, DeviceAssertion, HelloFrame, product_version,

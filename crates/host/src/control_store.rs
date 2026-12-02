@@ -143,6 +143,12 @@ enum ControlDbRequest {
         updated_at_ms: i64,
         reply: mpsc::SyncSender<Result<SessionRecord, ControlStoreError>>,
     },
+    BindNativeSessionId {
+        session_id: String,
+        native_session_id: String,
+        updated_at_ms: i64,
+        reply: mpsc::SyncSender<Result<SessionRecord, ControlStoreError>>,
+    },
     Shutdown {
         reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
     },
@@ -368,6 +374,32 @@ impl ControlStore for SqliteControlStore {
         self.send_req(|reply| ControlDbRequest::UpdateSessionTitle {
             session_id,
             title,
+            updated_at_ms,
+            reply,
+        })
+    }
+
+    fn bind_native_session_id(
+        &self,
+        session_id: &str,
+        native_session_id: &str,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        if native_session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "native_session_id 不能为空".to_owned(),
+            ));
+        }
+        let session_id = session_id.to_owned();
+        let native_session_id = native_session_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::BindNativeSessionId {
+            session_id,
+            native_session_id,
             updated_at_ms,
             reply,
         })
@@ -695,6 +727,20 @@ fn handle_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
             ));
             false
         }
+        ControlDbRequest::BindNativeSessionId {
+            session_id,
+            native_session_id,
+            updated_at_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_bind_native_session_id(
+                conn,
+                &session_id,
+                &native_session_id,
+                updated_at_ms,
+            ));
+            false
+        }
         ControlDbRequest::Shutdown { reply } => {
             let _ = reply.send(Ok(()));
             true
@@ -871,12 +917,37 @@ fn exec_update_session_title(
     title: Option<&str>,
     updated_at_ms: i64,
 ) -> Result<SessionRecord, ControlStoreError> {
+    update_session_field(
+        conn,
+        "UPDATE sessions SET title = ?1, updated_at_ms = ?2 WHERE session_id = ?3",
+        params![title, updated_at_ms, session_id],
+        session_id,
+    )
+}
+
+fn exec_bind_native_session_id(
+    conn: &mut Connection,
+    session_id: &str,
+    native_session_id: &str,
+    updated_at_ms: i64,
+) -> Result<SessionRecord, ControlStoreError> {
+    update_session_field(
+        conn,
+        "UPDATE sessions SET native_session_id = ?1, updated_at_ms = ?2 WHERE session_id = ?3",
+        params![native_session_id, updated_at_ms, session_id],
+        session_id,
+    )
+}
+
+fn update_session_field<P: rusqlite::Params>(
+    conn: &mut Connection,
+    sql: &str,
+    update_params: P,
+    session_id: &str,
+) -> Result<SessionRecord, ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
     let affected = tx
-        .execute(
-            "UPDATE sessions SET title = ?1, updated_at_ms = ?2 WHERE session_id = ?3",
-            params![title, updated_at_ms, session_id],
-        )
+        .execute(sql, update_params)
         .map_err(|e| map_unavailable(&e))?;
     if affected == 0 {
         return Err(ControlStoreError::NotFound(format!(

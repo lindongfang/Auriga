@@ -3,12 +3,19 @@
 //! 物理分置的 `transcript.db` 出现任何损坏、缺失或读取故障时，绝不阻塞主会话启动，
 //! 保守降级返回 [`SnapshotRecoveryState::unavailable`] 以强制控制面分配全新时间线代际。
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
+use auriga_contract::{DeltaMergeMode, TimelineDelta, TimelineEventStamp};
 use auriga_control_plane::ports::snapshot::{
     SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWatermark,
+    SnapshotWriteSink,
 };
-use auriga_transcript::{TranscriptError, TranscriptStore};
+use auriga_transcript::{TranscriptDeltaEntry, TranscriptError, TranscriptStore};
+
+const SNAPSHOT_SINK_QUEUE_CAPACITY: usize = 2048;
 
 /// 宿主展示快照恢复适配器：将 [`TranscriptStore`] 或只读故障安全映射为 [`SnapshotRecoveryState`]。
 pub struct HostSnapshotRecoveryAdapter {
@@ -73,5 +80,216 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
         };
 
         SnapshotRecoveryState { watermark, dirty }
+    }
+}
+
+enum SnapshotWriteCmd {
+    MarkActive(String),
+    AppendDelta(TranscriptDeltaEntry),
+    FlushClean(String),
+    DrainAndShutdown(SyncSender<()>),
+}
+
+struct SinkQueueState {
+    ops: VecDeque<SnapshotWriteCmd>,
+    pending_deltas: usize,
+    closed: bool,
+}
+
+type SharedSinkQueue = Arc<(Mutex<SinkQueueState>, Condvar)>;
+
+/// 宿主展示快照非阻塞单序写入适配器（严格通过单一 FIFO 队列向 [`TranscriptStore`] 保序转发）。
+///
+/// 通过同一通道序列化 `mark_session_active`、`append_delta` 与 `flush_session_clean`，
+/// 保证高突发增量下永不丢弃会话级脏/净控制指令，增量队列触顶时直接非阻塞提交至底层以触发 `has_write_gap`，
+/// 并在停机 Step 4 提供同步排空入口。
+pub struct HostSnapshotWriteAdapter {
+    store: Option<Arc<TranscriptStore>>,
+    queue: Option<SharedSinkQueue>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl HostSnapshotWriteAdapter {
+    /// 基于已打开的 [`TranscriptStore`] 启动单一 FIFO 保序转发线程并构建写入适配器。
+    #[must_use]
+    pub fn new(store: Arc<TranscriptStore>) -> Self {
+        let queue: SharedSinkQueue = Arc::new((
+            Mutex::new(SinkQueueState {
+                ops: VecDeque::with_capacity(256),
+                pending_deltas: 0,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_store = Arc::clone(&store);
+        let worker_queue = Arc::clone(&queue);
+        let handle = std::thread::Builder::new()
+            .name("auriga-host-snapshot-sink".to_owned())
+            .spawn(move || run_snapshot_sink_loop(&worker_store, &worker_queue))
+            .ok();
+        Self {
+            store: Some(store),
+            queue: Some(queue),
+            worker: Mutex::new(handle),
+        }
+    }
+
+    /// 构造处于降级不可用状态的写入适配器（对应 `transcript.db` 启动损坏时静默跳过落盘）。
+    #[must_use]
+    pub const fn unavailable() -> Self {
+        Self {
+            store: None,
+            queue: None,
+            worker: Mutex::new(None),
+        }
+    }
+
+    /// 阻塞等待 FIFO 队列内全部先发命令转发落盘，并有序回收内部转发线程（五步停机 Step 4 调用）。
+    pub fn drain_and_shutdown(&self) {
+        if let Some(shared) = &self.queue {
+            let (lock, cv) = &**shared;
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            let pushed = if let Ok(mut state) = lock.lock() {
+                if state.closed {
+                    false
+                } else {
+                    state.closed = true;
+                    state
+                        .ops
+                        .push_back(SnapshotWriteCmd::DrainAndShutdown(ack_tx));
+                    cv.notify_one();
+                    true
+                }
+            } else {
+                false
+            };
+            if pushed {
+                let _ = ack_rx.recv();
+            }
+        }
+        if let Ok(mut guard) = self.worker.lock()
+            && let Some(handle) = guard.take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for HostSnapshotWriteAdapter {
+    fn drop(&mut self) {
+        self.drain_and_shutdown();
+    }
+}
+
+impl SnapshotWriteSink for HostSnapshotWriteAdapter {
+    fn mark_session_active(&self, root_session_id: &str) {
+        let Some(shared) = &self.queue else {
+            return;
+        };
+        let (lock, cv) = &**shared;
+        if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            // 会话级脏标控制指令低频且不可丢失，无条件入队保持与增量的 FIFO 顺序。
+            state
+                .ops
+                .push_back(SnapshotWriteCmd::MarkActive(root_session_id.to_owned()));
+            cv.notify_one();
+        }
+    }
+
+    fn append_delta(
+        &self,
+        root_session_id: &str,
+        stamp: TimelineEventStamp,
+        merge_mode: DeltaMergeMode,
+        delta: TimelineDelta,
+    ) {
+        let entry = TranscriptDeltaEntry {
+            root_session_id: root_session_id.to_owned(),
+            stamp,
+            merge_mode,
+            delta,
+        };
+        let queued = if let Some(shared) = &self.queue {
+            let (lock, cv) = &**shared;
+            if let Ok(mut state) = lock.lock()
+                && !state.closed
+                && state.pending_deltas < SNAPSHOT_SINK_QUEUE_CAPACITY
+            {
+                state.pending_deltas += 1;
+                state
+                    .ops
+                    .push_back(SnapshotWriteCmd::AppendDelta(entry.clone()));
+                cv.notify_one();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !queued && let Some(store) = &self.store {
+            // 仅对超过有界容量的突发增量走非阻塞直投并触发 TranscriptStore::append_delta 记缺口。
+            let _ = store.append_delta(entry);
+        }
+    }
+
+    fn flush_session_clean(&self, root_session_id: &str) {
+        let Some(shared) = &self.queue else {
+            return;
+        };
+        let (lock, cv) = &**shared;
+        if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            // 会话级清脏控制指令必须保序且永不静默丢弃。
+            state
+                .ops
+                .push_back(SnapshotWriteCmd::FlushClean(root_session_id.to_owned()));
+            cv.notify_one();
+        }
+    }
+}
+
+fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
+    let (lock, cv) = &**shared;
+    loop {
+        let cmd = {
+            let Ok(mut state) = lock.lock() else {
+                break;
+            };
+            loop {
+                if let Some(next) = state.ops.pop_front() {
+                    if matches!(next, SnapshotWriteCmd::AppendDelta(_)) {
+                        state.pending_deltas = state.pending_deltas.saturating_sub(1);
+                    }
+                    break next;
+                }
+                if state.closed {
+                    return;
+                }
+                let Ok(next_state) = cv.wait(state) else {
+                    return;
+                };
+                state = next_state;
+            }
+        };
+
+        match cmd {
+            SnapshotWriteCmd::MarkActive(sid) => {
+                let _ = store.mark_session_active(&sid);
+            }
+            SnapshotWriteCmd::AppendDelta(entry) => {
+                let _ = store.append_delta(entry);
+            }
+            SnapshotWriteCmd::FlushClean(sid) => {
+                let _ = store.flush_session_clean(&sid);
+            }
+            SnapshotWriteCmd::DrainAndShutdown(ack) => {
+                let _ = ack.send(());
+                break;
+            }
+        }
     }
 }

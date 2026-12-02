@@ -19,3 +19,4 @@ pub mod random;
 
 pub use error::PlatformError;
 pub use paths::HostPaths;
+pub use process::{ProcessResourceMetrics, sample_process_metrics, spawn_detached_daemon};

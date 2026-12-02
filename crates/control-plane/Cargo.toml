@@ -1,6 +1,6 @@
 [package]
 name = "auriga-control-plane"
-description = "Auriga 核心控制面 (control.db ACID 事务边界：ingress 协议入口、domain 领域与 ports 窄端口)"
+description = "Auriga 核心控制面 (control.db ACID 事务边界：ingress 协议入口、app 编排、domain 领域与 ports 窄端口)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 auriga-contract.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 
 [lints]
 workspace = true

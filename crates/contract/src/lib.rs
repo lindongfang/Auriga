@@ -1019,6 +1019,15 @@ pub enum ServerFrame {
         /// 滞后水位通知。
         notice: StreamLaggedNotice,
     },
+    /// 单个订阅请求被拒绝（权限不足或超出单连接并发上限），不影响同连接既有订阅。
+    SubscriptionRejected {
+        /// 关联订阅标识。
+        subscription_id: String,
+        /// 公开错误分类。
+        category: ContractErrorCategory,
+        /// 不含内部路径与敏感正文的公开拒绝说明。
+        message: String,
+    },
     /// 单个订阅关闭通知帧。
     SubscriptionClosed {
         /// 关联订阅标识。
@@ -1242,6 +1251,11 @@ mod tests {
                     generation: g1(),
                     watermark_event_seq: 9,
                 },
+            },
+            ServerFrame::SubscriptionRejected {
+                subscription_id: "sub-rej".to_owned(),
+                category: ContractErrorCategory::Unauthorized,
+                message: "subscription unauthorized".to_owned(),
             },
             ServerFrame::SubscriptionClosed {
                 subscription_id: "sub-s".to_owned(),
@@ -1578,7 +1592,7 @@ mod tests {
         let Some(server_samples) = root["serverFrames"].as_array() else {
             unreachable!("v1 样本必须包含 serverFrames 数组");
         };
-        assert!(server_samples.len() >= 14, "serverFrames 样本数不足");
+        assert!(server_samples.len() >= 15, "serverFrames 样本数不足");
         for sample in server_samples {
             let parsed: Result<ServerFrame, _> = serde_json::from_value(sample.clone());
             assert!(

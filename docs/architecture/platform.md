@@ -10,7 +10,7 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 |---|---|---|---|
 | **宿主本地应用数据目录（双库物理分置）** | `%LOCALAPPDATA%\Auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`，排除漫游配置） | `~/Library/Application Support/Auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`；`transcript.db` 与 `blobs/` 标记 `NSURLIsExcludedFromBackupKey` 排除系统云同步） | `$XDG_DATA_HOME/auriga`（存放 `control.db`、`transcript.db` 与 `blobs/`） |
 | **节点与设备密钥保管** | DPAPI（当前用户范围，`CRYPTPROTECT_UI_FORBIDDEN`，严禁 `CRYPTPROTECT_LOCAL_MACHINE`；优先 TPM / CNG 不可导出密钥） | Keychain（优先 Secure Enclave 不可导出密钥） | Secret Service（无桌面密钥环环境**默认拒绝启动**；仅显式指定权限为 `0600` 且属主为当前用户的密钥文件时降级放行，并在节点状态与界面明确标记降级保护） |
-| **本机 Owner 通道与短路径约束** | Named Pipe + 当前用户 SID 精确校验 + `GetNamedPipeClientProcessId` 对端进程核验 | 用户专属 `0700` 短临时目录 Unix Domain Socket（规避 `sun_path` **104 字节**内核上限，锁文件记录实际地址）+ `LOCAL_PEERCRED` / `getpeereid` 与 `LOCAL_PEERPID` 核验 | `$XDG_RUNTIME_DIR/auriga/` 短路径 Unix Domain Socket（规避 108 字节上限）+ `SO_PEERCRED`（uid + pid）核验 |
+| **本机 Owner 通道与短路径约束** | Named Pipe + 当前用户 SID 精确校验 + `GetNamedPipeClientProcessId` 对端进程核验 + `PeekNamedPipe` 非阻塞超时探测与唤醒停机 | 用户专属 `0700` 短临时目录 Unix Domain Socket（规避 `sun_path` **104 字节**内核上限，锁文件记录实际地址）+ `LOCAL_PEERCRED` / `getpeereid` 与 `LOCAL_PEERPID` 核验 + `poll` 中断受理（消除 `O_NONBLOCK` 继承） | `$XDG_RUNTIME_DIR/auriga/` 短路径 Unix Domain Socket（规避 108 字节上限）+ `SO_PEERCRED`（uid + pid）核验 + `poll` 中断受理 |
 | **数据目录独占锁** | 操作系统文件独占锁（`LockFileEx`） | `flock` 文件独占锁 | `flock` 文件独占锁 |
 | **受管子进程回收** | `CREATE_SUSPENDED` 绑定 `KILL_ON_JOB_CLOSE` 作业对象（兼作 `IsProcessInJob` 进程树身份核对） | 标准 Unix 独立进程组（`process_group(0)` + 组长未 `wait` 前 `-pgid` `SIGTERM` → `SIGKILL` + `stdin` EOF） | 标准 Unix 独立进程组（同 macOS，额外挂载 `PR_SET_PDEATHSIG(SIGTERM)` 防宿主强杀孤儿化） |
 

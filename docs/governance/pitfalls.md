@@ -19,4 +19,5 @@
 
 ## 观察记录
 
-_当前暂无待观察记录（上一代 `v2` 分支的历史复盘经验已内化至新架构设计与基线规范；`main` 新架构研发过程中的新复盘条目在此追加）。_
+- **[Seen 1× (2026-12-02)] Windows 后台分离启动隐式句柄继承卡死调用方输出管道**：`std::process::Command::spawn()` 默认 `bInheritHandles = TRUE`，若父进程正经 `Command::output()` 捕获标准流，直接拉起 `DETACHED_PROCESS` 子进程仍可能继承父匿名管道写端导致调用方无限挂起；`auriga_platform::process::spawn_detached_daemon` 须在 Windows 显式关闭当前标准句柄的 `HANDLE_FLAG_INHERIT` 并固定 `Stdio::null()` 与 `DETACHED_PROCESS | CREATE_NO_WINDOW`。
+- **[Seen 1× (2026-12-02)] Windows `cmd.exe`/`npm` 的 `=` 前缀内部环境变量导致环境快照误报或拒启**：经 `npm` / `cmd.exe` 触发子进程时，Windows 环境块含 `=C:`、`=ExitCode` 等以 `=` 开头的键，直接透传至子进程环境或解析逻辑易引发失败；`LoginEnvSnapshot::from_filtered_map` 须统一过滤 `!k.contains('=')`。

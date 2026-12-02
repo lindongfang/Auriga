@@ -1,0 +1,435 @@
+//! 无头宿主结构化轮转日志与敏感信息全链路脱敏。
+//!
+//! - 严格仅使用纯 `std::fs` + `tracing_subscriber::filter::Targets` + `.with_ansi(false)`，
+//!   避免引入 `env-filter` / `ansi` 引起的历史 CVE 与多版本冲突；
+//! - 所有密钥载体使用 [`Redacted`] 包装，日志行写出前同步经过文本规则脱敏；
+//! - 支持按单文件字节上限自动滚动重命名，并清理超出保留天数的历史归档。
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::MakeWriter;
+
+/// 单份日志文件默认轮转阈值（10 MiB）。
+pub const DEFAULT_MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// 日志历史归档默认保留天数（7 天）。
+pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 7;
+
+/// 敏感字符串或凭据载体脱敏包装类型：`Debug` 与 `Display` 一律只输出 `[REDACTED]`。
+#[derive(Clone, Eq, PartialEq)]
+pub struct Redacted<T>(pub T);
+
+impl<T> Redacted<T> {
+    /// 构造脱敏包装器。
+    #[must_use]
+    pub const fn new(inner: T) -> Self {
+        Self(inner)
+    }
+
+    /// 访问内部原始引用（仅限向授权子进程/加密库传参时使用，严禁格式化输出）。
+    #[must_use]
+    pub const fn expose_secret(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> fmt::Debug for Redacted<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl<T> fmt::Display for Redacted<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// 对日志、诊断或错误文本中的已知密钥、令牌与签名片段执行脱敏替换。
+#[must_use]
+pub fn redact_sensitive_text(input: &str) -> String {
+    let mut out = redact_bearer_tokens(input);
+    for prefix in [
+        "sk-ant-", "sk-proj-", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "xoxb-", "xoxp-", "AIza",
+        "eyJ",
+    ] {
+        out = redact_prefixed_token(&out, prefix);
+    }
+    for key_eq in [
+        "api_key=",
+        "API_KEY=",
+        "token=",
+        "TOKEN=",
+        "secret=",
+        "SECRET=",
+        "password=",
+        "PASSWORD=",
+        "authorization=",
+        "Authorization=",
+    ] {
+        out = redact_kv_secret(&out, key_eq);
+    }
+    out
+}
+
+fn redact_bearer_tokens(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let needle = "bearer ";
+    let mut result = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find(needle) {
+        let start = pos + rel;
+        result.push_str(&input[pos..start + needle.len()]);
+        let after = &input[start + needle.len()..];
+        let tok_len = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | '}'))
+            .unwrap_or(after.len());
+        if tok_len > 0 {
+            result.push_str("[REDACTED]");
+        }
+        pos = start + needle.len() + tok_len;
+    }
+    result.push_str(&input[pos..]);
+    result
+}
+
+fn redact_prefixed_token(input: &str, prefix: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while let Some(rel) = input[pos..].find(prefix) {
+        let start = pos + rel;
+        let prev_ok = start == 0
+            || !input[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let rest = &input[start + prefix.len()..];
+        let tail_len = rest
+            .find(|c: char| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '/' | '='))
+            })
+            .unwrap_or(rest.len());
+        if prev_ok && tail_len >= 6 {
+            result.push_str(&input[pos..start]);
+            result.push_str("[REDACTED]");
+            pos = start + prefix.len() + tail_len;
+        } else {
+            let step = start + prefix.len();
+            result.push_str(&input[pos..step]);
+            pos = step;
+        }
+    }
+    result.push_str(&input[pos..]);
+    result
+}
+
+fn redact_kv_secret(input: &str, key_eq: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while let Some(rel) = input[pos..].find(key_eq) {
+        let start = pos + rel + key_eq.len();
+        result.push_str(&input[pos..start]);
+        let rest = &input[start..];
+        let val_len = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '&' | '"' | '\'' | ')'))
+            .unwrap_or(rest.len());
+        if val_len > 0 {
+            result.push_str("[REDACTED]");
+        }
+        pos = start + val_len;
+    }
+    result.push_str(&input[pos..]);
+    result
+}
+
+/// 宿主轮转日志配置。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RotatingLogConfig {
+    /// 日志文件存放目录（通常为 `HostPaths::log_dir`）。
+    pub dir: PathBuf,
+    /// 日志文件名前缀（如 `"auriga.log"`）。
+    pub file_name: String,
+    /// 单文件最大字节上限，写前超过即触发轮转。
+    pub max_file_bytes: u64,
+    /// 历史归档最长保留天数。
+    pub retention_days: u32,
+    /// 是否保留最近归档备份数上限（防止高频写入磁盘膨胀）。
+    pub max_rotated_files: usize,
+}
+
+impl RotatingLogConfig {
+    /// 构建指定目录下的默认轮转日志配置（10 MiB / 7 天）。
+    #[must_use]
+    pub fn for_dir(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            file_name: "auriga.log".to_owned(),
+            max_file_bytes: DEFAULT_MAX_LOG_FILE_BYTES,
+            retention_days: DEFAULT_LOG_RETENTION_DAYS,
+            max_rotated_files: 10,
+        }
+    }
+}
+
+struct WriterInner {
+    config: RotatingLogConfig,
+    mirror_stderr: bool,
+    current_file: Option<File>,
+    current_bytes: u64,
+    rotation_seq: u64,
+}
+
+impl WriterInner {
+    fn active_path(&self) -> PathBuf {
+        self.config.dir.join(&self.config.file_name)
+    }
+
+    fn ensure_open(&mut self) -> io::Result<&mut File> {
+        if self.current_file.is_none() {
+            fs::create_dir_all(&self.config.dir)?;
+            let path = self.active_path();
+            let file = OpenOptions::new().create(true).append(true).open(&path)?;
+            self.current_bytes = file.metadata().map_or(0, |m| m.len());
+            self.current_file = Some(file);
+        }
+        self.current_file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("日志文件未打开"))
+    }
+
+    fn rotate_if_needed(&mut self, incoming_bytes: u64) {
+        let limit = self.config.max_file_bytes.max(1);
+        if self.current_bytes > 0 && self.current_bytes.saturating_add(incoming_bytes) > limit {
+            self.current_file.take();
+            self.rotation_seq = self.rotation_seq.wrapping_add(1);
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let rotated = self.config.dir.join(format!(
+                "{}.{ts}.{}",
+                self.config.file_name, self.rotation_seq
+            ));
+            let active = self.active_path();
+            if active.exists() {
+                let _ = fs::rename(&active, rotated);
+            }
+            self.current_bytes = 0;
+            self.purge_expired_archives();
+        }
+    }
+
+    fn purge_expired_archives(&self) {
+        let Ok(entries) = fs::read_dir(&self.config.dir) else {
+            return;
+        };
+        let prefix = format!("{}.", self.config.file_name);
+        let cutoff = SystemTime::now()
+            .checked_sub(Duration::from_secs(
+                u64::from(self.config.retention_days) * 86_400,
+            ))
+            .unwrap_or(UNIX_EPOCH);
+
+        let mut archives: Vec<(SystemTime, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.starts_with(&prefix) || name_str == self.config.file_name {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::now());
+            if modified < cutoff {
+                let _ = fs::remove_file(entry.path());
+            } else {
+                archives.push((modified, entry.path()));
+            }
+        }
+        if archives.len() > self.config.max_rotated_files {
+            archives.sort_by_key(|(ts, _)| *ts);
+            let drop_count = archives.len() - self.config.max_rotated_files;
+            for (_, path) in archives.into_iter().take(drop_count) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    fn write_sanitized(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        let safe = redact_sensitive_text(&text);
+        let safe_bytes = safe.as_bytes();
+        self.rotate_if_needed(u64::try_from(safe_bytes.len()).unwrap_or(u64::MAX));
+        let file = self.ensure_open()?;
+        file.write_all(safe_bytes)?;
+        file.flush()?;
+        self.current_bytes = self
+            .current_bytes
+            .saturating_add(u64::try_from(safe_bytes.len()).unwrap_or(0));
+        if self.mirror_stderr {
+            let mut stderr = io::stderr().lock();
+            let _ = stderr.write_all(safe_bytes);
+            let _ = stderr.flush();
+        }
+        Ok(buf.len())
+    }
+}
+
+/// 纯标准库按大小与保留天数轮转的结构化日志写入器（脱敏 + 可选镜像 `stderr`）。
+#[derive(Clone)]
+pub struct RotatingLogWriter {
+    inner: Arc<Mutex<WriterInner>>,
+}
+
+impl RotatingLogWriter {
+    /// 构建指定配置与 `stderr` 镜像选项的轮转写入器。
+    #[must_use]
+    pub fn new(config: RotatingLogConfig, mirror_stderr: bool) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(WriterInner {
+                config,
+                mirror_stderr,
+                current_file: None,
+                current_bytes: 0,
+                rotation_seq: 0,
+            })),
+        }
+    }
+
+    /// 显式执行一次过期历史归档清理。
+    pub fn purge_expired(&self) {
+        if let Ok(guard) = self.inner.lock() {
+            guard.purge_expired_archives();
+        }
+    }
+}
+
+/// 供单次 `tracing` 写入锁定的写入句柄。
+pub struct RotatingLogGuard {
+    inner: Arc<Mutex<WriterInner>>,
+}
+
+impl Write for RotatingLogGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| io::Error::other("日志锁中毒"))?;
+        guard.write_sanitized(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| io::Error::other("日志锁中毒"))?;
+        if let Some(file) = guard.current_file.as_mut() {
+            file.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for RotatingLogWriter {
+    type Writer = RotatingLogGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RotatingLogGuard {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+/// 使用内置 `Targets` 解析日志过滤规则并初始化纯文本无 ANSI 轮转日志器（禁止 `env-filter` 与 `ansi`）。
+#[must_use]
+pub fn init_host_logging(
+    config: RotatingLogConfig,
+    mirror_stderr: bool,
+    filter_override: Option<&str>,
+) -> RotatingLogWriter {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let writer = RotatingLogWriter::new(config, mirror_stderr);
+    let raw_filter = filter_override
+        .map(str::to_owned)
+        .or_else(|| std::env::var("RUST_LOG").ok())
+        .unwrap_or_else(|| "info".to_owned());
+    let targets = raw_filter
+        .parse::<Targets>()
+        .unwrap_or_else(|_| Targets::new().with_default(tracing::Level::INFO));
+
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer.clone())
+        .with_ansi(false)
+        .with_target(true);
+
+    let _ = tracing_subscriber::registry()
+        .with(targets)
+        .with(fmt_layer)
+        .try_init();
+    writer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn redacted_wrapper_and_text_redaction_never_expose_secrets() {
+        let secret = Redacted::new("sk-live-supersecret-123456");
+        assert_eq!(format!("{secret:?}"), "[REDACTED]");
+        assert_eq!(format!("{secret}"), "[REDACTED]");
+        assert_eq!(*secret.expose_secret(), "sk-live-supersecret-123456");
+
+        let raw = "Authorization: Bearer mysecrettoken1234 sk-abc123456789 \
+                   token=topsecret999 eyJhbGciOiJIUzI1NiJ9.payload123.sig456";
+        let redacted = redact_sensitive_text(raw);
+        assert!(!redacted.contains("mysecrettoken1234"));
+        assert!(!redacted.contains("sk-abc123456789"));
+        assert!(!redacted.contains("topsecret999"));
+        assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
+    }
+
+    #[test]
+    fn rotating_writer_splits_files_and_sanitizes_written_bytes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("auriga-log-rot-{nanos}"));
+        let cfg = RotatingLogConfig {
+            dir: dir.clone(),
+            file_name: "auriga.log".to_owned(),
+            max_file_bytes: 120,
+            retention_days: 7,
+            max_rotated_files: 5,
+        };
+        let writer = RotatingLogWriter::new(cfg, false);
+        for i in 0..4 {
+            let mut w = writer.make_writer();
+            let line = format!("line-{i} sk-secret-value-99999999 padding-text-for-rotation\n");
+            assert!(w.write_all(line.as_bytes()).is_ok());
+        }
+
+        let files: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap_or_else(|_| unreachable!())
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert!(files.len() >= 2, "超过单文件阈值必须触发轮转");
+        for path in &files {
+            let content = fs::read_to_string(path).unwrap_or_else(|_| unreachable!());
+            assert!(
+                !content.contains("sk-secret-value-99999999"),
+                "轮转文件不得包含明文密钥: {content}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -35,12 +35,12 @@ impl fmt::Debug for LoginEnvSnapshot {
 }
 
 impl LoginEnvSnapshot {
-    /// 从内部环境变量映射构建快照，自动剔除任何本机通道线索变量。
+    /// 从内部环境变量映射构建快照，自动剔除任何本机通道线索变量与 Windows `cmd.exe` 内部 `=` 前缀变量。
     #[must_use]
     pub fn from_filtered_map(raw: BTreeMap<String, String>) -> Self {
         let vars = raw
             .into_iter()
-            .filter(|(k, _)| !k.is_empty() && !is_local_ipc_env_key(k))
+            .filter(|(k, _)| !k.is_empty() && !k.contains('=') && !is_local_ipc_env_key(k))
             .collect();
         Self { vars }
     }

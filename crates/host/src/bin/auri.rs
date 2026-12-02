@@ -1,46 +1,445 @@
 //! `auri` —— Auriga 命令行控制与无头宿主入口。
+//!
+//! 严格仅提供管理与应急子命令（`daemon`、`status`、`stop`、`doctor` 等）；
+//! 会话创建、提示词输入与审批等交互能力物理上不允许由 CLI 暴露（ADR-0004）。
 
-use std::{env, process::ExitCode};
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use auriga_host::{CLI_NAME, DEFAULT_CONFIG_FILE, format_cli_version};
+use auriga_contract::{CommandPayload, CommandResponse, EmptyCommandParams};
+use auriga_host::{
+    CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc,
+    format_cli_version,
+    logging::{RotatingLogConfig, init_host_logging},
+};
+use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
+use auriga_platform::{HostPaths, spawn_detached_daemon};
+use serde::Serialize;
 
-/// CLI 解析后的动作意图。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct CliOptions {
+    data_dir: Option<PathBuf>,
+    log_dir: Option<PathBuf>,
+    foreground: bool,
+    json: bool,
+    harness_bins: Vec<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum CliAction {
-    /// 输出版本信息。
     PrintVersion,
-    /// 输出帮助文档。
     PrintHelp,
-    /// 缺少参数。
     MissingCommand,
-    /// 已规划但尚未从 `v2` 分支迁入实现的子命令。
+    DaemonStart(CliOptions),
+    Status(CliOptions),
+    Stop(CliOptions),
+    Doctor(CliOptions),
     UnimplementedSubcommand(String),
-    /// 不属于管理与应急命令组的未知命令（CLI 不提供会话交互）。
+    InvalidUsage(String),
     UnknownCommand(String),
-    /// 未知选项。
     UnknownFlag(String),
 }
 
-/// 解析命令行参数列表（跳过 argv[0]）。
 fn parse_args<I, S>(args: I) -> CliAction
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let collected: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
-    let Some(first) = collected.first() else {
+    let raw: Vec<String> = args.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    if raw.is_empty() {
+        return CliAction::MissingCommand;
+    }
+
+    let mut opts = CliOptions::default();
+    let mut positionals: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < raw.len() {
+        let arg = &raw[i];
+        match arg.as_str() {
+            "-V" | "--version" => return CliAction::PrintVersion,
+            "-h" | "--help" => return CliAction::PrintHelp,
+            "--foreground" => opts.foreground = true,
+            "--json" => opts.json = true,
+            "--data-dir" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--data-dir 缺少路径参数".to_owned());
+                };
+                opts.data_dir = Some(PathBuf::from(val));
+            }
+            "--log-dir" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--log-dir 缺少路径参数".to_owned());
+                };
+                opts.log_dir = Some(PathBuf::from(val));
+            }
+            "--harness" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--harness 缺少可执行文件名参数".to_owned());
+                };
+                opts.harness_bins.push(val.clone());
+            }
+            s if s.starts_with('-') => return CliAction::UnknownFlag(s.to_owned()),
+            s => positionals.push(s.to_owned()),
+        }
+        i += 1;
+    }
+
+    dispatch_positionals(&positionals, opts)
+}
+
+fn dispatch_positionals(positionals: &[String], opts: CliOptions) -> CliAction {
+    let Some(first) = positionals.first() else {
         return CliAction::MissingCommand;
     };
-
     match first.as_str() {
-        "-V" | "--version" | "version" => CliAction::PrintVersion,
-        "-h" | "--help" | "help" => CliAction::PrintHelp,
-        "daemon" | "status" | "stop" | "device" | "remote" | "backup" | "doctor" => {
-            CliAction::UnimplementedSubcommand(first.clone())
-        }
-        other if other.starts_with('-') => CliAction::UnknownFlag(other.to_owned()),
+        "version" => CliAction::PrintVersion,
+        "help" => CliAction::PrintHelp,
+        "status" => CliAction::Status(opts),
+        "stop" => CliAction::Stop(opts),
+        "doctor" => CliAction::Doctor(opts),
+        "daemon" => match positionals.get(1).map(String::as_str) {
+            Some("start") => CliAction::DaemonStart(opts),
+            Some("status") => CliAction::Status(opts),
+            Some("stop") => CliAction::Stop(opts),
+            Some(other) => CliAction::InvalidUsage(format!("未知 daemon 子命令 '{other}'")),
+            None => CliAction::InvalidUsage(
+                "daemon 缺少子命令（支持: start | status | stop）".to_owned(),
+            ),
+        },
+        "device" | "remote" | "backup" => CliAction::UnimplementedSubcommand(first.clone()),
         other => CliAction::UnknownCommand(other.to_owned()),
     }
+}
+
+fn resolve_paths(opts: &CliOptions) -> Result<HostPaths, String> {
+    match (&opts.data_dir, &opts.log_dir) {
+        (Some(d), Some(l)) => HostPaths::from_data_dir(d, l),
+        (Some(d), None) => HostPaths::from_data_dir(d, d.join("logs")),
+        (None, Some(l)) => {
+            let mut base = HostPaths::resolve_default()
+                .map_err(|err| format!("解析默认数据目录失败：{err}"))?;
+            base.log_dir.clone_from(l);
+            return Ok(base);
+        }
+        (None, None) => HostPaths::resolve_default(),
+    }
+    .map_err(|err| format!("解析宿主目录失败：{err}"))
+}
+
+fn run_daemon_start(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+
+    if opts.foreground {
+        return run_daemon_foreground(paths);
+    }
+    run_daemon_detached(&paths)
+}
+
+fn run_daemon_foreground(paths: HostPaths) -> ExitCode {
+    let _log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("{CLI_NAME}: 创建 Tokio 运行时失败：{err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    rt.block_on(async move {
+        let cfg = HeadlessHostConfig::for_paths(paths);
+        let host = match HeadlessHost::start(cfg) {
+            Ok(h) => h,
+            Err(err) => {
+                eprintln!("{CLI_NAME}: {err}");
+                return ExitCode::from(1);
+            }
+        };
+        host.run_until_shutdown(wait_os_shutdown_signal()).await;
+        ExitCode::SUCCESS
+    })
+}
+
+async fn wait_os_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = async {
+                if let Some(s) = sigterm.as_mut() {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+fn run_daemon_detached(paths: &HostPaths) -> ExitCode {
+    let Ok(endpoint) = LocalOwnerEndpoint::for_data_dir(&paths.data_dir) else {
+        eprintln!("{CLI_NAME}: 无法计算本机通道端点");
+        return ExitCode::from(1);
+    };
+    if let Ok(CommandResponse::HostStatus(snap)) = execute_local_admin_rpc(
+        &endpoint,
+        CommandPayload::HostStatus(EmptyCommandParams {}),
+        Duration::from_millis(500),
+    ) {
+        println!(
+            "{CLI_NAME}: 宿主已在运行中 (node={}, active_sessions={})",
+            snap.node_id, snap.active_sessions
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let Ok(exe) = env::current_exe() else {
+        eprintln!("{CLI_NAME}: 无法获取当前可执行文件路径");
+        return ExitCode::from(1);
+    };
+    let args: Vec<OsString> = vec![
+        OsString::from("daemon"),
+        OsString::from("start"),
+        OsString::from("--foreground"),
+        OsString::from("--data-dir"),
+        paths.data_dir.as_os_str().to_os_string(),
+        OsString::from("--log-dir"),
+        paths.log_dir.as_os_str().to_os_string(),
+    ];
+    let mut child = match spawn_detached_daemon(&exe, &args) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("{CLI_NAME}: 后台分离启动宿主失败：{err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                eprintln!("{CLI_NAME}: 后台守护进程启动后提前退出 (status={status})");
+                return ExitCode::from(1);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("{CLI_NAME}: 检查后台守护进程状态失败：{err}");
+                return ExitCode::from(1);
+            }
+        }
+        if let Ok(CommandResponse::HostStatus(snap)) = execute_local_admin_rpc(
+            &endpoint,
+            CommandPayload::HostStatus(EmptyCommandParams {}),
+            Duration::from_millis(250),
+        ) {
+            println!(
+                "{CLI_NAME}: 后台守护已就绪 (node={}, active_sessions={})",
+                snap.node_id, snap.active_sessions
+            );
+            return ExitCode::SUCCESS;
+        }
+        if Instant::now() >= deadline {
+            eprintln!("{CLI_NAME}: 等待后台守护就绪超时（5s）");
+            return ExitCode::from(1);
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn run_status(opts: &CliOptions) -> ExitCode {
+    let endpoint = match resolve_paths(opts)
+        .and_then(|p| LocalOwnerEndpoint::for_data_dir(&p.data_dir).map_err(|e| e.to_string()))
+    {
+        Ok(ep) => ep,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    match execute_local_admin_rpc(
+        &endpoint,
+        CommandPayload::HostStatus(EmptyCommandParams {}),
+        Duration::from_secs(3),
+    ) {
+        Ok(CommandResponse::HostStatus(snap)) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&snap) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "nodeId={} version={} protocol={} activeSessions={} remoteGateway={}",
+                    snap.node_id,
+                    snap.product_version,
+                    snap.protocol_version,
+                    snap.active_sessions,
+                    snap.remote_gateway_enabled
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(other) => {
+            eprintln!("{CLI_NAME}: 非预期状态响应：{other:?}");
+            ExitCode::from(1)
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: 查询宿主状态失败：{msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_stop(opts: &CliOptions) -> ExitCode {
+    let endpoint = match resolve_paths(opts)
+        .and_then(|p| LocalOwnerEndpoint::for_data_dir(&p.data_dir).map_err(|e| e.to_string()))
+    {
+        Ok(ep) => ep,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    match execute_local_admin_rpc(
+        &endpoint,
+        CommandPayload::HostShutdown(EmptyCommandParams {}),
+        Duration::from_secs(3),
+    ) {
+        Ok(CommandResponse::HostShutdown(ack)) if ack.accepted => {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if LocalOwnerStream::connect(&endpoint).is_err() {
+                    println!("{CLI_NAME}: 宿主已确定性停机");
+                    return ExitCode::SUCCESS;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            println!("{CLI_NAME}: 已提交停机指令");
+            ExitCode::SUCCESS
+        }
+        Ok(other) => {
+            eprintln!("{CLI_NAME}: 停机响应异常：{other:?}");
+            ExitCode::from(1)
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: 请求宿主停机失败：{msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HarnessProbeJson {
+    found: bool,
+    path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DoctorReportJson {
+    os: &'static str,
+    arch: &'static str,
+    data_dir_ok: bool,
+    data_dir: String,
+    log_dir: String,
+    lock_active: bool,
+    local_endpoint: String,
+    path_entries_count: usize,
+    keyring_available: bool,
+    harness_probes: BTreeMap<String, HarnessProbeJson>,
+}
+
+fn run_doctor(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let endpoint_str = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
+        .map_or_else(|_| String::new(), |ep| ep.as_display_path());
+    let lock_active = LocalOwnerEndpoint::for_data_dir(&paths.data_dir).is_ok_and(|ep| {
+        execute_local_admin_rpc(
+            &ep,
+            CommandPayload::HostStatus(EmptyCommandParams {}),
+            Duration::from_millis(300),
+        )
+        .is_ok()
+    });
+
+    // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
+    let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
+    let target_bins: Vec<&str> = if opts.harness_bins.is_empty() {
+        vec!["codex"]
+    } else {
+        opts.harness_bins.iter().map(String::as_str).collect()
+    };
+    let probe = env_snap.probe_paths(&target_bins);
+    let mut harness_probes = BTreeMap::new();
+    for (bin, maybe_path) in probe.binaries {
+        harness_probes.insert(
+            bin,
+            HarnessProbeJson {
+                found: maybe_path.is_some(),
+                path: maybe_path.map(|p| p.to_string_lossy().into_owned()),
+            },
+        );
+    }
+
+    let report = DoctorReportJson {
+        os: env::consts::OS,
+        arch: env::consts::ARCH,
+        data_dir_ok: paths.data_dir.is_dir(),
+        data_dir: paths.data_dir.to_string_lossy().into_owned(),
+        log_dir: paths.log_dir.to_string_lossy().into_owned(),
+        lock_active,
+        local_endpoint: endpoint_str,
+        path_entries_count: probe.path_entries.len(),
+        keyring_available: false,
+        harness_probes,
+    };
+
+    if opts.json {
+        if let Ok(json_text) = serde_json::to_string_pretty(&report) {
+            println!("{json_text}");
+        }
+    } else {
+        println!(
+            "os={} arch={} dataDirOk={} lockActive={} endpoint={} pathEntries={}",
+            report.os,
+            report.arch,
+            report.data_dir_ok,
+            report.lock_active,
+            report.local_endpoint,
+            report.path_entries_count
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn help_text() -> String {
@@ -49,17 +448,22 @@ fn help_text() -> String {
          Auriga — 面向个人使用的跨平台单节点 Harness 控制面（桌面工作台 + 本机 Owner 通道 + 免配证书纯协议远程网关）\n\n\
          用法:\n  \
            {CLI_NAME} [选项] <命令>\n\n\
-         规划命令组（仅限管理与应急，随里程碑落地；会话交互请使用桌面工作台或已配对远程客户端）:\n  \
-           daemon    启动无头守护宿主（默认读取 {DEFAULT_CONFIG_FILE}）\n  \
+         管理与应急命令组（会话交互请使用桌面工作台或已配对远程客户端）:\n  \
+           daemon    无头守护生命周期管理：start [--foreground] | status | stop（默认配置 {DEFAULT_CONFIG_FILE}）\n  \
            status    通过本机 Owner 通道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
-           stop      请求运行中宿主按确定性顺序收敛子进程组与双轨存储后退出\n  \
-           device    本机配对发起、配对 SPKI 指纹审批（含客户端与推送中继）、受信设备查看与应急撤销\n  \
-           remote    远程网关开启、关闭与状态查看（支撑无图形界面服务器部署）\n  \
-           backup    宿主核心控制面（control.db）一致性备份及隔离恢复校验\n  \
-           doctor    本机环境与宿主运行状态诊断\n\n\
+           stop      请求运行中宿主按确定性五步顺序收敛子进程组与双轨存储后退出\n  \
+           doctor    离线/在线本机环境与 Harness 可执行探测摘要（支持 --json）\n  \
+           device    本机配对管理（后续里程碑实现）\n  \
+           remote    远程网关启停管理（后续里程碑实现）\n  \
+           backup    control.db 一致性备份与恢复校验（后续里程碑实现）\n\n\
          选项:\n  \
-           -h, --help       显示帮助信息\n  \
-           -V, --version    显示版本信息",
+           --data-dir <PATH>  指定宿主数据目录\n  \
+           --log-dir <PATH>   指定宿主轮转日志目录\n  \
+           --harness <BIN>    配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
+           --foreground       配合 daemon start 在前台阻塞运行\n  \
+           --json             以结构化 JSON 格式输出诊断或状态\n  \
+           -h, --help         显示帮助信息\n  \
+           -V, --version      显示版本信息",
         version = format_cli_version(),
     )
 }
@@ -78,6 +482,14 @@ fn main() -> ExitCode {
             eprintln!("{}", help_text());
             ExitCode::from(2)
         }
+        CliAction::DaemonStart(ref opts) => run_daemon_start(opts),
+        CliAction::Status(ref opts) => run_status(opts),
+        CliAction::Stop(ref opts) => run_stop(opts),
+        CliAction::Doctor(ref opts) => run_doctor(opts),
+        CliAction::InvalidUsage(msg) => {
+            eprintln!("{CLI_NAME}: {msg}（使用 '{CLI_NAME} --help' 查看用法）");
+            ExitCode::from(2)
+        }
         CliAction::UnknownFlag(flag) => {
             eprintln!("{CLI_NAME}: 未知选项 '{flag}'（使用 '{CLI_NAME} --help' 查看用法）");
             ExitCode::from(2)
@@ -89,9 +501,7 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         CliAction::UnimplementedSubcommand(cmd) => {
-            eprintln!(
-                "{CLI_NAME}: 子命令 '{cmd}' 当前处于架构骨架基线阶段，尚未从 v2 分支同步业务实现。"
-            );
+            eprintln!("{CLI_NAME}: 子命令 '{cmd}' 将在后续里程碑实现。");
             ExitCode::from(2)
         }
     }
@@ -102,40 +512,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_version_and_help_flags() {
+    fn parses_version_help_and_daemon_commands() {
         assert_eq!(parse_args(["--version"]), CliAction::PrintVersion);
         assert_eq!(parse_args(["-V"]), CliAction::PrintVersion);
         assert_eq!(parse_args(["--help"]), CliAction::PrintHelp);
         assert_eq!(parse_args(["-h"]), CliAction::PrintHelp);
-    }
-
-    #[test]
-    fn reports_unimplemented_subcommands_explicitly() {
-        assert_eq!(
-            parse_args(["daemon", "start"]),
-            CliAction::UnimplementedSubcommand("daemon".to_owned())
-        );
         assert_eq!(parse_args::<[&str; 0], &str>([]), CliAction::MissingCommand);
         assert_eq!(
             parse_args(["--unknown"]),
             CliAction::UnknownFlag("--unknown".to_owned())
         );
+
+        assert!(matches!(
+            parse_args(["daemon", "start", "--foreground", "--data-dir", "D:/tmp/auri"]),
+            CliAction::DaemonStart(opts)
+                if opts.foreground && opts.data_dir == Some(PathBuf::from("D:/tmp/auri"))
+        ));
+        assert!(matches!(
+            parse_args(["doctor", "--json", "--harness", "codex"]),
+            CliAction::Doctor(opts) if opts.json && opts.harness_bins == vec!["codex"]
+        ));
+        assert!(matches!(parse_args(["status"]), CliAction::Status(_)));
+        assert!(matches!(parse_args(["stop"]), CliAction::Stop(_)));
     }
 
     #[test]
-    fn exposes_only_management_and_emergency_command_groups() {
-        for cmd in [
-            "daemon", "status", "stop", "device", "remote", "backup", "doctor",
-        ] {
+    fn rejects_session_interaction_commands() {
+        for cmd in ["session", "prompt", "approve"] {
+            assert_eq!(parse_args([cmd]), CliAction::UnknownCommand(cmd.to_owned()));
+        }
+        for cmd in ["device", "remote", "backup"] {
             assert_eq!(
                 parse_args([cmd]),
                 CliAction::UnimplementedSubcommand(cmd.to_owned())
             );
         }
-        // 会话交互不属于 CLI 职责（ADR-0004），按未知命令拒绝。
-        for cmd in ["session", "prompt", "approve"] {
-            assert_eq!(parse_args([cmd]), CliAction::UnknownCommand(cmd.to_owned()));
-        }
-        assert!(help_text().contains("仅限管理与应急"));
     }
 }

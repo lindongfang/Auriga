@@ -13,6 +13,7 @@
 //! - [`ports`]：依赖反转窄端口（由 `auriga-host` 适配注入）：[`ports::control_store`]（`control.db` 端口）、
 //!   [`ports::snapshot`]（`transcript.db` 恢复端口）与 [`ports::harness`]（下行 ACP 驱动端口）。
 
+pub mod app;
 pub mod domain;
 pub mod ingress;
 pub mod ports;

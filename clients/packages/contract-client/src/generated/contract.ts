@@ -594,7 +594,19 @@ subscriptionId: string,
 /**
  * 滞后水位通知。
  */
-notice: StreamLaggedNotice, } | { "type": "subscription_closed",
+notice: StreamLaggedNotice, } | { "type": "subscription_rejected",
+/**
+ * 关联订阅标识。
+ */
+subscriptionId: string,
+/**
+ * 公开错误分类。
+ */
+category: ContractErrorCategory,
+/**
+ * 不含内部路径与敏感正文的公开拒绝说明。
+ */
+message: string, } | { "type": "subscription_closed",
 /**
  * 关联订阅标识。
  */

@@ -1,8 +1,8 @@
 # host-platform 长期验收套件
 
 - 对应长期规格：openspec/specs/host-platform/spec.md
-- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
+- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
 
 ## 需求关联
 
@@ -20,6 +20,7 @@
 | openspec/specs/host-platform/spec.md | 登录环境 PATH 快照采集与脱敏摘要 | 登录 Shell 挂起超时有界返回 | PLAT-009 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 深层数据目录下仍生成合法短路径本机通道 | PLAT-010 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 拒绝受管子进程接入本机 Owner 通道 | PLAT-011 |
+| openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 本机通道带超时读取与停机唤醒退出 | PLAT-014 |
 | openspec/specs/host-platform/spec.md | Rust 依赖许可证与供应链自动化门禁 | 自动化供应链合规校验通过 | PLAT-012 |
 
 ## Cases
@@ -101,3 +102,9 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在 `crates/platform` 集成测试中配置 `ManagedProcessSpec`（`stdin: ProcessStdio::Piped`、`stdout: ProcessStdio::Piped`、`stderr: ProcessStdio::Piped`），通过 `ManagedProcessRegistry::spawn_captured` 拉起读取标准输入至 EOF 并将每行回显至标准输出的受管测试子进程；分别验证：① 获取 `SpawnedManagedProcess.stdin`（`Some(File)`），写入多条请求行并 `flush()` 后从 `stdout` 读取响应；② 在子进程阻塞读取下一行期间 `drop(stdin)` 显式关闭父侧写端；③ 在 Windows 上核查父侧写端句柄不可继承（仅读端纳入 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 白名单）、在 Unix 上核查父侧写端带有 `FD_CLOEXEC`（若子进程继续派生孙进程，父侧关闭写端不会因孙进程继承写端而阻塞 EOF）。测试结束后等待子进程退出并清理进程组与临时资源。
 - 预期结果：子进程完整收到全部请求行并按序通过 `stdout` 管道返回响应；父侧关闭 `stdin` 写端后，子进程标准输入在毫秒级立即收到 EOF（读返回 `0` 字节）并正常退出（退出码 `0`），不挂起等待超时；三平台均无句柄或文件描述符泄漏。
+
+### PLAT-014 本机通道带超时读取、停机唤醒、分离启动与资源采样
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/platform` 与 `crates/host` IPC 桥接集成测试中执行四项验证：① **带超时探测读取与写通道无阻塞**：绑定 `LocalOwnerListener`，非受管客户端建连后静默不发送字节，服务端以 `Duration::from_millis(50)` 调用 `LocalOwnerStream::read_with_timeout` 记录返回时间与值并立即向同一流写出下行测试帧；随后客户端发包并断开验证 `Ok(Some(n))` 与 `Ok(Some(0))`（EOF）；同时在 `auriga-host` IPC 帧桥接侧验证经 `LocalOwnerStream` 发送 `262145`（`MAX_CONTROL_FRAME_BYTES + 1`）长度头字节流时在载荷内存分配前即拦截拒绝；② **可中断停机唤醒退出**：后台线程阻塞于 `LocalOwnerListener::accept_interruptible(&stop)` 后由控制线程调用 `wake_for_shutdown(&endpoint, &stop)` 并测量监听线程退出耗时；③ **纯分离后台守护启动（`spawn_detached_daemon`）**：由测试通过 `Command::output()` 启动中间父进程，中间父进程内部调用 `spawn_detached_daemon`（`Stdio::null()`、不进入 `ManagedProcessRegistry` 且不绑定 `KILL_ON_JOB_CLOSE`）拉起长驻测试子进程将 PID 写入临时文件后立刻退出，观测中间父进程 `Command::output()` 是否无挂起立即返回且后台子进程在父进程退出后仍存活（随后清理后台子进程）；④ **跨平台进程资源采样（`sample_process_metrics`）**：对当前运行进程调用 `sample_process_metrics(pid)`，执行确定性 CPU 计算后再采样一次并比对字段。
+- 预期结果：① 静默连接下 `read_with_timeout` 在 `40 ms ~ 500 ms` 超时窗口内返回 `Ok(None)` 且不阻塞同连接下行写出；有数据返回 `Ok(Some(n))`、对端断开返回 `Ok(Some(0))`；IPC 桥接对 `262145` 长度头在分配前拒绝关闭；② `wake_for_shutdown` 触发后监听线程在 `< 500 ms` 内返回 `Ok(None)` 且无额外挂起连接或 `O_NONBLOCK` 继承损坏；③ `Command::output()` 立即返回（绝不被后台子进程继承流句柄卡死），中间父进程退出后后台子进程保持存活且 `ManagedProcessRegistry::is_pid_managed` 返回 `false`；④ 两次 `sample_process_metrics` 均返回 `Ok`，`rss_bytes > 0` 且 `cpu_time` 单调非降。

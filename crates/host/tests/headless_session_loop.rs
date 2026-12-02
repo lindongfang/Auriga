@@ -1,0 +1,1216 @@
+//! `auriga-host` M1-3 无头宿主单会话端到端集成验收测试与 Release 基线基准（`DAEM-001`~`DAEM-007`）。
+
+#![allow(clippy::too_many_lines, clippy::similar_names)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use auriga_contract::{
+    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, DisconnectReason, HelloFrame, ServerFrame, SessionCancelParams,
+    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget, WatchTopic,
+    codec::{read_frame, write_frame},
+};
+use auriga_control_plane::ports::control_store::ControlStore;
+use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, init_host_logging};
+use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_platform::HostPaths;
+use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
+use auriga_platform::lock::DirectoryLock;
+use auriga_platform::sample_process_metrics;
+use serde_json::Value;
+use tracing_subscriber::fmt::MakeWriter as _;
+
+use support::{
+    InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
+    mock_harness_registry,
+};
+
+fn auri_bin_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_auri"))
+}
+
+fn start_test_host(
+    data_dir: &Path,
+    log_dir: &Path,
+    env_overrides: BTreeMap<String, String>,
+) -> HeadlessHost {
+    let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.harness_registry = mock_harness_registry(env_overrides);
+    cfg.harness_request_timeout = Duration::from_secs(10);
+    HeadlessHost::start(cfg).expect("start HeadlessHost")
+}
+
+#[test]
+fn daem_001_cli_daemon_lifecycle_and_doctor() {
+    let tmp = TempTestDir::new("daem001");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let auri = auri_bin_path();
+
+    // 0. 离线基线验证：--help、offline status 拒连、offline doctor --json、未落地应急组与禁止的会话命令
+    let out_help = Command::new(&auri).arg("--help").output().expect("help");
+    assert!(out_help.status.success());
+    let help_str = String::from_utf8_lossy(&out_help.stdout);
+    assert!(help_str.contains("--harness"));
+    assert!(!help_str.contains("session "));
+
+    let out_offline_status = Command::new(&auri)
+        .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+        .output()
+        .expect("offline status");
+    assert!(
+        !out_offline_status.status.success(),
+        "离线 status 必须失败退出"
+    );
+
+    let out_offline_doc = Command::new(&auri)
+        .args([
+            "doctor",
+            "--json",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("offline doctor");
+    assert!(out_offline_doc.status.success());
+    let off_doc: Value =
+        serde_json::from_slice(&out_offline_doc.stdout).expect("offline doctor JSON");
+    assert_eq!(off_doc["lockActive"], Value::Bool(false));
+
+    for unimpl_cmd in ["device", "remote", "backup"] {
+        let out_unimpl = Command::new(&auri)
+            .arg(unimpl_cmd)
+            .output()
+            .expect("unimpl");
+        assert_eq!(out_unimpl.status.code(), Some(2));
+    }
+
+    // 1. 后台脱离式启动无头守护
+    let out_start = Command::new(&auri)
+        .args([
+            "daemon",
+            "start",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .env("AURIGA_TEST_INJECTED_SECRET", "sk-cli-secret-must-not-show")
+        .output()
+        .expect("run auri daemon start");
+    assert!(
+        out_start.status.success(),
+        "daemon start failed: {}",
+        String::from_utf8_lossy(&out_start.stderr)
+    );
+
+    // 2. 幂等重跑 daemon start
+    let out_idempotent = Command::new(&auri)
+        .args([
+            "daemon",
+            "start",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("run idempotent start");
+    assert!(out_idempotent.status.success());
+
+    // 3. 锁争用负向验证：直接前景启动同一目录 MUST 立即失败拒启
+    let out_conflict = Command::new(&auri)
+        .args([
+            "daemon",
+            "start",
+            "--foreground",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("run foreground conflict");
+    assert!(
+        !out_conflict.status.success(),
+        "同一目录第二宿主竞争独占锁必须拒启"
+    );
+
+    // 4. daemon status / status 查询在线，且外部直连 control.db 写事务必被独占锁拒接
+    let out_status = Command::new(&auri)
+        .args([
+            "daemon",
+            "status",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("run auri daemon status");
+    assert!(out_status.status.success());
+
+    let ext_conn = rusqlite::Connection::open(data_dir.join("control.db")).expect("open ext db");
+    let _ = ext_conn.busy_timeout(Duration::from_millis(50));
+    assert!(
+        ext_conn.execute_batch("BEGIN IMMEDIATE;").is_err(),
+        "宿主独占锁定期间外部写事务必须失败"
+    );
+    drop(ext_conn);
+
+    // 5. doctor --json 冻结 Schema 与无环境泄密验证
+    let out_doc = Command::new(&auri)
+        .args([
+            "doctor",
+            "--json",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .env("AURIGA_TEST_INJECTED_SECRET", "sk-cli-secret-must-not-show")
+        .output()
+        .expect("run auri doctor --json");
+    assert!(out_doc.status.success());
+    let doc_text = String::from_utf8_lossy(&out_doc.stdout);
+    assert!(
+        !doc_text.contains("sk-cli-secret-must-not-show"),
+        "doctor 输出不得包含环境变量值"
+    );
+    let doc: Value = serde_json::from_str(&doc_text).expect("valid doctor JSON");
+    for key in [
+        "os",
+        "arch",
+        "dataDirOk",
+        "dataDir",
+        "logDir",
+        "lockActive",
+        "localEndpoint",
+        "pathEntriesCount",
+        "keyringAvailable",
+        "harnessProbes",
+    ] {
+        assert!(doc.get(key).is_some(), "doctor JSON 缺少冻结字段 {key}");
+    }
+    assert_eq!(doc["lockActive"], Value::Bool(true));
+
+    // 6. 禁止暴露会话交互子命令（退出码 2）
+    for bad_cmd in ["session", "prompt", "approve"] {
+        let out_bad = Command::new(&auri).arg(bad_cmd).output().expect("bad cmd");
+        assert_eq!(out_bad.status.code(), Some(2));
+    }
+
+    // 7. daemon stop 优雅停机，停机后 status 失败
+    let out_stop = Command::new(&auri)
+        .args([
+            "daemon",
+            "stop",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("run auri daemon stop");
+    assert!(
+        out_stop.status.success(),
+        "auri daemon stop failed: {}",
+        String::from_utf8_lossy(&out_stop.stderr)
+    );
+
+    let out_after = Command::new(&auri)
+        .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+        .output()
+        .expect("status after stop");
+    assert!(!out_after.status.success(), "停机后 status 必须不可达");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daem_002_local_owner_ipc_rejects_workbench_spoof_and_receives_goodbye() {
+    let tmp = TempTestDir::new("daem002-ipc-spoof");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("create ws");
+
+    let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
+    let endpoint = host.endpoint().clone();
+    let ws_str = ws.to_string_lossy().into_owned();
+
+    // 在专用阻塞线程操作同步 LocalOwnerStream，避免阻塞异步任务调度。
+    let mut ipc = tokio::task::spawn_blocking(move || {
+        // 先模拟一次连接后未发帧立即断开（覆盖 macOS XNU 秒断后内核读取凭据竞态），宿主必须保持监听不断裂。
+        let transient = LocalOwnerStream::connect(&endpoint).expect("connect transient probe");
+        drop(transient);
+
+        let mut ipc = LocalOwnerStream::connect(&endpoint).expect("connect local owner pipe/uds");
+
+        // 故意自报伪装为 LocalWorkbench：宿主必须忽略高权自报，仅授予 LocalAdmin。
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalWorkbench),
+                device_assertion: None,
+            },
+        )
+        .expect("write spoof hello");
+        let welcome: ServerFrame = read_frame(&mut ipc).expect("read welcome");
+        match welcome {
+            ServerFrame::Welcome { welcome } => {
+                assert_eq!(
+                    welcome.granted_scope,
+                    AccessScope::LocalAdmin,
+                    "未验证程序的本机通道不得提权为 LocalOwner"
+                );
+            }
+            other => panic!("预期 Welcome，实际={other:?}"),
+        }
+
+        // 越权发送 SessionCreate 必须返回 CommandOutcome::Err(Unauthorized) 且不断连。
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Command {
+                request_id: "spoof-create".to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: ws_str,
+                    harness_id: "mock".to_owned(),
+                    title: None,
+                }),
+            },
+        )
+        .expect("write spoof create");
+        let cmd_res: ServerFrame = read_frame(&mut ipc).expect("read cmd err");
+        assert!(matches!(
+            cmd_res,
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        // 越权订阅 SessionsSummary 与 CursorStream 均须单订阅拒绝，保持连接存活。
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Subscribe {
+                subscription_id: "sub-ws".to_owned(),
+                target: SubscriptionTarget::Watch {
+                    topic: WatchTopic::SessionsSummary,
+                },
+            },
+        )
+        .expect("write sub watch");
+        let rej_ws: ServerFrame = read_frame(&mut ipc).expect("read rej_ws");
+        assert!(matches!(
+            rej_ws,
+            ServerFrame::SubscriptionRejected {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Subscribe {
+                subscription_id: "sub-cur".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: "any-session".to_owned(),
+                    resume_cursor: None,
+                },
+            },
+        )
+        .expect("write sub cursor");
+        let rej_cur: ServerFrame = read_frame(&mut ipc).expect("read rej_cur");
+        assert!(matches!(
+            rej_cur,
+            ServerFrame::SubscriptionRejected {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+        ipc
+    })
+    .await
+    .expect("ipc client checks");
+
+    // 保持连接活跃执行优雅停机，确认本机通道客户端真实收到 Goodbye(HostShutdown)。
+    let read_goodbye_task =
+        tokio::task::spawn_blocking(move || read_frame::<LocalOwnerStream, ServerFrame>(&mut ipc));
+    host.shutdown().await;
+    let goodbye = read_goodbye_task
+        .await
+        .expect("join read goodbye")
+        .expect("read Goodbye frame");
+    assert!(matches!(
+        goodbye,
+        ServerFrame::Goodbye {
+            reason: DisconnectReason::HostShutdown
+        }
+    ));
+}
+
+#[tokio::test]
+async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
+    let tmp = TempTestDir::new("daem002");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let workspace = tmp.sub("ws");
+    let resume_log = tmp.sub("resume.log");
+    fs::create_dir_all(&workspace).expect("create ws");
+
+    let mut envs = BTreeMap::new();
+    envs.insert(
+        "AURIGA_MOCK_RESUME_LOG".to_owned(),
+        resume_log.to_string_lossy().into_owned(),
+    );
+
+    let host = start_test_host(&data_dir, &log_dir, envs.clone());
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 创建会话
+    let created = match client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: Some("m1-3-test".to_owned()),
+        }))
+        .await
+    {
+        Ok(CommandResponse::SessionCreate(res)) => res,
+        other => panic!("SessionCreate 失败: {other:?}"),
+    };
+    let sid = created.session_id.clone();
+    let gen_before = created.generation;
+
+    // 2. 订阅实时流
+    let sub_first = client.subscribe_cursor("sub-1", &sid, None).await;
+    assert!(sub_first.is_none(), "新会话无历史滞后时直接挂入实时流");
+
+    // 3. 发送正常提示词并收齐多块流式输出
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "hello streaming".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt ack");
+
+    let mut collected = String::new();
+    loop {
+        let frame = client
+            .next_frame(Duration::from_secs(5))
+            .await
+            .expect("delta frame");
+        if let ServerFrame::StreamDelta { frame: df, .. } = frame {
+            assert_eq!(df.stamp.generation(), gen_before);
+            if df.delta.item_key.ends_with(":turn_end") {
+                break;
+            }
+            if let Some(txt) = df.delta.text_delta
+                && !df.delta.item_key.starts_with("user_")
+            {
+                collected.push_str(&txt);
+            }
+        }
+    }
+    assert!(
+        collected.contains("ack:safe-chunk-1 safe-chunk-2"),
+        "流式增量聚合缺失，实际={collected}"
+    );
+
+    // 验证 native_session_id 已持久化落库
+    let row = host
+        .control_store()
+        .get_session(&sid)
+        .expect("get_session")
+        .expect("session row");
+    let saved_native = row.native_session_id.expect("native_session_id 已持久化");
+    assert!(saved_native.starts_with("mock-native-"));
+
+    // 4. 取消流程验证
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "[SLOW_CANCEL] long task".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("slow prompt ack");
+    loop {
+        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
+            client.next_frame(Duration::from_secs(5)).await
+            && df.delta.text_delta.as_deref() == Some("started-work ")
+        {
+            break;
+        }
+    }
+    let _ = client
+        .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: sid.clone(),
+        }))
+        .await
+        .expect("cancel ack");
+    loop {
+        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
+            client.next_frame(Duration::from_secs(5)).await
+            && df.delta.item_key.ends_with(":turn_end")
+        {
+            break;
+        }
+    }
+
+    // 5. 优雅停机并验证无脏标
+    drop(client);
+    host.shutdown().await;
+
+    // 6. 重启同一数据目录宿主，验证干净会话保持原代际并通过 session/resume 原生续接
+    let host2 = start_test_host(&data_dir, &log_dir, envs);
+    let mut client2 = InProcessProtocolClient::connect_local_owner(&host2).await;
+    let sub2_first = client2.subscribe_cursor("sub-2", &sid, None).await;
+    assert!(
+        !matches!(sub2_first, Some(ServerFrame::StreamReset { .. })),
+        "干净冷会话重启不得触发 StreamReset 换代"
+    );
+
+    let _ = client2
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "resumed turn".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("resumed prompt ack");
+    let mut gen_after = None;
+    loop {
+        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
+            client2.next_frame(Duration::from_secs(5)).await
+        {
+            if gen_after.is_none() {
+                gen_after = Some(df.stamp.generation());
+            }
+            if df.delta.item_key.ends_with(":turn_end") {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        gen_after,
+        Some(gen_before),
+        "干净冷会话重启必须保持原时间线代际"
+    );
+    drop(client2);
+    host2.shutdown().await;
+
+    let resumed_text = fs::read_to_string(&resume_log).unwrap_or_default();
+    assert!(
+        resumed_text.contains(&format!("resume:{saved_native}")),
+        "重启后续聊必须通过 ACP session/resume 恢复同一原生 ID，实际={resumed_text}"
+    );
+}
+
+#[tokio::test]
+async fn daem_003_log_rotation_and_zero_secret_leakage() {
+    let tmp = TempTestDir::new("daem003");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("create ws");
+
+    let forbidden = [
+        "sk-secret-tok-99887766",
+        "Bearer secret-bearer-445566",
+        "eyJhbGciOiJIUzI1NiJ9.payload001.sig002",
+        "PROMPT_TOP_SECRET_ALPHA_7788",
+    ];
+
+    // 1. 直接验证轮转写入器在极小阈值下触发多文件滚动并全量脱敏
+    let cfg = RotatingLogConfig {
+        dir: log_dir.clone(),
+        file_name: "auriga.log".to_owned(),
+        max_file_bytes: 256,
+        retention_days: 7,
+        max_rotated_files: 6,
+    };
+    let writer = init_host_logging(cfg.clone(), false, Some("info"));
+    let _ = &writer;
+    let rot_tester = RotatingLogWriter::new(cfg, false);
+    for idx in 0..8 {
+        let mut guard = std::io::BufWriter::new(rot_tester.make_writer());
+        let line = format!(
+            "idx={idx} env=sk-secret-tok-99887766 auth=Bearer secret-bearer-445566 jwt=eyJhbGciOiJIUzI1NiJ9.payload001.sig002\n"
+        );
+        guard.write_all(line.as_bytes()).expect("write log");
+        guard.flush().expect("flush");
+    }
+    let rotated_count = fs::read_dir(&log_dir)
+        .expect("read log_dir")
+        .flatten()
+        .count();
+    assert!(
+        rotated_count >= 2,
+        "必须触发按字节上限滚动生成至少 2 份日志文件"
+    );
+
+    // 2. 启动宿主在真实会话与 doctor 场景传入敏感密钥和含秘文提示词
+    let mut env_secrets = BTreeMap::new();
+    env_secrets.insert(
+        "AURIGA_TEST_OPENAI_KEY".to_owned(),
+        "sk-secret-tok-99887766".to_owned(),
+    );
+    env_secrets.insert(
+        "AURIGA_TEST_JWT".to_owned(),
+        "eyJhbGciOiJIUzI1NiJ9.payload001.sig002".to_owned(),
+    );
+    let host = start_test_host(&data_dir, &log_dir, env_secrets);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let created = match client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: Some("secret-check".to_owned()),
+        }))
+        .await
+    {
+        Ok(CommandResponse::SessionCreate(res)) => res,
+        other => panic!("create failed: {other:?}"),
+    };
+    let sid = created.session_id;
+    let _ = client.subscribe_cursor("sub-sec", &sid, None).await;
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "secret payload PROMPT_TOP_SECRET_ALPHA_7788 with Bearer secret-bearer-445566"
+                .to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt");
+    loop {
+        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
+            client.next_frame(Duration::from_secs(5)).await
+            && df.delta.item_key.ends_with(":turn_end")
+        {
+            break;
+        }
+    }
+    // 触发 doctor 并退出
+    let out_doc = Command::new(auri_bin_path())
+        .args([
+            "doctor",
+            "--json",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .env("AURIGA_TEST_OPENAI_KEY", "sk-secret-tok-99887766")
+        .output()
+        .expect("doctor");
+    let doc_str = String::from_utf8_lossy(&out_doc.stdout);
+    for secret in forbidden {
+        assert!(!doc_str.contains(secret), "doctor 输出泄漏 {secret}");
+    }
+
+    drop(client);
+    host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&log_dir, &forbidden);
+}
+
+#[tokio::test]
+async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
+    // 场景 A：TranscriptStore 阻塞写线程导致队列饱和，实时流依然零卡顿且五步停机正常排空
+    {
+        let tmp = TempTestDir::new("daem004-backpressure");
+        let data_dir = tmp.sub("data");
+        let log_dir = tmp.sub("logs");
+        let ws = tmp.sub("ws");
+        fs::create_dir_all(&ws).expect("ws");
+
+        let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
+        let ts = host.transcript_store().expect("transcript_store").clone();
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+        let created = match client
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws.to_string_lossy().into_owned(),
+                harness_id: "mock".to_owned(),
+                title: Some("bp".to_owned()),
+            }))
+            .await
+        {
+            Ok(CommandResponse::SessionCreate(res)) => res,
+            other => panic!("create failed: {other:?}"),
+        };
+        let sid = created.session_id;
+        let _ = client.subscribe_cursor("sub-bp", &sid, None).await;
+
+        // 阻塞后台落盘写线程并瞬间注入超出 1024+2048 容量的突发增量
+        ts.set_block_writer_for_test(true);
+        let t0 = Instant::now();
+        let _ = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "[BURST:3200]".to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }))
+            .await
+            .expect("burst prompt");
+
+        let mut delta_count = 0usize;
+        loop {
+            let frame = client
+                .next_frame(Duration::from_secs(5))
+                .await
+                .expect("burst frame");
+            if let ServerFrame::StreamDelta { frame: df, .. } = frame {
+                delta_count += 1;
+                if df.delta.item_key.ends_with(":turn_end") {
+                    break;
+                }
+            }
+        }
+        assert!(delta_count >= 10);
+        assert!(
+            t0.elapsed() < Duration::from_secs(4),
+            "实时增量流不应被阻塞的 TranscriptStore 卡住"
+        );
+
+        ts.set_block_writer_for_test(false);
+        // 在宿主停机前显式卸载会话，真实验证运行期 FlushClean 未被满队丢弃并保留 has_write_gap == true。
+        host.app().unload_session(&sid).await;
+        let check_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(snap) = ts.recovery_snapshot(&sid)
+                && !snap.is_dirty
+                && snap.watermark.is_some_and(|wm| wm.has_write_gap)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < check_deadline,
+                "运行期 unload_session 后必须排空清脏并保留 has_write_gap=true"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        drop(client);
+        host.shutdown().await;
+
+        let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("paths");
+        let ts_check = auriga_transcript::TranscriptStore::open(
+            &paths.transcript_db,
+            &paths.blobs_dir,
+            auriga_transcript::TranscriptStoreConfig::default(),
+        )
+        .expect("reopen ts");
+        let snap = ts_check.recovery_snapshot(&sid).expect("snap");
+        assert!(!snap.is_dirty, "五步停机后 active_dirty_sessions 必须清空");
+        assert!(
+            snap.watermark.is_some_and(|wm| wm.has_write_gap),
+            "队列饱和降级后重启必须保留 has_write_gap=true"
+        );
+        let _ = ts_check.shutdown();
+    }
+
+    // 场景 B：挂起并派生孙进程的会话在五步停机时 <= 10s 内整树回收归零
+    {
+        let tmp = TempTestDir::new("daem004-reap");
+        let data_dir = tmp.sub("data");
+        let log_dir = tmp.sub("logs");
+        let ws = tmp.sub("ws");
+        let gc_lock = tmp.sub("grandchild.lock");
+        fs::create_dir_all(&ws).expect("ws");
+
+        let mut envs = BTreeMap::new();
+        envs.insert(
+            "AURIGA_GRANDCHILD_LOCK_PATH".to_owned(),
+            gc_lock.to_string_lossy().into_owned(),
+        );
+        let host = start_test_host(&data_dir, &log_dir, envs);
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+        let created = match client
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws.to_string_lossy().into_owned(),
+                harness_id: "mock".to_owned(),
+                title: Some("reap".to_owned()),
+            }))
+            .await
+        {
+            Ok(CommandResponse::SessionCreate(res)) => res,
+            other => panic!("create failed: {other:?}"),
+        };
+        let sid = created.session_id;
+        let _ = client.subscribe_cursor("sub-reap", &sid, None).await;
+        let _ = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid,
+                text: "[HANG_GRANDCHILD]".to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }))
+            .await
+            .expect("hang prompt");
+
+        // 等待确认孙进程已被拉起并持有 grandchild.lock
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while DirectoryLock::try_acquire(&gc_lock, None).is_ok() {
+            assert!(Instant::now() < deadline, "等待孙进程持有文件锁超时");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let stop_t0 = Instant::now();
+        drop(client);
+        host.shutdown().await;
+        let elapsed = stop_t0.elapsed();
+        assert!(
+            elapsed <= Duration::from_secs(10),
+            "挂起受管进程树停机回收超过 10s 上限：{elapsed:?}"
+        );
+        assert!(
+            DirectoryLock::try_acquire(&gc_lock, None).is_ok(),
+            "五步停机后孙进程未彻底终止归零，仍占用独占锁"
+        );
+    }
+}
+
+#[tokio::test]
+async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
+    let tmp = TempTestDir::new("daem005");
+    // 构造超过 120 字节的深层数据目录路径
+    let deep_seg = "deep_nested_segment_0123456789_abcdef_0123456789_abcdef";
+    let data_dir = tmp
+        .path
+        .join(deep_seg)
+        .join(deep_seg)
+        .join("auriga_node_data_dir_exceeding_120_bytes");
+    assert!(
+        data_dir.to_string_lossy().len() > 120,
+        "深层测试路径必须 > 120 字节"
+    );
+    let log_dir = data_dir.join("logs");
+    let signal_file = tmp.sub("ready.sig");
+    let ids_out = tmp.sub("ids.txt");
+    let mock_exe = find_mock_acp_exe();
+
+    // 1. 拉起测试自举强杀工作子进程
+    let mut worker = Command::new(&mock_exe)
+        .arg("--role=crash-worker")
+        .env("AURIGA_CRASH_DATA_DIR", &data_dir)
+        .env("AURIGA_CRASH_MOCK_EXE", &mock_exe)
+        .env("AURIGA_CRASH_SIGNAL_FILE", &signal_file)
+        .env("AURIGA_CRASH_IDS_OUT", &ids_out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn crash-worker");
+
+    let wait_ready = Instant::now() + Duration::from_secs(10);
+    while !signal_file.exists() {
+        assert!(Instant::now() < wait_ready, "等待 crash-worker 就绪超时");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // 读取两个会话 ID 并立即硬强杀工作子进程模拟系统断电/崩溃
+    let ids_raw = fs::read_to_string(&ids_out).expect("read ids");
+    let mut lines = ids_raw.lines();
+    let sid_a = lines.next().expect("sid_a").to_owned();
+    let sid_b = lines.next().expect("sid_b").to_owned();
+
+    worker.kill().expect("kill crash-worker");
+    let _ = worker.wait();
+
+    // 2. 重启前先以纯只读 SQLite 确认持久化脏表与水印（不可调用读写库 shutdown，以免误清崩溃脏标）：A 为脏，B 为干净
+    let (old_gen_a, old_gen_b, old_seq_b) = {
+        use auriga_contract::TimelineGeneration;
+        let conn = rusqlite::Connection::open_with_flags(
+            data_dir.join("transcript.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .expect("readonly probe transcript.db");
+        let is_dirty_a: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM active_dirty_sessions WHERE root_session_id = ?1)",
+                [&sid_a],
+                |r| r.get(0),
+            )
+            .expect("dirty_a");
+        let is_dirty_b: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM active_dirty_sessions WHERE root_session_id = ?1)",
+                [&sid_b],
+                |r| r.get(0),
+            )
+            .expect("dirty_b");
+        assert!(
+            is_dirty_a,
+            "强杀后活跃会话 A 必须留在 active_dirty_sessions"
+        );
+        assert!(!is_dirty_b, "已完成排空会话 B 必须保持干净");
+        let gen_a_str: String = conn
+            .query_row(
+                "SELECT generation FROM transcript_sessions WHERE root_session_id = ?1",
+                [&sid_a],
+                |r| r.get(0),
+            )
+            .expect("gen_a");
+        let (gen_b_str, seq_b_i64): (String, i64) = conn
+            .query_row(
+                "SELECT generation, last_event_seq FROM transcript_sessions WHERE root_session_id = ?1",
+                [&sid_b],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("gen_b");
+        (
+            TimelineGeneration::decode_token(&gen_a_str).expect("decode gen_a"),
+            TimelineGeneration::decode_token(&gen_b_str).expect("decode gen_b"),
+            u64::try_from(seq_b_i64).expect("seq_b"),
+        )
+    };
+
+    // 3. 在超 120 字节深层目录重启新宿主并验证本地 IPC 连通及两类恢复语义
+    let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
+    let ep = LocalOwnerEndpoint::for_data_dir(&data_dir).expect("ep");
+    assert!(
+        LocalOwnerStream::connect(&ep).is_ok(),
+        "超 120 字节深层目录必须成功建连本机 Owner 通道"
+    );
+
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let frame_a = client
+        .subscribe_cursor(
+            "sub-a",
+            &sid_a,
+            Some(StreamResumeCursor {
+                generation: old_gen_a,
+                last_event_seq: 1,
+            }),
+        )
+        .await;
+    let new_gen_a = match frame_a {
+        Some(ServerFrame::StreamReset { generation, .. }) => generation,
+        other => panic!("脏会话 A 带着旧代际游标订阅必须下发 StreamReset，实际={other:?}"),
+    };
+    assert_ne!(new_gen_a, old_gen_a, "脏会话 A 必须强制分配全新代际");
+
+    let frame_b = client
+        .subscribe_cursor(
+            "sub-b",
+            &sid_b,
+            Some(StreamResumeCursor {
+                generation: old_gen_b,
+                last_event_seq: old_seq_b,
+            }),
+        )
+        .await;
+    assert!(
+        frame_b.is_none(),
+        "干净冷会话 B 带着匹配旧代际与精确水位续订不得触发换代或滞后，实际={frame_b:?}"
+    );
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_b,
+            text: "confirm clean generation".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt b");
+    let mut gen_b_live = None;
+    loop {
+        let frame = client
+            .next_frame(Duration::from_secs(5))
+            .await
+            .expect("等待干净会话 B 增量帧超时");
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame: df,
+        } = frame
+            && subscription_id == "sub-b"
+        {
+            if gen_b_live.is_none() {
+                gen_b_live = Some(df.stamp.generation());
+            }
+            if df.delta.item_key.ends_with(":turn_end") {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        gen_b_live,
+        Some(old_gen_b),
+        "干净冷会话 B 必须保持原代际续接"
+    );
+
+    drop(client);
+    host.shutdown().await;
+}
+
+#[test]
+fn daem_005_unauthorized_subscribe_never_drops_valid_connection() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        let tmp = TempTestDir::new("daem005-neg");
+        let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let first = client
+            .subscribe_cursor("bad", "nonexistent-sid", None)
+            .await;
+        assert!(matches!(
+            first,
+            Some(ServerFrame::SubscriptionRejected {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            })
+        ));
+        drop(client);
+        host.shutdown().await;
+    });
+}
+
+#[tokio::test]
+#[ignore = "DAEM-006: M1 release performance baseline"]
+async fn daem_006_release_performance_and_resource_baseline() {
+    let tmp = TempTestDir::new("daem006-rel");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let auri = auri_bin_path();
+
+    // 1. 实测无头独立进程启动至可连就绪耗时 <= 500ms，空闲 RSS <= 50MB，空闲 CPU < 1%，停机 <= 5s
+    let t_start = Instant::now();
+    let mut daemon_child = Command::new(&auri)
+        .args([
+            "daemon",
+            "start",
+            "--foreground",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--log-dir",
+            log_dir.to_string_lossy().as_ref(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn foreground daemon");
+    let pid = daemon_child.id();
+
+    let ready_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if Command::new(&auri)
+            .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            break;
+        }
+        assert!(Instant::now() < ready_deadline, "无头宿主启动探测超时");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let startup_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    println!("PV7_STARTUP_MS={startup_ms:.2}");
+    assert!(startup_ms <= 500.0, "启动耗时超出 500ms: {startup_ms:.2}");
+
+    // 空闲资源采样（RSS <= 50 MiB, CPU < 1%）
+    std::thread::sleep(Duration::from_millis(200));
+    let m1 = sample_process_metrics(pid).expect("sample metrics 1");
+    std::thread::sleep(Duration::from_secs(1));
+    let m2 = sample_process_metrics(pid).expect("sample metrics 2");
+    #[allow(clippy::cast_precision_loss)]
+    let rss_mb = m2.rss_bytes as f64 / (1024.0 * 1024.0);
+    let cpu_delta_ms = m2.cpu_time.saturating_sub(m1.cpu_time).as_secs_f64() * 1000.0;
+    let idle_cpu_pct = cpu_delta_ms / 1000.0 * 100.0;
+    println!("PV7_IDLE_RSS_MB={rss_mb:.2} PV7_IDLE_CPU_PCT={idle_cpu_pct:.3}");
+    assert!(
+        m2.rss_bytes <= 50 * 1024 * 1024,
+        "空闲 RSS 超出 50 MiB: {rss_mb:.2} MiB"
+    );
+    assert!(idle_cpu_pct < 1.0, "空闲 CPU 超出 1%: {idle_cpu_pct:.3}%");
+
+    // 正常停机耗时 <= 5s
+    let t_stop = Instant::now();
+    let stop_status = Command::new(&auri)
+        .args(["stop", "--data-dir", data_dir.to_string_lossy().as_ref()])
+        .status()
+        .expect("auri stop");
+    assert!(stop_status.success());
+    let _ = daemon_child.wait();
+    let clean_stop_ms = t_stop.elapsed().as_secs_f64() * 1000.0;
+    println!("PV7_CLEAN_STOP_MS={clean_stop_ms:.2}");
+    assert!(
+        clean_stop_ms <= 5000.0,
+        "正常停机超过 5s: {clean_stop_ms:.2}"
+    );
+
+    // 2. 本机流式增量延迟 p95 <= 50ms（60 轮连续往返增量）
+    let tmp2 = TempTestDir::new("daem006-lat");
+    let ws2 = tmp2.sub("ws");
+    fs::create_dir_all(&ws2).expect("ws2");
+    let host = start_test_host(&tmp2.sub("data"), &tmp2.sub("logs"), BTreeMap::new());
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = match client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws2.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: Some("latency".to_owned()),
+        }))
+        .await
+    {
+        Ok(CommandResponse::SessionCreate(r)) => r.session_id,
+        other => panic!("create failed: {other:?}"),
+    };
+    let _ = client.subscribe_cursor("sub-lat", &sid, None).await;
+
+    let mut latencies_ms = Vec::with_capacity(60);
+    for _ in 0..60 {
+        let t0 = Instant::now();
+        let _ = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "fast".to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }))
+            .await
+            .expect("prompt");
+        let mut got_first_chunk = false;
+        loop {
+            let f = client
+                .next_frame(Duration::from_secs(5))
+                .await
+                .expect("frame");
+            if let ServerFrame::StreamDelta { frame: df, .. } = f {
+                if !got_first_chunk && !df.delta.item_key.starts_with("user_") {
+                    latencies_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                    got_first_chunk = true;
+                }
+                if df.delta.item_key.ends_with(":turn_end") {
+                    break;
+                }
+            }
+        }
+    }
+    latencies_ms.sort_by(f64::total_cmp);
+    let p95_idx = ((latencies_ms.len() * 95).div_ceil(100)).min(latencies_ms.len() - 1);
+    let p95 = latencies_ms[p95_idx];
+    println!("PV7_STREAM_P95_MS={p95:.2}");
+    assert!(p95 <= 50.0, "增量延迟 p95 超出 50ms: {p95:.2}");
+
+    // 3. 不响应子进程强杀回收耗时 <= 10s
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid,
+            text: "[HANG_GRANDCHILD]".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("hang prompt");
+    loop {
+        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
+            client.next_frame(Duration::from_secs(5)).await
+            && df.delta.text_delta.as_deref() == Some("grandchild-spawned")
+        {
+            break;
+        }
+    }
+    let t_reap = Instant::now();
+    drop(client);
+    host.shutdown().await;
+    let kill_reap_ms = t_reap.elapsed().as_secs_f64() * 1000.0;
+    println!("PV7_KILL_REAP_MS={kill_reap_ms:.2}");
+    assert!(
+        kill_reap_ms <= 10_000.0,
+        "不响应子进程强杀回收超出 10s: {kill_reap_ms:.2}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "DAEM-007: real Codex ACP E2E"]
+async fn daem_007_real_codex_acp_e2e() {
+    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD")
+        .expect("缺少真实 Codex ACP 适配器环境变量 AURIGA_CODEX_ACP_CMD，禁止假绿跳过");
+    let cmd_path = PathBuf::from(&cmd);
+    assert!(
+        cmd_path.is_file(),
+        "AURIGA_CODEX_ACP_CMD 指向路径不存在: {}",
+        cmd_path.display()
+    );
+    let home_dir = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .expect("缺少 USERPROFILE/HOME，无法核验本地 ~/.codex/auth.json 凭据");
+    let auth_path = home_dir.join(".codex").join("auth.json");
+    assert!(
+        auth_path.is_file(),
+        "缺少本地 Codex 认证凭据文件 {}，禁止假绿跳过",
+        auth_path.display()
+    );
+
+    let tmp = TempTestDir::new("daem007-codex");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("ws");
+
+    let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("paths");
+    let cfg = HeadlessHostConfig::for_paths(paths);
+    let host = HeadlessHost::start(cfg).expect("start host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let sid = match client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("codex-e2e".to_owned()),
+        }))
+        .await
+    {
+        Ok(CommandResponse::SessionCreate(r)) => r.session_id,
+        other => panic!("create codex session failed: {other:?}"),
+    };
+    let _ = client.subscribe_cursor("sub-codex", &sid, None).await;
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid,
+            text: "Reply with the single word OK".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("codex prompt");
+
+    let mut received_text = false;
+    loop {
+        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
+            client.next_frame(Duration::from_secs(30)).await
+        {
+            if df
+                .delta
+                .text_delta
+                .as_deref()
+                .is_some_and(|t| !t.is_empty())
+                && !df.delta.item_key.starts_with("user_")
+            {
+                received_text = true;
+            }
+            if df.delta.item_key.ends_with(":turn_end") {
+                break;
+            }
+        }
+    }
+    assert!(received_text, "真实 Codex ACP 会话必须返回文本流式增量");
+    drop(client);
+    host.shutdown().await;
+}
