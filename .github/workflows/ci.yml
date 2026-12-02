@@ -1,6 +1,8 @@
 name: CI
 on:
+  # 推送事件只监听 main；功能分支由 pull_request 触发，避免同一提交重复运行两轮。
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 3 * * *"
