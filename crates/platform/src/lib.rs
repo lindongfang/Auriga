@@ -16,6 +16,8 @@ pub mod lock;
 pub mod paths;
 pub mod process;
 pub mod random;
+#[cfg(feature = "s1-topology-probe")]
+pub mod s1_topology;
 
 pub use error::PlatformError;
 pub use paths::HostPaths;

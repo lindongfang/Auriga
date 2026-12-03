@@ -20,7 +20,8 @@ use auriga_contract::{
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::domain::trust::{
-    ConnectionGrant, DeviceSignatureVerifier, OsUserId, RejectAllDeviceSignatures, TrustGate,
+    ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, OsUserId,
+    RejectAllDeviceSignatures, TrustGate,
 };
 use auriga_control_plane::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
@@ -73,6 +74,9 @@ pub struct HeadlessHostConfig {
     pub ephemeral_blob_purge_interval: Duration,
     /// 测试可控的空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
     pub idle_reclaim_override: Option<Duration>,
+    /// Canonical executable allowlist entry for the isolated S1 daemon.
+    #[cfg(feature = "s1-topology-probe")]
+    pub s1_desktop_exe: Option<std::path::PathBuf>,
 }
 
 impl HeadlessHostConfig {
@@ -88,6 +92,8 @@ impl HeadlessHostConfig {
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
             idle_reclaim_override: None,
+            #[cfg(feature = "s1-topology-probe")]
+            s1_desktop_exe: None,
         }
     }
 }
@@ -250,6 +256,8 @@ impl HeadlessHost {
                 &stop_flag,
                 rt_handle,
                 &conn_threads,
+                #[cfg(feature = "s1-topology-probe")]
+                config.s1_desktop_exe,
             )?)
         } else {
             None
@@ -532,6 +540,8 @@ struct AcceptLoopContext {
     stop_flag: Arc<AtomicBool>,
     rt_handle: Handle,
     conn_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    #[cfg(feature = "s1-topology-probe")]
+    s1_desktop_exe: Option<std::path::PathBuf>,
 }
 
 fn run_ipc_accept_loop(mut ctx: AcceptLoopContext) {
@@ -568,6 +578,17 @@ fn spawn_ipc_connection(
     let Some(peer_uid) = OsUserId::new(peer.os_user_id) else {
         return;
     };
+    #[cfg(feature = "s1-topology-probe")]
+    let evidence = if ctx.s1_desktop_exe.as_ref().is_some_and(|expected| {
+        auriga_platform::s1_topology::executable_path(peer.pid)
+            .is_ok_and(|actual| actual == *expected)
+    }) {
+        LocalPeerEvidence::S1VerifiedDesktop(peer_uid)
+    } else {
+        LocalPeerEvidence::OsPeerCredential(peer_uid)
+    };
+    #[cfg(not(feature = "s1-topology-probe"))]
+    let evidence = LocalPeerEvidence::OsPeerCredential(peer_uid);
     let (in_tx, in_rx) = mpsc::channel::<ClientFrame>(64);
     let (out_tx, out_rx) = mpsc::channel::<ServerFrame>(256);
     let conn_cancel = ctx.shutdown_token.child_token();
@@ -575,9 +596,7 @@ fn spawn_ipc_connection(
     ctx.rt_handle.spawn(serve_connection(
         Arc::clone(&ctx.app),
         Arc::clone(&ctx.registry),
-        IngressPeerAuth::Local(
-            auriga_control_plane::domain::trust::LocalPeerEvidence::OsPeerCredential(peer_uid),
-        ),
+        IngressPeerAuth::Local(evidence),
         in_rx,
         out_tx,
         conn_cancel.clone(),
@@ -743,6 +762,7 @@ fn spawn_ipc_accept_thread(
     stop_flag: &Arc<AtomicBool>,
     rt_handle: Handle,
     conn_threads: &Arc<Mutex<Vec<JoinHandle<()>>>>,
+    #[cfg(feature = "s1-topology-probe")] s1_desktop_exe: Option<std::path::PathBuf>,
 ) -> Result<JoinHandle<()>, HostStartError> {
     let listener = LocalOwnerListener::bind(endpoint.clone(), Arc::clone(process_registry))?;
     let ctx = AcceptLoopContext {
@@ -753,6 +773,8 @@ fn spawn_ipc_accept_thread(
         stop_flag: Arc::clone(stop_flag),
         rt_handle,
         conn_threads: Arc::clone(conn_threads),
+        #[cfg(feature = "s1-topology-probe")]
+        s1_desktop_exe,
     };
     std::thread::Builder::new()
         .name("auriga-local-ipc-accept".to_owned())

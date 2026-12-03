@@ -37,6 +37,8 @@
 | `getrandom` | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 仅启用 `std` 特性，读取操作系统密码学安全随机熵源生成宿主启动标识。 |
 | `tauri`（v2 核心库） | 仅限 `auriga-host` | Apache-2.0 OR MIT | 跨平台桌面窗口、原生菜单/托盘与 `auriga-blob` 自定义协议宿主容器。 |
 
+独立的 S1 实验分支使用锁定的 `tauri` 与构建工具 `tauri-build`（均为 `Apache-2.0 OR MIT`）。原型独立审计配置验证构建期许可证例外不会进入六个桌面目标的运行依赖图。原型使用保留 MIT／Apache-2.0 原许可的 `dirs-sys` 最小补丁，以标准库等值比较移除 `option-ext` 运行依赖。详见 [S1 审计配置生成器](../spikes/s1-tauri-prototype/gui/audit-config.py)。
+
 ### 2.3 桌面前端与仓库工程工具链
 
 | 依赖 | 允许依赖的范围 | 许可证 | 选型定位与强制边界约束 |

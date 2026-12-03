@@ -27,6 +27,9 @@ path = "tests/workspace_dependency_rules.rs"
 name = "headless_session_loop"
 path = "tests/headless_session_loop.rs"
 
+[features]
+s1-topology-probe = ["auriga-control-plane/s1-topology-probe", "auriga-platform/s1-topology-probe"]
+
 [dependencies]
 auriga-contract.workspace = true
 auriga-platform.workspace = true
