@@ -84,6 +84,7 @@ cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --e
 | `docs/architecture/` | 项目架构与模块职责：[总体系统架构](docs/architecture/overview.md)、[后端模块职责](docs/architecture/modules.md)、[前端架构](docs/architecture/frontend.md)、[平台与生命周期](docs/architecture/platform.md)、[客户端协议](docs/architecture/protocol.md)、[安全与威胁模型](docs/architecture/security.md)、[运行与质量基线](docs/architecture/operations.md) 与 [架构决策记录](docs/architecture/decisions.md) |
 | `docs/governance/` | 研发复盘与审查治理：[强制硬规则](docs/governance/hard-rules.md) 与 [踩坑观察池](docs/governance/pitfalls.md) |
 | [docs/dependencies.md](docs/dependencies.md) | 技术选型、第三方依赖准入原则与许可证合规边界 |
+| [docs/upstream-tracking.md](docs/upstream-tracking.md) | Harness 上游 PR、验证范围和待跟进事项 |
 | [docs/roadmap.md](docs/roadmap.md) | 演进路线图：Stage 0 基线、能力→模块承接索引、纵向切片里程碑与演进待办池 |
 | [docs/glossary.md](docs/glossary.md) | 领域术语表：全仓核心领域概念统一定义与反面混用约束 |
 | `openspec/` | OpenSpec 变更流程与门禁配置（[config.yaml](openspec/config.yaml)）、产物模板（`schemas/`）、独立角色职责（`role/`）与长期行为规格（`specs/`） |
