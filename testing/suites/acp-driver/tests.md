@@ -73,6 +73,7 @@
 - 用例级别：L6
 - 操作步骤：按侧独立核查环境前提后再决定是否执行：① **Codex 侧**：检查 `AURIGA_CODEX_ACP_CMD` 是否指向存在的真实可执行文件及本地 `~/.codex/auth.json` 等认证凭据是否就绪；② **Pi 侧**：检查 `AURIGA_PI_ACP_CMD`（及可选 `AURIGA_PI_ACP_ARGS`）是否指向存在的真实标准 ACP 可执行文件。任意一侧前置条件缺失时，验收阶段**禁止执行**该侧用例并按侧独立记为 **`not-run`**（记录具体缺失项，严禁以一侧替代另一侧、以模拟桩代签或降级为 `LX`）。同时核查 `crates/host/tests/` 中拆分为两个独立 `#[ignore]` 函数的探针实现——`acp_009_real_codex_acp_probe`（缺失 `AURIGA_CODEX_ACP_CMD` 或 `~/.codex/auth.json` 必须显式 `panic!`）与 `acp_009_real_pi_acp_probe`（缺失 `AURIGA_PI_ACP_CMD` 必须显式 `panic!`），均严禁静默 `return` 造成假阳性。对应侧环境就绪时，使用隔离临时 `--data-dir`、`--log-dir` 与工作区分别执行 `cargo test -p auriga-host -- --ignored acp_009_real_codex_acp_probe --locked` 或 `cargo test -p auriga-host -- --ignored acp_009_real_pi_acp_probe --locked`：拉起 `HeadlessHost` 创建会话并提交简短确定性只读提示词（若真实适配器发出子会话事件或未声明客户端委托请求则核验其归属与 `-32601` 隔离），等待回合终态后执行五步停机，检查 OS 进程表与 `log_dir` 日志内容并清理临时目录。
 - 预期结果：① 环境就绪执行的一侧中，驱动观测到真实 `AgentInfo` 与协议版本，正常接收有序非空 `StreamDelta` 与回合终态（若有未声明委托则标准 `-32601` 隔离且不中断主流程），停机后真实适配器进程及全部子孙进程彻底退出归零，日志与错误输出零泄漏凭据或提示词正文；② 当本机缺失 `AURIGA_CODEX_ACP_CMD`（或 `~/.codex/auth.json`）或缺失 `AURIGA_PI_ACP_CMD` 时，若强行触发对应探针函数必各自显式 `panic!` 阻断假阳性，正式验收按 Codex 侧与 Pi 侧各自独立记为 `not-run`。
+- Codex ACP v2 主子会话另执行 `cargo test --release -p auriga-host --locked --test headless_session_loop -- --ignored --exact acp_009_real_codex_subagent_tree`。通过真实宿主订阅，核对父子身份绑定、父子模型输出分别归属、严格递增事件序号、终态、进程回收及日志脱敏。
 
 ### ACP-010 严格 v2 首帧与不兼容握手回收
 
@@ -113,6 +114,7 @@
 - 用例级别：L5
 - 操作步骤：严格 v2 子进程在提示词后发送 `session/request_permission`，带 JSON-RPC ID、`title`、`subject: {type: "tool_call", toolCall: ...}`、结构化选项及扩展。驱动侧断言原始字段，宿主侧检查投影后的审批卡，裁决第二项后检查子进程收到的精确回包。另触发反向审批取消，以及提示词确认前和确认后的运行取消。
 - 预期结果：原请求 ID、完整选项及主体扩展在驱动边界保真，宿主展示可识别的操作和全部选项，回包使用原 JSON-RPC ID 和精确选项 ID。反向审批取消使用原 ID 返回 `outcome: cancelled` 且不携带选项。两种运行取消顺序均释放当前回合并产生唯一取消结果。
+- 子会话权限对照：在同一次写入中发送根会话建立响应、标准 v2 `subagent_update` 和来自该子会话的 `session/request_permission`。审批卡须晚于委派发布并保持子身份，适配器须收到原请求 ID 与选项。重复子终态只生效一次，未知父会话声明与原生 ID 未登记的审批均不得进入根会话。
 - 取消竞态对照：收到 Auriga 上行提示词入队确认后立即发取消，此时 ACP 桩仍未发插入确认。用子进程检查 `cancel` 位于被取消的 `prompt` 之后。确认前取消的 `-32800` 若尚有活动则等待取消终态或关闭连接。对端发送 `$/cancel_request` 精确关闭一张卡并用原请求 ID 回复一次；第二个待决请求仍可独立裁决。
 - 审批归属与提交对照：`session/new` 响应后紧接的根审批卡可裁决。其他原生会话的审批以原 ID 回复 `cancelled`，根会话不创建卡片。对端取消可结束一直挂起的回调。驱动未提交本地选项时，卡片与最终审计均为取消且不保留选项，本地裁决返回失败。分别核验批准与取消的审计定案结果，并保留写入失败不得放行的断言。
 - 审计定案恢复对照：准备写入成功，驱动提交选项后分别注入定案写入和持久幂等写入不可用。客户端裁决仍返回已应用，订阅方收到已批准卡片。存储不可用时同键同参仍重放已应用，同键异参返回冲突。存储恢复后同键重放补写持久结果，后台任务定案同一条审计行，Harness 只收到一次授权回复。

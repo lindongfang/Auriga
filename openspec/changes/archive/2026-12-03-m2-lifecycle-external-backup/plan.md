@@ -119,5 +119,6 @@ mode: required
 | `DAEM-011` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证 `Stdio::null()` 非交互拒绝、陈旧 `-wal`/`-shm` 清理、摘要回显后确认、`WelcomeFrame.nodeId` 重置与跨机恢复 |
 | `DAEM-012` | `Tester R2` (`46163aed`) | `86332f25` | passed | Release 串行基准：`per_session_delta_bytes = 668467 B`（`0.64 MiB <= 5 MiB`），5 会话卸载耗时 `296 ms` |
 
-- 未执行项与已知限制：M2-3 新增 12 条用例已在受测集成 commit `86332f25` 全部通过（含 Release 基线 `DAEM-012`）；真实外部 `Pi` / `Codex` 进程手工探针（`ACP-009`）及前序切片已归档专项（`DAEM-006`、`DAEM-007`、`SESS-013`）属前序或外部环境专属验证，未在本切片重复执行。
+- 归档时在 `86332f25` 通过 M2-3 的 12 条用例。合并后在 `main` 提交 `e403976c`，三平台常规 CI 通过，覆盖外部会话、硬删除与备份恢复。Windows Release `DAEM-012` 复测通过，每活跃主会话额外 `666828` 字节（约 `0.64 MiB`），5 个会话缩时卸载耗时 `278 ms`，并验证原代际唤醒。Windows 证据见 `testing/runs/m1-m2-main-e403976c/daem-012-windows.log`。[主线 CI](https://github.com/lindongfang/Auriga/actions/runs/47046058736)
+- PR 提交 `5e5d806a` 的 Linux/macOS Release `DAEM-012` 均通过。每活跃主会话额外分别为 `346521` / `720896` 字节，5 个会话缩时卸载耗时分别为 `278` / `262 ms`。[补验 CI](https://github.com/lindongfang/Auriga/actions/runs/47051532462)
 - 问题关闭依据：R1 技术/安全与规格/QA 检出项（4 项 `P1` 及 `P2`/测试补强）均已在 `86332f25` 修复完成，并由冷启动独立 `Reviewer R2` (`2b2edbf4`) 与 `Tester R2` (`46163aed`) 在干净工作区全量验证后核销关闭（`0` 剩余 `P0/P1/P2`）。
