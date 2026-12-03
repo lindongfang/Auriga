@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] [Lens-Platform] [Lens-Security] 双版本线格式、根会话终态顺序、受管进程资源与验收真实性 | PV1 通过，协议与安全高危发现闭环 | passed | `7136ac81ae4a` 规划基线。R1 Tech/Sec 与 Spec/QA → R2 clean-pass，同会话闭合 ACP-017 的局部断言 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] [Lens-Platform] [Lens-Security] 固定提交差异、错误与取消、真实流和停机脱敏证据 | 必需用例通过，全部有效高危发现闭环 | pending | 待锁定集成提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] [Lens-Platform] [Lens-Security] 固定提交差异、错误与取消、真实流和停机脱敏证据 | 必需用例通过，全部有效高危发现闭环 | passed | `675aeafe22b132814ed59a2a80d1acf72fab3819`。R1 五项闭环，R2 局部问题经同会话复核关闭。独立 tester 在同一快照通过必需用例 |
 
 ## Main E2E
 
@@ -80,18 +80,19 @@ mode: required
 | ACP-R1-10 | R1 Tech/Sec | major | planning | 探针超时与强制回收失败可能弃置清理 | planning | closed | 原审查者复核通过，确定性测超时后完成停机 |
 | ACP-R2-01 | R2 | minor | planning | 需在已关联根回合中观察另一会话的终态 | planning | closed | R2 同会话复核 ACP-017① 通过 |
 | ACP-GATE-01 | 独立集成 tester | major | `cb29c8daac` | ACP-015 一个确认前取消分支偶发未收到撤销响应。测试曾并行提交两个独立上行命令 | `77553b3595` | closed | 原 tester 复验 6 用例通过，定向 ACP-015 另连续 3 次通过 |
-| ACP-INT-01 | 集成交付 R1 | major | `cb29c8daac` | 提示词确认前可能等待满载 actor 通道 | 待复验 | open | 有界暂存，确认前不等待 actor 容量 |
-| ACP-INT-02 | 集成交付 R1 | major | `cb29c8daac` | 自主活动终态可能错误归属下一轮，等待旧活动时须继续接收审批与取消 | 待复验 | open | 明确本机接收与下行提交的顺序并保留裁决路径 |
-| ACP-INT-03 | 集成交付 R1 | major | `cb29c8daac` | 非根审批可能落入根会话；贴邻建立响应的根审批也需正确分类 | 待复验 | open | 等原生根身份绑定后分类，其他会话回送取消 |
-| ACP-INT-04 | 集成交付 R1 | major | `cb29c8daac` | 本机审批与下行撤销竞争可能使卡片或审计记录与实际结果不一致 | 待复验 | open | 先持久化拟议裁决，再用驱动提交回执定案 |
-| ACP-INT-05 | 集成交付 R1 | major | `cb29c8daac` | 未响应回调可能阻塞反向取消回包 | 待复验 | open | 独立监听请求取消和关闭，提交唯一回复 |
-| ACP-INT-R2-01 | 集成交付 R2 | major | `fa58903331` | 持久幂等写入故障覆盖已生效审批结果，并使同键请求无法正常重放 | 待复验 | open | 保留已应用结果，恢复后补写原时间戳的重放记录 |
+| ACP-INT-01 | 集成交付 R1 | major | `cb29c8daac` | 提示词确认前可能等待满载 actor 通道 | `591794eb19` | closed | 宿主积压用例与 R1 复核通过 |
+| ACP-INT-02 | 集成交付 R1 | major | `cb29c8daac` | 自主活动终态可能错误归属下一轮，等待旧活动时须继续接收审批与取消 | `14697e3e43` | closed | 自主活动审批和待发提示词取消用例通过，R1 关闭 |
+| ACP-INT-03 | 集成交付 R1 | major | `cb29c8daac` | 非根审批可能落入根会话，贴邻建立响应的根审批也需正确分类 | `14697e3e43` | closed | 非根与建立后相邻根审批用例通过，R1 关闭 |
+| ACP-INT-04 | 集成交付 R1 | major | `cb29c8daac` | 本机审批与下行撤销竞争可能使卡片或审计记录与实际结果不一致 | `fa58903331` | closed | 审计定案失败恢复用例通过，R1 关闭 |
+| ACP-INT-05 | 集成交付 R1 | major | `cb29c8daac` | 未响应回调可能阻塞反向取消回包 | `591794eb19` | closed | 反向取消和回调停机用例通过，R1 关闭 |
+| ACP-INT-R2-01 | 集成交付 R2 | major | `fa58903331` | 持久幂等写入故障覆盖已生效审批结果，并使同键请求无法正常重放 | `675aeafe22` | closed | 双写故障下的成功返回、异参拒绝、持久重放和单次回包通过，R2 同会话关闭 |
 
 ## Verification Results
 
 - 基线 `7136ac81ae4a`。Windows 本机直接运行 `DAEM-007` 返回退出码 `101`，在 `SessionPrompt` 返回 `ProtocolIncompatible`。
 - Windows 独立 stdio 对照已复现错误 v2 `initialize`，并观测到合规 v1、v2 的真实模型文本与 `end_turn`。对照只验证外部适配器协议。
-- Windows 开发自验中，PV2 通过 8 个驱动用例，PV3 通过 17 个宿主用例，控制面 `m2_tests` 通过 8 个用例，定向 `clippy -D warnings` 和格式校验通过。
+- 最终 Windows 定向 `cargo fmt --all --check`、`cargo clippy -D warnings`、PV1 通过。
 - 严格握手夹具在旧驱动上命中缺少 `info`，`ACP-002` 退出 `101`。在隔离副本中将 v2 提交回包误当终态，`acp_013_014_correlates_root_activity_in_both_ack_orders` 因首段助手文本前出现终态而退出 `101`。正式代码回归通过。
-- Windows PV4 使用 `codex-acp` 2.13.0 与已通过 ChatGPT 登录的 Codex CLI 0.172.0，`DAEM-007` 独立执行 1 个用例通过，观测真实协商 v2、文本 `OK`、唯一 `end_turn`、进程退出与脱敏日志。
-- 独立集成交付验收待绑定受测提交。
+- 独立 Windows 验收在 `675aeafe22b132814ed59a2a80d1acf72fab3819` 上通过宿主 24 项、控制面 M2 9 项及真实 `DAEM-007` 1 项。驱动 9 项和 SQLite 审计对照 1 项继承自对应源码相同的已验快照。
+- Windows PV4 使用 `codex-acp` 2.13.0 与已通过 ChatGPT 登录的 Codex CLI 0.172.0，验证真实协商 ACP v2、插入确认、严格定序文本 `OK`、唯一 `end_turn`、零工具与审批、进程树回收和日志脱敏。原始证据保存于 `testing/runs/codex-acp-interop/`。
+- 本轮运行覆盖 Windows。macOS、Linux 和无关的 Release 性能基准记 `not-run`。
