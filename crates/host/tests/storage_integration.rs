@@ -452,7 +452,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
     assert_eq!(wm_clean.last_event_seq(), 1);
     assert!(!wm_clean.has_write_gap());
 
-    // 活跃未排空 + 写失败缺口应精确映射。
+    // 活跃脏标记和写失败缺口应精确映射。
     store
         .mark_session_active("sess-dirty-gap")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -472,7 +472,9 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             approval_card: None,
         },
     });
-    std::thread::sleep(Duration::from_millis(80));
+    store
+        .flush_pending_keep_dirty("sess-dirty-gap")
+        .unwrap_or_else(|e| panic!("{e}"));
     let dirty_state = adapter.recovery_state("sess-dirty-gap");
     assert_eq!(dirty_state.dirty, SessionDirtyState::DirtyUnclosed);
     assert!(dirty_state.watermark.is_some_and(|w| w.has_write_gap()));
