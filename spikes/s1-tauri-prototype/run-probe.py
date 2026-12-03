@@ -56,8 +56,12 @@ def build(gui):
 
 
 def run_json(args, env):
-    result = subprocess.run(args, cwd=REPO, env=env, check=False, timeout=20,
-                            capture_output=True, encoding='utf-8', errors='replace')
+    try:
+        result = subprocess.run(args, cwd=REPO, env=env, check=False, timeout=45,
+                                capture_output=True, encoding='utf-8', errors='replace')
+    except subprocess.TimeoutExpired as error:
+        diagnostics = (error.stderr or b'').decode('utf-8', errors='replace').strip()
+        raise RuntimeError(f'{Path(args[0]).name} timed out after {error.timeout}s: {diagnostics}') from error
     if result.returncode != 0:
         raise RuntimeError(f'{Path(args[0]).name} exited {result.returncode}: {result.stderr.strip()}')
     return json.loads(result.stdout)
@@ -149,15 +153,29 @@ def exercise(binaries, report, gui):
                                      capture_output=True, text=True, errors='replace')
             report['daemon_lock_released'] = release.returncode == 0
         if not attempted or report.get('daemon_lock_released'):
-            deadline = time.monotonic() + 3
-            while True:
-                try:
-                    shutil.rmtree(data)
-                    break
-                except PermissionError as error:
-                    if getattr(error, 'winerror', None) not in (32, 33) or time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.025)
+            cleanup_fixture(data, report)
+
+
+def cleanup_fixture(data, report):
+    profile = data / 'webview-profile'
+    deadline = time.monotonic() + 8
+    while True:
+        try:
+            shutil.rmtree(data)
+            report['fixture_cleanup'] = 'removed'
+            return
+        except PermissionError as error:
+            winerror = getattr(error, 'winerror', None)
+            in_profile = error.filename is not None and Path(error.filename).is_relative_to(profile)
+            profile_in_use = winerror in (5, 32, 33) and in_profile
+            if not profile_in_use and winerror not in (32, 33):
+                raise
+            if time.monotonic() >= deadline:
+                if not profile_in_use:
+                    raise
+                report['fixture_cleanup'] = 'webview_profile_in_use'
+                return
+            time.sleep(0.1)
 
 
 def prepare_webview_blobs(blobs):

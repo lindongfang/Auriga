@@ -82,6 +82,7 @@ fn webview_probe(started: Instant, data: &Path, cold: bool) -> ProbeResult<Optio
     let data = data.to_path_buf();
     let setup_observations = Arc::clone(&observations);
     let profile_dir = data.join("webview-profile");
+    eprintln!("S1 WebView: creating application");
     let app = tauri::Builder::default()
         .manage(ProbeState {
             cold,
@@ -98,15 +99,21 @@ fn webview_probe(started: Instant, data: &Path, cold: bool) -> ProbeResult<Optio
             });
         })
         .setup(move |app| {
+            eprintln!("S1 WebView: creating main window");
             build_window(app.handle(), &profile_dir, Arc::clone(&setup_observations))?;
+            eprintln!("S1 WebView: main window created");
             let handle = app.handle().clone();
             thread::Builder::new()
                 .name("s1-window-coordinator".into())
                 .spawn(move || {
                     let outcome =
                         exercise_window(&handle, receiver, cold, profile_dir, &setup_observations);
+                    if let Err(error) = &outcome {
+                        eprintln!("S1 WebView: {error}");
+                    }
                     let code = i32::from(outcome.is_err());
                     let _ = result.send(outcome.map_err(|err| err.to_string()));
+                    eprintln!("S1 WebView: requesting exit ({code})");
                     handle.exit(code);
                 })?;
             Ok(())
@@ -120,6 +127,7 @@ fn webview_probe(started: Instant, data: &Path, cold: bool) -> ProbeResult<Optio
             api.prevent_exit();
         }
     });
+    eprintln!("S1 WebView: event loop returned ({exit_code})");
     let report = finished
         .try_recv()
         .map_err(|_| format!("Tauri exited ({exit_code}) before collecting window evidence"))??;
@@ -227,9 +235,13 @@ fn exercise_window(
     profile_dir: PathBuf,
     observations: &Arc<Mutex<Observations>>,
 ) -> ProbeResult<Value> {
-    let PageEvent::Ready(ready) = receiver.recv_timeout(GUI_TIMEOUT)? else {
+    let first_event = receiver
+        .recv_timeout(GUI_TIMEOUT)
+        .map_err(|error| format!("waiting for page interaction: {error}"))?;
+    let PageEvent::Ready(ready) = first_event else {
         return Err("WebView reported results before it became interactive".into());
     };
+    eprintln!("S1 WebView: page interactive");
     if cold {
         return Ok(json!({ "status": "interactive", "ready": ready,
             "within_1500ms": ready["process_entry_to_interactive_ms"].as_f64().is_some_and(|elapsed| elapsed <= 1500.0) }));
@@ -237,12 +249,14 @@ fn exercise_window(
     let PageEvent::Loaded(first) = receiver.recv_timeout(GUI_TIMEOUT)? else {
         return Err("expected WebView payload before destroy".into());
     };
+    eprintln!("S1 WebView: initial page reported workload");
     let pid = std::process::id();
     let before = sample_process_tree_rss(pid)?;
     let window = app
         .get_webview_window(WINDOW_LABEL)
         .ok_or("main window is missing")?;
     window.destroy()?;
+    eprintln!("S1 WebView: destroy requested");
     drop(window);
     thread::sleep(RELEASE_WAIT);
     if app.get_webview_window(WINDOW_LABEL).is_some() {
@@ -250,6 +264,7 @@ fn exercise_window(
     }
     let closed = sample_process_tree_rss(pid)?;
     build_window(app, &profile_dir, Arc::clone(observations))?;
+    eprintln!("S1 WebView: main window rebuilt");
     let PageEvent::Ready(rebuilt_ready) = receiver.recv_timeout(GUI_TIMEOUT)? else {
         return Err("expected interactive signal after rebuilding".into());
     };
