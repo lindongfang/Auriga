@@ -1263,10 +1263,8 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
         "宿主停机后 LocalBlobIngressEndpoint 必须关闭"
     );
     #[cfg(unix)]
-    if let Some(sock_path) = ingress_ep.unix_socket_path() {
-        assert!(
-            !sock_path.exists(),
-            "Unix 短路径旁路 UDS 文件必须在停机后清理"
-        );
-    }
+    assert!(
+        !ingress_ep.unix_socket_path().exists(),
+        "Unix 短路径旁路 UDS 文件必须在停机后清理"
+    );
 }
