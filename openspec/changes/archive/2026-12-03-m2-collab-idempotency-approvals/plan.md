@@ -115,5 +115,5 @@ mode: required
 | DAEM-008 | openspec-tester (`1a860989`) | 690c9be3 | passed | Windows 实测真实宿主 + 模拟交互式 ACP 多端排队/抢批/`Ephemeral` 不落盘/跨重启零重派发/零泄漏（Unix 待 CI） |
 | DAEM-009 | openspec-tester (`1a860989`) | 690c9be3 | passed | Windows 实测临时 `Blob` 转正保留/断连清盘/周期 TTL 清理、7-Crate/四层门禁与 13 `compile_fail` 全绿（Unix 待 CI） |
 
-- 未执行项与已知限制：macOS / Linux 三平台实测待远端 GitHub Actions CI 覆盖；真实 Codex / Pi 适配联调不属 M2-1 范围（`DAEM-006`/`DAEM-007` 为既有 M1 `#[ignore]` 项）。
+- 合并后在 `main` 提交 `e403976c`，Linux/macOS 的 `CSTR-005`、`TRNS-006`、`TRNS-007`、`DAEM-008`、`DAEM-009` 及三平台常规检查均通过。真实适配器补验按 `DAEM-007` / `ACP-020` 和 `ACP-009` 分别记录。[主线 CI](https://github.com/lindongfang/Auriga/actions/runs/47046058736)
 - 问题关闭依据：`R1-QA-M2-01`、`R1-QA-M2-02` 经 `690c9be3` 修复并由原 R1 Spec/QA（`d0f30eb8`）及独立 `tester`（`1a860989`）核验关闭；冷启动 R2（`df785732`）给出 `0 findings / clean-pass`。

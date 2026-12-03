@@ -134,3 +134,5 @@ alternative_checks:
 - **`CSTR-002`**：`passed`（`v1->v7` 迁移与 `max_backups=5` 轮转、独立只读打开备份验真、失败迁移回滚 `user_version=1` 且 `test_v2_partial` 清除、备份保留）。
 - **`CSTR-003`**：`passed`（高版本 `99` 返回 `IncompatibleNewerSchema`，SHA-256 零字节变动且无 `-wal`/`-shm`/`backups/` 残留）。
 - **`CSTR-004`**：`passed`（`InMemoryControlStore` 与 `SqliteControlStore` 18 项操作轨迹完全一致；`HostSnapshotRecoveryAdapter` 健康/写缺口/损坏降级为 `unavailable()` 全部精确）。
+
+- 合并后在 `main` 提交 `e403976c` 补验通过 `PLAT-007`、`PLAT-013` 的 Linux/macOS 分支。两个平台的 `ACP-001_lifecycle_spawner_and_tree_reap` 均通过，Linux 用例覆盖发起拉起的临时线程退出后仍可新建会话，以及挂起主/孙进程回收。`ACP-006` 关联的 `cargo deny check` 也已通过。[主线 CI](https://github.com/lindongfang/Auriga/actions/runs/47046058736)

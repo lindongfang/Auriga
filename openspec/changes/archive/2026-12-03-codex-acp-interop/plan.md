@@ -95,4 +95,4 @@ mode: required
 - 严格握手夹具在旧驱动上命中缺少 `info`，`ACP-002` 退出 `101`。在隔离副本中将 v2 提交回包误当终态，`acp_013_014_correlates_root_activity_in_both_ack_orders` 因首段助手文本前出现终态而退出 `101`。正式代码回归通过。
 - 独立 Windows 验收在 `675aeafe22b132814ed59a2a80d1acf72fab3819` 上通过宿主 24 项、控制面 M2 9 项及真实 `DAEM-007` 1 项。驱动 9 项和 SQLite 审计对照 1 项继承自对应源码相同的已验快照。
 - Windows PV4 使用 `codex-acp` 2.13.0 与已通过 ChatGPT 登录的 Codex CLI 0.172.0，验证真实协商 ACP v2、插入确认、严格定序文本 `OK`、唯一 `end_turn`、零工具与审批、进程树回收和日志脱敏。原始证据保存于 `testing/runs/codex-acp-interop/`。
-- 本轮运行覆盖 Windows。macOS、Linux 和无关的 Release 性能基准记 `not-run`。
+- 合并后在 `main` 提交 `e403976c`，使用同一适配器和 Codex CLI 版本在 Windows 复测 `DAEM-007` / `ACP-020`，执行 1 条且通过。macOS、Linux 的常规 ACP 回归已在主线 CI 通过，真实模型探针仍为 `not-run`。本地证据见 `testing/runs/m1-m2-main-e403976c/daem-007-codex-windows.log`。[主线 CI](https://github.com/lindongfang/Auriga/actions/runs/47046058736)

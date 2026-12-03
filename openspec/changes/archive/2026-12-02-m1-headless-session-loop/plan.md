@@ -128,5 +128,7 @@ mode: required
 | DAEM-006 | openspec-tester (`c6dbec3f`) | 91fa91c0 | passed (Win11 Release) | `PV7` 串行实测全部 6 项指标大幅优于 Milestone 1 阈值；详细数据存于 `testing/runs/m1-headless-session-loop/` |
 | DAEM-007 | openspec-tester (`c6dbec3f`) | 91fa91c0 | not-run | 本机未配置 `AURIGA_CODEX_ACP_CMD`（`~/.codex/auth.json` 存在）；源码含显式 `panic!` 守卫防假阳性 |
 
-- 未执行项与已知限制：`DAEM-007` 因缺少 `AURIGA_CODEX_ACP_CMD` 未执行（`not-run`）；`#[cfg(unix)]` 原生实现（Unix 短路径权限、`-pgid` 进程组、`/proc` 与 `proc_pidinfo` 资源采样）在 Windows 11 宿主机无法运行（`not-run`），交远端 Linux/macOS CI 核验；本机未安装 `cargo-deny`，`cargo deny check` 为 `not-run`。
+- 合并后在 `main` 提交 `e403976c`，Linux/macOS 的 `PLAT-010`、`PLAT-011`、`PLAT-014`、`DAEM-001`、`DAEM-002`、`DAEM-005` 和 `cargo deny check` 均通过。Windows 真实模型 `DAEM-007` / `ACP-020` 复测通过，确认 ACP v2、严格定序的 `OK`、唯一 `end_turn`、进程树回收与日志脱敏。[主线 CI](https://github.com/lindongfang/Auriga/actions/runs/47046058736)
+- 同一提交的 Windows Release `DAEM-006` 以临时探针和带发送端时间戳的 ACP 测试夹具补跑完整采样。5 轮冷启为 `146.77–163.56 ms`，110 条从 ACP 发出到客户端收到的增量延迟 p95 为 `2.99 ms`。空闲 3 秒后采集的 3 次 RSS 均为 `10842112` 字节（约 `10.34 MiB`），5 秒空闲 CPU 为 `0.00%`。5 轮正常停机并重获 `host.lock` 耗时 `87.13–107.65 ms`，3 轮挂起主/孙进程都在 `518.36–524.75 ms` 内完成停机回收，随后由操作系统进程列表确认退出。全部指标通过，原始样本与机器配置见 `testing/runs/m1-m2-main-e403976c/`。
+- `DAEM-006` 的完整采样与 `SESS-013`、`DAEM-012` 一同接入 Linux/macOS Release CI。PR 提交 `5e5d806a` 三项均通过。Ubuntu/macOS 最慢冷启分别为 `288.52 ms` / `296.08 ms`，单向流式增量 p95 分别为 `0.802 ms` / `1.138 ms`。`DAEM-007` 的 Linux/macOS 真实模型回合仍为 `not-run`。[补验 CI](https://github.com/lindongfang/Auriga/actions/runs/47051532462)
 - 问题关闭依据：R1 Spec/QA（`df3a2e04`）与 Tech/Sec（`70a4bc06`）共 6 项发现已在 `91fa91c0` 全部核销关闭；全新冷启动 `R2`（`f5060ee0`）复审全部产物后给出 `0 findings / clean-pass` 结论。

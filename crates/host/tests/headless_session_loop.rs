@@ -1271,7 +1271,7 @@ async fn start_acp_probe(
     workspace: &Path,
     harness_id: &str,
     prompt: &str,
-) -> Result<InProcessProtocolClient, String> {
+) -> Result<(InProcessProtocolClient, String), String> {
     let mut client = InProcessProtocolClient::try_connect_local_owner(host).await?;
     client
         .try_send_raw(ClientFrame::Command {
@@ -1311,13 +1311,13 @@ async fn start_acp_probe(
         .try_send_raw(ClientFrame::Command {
             request_id: ACP_PROBE_PROMPT_REQUEST.to_owned(),
             command: CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id,
+                session_id: session_id.clone(),
                 text: prompt.to_owned(),
                 attachment_blob_ids: Vec::new(),
             }),
         })
         .await?;
-    Ok(client)
+    Ok((client, session_id))
 }
 
 #[derive(Default)]
@@ -1467,7 +1467,7 @@ async fn daem_007_observation_timeout_reaps_acp_process_tree() {
     let (observation, cleanup) = observe_acp_and_shutdown(&host, async {
         let mut turn = AcpProbeTurn::default();
         let mut client = tokio::time::timeout(Duration::from_secs(5), async {
-            let mut client =
+            let (mut client, _) =
                 start_acp_probe(&host, &workspace, "mock", "[HANG_GRANDCHILD]").await?;
             while !turn.prompt_accepted || turn.assistant_text.is_empty() {
                 turn.receive(&mut client).await?;
@@ -1528,7 +1528,7 @@ async fn daem_007_real_codex_acp_e2e() {
     let (observation, cleanup) = observe_acp_and_shutdown(
         &host,
         tokio::time::timeout(Duration::from_secs(90), async {
-            let mut client = start_acp_probe(&host, &workspace, "codex", PROMPT).await?;
+            let (mut client, _) = start_acp_probe(&host, &workspace, "codex", PROMPT).await?;
             let mut turn = AcpProbeTurn::default();
             turn.observe(&mut client).await?;
             if turn.assistant_text != "OK" {
@@ -1542,5 +1542,142 @@ async fn daem_007_real_codex_acp_e2e() {
     assert!(
         matches!(observation, Ok(Ok(()))) && cleanup.is_ok() && diagnostics.is_ok(),
         "真实 Codex 回合观测：{observation:?}，进程树回收：{cleanup:?}，日志诊断：{diagnostics:?}"
+    );
+}
+
+async fn observe_real_codex_subagent(
+    client: &mut InProcessProtocolClient,
+    root_session_id: &str,
+) -> Result<(), String> {
+    let mut child_id = None;
+    let mut child_text = String::new();
+    let mut root_text = String::new();
+    let (mut accepted, mut completed, mut child_end, mut root_end) = (false, false, false, false);
+    let mut last_seq = 0;
+    loop {
+        match client.recv_frame().await {
+            Some(ServerFrame::CommandResult {
+                request_id,
+                outcome,
+            }) if request_id == ACP_PROBE_PROMPT_REQUEST => {
+                if !matches!(
+                    outcome,
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionPrompt(_)
+                    }
+                ) {
+                    return Err("Codex rejected delegation prompt".to_owned());
+                }
+                accepted = true;
+            }
+            Some(ServerFrame::StreamDelta {
+                subscription_id,
+                frame,
+            }) if subscription_id == ACP_PROBE_SUBSCRIPTION => {
+                let seq = frame.stamp.event_seq().get();
+                if seq <= last_seq {
+                    return Err("Codex tree has non-monotonic event sequence".to_owned());
+                }
+                last_seq = seq;
+                let delta = frame.delta;
+                if let Some(delegation) = delta.delegation {
+                    let id = delegation.subagent_session_id;
+                    if id.trim().is_empty()
+                        || delegation.parent_session_id != root_session_id
+                        || child_id.as_ref().is_some_and(|existing| *existing != id)
+                    {
+                        return Err(
+                            "Codex returned an unexpected parent or child identity".to_owned()
+                        );
+                    }
+                    child_id = Some(id);
+                    completed |= delegation.status == auriga_contract::SubagentStatus::Completed;
+                }
+                let scope = delta.subagent_session_id.as_ref();
+                if scope.is_some() && scope != child_id.as_ref() {
+                    return Err(
+                        "Codex child traffic arrived outside its published scope".to_owned()
+                    );
+                }
+                if delta.approval_card.is_some() || delta.item_key.ends_with(":error") {
+                    return Err(
+                        "Unexpected error or approval in the read-only delegation probe".to_owned(),
+                    );
+                }
+                let (text, ended) = if scope.is_some() {
+                    (&mut child_text, &mut child_end)
+                } else {
+                    (&mut root_text, &mut root_end)
+                };
+                if delta.item_key.ends_with(":turn_end") {
+                    if *ended || !delta.is_complete {
+                        return Err("Invalid Codex terminal event".to_owned());
+                    }
+                    *ended = true;
+                } else if delta.kind == TimelineItemKind::AssistantMessage
+                    && let Some(chunk) = delta.text_delta
+                {
+                    text.push_str(&chunk);
+                }
+            }
+            _ => return Err("Unexpected frame during Codex delegation probe".to_owned()),
+        }
+        if accepted && completed && child_end && root_end {
+            if child_text.contains("CHILD_OK") && root_text.contains("PARENT_OK") {
+                return Ok(());
+            }
+            return Err("Codex root or child model marker missing from its own scope".to_owned());
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "real Codex ACP v2 subagent E2E; requires a configured and authenticated adapter"]
+async fn acp_009_real_codex_subagent_tree() {
+    const PROMPT: &str = "Use the spawn_agent delegation tool to ask one child agent to reply CHILD_OK without using tools or accessing any files. Wait for its response, then reply PARENT_OK. Do not edit files or run shell commands.";
+    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD").expect("configured Codex ACP adapter");
+    let adapter = Path::new(cmd.trim());
+    assert!(adapter.is_absolute() && adapter.is_file());
+    let codex = std::env::var_os("CODEX_PATH").unwrap_or_else(|| "codex".into());
+    let login = Command::new(codex)
+        .args(["login", "status"])
+        .output()
+        .expect("Codex login status");
+    assert!(login.status.success(), "Codex is not logged in");
+
+    let tmp = TempTestDir::new("codex-subagent");
+    let logs = tmp.sub("logs");
+    let workspace = tmp.sub("ws");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let _writer = init_host_logging(
+        RotatingLogConfig::for_dir(&logs),
+        false,
+        Some("info,auriga_host::harness_adapter=debug"),
+    );
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), &logs).expect("paths");
+    let mut config = HeadlessHostConfig::for_paths(paths);
+    config.harness_request_timeout = Duration::from_secs(75);
+    let host = HeadlessHost::start(config).expect("start host");
+    let (observation, cleanup) = observe_acp_and_shutdown(
+        &host,
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let (mut client, root) = start_acp_probe(&host, &workspace, "codex", PROMPT).await?;
+            observe_real_codex_subagent(&mut client, &root).await
+        }),
+    )
+    .await;
+    assert!(
+        matches!(observation, Ok(Ok(()))) && cleanup.is_ok(),
+        "Codex tree: {observation:?}, process cleanup: {cleanup:?}"
+    );
+    assert_dir_zero_secret_occurrences(
+        &logs,
+        &[
+            PROMPT,
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "OPENAI_API_KEY",
+        ],
     );
 }

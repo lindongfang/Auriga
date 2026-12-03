@@ -142,7 +142,7 @@ impl Fixture {
         }
     }
 
-    async fn expect_adjacent_child_activity(&mut self) {
+    async fn expect_adjacent_child_activity(&mut self, delegation_id: &str) {
         let deadline = Instant::now() + WAIT;
         let mut delegation_seq = None;
         let mut approved = false;
@@ -153,7 +153,7 @@ impl Fixture {
             let delta = frame.delta;
             assert!(!terminal(&delta), "unexpected startup terminal: {delta:?}");
             if let Some(delegation) = &delta.delegation {
-                assert_eq!(delegation.delegation_id, "startup-delegation");
+                assert_eq!(delegation.delegation_id, delegation_id);
                 assert_eq!(delegation.subagent_session_id, "startup-child");
                 assert_eq!(delegation.parent_session_id, self.session_id);
                 assert!(delta.subagent_session_id.is_none());
@@ -191,6 +191,31 @@ impl Fixture {
             }
         }
         assert!(approved && saw_child_text, "missing startup child activity");
+    }
+
+    async fn expect_standard_child_terminal(&mut self) {
+        let deadline = Instant::now() + WAIT;
+        let mut completed = false;
+        loop {
+            let delta = self.delta(deadline).await.delta;
+            if let Some(delegation) = delta.delegation {
+                assert_eq!(delegation.delegation_id, "acp-subagent:startup-child");
+                assert_eq!(
+                    delegation.status,
+                    auriga_contract::SubagentStatus::Completed
+                );
+                assert_eq!(delegation.title, "Startup child");
+                completed = true;
+            }
+            if delta.item_key.ends_with(":turn_end") {
+                assert!(
+                    completed,
+                    "child state must be published before its terminal"
+                );
+                assert_eq!(delta.subagent_session_id.as_deref(), Some("startup-child"));
+                break;
+            }
+        }
     }
 
     async fn approve(&mut self, approval_id: &str) {
@@ -602,14 +627,23 @@ async fn acp_int_03_routes_root_permission_adjacent_to_session_new_reply() {
 
 #[tokio::test]
 async fn acp_int_03_routes_delegated_permission_in_the_session_new_batch() {
-    for mode in [
-        "AURIGA_MOCK_ACP_V1_ADJACENT_CHILD",
-        "AURIGA_MOCK_ACP_V2_ADJACENT_CHILD",
+    for (mode, harness_id, delegation_id) in [
+        (
+            "AURIGA_MOCK_ACP_V1_ADJACENT_CHILD",
+            "mock",
+            "startup-delegation",
+        ),
+        (
+            "AURIGA_MOCK_ACP_V2_ADJACENT_CHILD",
+            "codex",
+            "acp-subagent:startup-child",
+        ),
     ] {
-        let mut f = Fixture::open(mode, Duration::from_secs(4)).await;
+        let mut f = Fixture::open_harness(mode, Duration::from_secs(4), harness_id).await;
         f.prompt("delegated-child-activity").await;
-        f.expect_adjacent_child_activity().await;
-        if mode == "AURIGA_MOCK_ACP_V2_ADJACENT_CHILD" {
+        f.expect_adjacent_child_activity(delegation_id).await;
+        if harness_id == "codex" {
+            f.expect_standard_child_terminal().await;
             let turn = f
                 .expect_text(&["assistant-part-1", "assistant-part-2"])
                 .await;
@@ -1004,7 +1038,7 @@ async fn acp_011_v1_fallback_drains_replay_and_delivers_live_child_activity() {
     );
     f.client = client;
     f.prompt("[BURST:3]").await;
-    f.expect_adjacent_child_activity().await;
+    f.expect_adjacent_child_activity("startup-delegation").await;
     let second_end = expect_v1_turn(&mut f, &["b0|", "b1|", "b2|"]).await;
     assert_eq!(second_end.stamp.generation(), first_end.stamp.generation());
     assert_eq!(f.native_id(), native_id);

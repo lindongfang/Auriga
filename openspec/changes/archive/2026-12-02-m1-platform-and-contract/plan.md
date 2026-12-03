@@ -131,5 +131,7 @@ alternative_checks:
 | PROT-006 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `v1_wire_fixture_samples_regress_cleanly` 解析校验 `wire_samples.json` 全量 11 个 `clientFrames` 与 15 个 `serverFrames` 通过 |
 | PROT-007 | 独立 tester (`6cd9d248`) | `df65cf0` | passed | `cargo test -p auriga-contract ts_bindings --locked`（未设更新变量）通过、`npm run check:web` 退出码 `0`（含 4 组 `// @ts-expect-error`、`noEmit: true` 与 8/8 边界检查）及 `dist/` 零测试文件污染核验通过 |
 
-- 未执行项与已知限制：① 当前运行环境为 Windows 11，macOS 与 Linux 原生分支及 `#[cfg(unix)]` 测试用例（含 `PLAT-009` 阻塞超时测试与 `PLAT-007` Unix 组长先退回归测试）本机未编译运行，须待 GitHub Actions `rust-unix`（`ubuntu-latest` / `macos-latest`）CI 实测；② 本机未安装 `cargo-deny` CLI，`PLAT-012` 中 `cargo deny check` 为 `not-run`，须待 CI `checks` 任务执行验证。
+- 归档时的 Windows 11 独立验收未运行 Unix 分支和 `cargo-deny`。合并后在 `main` 提交 `e403976c` 补齐了 `PLAT-001` 的 macOS 云同步排除属性、`PLAT-003`～`PLAT-011` 的 Unix 自动化用例和 `PLAT-012` 的 `cargo deny check`。Linux/macOS Rust 测试与全特性 Clippy 均通过。[主线 CI](https://github.com/lindongfang/Auriga/actions/runs/47046058736)
+- 同一主线提交的 Windows 补验通过 `PLAT-001` 默认目录断言（数据和日志均符合 `%LOCALAPPDATA%\Auriga` 约定）及 `PLAT-010` 深路径命名管道的实际访问控制列表断言（只有当前用户 SID 获得授权，`status` 往返成功）。证据见 `testing/runs/m1-m2-main-e403976c/windows-platform.log`。
+- `PLAT-001` 的新增 Linux 断言通过。Ubuntu CI 在 PR 提交 `5e5d806a` 上调用 `auri doctor --json`，验证两项 XDG 变量分别设置、同时设置及都缺省的四种组合。[补验 CI](https://github.com/lindongfang/Auriga/actions/runs/47051532462)
 - 问题关闭依据：`R1-TS-001`（major）、`R1-TS-002`（minor）、`R1-TS-003`（minor）与 `TEST-001`（minor）均已由提交 `df65cf0` 修复关闭，并经原 R1(`d94cb615`)、独立 `tester`(`6cd9d248`) 与 R2 冷启动(`f4127c2b`, 0 findings) 验证放行。

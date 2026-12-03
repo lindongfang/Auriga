@@ -708,15 +708,19 @@ fn mock_adjacent_child(
     let permission_id = Value::from("startup-child-approval-id");
     let mut frames = Vec::new();
     mock_result(&mut frames, id, result);
-    v2_update(
-        &mut frames,
-        root,
-        &serde_json::json!({
+    let delegation = if v2 {
+        serde_json::json!({
+            "sessionUpdate": "subagent_update", "sessionId": CHILD, "title": "Startup child",
+            "capabilities": {}
+        })
+    } else {
+        serde_json::json!({
             "sessionUpdate": "subagent_delegated", "delegationId": "startup-delegation",
             "subagentSessionId": null, "childSessionId": " startup-child ",
             "parentSessionId": root, "title": "Startup child"
-        }),
-    );
+        })
+    };
+    v2_update(&mut frames, root, &delegation);
     let tool_call =
         serde_json::json!({ "toolCallId": "startup-child-tool", "toolName": "write_file" });
     let mut params = serde_json::json!({
@@ -868,6 +872,11 @@ fn mock_expect_foreign_cancellations(
         "Foreign Child",
         "running",
     );
+    v2_update(
+        stdout,
+        "unowned-parent",
+        &serde_json::json!({ "sessionUpdate": "subagent_update", "sessionId": "child-session" }),
+    );
     let id = Value::from("child-approval-original-id");
     v2_approval(stdout, "child-session", &id, "child-write-tool");
     assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&id));
@@ -875,6 +884,23 @@ fn mock_expect_foreign_cancellations(
     v2_approval(stdout, " ", &blank_id, "blank-session-tool");
     assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&blank_id));
     v2_text(stdout, sid, "child-cancelled-on-wire");
+}
+
+fn emit_standard_child_terminal(stdout: &mut impl Write, sid: &str) {
+    v2_state(stdout, "startup-child", "running", None);
+    v2_state(
+        stdout,
+        "startup-child",
+        "idle",
+        Some(Value::from("end_turn")),
+    );
+    let finished = serde_json::json!({
+        "sessionUpdate": "subagent_update", "sessionId": "startup-child",
+        "state": { "state": "idle", "stopReason": "end_turn" }
+    });
+    v2_update(stdout, sid, &finished);
+    v2_update(stdout, sid, &finished);
+    v2_user(stdout, "startup-child", "", false);
 }
 
 fn handle_v2_prompt(
@@ -927,9 +953,7 @@ fn handle_v2_prompt(
         v2_state(stdout, sid, "running", None);
     }
     if scenario == "delegated-child-activity" {
-        v2_state(stdout, "startup-child", "running", None);
-        v2_state(stdout, "startup-child", "idle", Some(Value::from("error")));
-        v2_user(stdout, "startup-child", "", false);
+        emit_standard_child_terminal(stdout, sid);
     }
     if matches!(scenario, "late-ack" | "foreign-idle") {
         v2_state(

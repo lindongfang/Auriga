@@ -218,11 +218,12 @@ impl HostHarnessAdapter {
         native_root: Arc<OnceLock<NativeSessionRoute>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let mut cfg = self.build_base_launch_config(spec)?;
-        let allow_subagents = spec.harness_id != "codex";
+        let allow_legacy_subagents = spec.harness_id != "codex";
         let established_root = Arc::clone(&native_root);
-        cfg.session_established_observer = Some(Arc::new(move |id, _generation| {
-            established_root
-                .get_or_init(|| NativeSessionRoute::new(id.to_owned(), allow_subagents));
+        cfg.session_established_observer = Some(Arc::new(move |id, generation| {
+            established_root.get_or_init(|| {
+                NativeSessionRoute::new(id.to_owned(), generation, allow_legacy_subagents)
+            });
         }));
         let update_root = native_root.clone();
         cfg.update_observer = Some(Arc::new(move |event| {
@@ -292,29 +293,42 @@ impl HostHarnessAdapter {
     }
 }
 
-type SubagentPublications = Arc<RwLock<BTreeMap<String, watch::Sender<bool>>>>;
+struct SubagentRegistration {
+    standard_parent: Option<String>,
+    published: watch::Sender<bool>,
+}
+
+type SubagentPublications = Arc<RwLock<BTreeMap<String, SubagentRegistration>>>;
 
 #[derive(Clone)]
 struct NativeSessionRoute {
     id: String,
-    subagents: Option<SubagentPublications>,
+    generation: AcpProtocolGeneration,
+    allow_legacy_subagents: bool,
+    subagents: SubagentPublications,
 }
 
 impl NativeSessionRoute {
-    fn new(id: String, allow_subagents: bool) -> Self {
-        let subagents = allow_subagents.then(|| Arc::new(RwLock::new(BTreeMap::new())));
-        Self { id, subagents }
+    fn new(id: String, generation: AcpProtocolGeneration, allow_legacy_subagents: bool) -> Self {
+        Self {
+            id,
+            generation,
+            allow_legacy_subagents,
+            subagents: Arc::new(RwLock::new(BTreeMap::new())),
+        }
     }
 
     fn owns_subagent(&self, id: &str) -> bool {
-        self.subagents
-            .as_ref()
-            .is_some_and(|ids| ids.read().is_ok_and(|ids| ids.contains_key(id)))
+        self.subagents.read().is_ok_and(|ids| ids.contains_key(id))
     }
 
     fn subagent_publication(&self, id: &str) -> Option<watch::Receiver<bool>> {
-        let ids = self.subagents.as_ref()?.read().ok()?;
-        ids.get(id).map(watch::Sender::subscribe)
+        self.subagent_publisher(id)
+            .map(|publisher| publisher.subscribe())
+    }
+
+    fn subagent_publisher(&self, id: &str) -> Option<watch::Sender<bool>> {
+        Some(self.subagents.read().ok()?.get(id)?.published.clone())
     }
 
     fn accepts_delegation(&self, source: &str, parent: &str) -> bool {
@@ -322,23 +336,41 @@ impl NativeSessionRoute {
     }
 
     fn observe_delegation(&self, event: &AcpUpdateEvent) {
-        let Some(ids) = &self.subagents else { return };
         let Ok(update) = serde_json::from_str::<Value>(event.update.get()) else {
             return;
         };
-        if update.get("sessionUpdate").and_then(Value::as_str) != Some("subagent_delegated") {
-            return;
-        }
-        let Some(child) = subagent_id(&update) else {
-            return;
+        let (child, parent, standard) = match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("subagent_update") if self.generation == AcpProtocolGeneration::V2 => (
+                non_empty_trimmed(update.get("sessionId")),
+                event.session_id.as_str(),
+                true,
+            ),
+            Some("subagent_delegated") if self.allow_legacy_subagents => (
+                subagent_id(&update),
+                delegation_parent(&update, &event.session_id),
+                false,
+            ),
+            _ => return,
         };
-        let parent = delegation_parent(&update, &event.session_id);
+        let Some(child) = child else { return };
         if self.accepts_child(&event.session_id, parent, child)
-            && let Ok(mut ids) = ids.write()
+            && let Ok(mut ids) = self.subagents.write()
         {
             ids.entry(child.to_owned())
-                .or_insert_with(|| watch::Sender::new(false));
+                .or_insert_with(|| SubagentRegistration {
+                    standard_parent: standard.then(|| parent.to_owned()),
+                    published: watch::Sender::new(false),
+                });
         }
+    }
+
+    fn owns_standard_child(&self, child: &str, parent: &str) -> bool {
+        self.subagents.read().is_ok_and(|entries| {
+            entries
+                .get(child)
+                .and_then(|entry| entry.standard_parent.as_deref())
+                == Some(parent)
+        })
     }
 
     fn accepts_child(&self, source: &str, parent: &str, child: &str) -> bool {
@@ -665,6 +697,7 @@ fn wrap_opened_session(
         request_timeout,
         submission: Arc::clone(&submission),
         seq_counter: 0,
+        standard_subagents: BTreeMap::new(),
         foreground_active: activity.foreground_active,
     };
     let stop = CancellationToken::new();
@@ -792,7 +825,15 @@ struct AcpSessionPump {
     request_timeout: Duration,
     submission: Arc<Mutex<PromptSubmission>>,
     seq_counter: u64,
+    standard_subagents: BTreeMap<String, StandardSubagent>,
     foreground_active: bool,
+}
+
+type MappedEvents = [Option<HarnessStreamEvent>; 2];
+
+struct StandardSubagent {
+    title: String,
+    status: SubagentStatus,
 }
 
 struct PumpFailure {
@@ -876,22 +917,22 @@ impl AcpSessionPump {
         let events_tx = self.events_tx.clone();
         let mut pending = match first_live_update {
             Some(update) => self.map_update(&update, None)?,
-            None => None,
+            None => [None, None],
         };
         loop {
             tokio::select! {
-                update = self.update_rx.recv(), if pending.is_none() => {
+                update = self.update_rx.recv(), if pending.iter().all(Option::is_none) => {
                     let update = update.ok_or_else(|| self.conn.transport_error())?;
                     pending = self.map_update(&update, None)?;
                 }
-                permit = events_tx.reserve(), if pending.is_some() => {
+                permit = events_tx.reserve(), if pending.iter().any(Option::is_some) => {
                     let Ok(permit) = permit else { return Ok(()); };
-                    if let Some(event) = pending.take() {
+                    if let Some(event) = pending.iter_mut().find_map(Option::take) {
                         self.publish_event(permit, event);
                     }
                 }
                 prompt = prompts.recv() => match prompt {
-                    Some((text, queued)) => self.run_prompt(&text, queued, pending.take()).await?,
+                    Some((text, queued)) => self.run_prompt(&text, queued, std::mem::take(&mut pending)).await?,
                     None => return Ok(()),
                 },
             }
@@ -902,7 +943,7 @@ impl AcpSessionPump {
         &mut self,
         text: &str,
         queued: oneshot::Sender<Result<(), ContractErrorCategory>>,
-        pending: Option<HarnessStreamEvent>,
+        pending: MappedEvents,
     ) -> Result<(), PumpFailure> {
         let preceding = self.take_preceding_updates(pending)?;
         let block =
@@ -971,14 +1012,11 @@ impl AcpSessionPump {
 
     fn take_preceding_updates(
         &mut self,
-        pending: Option<HarnessStreamEvent>,
+        pending: MappedEvents,
     ) -> Result<Vec<HarnessStreamEvent>, AcpDriverError> {
         const MAX_PRE_PROMPT_UPDATES: usize = 512;
-        let mut buffered = Vec::new();
+        let mut buffered: Vec<_> = pending.into_iter().flatten().collect();
         let mut buffered_bytes = 0usize;
-        if let Some(event) = pending {
-            buffered.push(event);
-        }
         // Take only the currently queued updates before acknowledging, without waiting on actor capacity.
         for _ in 0..self.update_rx.len() {
             let update = match self.update_rx.try_recv() {
@@ -988,14 +1026,18 @@ impl AcpSessionPump {
                     return Err(self.conn.transport_error());
                 }
             };
-            if let Some(event) = self.map_update(&update, None)? {
+            let mapped = self.map_update(&update, None)?;
+            let count = mapped.iter().flatten().count();
+            if count != 0 {
                 buffered_bytes = buffered_bytes.saturating_add(update.update.get().len());
-                if buffered_bytes > MAX_ACP_LINE_BYTES || buffered.len() == MAX_PRE_PROMPT_UPDATES {
+                if buffered_bytes > MAX_ACP_LINE_BYTES
+                    || buffered.len() + count > MAX_PRE_PROMPT_UPDATES
+                {
                     return Err(AcpDriverError::InvalidPayload {
                         context: "ACP 提示词前的待交付更新超过上限",
                     });
                 }
-                buffered.push(event);
+                buffered.extend(mapped.into_iter().flatten());
             }
         }
         Ok(buffered)
@@ -1027,11 +1069,7 @@ impl AcpSessionPump {
             HarnessStreamEvent::SubagentDelegated {
                 subagent_session_id,
                 ..
-            } => self
-                .route
-                .subagents
-                .as_ref()
-                .and_then(|ids| ids.read().ok()?.get(subagent_session_id).cloned()),
+            } => self.route.subagent_publisher(subagent_session_id),
             _ => None,
         };
         permit.send(event);
@@ -1054,10 +1092,10 @@ impl AcpSessionPump {
                 .recv()
                 .await
                 .ok_or_else(|| self.conn.transport_error())?;
-            if let Some(event) = self.map_update(&update, None)?
-                && !self.send_event(event).await
-            {
-                return Ok(false);
+            for event in self.map_update(&update, None)?.into_iter().flatten() {
+                if !self.send_event(event).await {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -1119,8 +1157,10 @@ impl AcpSessionPump {
         event: &AcpUpdateEvent,
         turn: Option<&mut V2Turn>,
     ) -> Result<(), AcpDriverError> {
-        if let Some(event) = self.map_update(event, turn)? {
-            let _ = self.send_event(event).await;
+        for event in self.map_update(event, turn)?.into_iter().flatten() {
+            if !self.send_event(event).await {
+                break;
+            }
         }
         Ok(())
     }
@@ -1129,41 +1169,60 @@ impl AcpSessionPump {
         &mut self,
         event: &AcpUpdateEvent,
         turn: Option<&mut V2Turn>,
-    ) -> Result<Option<HarnessStreamEvent>, AcpDriverError> {
+    ) -> Result<MappedEvents, AcpDriverError> {
         let is_root = event.session_id == self.route.id;
-        let scope_sub =
-            if is_root || (self.route.subagents.is_some() && event.session_id.trim().is_empty()) {
-                None
-            } else if self.route.owns_subagent(&event.session_id) {
-                Some(event.session_id.as_str())
-            } else {
-                return Ok(None);
-            };
+        let scope_sub = if is_root
+            || (self.route.allow_legacy_subagents && event.session_id.trim().is_empty())
+        {
+            None
+        } else if self.standard_subagents.contains_key(&event.session_id)
+            || (self.route.allow_legacy_subagents && self.route.owns_subagent(&event.session_id))
+        {
+            Some(event.session_id.as_str())
+        } else {
+            return Ok([None, None]);
+        };
         let update: Value = serde_json::from_str(event.update.get()).map_err(|_| {
             AcpDriverError::InvalidPayload {
                 context: "ACP 会话更新格式无效",
             }
         })?;
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        if kind == Some("subagent_update") && self.route.generation == AcpProtocolGeneration::V2 {
+            return Ok(self.map_standard_subagent(&event.session_id, &update));
+        }
+        let mapped = self.map_scoped_update(event, &update, kind, scope_sub, turn)?;
+        Ok([mapped, None])
+    }
+
+    fn map_scoped_update(
+        &mut self,
+        event: &AcpUpdateEvent,
+        update: &Value,
+        kind: Option<&str>,
+        scope_sub: Option<&str>,
+        turn: Option<&mut V2Turn>,
+    ) -> Result<Option<HarnessStreamEvent>, AcpDriverError> {
+        let is_root = event.session_id == self.route.id;
         match kind {
-            Some("subagent_delegated") if self.route.subagents.is_some() => {
-                let child = subagent_id(&update);
-                let parent = delegation_parent(&update, &event.session_id);
+            Some("subagent_delegated") if self.route.allow_legacy_subagents => {
+                let child = subagent_id(update);
+                let parent = delegation_parent(update, &event.session_id);
                 if child.is_some_and(|child| {
                     !self.route.accepts_child(&event.session_id, parent, child)
                 }) {
                     return Ok(None);
                 }
                 return Ok(Some(translate_subagent_delegated(
-                    &update,
+                    update,
                     child,
                     parent,
                     scope_sub,
                     &mut self.seq_counter,
                 )));
             }
-            Some("subagent_turn_finished") if self.route.subagents.is_some() => {
-                let Some(sub_id) = subagent_id(&update).or(scope_sub) else {
+            Some("subagent_turn_finished") if self.route.allow_legacy_subagents => {
+                let Some(sub_id) = subagent_id(update).or(scope_sub) else {
                     return Ok(None);
                 };
                 if (is_root || event.session_id == sub_id) && self.route.owns_subagent(sub_id) {
@@ -1176,7 +1235,9 @@ impl AcpSessionPump {
                 }
                 return Ok(None);
             }
-            Some("subagent_delegated" | "subagent_turn_finished") => return Ok(None),
+            Some("subagent_delegated" | "subagent_turn_finished" | "subagent_update") => {
+                return Ok(None);
+            }
             Some("state_update")
                 if is_root && self.conn.protocol_generation() == AcpProtocolGeneration::V2 =>
             {
@@ -1206,9 +1267,14 @@ impl AcpSessionPump {
                 }
                 return Ok(None);
             }
+            Some("state_update")
+                if scope_sub.is_some() && self.route.generation == AcpProtocolGeneration::V2 =>
+            {
+                return Ok(None);
+            }
             Some("user_message" | "user_message_chunk") => {
                 if is_root && let Some(turn) = turn {
-                    turn.record_message(&update)?;
+                    turn.record_message(update)?;
                 }
                 return Ok(None);
             }
@@ -1218,11 +1284,70 @@ impl AcpSessionPump {
             _ => {}
         }
         Ok(translate_acp_update(
-            &update,
+            update,
             kind,
             scope_sub,
             &mut self.seq_counter,
         ))
+    }
+
+    fn map_standard_subagent(&mut self, parent: &str, update: &Value) -> MappedEvents {
+        let Some(child) = non_empty_trimmed(update.get("sessionId")) else {
+            return [None, None];
+        };
+        if !self.route.owns_standard_child(child, parent) {
+            return [None, None];
+        }
+        let state = &update["state"];
+        let stop = (state["state"].as_str() == Some("idle"))
+            .then(|| state["stopReason"].as_str().map(v2_stop_reason))
+            .flatten();
+        let status = match (state["state"].as_str(), stop) {
+            (_, Some("end_turn")) => Some(SubagentStatus::Completed),
+            (_, Some("cancelled")) => Some(SubagentStatus::Cancelled),
+            (_, Some("unknown")) => Some(SubagentStatus::Unknown),
+            (_, Some(_)) => Some(SubagentStatus::Failed),
+            (Some("running" | "requires_action"), _) => Some(SubagentStatus::Running),
+            _ => None,
+        };
+        let known = self.standard_subagents.get(child);
+        let title = non_empty_trimmed(update.get("title")).map(redact_sensitive_text);
+        let status = status
+            .or_else(|| known.map(|child| child.status))
+            .unwrap_or(SubagentStatus::Running);
+        let status_changed = known.is_none_or(|child| child.status != status);
+        if !status_changed
+            && title
+                .as_ref()
+                .is_none_or(|title| known.is_some_and(|child| child.title == *title))
+        {
+            return [None, None];
+        }
+        let title = title
+            .or_else(|| known.map(|child| child.title.clone()))
+            .unwrap_or_else(|| "Subagent".to_owned());
+        self.standard_subagents.insert(
+            child.to_owned(),
+            StandardSubagent {
+                title: title.clone(),
+                status,
+            },
+        );
+        let delegation = HarnessStreamEvent::SubagentDelegated {
+            delegation_id: format!("acp-subagent:{child}"),
+            subagent_session_id: child.to_owned(),
+            parent_session_id: parent.to_owned(),
+            parent_tool_call_id: None,
+            title,
+            status,
+        };
+        let terminal = stop.filter(|_| status_changed).map(|stop_reason| {
+            HarnessStreamEvent::SubagentTurnFinished {
+                subagent_session_id: child.to_owned(),
+                stop_reason: stop_reason.to_owned(),
+            }
+        });
+        [Some(delegation), terminal]
     }
 }
 
