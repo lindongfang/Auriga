@@ -34,7 +34,9 @@
 
 第 3 轮独立原生探针的冷握手、热附着分别为 Windows **181.69 / 21.46 ms**、Linux **335.63 / 19.26 ms**、macOS **225.43 / 20.43 ms**。同轮 GUI 补测从预启动守护进程到 `daemon status` 成功，Windows 为 **1,094.00 ms**，Linux 为 **244.14 ms**。这些观测覆盖不同进程和启动路径，现有证据无法确定 GUI 作业自动拉起超时的根因。 [第 1 轮](https://github.com/lindongfang/Auriga/actions/runs/47101332975) · [第 2 轮](https://github.com/lindongfang/Auriga/actions/runs/47102930394) · [第 3 轮](https://github.com/lindongfang/Auriga/actions/runs/47104286899)
 
-第 4 轮在原 1,000 ms 窗口内完成三平台自动拉起，三个 WebView 作业及原生探针均通过。登录环境采集在当轮 Linux 样本中耗时 **323.20 ms**，Windows 样本则主要耗在监听前的双库与节点身份初始化阶段。阶段记录来自通过的样本，先前超时的根因仍未确认。三个 CI 窗口冷启动样本均超过 **1,500 ms**。 [第 4 轮诊断运行](https://github.com/lindongfang/Auriga/actions/runs/47108539615)
+第 4 轮在原 1,000 ms 窗口内完成三平台自动拉起，三个 WebView 作业及原生探针均通过。登录环境采集在当轮 Linux 样本中耗时 **323.20 ms**，Windows 样本则主要耗在监听前的双库与节点身份初始化阶段。三个 CI 窗口冷启动样本均超过 **1,500 ms**。 [第 4 轮诊断运行](https://github.com/lindongfang/Auriga/actions/runs/47108539615)
+
+第 5 轮 Linux 的原生与 GUI 自动拉起均再次超时。守护进程分别在宿主启动后 **5.35 ms** 和 **4.24 ms** 进入登录环境采集，到 1,000 ms 截止前均未完成该阶段，也未开始 Owner 监听。GUI 使用独立预启动复测通过，首次可交互 **26,967.72 ms**。这两份失败报告把阻塞定位到登录环境采集，下一级原因仍需定位。同期 Windows 与 macOS 的原生及窗口探针均通过，仓库常规 PR CI 全部通过。 [第 5 轮实验运行](https://github.com/lindongfang/Auriga/actions/runs/47110597501) · [同期常规 CI](https://github.com/lindongfang/Auriga/actions/runs/47110602679)
 
 三平台原生探针和完成的窗口探针均确认桌面重启前后守护进程 PID、模拟 ACP 子进程 PID、会话代次相同。本机两次桌面进程 PID 为 `37508` 和 `17632`，守护进程 PID 同为 `23012`，断开期间仍有一个活跃会话，第二次附着成功取消原任务。当前证据覆盖模拟任务持续运行，真实 Codex / Pi 联合验收仍属于 M3。 [三平台原生报告](https://github.com/lindongfang/Auriga/actions/runs/47104286899#artifacts)
 
