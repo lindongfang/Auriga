@@ -90,7 +90,29 @@ def codesign_probe(peer, report):
             report[name] = {'exit_code': result.returncode}
 
 
-def exercise(binaries, report, gui):
+def start_probe_daemon(auri, peer, data, env):
+    return subprocess.Popen(
+        [auri, 'daemon', 'start', '--foreground', '--data-dir', data, '--s1-desktop-exe', peer],
+        cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def wait_for_daemon(daemon, auri, data, env):
+    started = time.monotonic()
+    status = [auri, 'daemon', 'status', '--json', '--data-dir', data]
+    while time.monotonic() - started < 6:
+        require(daemon.poll() is None, f'prestarted daemon exited {daemon.returncode}')
+        try:
+            result = subprocess.run(status, cwd=REPO, env=env, timeout=1, capture_output=True)
+        except subprocess.TimeoutExpired:
+            continue
+        if result.returncode == 0:
+            return (time.monotonic() - started) * 1000
+        time.sleep(0.05)
+    raise RuntimeError('prestarted daemon did not become ready')
+
+
+def exercise(binaries, report, gui, prestart):
     auri, mock, peer, other = binaries
     data = Path(tempfile.gettempdir()).resolve() / f'auriga-s1-{secrets.token_hex(8)}'
     data.mkdir(mode=0o700)
@@ -106,6 +128,7 @@ def exercise(binaries, report, gui):
     log = data / 'logs' / 'auriga.log'
     pid_log = data / 'mock-pids.txt'
     attempted = False
+    prestarted = None
     try:
         (data / 'workspace').mkdir()
         (data / 'blobs').mkdir()
@@ -116,6 +139,9 @@ def exercise(binaries, report, gui):
             prepare_webview_blobs(data / 'blobs')
             report['gui_status'] = 'attempted'
         attempted = True
+        if prestart:
+            prestarted = start_probe_daemon(auri, peer, data, env)
+            report['prestart_ready_ms'] = wait_for_daemon(prestarted, auri, data, env)
         cold = report['cold_peer'] = run_json([peer, 'cold'], env)
         old_pids = pid_log.read_text(encoding='utf-8').splitlines()
         require(len(old_pids) == 1, 'expected one ACP fixture process before reattachment')
@@ -125,7 +151,8 @@ def exercise(binaries, report, gui):
         env['AURIGA_S1_SESSION'] = cold['task']['session_id']
         warm = report['warm_peer'] = run_json([peer, 'reattach'], env)
         report['between_peer_processes_including_reattachment_ms'] = (time.perf_counter() - disconnected) * 1000
-        report['same_daemon_pid'] = cold['daemon_pid'] == warm['daemon_pid'] == cold['spawned_daemon_pid']
+        expected_pid = prestarted.pid if prestarted is not None else cold['spawned_daemon_pid']
+        report['same_daemon_pid'] = cold['daemon_pid'] == warm['daemon_pid'] == expected_pid
         report['same_session_generation'] = cold['task']['generation'] == warm['task']['generation']
         report['same_mock_acp_pid'] = old_pids == pid_log.read_text(encoding='utf-8').splitlines()
         report['mock_acp_pid'] = int(old_pids[0])
@@ -146,14 +173,26 @@ def exercise(binaries, report, gui):
             report['gui_status'] = 'completed'
     finally:
         if attempted:
-            stop = subprocess.run([auri, 'daemon', 'stop', '--data-dir', data], cwd=REPO, env=env,
-                                  timeout=15, capture_output=True, text=True, errors='replace')
-            report['daemon_stop_exit_code'] = stop.returncode
-            release = subprocess.run([other, 'wait-stopped'], cwd=REPO, env=env, timeout=8,
-                                     capture_output=True, text=True, errors='replace')
-            report['daemon_lock_released'] = release.returncode == 0
+            try:
+                finish_daemon(auri, other, data, env, report)
+            finally:
+                if prestarted is not None:
+                    try:
+                        prestarted.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        prestarted.kill()
+                        prestarted.wait()
         if not attempted or report.get('daemon_lock_released'):
             cleanup_fixture(data, report)
+
+
+def finish_daemon(auri, other, data, env, report):
+    stop = subprocess.run([auri, 'daemon', 'stop', '--data-dir', data], cwd=REPO, env=env,
+                          timeout=15, capture_output=True, text=True, errors='replace')
+    report['daemon_stop_exit_code'] = stop.returncode
+    release = subprocess.run([other, 'wait-stopped'], cwd=REPO, env=env, timeout=8,
+                             capture_output=True, text=True, errors='replace')
+    report['daemon_lock_released'] = release.returncode == 0
 
 
 def cleanup_fixture(data, report):
@@ -215,6 +254,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--report', required=True, type=Path)
     parser.add_argument('--gui', action='store_true')
+    parser.add_argument('--prestart-daemon', action='store_true')
     args = parser.parse_args()
     report = {
         'schema_version': 1,
@@ -224,11 +264,12 @@ def main():
         'architecture': platform.machine(),
         'profile': 'release',
         'surface': 'tauri_webview' if args.gui else 'native_owner_channel',
+        'daemon_start_mode': 'prestarted' if args.prestart_daemon else 'desktop_autostart',
         'gui_status': 'not_run',
         'status': 'failed',
     }
     try:
-        exercise(build(args.gui), report, args.gui)
+        exercise(build(args.gui), report, args.gui, args.prestart_daemon)
         require(report['daemon_stop_exit_code'] == 0 and report['daemon_lock_released'],
                 'daemon did not confirm shutdown and release its data lock')
         report['status'] = 'passed'

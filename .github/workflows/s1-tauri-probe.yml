@@ -59,12 +59,31 @@ jobs:
         run: |
           . ./testing/ci/windows-owner.ps1
           python spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-windows.json
+          $probeExit = $LASTEXITCODE
+          if ($probeExit -ne 0) {
+            python spikes/s1-tauri-prototype/run-probe.py --gui --prestart-daemon --report target/s1-report/gui-windows-prestarted.json
+            exit $probeExit
+          }
       - name: Probe WebKitGTK under Xvfb
         if: runner.os == 'Linux'
-        run: xvfb-run -a python3 spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-linux.json
+        run: |
+          if xvfb-run -a python3 spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-linux.json; then
+            exit 0
+          else
+            primary=$?
+            xvfb-run -a python3 spikes/s1-tauri-prototype/run-probe.py --gui --prestart-daemon --report target/s1-report/gui-linux-prestarted.json || true
+            exit "$primary"
+          fi
       - name: Probe WKWebView
         if: runner.os == 'macOS'
-        run: python3 spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-macos.json
+        run: |
+          if python3 spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-macos.json; then
+            exit 0
+          else
+            primary=$?
+            python3 spikes/s1-tauri-prototype/run-probe.py --gui --prestart-daemon --report target/s1-report/gui-macos-prestarted.json || true
+            exit "$primary"
+          fi
       - name: Upload WebView evidence
         if: always()
         uses: actions/upload-artifact@v4
