@@ -57,6 +57,8 @@ struct RegistryState {
 pub struct ConnectionRegistry {
     next_id: AtomicU64,
     state: tokio::sync::Mutex<RegistryState>,
+    #[cfg(test)]
+    lagged_sweeps: AtomicUsize,
 }
 
 impl ConnectionRegistry {
@@ -119,6 +121,13 @@ impl ConnectionRegistry {
             .get(client_id)
             .copied()
             .unwrap_or(0)
+    }
+
+    /// 仅测试编译：返回监听任务因 `broadcast::RecvError::Lagged` 触发全量扫除的累计次数。
+    #[cfg(test)]
+    #[must_use]
+    pub fn lagged_sweep_count(&self) -> usize {
+        self.lagged_sweeps.load(Ordering::Acquire)
     }
 
     /// 主动踢出指定设备中认证代际低于 `min_valid_generation` 的全部在线连接。
@@ -216,6 +225,8 @@ impl ConnectionRegistry {
                                     .await;
                             }
                             Err(broadcast::error::RecvError::Lagged(_)) => {
+                                #[cfg(test)]
+                                registry.lagged_sweeps.fetch_add(1, Ordering::AcqRel);
                                 let _ = registry.sweep_revoked_connections(&trust).await;
                             }
                             Err(broadcast::error::RecvError::Closed) => break,

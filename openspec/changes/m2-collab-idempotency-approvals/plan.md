@@ -84,6 +84,8 @@ mode: required
 | R1-TS-M03 | R1 Tech/Sec (`a3b1077e`) | minor | pre-code | 同 `client_id` 并发重连断连清理误删、`ControlPlaneApp` 直接收 `&ConnectionGrant` 与 `trust.rs` `compile_fail` doctest 同步 | pre-code（已更新 `design.md` D2 & D6 及 `plan.md` `WP2`：按 `client_id` 连接归零清理、直接收 `&ConnectionGrant`、同步 doctest） | closed | 原 R1 Tech/Sec (`a3b1077e`) 核验关闭 |
 | R1-QA-03 | R1 Spec/QA (`567deaed`) | minor | pre-code | `tests.md` `SESS-009` 默认容量 `3` 与“第 3 个排队即超限”不对齐 | pre-code（已在 `tests.md` `SESS-009` 显式配置 `max_queued_inputs_per_session: 2`） | closed | 原 R1 Spec/QA (`567deaed`) 核验关闭 |
 | R1-QA-04 | R1 Spec/QA (`567deaed`) | minor | pre-code | `DAEM-008` 补充 `Ephemeral` 不写 `control.db` 持久表断言，且 `WP3` 暴露受控 `open_pre_authorized_channel` 测试入口 | pre-code（已补充至 `tests.md` `DAEM-008`、`design.md` D7 与 `plan.md` `WP3`） | closed | 原 R1 Spec/QA (`567deaed`) 核验关闭 |
+| R1-QA-M2-01 | R1 Spec/QA (`d0f30eb8`) | major | 956a7f0d | `m2_tests.rs` `sess_008` 循环配对新 `dev-flood-{i}` 未触发重复配对广播，未真实溢出 64 槽位触发 `RecvError::Lagged` 与 `sweep_revoked_connections`（测试假阳性） | pending | open | 待修复后交原 R1 Spec/QA (`d0f30eb8`) 核验关闭并转 R2 冷启动收敛审 |
+| R1-QA-M2-02 | R1 Spec/QA (`d0f30eb8`) | minor | 956a7f0d | `m2_tests.rs` `appr_002` 订阅了 `watch-fc` 但未消费校验 `SessionsSummary` 中 `pending_approvals` 最终归零 | pending | open | 待修复后交原 R1 Spec/QA (`d0f30eb8`) 核验关闭 |
 
 ## Verification Results
 

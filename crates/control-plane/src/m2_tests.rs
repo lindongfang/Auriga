@@ -599,6 +599,65 @@ impl TestClient {
         }
         panic!("timeout waiting for ApprovalCard (is_complete={expected_complete})");
     }
+
+    async fn wait_for_session_summary<F>(
+        &mut self,
+        sid: &str,
+        min_revision: u64,
+        mut predicate: F,
+    ) -> (u64, SessionSummary)
+    where
+        F: FnMut(&SessionSummary) -> bool,
+    {
+        let mut keep = VecDeque::with_capacity(self.buffered.len());
+        let mut matched = None;
+        while let Some(frame) = self.buffered.pop_front() {
+            if matched.is_some() {
+                keep.push_back(frame);
+                continue;
+            }
+            if let ServerFrame::WatchUpdate {
+                revision,
+                state: WatchState::SessionsSummary(ref list),
+                ..
+            } = frame
+            {
+                if revision >= min_revision
+                    && let Some(summary) = list.iter().find(|s| s.session_id == sid && predicate(s))
+                {
+                    matched = Some((revision, summary.clone()));
+                }
+            } else {
+                keep.push_back(frame);
+            }
+        }
+        self.buffered = keep;
+        if let Some(found) = matched {
+            return found;
+        }
+
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_secs(2), self.rx.recv()).await
+        {
+            if let ServerFrame::WatchUpdate {
+                revision,
+                state: WatchState::SessionsSummary(ref list),
+                ..
+            } = frame
+            {
+                if revision >= min_revision
+                    && let Some(summary) = list.iter().find(|s| s.session_id == sid && predicate(s))
+                {
+                    return (revision, summary.clone());
+                }
+            } else {
+                self.buffered.push_back(frame);
+            }
+        }
+        panic!(
+            "timeout waiting for WatchUpdate(SessionsSummary) matching sid={sid}, min_revision={min_revision}"
+        );
+    }
 }
 
 fn current_test_unix_ms() -> i64 {
@@ -1084,23 +1143,28 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
         }))
     ));
 
-    // 3. 制造高频广播导致 broadcast Lagged 后再撤销 dev-3，仍能彻底踢出并拦截旧连接。
-    for i in 0..80_usize {
-        let _ = pair_and_admit_remote(&env, &format!("dev-flood-{i}"), PairedDeviceKind::Client);
+    // 3. 制造高频广播导致 broadcast 溢出 Lagged：
+    // 先登记辅助设备 "dev-flood"，随后在同一同步无 .await 代码块内先撤销 "dev-3"，
+    // 再连续 80 次重复配对已有 "dev-flood"（确保发送 > 64 条真实广播挤掉 "dev-3" 撤销事件，
+    // 强制监听任务触发 RecvError::Lagged 并通过 sweep_revoked_connections 踢出 "dev-3"）。
+    let _ = pair_and_admit_remote(&env, "dev-flood", PairedDeviceKind::Client);
+    {
+        let admin = admin_tok.admin_token().unwrap_or_else(|| unreachable!());
+        assert_eq!(env.app.trust().revoke_device(admin, "dev-3"), Ok(true));
+        for _ in 0..80_usize {
+            assert_eq!(
+                env.app.trust().approve_pairing(
+                    admin,
+                    PairedDevice {
+                        device_id: "dev-flood".to_owned(),
+                        kind: PairedDeviceKind::Client,
+                        public_key: vec![1, 2, 3, 4],
+                    },
+                ),
+                Ok(())
+            );
+        }
     }
-    assert_eq!(
-        env.app.trust().revoke_device(
-            admin_tok.admin_token().unwrap_or_else(|| unreachable!()),
-            "dev-3"
-        ),
-        Ok(true)
-    );
-    let _ = d3_tx
-        .send(ClientFrame::Command {
-            request_id: "d3-stale".to_owned(),
-            command: CommandPayload::HostStatus(EmptyCommandParams {}),
-        })
-        .await;
     let mut saw_d3_goodbye = false;
     while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(500), d3_rx.recv()).await
     {
@@ -1115,6 +1179,16 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
         }
     }
     assert!(saw_d3_goodbye, "Lagged 条件下 dev-3 也必须收到 Goodbye");
+    assert!(
+        env.registry.lagged_sweep_count() >= 1,
+        "必须真实触发 broadcast RecvError::Lagged 并执行 sweep_revoked_connections"
+    );
+    let _ = d3_tx
+        .send(ClientFrame::Command {
+            request_id: "d3-stale".to_owned(),
+            command: CommandPayload::HostStatus(EmptyCommandParams {}),
+        })
+        .await;
 
     env.shutdown.cancel();
     env.app.shutdown_sessions().await;
@@ -1668,6 +1742,10 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
             .await;
         let _ = client.recv_cmd_outcome("p-fc").await;
         let _pending = client.wait_for_approval_card(false).await;
+        let (rev_pending, pending_sum) = client
+            .wait_for_session_summary(&sid, 0, |s| s.pending_approvals == 1)
+            .await;
+        assert_eq!(pending_sum.pending_approvals, 1);
 
         match mode {
             "cancel" => {
@@ -1682,11 +1760,25 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                 let _ = client.recv_cmd_outcome("do-cancel").await;
                 let done_card = client.wait_for_approval_card(true).await;
                 assert_eq!(done_card.status, ApprovalCardStatus::Cancelled);
+                let (rev_zero, zero_sum) = client
+                    .wait_for_session_summary(&sid, rev_pending.saturating_add(1), |s| {
+                        s.pending_approvals == 0
+                    })
+                    .await;
+                assert!(rev_zero > rev_pending);
+                assert_eq!(zero_sum.pending_approvals, 0);
             }
             "driver_drop" => {
                 env.harness_probe.drop_events_channel();
                 let done_card = client.wait_for_approval_card(true).await;
                 assert_eq!(done_card.status, ApprovalCardStatus::Cancelled);
+                let (rev_zero, zero_sum) = client
+                    .wait_for_session_summary(&sid, rev_pending.saturating_add(1), |s| {
+                        s.pending_approvals == 0
+                    })
+                    .await;
+                assert!(rev_zero > rev_pending);
+                assert_eq!(zero_sum.pending_approvals, 0);
             }
             "shutdown" => {
                 env.shutdown.cancel();
