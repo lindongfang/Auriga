@@ -24,9 +24,9 @@ use crate::protocol::{
     AcpProtocolGeneration, AcpUpdateEvent, ClientInfo, IncomingRpcError, IncomingRpcMessage,
     InitializeParams, InitializeResult, JSONRPC_METHOD_NOT_FOUND, JsonRpcId, MAX_ACP_LINE_BYTES,
     OutgoingRpcErrorResponse, OutgoingRpcNotification, OutgoingRpcRequest, OutgoingRpcResponse,
-    PromptOutcome, RpcErrorObject, SessionCancelParams, SessionCreated, SessionLoadParams,
-    SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
-    parse_incoming_rpc_line,
+    PromptOutcome, RpcErrorObject, SessionCancelParams, SessionCreated, SessionDeleteParams,
+    SessionDeleteResult, SessionListParams, SessionListResult, SessionLoadParams, SessionNewParams,
+    SessionPromptParams, SessionResumeParams, SessionResumed, parse_incoming_rpc_line,
 };
 use crate::spawner::spawn_managed_process_async;
 
@@ -415,6 +415,30 @@ impl AcpConnection {
         params: &SessionLoadParams,
     ) -> Result<SessionResumed, AcpDriverError> {
         self.call_rpc("session/load", params).await
+    }
+
+    /// 枚举指定工作区下的原生 ACP 会话列表（`session/list`）。
+    ///
+    /// # Errors
+    ///
+    /// 当对端不支持 `session/list`（`-32601`）时精确返回 [`AcpDriverError::CapabilityUnsupported`]。
+    pub async fn session_list(
+        &self,
+        params: &SessionListParams,
+    ) -> Result<SessionListResult, AcpDriverError> {
+        self.call_rpc("session/list", params).await
+    }
+
+    /// 请求删除指定原生 ACP 会话（`session/delete`）。
+    ///
+    /// # Errors
+    ///
+    /// 当对端不支持 `session/delete`（`-32601`）时精确返回 [`AcpDriverError::CapabilityUnsupported`]。
+    pub async fn session_delete(
+        &self,
+        params: &SessionDeleteParams,
+    ) -> Result<SessionDeleteResult, AcpDriverError> {
+        self.call_rpc("session/delete", params).await
     }
 
     /// 向目标会话发送提示词并等待本轮运行终态（流式更新通过 `Receiver<AcpUpdateEvent>` 推送）。

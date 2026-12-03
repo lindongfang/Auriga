@@ -142,6 +142,83 @@
       }
     },
     {
+      "type": "command",
+      "requestId": "req-sess-list",
+      "command": {
+        "action": "session_list",
+        "payload": {
+          "includeArchived": false
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-archive",
+      "command": {
+        "action": "session_archive",
+        "payload": {
+          "sessionId": "sess-01",
+          "archived": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-del",
+      "command": {
+        "action": "session_delete_hard",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ext-list",
+      "command": {
+        "action": "external_sessions_list",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ext-preview",
+      "command": {
+        "action": "external_session_preview",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default",
+          "nativeSessionId": "nat-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ext-prompt",
+      "command": {
+        "action": "external_session_prompt",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex-default",
+          "nativeSessionId": "nat-01",
+          "text": "continue"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-backup-create",
+      "command": {
+        "action": "host_backup_create",
+        "payload": {
+          "outputPath": "D:/tmp/node.aurigabak"
+        }
+      }
+    },
+    {
       "type": "subscribe",
       "subscriptionId": "sub-1",
       "target": {
@@ -356,6 +433,135 @@
                 "hasHistory": true
               }
             ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_list",
+          "data": {
+            "sessions": [
+              {
+                "sessionId": "sess-01",
+                "workspacePath": "D:/Project/Auriga",
+                "harnessId": "codex-default",
+                "title": "M2-3",
+                "generation": "tg1_00000000000000a1_0000000000000001",
+                "isRunning": false,
+                "pendingApprovals": 0,
+                "queuedInputs": 0,
+                "archived": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-archive",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_archive",
+          "data": {
+            "sessionId": "sess-01",
+            "archived": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-del",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_delete_hard",
+          "data": {
+            "sessionId": "sess-01",
+            "deleted": true,
+            "nativeDeleteAttempted": true,
+            "nativeDeleteSucceeded": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ext-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_sessions_list",
+          "data": {
+            "sessions": [
+              {
+                "nativeSessionId": "nat-01",
+                "workspacePath": "D:/Project/Auriga",
+                "harnessId": "codex-default",
+                "title": "External Chat"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ext-preview",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_session_preview",
+          "data": {
+            "nativeSessionId": "nat-01",
+            "items": [
+              {
+                "kind": "assistant_message",
+                "text": "preview",
+                "isComplete": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ext-prompt",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_session_prompt",
+          "data": {
+            "sessionId": "sess-ext",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "runId": "run-1",
+            "newlyRegistered": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-backup-create",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_backup_create",
+          "data": {
+            "outputPath": "D:/tmp/node.aurigabak",
+            "nodeId": "node_01",
+            "identityFingerprint": "fp1234",
+            "controlSchemaVersion": 4,
+            "controlDbSha256": "deadbeef",
+            "byteLen": 8192
           }
         }
       }

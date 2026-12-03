@@ -6,15 +6,19 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
+use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use auriga_contract::{CommandPayload, CommandResponse, EmptyCommandParams};
+use auriga_contract::{
+    CommandPayload, CommandResponse, EmptyCommandParams, HostBackupCreateParams,
+};
 use auriga_host::{
-    CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc,
-    format_cli_version,
+    CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
+    backup::{self, RestoreIdentityMode},
+    execute_local_admin_rpc, execute_local_admin_rpc_detailed, format_cli_version,
     logging::{RotatingLogConfig, init_host_logging},
 };
 use auriga_platform::env::LoginEnvSnapshot;
@@ -26,6 +30,8 @@ use serde::Serialize;
 struct CliOptions {
     data_dir: Option<PathBuf>,
     log_dir: Option<PathBuf>,
+    output: Option<PathBuf>,
+    input: Option<PathBuf>,
     foreground: bool,
     json: bool,
     harness_bins: Vec<String>,
@@ -40,6 +46,9 @@ enum CliAction {
     Status(CliOptions),
     Stop(CliOptions),
     Doctor(CliOptions),
+    BackupCreate(CliOptions),
+    BackupVerify(CliOptions),
+    BackupRestore(CliOptions),
     UnimplementedSubcommand(String),
     InvalidUsage(String),
     UnknownCommand(String),
@@ -81,6 +90,20 @@ where
                 };
                 opts.log_dir = Some(PathBuf::from(val));
             }
+            "--output" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--output 缺少目标路径参数".to_owned());
+                };
+                opts.output = Some(PathBuf::from(val));
+            }
+            "--input" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--input 缺少封包路径参数".to_owned());
+                };
+                opts.input = Some(PathBuf::from(val));
+            }
             "--harness" => {
                 i += 1;
                 let Some(val) = raw.get(i) else {
@@ -116,7 +139,37 @@ fn dispatch_positionals(positionals: &[String], opts: CliOptions) -> CliAction {
                 "daemon 缺少子命令（支持: start | status | stop）".to_owned(),
             ),
         },
-        "device" | "remote" | "backup" => CliAction::UnimplementedSubcommand(first.clone()),
+        "backup" => match positionals.get(1).map(String::as_str) {
+            Some("create") => {
+                if opts.output.is_none() {
+                    return CliAction::InvalidUsage(
+                        "backup create 缺少必填参数 --output <PATH>".to_owned(),
+                    );
+                }
+                CliAction::BackupCreate(opts)
+            }
+            Some("verify") => {
+                if opts.input.is_none() {
+                    return CliAction::InvalidUsage(
+                        "backup verify 缺少必填参数 --input <PATH>".to_owned(),
+                    );
+                }
+                CliAction::BackupVerify(opts)
+            }
+            Some("restore") => {
+                if opts.input.is_none() {
+                    return CliAction::InvalidUsage(
+                        "backup restore 缺少必填参数 --input <PATH>".to_owned(),
+                    );
+                }
+                CliAction::BackupRestore(opts)
+            }
+            Some(other) => CliAction::InvalidUsage(format!("未知 backup 子命令 '{other}'")),
+            None => CliAction::InvalidUsage(
+                "backup 缺少子命令（支持: create | verify | restore）".to_owned(),
+            ),
+        },
+        "device" | "remote" => CliAction::UnimplementedSubcommand(first.clone()),
         other => CliAction::UnknownCommand(other.to_owned()),
     }
 }
@@ -442,6 +495,129 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_backup_create(opts: &CliOptions) -> ExitCode {
+    let Some(output_path) = opts.output.as_ref() else {
+        eprintln!("{CLI_NAME}: 缺少 --output 参数");
+        return ExitCode::from(2);
+    };
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let Ok(endpoint) = LocalOwnerEndpoint::for_data_dir(&paths.data_dir) else {
+        eprintln!("{CLI_NAME}: 无法计算本机通道端点");
+        return ExitCode::from(1);
+    };
+    let out_str = output_path.to_string_lossy().into_owned();
+    let result = match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::HostBackupCreate(HostBackupCreateParams {
+            output_path: out_str,
+        }),
+        Duration::from_secs(15),
+    ) {
+        Ok(CommandResponse::HostBackupCreate(res)) => Ok(res),
+        Ok(other) => Err(format!("收到非预期备份响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => Err(msg),
+        Err(LocalAdminRpcError::Connect(_)) => {
+            backup::create_offline_backup(&paths.data_dir, output_path)
+        }
+    };
+    match result {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(json_text) = serde_json::to_string_pretty(&res) {
+                    println!("{json_text}");
+                }
+            } else {
+                println!(
+                    "backup_created path={} node_id={} schema=v{} sha256={} bytes={}",
+                    res.output_path,
+                    res.node_id,
+                    res.control_schema_version,
+                    res.control_db_sha256,
+                    res.byte_len
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_backup_verify(opts: &CliOptions) -> ExitCode {
+    let Some(input_path) = opts.input.as_ref() else {
+        eprintln!("{CLI_NAME}: 缺少 --input 参数");
+        return ExitCode::from(2);
+    };
+    match backup::verify_backup(input_path) {
+        Ok(verified) => {
+            if opts.json {
+                if let Ok(json_text) = serde_json::to_string_pretty(&verified.manifest) {
+                    println!("{json_text}");
+                }
+            } else {
+                println!(
+                    "backup_verified node_id={} schema=v{} excludes_transcript={} payload_bytes={}",
+                    verified.manifest.node_id,
+                    verified.manifest.control_schema_version,
+                    verified.manifest.excludes_transcript_db,
+                    verified.payload_byte_len
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_backup_restore(opts: &CliOptions) -> ExitCode {
+    let Some(input_path) = opts.input.as_ref() else {
+        eprintln!("{CLI_NAME}: 缺少 --input 参数");
+        return ExitCode::from(2);
+    };
+    let is_tty = std::io::stdin().is_terminal();
+    if !is_tty {
+        eprintln!(
+            "{CLI_NAME}: 安全拒启：auri backup restore 必须在交互式终端（TTY）运行并由本人键入 RESTORE 确认"
+        );
+        return ExitCode::from(1);
+    }
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    match backup::restore_backup(&paths.data_dir, input_path, is_tty) {
+        Ok(outcome) => {
+            let mode_str = match outcome.mode {
+                RestoreIdentityMode::SameMachinePreserved => "same_machine_preserved",
+                RestoreIdentityMode::CrossMachineRotated => "cross_machine_rotated",
+            };
+            println!(
+                "backup_restored mode={mode_str} node_id={} paired_devices={}",
+                outcome.node_id, outcome.paired_devices_count
+            );
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn help_text() -> String {
     format!(
         "{version}\n\
@@ -453,12 +629,14 @@ fn help_text() -> String {
            status    通过本机 Owner 通道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
            stop      请求运行中宿主按确定性五步顺序收敛子进程组与双轨存储后退出\n  \
            doctor    离线/在线本机环境与 Harness 可执行探测摘要（支持 --json）\n  \
+           backup    control.db 一致性备份与恢复校验：create --output <P> | verify --input <P> | restore --input <P>\n  \
            device    本机配对管理（后续里程碑实现）\n  \
-           remote    远程网关启停管理（后续里程碑实现）\n  \
-           backup    control.db 一致性备份与恢复校验（后续里程碑实现）\n\n\
+           remote    远程网关启停管理（后续里程碑实现）\n\n\
          选项:\n  \
            --data-dir <PATH>  指定宿主数据目录\n  \
            --log-dir <PATH>   指定宿主轮转日志目录\n  \
+           --output <PATH>    配合 backup create 指定导出备份封包路径\n  \
+           --input <PATH>     配合 backup verify / restore 指定备份封包路径\n  \
            --harness <BIN>    配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
            --foreground       配合 daemon start 在前台阻塞运行\n  \
            --json             以结构化 JSON 格式输出诊断或状态\n  \
@@ -486,6 +664,9 @@ fn main() -> ExitCode {
         CliAction::Status(ref opts) => run_status(opts),
         CliAction::Stop(ref opts) => run_stop(opts),
         CliAction::Doctor(ref opts) => run_doctor(opts),
+        CliAction::BackupCreate(ref opts) => run_backup_create(opts),
+        CliAction::BackupVerify(ref opts) => run_backup_verify(opts),
+        CliAction::BackupRestore(ref opts) => run_backup_restore(opts),
         CliAction::InvalidUsage(msg) => {
             eprintln!("{CLI_NAME}: {msg}（使用 '{CLI_NAME} --help' 查看用法）");
             ExitCode::from(2)
@@ -534,6 +715,27 @@ mod tests {
         ));
         assert!(matches!(parse_args(["status"]), CliAction::Status(_)));
         assert!(matches!(parse_args(["stop"]), CliAction::Stop(_)));
+        assert!(matches!(
+            parse_args(["backup", "create", "--output", "out.bak"]),
+            CliAction::BackupCreate(opts) if opts.output == Some(PathBuf::from("out.bak"))
+        ));
+        assert!(matches!(
+            parse_args(["backup", "verify", "--input", "in.bak"]),
+            CliAction::BackupVerify(opts) if opts.input == Some(PathBuf::from("in.bak"))
+        ));
+        assert!(matches!(
+            parse_args(["backup", "restore", "--input", "in.bak"]),
+            CliAction::BackupRestore(opts) if opts.input == Some(PathBuf::from("in.bak"))
+        ));
+        assert!(matches!(parse_args(["backup"]), CliAction::InvalidUsage(_)));
+        assert_eq!(
+            parse_args(["backup", "restore", "--input", "in.bak", "--yes"]),
+            CliAction::UnknownFlag("--yes".to_owned())
+        );
+        assert_eq!(
+            parse_args(["backup", "restore", "--input", "in.bak", "--force"]),
+            CliAction::UnknownFlag("--force".to_owned())
+        );
     }
 
     #[test]
@@ -541,7 +743,7 @@ mod tests {
         for cmd in ["session", "prompt", "approve"] {
             assert_eq!(parse_args([cmd]), CliAction::UnknownCommand(cmd.to_owned()));
         }
-        for cmd in ["device", "remote", "backup"] {
+        for cmd in ["device", "remote"] {
             assert_eq!(
                 parse_args([cmd]),
                 CliAction::UnimplementedSubcommand(cmd.to_owned())

@@ -84,6 +84,8 @@ pub struct TranscriptWatermark {
     pub last_event_seq: u64,
     /// 当前代际内是否发生过队列丢弃或写盘失败导致的写入缺口。
     pub has_write_gap: bool,
+    /// 当前代际根主会话下次恢复应续接的轮次起始索引（无根条目时为 `0`）。
+    pub next_turn_index: u32,
 }
 
 /// 展示快照库恢复依据读取结果。
@@ -468,10 +470,23 @@ impl TranscriptStore {
                 };
                 let seq = u64::try_from(seq_i64).unwrap_or(0);
                 let mem_gap = mem_gap_gen.as_deref() == Some(gen_str.as_str());
+                let next_turn_i64: i64 = conn
+                    .query_row(
+                        "SELECT COALESCE(MAX(turn_index) + 1, 0)
+                         FROM transcript_events
+                         WHERE root_session_id = ?1
+                           AND generation = ?2
+                           AND subagent_session_id = ''",
+                        params![root_session_id, &gen_str],
+                        |r| r.get(0),
+                    )
+                    .map_err(|err| map_open_or_corrupt("查询根会话下一轮次索引", err))?;
+                let next_turn_index = u32::try_from(next_turn_i64).unwrap_or(u32::MAX);
                 Some(TranscriptWatermark {
                     generation: gen_val,
                     last_event_seq: seq,
                     has_write_gap: db_gap_i64 != 0 || mem_gap,
+                    next_turn_index,
                 })
             }
             None => mem_gap_gen
@@ -481,6 +496,7 @@ impl TranscriptStore {
                     generation: gen_val,
                     last_event_seq: 0,
                     has_write_gap: true,
+                    next_turn_index: 0,
                 }),
         };
 

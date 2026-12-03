@@ -26,6 +26,7 @@ use auriga_control_plane::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
 };
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
+use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
 use auriga_control_plane::ports::harness::HarnessPort;
 use auriga_control_plane::ports::snapshot::{
     SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
@@ -36,6 +37,7 @@ use auriga_platform::ipc::{
     LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream, LocalPeerIdentity, current_os_user_id,
 };
 use auriga_platform::lock::DirectoryLock;
+use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::random::generate_host_boot_id;
 use auriga_transcript::{TranscriptStore, TranscriptStoreConfig};
@@ -44,6 +46,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+use crate::backup::{HostBackupService, load_or_init_node_anchor};
 use crate::blob_adapter::HostBlobLeaseAdapter;
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
 use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
@@ -68,6 +71,8 @@ pub struct HeadlessHostConfig {
     pub bind_local_ipc: bool,
     /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
     pub ephemeral_blob_purge_interval: Duration,
+    /// 测试可控的空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
+    pub idle_reclaim_override: Option<Duration>,
 }
 
 impl HeadlessHostConfig {
@@ -82,6 +87,7 @@ impl HeadlessHostConfig {
             harness_request_timeout: Duration::from_secs(30),
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
+            idle_reclaim_override: None,
         }
     }
 }
@@ -182,6 +188,14 @@ impl HeadlessHost {
             &config.paths.control_db,
             ControlStoreConfig::default(),
         )?);
+        let anchor =
+            load_or_init_node_anchor(&config.paths.data_dir).map_err(HostStartError::Runtime)?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0_i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let identity = control_store
+            .get_or_init_node_identity(&config.node_id, &anchor.fingerprint, now_ms)
+            .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
 
         let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
             open_transcript_adapters(&config.paths);
@@ -190,54 +204,41 @@ impl HeadlessHost {
             |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
         );
 
-        let host_boot_id = generate_host_boot_id()?;
-        let raw_uid = current_os_user_id()?;
-        let owner_uid = OsUserId::new(raw_uid)
-            .ok_or_else(|| HostStartError::Runtime("当前操作系统用户标识为空".to_owned()))?;
-        let trust = Arc::new(TrustGate::new(host_boot_id, owner_uid, verifier));
-
+        let trust = init_trust_gate(verifier)?;
         let process_registry = ManagedProcessRegistry::new();
-        let login_env = capture_login_shell_env(Duration::from_secs(3))
-            .unwrap_or_else(|_| LoginEnvSnapshot::from_filtered_map(std::env::vars().collect()));
-        let env_path_count = login_env.path_entries().len();
-        let harness_adapter = Arc::new(HostHarnessAdapter::with_env_and_timeout(
-            Arc::clone(&process_registry),
+        let (harness_adapter, env_path_count) = build_harness_adapter(
+            &process_registry,
             config.harness_registry,
-            login_env,
             config.harness_request_timeout,
-        ));
-
-        let app_cfg = build_app_config(config.node_id, config.policy, env_path_count);
-        let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
-        let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
-        let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter.clone();
-        let harness_port: Arc<dyn HarnessPort> = harness_adapter.clone();
-        let blob_port: Arc<dyn BlobLeasePort> = blob_lease_adapter.clone();
-        let app = Arc::new(
-            ControlPlaneApp::with_blob_lease(
-                app_cfg,
-                Arc::clone(&trust),
-                control_store.clone(),
-                rec_port,
-                sink_port,
-                harness_port,
-                blob_port,
-            )
-            .with_snapshot_reader(read_port),
         );
-        let registry = ConnectionRegistry::new();
-        let shutdown_token = CancellationToken::new();
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let conn_threads = Arc::new(Mutex::new(Vec::new()));
 
-        let invalidation_task =
-            registry.spawn_invalidation_listener(Arc::clone(&trust), shutdown_token.child_token());
-        let purge_task = spawn_ephemeral_blob_purge_task(
-            Arc::clone(&blob_lease_adapter),
-            config.ephemeral_blob_purge_interval,
-            shutdown_token.child_token(),
+        let assembled = assemble_control_plane_runtime(
+            HostRuntimeAssemblyInputs {
+                data_dir: &config.paths.data_dir,
+                node_id: &identity.node_id,
+                policy: config.policy,
+                idle_reclaim_override: config.idle_reclaim_override,
+                purge_interval: config.ephemeral_blob_purge_interval,
+                env_path_count,
+            },
+            Arc::clone(&control_store),
+            Arc::clone(&trust),
+            (
+                recovery_adapter,
+                snapshot_read_adapter,
+                snapshot_write_adapter.clone(),
+            ),
+            (
+                Arc::clone(&harness_adapter),
+                Arc::clone(&blob_lease_adapter),
+            ),
         );
-        let bg_tasks = Mutex::new(vec![invalidation_task, purge_task]);
+        let app = assembled.app;
+        let registry = assembled.registry;
+        let shutdown_token = assembled.shutdown_token;
+        let stop_flag = assembled.stop_flag;
+        let conn_threads = assembled.conn_threads;
+        let bg_tasks = assembled.bg_tasks;
 
         let accept_thread = if config.bind_local_ipc {
             Some(spawn_ipc_accept_thread(
@@ -592,13 +593,135 @@ fn spawn_ipc_connection(
     }
 }
 
+fn init_trust_gate(
+    verifier: Box<dyn DeviceSignatureVerifier>,
+) -> Result<Arc<TrustGate>, HostStartError> {
+    let host_boot_id = generate_host_boot_id()?;
+    let raw_uid = current_os_user_id()?;
+    let owner_uid = OsUserId::new(raw_uid)
+        .ok_or_else(|| HostStartError::Runtime("当前操作系统用户标识为空".to_owned()))?;
+    Ok(Arc::new(TrustGate::new(host_boot_id, owner_uid, verifier)))
+}
+
+fn build_harness_adapter(
+    process_registry: &Arc<ManagedProcessRegistry>,
+    harness_registry: HarnessRegistryConfig,
+    harness_request_timeout: Duration,
+) -> (Arc<HostHarnessAdapter>, usize) {
+    let login_env = capture_login_shell_env(Duration::from_secs(3))
+        .unwrap_or_else(|_| LoginEnvSnapshot::from_filtered_map(std::env::vars().collect()));
+    let env_path_count = login_env.path_entries().len();
+    let adapter = Arc::new(HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(process_registry),
+        harness_registry,
+        login_env,
+        harness_request_timeout,
+    ));
+    (adapter, env_path_count)
+}
+
+#[derive(Clone, Copy)]
+struct HostRuntimeAssemblyInputs<'a> {
+    data_dir: &'a std::path::Path,
+    node_id: &'a str,
+    policy: SessionResourcePolicy,
+    idle_reclaim_override: Option<Duration>,
+    purge_interval: Duration,
+    env_path_count: usize,
+}
+
+struct AssembledControlPlane {
+    app: Arc<ControlPlaneApp>,
+    registry: Arc<ConnectionRegistry>,
+    shutdown_token: CancellationToken,
+    stop_flag: Arc<AtomicBool>,
+    conn_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+fn assemble_control_plane_runtime(
+    inputs: HostRuntimeAssemblyInputs<'_>,
+    control_store: Arc<SqliteControlStore>,
+    trust: Arc<TrustGate>,
+    snapshot_adapters: (
+        Arc<HostSnapshotRecoveryAdapter>,
+        Arc<HostSnapshotReadAdapter>,
+        Arc<HostSnapshotWriteAdapter>,
+    ),
+    io_adapters: (Arc<HostHarnessAdapter>, Arc<HostBlobLeaseAdapter>),
+) -> AssembledControlPlane {
+    let (recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) = snapshot_adapters;
+    let (harness_adapter, blob_lease_adapter) = io_adapters;
+    let backup_port: Arc<dyn HostBackupPort> = Arc::new(HostBackupService::new(
+        inputs.data_dir.to_path_buf(),
+        Arc::clone(&control_store),
+    ));
+    let app_cfg = build_app_config(
+        inputs.node_id.to_owned(),
+        inputs.policy,
+        inputs.idle_reclaim_override,
+        backup_port,
+        inputs.env_path_count,
+    );
+    let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
+    let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
+    let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter;
+    let harness_port: Arc<dyn HarnessPort> = harness_adapter;
+    let registry = ConnectionRegistry::new();
+    let shutdown_token = CancellationToken::new();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let conn_threads = Arc::new(Mutex::new(Vec::new()));
+    let invalidation_task =
+        registry.spawn_invalidation_listener(Arc::clone(&trust), shutdown_token.child_token());
+    let purge_task = spawn_ephemeral_blob_purge_task(
+        Arc::clone(&blob_lease_adapter),
+        inputs.purge_interval,
+        shutdown_token.child_token(),
+    );
+    let blob_port: Arc<dyn BlobLeasePort> = blob_lease_adapter;
+    let app = Arc::new(
+        ControlPlaneApp::with_blob_lease(
+            app_cfg,
+            trust,
+            control_store,
+            rec_port,
+            sink_port,
+            harness_port,
+            blob_port,
+        )
+        .with_snapshot_reader(read_port),
+    );
+    let bg_tasks = Mutex::new(vec![invalidation_task, purge_task]);
+    AssembledControlPlane {
+        app,
+        registry,
+        shutdown_token,
+        stop_flag,
+        conn_threads,
+        bg_tasks,
+    }
+}
+
 fn build_app_config(
     node_id: String,
     policy: SessionResourcePolicy,
+    idle_reclaim_override: Option<Duration>,
+    host_backup_port: Arc<dyn HostBackupPort>,
     env_path_count: usize,
 ) -> AppConfig {
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
+    app_cfg.idle_reclaim_override = idle_reclaim_override;
+    app_cfg.host_backup_port = host_backup_port;
+    app_cfg.workspace_canonicalizer = Arc::new(|raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        canonicalize_workspace_path(std::path::Path::new(trimmed))
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|_| ContractErrorCategory::InvalidRequest)
+    });
     let path_count_u32 = u32::try_from(env_path_count).unwrap_or(u32::MAX);
     app_cfg.doctor_probe = Arc::new(move || HostDoctorSummary {
         os: std::env::consts::OS.to_owned(),
@@ -807,16 +930,37 @@ fn write_contract_frame<T: serde::Serialize>(
 ///
 /// # Errors
 ///
-/// 连接端点失败、握手拒绝、编解码失败或命令被对端拒绝时返回可读错误说明。
-pub fn execute_local_admin_rpc(
+/// 本机 `LocalAdminCli` RPC 细粒度错误分类（区分连接端点不可达与在线宿主业务拒绝）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocalAdminRpcError {
+    /// 目标本机通道无在线宿主在监听（可判定当前离线）。
+    Connect(String),
+    /// 已连上宿主但协议交互或指令执行失败。
+    Command(String),
+}
+
+impl fmt::Display for LocalAdminRpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connect(msg) | Self::Command(msg) => f.write_str(msg),
+        }
+    }
+}
+
+/// 经本机 Owner 通道以 `LocalAdminCli` 身份执行单次管理命令并返回细粒度错误分类。
+///
+/// # Errors
+///
+/// 区分端点不可达（`Connect`）与已建立通道后的拒绝/报错（`Command`）。
+pub fn execute_local_admin_rpc_detailed(
     endpoint: &LocalOwnerEndpoint,
     command: auriga_contract::CommandPayload,
     timeout: Duration,
-) -> Result<auriga_contract::CommandResponse, String> {
+) -> Result<auriga_contract::CommandResponse, LocalAdminRpcError> {
     use auriga_contract::{ClientKind, CommandOutcome, HelloFrame};
 
     let mut stream = LocalOwnerStream::connect(endpoint)
-        .map_err(|err| format!("连接本机宿主通道失败：{err}"))?;
+        .map_err(|err| LocalAdminRpcError::Connect(format!("连接本机宿主通道失败：{err}")))?;
 
     write_contract_frame(
         &mut stream,
@@ -825,11 +969,14 @@ pub fn execute_local_admin_rpc(
             device_assertion: None,
         },
     )
-    .map_err(|err| format!("发送握手帧失败：{err}"))?;
+    .map_err(|err| LocalAdminRpcError::Command(format!("发送握手帧失败：{err}")))?;
 
-    let welcome: ServerFrame = read_frame_bounded(&mut stream, timeout)?;
+    let welcome: ServerFrame =
+        read_frame_bounded(&mut stream, timeout).map_err(LocalAdminRpcError::Command)?;
     if !matches!(welcome, ServerFrame::Welcome { .. }) {
-        return Err(format!("本机宿主拒绝管理连接：{welcome:?}"));
+        return Err(LocalAdminRpcError::Command(format!(
+            "本机宿主拒绝管理连接：{welcome:?}"
+        )));
     }
 
     let req_id = format!(
@@ -845,15 +992,18 @@ pub fn execute_local_admin_rpc(
             command,
         },
     )
-    .map_err(|err| format!("发送管理指令失败：{err}"))?;
+    .map_err(|err| LocalAdminRpcError::Command(format!("发送管理指令失败：{err}")))?;
 
     let deadline = Instant::now() + timeout;
     loop {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
-            return Err("等待宿主返回指令结果超时".to_owned());
+            return Err(LocalAdminRpcError::Command(
+                "等待宿主返回指令结果超时".to_owned(),
+            ));
         }
-        let frame: ServerFrame = read_frame_bounded(&mut stream, rem)?;
+        let frame: ServerFrame =
+            read_frame_bounded(&mut stream, rem).map_err(LocalAdminRpcError::Command)?;
         match frame {
             ServerFrame::CommandResult {
                 request_id: got_id,
@@ -861,15 +1011,32 @@ pub fn execute_local_admin_rpc(
             } if got_id == req_id => match outcome {
                 CommandOutcome::Ok { response } => return Ok(response),
                 CommandOutcome::Err { category, message } => {
-                    return Err(format!("宿主拒绝指令 ({category:?}): {message}"));
+                    return Err(LocalAdminRpcError::Command(format!(
+                        "宿主拒绝指令 ({category:?}): {message}"
+                    )));
                 }
             },
             ServerFrame::Goodbye { reason } => {
-                return Err(format!("连接在收到结果前被宿主关闭 ({reason:?})"));
+                return Err(LocalAdminRpcError::Command(format!(
+                    "连接在收到结果前被宿主关闭 ({reason:?})"
+                )));
             }
             _ => {}
         }
     }
+}
+
+/// 经本机 Owner 通道以 `LocalAdminCli` 身份执行单次管理命令（供 `auri status` / `auri stop` / 集成测试使用）。
+///
+/// # Errors
+///
+/// 连接端点失败、握手拒绝、编解码失败或命令被对端拒绝时返回可读错误说明。
+pub fn execute_local_admin_rpc(
+    endpoint: &LocalOwnerEndpoint,
+    command: auriga_contract::CommandPayload,
+    timeout: Duration,
+) -> Result<auriga_contract::CommandResponse, String> {
+    execute_local_admin_rpc_detailed(endpoint, command, timeout).map_err(|err| err.to_string())
 }
 
 fn read_frame_bounded(

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use auriga_harness_driver::{
     AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
     AcpProtocolGeneration, MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome,
-    SessionCancelParams, SessionLoadParams, SessionNewParams, SessionPromptParams,
-    SessionResumeParams, connect_acp,
+    SessionCancelParams, SessionDeleteParams, SessionListParams, SessionLoadParams,
+    SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
 };
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde_json::Value;
@@ -62,6 +62,10 @@ fn main() {
         (
             "ACP-008_pi_acp_compat_delegation_isolation_and_non_acp_reap",
             test_acp_008_pi_acp_compat_and_non_acp_reap,
+        ),
+        (
+            "ACP-010_session_list_delete_raw_extensions_and_32601",
+            test_acp_010_session_list_delete_and_unsupported,
         ),
     ];
 
@@ -228,6 +232,16 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
             "session/prompt" => {
                 mock_handle_prompt(mode, &msg, &active_session, id.as_ref(), reader, stdout);
             }
+            "session/list" => {
+                if !mock_handle_session_list(mode, &msg, id.as_ref(), stdout) {
+                    return;
+                }
+            }
+            "session/delete" => {
+                if !mock_handle_session_delete(mode, &msg, id.as_ref(), stdout) {
+                    return;
+                }
+            }
             _ => {
                 if let Some(id) = id {
                     let resp = serde_json::json!({
@@ -241,6 +255,78 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
             }
         }
     }
+}
+
+fn mock_handle_session_list(
+    mode: &str,
+    msg: &Value,
+    id: Option<&Value>,
+    stdout: &mut impl Write,
+) -> bool {
+    if mode == "ext_list_delete_ok"
+        && let Some(id) = id
+    {
+        let cursor = msg["params"]["cursor"].as_str();
+        let resp_raw = if cursor == Some("page-2") {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"sessions":[{{"sessionId":"nat-2","cwd":"{}","title":"Second","updatedAt":"2026-12-03T02:00:00Z"}}],"x_vendor_list":{{"tag":7}},"x_big_int":900719925474099312345}}}}"#,
+                msg["params"]["cwd"].as_str().unwrap_or("")
+            )
+        } else {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"sessions":[{{"sessionId":"nat-1","cwd":"{}","title":"First","updatedAt":"2026-12-03T01:00:00Z","x_item_tag":42}}],"nextCursor":"page-2","x_vendor_list":{{"tag":7}},"x_big_int":900719925474099312345}}}}"#,
+                msg["params"]["cwd"].as_str().unwrap_or("")
+            )
+        };
+        let _ = writeln!(stdout, "{resp_raw}");
+        let _ = stdout.flush();
+    } else if mode == "hang_list_delete" {
+        std::thread::sleep(Duration::from_secs(10));
+        return false;
+    } else if let Some(id) = id {
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": "session/list not supported" }
+        });
+        let _ = writeln!(stdout, "{resp}");
+        let _ = stdout.flush();
+    }
+    true
+}
+
+fn mock_handle_session_delete(
+    mode: &str,
+    msg: &Value,
+    id: Option<&Value>,
+    stdout: &mut impl Write,
+) -> bool {
+    if mode == "ext_list_delete_ok"
+        && let Some(id) = id
+    {
+        let sid = msg["params"]["sessionId"].as_str().unwrap_or("");
+        let resp_raw = if sid == "nat-omit-deleted" {
+            format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"x_delete_tag":"ok"}}}}"#)
+        } else {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"deleted":true,"x_delete_big":900719925474099312345}}}}"#
+            )
+        };
+        let _ = writeln!(stdout, "{resp_raw}");
+        let _ = stdout.flush();
+    } else if mode == "hang_list_delete" {
+        std::thread::sleep(Duration::from_secs(10));
+        return false;
+    } else if let Some(id) = id {
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": "session/delete not supported" }
+        });
+        let _ = writeln!(stdout, "{resp}");
+        let _ = stdout.flush();
+    }
+    true
 }
 
 fn mock_handle_initialize(
@@ -1305,4 +1391,149 @@ fn test_acp_008_pi_acp_compat_and_non_acp_reap() {
         );
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_acp_010_list_and_delete(
+    rt: &tokio::runtime::Runtime,
+    registry: &Arc<ManagedProcessRegistry>,
+) {
+    let (conn_ok, _rx_ok) = rt
+        .block_on(connect_acp(
+            Arc::clone(registry),
+            AcpLaunchConfig::new(mock_spec("ext_list_delete_ok", None)),
+        ))
+        .unwrap_or_else(|e| panic!("ext_list_delete_ok 建连失败：{e}"));
+    let pid_ok = conn_ok.pid().unwrap_or(0);
+    assert!(pid_ok > 0);
+
+    let page1 = rt
+        .block_on(conn_ok.session_list(&SessionListParams {
+            cwd: "/workspace/demo".to_owned(),
+            cursor: None,
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("session/list 第一页失败：{e}"));
+    assert_eq!(page1.sessions.len(), 1);
+    assert_eq!(page1.sessions[0].session_id, "nat-1");
+    assert_eq!(page1.next_cursor.as_deref(), Some("page-2"));
+    assert_eq!(
+        page1.extra.get("x_big_int").map(|v| v.get()),
+        Some("900719925474099312345")
+    );
+    assert_eq!(
+        page1.extra.get("x_vendor_list").map(|v| v.get()),
+        Some(r#"{"tag":7}"#)
+    );
+
+    let page2 = rt
+        .block_on(conn_ok.session_list(&SessionListParams {
+            cwd: "/workspace/demo".to_owned(),
+            cursor: page1.next_cursor,
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("session/list 第二页失败：{e}"));
+    assert_eq!(page2.sessions.len(), 1);
+    assert_eq!(page2.sessions[0].session_id, "nat-2");
+    assert!(page2.next_cursor.is_none());
+
+    let del_yes = rt
+        .block_on(conn_ok.session_delete(&SessionDeleteParams {
+            session_id: "nat-1".to_owned(),
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("session/delete 失败：{e}"));
+    assert_eq!(del_yes.deleted, Some(true));
+    assert_eq!(
+        del_yes.extra.get("x_delete_big").map(|v| v.get()),
+        Some("900719925474099312345")
+    );
+
+    let del_omit = rt
+        .block_on(conn_ok.session_delete(&SessionDeleteParams {
+            session_id: "nat-omit-deleted".to_owned(),
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("session/delete 省略 deleted 应兼容：{e}"));
+    assert_eq!(del_omit.deleted, None);
+    assert_eq!(
+        del_omit.extra.get("x_delete_tag").map(|v| v.get()),
+        Some(r#""ok""#)
+    );
+
+    rt.block_on(conn_ok.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(!is_os_pid_alive(pid_ok));
+}
+
+fn verify_acp_010_unsupported_and_timeout(
+    rt: &tokio::runtime::Runtime,
+    registry: &Arc<ManagedProcessRegistry>,
+) {
+    let (conn_unsup, _rx_unsup) = rt
+        .block_on(connect_acp(
+            Arc::clone(registry),
+            AcpLaunchConfig::new(mock_spec("v2_agent_info", None)),
+        ))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let pid_unsup = conn_unsup.pid().unwrap_or(0);
+    let list_err = rt
+        .block_on(conn_unsup.session_list(&SessionListParams {
+            cwd: "/workspace/demo".to_owned(),
+            cursor: None,
+            extra: BTreeMap::new(),
+        }))
+        .err()
+        .unwrap_or_else(|| panic!("-32601 session/list 必须报错"));
+    assert!(matches!(
+        list_err,
+        AcpDriverError::CapabilityUnsupported { .. }
+    ));
+    let del_err = rt
+        .block_on(conn_unsup.session_delete(&SessionDeleteParams {
+            session_id: "nat-1".to_owned(),
+            extra: BTreeMap::new(),
+        }))
+        .err()
+        .unwrap_or_else(|| panic!("-32601 session/delete 必须报错"));
+    assert!(matches!(
+        del_err,
+        AcpDriverError::CapabilityUnsupported { .. }
+    ));
+    rt.block_on(conn_unsup.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(!is_os_pid_alive(pid_unsup));
+
+    let mut hang_cfg = AcpLaunchConfig::new(mock_spec("hang_list_delete", None));
+    hang_cfg.request_timeout = Duration::from_millis(150);
+    let (conn_hang, _rx_hang) = rt
+        .block_on(connect_acp(Arc::clone(registry), hang_cfg))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let pid_hang = conn_hang.pid().unwrap_or(0);
+    let timeout_err = rt
+        .block_on(conn_hang.session_list(&SessionListParams {
+            cwd: "/workspace/demo".to_owned(),
+            cursor: None,
+            extra: BTreeMap::new(),
+        }))
+        .err()
+        .unwrap_or_else(|| panic!("挂起必须超时"));
+    assert!(matches!(
+        timeout_err,
+        AcpDriverError::Timeout {
+            operation: "session/list"
+        }
+    ));
+    rt.block_on(conn_hang.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(!is_os_pid_alive(pid_hang));
+}
+
+fn test_acp_010_session_list_delete_and_unsupported() {
+    let rt = build_rt();
+    let registry = ManagedProcessRegistry::new();
+    verify_acp_010_list_and_delete(&rt, &registry);
+    verify_acp_010_unsupported_and_timeout(&rt, &registry);
 }

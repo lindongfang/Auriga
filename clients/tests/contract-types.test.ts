@@ -8,10 +8,17 @@ import type {
   ApprovalCardPayload,
   ApprovalDecidedResult,
   EmptyCommandAck,
+  ExternalSessionPreviewResult,
+  ExternalSessionPromptResult,
+  ExternalSessionsListResult,
+  HostBackupCreatedResult,
   HostStatusSnapshot,
   PermissionOptionWire,
+  SessionArchivedResult,
   SessionCreatedResult,
+  SessionDeletedResult,
   SessionHistoryPageResult,
+  SessionListResult,
   SessionSubagentsListResult,
   SessionSummary,
   SessionTransportPort,
@@ -89,16 +96,79 @@ export async function verifyStrongCommandAndWatchTypes(
       sessionId: created.sessionId,
     },
   );
+  const sessList: SessionListResult = await port.sendCommand("req-sess-list", "session_list", {
+    includeArchived: false,
+  });
+  const sessArchived: SessionArchivedResult = await port.sendCommand(
+    "req-sess-arch",
+    "session_archive",
+    {
+      sessionId: created.sessionId,
+      archived: true,
+    },
+  );
+  const sessDeleted: SessionDeletedResult = await port.sendCommand(
+    "req-sess-del",
+    "session_delete_hard",
+    {
+      sessionId: created.sessionId,
+    },
+  );
+  const extList: ExternalSessionsListResult = await port.sendCommand(
+    "req-ext-list",
+    "external_sessions_list",
+    {
+      workspacePath: "/repo",
+      harnessId: "codex",
+      cursor: "cur-1",
+    },
+  );
+  const extPreview: ExternalSessionPreviewResult = await port.sendCommand(
+    "req-ext-prev",
+    "external_session_preview",
+    {
+      workspacePath: "/repo",
+      harnessId: "codex",
+      nativeSessionId: "nat-1",
+    },
+  );
+  const extPrompt: ExternalSessionPromptResult = await port.sendCommand(
+    "req-ext-prompt",
+    "external_session_prompt",
+    {
+      workspacePath: "/repo",
+      harnessId: "codex",
+      nativeSessionId: "nat-1",
+      title: null,
+      text: "continue",
+      attachmentBlobIds: [],
+    },
+  );
+  const backupCreated: HostBackupCreatedResult = await port.sendCommand(
+    "req-backup",
+    "host_backup_create",
+    {
+      outputPath: "/tmp/node.aurigabak",
+    },
+  );
   const firstEntry: SubagentIndexEntry | undefined = subagentsList.subagents[0];
   const entryStatus: SubagentStatus | undefined = firstEntry?.status;
   const firstHistItem: TimelineHistoryItem | undefined = histPageMinimal.items[0];
   const histDelegation: SubagentDelegationPayload | null | undefined = firstHistItem?.delegation;
   const watermarkSeq: number = histPageFull.persistedWatermarkSeq;
+  const isFirstSessArchived: boolean | undefined = sessList.sessions[0]?.archived;
   void hostStatus;
   void canceled;
   void decided;
   void decidedCancelled;
   void blobReleased;
+  void sessArchived;
+  void sessDeleted;
+  void extList;
+  void extPreview;
+  void extPrompt;
+  void backupCreated;
+  void isFirstSessArchived;
   void entryStatus;
   void histDelegation;
   void watermarkSeq;
@@ -113,7 +183,9 @@ export async function verifyStrongCommandAndWatchTypes(
   const stopSessionsWatch = port.subscribeWatch("sessions_summary", (frame) => {
     const items: ReadonlyArray<SessionSummary> = frame.state;
     const queued: number | undefined = items[0]?.queuedInputs;
+    const archFlag: boolean | undefined = items[0]?.archived;
     void queued;
+    void archFlag;
   });
   const stopTimeline = port.subscribeStream<TimelineDelta>(created.sessionId, {
     onFrame: (frame) => {
@@ -181,4 +253,18 @@ export async function verifyStrongCommandAndWatchTypes(
     { sessionId: created.sessionId },
   );
   void wrongSubRes;
+
+  // 负向断言 7：新增 M2-3 指令参数类型与响应类型错配必须在编译期报错。
+  await port.sendCommand("req-bad-archive", "session_archive", {
+    sessionId: created.sessionId,
+    // @ts-expect-error session_archive 必须提供 boolean archived，不能传字符串
+    archived: "true",
+  });
+  // @ts-expect-error host_backup_create 响应为 HostBackupCreatedResult，不能赋值给 SessionDeletedResult
+  const wrongBackupRes: SessionDeletedResult = await port.sendCommand(
+    "req-bad-backup-res",
+    "host_backup_create",
+    { outputPath: "/tmp/out.bak" },
+  );
+  void wrongBackupRes;
 }

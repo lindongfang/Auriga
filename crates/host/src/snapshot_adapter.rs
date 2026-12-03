@@ -73,9 +73,17 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
 
         let watermark = snap.watermark.map(|wm| {
             if wm.has_write_gap {
-                SnapshotWatermark::with_write_gap(wm.generation, wm.last_event_seq)
+                SnapshotWatermark::with_write_gap_and_next_turn(
+                    wm.generation,
+                    wm.last_event_seq,
+                    wm.next_turn_index,
+                )
             } else {
-                SnapshotWatermark::continuous(wm.generation, wm.last_event_seq)
+                SnapshotWatermark::continuous_with_next_turn(
+                    wm.generation,
+                    wm.last_event_seq,
+                    wm.next_turn_index,
+                )
             }
         });
 
@@ -279,6 +287,7 @@ enum SnapshotWriteCmd {
     AppendDelta(Box<TranscriptDeltaEntry>),
     FlushClean(String),
     FlushKeepDirty(String, SyncSender<()>),
+    DeleteSessionHard(String, SyncSender<Result<(), ContractErrorCategory>>),
     DrainAndShutdown(SyncSender<()>),
 }
 
@@ -465,6 +474,32 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
             let _ = ack_rx.recv();
         }
     }
+
+    fn delete_session_hard(&self, root_session_id: &str) -> Result<(), ContractErrorCategory> {
+        let Some(shared) = &self.queue else {
+            return Ok(());
+        };
+        let (lock, cv) = &**shared;
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        let pushed = if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            state.ops.push_back(SnapshotWriteCmd::DeleteSessionHard(
+                root_session_id.to_owned(),
+                ack_tx,
+            ));
+            cv.notify_one();
+            true
+        } else {
+            false
+        };
+        if !pushed {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        ack_rx
+            .recv()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
 }
 
 fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
@@ -504,6 +539,12 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
             SnapshotWriteCmd::FlushKeepDirty(sid, ack) => {
                 let _ = store.flush_pending_keep_dirty(&sid);
                 let _ = ack.send(());
+            }
+            SnapshotWriteCmd::DeleteSessionHard(sid, ack) => {
+                let res = store
+                    .delete_session_hard(&sid)
+                    .map_err(|err| map_transcript_read_error(&err));
+                let _ = ack.send(res);
             }
             SnapshotWriteCmd::DrainAndShutdown(ack) => {
                 let _ = ack.send(());

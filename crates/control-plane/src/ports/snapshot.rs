@@ -27,26 +27,49 @@ pub struct SnapshotWatermark {
     generation: TimelineGeneration,
     last_event_seq: u64,
     has_write_gap: bool,
+    next_turn_index: u32,
 }
 
 impl SnapshotWatermark {
-    /// 构造无缺口的已落盘事件水位。
+    /// 构造无缺口的已落盘事件水位（默认 `next_turn_index = 0`）。
     #[must_use]
     pub const fn continuous(generation: TimelineGeneration, last_event_seq: u64) -> Self {
+        Self::continuous_with_next_turn(generation, last_event_seq, 0)
+    }
+
+    /// 构造无缺口的已落盘事件水位，并携带干净恢复时应续接的下一轮次起始索引。
+    #[must_use]
+    pub const fn continuous_with_next_turn(
+        generation: TimelineGeneration,
+        last_event_seq: u64,
+        next_turn_index: u32,
+    ) -> Self {
         Self {
             generation,
             last_event_seq,
             has_write_gap: false,
+            next_turn_index,
         }
     }
 
     /// 构造标记存在持久化写入缺口的水位（实时流未受阻，但快照丢失部分增量，下次恢复须换代）。
     #[must_use]
     pub const fn with_write_gap(generation: TimelineGeneration, last_event_seq: u64) -> Self {
+        Self::with_write_gap_and_next_turn(generation, last_event_seq, 0)
+    }
+
+    /// 构造带下一轮次起始索引的写入缺口水位。
+    #[must_use]
+    pub const fn with_write_gap_and_next_turn(
+        generation: TimelineGeneration,
+        last_event_seq: u64,
+        next_turn_index: u32,
+    ) -> Self {
         Self {
             generation,
             last_event_seq,
             has_write_gap: true,
+            next_turn_index,
         }
     }
 
@@ -66,6 +89,12 @@ impl SnapshotWatermark {
     #[must_use]
     pub const fn has_write_gap(&self) -> bool {
         self.has_write_gap
+    }
+
+    /// 返回当前代际根主会话下次恢复时应续接的轮次起始索引。
+    #[must_use]
+    pub const fn next_turn_index(&self) -> u32 {
+        self.next_turn_index
     }
 }
 
@@ -116,6 +145,15 @@ pub trait SnapshotWriteSink: Send + Sync {
 
     /// 排空待写合并缓冲区但**保留** `active_dirty_sessions` 脏标记（用于运行中 `StreamLagged` 恢复查库前对齐）。
     fn flush_pending_keep_dirty(&self, _root_session_id: &str) {}
+
+    /// 排空目标会话前序异步写请求后，彻底硬删除其展示快照明细、子表记录与关联磁盘 `Blob` 并触发增量空间回收。
+    ///
+    /// # Errors
+    ///
+    /// 标识非法或删除失败时返回对应 [`ContractErrorCategory`]。
+    fn delete_session_hard(&self, _root_session_id: &str) -> Result<(), ContractErrorCategory> {
+        Ok(())
+    }
 }
 
 /// 展示快照库零进程只读历史分页与子 Agent 侧表查询端口（由 `auriga-host` 实现注入）。

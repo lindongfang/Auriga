@@ -13,10 +13,11 @@ mod spawner;
 pub use connection::{AcpConnection, AcpLaunchConfig, PermissionCallback, connect_acp};
 pub use error::AcpDriverError;
 pub use protocol::{
-    AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
-    AcpProtocolGeneration, AcpUpdateEvent, AgentInfo, ClientInfo, InitializeParams,
-    InitializeResult, JsonRpcId, MAX_ACP_LINE_BYTES, PermissionDecisionOutcome, PromptOutcome,
-    SessionCancelParams, SessionCreated, SessionLoadParams, SessionNewParams, SessionPromptParams,
+    AcpListedSession, AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams,
+    AcpPermissionRequest, AcpProtocolGeneration, AcpUpdateEvent, AgentInfo, ClientInfo,
+    InitializeParams, InitializeResult, JsonRpcId, MAX_ACP_LINE_BYTES, PermissionDecisionOutcome,
+    PromptOutcome, SessionCancelParams, SessionCreated, SessionDeleteParams, SessionDeleteResult,
+    SessionListParams, SessionListResult, SessionLoadParams, SessionNewParams, SessionPromptParams,
     SessionResumeParams, SessionResumed, clone_extra_map,
 };
 

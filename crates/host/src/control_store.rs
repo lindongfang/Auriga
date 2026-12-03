@@ -16,15 +16,17 @@ use std::time::{Duration, SystemTime};
 
 use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::control_store::{
-    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
-    ControlStoreError, PersistentIdempotencyEntry, PersistentIdempotencyLookup, SessionRecord,
-    StoreReadiness, WorkspaceRecord, validate_approval_audit_record,
-    validate_persistent_idempotency_entry, validate_session_record, validate_workspace_record,
+    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlBackupMetadata,
+    ControlStore, ControlStoreError, NodeIdentityRecord, PairedDeviceRecord,
+    PersistentIdempotencyEntry, PersistentIdempotencyLookup, SessionRecord, StoreReadiness,
+    WorkspaceRecord, validate_approval_audit_record, validate_persistent_idempotency_entry,
+    validate_session_record, validate_workspace_record,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
+use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 4;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -58,7 +60,33 @@ const MIGRATION_V2_TO_V3_SQL: &str = "
 ALTER TABLE approval_audit ADD COLUMN subagent_session_id TEXT;
 ";
 
-/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3`）。
+/// `v3 -> v4` 增量只前进迁移 SQL（新增节点权威身份单例表、已配对设备表及外部原生会话部分唯一索引）。
+const MIGRATION_V3_TO_V4_SQL: &str = "
+CREATE TABLE IF NOT EXISTS node_identity (
+  singleton            INTEGER PRIMARY KEY CHECK (singleton = 1),
+  node_id              TEXT NOT NULL,
+  identity_fingerprint TEXT NOT NULL,
+  created_at_ms        INTEGER NOT NULL,
+  rotated_at_ms        INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS paired_devices (
+  device_id        TEXT PRIMARY KEY,
+  role             TEXT NOT NULL,
+  public_key_b64   TEXT NOT NULL,
+  auth_generation  INTEGER NOT NULL,
+  revoked          INTEGER NOT NULL DEFAULT 0,
+  push_target_id   TEXT,
+  record_signature TEXT,
+  updated_at_ms    INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_ws_harness_native
+  ON sessions (workspace_id, harness_id, native_session_id)
+  WHERE native_session_id IS NOT NULL;
+";
+
+/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4`）。
 pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 2,
@@ -67,6 +95,10 @@ pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 3,
         sql: MIGRATION_V2_TO_V3_SQL,
+    },
+    MigrationStep {
+        target_version: 4,
+        sql: MIGRATION_V3_TO_V4_SQL,
     },
 ];
 
@@ -216,6 +248,45 @@ enum ControlDbRequest {
     ListApprovalAudits {
         session_id: String,
         reply: mpsc::SyncSender<Result<Vec<ApprovalAuditRecord>, ControlStoreError>>,
+    },
+    SetSessionArchived {
+        session_id: String,
+        archived: bool,
+        updated_at_ms: i64,
+        reply: mpsc::SyncSender<Result<SessionRecord, ControlStoreError>>,
+    },
+    DeleteSessionHard {
+        session_id: String,
+        reply: mpsc::SyncSender<Result<bool, ControlStoreError>>,
+    },
+    FindSessionByNativeId {
+        workspace_id: String,
+        harness_id: String,
+        native_session_id: String,
+        reply: mpsc::SyncSender<Result<Option<SessionRecord>, ControlStoreError>>,
+    },
+    GetOrInitNodeIdentity {
+        default_node_id: String,
+        default_fingerprint: String,
+        now_ms: i64,
+        reply: mpsc::SyncSender<Result<NodeIdentityRecord, ControlStoreError>>,
+    },
+    RotateNodeIdentityAndClearPairedDevices {
+        new_node_id: String,
+        new_fingerprint: String,
+        now_ms: i64,
+        reply: mpsc::SyncSender<Result<NodeIdentityRecord, ControlStoreError>>,
+    },
+    UpsertPairedDeviceRecord {
+        record: PairedDeviceRecord,
+        reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
+    },
+    ListPairedDeviceRecords {
+        reply: mpsc::SyncSender<Result<Vec<PairedDeviceRecord>, ControlStoreError>>,
+    },
+    BackupOnlineToPath {
+        dest_sqlite_path: PathBuf,
+        reply: mpsc::SyncSender<Result<ControlBackupMetadata, ControlStoreError>>,
     },
     Shutdown {
         reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
@@ -544,6 +615,136 @@ impl ControlStore for SqliteControlStore {
         let session_id = session_id.to_owned();
         self.send_req(|reply| ControlDbRequest::ListApprovalAudits { session_id, reply })
     }
+
+    fn set_session_archived(
+        &self,
+        session_id: &str,
+        archived: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        let session_id = session_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::SetSessionArchived {
+            session_id,
+            archived,
+            updated_at_ms,
+            reply,
+        })
+    }
+
+    fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        let session_id = session_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::DeleteSessionHard { session_id, reply })
+    }
+
+    fn find_session_by_native_id(
+        &self,
+        workspace_id: &str,
+        harness_id: &str,
+        native_session_id: &str,
+    ) -> Result<Option<SessionRecord>, ControlStoreError> {
+        if workspace_id.trim().is_empty()
+            || harness_id.trim().is_empty()
+            || native_session_id.trim().is_empty()
+        {
+            return Err(ControlStoreError::InvalidInput(
+                "workspace_id / harness_id / native_session_id 不能为空".to_owned(),
+            ));
+        }
+        let workspace_id = workspace_id.to_owned();
+        let harness_id = harness_id.to_owned();
+        let native_session_id = native_session_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::FindSessionByNativeId {
+            workspace_id,
+            harness_id,
+            native_session_id,
+            reply,
+        })
+    }
+
+    fn get_or_init_node_identity(
+        &self,
+        default_node_id: &str,
+        default_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError> {
+        if default_node_id.trim().is_empty() || default_fingerprint.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "node_id 与 identity_fingerprint 不能为空".to_owned(),
+            ));
+        }
+        let default_node_id = default_node_id.to_owned();
+        let default_fingerprint = default_fingerprint.to_owned();
+        self.send_req(|reply| ControlDbRequest::GetOrInitNodeIdentity {
+            default_node_id,
+            default_fingerprint,
+            now_ms,
+            reply,
+        })
+    }
+
+    fn rotate_node_identity_and_clear_paired_devices(
+        &self,
+        new_node_id: &str,
+        new_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError> {
+        if new_node_id.trim().is_empty() || new_fingerprint.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "new_node_id 与 new_fingerprint 不能为空".to_owned(),
+            ));
+        }
+        let new_node_id = new_node_id.to_owned();
+        let new_fingerprint = new_fingerprint.to_owned();
+        self.send_req(
+            |reply| ControlDbRequest::RotateNodeIdentityAndClearPairedDevices {
+                new_node_id,
+                new_fingerprint,
+                now_ms,
+                reply,
+            },
+        )
+    }
+
+    fn upsert_paired_device_record(
+        &self,
+        record: PairedDeviceRecord,
+    ) -> Result<(), ControlStoreError> {
+        if record.device_id.trim().is_empty()
+            || record.role.trim().is_empty()
+            || record.public_key_b64.trim().is_empty()
+        {
+            return Err(ControlStoreError::InvalidInput(
+                "device_id / role / public_key_b64 不能为空".to_owned(),
+            ));
+        }
+        self.send_req(|reply| ControlDbRequest::UpsertPairedDeviceRecord { record, reply })
+    }
+
+    fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
+        self.send_req(|reply| ControlDbRequest::ListPairedDeviceRecords { reply })
+    }
+
+    fn backup_online_to_path(
+        &self,
+        dest_sqlite_path: &Path,
+    ) -> Result<ControlBackupMetadata, ControlStoreError> {
+        validate_backup_dest_against_live_db(&self.db_path, dest_sqlite_path)?;
+        let dest_sqlite_path = dest_sqlite_path.to_path_buf();
+        self.send_req(|reply| ControlDbRequest::BackupOnlineToPath {
+            dest_sqlite_path,
+            reply,
+        })
+    }
 }
 
 fn check_newer_schema_read_only(
@@ -639,7 +840,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v3_schema(&mut conn)?;
+        init_v4_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -654,7 +855,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v3_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v4_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -677,6 +878,10 @@ fn init_v3_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
 
          CREATE INDEX IF NOT EXISTS idx_sessions_workspace
            ON sessions (workspace_id, updated_at_ms DESC);
+
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_ws_harness_native
+           ON sessions (workspace_id, harness_id, native_session_id)
+           WHERE native_session_id IS NOT NULL;
 
          CREATE TABLE IF NOT EXISTS command_idempotency (
            client_id     TEXT NOT NULL,
@@ -703,7 +908,26 @@ fn init_v3_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
            UNIQUE (session_id, approval_id)
          );
 
-         PRAGMA user_version = 3;",
+         CREATE TABLE IF NOT EXISTS node_identity (
+           singleton            INTEGER PRIMARY KEY CHECK (singleton = 1),
+           node_id              TEXT NOT NULL,
+           identity_fingerprint TEXT NOT NULL,
+           created_at_ms        INTEGER NOT NULL,
+           rotated_at_ms        INTEGER
+         );
+
+         CREATE TABLE IF NOT EXISTS paired_devices (
+           device_id        TEXT PRIMARY KEY,
+           role             TEXT NOT NULL,
+           public_key_b64   TEXT NOT NULL,
+           auth_generation  INTEGER NOT NULL,
+           revoked          INTEGER NOT NULL DEFAULT 0,
+           push_target_id   TEXT,
+           record_signature TEXT,
+           updated_at_ms    INTEGER NOT NULL
+         );
+
+         PRAGMA user_version = 4;",
     )
     .map_err(|err| map_open_error(&err))?;
     tx.commit().map_err(|err| map_open_error(&err))?;
@@ -952,6 +1176,80 @@ fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
         ControlDbRequest::ListApprovalAudits { session_id, reply } => {
             let _ = reply.send(exec_list_approval_audits(conn, &session_id));
         }
+        other => return handle_m2_3_db_request(conn, other),
+    }
+    false
+}
+
+fn handle_m2_3_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
+    match req {
+        ControlDbRequest::SetSessionArchived {
+            session_id,
+            archived,
+            updated_at_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_set_session_archived(
+                conn,
+                &session_id,
+                archived,
+                updated_at_ms,
+            ));
+        }
+        ControlDbRequest::DeleteSessionHard { session_id, reply } => {
+            let _ = reply.send(exec_delete_session_hard(conn, &session_id));
+        }
+        ControlDbRequest::FindSessionByNativeId {
+            workspace_id,
+            harness_id,
+            native_session_id,
+            reply,
+        } => {
+            let _ = reply.send(exec_find_session_by_native_id(
+                conn,
+                &workspace_id,
+                &harness_id,
+                &native_session_id,
+            ));
+        }
+        ControlDbRequest::GetOrInitNodeIdentity {
+            default_node_id,
+            default_fingerprint,
+            now_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_get_or_init_node_identity(
+                conn,
+                &default_node_id,
+                &default_fingerprint,
+                now_ms,
+            ));
+        }
+        ControlDbRequest::RotateNodeIdentityAndClearPairedDevices {
+            new_node_id,
+            new_fingerprint,
+            now_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_rotate_node_identity_and_clear_paired_devices(
+                conn,
+                &new_node_id,
+                &new_fingerprint,
+                now_ms,
+            ));
+        }
+        ControlDbRequest::UpsertPairedDeviceRecord { record, reply } => {
+            let _ = reply.send(exec_upsert_paired_device_record(conn, &record));
+        }
+        ControlDbRequest::ListPairedDeviceRecords { reply } => {
+            let _ = reply.send(exec_list_paired_device_records(conn));
+        }
+        ControlDbRequest::BackupOnlineToPath {
+            dest_sqlite_path,
+            reply,
+        } => {
+            let _ = reply.send(exec_backup_online_to_path(conn, &dest_sqlite_path));
+        }
         _ => {}
     }
     false
@@ -1077,7 +1375,7 @@ fn exec_create_session(
             record.updated_at_ms,
         ],
     )
-    .map_err(|e| map_unavailable(&e))?;
+    .map_err(|e| map_constraint_or_unavailable(&e, "会话记录或原生绑定冲突"))?;
     tx.commit().map_err(|e| map_unavailable(&e))?;
     Ok(record.clone())
 }
@@ -1157,7 +1455,7 @@ fn update_session_field<P: rusqlite::Params>(
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
     let affected = tx
         .execute(sql, update_params)
-        .map_err(|e| map_unavailable(&e))?;
+        .map_err(|e| map_constraint_or_unavailable(&e, "更新会话字段违反唯一约束"))?;
     if affected == 0 {
         return Err(ControlStoreError::NotFound(format!(
             "session_id={session_id} 不存在"
@@ -1443,6 +1741,536 @@ fn map_approval_audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalA
     })
 }
 
+fn map_constraint_or_unavailable(err: &rusqlite::Error, context: &str) -> ControlStoreError {
+    if let rusqlite::Error::SqliteFailure(inner, _) = err
+        && inner.code == rusqlite::ErrorCode::ConstraintViolation
+    {
+        return ControlStoreError::AlreadyExists(format!("{context}：{err}"));
+    }
+    ControlStoreError::Unavailable(err.to_string())
+}
+
 fn map_unavailable(err: &rusqlite::Error) -> ControlStoreError {
     ControlStoreError::Unavailable(err.to_string())
+}
+
+fn validate_backup_dest_against_live_db(
+    live_db_path: &Path,
+    dest_path: &Path,
+) -> Result<(), ControlStoreError> {
+    let raw = dest_path.as_os_str();
+    if raw.is_empty() || dest_path.to_string_lossy().trim().is_empty() {
+        return Err(ControlStoreError::InvalidInput(
+            "备份导出目标路径不能为空".to_owned(),
+        ));
+    }
+    let live_parent = live_db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_live_dir =
+        std::fs::canonicalize(live_parent).unwrap_or_else(|_| live_parent.to_path_buf());
+    let dest_parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_dest_dir =
+        std::fs::canonicalize(dest_parent).unwrap_or_else(|_| dest_parent.to_path_buf());
+    let protected = [
+        "control.db",
+        "control.db-wal",
+        "control.db-shm",
+        "transcript.db",
+        "transcript.db-wal",
+        "transcript.db-shm",
+        "host.lock",
+        "node_key.anchor",
+    ];
+    if canon_live_dir == canon_dest_dir
+        && let Some(name) = dest_path.file_name().and_then(|n| n.to_str())
+        && protected.iter().any(|p| p.eq_ignore_ascii_case(name))
+    {
+        return Err(ControlStoreError::InvalidInput(
+            "禁止将备份文件写入正在运行的宿主数据核心文件".to_owned(),
+        ));
+    }
+    if let (Ok(c_live), Ok(c_dest)) = (
+        std::fs::canonicalize(live_db_path),
+        std::fs::canonicalize(dest_path),
+    ) && c_live == c_dest
+    {
+        return Err(ControlStoreError::InvalidInput(
+            "目标路径指向当前运行期 control.db，禁止自覆写".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn exec_set_session_archived(
+    conn: &mut Connection,
+    session_id: &str,
+    archived: bool,
+    updated_at_ms: i64,
+) -> Result<SessionRecord, ControlStoreError> {
+    update_session_field(
+        conn,
+        "UPDATE sessions SET archived = ?1, updated_at_ms = ?2 WHERE session_id = ?3",
+        params![i64::from(u8::from(archived)), updated_at_ms, session_id],
+        session_id,
+    )
+}
+
+fn exec_delete_session_hard(
+    conn: &mut Connection,
+    session_id: &str,
+) -> Result<bool, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let affected = tx
+        .execute(
+            "DELETE FROM sessions WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(affected > 0)
+}
+
+fn exec_find_session_by_native_id(
+    conn: &Connection,
+    workspace_id: &str,
+    harness_id: &str,
+    native_session_id: &str,
+) -> Result<Option<SessionRecord>, ControlStoreError> {
+    conn.query_row(
+        "SELECT session_id, workspace_id, harness_id, native_session_id,
+                title, archived, created_at_ms, updated_at_ms
+         FROM sessions
+         WHERE workspace_id = ?1 AND harness_id = ?2 AND native_session_id = ?3",
+        params![workspace_id, harness_id, native_session_id],
+        map_session_row,
+    )
+    .optional()
+    .map_err(|e| map_unavailable(&e))
+}
+
+fn query_node_identity(conn: &Connection) -> Result<Option<NodeIdentityRecord>, ControlStoreError> {
+    conn.query_row(
+        "SELECT node_id, identity_fingerprint, created_at_ms, rotated_at_ms
+         FROM node_identity WHERE singleton = 1",
+        [],
+        |row| {
+            Ok(NodeIdentityRecord {
+                node_id: row.get(0)?,
+                identity_fingerprint: row.get(1)?,
+                created_at_ms: row.get(2)?,
+                rotated_at_ms: row.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| map_unavailable(&e))
+}
+
+fn exec_get_or_init_node_identity(
+    conn: &mut Connection,
+    default_node_id: &str,
+    default_fingerprint: &str,
+    now_ms: i64,
+) -> Result<NodeIdentityRecord, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    if let Some(existing) = query_node_identity(&tx)? {
+        tx.commit().map_err(|e| map_unavailable(&e))?;
+        return Ok(existing);
+    }
+    tx.execute(
+        "INSERT INTO node_identity (
+           singleton, node_id, identity_fingerprint, created_at_ms, rotated_at_ms
+         ) VALUES (1, ?1, ?2, ?3, NULL)",
+        params![default_node_id, default_fingerprint, now_ms],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(NodeIdentityRecord {
+        node_id: default_node_id.to_owned(),
+        identity_fingerprint: default_fingerprint.to_owned(),
+        created_at_ms: now_ms,
+        rotated_at_ms: None,
+    })
+}
+
+fn exec_rotate_node_identity_and_clear_paired_devices(
+    conn: &mut Connection,
+    new_node_id: &str,
+    new_fingerprint: &str,
+    now_ms: i64,
+) -> Result<NodeIdentityRecord, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    tx.execute("DELETE FROM paired_devices", [])
+        .map_err(|e| map_unavailable(&e))?;
+    let existing = query_node_identity(&tx)?;
+    let created_at_ms = existing.map_or(now_ms, |r| r.created_at_ms);
+    tx.execute(
+        "INSERT INTO node_identity (
+           singleton, node_id, identity_fingerprint, created_at_ms, rotated_at_ms
+         ) VALUES (1, ?1, ?2, ?3, ?4)
+         ON CONFLICT(singleton) DO UPDATE SET
+           node_id = excluded.node_id,
+           identity_fingerprint = excluded.identity_fingerprint,
+           rotated_at_ms = excluded.rotated_at_ms",
+        params![new_node_id, new_fingerprint, created_at_ms, now_ms],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(NodeIdentityRecord {
+        node_id: new_node_id.to_owned(),
+        identity_fingerprint: new_fingerprint.to_owned(),
+        created_at_ms,
+        rotated_at_ms: Some(now_ms),
+    })
+}
+
+fn exec_upsert_paired_device_record(
+    conn: &mut Connection,
+    record: &PairedDeviceRecord,
+) -> Result<(), ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let auth_gen = i64::try_from(record.auth_generation).map_err(|_| {
+        ControlStoreError::InvalidInput("auth_generation 超出有符号 64 位整数范围".to_owned())
+    })?;
+    tx.execute(
+        "INSERT INTO paired_devices (
+           device_id, role, public_key_b64, auth_generation,
+           revoked, push_target_id, record_signature, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(device_id) DO UPDATE SET
+           role = excluded.role,
+           public_key_b64 = excluded.public_key_b64,
+           auth_generation = excluded.auth_generation,
+           revoked = excluded.revoked,
+           push_target_id = excluded.push_target_id,
+           record_signature = excluded.record_signature,
+           updated_at_ms = excluded.updated_at_ms",
+        params![
+            record.device_id,
+            record.role,
+            record.public_key_b64,
+            auth_gen,
+            i64::from(u8::from(record.revoked)),
+            record.push_target_id,
+            record.record_signature,
+            record.updated_at_ms,
+        ],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(())
+}
+
+fn exec_list_paired_device_records(
+    conn: &Connection,
+) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT device_id, role, public_key_b64, auth_generation,
+                    revoked, push_target_id, record_signature, updated_at_ms
+             FROM paired_devices
+             ORDER BY device_id ASC",
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    let rows = stmt
+        .query_map([], |row| {
+            let auth_gen_i64: i64 = row.get(3)?;
+            let revoked_i64: i64 = row.get(4)?;
+            let auth_generation = u64::try_from(auth_gen_i64).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Integer,
+                    Box::new(err),
+                )
+            })?;
+            Ok(PairedDeviceRecord {
+                device_id: row.get(0)?,
+                role: row.get(1)?,
+                public_key_b64: row.get(2)?,
+                auth_generation,
+                revoked: revoked_i64 != 0,
+                push_target_id: row.get(5)?,
+                record_signature: row.get(6)?,
+                updated_at_ms: row.get(7)?,
+            })
+        })
+        .map_err(|e| map_unavailable(&e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_unavailable(&e))
+}
+
+fn exec_backup_online_to_path(
+    src_conn: &Connection,
+    dest_sqlite_path: &Path,
+) -> Result<ControlBackupMetadata, ControlStoreError> {
+    if let Some(parent) = dest_sqlite_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| ControlStoreError::Unavailable(format!("创建导出目录失败：{err}")))?;
+    }
+
+    let existed_before = dest_sqlite_path.exists();
+    {
+        let mut dst_conn = Connection::open_with_flags(
+            dest_sqlite_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|err| ControlStoreError::Unavailable(format!("打开导出文件失败：{err}")))?;
+
+        let backup = Backup::new(src_conn, &mut dst_conn).map_err(|err| {
+            ControlStoreError::Unavailable(format!("创建在线备份上下文失败：{err}"))
+        })?;
+        if let Err(err) = backup.step(-1) {
+            drop(backup);
+            drop(dst_conn);
+            if !existed_before {
+                let _ = std::fs::remove_file(dest_sqlite_path);
+            }
+            return Err(ControlStoreError::Unavailable(format!(
+                "执行在线全量导出失败：{err}"
+            )));
+        }
+    }
+
+    let payload = std::fs::read(dest_sqlite_path)
+        .map_err(|err| ControlStoreError::Unavailable(format!("读取导出副本失败：{err}")))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&payload);
+    let digest = hasher.finalize();
+    let control_db_sha256 = digest.iter().fold(String::with_capacity(64), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(acc, "{b:02x}");
+        acc
+    });
+
+    let schema_version: u32 = src_conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .map_err(|e| map_unavailable(&e))?;
+    let identity = query_node_identity(src_conn)?;
+    let (node_id, identity_fingerprint) = identity.map_or_else(
+        || (String::new(), String::new()),
+        |id| (id.node_id, id.identity_fingerprint),
+    );
+
+    Ok(ControlBackupMetadata {
+        node_id,
+        identity_fingerprint,
+        control_schema_version: schema_version,
+        control_db_sha256,
+        byte_len: u64::try_from(payload.len()).unwrap_or(u64::MAX),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(prefix: &str) -> Self {
+            let pid = std::process::id();
+            let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("auriga-cstr-test-{prefix}-{pid}-{seq}"));
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn verify_cstr_007_v3_migration_and_archive_delete(store: &SqliteControlStore, dir: &Path) {
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
+
+        let backups_dir = dir.join("backups");
+        let bak_count = std::fs::read_dir(&backups_dir)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .count();
+        assert_eq!(bak_count, 1);
+
+        let found = store
+            .find_session_by_native_id("ws-1", "mock", "nat-legacy")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            found.as_ref().map(|s| s.session_id.as_str()),
+            Some("s-legacy")
+        );
+        let dup = store.create_session(SessionRecord {
+            session_id: "s-dup".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            harness_id: "mock".to_owned(),
+            native_session_id: Some("nat-legacy".to_owned()),
+            title: None,
+            archived: false,
+            created_at_ms: 200,
+            updated_at_ms: 200,
+        });
+        assert!(matches!(dup, Err(ControlStoreError::AlreadyExists(_))));
+        for sid in ["s-null-1", "s-null-2"] {
+            store
+                .create_session(SessionRecord {
+                    session_id: sid.to_owned(),
+                    workspace_id: "ws-1".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    native_session_id: None,
+                    title: None,
+                    archived: false,
+                    created_at_ms: 201,
+                    updated_at_ms: 201,
+                })
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+
+        let archived = store
+            .set_session_archived("s-legacy", true, 250)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(archived.archived);
+        assert_eq!(store.list_sessions(false).unwrap_or_default().len(), 2);
+        assert_eq!(store.list_sessions(true).unwrap_or_default().len(), 3);
+
+        assert_eq!(store.delete_session_hard("s-legacy"), Ok(true));
+        assert_eq!(store.delete_session_hard("s-legacy"), Ok(false));
+        assert_eq!(store.get_session("s-legacy"), Ok(None));
+        assert_eq!(
+            store
+                .list_approval_audits("s-legacy")
+                .unwrap_or_default()
+                .len(),
+            1
+        );
+    }
+
+    fn verify_cstr_007_identity_backup_and_rotate(
+        store: &SqliteControlStore,
+        db_path: &Path,
+        dir: &Path,
+    ) {
+        let id1 = store
+            .get_or_init_node_identity("node-host-1", "fp-1", 300)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(id1.node_id, "node-host-1");
+        store
+            .upsert_paired_device_record(PairedDeviceRecord {
+                device_id: "dev-sql-1".to_owned(),
+                role: "client".to_owned(),
+                public_key_b64: "cGs=".to_owned(),
+                auth_generation: 2,
+                revoked: false,
+                push_target_id: None,
+                record_signature: Some("sig".to_owned()),
+                updated_at_ms: 310,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            store.list_paired_device_records().unwrap_or_default().len(),
+            1
+        );
+
+        assert!(matches!(
+            store.backup_online_to_path(db_path),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+        let export_path = dir.join("exported.sqlite");
+        let meta = store
+            .backup_online_to_path(&export_path)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(meta.node_id, "node-host-1");
+        assert_eq!(meta.identity_fingerprint, "fp-1");
+        assert_eq!(meta.control_schema_version, 4);
+        assert!(meta.byte_len > 0);
+        assert_eq!(meta.control_db_sha256.len(), 64);
+
+        let exported_conn =
+            Connection::open_with_flags(&export_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap_or_else(|e| panic!("{e}"));
+        let integrity: String = exported_conn
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(integrity, "ok");
+        drop(exported_conn);
+
+        let id2 = store
+            .rotate_node_identity_and_clear_paired_devices("node-host-2", "fp-2", 400)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(id2.node_id, "node-host-2");
+        assert_eq!(id2.rotated_at_ms, Some(400));
+        assert!(
+            store
+                .list_paired_device_records()
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cstr_007_sqlite_v3_to_v4_migration_and_new_ports_contract() {
+        let dir = TempTestDir::new("cstr007");
+        let db_path = dir.0.join("control.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap_or_else(|e| panic!("{e}"));
+            conn.execute_batch(
+                "CREATE TABLE workspaces (
+                   workspace_id TEXT PRIMARY KEY,
+                   canonical_path TEXT NOT NULL UNIQUE,
+                   display_name TEXT NOT NULL,
+                   created_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE sessions (
+                   session_id TEXT PRIMARY KEY,
+                   workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE RESTRICT,
+                   harness_id TEXT NOT NULL,
+                   native_session_id TEXT,
+                   title TEXT,
+                   archived INTEGER NOT NULL DEFAULT 0,
+                   created_at_ms INTEGER NOT NULL,
+                   updated_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE command_idempotency (
+                   client_id TEXT NOT NULL,
+                   request_id TEXT NOT NULL,
+                   fingerprint TEXT NOT NULL,
+                   outcome_json TEXT NOT NULL,
+                   created_at_ms INTEGER NOT NULL,
+                   PRIMARY KEY (client_id, request_id)
+                 );
+                 CREATE TABLE approval_audit (
+                   audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   session_id TEXT NOT NULL,
+                   subagent_session_id TEXT,
+                   approval_id TEXT NOT NULL,
+                   decision TEXT NOT NULL,
+                   selected_option_id TEXT,
+                   source_channel TEXT NOT NULL,
+                   source_actor TEXT NOT NULL,
+                   decided_at_ms INTEGER NOT NULL,
+                   UNIQUE (session_id, approval_id)
+                 );
+                 INSERT INTO workspaces VALUES ('ws-1', 'D:/ws/1', 'WS 1', 100);
+                 INSERT INTO sessions VALUES ('s-legacy', 'ws-1', 'mock', 'nat-legacy', 'Legacy', 0, 100, 100);
+                 INSERT INTO approval_audit (session_id, subagent_session_id, approval_id, decision, selected_option_id, source_channel, source_actor, decided_at_ms)
+                 VALUES ('s-legacy', NULL, 'appr-legacy', 'selected', 'allow', 'local_owner_ipc', 'local:owner', 120);
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+
+        let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        verify_cstr_007_v3_migration_and_archive_delete(&store, &dir.0);
+        verify_cstr_007_identity_backup_and_rotate(&store, &db_path, &dir.0);
+        store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    }
 }

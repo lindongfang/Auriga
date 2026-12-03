@@ -8,9 +8,14 @@ use std::time::Duration;
 
 use auriga_contract::{
     ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, CommandOutcome,
-    CommandPayload, CommandResponse, ContractErrorCategory, EmptyCommandAck, HostDoctorSummary,
-    HostStatusSnapshot, PRODUCT_VERSION, PROTOCOL_VERSION, SessionCancelParams,
-    SessionCreateParams, SessionCreatedResult, SessionHistoryPageParams, SessionHistoryPageResult,
+    CommandPayload, CommandResponse, ContractErrorCategory, EmptyCommandAck,
+    ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
+    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
+    ExternalSessionsListParams, ExternalSessionsListResult, HostBackupCreateParams,
+    HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot, PRODUCT_VERSION,
+    PROTOCOL_VERSION, SessionArchiveParams, SessionArchivedResult, SessionCancelParams,
+    SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult,
+    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
     SessionPromptAcceptedResult, SessionPromptParams, SessionSubagentsListParams,
     SessionSubagentsListResult, SessionSummary, StreamResumeCursor, TimelineGeneration,
     TurnPageDirectionWire, WatchState, WatchTopic,
@@ -22,13 +27,14 @@ use tokio_util::sync::CancellationToken;
 use crate::domain::ops::TwoTierIdempotencyService;
 use crate::domain::session_hub::{
     CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionResourcePolicy,
+    WorkspaceCanonicalizer, default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, LocalAdminToken, SessionWriteToken, TrustGate,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
-use crate::ports::control_store::ControlStore;
-use crate::ports::harness::HarnessPort;
+use crate::ports::control_store::{ControlStore, HostBackupPort, NoopHostBackupPort};
+use crate::ports::harness::{HarnessLaunchSpec, HarnessPort};
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
 };
@@ -43,6 +49,12 @@ pub struct AppConfig {
     pub node_id: String,
     /// 会话生命周期与输入队列策略。
     pub policy: SessionResourcePolicy,
+    /// 测试或宿主可控的空闲卸载周期覆写（`None` 时按 `policy.idle_reclaim_seconds`）。
+    pub idle_reclaim_override: Option<Duration>,
+    /// 工作区路径规范化回调（默认采用纯词法归一，宿主装配时注入跨平台物理路径规范化）。
+    pub workspace_canonicalizer: WorkspaceCanonicalizer,
+    /// 在线一致性备份封包宿主窄端口（默认占位拒绝，宿主装配时注入真实 `backup::create_online_backup`）。
+    pub host_backup_port: Arc<dyn HostBackupPort>,
     /// 内存回放环最大缓存帧数。
     pub replay_ring_capacity: usize,
     /// 单连接流合并器字节硬上限。
@@ -66,6 +78,9 @@ impl AppConfig {
         Self {
             node_id: node_id.into(),
             policy: SessionResourcePolicy::standard(),
+            idle_reclaim_override: None,
+            workspace_canonicalizer: default_workspace_canonicalizer(),
+            host_backup_port: Arc::new(NoopHostBackupPort),
             replay_ring_capacity: DEFAULT_REPLAY_RING_CAPACITY,
             stream_coalescer_max_bytes: DEFAULT_APP_STREAM_COALESCER_MAX_BYTES,
             handshake_timeout: Duration::from_secs(5),
@@ -88,6 +103,7 @@ pub struct ControlPlaneApp {
     config: AppConfig,
     trust: Arc<TrustGate>,
     control_store: Arc<dyn ControlStore>,
+    harness_port: Arc<dyn HarnessPort>,
     blob_lease: Arc<dyn BlobLeasePort>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     snapshot_reader: Arc<dyn SnapshotReadSource>,
@@ -155,19 +171,24 @@ impl ControlPlaneApp {
         blob_lease: Arc<dyn BlobLeasePort>,
         idempotency: Arc<TwoTierIdempotencyService>,
     ) -> Self {
-        let session_hub = Arc::new(SessionHub::new(
-            trust.host_boot_id(),
-            config.policy,
-            config.replay_ring_capacity,
-            Arc::clone(&control_store),
-            snapshot_recovery,
-            Arc::clone(&snapshot_sink),
-            harness_port,
-        ));
+        let session_hub = Arc::new(
+            SessionHub::new(
+                trust.host_boot_id(),
+                config.policy,
+                config.replay_ring_capacity,
+                Arc::clone(&control_store),
+                snapshot_recovery,
+                Arc::clone(&snapshot_sink),
+                Arc::clone(&harness_port),
+            )
+            .with_idle_reclaim_override(config.idle_reclaim_override)
+            .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer)),
+        );
         Self {
             config,
             trust,
             control_store,
+            harness_port,
             blob_lease,
             snapshot_sink,
             snapshot_reader: Arc::new(NoopSnapshotReadSource),
@@ -246,8 +267,12 @@ impl ControlPlaneApp {
             CommandPayload::HostStatus(_)
             | CommandPayload::HostDoctor(_)
             | CommandPayload::HostShutdown(_)
+            | CommandPayload::HostBackupCreate(_)
             | CommandPayload::SessionHistoryPage(_)
-            | CommandPayload::SessionSubagentsList(_) => {
+            | CommandPayload::SessionSubagentsList(_)
+            | CommandPayload::SessionList(_)
+            | CommandPayload::ExternalSessionsList(_)
+            | CommandPayload::ExternalSessionPreview(_) => {
                 self.dispatch_admin_or_read_command(grant, command).await
             }
             CommandPayload::SessionCreate(params) => {
@@ -300,6 +325,51 @@ impl ControlPlaneApp {
                     "释放临时附件租约失败",
                 )
             }
+            CommandPayload::SessionArchive(_)
+            | CommandPayload::SessionDeleteHard(_)
+            | CommandPayload::ExternalSessionPrompt(_) => {
+                self.dispatch_lifecycle_write_command(grant, command).await
+            }
+        }
+    }
+
+    async fn dispatch_lifecycle_write_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        match command {
+            CommandPayload::SessionArchive(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话归档权限");
+                };
+                map_outcome(
+                    self.session_archive(write, params).await,
+                    CommandResponse::SessionArchive,
+                    "更新会话归档状态失败",
+                )
+            }
+            CommandPayload::SessionDeleteHard(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话删除权限");
+                };
+                map_outcome(
+                    self.session_delete_hard(write, params).await,
+                    CommandResponse::SessionDeleteHard,
+                    "硬删除会话失败",
+                )
+            }
+            CommandPayload::ExternalSessionPrompt(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无外部会话恢复与写入权限");
+                };
+                map_outcome(
+                    self.external_session_prompt(grant, write, params).await,
+                    CommandResponse::ExternalSessionPrompt,
+                    "恢复或提示外部原生会话失败",
+                )
+            }
+            _ => unreachable!("仅归档、硬删除与外部会话提示应分发到生命周期写命令路由"),
         }
     }
 
@@ -339,6 +409,16 @@ impl ControlPlaneApp {
                     "请求宿主停机失败",
                 )
             }
+            CommandPayload::HostBackupCreate(params) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.host_backup_create(admin, params).await,
+                    CommandResponse::HostBackupCreate,
+                    "创建宿主一致性备份失败",
+                )
+            }
             CommandPayload::SessionHistoryPage(params) => {
                 let Some(read) = grant.read_token() else {
                     return unauthorized_outcome("当前连接范围无会话历史只读权限");
@@ -357,6 +437,36 @@ impl ControlPlaneApp {
                     self.session_subagents_list(read, params).await,
                     CommandResponse::SessionSubagentsList,
                     "查询子 Agent 侧表失败",
+                )
+            }
+            CommandPayload::SessionList(params) => {
+                let Some(read) = grant.read_token() else {
+                    return unauthorized_outcome("当前连接范围无会话列表只读权限");
+                };
+                map_outcome(
+                    self.session_list(read, params).await,
+                    CommandResponse::SessionList,
+                    "查询会话列表失败",
+                )
+            }
+            CommandPayload::ExternalSessionsList(params) => {
+                let Some(read) = grant.read_token() else {
+                    return unauthorized_outcome("当前连接范围无外部原生会话列表只读权限");
+                };
+                map_outcome(
+                    self.external_sessions_list(read, params).await,
+                    CommandResponse::ExternalSessionsList,
+                    "列举外部原生会话失败",
+                )
+            }
+            CommandPayload::ExternalSessionPreview(params) => {
+                let Some(read) = grant.read_token() else {
+                    return unauthorized_outcome("当前连接范围无外部原生会话只读预览权限");
+                };
+                map_outcome(
+                    self.external_session_preview(read, params).await,
+                    CommandResponse::ExternalSessionPreview,
+                    "预览外部原生会话失败",
                 )
             }
             _ => err_outcome(
@@ -685,6 +795,390 @@ impl ControlPlaneApp {
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
+    /// 零进程只读列举控制面会话摘要（需持 [`ClientReadToken`]，支持归档过滤）。
+    ///
+    /// # Errors
+    ///
+    /// 控制面数据库不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn session_list(
+        &self,
+        _read: &ClientReadToken,
+        params: SessionListParams,
+    ) -> Result<SessionListResult, ContractErrorCategory> {
+        let summaries = self.load_session_summaries(params.include_archived).await?;
+        Ok(SessionListResult {
+            sessions: summaries,
+        })
+    }
+
+    /// 切换指定主会话归档标记（需持 [`SessionWriteToken`]，不强制停止运行中进程）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在或标识空白返回 [`ContractErrorCategory::InvalidRequest`]；存储故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn session_archive(
+        &self,
+        _write: &SessionWriteToken,
+        params: SessionArchiveParams,
+    ) -> Result<SessionArchivedResult, ContractErrorCategory> {
+        if params.session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let store = Arc::clone(&self.control_store);
+        let sid = params.session_id;
+        let archived = params.archived;
+        let now_ms = current_unix_ms();
+        let updated = spawn_blocking(move || store.set_session_archived(&sid, archived, now_ms))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+        self.session_hub.notify_watch_updated();
+        Ok(SessionArchivedResult {
+            session_id: updated.session_id,
+            archived: updated.archived,
+        })
+    }
+
+    /// 彻底硬删除指定会话（停用 Actor 与受管进程组、发 `SessionDeleted` 关订阅、排空删快照及 `Blob`、删控制面记录、尽力原生删除）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在或正并发删除返回 [`ContractErrorCategory::InvalidRequest`]；底层库或排空故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn session_delete_hard(
+        &self,
+        _write: &SessionWriteToken,
+        params: SessionDeleteHardParams,
+    ) -> Result<SessionDeletedResult, ContractErrorCategory> {
+        let _deleting_guard = self
+            .session_hub
+            .begin_deleting_session(&params.session_id)?;
+
+        let store = Arc::clone(&self.control_store);
+        let sid_lookup = params.session_id.clone();
+        let meta = spawn_blocking(
+            move || -> Result<Option<(String, Option<String>, String)>, ContractErrorCategory> {
+                let Some(sess) = store
+                    .get_session(&sid_lookup)
+                    .map_err(|err| ContractErrorCategory::from(&err))?
+                else {
+                    return Ok(None);
+                };
+                let ws_path = store
+                    .get_workspace(&sess.workspace_id)
+                    .map_err(|err| ContractErrorCategory::from(&err))?
+                    .ok_or(ContractErrorCategory::InternalUnavailable)?
+                    .canonical_path;
+                Ok(Some((sess.harness_id, sess.native_session_id, ws_path)))
+            },
+        )
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+        let Some((harness_id, native_session_id, workspace_path)) = meta else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+
+        self.session_hub
+            .delete_active_session(&params.session_id)
+            .await;
+
+        let sink = Arc::clone(&self.snapshot_sink);
+        let sid_snap = params.session_id.clone();
+        spawn_blocking(move || sink.delete_session_hard(&sid_snap))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+        let store_del = Arc::clone(&self.control_store);
+        let sid_ctrl = params.session_id.clone();
+        spawn_blocking(move || store_del.delete_session_hard(&sid_ctrl))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let (native_delete_attempted, native_delete_succeeded) =
+            if let Some(native_id) = native_session_id {
+                let spec = HarnessLaunchSpec {
+                    harness_id,
+                    workspace_path,
+                };
+                match self
+                    .harness_port
+                    .delete_native_session(spec, native_id)
+                    .await
+                {
+                    Ok(succeeded) => (true, succeeded),
+                    Err(_) => (true, false),
+                }
+            } else {
+                (false, false)
+            };
+
+        self.session_hub.notify_watch_updated();
+        Ok(SessionDeletedResult {
+            session_id: params.session_id,
+            deleted: true,
+            native_delete_attempted,
+            native_delete_succeeded,
+        })
+    }
+
+    /// 零副作用只读列举指定工作区与 Harness 的外部原生会话（需持 [`ClientReadToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 工作区路径或 `harness_id` 非法返回 [`ContractErrorCategory::InvalidRequest`]；底层不支持返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    pub async fn external_sessions_list(
+        &self,
+        _read: &ClientReadToken,
+        params: ExternalSessionsListParams,
+    ) -> Result<ExternalSessionsListResult, ContractErrorCategory> {
+        if params.harness_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let canonical_ws = self
+            .session_hub
+            .canonicalize_workspace(&params.workspace_path)?;
+        let workspace_id = SessionHub::workspace_id_for_canonical(&canonical_ws);
+        let spec = HarnessLaunchSpec {
+            harness_id: params.harness_id.clone(),
+            workspace_path: canonical_ws,
+        };
+        let page = self
+            .harness_port
+            .list_external_sessions(spec, params.cursor)
+            .await?;
+
+        let store = Arc::clone(&self.control_store);
+        let all_sessions = spawn_blocking(move || store.list_sessions(true))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let sessions = page
+            .sessions
+            .into_iter()
+            .map(|entry| {
+                let registered_session_id = all_sessions
+                    .iter()
+                    .find(|s| {
+                        s.workspace_id == workspace_id
+                            && s.harness_id == params.harness_id
+                            && s.native_session_id.as_deref()
+                                == Some(entry.native_session_id.as_str())
+                    })
+                    .map(|s| s.session_id.clone());
+                ExternalNativeSessionSummary {
+                    native_session_id: entry.native_session_id,
+                    workspace_path: entry.workspace_path,
+                    harness_id: params.harness_id.clone(),
+                    title: entry.title,
+                    updated_at: entry.updated_at,
+                    registered_session_id,
+                }
+            })
+            .collect();
+
+        Ok(ExternalSessionsListResult {
+            sessions,
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    /// 零副作用只读预览指定外部原生会话内容（需持 [`ClientReadToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法返回 [`ContractErrorCategory::InvalidRequest`]；底层不支持返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    pub async fn external_session_preview(
+        &self,
+        _read: &ClientReadToken,
+        params: ExternalSessionPreviewParams,
+    ) -> Result<ExternalSessionPreviewResult, ContractErrorCategory> {
+        if params.harness_id.trim().is_empty() || params.native_session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let canonical_ws = self
+            .session_hub
+            .canonicalize_workspace(&params.workspace_path)?;
+        let spec = HarnessLaunchSpec {
+            harness_id: params.harness_id,
+            workspace_path: canonical_ws,
+        };
+        let raw_items = self
+            .harness_port
+            .preview_external_session(spec, params.native_session_id.clone())
+            .await?;
+
+        let items = raw_items
+            .into_iter()
+            .map(|item| ExternalPreviewItem {
+                kind: item.kind,
+                text: item.text,
+                is_complete: item.is_complete,
+                subagent_session_id: item.subagent_session_id,
+            })
+            .collect();
+
+        Ok(ExternalSessionPreviewResult {
+            native_session_id: params.native_session_id,
+            items,
+        })
+    }
+
+    /// 自动登记或复用既有逻辑会话并执行 `session/resume` 唤醒及可选提示词派发（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 空白提示词、`text: None` 时非空附件、越权附件或驱动不支持时返回对应错误（若首次登记后失败自动回滚孤儿会话记录）。
+    pub async fn external_session_prompt(
+        &self,
+        grant: &ConnectionGrant,
+        _write: &SessionWriteToken,
+        params: ExternalSessionPromptParams,
+    ) -> Result<ExternalSessionPromptResult, ContractErrorCategory> {
+        if params.harness_id.trim().is_empty() || params.native_session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if let Some(ref text) = params.text {
+            if text.trim().is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+        } else if !params.attachment_blob_ids.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        let reg = self
+            .session_hub
+            .find_or_register_external_session(
+                &params.workspace_path,
+                &params.harness_id,
+                &params.native_session_id,
+                params.title,
+            )
+            .await?;
+        let sid = reg.session.session_id.clone();
+
+        let outcome: Result<(Option<String>, TimelineGeneration), ContractErrorCategory> =
+            match params.text {
+                None => match self.session_hub.resume_session_only(&sid).await {
+                    Ok(generation) => Ok((None, generation)),
+                    Err(err) => Err(err),
+                },
+                Some(text) => {
+                    async {
+                        if !params.attachment_blob_ids.is_empty() {
+                            self.session_hub.ensure_session_ready(&sid).await?;
+                            let blob_lease = Arc::clone(&self.blob_lease);
+                            let blob_ids = params.attachment_blob_ids.clone();
+                            let sid_claim = sid.clone();
+                            let owner = grant.client_id().to_owned();
+                            let now_ms = current_unix_ms();
+                            spawn_blocking(move || {
+                                blob_lease.claim_for_session(&blob_ids, &sid_claim, &owner, now_ms)
+                            })
+                            .await
+                            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+                        }
+                        let accepted = self
+                            .session_hub
+                            .prompt_session(
+                                &sid,
+                                text,
+                                params.attachment_blob_ids,
+                                grant.client_id().to_owned(),
+                            )
+                            .await?;
+                        let generation = match self.session_hub.session_generation(&sid) {
+                            Some(generation) => generation,
+                            None => {
+                                self.session_hub
+                                    .subscribe_session(&sid, None)
+                                    .await?
+                                    .generation
+                            }
+                        };
+                        Ok((Some(accepted.run_id), generation))
+                    }
+                    .await
+                }
+            };
+
+        match outcome {
+            Ok((run_id, generation)) => Ok(ExternalSessionPromptResult {
+                session_id: sid,
+                generation,
+                run_id,
+                newly_registered: reg.newly_registered,
+            }),
+            Err(err) => {
+                if reg.newly_registered {
+                    self.session_hub.rollback_new_session(&sid).await;
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// 经由宿主在线写线程导出一致性 `control.db` 封包（需持 [`LocalAdminToken`]，`LocalOwner`/`LocalAdmin` 均可用）。
+    ///
+    /// # Errors
+    ///
+    /// 目标路径空白、自覆写冲突或写盘失败返回对应 [`ContractErrorCategory`]。
+    pub async fn host_backup_create(
+        &self,
+        _admin: &LocalAdminToken,
+        params: HostBackupCreateParams,
+    ) -> Result<HostBackupCreatedResult, ContractErrorCategory> {
+        if params.output_path.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let port = Arc::clone(&self.config.host_backup_port);
+        let output_path = params.output_path;
+        spawn_blocking(move || port.create_consistent_backup(&output_path))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    async fn load_session_summaries(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<SessionSummary>, ContractErrorCategory> {
+        let store = Arc::clone(&self.control_store);
+        let sessions = spawn_blocking(move || store.list_sessions(include_archived))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+        let store_ws = Arc::clone(&self.control_store);
+        let workspaces = spawn_blocking(move || store_ws.list_workspaces())
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
+        let live_map = self.session_hub.live_summaries();
+        let summaries = sessions
+            .into_iter()
+            .map(|s| {
+                let ws_path = workspaces
+                    .iter()
+                    .find(|w| w.workspace_id == s.workspace_id)
+                    .map_or_else(String::new, |w| w.canonical_path.clone());
+                let live = live_map.get(&s.session_id).copied();
+                SessionSummary {
+                    session_id: s.session_id,
+                    workspace_path: ws_path,
+                    harness_id: s.harness_id,
+                    title: s.title,
+                    archived: s.archived,
+                    generation: live.map_or(fallback_gen, |l| l.generation),
+                    is_running: live.is_some_and(|l| l.is_running),
+                    pending_approvals: live.map_or(0, |l| l.pending_approvals),
+                    queued_inputs: live.map_or(0, |l| l.queued_inputs),
+                }
+            })
+            .collect();
+        Ok(summaries)
+    }
+
     /// 读取指定 `Watch` 主题的当前状态快照（按 [`ConnectionGrant`] 校验主题权限）。
     ///
     /// # Errors
@@ -719,38 +1213,7 @@ impl ControlPlaneApp {
                 if grant.read_token().is_none() {
                     return Err(ContractErrorCategory::Unauthorized);
                 }
-                let store = Arc::clone(&self.control_store);
-                let sessions = spawn_blocking(move || store.list_sessions(false))
-                    .await
-                    .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-                    .map_err(|err| ContractErrorCategory::from(&err))?;
-                let store_ws = Arc::clone(&self.control_store);
-                let workspaces = spawn_blocking(move || store_ws.list_workspaces())
-                    .await
-                    .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-                    .map_err(|err| ContractErrorCategory::from(&err))?;
-                let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
-                let live_map = self.session_hub.live_summaries();
-                let summaries = sessions
-                    .into_iter()
-                    .map(|s| {
-                        let ws_path = workspaces
-                            .iter()
-                            .find(|w| w.workspace_id == s.workspace_id)
-                            .map_or_else(String::new, |w| w.canonical_path.clone());
-                        let live = live_map.get(&s.session_id).copied();
-                        SessionSummary {
-                            session_id: s.session_id,
-                            workspace_path: ws_path,
-                            harness_id: s.harness_id,
-                            title: s.title,
-                            generation: live.map_or(fallback_gen, |l| l.generation),
-                            is_running: live.is_some_and(|l| l.is_running),
-                            pending_approvals: live.map_or(0, |l| l.pending_approvals),
-                            queued_inputs: live.map_or(0, |l| l.queued_inputs),
-                        }
-                    })
-                    .collect();
+                let summaries = self.load_session_summaries(false).await?;
                 Ok(WatchState::SessionsSummary(summaries))
             }
             WatchTopic::AttentionDigest => {

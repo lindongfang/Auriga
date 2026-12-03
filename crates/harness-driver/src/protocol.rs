@@ -69,6 +69,12 @@ impl JsonFieldEq for u32 {
     }
 }
 
+impl JsonFieldEq for bool {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 impl JsonFieldEq for String {
     fn field_eq(&self, other: &Self) -> bool {
         self == other
@@ -82,6 +88,12 @@ impl JsonFieldEq for ClientInfo {
 }
 
 impl JsonFieldEq for AgentInfo {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl JsonFieldEq for AcpListedSession {
     fn field_eq(&self, other: &Self) -> bool {
         self == other
     }
@@ -435,6 +447,79 @@ impl_extensible_json_struct! {
             session_id: String = "sessionId";
         }
         optional {}
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/list` 请求参数。
+    #[derive(Debug)]
+    pub struct SessionListParams {
+        required {
+            /// 目标工作区物理路径。
+            cwd: String = "cwd";
+        }
+        optional {
+            /// 可选分页游标。
+            cursor: Option<String> = "cursor";
+        }
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/list` 返回的单条原生会话概要。
+    #[derive(Debug)]
+    pub struct AcpListedSession {
+        required {
+            /// 原生会话标识。
+            session_id: String = "sessionId";
+        }
+        optional {
+            /// 关联工作区路径。
+            cwd: Option<String> = "cwd";
+            /// 可选原生标题。
+            title: Option<String> = "title";
+            /// 可选最近更新时间。
+            updated_at: Option<String> = "updatedAt";
+        }
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/list` 分页响应结果。
+    #[derive(Debug)]
+    pub struct SessionListResult {
+        required {
+            /// 原生会话列表。
+            sessions: Vec<AcpListedSession> = "sessions";
+        }
+        optional {
+            /// 下一页分页游标。
+            next_cursor: Option<String> = "nextCursor";
+        }
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/delete` 请求参数。
+    #[derive(Debug)]
+    pub struct SessionDeleteParams {
+        required {
+            /// 目标原生会话标识。
+            session_id: String = "sessionId";
+        }
+        optional {}
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/delete` 响应结果。
+    #[derive(Debug)]
+    pub struct SessionDeleteResult {
+        required {}
+        optional {
+            /// 原生删除确认标志（部分实现省略或返回 `true`）。
+            deleted: Option<bool> = "deleted";
+        }
     }
 }
 

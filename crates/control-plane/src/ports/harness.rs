@@ -158,6 +158,41 @@ pub struct OpenedHarnessSession {
     pub events: mpsc::Receiver<HarnessStreamEvent>,
 }
 
+/// 领域中性的外部原生会话摘要条目（来自标准 ACP `session/list`）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExternalSessionEntry {
+    /// 原生会话标识。
+    pub native_session_id: String,
+    /// 工作区物理路径。
+    pub workspace_path: String,
+    /// 可选原生标题。
+    pub title: Option<String>,
+    /// 可选更新时间字符串。
+    pub updated_at: Option<String>,
+}
+
+/// 领域中性的外部原生会话分页结果。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExternalSessionPage {
+    /// 会话摘要列表。
+    pub sessions: Vec<ExternalSessionEntry>,
+    /// 下一页游标。
+    pub next_cursor: Option<String>,
+}
+
+/// 领域中性的外部原生会话只读预览条目（来自 `session/load`）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExternalPreviewEntry {
+    /// 条目原子类型。
+    pub kind: TimelineItemKind,
+    /// 预览展示文本。
+    pub text: String,
+    /// 是否已完成。
+    pub is_complete: bool,
+    /// 可选子会话标识。
+    pub subagent_session_id: Option<String>,
+}
+
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
     /// 查询指定 Harness 连接实例当前的运行健康状态。
@@ -182,4 +217,31 @@ pub trait HarnessPort: Send + Sync {
         spec: HarnessLaunchSpec,
         native_session_id: String,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>;
+
+    /// 通过短生命周期只读连接枚举指定工作区下的外部原生会话（不落库，返回后立即回收进程）。
+    fn list_external_sessions(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _cursor: Option<String>,
+    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 通过短生命周期只读连接加载并预览指定外部原生会话内容（不落库，返回后立即回收进程）。
+    fn preview_external_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 尽力请求下行 Harness 删除指定原生会话（`-32601` 时返回 `CapabilityUnsupported`）。
+    fn delete_native_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 }

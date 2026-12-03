@@ -563,9 +563,112 @@ generation?: TimelineGenerationToken | null,
 parentSessionId?: string | null, };
 
 /**
+ * `session_list` 会话列表查询参数（零进程拉起）。
+ */
+export type SessionListParams = {
+/**
+ * 是否包含已归档会话。
+ */
+includeArchived: boolean, };
+
+/**
+ * `session_archive` 会话归档状态切换参数（零进程拉起）。
+ */
+export type SessionArchiveParams = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 目标归档状态（`true` 归档隐藏，`false` 取消归档）。
+ */
+archived: boolean, };
+
+/**
+ * `session_delete_hard` 彻底硬删除会话参数。
+ */
+export type SessionDeleteHardParams = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string, };
+
+/**
+ * `external_sessions_list` 外部原生会话列举参数（零落库只读浏览）。
+ */
+export type ExternalSessionsListParams = {
+/**
+ * 目标工作区路径。
+ */
+workspacePath: string,
+/**
+ * 目标下行 Harness 配置标识。
+ */
+harnessId: string,
+/**
+ * 可选分页游标。
+ */
+cursor?: string | null, };
+
+/**
+ * `external_session_preview` 外部原生会话只读预览参数（零落库）。
+ */
+export type ExternalSessionPreviewParams = {
+/**
+ * 目标工作区路径。
+ */
+workspacePath: string,
+/**
+ * 目标下行 Harness 配置标识。
+ */
+harnessId: string,
+/**
+ * 原生会话标识。
+ */
+nativeSessionId: string, };
+
+/**
+ * `external_session_prompt` 外部原生会话自动登记与恢复/提示参数。
+ */
+export type ExternalSessionPromptParams = {
+/**
+ * 目标工作区路径。
+ */
+workspacePath: string,
+/**
+ * 目标下行 Harness 配置标识。
+ */
+harnessId: string,
+/**
+ * 原生会话标识。
+ */
+nativeSessionId: string,
+/**
+ * 可选首次自动登记标题。
+ */
+title?: string | null,
+/**
+ * 可选提示词正文（省略时仅自动登记并 `session/resume` 唤醒确认，存在时须非空白）。
+ */
+text?: string | null,
+/**
+ * 可选上行临时附件 `Blob` 标识列表（`text` 为 `None` 时必须为空）。
+ */
+attachmentBlobIds: Array<string>, };
+
+/**
+ * `host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。
+ */
+export type HostBackupCreateParams = {
+/**
+ * 目标一致性备份封包输出路径。
+ */
+outputPath: string, };
+
+/**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -720,9 +823,219 @@ generation?: TimelineGenerationToken | null,
 subagents: Array<SubagentIndexEntry>, };
 
 /**
+ * 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
+ */
+export type SessionSummary = {
+/**
+ * 会话标识。
+ */
+sessionId: string,
+/**
+ * 关联工作区物理路径。
+ */
+workspacePath: string,
+/**
+ * 关联 Harness 配置标识。
+ */
+harnessId: string,
+/**
+ * 可选会话展示标题。
+ */
+title: string | null,
+/**
+ * 当前时间线代际。
+ */
+generation: TimelineGenerationToken,
+/**
+ * 是否存在活跃运行中 `Run`。
+ */
+isRunning: boolean,
+/**
+ * 待决权限审批数量。
+ */
+pendingApprovals: number,
+/**
+ * 当前共享排队待执行输入数量（兼容旧版缺失时默认为 `0`）。
+ */
+queuedInputs: number,
+/**
+ * 会话是否已归档（兼容旧版缺失时默认为 `false`）。
+ */
+archived: boolean, };
+
+/**
+ * `session_list` 会话列表查询响应载荷。
+ */
+export type SessionListResult = {
+/**
+ * 会话摘要列表。
+ */
+sessions: Array<SessionSummary>, };
+
+/**
+ * `session_archive` 会话归档状态切换响应载荷。
+ */
+export type SessionArchivedResult = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 更新后的归档状态。
+ */
+archived: boolean, };
+
+/**
+ * `session_delete_hard` 彻底硬删除响应载荷。
+ */
+export type SessionDeletedResult = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 本地会话记录与快照是否已删除。
+ */
+deleted: boolean,
+/**
+ * 是否尝试调用底层原生 `session/delete`。
+ */
+nativeDeleteAttempted: boolean,
+/**
+ * 底层原生 `session/delete` 是否成功（不支持或失败时为 `false`，不阻断本地清理）。
+ */
+nativeDeleteSucceeded: boolean, };
+
+/**
+ * 外部原生会话摘要条目（零落库只读列举）。
+ */
+export type ExternalNativeSessionSummary = {
+/**
+ * Harness 原生会话标识。
+ */
+nativeSessionId: string,
+/**
+ * 规范化工作区物理路径。
+ */
+workspacePath: string,
+/**
+ * Harness 配置标识。
+ */
+harnessId: string,
+/**
+ * 可选原生标题。
+ */
+title?: string | null,
+/**
+ * 可选最近更新时间字符串。
+ */
+updatedAt?: string | null,
+/**
+ * 若已登记到 Auriga 控制面则回填对应逻辑 `sessionId`。
+ */
+registeredSessionId?: string | null, };
+
+/**
+ * `external_sessions_list` 外部原生会话列表响应载荷。
+ */
+export type ExternalSessionsListResult = {
+/**
+ * 外部原生会话列表。
+ */
+sessions: Array<ExternalNativeSessionSummary>,
+/**
+ * 下一页分页游标（无更多页时为 `None`）。
+ */
+nextCursor?: string | null, };
+
+/**
+ * 外部原生会话只读预览条目模型。
+ */
+export type ExternalPreviewItem = {
+/**
+ * 原子时间线条目类型。
+ */
+kind: TimelineItemKind,
+/**
+ * 预览展示文本内容。
+ */
+text: string,
+/**
+ * 条目是否已完结。
+ */
+isComplete: boolean,
+/**
+ * 可选归属子 Agent 会话标识。
+ */
+subagentSessionId?: string | null, };
+
+/**
+ * `external_session_preview` 只读预览响应载荷。
+ */
+export type ExternalSessionPreviewResult = {
+/**
+ * 原生会话标识。
+ */
+nativeSessionId: string,
+/**
+ * 从原生 `session/load` 重放聚合的只读预览条目列表。
+ */
+items: Array<ExternalPreviewItem>, };
+
+/**
+ * `external_session_prompt` 自动登记与恢复/提示响应载荷。
+ */
+export type ExternalSessionPromptResult = {
+/**
+ * 绑定或复用的宿主逻辑会话标识。
+ */
+sessionId: string,
+/**
+ * 当前会话时间线代际。
+ */
+generation: TimelineGenerationToken,
+/**
+ * 若提交了提示词则返回关联的平台 `Run` 标识；仅恢复唤醒时为 `None`。
+ */
+runId?: string | null,
+/**
+ * 是否由本次调用首次自动登记入 `control.db`。
+ */
+newlyRegistered: boolean, };
+
+/**
+ * `host_backup_create` 一致性备份创建响应载荷。
+ */
+export type HostBackupCreatedResult = {
+/**
+ * 生成的备份封包输出路径。
+ */
+outputPath: string,
+/**
+ * 源节点权威标识。
+ */
+nodeId: string,
+/**
+ * 源节点身份密钥指纹。
+ */
+identityFingerprint: string,
+/**
+ * `control.db` 结构版本号。
+ */
+controlSchemaVersion: number,
+/**
+ * 一致性 `control.db` 负载 SHA-256 十六进制摘要。
+ */
+controlDbSha256: string,
+/**
+ * 生成的完整备份封包字节长度。
+ */
+byteLen: number, };
+
+/**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -791,43 +1104,6 @@ revoked: boolean,
  * 当前认证代际。
  */
 authGeneration: number, };
-
-/**
- * 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
- */
-export type SessionSummary = {
-/**
- * 会话标识。
- */
-sessionId: string,
-/**
- * 关联工作区物理路径。
- */
-workspacePath: string,
-/**
- * 关联 Harness 配置标识。
- */
-harnessId: string,
-/**
- * 可选会话展示标题。
- */
-title: string | null,
-/**
- * 当前时间线代际。
- */
-generation: TimelineGenerationToken,
-/**
- * 是否存在活跃运行中 `Run`。
- */
-isRunning: boolean,
-/**
- * 待决权限审批数量。
- */
-pendingApprovals: number,
-/**
- * 当前共享排队待执行输入数量（兼容旧版缺失时默认为 `0`）。
- */
-queuedInputs: number, };
 
 /**
  * `WatchUpdate` 帧下发的强类型状态快照联合。

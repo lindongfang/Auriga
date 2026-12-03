@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+pub mod backup;
 pub mod blob_adapter;
 pub mod control_store;
 pub mod harness_adapter;
@@ -18,7 +19,10 @@ pub mod runtime;
 pub mod snapshot_adapter;
 
 pub use blob_adapter::HostBlobLeaseAdapter;
-pub use runtime::{HeadlessHost, HeadlessHostConfig, HostStartError, execute_local_admin_rpc};
+pub use runtime::{
+    HeadlessHost, HeadlessHostConfig, HostStartError, LocalAdminRpcError, execute_local_admin_rpc,
+    execute_local_admin_rpc_detailed,
+};
 pub use snapshot_adapter::{
     HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
 };

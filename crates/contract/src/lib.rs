@@ -884,6 +884,94 @@ pub struct SessionSubagentsListParams {
     pub parent_session_id: Option<String>,
 }
 
+/// `session_list` 会话列表查询参数（零进程拉起）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListParams {
+    /// 是否包含已归档会话。
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+/// `session_archive` 会话归档状态切换参数（零进程拉起）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionArchiveParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 目标归档状态（`true` 归档隐藏，`false` 取消归档）。
+    pub archived: bool,
+}
+
+/// `session_delete_hard` 彻底硬删除会话参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDeleteHardParams {
+    /// 目标会话标识。
+    pub session_id: String,
+}
+
+/// `external_sessions_list` 外部原生会话列举参数（零落库只读浏览）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionsListParams {
+    /// 目标工作区路径。
+    pub workspace_path: String,
+    /// 目标下行 Harness 配置标识。
+    pub harness_id: String,
+    /// 可选分页游标。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// `external_session_preview` 外部原生会话只读预览参数（零落库）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionPreviewParams {
+    /// 目标工作区路径。
+    pub workspace_path: String,
+    /// 目标下行 Harness 配置标识。
+    pub harness_id: String,
+    /// 原生会话标识。
+    pub native_session_id: String,
+}
+
+/// `external_session_prompt` 外部原生会话自动登记与恢复/提示参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionPromptParams {
+    /// 目标工作区路径。
+    pub workspace_path: String,
+    /// 目标下行 Harness 配置标识。
+    pub harness_id: String,
+    /// 原生会话标识。
+    pub native_session_id: String,
+    /// 可选首次自动登记标题。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 可选提示词正文（省略时仅自动登记并 `session/resume` 唤醒确认，存在时须非空白）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// 可选上行临时附件 `Blob` 标识列表（`text` 为 `None` 时必须为空）。
+    #[serde(default)]
+    pub attachment_blob_ids: Vec<String>,
+}
+
+/// `host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HostBackupCreateParams {
+    /// 目标一致性备份封包输出路径。
+    pub output_path: String,
+}
+
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -909,6 +997,20 @@ pub enum CommandPayload {
     SessionHistoryPage(SessionHistoryPageParams),
     /// 只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。
     SessionSubagentsList(SessionSubagentsListParams),
+    /// 只读查询已登记会话摘要列表（支持归档筛选，零进程拉起）。
+    SessionList(SessionListParams),
+    /// 切换指定会话归档状态（零进程拉起）。
+    SessionArchive(SessionArchiveParams),
+    /// 彻底硬删除指定会话（停进程、通知订阅关闭、排空清理展示快照及 `Blob`、删除控制面会话并尽力原生删除）。
+    SessionDeleteHard(SessionDeleteHardParams),
+    /// 零副作用只读列举指定工作区下的外部原生会话。
+    ExternalSessionsList(ExternalSessionsListParams),
+    /// 零副作用只读预览指定外部原生会话内容。
+    ExternalSessionPreview(ExternalSessionPreviewParams),
+    /// 自动登记（若未登记）并恢复或提示外部原生会话。
+    ExternalSessionPrompt(ExternalSessionPromptParams),
+    /// 由宿主在线写线程生成 `control.db` 一致性备份封包。
+    HostBackupCreate(HostBackupCreateParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1030,6 +1132,138 @@ pub struct SessionSubagentsListResult {
     pub subagents: Vec<SubagentIndexEntry>,
 }
 
+/// `session_list` 会话列表查询响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionListResult {
+    /// 会话摘要列表。
+    pub sessions: Vec<SessionSummary>,
+}
+
+/// `session_archive` 会话归档状态切换响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionArchivedResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 更新后的归档状态。
+    pub archived: bool,
+}
+
+/// `session_delete_hard` 彻底硬删除响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDeletedResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 本地会话记录与快照是否已删除。
+    pub deleted: bool,
+    /// 是否尝试调用底层原生 `session/delete`。
+    pub native_delete_attempted: bool,
+    /// 底层原生 `session/delete` 是否成功（不支持或失败时为 `false`，不阻断本地清理）。
+    pub native_delete_succeeded: bool,
+}
+
+/// 外部原生会话摘要条目（零落库只读列举）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalNativeSessionSummary {
+    /// Harness 原生会话标识。
+    pub native_session_id: String,
+    /// 规范化工作区物理路径。
+    pub workspace_path: String,
+    /// Harness 配置标识。
+    pub harness_id: String,
+    /// 可选原生标题。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 可选最近更新时间字符串。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// 若已登记到 Auriga 控制面则回填对应逻辑 `sessionId`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_session_id: Option<String>,
+}
+
+/// `external_sessions_list` 外部原生会话列表响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionsListResult {
+    /// 外部原生会话列表。
+    pub sessions: Vec<ExternalNativeSessionSummary>,
+    /// 下一页分页游标（无更多页时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// 外部原生会话只读预览条目模型。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalPreviewItem {
+    /// 原子时间线条目类型。
+    pub kind: TimelineItemKind,
+    /// 预览展示文本内容。
+    pub text: String,
+    /// 条目是否已完结。
+    pub is_complete: bool,
+    /// 可选归属子 Agent 会话标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+}
+
+/// `external_session_preview` 只读预览响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionPreviewResult {
+    /// 原生会话标识。
+    pub native_session_id: String,
+    /// 从原生 `session/load` 重放聚合的只读预览条目列表。
+    pub items: Vec<ExternalPreviewItem>,
+}
+
+/// `external_session_prompt` 自动登记与恢复/提示响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionPromptResult {
+    /// 绑定或复用的宿主逻辑会话标识。
+    pub session_id: String,
+    /// 当前会话时间线代际。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+    /// 若提交了提示词则返回关联的平台 `Run` 标识；仅恢复唤醒时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// 是否由本次调用首次自动登记入 `control.db`。
+    pub newly_registered: bool,
+}
+
+/// `host_backup_create` 一致性备份创建响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HostBackupCreatedResult {
+    /// 生成的备份封包输出路径。
+    pub output_path: String,
+    /// 源节点权威标识。
+    pub node_id: String,
+    /// 源节点身份密钥指纹。
+    pub identity_fingerprint: String,
+    /// `control.db` 结构版本号。
+    pub control_schema_version: u32,
+    /// 一致性 `control.db` 负载 SHA-256 十六进制摘要。
+    pub control_db_sha256: String,
+    /// 生成的完整备份封包字节长度。
+    pub byte_len: u64,
+}
+
 /// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1055,6 +1289,20 @@ pub enum CommandResponse {
     SessionHistoryPage(SessionHistoryPageResult),
     /// `session_subagents_list` 只读子 Agent 侧表响应。
     SessionSubagentsList(SessionSubagentsListResult),
+    /// `session_list` 会话摘要列表响应。
+    SessionList(SessionListResult),
+    /// `session_archive` 会话归档状态响应。
+    SessionArchive(SessionArchivedResult),
+    /// `session_delete_hard` 彻底硬删除响应。
+    SessionDeleteHard(SessionDeletedResult),
+    /// `external_sessions_list` 外部原生会话列表响应。
+    ExternalSessionsList(ExternalSessionsListResult),
+    /// `external_session_preview` 外部原生会话预览响应。
+    ExternalSessionPreview(ExternalSessionPreviewResult),
+    /// `external_session_prompt` 外部原生会话自动登记与恢复响应。
+    ExternalSessionPrompt(ExternalSessionPromptResult),
+    /// `host_backup_create` 宿主一致性备份创建响应。
+    HostBackupCreate(HostBackupCreatedResult),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -1153,6 +1401,9 @@ pub struct SessionSummary {
     /// 当前共享排队待执行输入数量（兼容旧版缺失时默认为 `0`）。
     #[serde(default)]
     pub queued_inputs: u32,
+    /// 会话是否已归档（兼容旧版缺失时默认为 `false`）。
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// `WatchUpdate` 帧下发的强类型状态快照联合。
@@ -1646,6 +1897,7 @@ mod tests {
                     is_running: true,
                     pending_approvals: 0,
                     queued_inputs: 2,
+                    archived: false,
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -2056,6 +2308,177 @@ mod tests {
         );
     }
 
+    fn assert_m2_3_command_roundtrips() {
+        let payloads = vec![
+            CommandPayload::SessionList(SessionListParams {
+                include_archived: false,
+            }),
+            CommandPayload::SessionList(SessionListParams {
+                include_archived: true,
+            }),
+            CommandPayload::SessionArchive(SessionArchiveParams {
+                session_id: "sess-1".to_owned(),
+                archived: true,
+            }),
+            CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: "sess-1".to_owned(),
+            }),
+            CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+                workspace_path: "D:/repo".to_owned(),
+                harness_id: "codex".to_owned(),
+                cursor: None,
+            }),
+            CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+                workspace_path: "D:/repo".to_owned(),
+                harness_id: "codex".to_owned(),
+                cursor: Some("cur-2".to_owned()),
+            }),
+            CommandPayload::ExternalSessionPreview(ExternalSessionPreviewParams {
+                workspace_path: "D:/repo".to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: "nat-1".to_owned(),
+            }),
+            CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                workspace_path: "D:/repo".to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: "nat-1".to_owned(),
+                title: None,
+                text: None,
+                attachment_blob_ids: Vec::new(),
+            }),
+            CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                workspace_path: "D:/repo".to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: "nat-2".to_owned(),
+                title: Some("Imported".to_owned()),
+                text: Some("continue".to_owned()),
+                attachment_blob_ids: vec!["blob-ext-1".to_owned()],
+            }),
+            CommandPayload::HostBackupCreate(HostBackupCreateParams {
+                output_path: "D:/tmp/node.aurigabak".to_owned(),
+            }),
+        ];
+
+        for cmd in payloads {
+            let frame = ClientFrame::Command {
+                request_id: "req-m23".to_owned(),
+                command: cmd.clone(),
+            };
+            let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded_bytes);
+            let decoded_frame: ClientFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(
+                decoded_frame,
+                ClientFrame::Command {
+                    request_id: "req-m23".to_owned(),
+                    command: cmd,
+                }
+            );
+        }
+    }
+
+    fn assert_m2_3_response_and_legacy_roundtrips() {
+        let responses = vec![
+            CommandResponse::SessionList(SessionListResult {
+                sessions: vec![SessionSummary {
+                    session_id: "sess-1".to_owned(),
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: Some("A".to_owned()),
+                    generation: g1(),
+                    is_running: false,
+                    pending_approvals: 0,
+                    queued_inputs: 0,
+                    archived: true,
+                }],
+            }),
+            CommandResponse::SessionArchive(SessionArchivedResult {
+                session_id: "sess-1".to_owned(),
+                archived: true,
+            }),
+            CommandResponse::SessionDeleteHard(SessionDeletedResult {
+                session_id: "sess-1".to_owned(),
+                deleted: true,
+                native_delete_attempted: true,
+                native_delete_succeeded: false,
+            }),
+            CommandResponse::ExternalSessionsList(ExternalSessionsListResult {
+                sessions: vec![ExternalNativeSessionSummary {
+                    native_session_id: "nat-1".to_owned(),
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: Some("Ext".to_owned()),
+                    updated_at: Some("2026-12-03T00:00:00Z".to_owned()),
+                    registered_session_id: Some("sess-1".to_owned()),
+                }],
+                next_cursor: Some("cur-3".to_owned()),
+            }),
+            CommandResponse::ExternalSessionPreview(ExternalSessionPreviewResult {
+                native_session_id: "nat-1".to_owned(),
+                items: vec![ExternalPreviewItem {
+                    kind: TimelineItemKind::AssistantMessage,
+                    text: "hello".to_owned(),
+                    is_complete: true,
+                    subagent_session_id: None,
+                }],
+            }),
+            CommandResponse::ExternalSessionPrompt(ExternalSessionPromptResult {
+                session_id: "sess-ext".to_owned(),
+                generation: g1(),
+                run_id: Some("run-ext-1".to_owned()),
+                newly_registered: true,
+            }),
+            CommandResponse::HostBackupCreate(HostBackupCreatedResult {
+                output_path: "D:/tmp/node.aurigabak".to_owned(),
+                node_id: "node_01".to_owned(),
+                identity_fingerprint: "fp1234".to_owned(),
+                control_schema_version: 4,
+                control_db_sha256: "abc".to_owned(),
+                byte_len: 4096,
+            }),
+        ];
+
+        for resp in responses {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-m23".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded_bytes);
+            let decoded_frame: ServerFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded_frame, frame);
+        }
+
+        // 旧版 SessionSummary 缺失 archived 字段时默认反序列化为 false。
+        let legacy_summary: SessionSummary = serde_json::from_str(
+            r#"{"sessionId":"s-old","workspacePath":"/w","harnessId":"codex","title":null,"generation":"tg1_00000000000000a1_0000000000000001","isRunning":false,"pendingApprovals":0}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!legacy_summary.archived);
+        assert_eq!(legacy_summary.queued_inputs, 0);
+
+        for bad in [
+            r#"{"action":"session_unknown_lifecycle","payload":{}}"#,
+            r#"{"action":"session_archive","payload":{"sessionId":"s1"}}"#,
+            r#"{"action":"session_delete_hard","payload":{}}"#,
+            r#"{"action":"external_session_preview","payload":{"workspacePath":"/w"}}"#,
+            r#"{"action":"host_backup_create","payload":{}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<CommandPayload>(bad).is_err(),
+                "非法指令必须拒绝：{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn prot_013_m2_3_lifecycle_external_and_backup_commands() {
+        assert_m2_3_command_roundtrips();
+        assert_m2_3_response_and_legacy_roundtrips();
+    }
+
     #[test]
     fn forward_compatible_unknown_fields_and_unknown_enum_variants_parse_cleanly() {
         let unknown_str = "\"future_unknown_variant\"";
@@ -2278,10 +2701,7 @@ mod ts_bindings {
         out.push_str("\n\n");
     }
 
-    fn render() -> String {
-        // 契约序号已在定序源头收紧到 2^53 - 1，64 位整数统一映射为 JS number。
-        let cfg = Config::new().with_large_int("number");
-        let mut out = String::new();
+    fn push_ts_header_constants(out: &mut String) {
         out.push_str(
             "// 本文件由 `crates/contract` 自动生成，请勿手工修改。\n\
              // 重新生成：AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract\n\n",
@@ -2316,62 +2736,92 @@ mod ts_bindings {
              * 客户端续接时只判断是否与本地游标代际相等，不得解析、排序或比较大小。\n */\n\
              export type TimelineGenerationToken = string & { readonly __brand: \"TimelineGenerationToken\" };\n\n",
         );
+    }
 
-        push_decl::<PrimitiveKind>(&cfg, &mut out);
-        push_decl::<AccessScope>(&cfg, &mut out);
-        push_decl::<ClientKind>(&cfg, &mut out);
-        push_decl::<RemotePeerRole>(&cfg, &mut out);
-        push_decl::<DeltaMergeMode>(&cfg, &mut out);
-        push_decl::<AttentionUrgency>(&cfg, &mut out);
-        push_decl::<ContractErrorCategory>(&cfg, &mut out);
-        push_decl::<DisconnectReason>(&cfg, &mut out);
-        push_decl::<SubscriptionCloseReason>(&cfg, &mut out);
-        push_decl::<WatchTopic>(&cfg, &mut out);
-        push_decl::<HelloFrame>(&cfg, &mut out);
-        push_decl::<WelcomeFrame>(&cfg, &mut out);
-        push_decl::<DeviceAssertion>(&cfg, &mut out);
-        push_decl::<TimelineEventStamp>(&cfg, &mut out);
-        push_decl::<TimelineItemKind>(&cfg, &mut out);
-        push_decl::<ApprovalCardStatus>(&cfg, &mut out);
-        push_decl::<PermissionOptionWire>(&cfg, &mut out);
-        push_decl::<ApprovalCardPayload>(&cfg, &mut out);
-        push_decl::<SubagentStatus>(&cfg, &mut out);
-        push_decl::<TurnPageDirectionWire>(&cfg, &mut out);
-        push_decl::<SubagentDelegationPayload>(&cfg, &mut out);
-        push_decl::<SubagentIndexEntry>(&cfg, &mut out);
-        push_decl::<TimelineHistoryItem>(&cfg, &mut out);
-        push_decl::<TimelineItemModel>(&cfg, &mut out);
-        push_decl::<TimelineDelta>(&cfg, &mut out);
-        push_decl::<StreamLaggedNotice>(&cfg, &mut out);
-        push_decl::<AttentionDigestEnvelope>(&cfg, &mut out);
-        push_decl::<EmptyCommandParams>(&cfg, &mut out);
-        push_decl::<SessionCreateParams>(&cfg, &mut out);
-        push_decl::<SessionPromptParams>(&cfg, &mut out);
-        push_decl::<SessionCancelParams>(&cfg, &mut out);
-        push_decl::<PermissionDecisionInput>(&cfg, &mut out);
-        push_decl::<ApprovalDecideParams>(&cfg, &mut out);
-        push_decl::<BlobLeaseReleaseParams>(&cfg, &mut out);
-        push_decl::<SessionHistoryPageParams>(&cfg, &mut out);
-        push_decl::<SessionSubagentsListParams>(&cfg, &mut out);
-        push_decl::<CommandPayload>(&cfg, &mut out);
-        push_decl::<HostStatusSnapshot>(&cfg, &mut out);
-        push_decl::<EmptyCommandAck>(&cfg, &mut out);
-        push_decl::<HostDoctorSummary>(&cfg, &mut out);
-        push_decl::<SessionCreatedResult>(&cfg, &mut out);
-        push_decl::<SessionPromptAcceptedResult>(&cfg, &mut out);
-        push_decl::<ApprovalDecidedResult>(&cfg, &mut out);
-        push_decl::<SessionHistoryPageResult>(&cfg, &mut out);
-        push_decl::<SessionSubagentsListResult>(&cfg, &mut out);
-        push_decl::<CommandResponse>(&cfg, &mut out);
-        push_decl::<CommandOutcome>(&cfg, &mut out);
-        push_decl::<StreamResumeCursor>(&cfg, &mut out);
-        push_decl::<SubscriptionTarget>(&cfg, &mut out);
-        push_decl::<PairedDeviceSummary>(&cfg, &mut out);
-        push_decl::<SessionSummary>(&cfg, &mut out);
-        push_decl::<WatchState>(&cfg, &mut out);
-        push_decl::<CursorStreamFrame<TimelineDelta>>(&cfg, &mut out);
-        push_decl::<ClientFrame>(&cfg, &mut out);
-        push_decl::<ServerFrame>(&cfg, &mut out);
+    fn push_ts_domain_decls(cfg: &Config, out: &mut String) {
+        push_decl::<PrimitiveKind>(cfg, out);
+        push_decl::<AccessScope>(cfg, out);
+        push_decl::<ClientKind>(cfg, out);
+        push_decl::<RemotePeerRole>(cfg, out);
+        push_decl::<DeltaMergeMode>(cfg, out);
+        push_decl::<AttentionUrgency>(cfg, out);
+        push_decl::<ContractErrorCategory>(cfg, out);
+        push_decl::<DisconnectReason>(cfg, out);
+        push_decl::<SubscriptionCloseReason>(cfg, out);
+        push_decl::<WatchTopic>(cfg, out);
+        push_decl::<HelloFrame>(cfg, out);
+        push_decl::<WelcomeFrame>(cfg, out);
+        push_decl::<DeviceAssertion>(cfg, out);
+        push_decl::<TimelineEventStamp>(cfg, out);
+        push_decl::<TimelineItemKind>(cfg, out);
+        push_decl::<ApprovalCardStatus>(cfg, out);
+        push_decl::<PermissionOptionWire>(cfg, out);
+        push_decl::<ApprovalCardPayload>(cfg, out);
+        push_decl::<SubagentStatus>(cfg, out);
+        push_decl::<TurnPageDirectionWire>(cfg, out);
+        push_decl::<SubagentDelegationPayload>(cfg, out);
+        push_decl::<SubagentIndexEntry>(cfg, out);
+        push_decl::<TimelineHistoryItem>(cfg, out);
+        push_decl::<TimelineItemModel>(cfg, out);
+        push_decl::<TimelineDelta>(cfg, out);
+        push_decl::<StreamLaggedNotice>(cfg, out);
+        push_decl::<AttentionDigestEnvelope>(cfg, out);
+    }
+
+    fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
+        push_decl::<EmptyCommandParams>(cfg, out);
+        push_decl::<SessionCreateParams>(cfg, out);
+        push_decl::<SessionPromptParams>(cfg, out);
+        push_decl::<SessionCancelParams>(cfg, out);
+        push_decl::<PermissionDecisionInput>(cfg, out);
+        push_decl::<ApprovalDecideParams>(cfg, out);
+        push_decl::<BlobLeaseReleaseParams>(cfg, out);
+        push_decl::<SessionHistoryPageParams>(cfg, out);
+        push_decl::<SessionSubagentsListParams>(cfg, out);
+        push_decl::<SessionListParams>(cfg, out);
+        push_decl::<SessionArchiveParams>(cfg, out);
+        push_decl::<SessionDeleteHardParams>(cfg, out);
+        push_decl::<ExternalSessionsListParams>(cfg, out);
+        push_decl::<ExternalSessionPreviewParams>(cfg, out);
+        push_decl::<ExternalSessionPromptParams>(cfg, out);
+        push_decl::<HostBackupCreateParams>(cfg, out);
+        push_decl::<CommandPayload>(cfg, out);
+        push_decl::<HostStatusSnapshot>(cfg, out);
+        push_decl::<EmptyCommandAck>(cfg, out);
+        push_decl::<HostDoctorSummary>(cfg, out);
+        push_decl::<SessionCreatedResult>(cfg, out);
+        push_decl::<SessionPromptAcceptedResult>(cfg, out);
+        push_decl::<ApprovalDecidedResult>(cfg, out);
+        push_decl::<SessionHistoryPageResult>(cfg, out);
+        push_decl::<SessionSubagentsListResult>(cfg, out);
+        push_decl::<SessionSummary>(cfg, out);
+        push_decl::<SessionListResult>(cfg, out);
+        push_decl::<SessionArchivedResult>(cfg, out);
+        push_decl::<SessionDeletedResult>(cfg, out);
+        push_decl::<ExternalNativeSessionSummary>(cfg, out);
+        push_decl::<ExternalSessionsListResult>(cfg, out);
+        push_decl::<ExternalPreviewItem>(cfg, out);
+        push_decl::<ExternalSessionPreviewResult>(cfg, out);
+        push_decl::<ExternalSessionPromptResult>(cfg, out);
+        push_decl::<HostBackupCreatedResult>(cfg, out);
+        push_decl::<CommandResponse>(cfg, out);
+        push_decl::<CommandOutcome>(cfg, out);
+        push_decl::<StreamResumeCursor>(cfg, out);
+        push_decl::<SubscriptionTarget>(cfg, out);
+        push_decl::<PairedDeviceSummary>(cfg, out);
+        push_decl::<WatchState>(cfg, out);
+        push_decl::<CursorStreamFrame<TimelineDelta>>(cfg, out);
+        push_decl::<ClientFrame>(cfg, out);
+        push_decl::<ServerFrame>(cfg, out);
+    }
+
+    fn render() -> String {
+        // 契约序号已在定序源头收紧到 2^53 - 1，64 位整数统一映射为 JS number。
+        let cfg = Config::new().with_large_int("number");
+        let mut out = String::new();
+        push_ts_header_constants(&mut out);
+        push_ts_domain_decls(&cfg, &mut out);
+        push_ts_rpc_and_frame_decls(&cfg, &mut out);
 
         let mut normalized = out
             .lines()
