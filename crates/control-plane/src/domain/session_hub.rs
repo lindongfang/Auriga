@@ -779,6 +779,9 @@ impl ActorContext {
         let Some(pending_ref) = self.pending_approvals.get(&approval_id) else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
+        if pending_ref.responder.is_closed() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
 
         let (audit_decision, selected_option_id, harness_decision, card_status) = match decision {
             PermissionDecisionInput::Selected { option_id } => {
@@ -828,14 +831,19 @@ impl ActorContext {
         let Some(pending) = self.pending_approvals.remove(&approval_id) else {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
-        let _ = pending.responder.send(harness_decision);
+        let delivered = pending.responder.send(harness_decision).is_ok();
+        let (status, selected_option_id) = if delivered {
+            (card_status, selected_option_id)
+        } else {
+            (ApprovalCardStatus::Cancelled, None)
+        };
 
         let item_key = format!("approval:{}", pending.approval_id);
         let card = ApprovalCardPayload {
             approval_id: pending.approval_id.clone(),
             tool_call_id: pending.tool_call_id,
             tool_name: pending.tool_name,
-            status: card_status,
+            status,
             selected_option_id,
             options: to_wire_options(&pending.options),
         };
@@ -852,6 +860,9 @@ impl ActorContext {
             DeltaMergeMode::Replace,
         );
         self.sync_live_state_and_bump_watch();
+        if !delivered {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
 
         Ok(ApprovalDecidedResult {
             session_id: self.session_id.clone(),
@@ -866,30 +877,34 @@ impl ActorContext {
         }
         let drained = std::mem::take(&mut self.pending_approvals);
         for (_, pending) in drained {
-            let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
-            let item_key = format!("approval:{}", pending.approval_id);
-            let card = ApprovalCardPayload {
-                approval_id: pending.approval_id,
-                tool_call_id: pending.tool_call_id,
-                tool_name: pending.tool_name,
-                status: ApprovalCardStatus::Cancelled,
-                selected_option_id: None,
-                options: to_wire_options(&pending.options),
-            };
-            self.emit_delta(
-                Some(&item_key),
-                TimelineDelta {
-                    item_key: item_key.clone(),
-                    kind: TimelineItemKind::ApprovalCard,
-                    turn_index: pending.turn_index,
-                    is_complete: true,
-                    text_delta: None,
-                    approval_card: Some(card),
-                },
-                DeltaMergeMode::Replace,
-            );
+            self.emit_cancelled_approval(pending);
         }
         self.sync_live_state_and_bump_watch();
+    }
+
+    fn emit_cancelled_approval(&mut self, pending: PendingApproval) {
+        let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
+        let item_key = format!("approval:{}", pending.approval_id);
+        let card = ApprovalCardPayload {
+            approval_id: pending.approval_id,
+            tool_call_id: pending.tool_call_id,
+            tool_name: pending.tool_name,
+            status: ApprovalCardStatus::Cancelled,
+            selected_option_id: None,
+            options: to_wire_options(&pending.options),
+        };
+        self.emit_delta(
+            Some(&item_key),
+            TimelineDelta {
+                item_key: item_key.clone(),
+                kind: TimelineItemKind::ApprovalCard,
+                turn_index: pending.turn_index,
+                is_complete: true,
+                text_delta: None,
+                approval_card: Some(card),
+            },
+            DeltaMergeMode::Replace,
+        );
     }
 
     async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
@@ -928,6 +943,12 @@ impl ActorContext {
             }
             HarnessStreamEvent::PermissionRequested(req) => {
                 self.handle_permission_requested(req);
+            }
+            HarnessStreamEvent::PermissionCancelled { approval_id } => {
+                if let Some(pending) = self.pending_approvals.remove(&approval_id) {
+                    self.emit_cancelled_approval(pending);
+                    self.sync_live_state_and_bump_watch();
+                }
             }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
                 self.fail_close_pending_approvals();
@@ -970,6 +991,7 @@ impl ActorContext {
                 self.harness = None;
                 self.harness_events = None;
                 self.sync_live_state_and_bump_watch();
+                self.turn_index = self.turn_index.saturating_add(1);
             }
         }
     }
@@ -1129,6 +1151,7 @@ async fn run_session_actor(
                     ctx.handle_harness_event(event).await;
                 } else {
                     ctx.harness_events = None;
+                    ctx.harness = None;
                     ctx.fail_close_pending_approvals();
                     if ctx.active_run_id.is_some() {
                         ctx.handle_harness_event(HarnessStreamEvent::Failed {

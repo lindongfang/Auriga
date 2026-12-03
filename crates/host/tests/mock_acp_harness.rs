@@ -313,56 +313,51 @@ fn run_mock_acp_stdio() {
     let mut stdout = std::io::stdout();
     let mut seq = 0u64;
     let mut active_session = String::new();
+    let v2 = env::var_os("AURIGA_MOCK_ACP_V2").is_some();
+    let replay = env::var_os("AURIGA_MOCK_ACP_REPLAY").is_some();
+    let mut initialized = false;
+    let mut prompt_seq = 0u64;
 
     while let Ok(raw_line) = line_rx.recv() {
         let Ok(msg) = serde_json::from_str::<Value>(&raw_line) else {
             continue;
         };
         let method = msg["method"].as_str().unwrap_or("");
-        let id = msg.get("id").cloned();
+        let id = msg.get("id");
 
         match method {
             "initialize" => {
                 record_counter_event("initialize");
-                write_json(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "protocolVersion": 2 }
-                    }),
-                );
+                assert!(!initialized, "initialize must only be sent once");
+                initialized = true;
+                let result = mock_initialize_result(&msg["params"], v2, replay);
+                mock_result(&mut stdout, id, &result);
             }
             "session/new" => {
                 record_counter_event("session_new");
+                assert!(initialized);
+                assert!(msg["params"]["cwd"].is_string());
+                if v2 {
+                    assert!(msg["params"].get("mcpServers").is_none());
+                } else {
+                    assert_eq!(msg["params"]["mcpServers"], serde_json::json!([]));
+                }
                 seq += 1;
                 active_session = format!("mock-native-{}-{}", std::process::id(), seq);
-                write_json(
+                mock_result(
                     &mut stdout,
-                    &serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "sessionId": active_session }
-                    }),
+                    id,
+                    &serde_json::json!({ "sessionId": active_session }),
                 );
-            }
-            "session/resume" => {
-                record_counter_event("session_resume");
-                let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
-                req_sid.clone_into(&mut active_session);
-                if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
-                    && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
-                {
-                    let _ = writeln!(f, "resume:{req_sid}");
+                if v2 {
+                    v2_state(&mut stdout, &active_session, "idle", None);
                 }
-                write_json(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "sessionId": active_session }
-                    }),
-                );
+            }
+            "session/resume" | "session/load" => {
+                mock_restore(&mut stdout, method, &msg, &mut active_session, v2, replay);
+            }
+            "session/close" if v2 => {
+                mock_result(&mut stdout, id, &serde_json::json!({}));
             }
             "session/prompt" => {
                 record_counter_event("session_prompt");
@@ -370,7 +365,16 @@ fn run_mock_acp_stdio() {
                 let sid = msg["params"]["sessionId"]
                     .as_str()
                     .unwrap_or(&active_session);
-                handle_mock_prompt(sid, text, id.as_ref(), &line_rx, &mut stdout);
+                assert_eq!(sid, active_session);
+                if v2 {
+                    prompt_seq += 1;
+                    let message_id = format!("user-{prompt_seq}");
+                    if !handle_v2_prompt(sid, &message_id, text, id, &line_rx, &mut stdout) {
+                        return;
+                    }
+                } else {
+                    handle_mock_prompt(sid, text, id, &line_rx, &mut stdout);
+                }
             }
             _ => {
                 if let Some(id) = id {
@@ -386,6 +390,388 @@ fn run_mock_acp_stdio() {
             }
         }
     }
+}
+
+fn mock_result(stdout: &mut impl Write, id: Option<&Value>, result: &Value) {
+    write_json(
+        stdout,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+    );
+}
+
+fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
+    assert_eq!(params["protocolVersion"], 2);
+    let info = serde_json::json!({ "name": "mock-acp", "version": "1" });
+    if v2 {
+        assert!(params["info"]["name"].is_string());
+        assert!(params["info"]["version"].is_string());
+        assert!(params.get("clientInfo").is_none());
+        assert!(params.get("clientCapabilities").is_none());
+        return serde_json::json!({ "protocolVersion": 2, "info": info, "capabilities": { "session": {} } });
+    }
+    let mut capabilities = serde_json::json!({ "loadSession": true });
+    if !replay {
+        capabilities["sessionCapabilities"] = serde_json::json!({ "resume": {} });
+    }
+    serde_json::json!({ "protocolVersion": 1, "agentInfo": info, "agentCapabilities": capabilities })
+}
+
+fn mock_restore(
+    stdout: &mut impl Write,
+    method: &str,
+    msg: &Value,
+    active_session: &mut String,
+    v2: bool,
+    replay: bool,
+) {
+    let load = method == "session/load";
+    let id = msg.get("id");
+    if !load && replay {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32601, "message": "Resume unsupported" }
+            }),
+        );
+        return;
+    }
+    record_counter_event(if load {
+        "session_load"
+    } else {
+        "session_resume"
+    });
+    assert!(msg["params"]["cwd"].is_string());
+    if load && !v2 {
+        assert_eq!(msg["params"]["mcpServers"], serde_json::json!([]));
+    }
+    let sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
+    sid.clone_into(active_session);
+    if load && replay {
+        for _ in 0..300 {
+            emit_chunk(stdout, sid, "replayed-history");
+        }
+    }
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
+    {
+        let _ = writeln!(f, "resume:{sid}");
+    }
+    write_json(
+        stdout,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": sid } }),
+    );
+}
+
+fn handle_v2_prompt(
+    sid: &str,
+    message_id: &str,
+    scenario: &str,
+    id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) -> bool {
+    let send_ack = |stdout: &mut _| v2_ack(stdout, id, message_id);
+    let ack_late = matches!(
+        scenario,
+        "late-ack"
+            | "no-ack"
+            | "close-before"
+            | "cancel-before"
+            | "cancel-early"
+            | "approval-timeout"
+    );
+    if let Some(connected) = v2_initial_response(stdout, sid, id, message_id, scenario, ack_late) {
+        return connected;
+    }
+
+    v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
+    if matches!(scenario, "late-ack" | "autonomous" | "foreign-idle") {
+        v2_state(stdout, "foreign-session", "running", None);
+        v2_state(
+            stdout,
+            "foreign-session",
+            "idle",
+            Some(Value::from("cancelled")),
+        );
+    }
+    if scenario == "autonomous" {
+        v2_state(stdout, sid, "running", None);
+        v2_user(stdout, sid, "foreign-insertion", false);
+        v2_user(stdout, "foreign-session", message_id, false);
+        v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
+        v2_text(stdout, sid, "autonomous-observed");
+        wait_v2_gate("autonomous-release");
+    }
+    if scenario == "late-ack" {
+        v2_state(stdout, sid, "requires_action", None);
+        v2_user(stdout, sid, message_id, true);
+    } else {
+        if !matches!(scenario, "cancel-before" | "cancel-early") {
+            v2_user(stdout, sid, message_id, false);
+        }
+        v2_state(stdout, sid, "running", None);
+    }
+    if matches!(scenario, "late-ack" | "foreign-idle") {
+        v2_state(
+            stdout,
+            "foreign-session",
+            "idle",
+            Some(Value::from("cancelled")),
+        );
+    }
+    if matches!(scenario, "approval-pair" | "approval-timeout")
+        && !v2_handle_approvals(stdout, sid, line_rx, scenario)
+    {
+        return true;
+    }
+    if matches!(scenario, "cancel-before" | "cancel-after" | "cancel-early") {
+        v2_handle_run_cancel(stdout, sid, id, line_rx, ack_late);
+        return true;
+    }
+    v2_text(stdout, sid, "assistant-part-1");
+    v2_text(stdout, sid, "assistant-part-2");
+    if scenario == "ack-first" {
+        wait_v2_gate("finish-ack-first");
+    }
+    if scenario == "foreign-idle" {
+        return true;
+    }
+    let stop = match scenario {
+        "stop-error" => Some(Value::from("error")),
+        "stop-missing" => None,
+        "stop-null" => Some(Value::Null),
+        "stop-unknown" => Some(Value::from("new-stop-reason")),
+        _ => Some(Value::from("end_turn")),
+    };
+    v2_state(stdout, sid, "idle", stop);
+    v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
+    if scenario == "late-ack" {
+        v2_text(stdout, sid, "terminal-before-ack");
+        wait_v2_gate("release-late-ack");
+        send_ack(stdout);
+    } else if scenario == "no-ack" {
+        v2_text(stdout, sid, "terminal-without-ack");
+        // A late response on an invalidated connection must never be observed by the next turn.
+        let _ = line_rx.recv_timeout(Duration::from_secs(6));
+        record_counter_event("attempted_stale_ack");
+        send_ack(stdout);
+        v2_text(stdout, sid, "stale-assistant-text");
+        v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+    }
+    true
+}
+
+fn v2_initial_response(
+    stdout: &mut impl Write,
+    sid: &str,
+    id: Option<&Value>,
+    message_id: &str,
+    scenario: &str,
+    ack_late: bool,
+) -> Option<bool> {
+    if matches!(scenario, "bad-ack" | "v1-ack") {
+        let result = if scenario == "bad-ack" {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({ "stopReason": "end_turn" })
+        };
+        write_json(
+            stdout,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        );
+        return Some(true);
+    }
+    if scenario == "close-before" {
+        return Some(false);
+    }
+    if !ack_late {
+        v2_ack(stdout, id, message_id);
+    }
+    match scenario {
+        "close-after" => {
+            v2_user(stdout, sid, message_id, false);
+            v2_state(stdout, sid, "running", None);
+            v2_text(stdout, sid, "active-before-close");
+            wait_v2_gate("close-active");
+            Some(false)
+        }
+        "bad-state" => {
+            v2_update(
+                stdout,
+                sid,
+                &serde_json::json!({ "sessionUpdate": "state_update", "state": 4 }),
+            );
+            Some(true)
+        }
+        "bad-envelope" => {
+            write_json(
+                stdout,
+                &serde_json::json!({ "jsonrpc": "not-json-rpc", "method": "session/update" }),
+            );
+            Some(true)
+        }
+        "oversized" => {
+            let block = [b'x'; 4096];
+            for _ in 0..=1024 {
+                if stdout.write_all(&block).is_err() {
+                    break;
+                }
+            }
+            let _ = stdout.flush();
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+fn v2_handle_approvals(
+    stdout: &mut impl Write,
+    sid: &str,
+    line_rx: &mpsc::Receiver<String>,
+    scenario: &str,
+) -> bool {
+    v2_approval(stdout, sid, &Value::from("first-approval"), "first-tool");
+    if scenario == "approval-timeout" {
+        if let Ok(line) = line_rx.recv_timeout(Duration::from_secs(6)) {
+            let reply: Value = serde_json::from_str(&line).expect("valid timeout response");
+            assert_eq!(reply, v2_cancelled_reply());
+        }
+        return false;
+    }
+    v2_approval(stdout, sid, &Value::from(9002), "second-tool");
+    wait_v2_gate("cancel-approval");
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": "first-approval" }
+        }),
+    );
+    assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply());
+    v2_text(stdout, sid, "first-cancelled-on-wire");
+    assert_eq!(
+        read_mock_rpc(line_rx),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 9002,
+            "result": { "outcome": { "outcome": "selected", "optionId": "second-option" } }
+        })
+    );
+    v2_text(stdout, sid, "second-selected-on-wire");
+    true
+}
+
+fn v2_handle_run_cancel(
+    stdout: &mut impl Write,
+    sid: &str,
+    id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    before_ack: bool,
+) {
+    v2_text(stdout, sid, "cancel-ready");
+    let cancel = read_mock_rpc(line_rx);
+    assert_eq!(cancel["method"], "session/cancel");
+    assert_eq!(cancel["params"]["sessionId"], sid);
+    assert!(cancel.get("id").is_none());
+    record_counter_event("session_cancel_after_prompt");
+    if before_ack {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32800, "message": "Request cancelled" }
+            }),
+        );
+        v2_text(stdout, sid, "cancel-rpc-error-sent");
+        wait_v2_gate("cancel-terminal");
+    }
+    v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
+}
+
+fn wait_v2_gate(name: &str) {
+    let dir = env::var_os("AURIGA_MOCK_ACP_GATE_DIR").expect("v2 gate directory");
+    let path = std::path::PathBuf::from(dir).join(name);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "gate {name} was never released");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn read_mock_rpc(line_rx: &mpsc::Receiver<String>) -> Value {
+    let line = line_rx
+        .recv_timeout(Duration::from_secs(6))
+        .expect("expected host RPC");
+    serde_json::from_str(&line).expect("valid host RPC")
+}
+
+fn v2_ack(stdout: &mut impl Write, id: Option<&Value>, message_id: &str) {
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "result": { "messageId": message_id }
+        }),
+    );
+}
+
+fn v2_update(stdout: &mut impl Write, sid: &str, update: &Value) {
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": sid, "update": update }
+        }),
+    );
+}
+
+fn v2_state(stdout: &mut impl Write, sid: &str, state: &str, stop: Option<Value>) {
+    let mut update = serde_json::json!({ "sessionUpdate": "state_update", "state": state });
+    if let Some(stop) = stop {
+        update["stopReason"] = stop;
+    }
+    v2_update(stdout, sid, &update);
+}
+
+fn v2_user(stdout: &mut impl Write, sid: &str, message_id: &str, chunk: bool) {
+    let content = serde_json::json!({ "type": "text", "text": "user-echo-must-not-be-assistant" });
+    let update = if chunk {
+        serde_json::json!({ "sessionUpdate": "user_message_chunk", "messageId": message_id, "content": content })
+    } else {
+        serde_json::json!({ "sessionUpdate": "user_message", "messageId": message_id, "content": [content] })
+    };
+    v2_update(stdout, sid, &update);
+}
+
+fn v2_text(stdout: &mut impl Write, sid: &str, text: &str) {
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "agent_message_chunk", "messageId": "mock-assistant-message",
+            "content": { "type": "text", "text": text }
+        }),
+    );
+}
+
+fn v2_approval(stdout: &mut impl Write, sid: &str, id: &Value, tool_call_id: &str) {
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+                "sessionId": sid, "title": "Write demo file", "subject": {
+                    "type": "tool_call", "toolCall": { "toolCallId": tool_call_id, "toolName": "write_file" }
+                },
+                "options": [
+                    { "optionId": "reject", "kind": "reject_once", "name": "Reject" },
+                    { "optionId": "second-option", "kind": "allow_once", "name": "Allow once" }
+                ]
+            }
+        }),
+    );
+}
+
+fn v2_cancelled_reply() -> Value {
+    serde_json::json!({
+        "jsonrpc": "2.0", "id": "first-approval", "result": { "outcome": { "outcome": "cancelled" } }
+    })
 }
 
 fn handle_mock_prompt(

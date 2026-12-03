@@ -92,6 +92,11 @@ pub enum HarnessStreamEvent {
     },
     /// 下行 Harness 发起的反向权限审批请求。
     PermissionRequested(HarnessPermissionRequest),
+    /// 下行 Harness 撤销了一笔仍待决的反向权限请求。
+    PermissionCancelled {
+        /// 宿主生成的审批标识。
+        approval_id: String,
+    },
     /// 当前轮次运行正常或取消结束。
     TurnFinished {
         /// 结束原因描述（如 `"end_turn"` / `"cancelled"`）。
