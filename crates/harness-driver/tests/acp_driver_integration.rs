@@ -20,6 +20,8 @@ use auriga_harness_driver::{
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde_json::Value;
 use serde_json::value::RawValue;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
 
 const MOCK_MODE_ENV: &str = "AURIGA_TEST_ACP_MOCK_MODE";
 const MOCK_OUT_ENV: &str = "AURIGA_TEST_ACP_MOCK_OUT";
@@ -60,6 +62,10 @@ fn main() {
             test_reverse_permission_cancel,
         ),
         ("ACP-008_fatal_transport", test_fatal_transport),
+        (
+            "ACP-009_pending_permission_shutdown",
+            test_pending_permission_shutdown,
+        ),
     ];
 
     let filter = env::args().nth(1);
@@ -218,7 +224,9 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
             "session/prompt" => {
                 mock_handle_prompt(mode, &msg, &active_session, id.as_ref(), reader, stdout);
             }
-            "" if mode == "reverse_cancel" => panic!("unexpected duplicate permission reply"),
+            "" if matches!(mode, "reverse_cancel" | "permission_shutdown") => {
+                panic!("unexpected permission reply")
+            }
             _ => {
                 if let Some(id) = id {
                     let resp = serde_json::json!({
@@ -386,6 +394,16 @@ fn mock_handle_resume_or_load(
     let _ = stdout.flush();
 }
 
+fn mock_pending_permission(session_id: &Value, id: Option<&Value>, stdout: &mut impl Write) {
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": { "sessionId": session_id, "title": "Pending permission", "options": [] }
+        }),
+    );
+}
+
 fn mock_handle_prompt(
     mode: &str,
     msg: &Value,
@@ -417,6 +435,10 @@ fn mock_handle_prompt(
     }
     if mode == "reverse_cancel" {
         mock_reverse_cancel(msg, id, reader, stdout);
+        return;
+    }
+    if mode == "permission_shutdown" {
+        mock_pending_permission(&msg["params"]["sessionId"], id, stdout);
         return;
     }
     if mode.starts_with("fatal_") {
@@ -519,12 +541,23 @@ fn mock_reverse_cancel(
         stdout,
         &serde_json::json!({ "jsonrpc": "2.0", "method": "_demo/notify", "params": [1] }),
     );
+    let sid = &prompt["params"]["sessionId"];
+    writeln!(stdout, r#"{{"jsonrpc":"2.0","id":"42","method":"session/request_permission","params":{{"sessionId":{sid},"title":"Edit file?","subject":{{"type":"tool_call","toolCall":{{"toolCallId":"tc-42","x_large":900719925474099312345}}}},"options":[{{"optionId":"\u0061llow","name":"Allow","kind":"allow_once"}}]}}}}"#).expect("write first permission request");
+    stdout.flush().expect("flush first permission request");
+    let mut started = String::new();
+    assert!(
+        reader
+            .read_line(&mut started)
+            .expect("read callback barrier")
+            > 0
+    );
+    let started: Value = serde_json::from_str(&started).expect("valid callback barrier");
+    assert_eq!(started["method"], "session/cancel");
+    assert_eq!(&started["params"]["sessionId"], sid);
     write_rpc(
         stdout,
         &serde_json::json!({ "jsonrpc": "2.0", "id": -7, "method": "_demo/request" }),
     );
-    let sid = &prompt["params"]["sessionId"];
-    writeln!(stdout, r#"{{"jsonrpc":"2.0","id":"42","method":"session/request_permission","params":{{"sessionId":{sid},"title":"Edit file?","subject":{{"type":"tool_call","toolCall":{{"toolCallId":"tc-42","x_large":900719925474099312345}}}},"options":[{{"optionId":"\u0061llow","name":"Allow","kind":"allow_once"}}]}}}}"#).expect("write first permission request");
     writeln!(stdout, r#"{{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{{"sessionId":{sid},"title":"Allow conversation?","subject":null,"options":[{{"optionId":"\u0061llow","name":"Allow","kind":"allow_once"}}]}}}}"#).expect("write second permission request");
     for request_id in ["unknown", "42", "42"] {
         write_rpc(
@@ -560,6 +593,12 @@ fn mock_reverse_cancel(
     assert_eq!(
         replies["42"]["result"]["outcome"],
         serde_json::json!({ "outcome": "selected", "optionId": "allow" })
+    );
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": 42 }
+        }),
     );
     write_rpc(
         stdout,
@@ -938,25 +977,18 @@ fn test_acp_004_session_lifecycle_and_permission() {
     assert!(u1.update.get().contains("part-1"));
     assert!(u2.update.get().contains("part-2"));
 
-    let perms = captured_perms.lock().unwrap_or_else(|e| panic!("{e}"));
+    let mut perms = captured_perms.lock().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(perms.len(), 1);
-    assert_eq!(perms[0].params.options.len(), 2);
-    assert_eq!(perms[0].params.title.as_deref(), Some("Allow file edit?"));
-    assert!(
-        perms[0]
-            .params
-            .subject
-            .as_ref()
-            .is_some_and(|subject| subject.get().contains("x_subject"))
-    );
-    assert!(
-        perms[0]
-            .params
-            .tool_call()
-            .is_some_and(|tool_call| tool_call.get().contains("write_file"))
-    );
-    assert!(perms[0].params.extra.contains_key("x_perm_context"));
+    let request = perms.pop().expect("captured permission request");
     drop(perms);
+    assert_permission_payload(&request);
+    let committed = rt.block_on(async {
+        timeout(Duration::from_secs(3), request.response_committed)
+            .await
+            .expect("response commit receipt")
+            .expect("driver completed the receipt")
+    });
+    assert!(committed);
 
     rt.block_on(conn.shutdown()).expect("v2 shutdown");
 
@@ -985,6 +1017,24 @@ fn test_acp_004_session_lifecycle_and_permission() {
     }
 
     let _ = fs::remove_dir_all(&root);
+}
+
+fn assert_permission_payload(request: &AcpPermissionRequest) {
+    let params = &request.params;
+    assert_eq!(params.options.len(), 2);
+    assert_eq!(params.title.as_deref(), Some("Allow file edit?"));
+    assert!(
+        params
+            .subject
+            .as_ref()
+            .is_some_and(|subject| subject.get().contains("x_subject"))
+    );
+    assert!(
+        params
+            .tool_call()
+            .is_some_and(|tool_call| tool_call.get().contains("write_file"))
+    );
+    assert!(params.extra.contains_key("x_perm_context"));
 }
 
 fn verify_resume_load_and_cancel(
@@ -1189,61 +1239,111 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
 }
 
 fn test_reverse_permission_cancel() {
+    exercise_pending_permission("reverse_cancel");
+}
+
+fn test_pending_permission_shutdown() {
+    exercise_pending_permission("permission_shutdown");
+}
+
+fn exercise_pending_permission(mode: &str) {
     build_rt().block_on(async {
-        let mut cfg = AcpLaunchConfig::new(mock_spec("reverse_cancel", None));
-        cfg.request_timeout = Duration::from_secs(3);
-        cfg.permission_handler = Some(Arc::new(|request| {
+        let shutdown = mode == "permission_shutdown";
+        let deadline = Duration::from_secs(3);
+        let mut cfg = AcpLaunchConfig::new(mock_spec(mode, None));
+        cfg.request_timeout = deadline;
+        let (pending_tx, mut pending_rx) = mpsc::unbounded_channel();
+        cfg.permission_handler = Some(Arc::new(move |request| {
+            let pending_tx = pending_tx.clone();
             Box::pin(async move {
                 match &request.request_id {
-                    JsonRpcId::String(id) if id == "42" => {
+                    JsonRpcId::String(id) if !shutdown && id == "42" => {
                         let tool = request.params.tool_call().expect("v2 subject tool call");
                         assert!(tool.get().contains("900719925474099312345"));
-                        request.cancellation.cancelled().await;
+                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
+                        assert!(!format!("{request:?}").contains("42"));
                     }
-                    JsonRpcId::Number(42) => {
+                    JsonRpcId::Number(42) if !shutdown => {
                         assert!(request.params.tool_call().is_none());
                         assert!(request.params.subject.is_none());
                         assert!(!request.cancellation.is_cancelled());
+                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
+                        return AcpPermissionDecision {
+                            outcome: PermissionDecisionOutcome::Selected {
+                                option_id: raw(r#""\u0061llow""#),
+                            },
+                            extra: BTreeMap::new(),
+                        };
                     }
-                    other => panic!("unexpected request ID {other:?}"),
+                    JsonRpcId::Number(_) if shutdown => {}
+                    _ => panic!("unexpected reverse permission request ID"),
                 }
-                assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
-                AcpPermissionDecision {
-                    outcome: PermissionDecisionOutcome::Selected {
-                        option_id: raw(r#""\u0061llow""#),
-                    },
-                    extra: BTreeMap::new(),
-                }
+                let (lifetime_tx, lifetime_rx) = oneshot::channel::<()>();
+                assert!(!request.cancellation.is_cancelled());
+                pending_tx
+                    .send((
+                        request.response_committed,
+                        lifetime_tx,
+                        request.cancellation,
+                    ))
+                    .expect("report callback started");
+                let _ = lifetime_rx.await;
+                panic!("the driver must drop the pending callback");
             })
         }));
         let (conn, _) = connect_acp(ManagedProcessRegistry::new(), cfg)
             .await
             .expect("v2 connect");
-        let created = conn
-            .session_new(&SessionNewParams {
-                cwd: "/tmp".to_owned(),
-                mcp_servers: None,
-                extra: BTreeMap::new(),
-            })
-            .await
-            .expect("session/new");
-        let response = conn
-            .session_prompt(&SessionPromptParams {
-                session_id: created.session_id,
-                prompt: vec![raw(r#"{"type":"text","text":"hello"}"#)],
-                extra: BTreeMap::new(),
-            })
-            .await
-            .expect("exact approval replies accepted by the peer");
-        assert!(matches!(response, AcpPromptResponse::Inserted(_)));
-        conn.session_new(&SessionNewParams {
+        let session = SessionNewParams {
             cwd: "/tmp".to_owned(),
             mcp_servers: None,
             extra: BTreeMap::new(),
-        })
-        .await
-        .expect("peer observed no extra approval reply before session/new");
-        conn.shutdown().await.expect("shutdown");
+        };
+        let created = conn.session_new(&session).await.expect("session/new");
+        let prompt = conn
+            .submit_prompt(&SessionPromptParams {
+                session_id: created.session_id.clone(),
+                prompt: vec![raw(r#"{"type":"text","text":"hello"}"#)],
+                extra: BTreeMap::new(),
+            })
+            .expect("enqueue prompt");
+        let (committed, mut lifetime, cancellation) = timeout(deadline, pending_rx.recv())
+            .await
+            .expect("callback started before cancellation")
+            .expect("callback reported its lifetime");
+        if shutdown {
+            conn.shutdown().await.expect("shutdown");
+            assert!(matches!(
+                prompt.await,
+                Err(AcpDriverError::TransportClosed { .. })
+            ));
+        } else {
+            conn.session_cancel(&SessionCancelParams {
+                session_id: created.session_id,
+                extra: BTreeMap::new(),
+            })
+            .expect("release the peer cancellation barrier");
+            let response = prompt
+                .await
+                .expect("exact approval replies accepted by the peer");
+            assert!(matches!(response, AcpPromptResponse::Inserted(_)));
+            conn.session_new(&session)
+                .await
+                .expect("peer observed no extra approval reply before session/new");
+        }
+        assert!(
+            !timeout(deadline, committed)
+                .await
+                .expect("response commit receipt")
+                .expect("driver completed the receipt")
+        );
+        timeout(deadline, lifetime.closed())
+            .await
+            .expect("driver dropped the uncooperative callback");
+        assert!(cancellation.is_cancelled());
+        if !shutdown {
+            conn.shutdown().await.expect("shutdown");
+        }
     });
 }
 

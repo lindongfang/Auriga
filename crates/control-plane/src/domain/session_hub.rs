@@ -485,6 +485,7 @@ struct PendingApproval {
     tool_name: String,
     options: Vec<HarnessPermissionOption>,
     responder: oneshot::Sender<HarnessPermissionDecision>,
+    response_committed: oneshot::Receiver<bool>,
     turn_index: u32,
 }
 
@@ -831,7 +832,8 @@ impl ActorContext {
         let Some(pending) = self.pending_approvals.remove(&approval_id) else {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
-        let delivered = pending.responder.send(harness_decision).is_ok();
+        let delivered = pending.responder.send(harness_decision).is_ok()
+            && pending.response_committed.await.unwrap_or(false);
         let (status, selected_option_id) = if delivered {
             (card_status, selected_option_id)
         } else {
@@ -1027,6 +1029,7 @@ impl ActorContext {
                 tool_name: req.tool_name,
                 options: req.options,
                 responder: req.responder,
+                response_committed: req.response_committed,
                 turn_index,
             },
         );

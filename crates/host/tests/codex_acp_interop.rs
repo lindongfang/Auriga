@@ -1,4 +1,4 @@
-//! ACP-011 and ACP-013–017 through the real host session pump and a managed stdio peer.
+//! ACP interop through the real host session pump and a managed stdio peer.
 
 mod support;
 
@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    ApprovalCardPayload, ApprovalCardStatus, CommandPayload, CommandResponse, CursorStreamFrame,
-    PermissionDecisionInput, ServerFrame, SessionCancelParams, SessionCreateParams,
-    SessionPromptParams, TimelineDelta, TimelineItemKind,
+    ApprovalCardPayload, ApprovalCardStatus, ClientFrame, CommandPayload, CommandResponse,
+    ContractErrorCategory, CursorStreamFrame, PermissionDecisionInput, ServerFrame,
+    SessionCancelParams, SessionCreateParams, SessionPromptParams, TimelineDelta, TimelineItemKind,
 };
-use auriga_control_plane::ports::control_store::ControlStore;
+use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
@@ -311,6 +311,201 @@ async fn acp_013_014_correlates_root_activity_in_both_ack_orders() {
     let end = f.expect_terminal(None).await.delta;
     assert_eq!(end.turn_index, third);
     f.expect_stop_reason("end_turn");
+    f.quiet().await;
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_int_01_submits_prompt_with_forwardable_background_backlog() {
+    let mut f = Fixture::open("AURIGA_MOCK_ACP_V2_PROMPT_BACKLOG", Duration::from_secs(4)).await;
+    tokio::time::timeout(WAIT, f.prompt("prompt-through-background-backlog"))
+        .await
+        .expect("background events must not block prompt submission");
+
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let delta = f.delta(deadline).await.delta;
+        assert!(
+            !terminal(&delta),
+            "terminal before background output: {delta:?}"
+        );
+        assert_ne!(delta.kind, TimelineItemKind::AssistantMessage);
+        if delta.kind == TimelineItemKind::ReasoningBlock {
+            assert!(delta.item_key.ends_with(":old-background-thought"));
+            assert_eq!(delta.text_delta.as_deref(), Some("background reasoning"));
+            break;
+        }
+    }
+    let turn = f
+        .expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, turn);
+    f.expect_stop_reason("end_turn");
+    f.quiet().await;
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_int_02_autonomous_cancel_cannot_finish_the_next_local_turn() {
+    const NEXT_PROMPT: &str = "prompt-after-autonomous-cancel";
+
+    let mut f = Fixture::v2().await;
+    f.prompt("start-autonomous-after-turn").await;
+    let first = f
+        .expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, first);
+    f.expect_stop_reason("end_turn");
+
+    f.release("start-autonomous-after-turn");
+    f.expect_text(&["autonomous-started"]).await;
+    f.cancel().await;
+
+    f.client
+        .send_raw(ClientFrame::Command {
+            request_id: NEXT_PROMPT.to_owned(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: f.session_id.clone(),
+                text: NEXT_PROMPT.to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }),
+        })
+        .await;
+    let deadline = Instant::now() + WAIT;
+    let next = loop {
+        let delta = f.delta(deadline).await.delta;
+        assert!(!terminal(&delta), "unexpected old terminal: {delta:?}");
+        if delta.kind == TimelineItemKind::UserPrompt {
+            assert_eq!(delta.text_delta.as_deref(), Some(NEXT_PROMPT));
+            break delta.turn_index;
+        }
+    };
+    assert!(next > first);
+    f.release("finish-autonomous-cancel");
+
+    assert_eq!(
+        f.expect_text(&["assistant-part-1", "assistant-part-2"])
+            .await,
+        next
+    );
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, next);
+    f.expect_stop_reason("end_turn");
+    f.quiet().await;
+    assert_eq!(
+        read_mock_counters(&f.tmp.sub("counters")),
+        [
+            "initialize",
+            "session_new",
+            "session_prompt",
+            "session_cancel_autonomous",
+            "session_prompt"
+        ]
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_int_03_cancels_child_permission_on_wire_without_a_root_card() {
+    let mut f = Fixture::v2().await;
+    f.prompt("foreign-permission").await;
+    let deadline = Instant::now() + WAIT;
+    for expected in [
+        "child-cancelled-on-wire",
+        "assistant-part-1",
+        "assistant-part-2",
+    ] {
+        loop {
+            let delta = f.delta(deadline).await.delta;
+            assert!(
+                !terminal(&delta),
+                "terminal before text {expected}: {delta:?}"
+            );
+            assert!(
+                delta.approval_card.is_none(),
+                "child approval reached the root: {delta:?}"
+            );
+            if delta.kind == TimelineItemKind::AssistantMessage {
+                assert_eq!(delta.text_delta.as_deref(), Some(expected));
+                break;
+            }
+        }
+    }
+    let end = f.delta(deadline).await.delta;
+    assert!(
+        end.item_key.ends_with(":turn_end"),
+        "expected root terminal: {end:?}"
+    );
+    f.expect_stop_reason("end_turn");
+    f.quiet().await;
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_int_04_peer_cancelled_on_wire_rejects_stale_local_selection() {
+    let mut f = Fixture::v2().await;
+    f.prompt("approval-cancel-wins").await;
+    let deadline = Instant::now() + WAIT;
+    let pending = loop {
+        let delta = f.delta(deadline).await.delta;
+        assert!(!terminal(&delta));
+        if let Some(card) = delta.approval_card {
+            assert_eq!(card.status, ApprovalCardStatus::Pending);
+            break card;
+        }
+    };
+    f.release("cancel-approval");
+    let mut cancelled = false;
+    loop {
+        let delta = f.delta(deadline).await.delta;
+        assert!(!terminal(&delta));
+        if let Some(card) = delta.approval_card {
+            assert_eq!(card.approval_id, pending.approval_id);
+            assert_eq!(card.status, ApprovalCardStatus::Cancelled);
+            assert_eq!(card.selected_option_id, None);
+            assert!(!cancelled, "duplicate cancellation card");
+            cancelled = true;
+        } else if delta.kind == TimelineItemKind::AssistantMessage {
+            assert_eq!(delta.text_delta.as_deref(), Some("first-cancelled-on-wire"));
+            break;
+        }
+    }
+    let result = f
+        .client
+        .approval_decide(
+            &f.session_id,
+            &pending.approval_id,
+            PermissionDecisionInput::Selected {
+                option_id: "second-option".to_owned(),
+            },
+        )
+        .await;
+    match result {
+        Ok(result) => assert!(
+            !result.applied,
+            "wire-cancelled selection was reported applied"
+        ),
+        Err((category, _)) => assert_eq!(category, ContractErrorCategory::InvalidRequest),
+    }
+    if !cancelled {
+        let delta = f.delta(deadline).await.delta;
+        let card = delta.approval_card.expect("cancelled approval card");
+        assert_eq!(card.approval_id, pending.approval_id);
+        assert_eq!(card.status, ApprovalCardStatus::Cancelled);
+        assert_eq!(card.selected_option_id, None);
+    }
+    assert!(
+        f.host
+            .control_store()
+            .list_approval_audits(&f.session_id)
+            .expect("approval audit rows")
+            .iter()
+            .all(|row| row.decision != ApprovalAuditDecision::Selected)
+    );
+    f.quiet().await;
+    f.release("finish-approval-cancel-wins");
+    f.expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    f.expect_terminal(None).await;
     f.quiet().await;
     f.stop().await;
 }

@@ -14,7 +14,7 @@
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | 初始化、v1 参数、两版提示词响应和标准 v2 审批解码，ACP-010 至 ACP-012、ACP-015、ACP-016、ACP-018、ACP-019 | none | coder | `crates/harness-driver/src/`、`crates/harness-driver/tests/` | 精确线格式、失败回收与回归测试 | PV2 |
-| WP2 | 宿主有界会话泵、流式增量归属及 v2 前台回合状态，ACP-011、ACP-013 至 ACP-017、ACP-019 | WP1 | coder | `crates/host/src/harness_adapter.rs`、`crates/host/tests/`、`crates/control-plane/src/ports/harness.rs`、`crates/control-plane/src/domain/session_hub.rs` | 回合时序、精确审批取消、恢复排空、失败隔离 | PV3 |
+| WP2 | 宿主有界会话泵、流式增量归属及 v2 前台回合状态，ACP-011、ACP-013 至 ACP-017、ACP-019 | WP1 | coder | `crates/host/src/harness_adapter.rs`、`crates/host/tests/`、`crates/control-plane/src/ports/harness.rs`、`crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/m2_tests.rs` | 回合时序、精确审批取消、恢复排空、失败隔离 | PV3 |
 | WP3 | 加固真实探针并核对公开验收说明，ACP-020 | WP2 | coder | `crates/host/tests/headless_session_loop.rs`、`crates/host/tests/support/`、`README.md`、`docs/roadmap.md` | 具有整体截止和严格断言的独立 L6 入口 | PV4 |
 | WP4 | 固定受测集成提交并完成独立验收、检视及结果回填 | WP1、WP2、WP3 | tester & reviewer | `openspec/changes/codex-acp-interop/plan.md`、`openspec/changes/codex-acp-interop/tasks.md` | 独立证据及已关闭的问题 | PV1 至 PV4 |
 
@@ -79,7 +79,12 @@ mode: required
 | ACP-R1-09 | R1 Tech/Sec | major | planning | 提示确认后丢失致命帧错误 | planning | closed | 原审查者复核通过，保留关闭原因 |
 | ACP-R1-10 | R1 Tech/Sec | major | planning | 探针超时与强制回收失败可能弃置清理 | planning | closed | 原审查者复核通过，确定性测超时后完成停机 |
 | ACP-R2-01 | R2 | minor | planning | 需在已关联根回合中观察另一会话的终态 | planning | closed | R2 同会话复核 ACP-017① 通过 |
-| ACP-GATE-01 | 独立集成 tester | major | `cb29c8daac` | ACP-015 一个确认前取消分支偶发未收到撤销响应。测试曾并行提交两个独立上行命令 | 修正待复验 | open | 测试先等待宿主入队确认，再检查下行取消仍先于 ACP 插入确认 |
+| ACP-GATE-01 | 独立集成 tester | major | `cb29c8daac` | ACP-015 一个确认前取消分支偶发未收到撤销响应。测试曾并行提交两个独立上行命令 | `77553b3595` | closed | 原 tester 复验 6 用例通过，定向 ACP-015 另连续 3 次通过 |
+| ACP-INT-01 | 集成交付 R1 | major | `cb29c8daac` | 提示词确认前可能等待满载 actor 通道 | 待复验 | open | 有界暂存，确认前不等待 actor 容量 |
+| ACP-INT-02 | 集成交付 R1 | major | `cb29c8daac` | 自主活动取消终态可能错误归属下一轮 | 待复验 | open | 等已观察到的旧前台活动结束再请求新提示词 |
+| ACP-INT-03 | 集成交付 R1 | major | `cb29c8daac` | 非根会话的下行审批可能被根会话消费 | 待复验 | open | 绑定原生根身份，其他会话按取消回送 |
+| ACP-INT-04 | 集成交付 R1 | major | `cb29c8daac` | 本机审批显示与下行撤销可能竞争 | 待复验 | open | 以驱动提交回执决定是否应用裁决 |
+| ACP-INT-05 | 集成交付 R1 | major | `cb29c8daac` | 未响应回调可能阻塞反向取消回包 | 待复验 | open | 独立监听请求取消和关闭，提交唯一回复 |
 
 ## Verification Results
 

@@ -584,14 +584,23 @@ impl AcpPermissionParams {
 }
 
 /// 向上层回调提交的完整反向权限审批请求（含 JSON-RPC 请求标识与全部原始载荷）。
-#[derive(Clone, Debug)]
 pub struct AcpPermissionRequest {
     /// 对端 JSON-RPC 请求 `id`，回送响应时原样匹配。
     pub request_id: JsonRpcId,
     /// 原始 `session/request_permission` 参数体。
     pub params: AcpPermissionParams,
-    /// 当前反向请求的取消信号。
+    /// 观察当前反向请求的取消信号。
     pub cancellation: CancellationToken,
+    /// 回调决定成功提交到出站队列时为 `true`，取消或提交失败时为 `false`。
+    /// 通道关闭也表示决定未提交。接收端须移交给独立任务等待，回调本身须先返回决定。
+    pub response_committed: tokio::sync::oneshot::Receiver<bool>,
+}
+
+impl fmt::Debug for AcpPermissionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcpPermissionRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 /// 权限审批决策结果枚举。

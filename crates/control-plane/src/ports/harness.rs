@@ -72,6 +72,8 @@ pub struct HarnessPermissionRequest {
     pub options: Vec<HarnessPermissionOption>,
     /// 一次性审批结果回传通道。
     pub responder: oneshot::Sender<HarnessPermissionDecision>,
+    /// 驱动将本地裁决提交到下行响应队列时回传 `true`。
+    pub response_committed: oneshot::Receiver<bool>,
 }
 
 /// 下行 Harness 向控制面 `SessionActor` 回传的领域中性会话事件。

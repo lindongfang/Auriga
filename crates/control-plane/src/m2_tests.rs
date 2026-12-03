@@ -200,6 +200,7 @@ enum InteractiveScript {
         tool_name: String,
         options: Vec<HarnessPermissionOption>,
         finish_after_decision: bool,
+        commit_decision: bool,
     },
 }
 
@@ -321,9 +322,11 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                     tool_name,
                     options,
                     finish_after_decision,
+                    commit_decision,
                 } => {
                     tokio::spawn(async move {
                         let (resp_tx, resp_rx) = oneshot::channel();
+                        let (committed_tx, committed_rx) = oneshot::channel();
                         let _ = tx
                             .send(HarnessStreamEvent::PermissionRequested(
                                 HarnessPermissionRequest {
@@ -332,6 +335,7 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                                     tool_name,
                                     options,
                                     responder: resp_tx,
+                                    response_committed: committed_rx,
                                 },
                             ))
                             .await;
@@ -339,6 +343,7 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                             if let Ok(mut list) = probe.recorded_decisions.lock() {
                                 list.push(decision);
                             }
+                            let _ = committed_tx.send(commit_decision);
                             probe.decision_notify.notify_waiters();
                             if finish_after_decision {
                                 let _ = tx
@@ -1512,6 +1517,7 @@ async fn appr_001_strict_permission_passthrough_forged_rejection_and_first_wins_
             tool_name: "shell.exec".to_owned(),
             options,
             finish_after_decision: true,
+            commit_decision: true,
         },
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
@@ -1705,6 +1711,7 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                     raw_json: r#"{"optionId":"allow"}"#.to_owned(),
                 }],
                 finish_after_decision: false,
+                commit_decision: true,
             },
             SessionResourcePolicy::standard(),
             DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
@@ -1805,6 +1812,80 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
 }
 
 #[tokio::test]
+async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
+    let env = build_env(
+        InteractiveScript::RequestPermission {
+            approval_id: "appr-wire-cancelled".to_owned(),
+            tool_call_id: "tool-wire-cancelled".to_owned(),
+            tool_name: "write".to_owned(),
+            options: vec![HarnessPermissionOption {
+                option_id: "allow".to_owned(),
+                option_id_raw_json: "\"allow\"".to_owned(),
+                label: None,
+                kind: Some("allow_once".to_owned()),
+                raw_json: r#"{"optionId":"allow"}"#.to_owned(),
+            }],
+            finish_after_decision: false,
+            commit_decision: false,
+        },
+        SessionResourcePolicy::standard(),
+        DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+    );
+    let (tx, rx) = connect_local_owner(&env).await;
+    let mut client = TestClient::new(tx, rx);
+    let sid = create_session_via_client(&client.tx, &mut client.rx, "wire-cancelled").await;
+    client
+        .send(ClientFrame::Subscribe {
+            subscription_id: "wire-cancelled".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: sid.clone(),
+                resume_cursor: None,
+            },
+        })
+        .await;
+    client
+        .send(ClientFrame::Command {
+            request_id: "prompt-wire-cancelled".to_owned(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "trigger permission".to_owned(),
+                attachment_blob_ids: vec![],
+            }),
+        })
+        .await;
+    assert!(matches!(
+        client.recv_cmd_outcome("prompt-wire-cancelled").await,
+        CommandOutcome::Ok { .. }
+    ));
+    let pending = client.wait_for_approval_card(false).await;
+    client
+        .send(ClientFrame::Command {
+            request_id: "select-wire-cancelled".to_owned(),
+            command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: sid,
+                approval_id: pending.approval_id.clone(),
+                decision: PermissionDecisionInput::Selected {
+                    option_id: "allow".to_owned(),
+                },
+            }),
+        })
+        .await;
+    assert!(matches!(
+        client.recv_cmd_outcome("select-wire-cancelled").await,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::InvalidRequest,
+            ..
+        }
+    ));
+    let cancelled = client.wait_for_approval_card(true).await;
+    assert_eq!(cancelled.approval_id, pending.approval_id);
+    assert_eq!(cancelled.status, ApprovalCardStatus::Cancelled);
+    assert!(cancelled.selected_option_id.is_none());
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+#[tokio::test]
 async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leakage() {
     let prompt_secret = "AURIGA_APPR_PROMPT_SECRET_991122";
     let tool_secret = "AURIGA_APPR_TOOL_ARG_SECRET_334455";
@@ -1821,6 +1902,7 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
                 raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
             }],
             finish_after_decision: true,
+            commit_decision: true,
         },
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,

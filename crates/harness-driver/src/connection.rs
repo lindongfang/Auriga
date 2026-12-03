@@ -871,10 +871,17 @@ fn handle_incoming_line(ctx: &StdoutReaderContext, line: &[u8]) -> Result<(), Ac
                 && let Some(params) = params
                 && is_raw_object(&params)
                 && let Ok(cancel) = serde_json::from_str::<CancelRequest>(params.get())
-                && let Ok(permissions) = ctx.pending_permissions.lock()
-                && let Some(token) = permissions.get(&cancel.request_id)
+                && let Ok(mut permissions) = ctx.pending_permissions.lock()
+                && let Some(token) = permissions.remove(&cancel.request_id)
             {
                 token.cancel();
+                if !ctx.cancel.is_cancelled() {
+                    send_permission_decision(
+                        &ctx.stdin_queue,
+                        &cancel.request_id,
+                        &cancelled_permission(),
+                    )?;
+                }
             }
         }
         IncomingRpcMessage::Request { id, method, params } => {
@@ -900,10 +907,11 @@ fn handle_permission_request(
     id: JsonRpcId,
     params: Option<Box<RawValue>>,
 ) {
-    if ctx
-        .pending_permissions
-        .lock()
-        .is_ok_and(|pending| pending.contains_key(&id))
+    if ctx.cancel.is_cancelled()
+        || ctx
+            .pending_permissions
+            .lock()
+            .is_ok_and(|pending| pending.contains_key(&id))
     {
         return;
     }
@@ -922,38 +930,48 @@ fn handle_permission_request(
     };
 
     let Some(handler) = ctx.permission_handler.clone() else {
-        send_permission_decision(&ctx.stdin_queue, &id, &cancelled_permission());
+        let _ = send_permission_decision(&ctx.stdin_queue, &id, &cancelled_permission());
         return;
     };
-    let cancellation = ctx.cancel.child_token();
+    let cancellation = CancellationToken::new();
     let Ok(mut pending) = ctx.pending_permissions.lock() else {
         return;
     };
     pending.insert(id.clone(), cancellation.clone());
     drop(pending);
+    let (committed_tx, response_committed) = oneshot::channel();
     let req = AcpPermissionRequest {
         request_id: id.clone(),
         params: parsed,
-        cancellation: cancellation.clone(),
+        cancellation: cancellation.child_token(),
+        response_committed,
     };
 
     let stdin_queue = ctx.stdin_queue.clone();
     let cancel = ctx.cancel.clone();
     let pending_permissions = Arc::clone(&ctx.pending_permissions);
     ctx.runtime_handle.spawn(async move {
-        let decision = handler(req).await;
-        let Ok(mut pending) = pending_permissions.lock() else {
-            return;
+        let decision = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => None,
+            () = cancel.cancelled() => None,
+            decision = async { handler(req).await } => Some(decision),
         };
-        pending.remove(&id);
-        if !cancel.is_cancelled() {
-            let decision = if cancellation.is_cancelled() {
-                cancelled_permission()
-            } else {
-                decision
-            };
-            send_permission_decision(&stdin_queue, &id, &decision);
+        let committed = pending_permissions.lock().is_ok_and(|mut pending| {
+            // The peer removes the entry and signals its token under this same lock.
+            // Its token stays cancelled even if a new request reuses the ID.
+            if cancellation.is_cancelled() || pending.remove(&id).is_none() {
+                return false;
+            }
+            !cancel.is_cancelled()
+                && decision.is_some_and(|decision| {
+                    send_permission_decision(&stdin_queue, &id, &decision).is_ok()
+                })
+        });
+        if !committed {
+            cancellation.cancel();
         }
+        let _ = committed_tx.send(committed);
     });
 }
 
@@ -968,15 +986,16 @@ fn send_permission_decision(
     stdin_queue: &StdinWriterQueue,
     id: &JsonRpcId,
     decision: &AcpPermissionDecision,
-) {
+) -> Result<(), AcpDriverError> {
     let resp = OutgoingRpcResponse {
         jsonrpc: "2.0",
         id,
         result: decision,
     };
-    if let Ok(bytes) = serde_json::to_vec(&resp) {
-        let _ = stdin_queue.push_line(bytes);
-    }
+    let bytes = serde_json::to_vec(&resp).map_err(|_| AcpDriverError::InvalidPayload {
+        context: "序列化权限响应失败",
+    })?;
+    stdin_queue.push_line(bytes)
 }
 
 fn send_method_not_found(stdin_queue: &StdinWriterQueue, id: &JsonRpcId) {

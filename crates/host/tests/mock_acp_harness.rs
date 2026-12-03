@@ -313,10 +313,12 @@ fn run_mock_acp_stdio() {
     let mut stdout = std::io::stdout();
     let mut seq = 0u64;
     let mut active_session = String::new();
-    let v2 = env::var_os("AURIGA_MOCK_ACP_V2").is_some();
+    let prompt_backlog = env::var_os("AURIGA_MOCK_ACP_V2_PROMPT_BACKLOG").is_some();
+    let v2 = prompt_backlog || env::var_os("AURIGA_MOCK_ACP_V2").is_some();
     let replay = env::var_os("AURIGA_MOCK_ACP_REPLAY").is_some();
     let mut initialized = false;
     let mut prompt_seq = 0u64;
+    let mut autonomous_active = false;
 
     while let Ok(raw_line) = line_rx.recv() {
         let Ok(msg) = serde_json::from_str::<Value>(&raw_line) else {
@@ -336,28 +338,22 @@ fn run_mock_acp_stdio() {
             "session/new" => {
                 record_counter_event("session_new");
                 assert!(initialized);
-                assert!(msg["params"]["cwd"].is_string());
-                if v2 {
-                    assert!(msg["params"].get("mcpServers").is_none());
-                } else {
-                    assert_eq!(msg["params"]["mcpServers"], serde_json::json!([]));
-                }
+                assert_new_session_params(&msg["params"], v2);
                 seq += 1;
                 active_session = format!("mock-native-{}-{}", std::process::id(), seq);
-                mock_result(
-                    &mut stdout,
-                    id,
-                    &serde_json::json!({ "sessionId": active_session }),
-                );
-                if v2 {
-                    v2_state(&mut stdout, &active_session, "idle", None);
-                }
+                mock_new_session(&mut stdout, id, &active_session, v2, prompt_backlog);
             }
             "session/resume" | "session/load" => {
                 mock_restore(&mut stdout, method, &msg, &mut active_session, v2, replay);
             }
             "session/close" if v2 => {
                 mock_result(&mut stdout, id, &serde_json::json!({}));
+            }
+            "session/cancel" if autonomous_active => {
+                assert_eq!(msg["params"]["sessionId"], active_session);
+                assert!(id.is_none());
+                mock_cancel_autonomous(&mut stdout, &line_rx, &active_session);
+                autonomous_active = false;
             }
             "session/prompt" => {
                 record_counter_event("session_prompt");
@@ -371,6 +367,12 @@ fn run_mock_acp_stdio() {
                     let message_id = format!("user-{prompt_seq}");
                     if !handle_v2_prompt(sid, &message_id, text, id, &line_rx, &mut stdout) {
                         return;
+                    }
+                    if text == "start-autonomous-after-turn" {
+                        wait_v2_gate("start-autonomous-after-turn");
+                        autonomous_active = true;
+                        v2_state(&mut stdout, sid, "running", None);
+                        v2_text(&mut stdout, sid, "autonomous-started");
                     }
                 } else {
                     handle_mock_prompt(sid, text, id, &line_rx, &mut stdout);
@@ -389,6 +391,53 @@ fn run_mock_acp_stdio() {
                 }
             }
         }
+    }
+}
+
+fn mock_cancel_autonomous(
+    stdout: &mut impl Write,
+    line_rx: &mpsc::Receiver<String>,
+    session_id: &str,
+) {
+    record_counter_event("session_cancel_autonomous");
+    wait_v2_gate("finish-autonomous-cancel");
+    assert!(
+        matches!(
+            line_rx.recv_timeout(Duration::from_millis(250)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "host sent the next prompt before autonomous activity reached idle"
+    );
+    v2_state(stdout, session_id, "idle", Some(Value::from("cancelled")));
+}
+
+fn assert_new_session_params(params: &Value, v2: bool) {
+    assert!(params["cwd"].is_string());
+    if v2 {
+        assert!(params.get("mcpServers").is_none());
+    } else {
+        assert_eq!(params["mcpServers"], serde_json::json!([]));
+    }
+}
+
+fn mock_new_session(
+    stdout: &mut impl Write,
+    id: Option<&Value>,
+    session_id: &str,
+    v2: bool,
+    prompt_backlog: bool,
+) {
+    if prompt_backlog {
+        // Fill the driver queue before its consumer can start on session/new.
+        v2_background_updates(stdout, session_id, 256);
+    }
+    mock_result(stdout, id, &serde_json::json!({ "sessionId": session_id }));
+    if prompt_backlog {
+        // Keep old events pending while the host binds the session and submits.
+        v2_background_updates(stdout, session_id, 32);
+    }
+    if v2 {
+        v2_state(stdout, session_id, "idle", None);
     }
 }
 
@@ -520,8 +569,16 @@ fn handle_v2_prompt(
             Some(Value::from("cancelled")),
         );
     }
-    if matches!(scenario, "approval-pair" | "approval-timeout")
-        && !v2_handle_approvals(stdout, sid, line_rx, scenario)
+    if scenario == "foreign-permission" {
+        let id = Value::from("child-approval-original-id");
+        v2_approval(stdout, "child-session", &id, "child-write-tool");
+        assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&id));
+        v2_text(stdout, sid, "child-cancelled-on-wire");
+    }
+    if matches!(
+        scenario,
+        "approval-pair" | "approval-timeout" | "approval-cancel-wins"
+    ) && !v2_handle_approvals(stdout, sid, line_rx, scenario)
     {
         return true;
     }
@@ -631,24 +688,32 @@ fn v2_handle_approvals(
     line_rx: &mpsc::Receiver<String>,
     scenario: &str,
 ) -> bool {
-    v2_approval(stdout, sid, &Value::from("first-approval"), "first-tool");
+    let first_id = Value::from("first-approval");
+    v2_approval(stdout, sid, &first_id, "first-tool");
     if scenario == "approval-timeout" {
         if let Ok(line) = line_rx.recv_timeout(Duration::from_secs(6)) {
             let reply: Value = serde_json::from_str(&line).expect("valid timeout response");
-            assert_eq!(reply, v2_cancelled_reply());
+            assert_eq!(reply, v2_cancelled_reply(&first_id));
         }
         return false;
     }
-    v2_approval(stdout, sid, &Value::from(9002), "second-tool");
+    if scenario == "approval-pair" {
+        v2_approval(stdout, sid, &Value::from(9002), "second-tool");
+    }
     wait_v2_gate("cancel-approval");
     write_json(
         stdout,
         &serde_json::json!({
-            "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": "first-approval" }
+            "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": first_id }
         }),
     );
-    assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply());
+    assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&first_id));
     v2_text(stdout, sid, "first-cancelled-on-wire");
+    if scenario == "approval-cancel-wins" {
+        wait_v2_gate("finish-approval-cancel-wins");
+        assert!(matches!(line_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        return true;
+    }
     assert_eq!(
         read_mock_rpc(line_rx),
         serde_json::json!({
@@ -751,6 +816,16 @@ fn v2_text(stdout: &mut impl Write, sid: &str, text: &str) {
     );
 }
 
+fn v2_background_updates(stdout: &mut impl Write, sid: &str, count: usize) {
+    let update = serde_json::json!({
+        "sessionUpdate": "agent_thought_chunk", "messageId": "old-background-thought",
+        "content": { "type": "text", "text": "background reasoning" }
+    });
+    for _ in 0..count {
+        v2_update(stdout, sid, &update);
+    }
+}
+
 fn v2_approval(stdout: &mut impl Write, sid: &str, id: &Value, tool_call_id: &str) {
     write_json(
         stdout,
@@ -768,9 +843,9 @@ fn v2_approval(stdout: &mut impl Write, sid: &str, id: &Value, tool_call_id: &st
     );
 }
 
-fn v2_cancelled_reply() -> Value {
+fn v2_cancelled_reply(id: &Value) -> Value {
     serde_json::json!({
-        "jsonrpc": "2.0", "id": "first-approval", "result": { "outcome": { "outcome": "cancelled" } }
+        "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } }
     })
 }
 

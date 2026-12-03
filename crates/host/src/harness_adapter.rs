@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use auriga_contract::{ContractErrorCategory, DeltaMergeMode, TimelineItemKind};
@@ -147,6 +147,7 @@ impl HostHarnessAdapter {
         &self,
         spec: &HarnessLaunchSpec,
         events_tx: mpsc::Sender<HarnessStreamEvent>,
+        native_root: Arc<OnceLock<String>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let cmd_spec = {
             let guard = self
@@ -169,8 +170,14 @@ impl HostHarnessAdapter {
         let mut cfg = AcpLaunchConfig::new(proc_spec);
         cfg.request_timeout = self.request_timeout;
         cfg.permission_handler = Some(Arc::new(move |req: AcpPermissionRequest| {
-            let tx = events_tx.clone();
-            Box::pin(async move { forward_permission_request(req, tx).await })
+            let target =
+                (native_root.get() == Some(&req.params.session_id)).then(|| events_tx.clone());
+            Box::pin(async move {
+                match target {
+                    Some(tx) => forward_permission_request(req, tx).await,
+                    None => cancelled_permission(),
+                }
+            })
         }));
         Ok(cfg)
     }
@@ -190,7 +197,8 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone());
+        let native_root = Arc::new(OnceLock::new());
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
             let cfg = cfg_res?;
             let request_timeout = cfg.request_timeout;
@@ -212,6 +220,7 @@ impl HarnessPort for HostHarnessAdapter {
                     return Err(map_driver_error(&err));
                 }
             };
+            let _ = native_root.set(created.session_id.clone());
             Ok(wrap_opened_session(
                 conn,
                 created.session_id,
@@ -231,7 +240,8 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone());
+        let native_root = Arc::new(OnceLock::new());
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
             let cfg = cfg_res?;
             let request_timeout = cfg.request_timeout;
@@ -268,6 +278,7 @@ impl HarnessPort for HostHarnessAdapter {
                     return Err(map_driver_error(&err));
                 }
             };
+            let _ = native_root.set(resolved_id.clone());
             Ok(wrap_opened_session(
                 conn,
                 resolved_id,
@@ -535,14 +546,22 @@ impl V2Turn {
 
 impl AcpSessionPump {
     async fn run(mut self, mut prompts: mpsc::Receiver<PromptRequest>) -> Result<(), PumpFailure> {
+        let events_tx = self.events_tx.clone();
+        let mut pending = None;
         loop {
             tokio::select! {
-                update = self.update_rx.recv() => match update {
-                    Some(update) => self.observe(&update, None).await?,
-                    None => return Err(self.conn.transport_error().into()),
-                },
+                update = self.update_rx.recv(), if pending.is_none() => {
+                    let update = update.ok_or_else(|| self.conn.transport_error())?;
+                    pending = self.map_update(&update, None)?;
+                }
+                permit = events_tx.reserve(), if pending.is_some() => {
+                    let Ok(permit) = permit else { return Ok(()); };
+                    if let Some(event) = pending.take() {
+                        permit.send(event);
+                    }
+                }
                 prompt = prompts.recv() => match prompt {
-                    Some((text, queued)) => self.run_prompt(&text, queued).await?,
+                    Some((text, queued)) => self.run_prompt(&text, queued, pending.take()).await?,
                     None => return Ok(()),
                 },
             }
@@ -553,13 +572,13 @@ impl AcpSessionPump {
         &mut self,
         text: &str,
         queued: oneshot::Sender<Result<(), ContractErrorCategory>>,
+        pending: Option<HarnessStreamEvent>,
     ) -> Result<(), PumpFailure> {
-        // 消费提交前已经收到的根状态，避免将旧活动的通知带进新回合。
-        for _ in 0..self.update_rx.len() {
-            if let Ok(update) = self.update_rx.try_recv() {
-                self.observe(&update, None).await?;
-            }
-        }
+        let preceding = tokio::time::timeout(self.request_timeout, self.before_prompt(pending))
+            .await
+            .map_err(|_| AcpDriverError::Timeout {
+                operation: "ACP 上一轮前台结束",
+            })??;
         let block =
             RawValue::from_string(serde_json::json!({ "type": "text", "text": text }).to_string())
                 .map_err(|_| AcpDriverError::InvalidPayload {
@@ -579,6 +598,11 @@ impl AcpSessionPump {
             }
         };
         let _ = queued.send(Ok(()));
+        for event in preceding {
+            if self.events_tx.send(event).await.is_err() {
+                return Ok(());
+            }
+        }
         let stop_reason = tokio::time::timeout(self.request_timeout, self.await_turn(response))
             .await
             .map_err(|_| AcpDriverError::Timeout {
@@ -595,6 +619,38 @@ impl AcpSessionPump {
             .send(HarnessStreamEvent::TurnFinished { stop_reason })
             .await;
         Ok(())
+    }
+
+    async fn before_prompt(
+        &mut self,
+        pending: Option<HarnessStreamEvent>,
+    ) -> Result<Vec<HarnessStreamEvent>, AcpDriverError> {
+        const MAX_PRE_PROMPT_UPDATES: usize = 512;
+        let mut buffered = Vec::new();
+        let mut buffered_bytes = 0usize;
+        if let Some(event) = pending {
+            buffered.push(event);
+        }
+        let mut buffered_updates = self.update_rx.len();
+        // 先确认旧根活动已停止，再允许新请求写入。期间不等待 actor 的发送容量。
+        while buffered_updates > 0 || self.foreground_active {
+            let update = self
+                .update_rx
+                .recv()
+                .await
+                .ok_or_else(|| self.conn.transport_error())?;
+            buffered_updates = buffered_updates.saturating_sub(1);
+            if let Some(event) = self.map_update(&update, None)? {
+                buffered_bytes = buffered_bytes.saturating_add(update.update.get().len());
+                if buffered_bytes > MAX_ACP_LINE_BYTES || buffered.len() == MAX_PRE_PROMPT_UPDATES {
+                    return Err(AcpDriverError::InvalidPayload {
+                        context: "ACP 提示词前的待交付更新超过上限",
+                    });
+                }
+                buffered.push(event);
+            }
+        }
+        Ok(buffered)
     }
 
     async fn await_turn(
@@ -653,8 +709,19 @@ impl AcpSessionPump {
         event: &AcpUpdateEvent,
         turn: Option<&mut V2Turn>,
     ) -> Result<(), AcpDriverError> {
+        if let Some(event) = self.map_update(event, turn)? {
+            let _ = self.events_tx.send(event).await;
+        }
+        Ok(())
+    }
+
+    fn map_update(
+        &mut self,
+        event: &AcpUpdateEvent,
+        turn: Option<&mut V2Turn>,
+    ) -> Result<Option<HarnessStreamEvent>, AcpDriverError> {
         if event.session_id != self.native_session_id {
-            return Ok(());
+            return Ok(None);
         }
         let update: Value = serde_json::from_str(event.update.get()).map_err(|_| {
             AcpDriverError::InvalidPayload {
@@ -690,23 +757,20 @@ impl AcpSessionPump {
                         });
                     }
                 }
-                return Ok(());
+                return Ok(None);
             }
             Some("user_message" | "user_message_chunk") => {
                 if let Some(turn) = turn {
                     turn.record_message(&update)?;
                 }
-                return Ok(());
+                return Ok(None);
             }
             Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
                 tracing::debug!("acp_tool_update");
             }
             _ => {}
         }
-        if let Some(mapped) = translate_acp_update(&update, kind, &mut self.seq_counter) {
-            let _ = self.events_tx.send(mapped).await;
-        }
-        Ok(())
+        Ok(translate_acp_update(&update, kind, &mut self.seq_counter))
     }
 }
 
@@ -891,43 +955,37 @@ async fn forward_permission_request(
         .tool_call()
         .map(|raw| extract_redacted_tool_meta(raw, seq))
     else {
-        return AcpPermissionDecision {
-            outcome: PermissionDecisionOutcome::Cancelled,
-            extra: BTreeMap::new(),
-        };
+        return cancelled_permission();
     };
     let Some(options) = parse_permission_options(&req.params.options) else {
-        return AcpPermissionDecision {
-            outcome: PermissionDecisionOutcome::Cancelled,
-            extra: BTreeMap::new(),
-        };
+        return cancelled_permission();
     };
 
-    let (responder, mut resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
+    let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
+    let (committed_tx, committed_rx) = oneshot::channel();
     let event = HarnessStreamEvent::PermissionRequested(HarnessPermissionRequest {
         approval_id: approval_id.clone(),
         tool_call_id,
         tool_name,
         options,
         responder,
+        response_committed: committed_rx,
     });
     if events_tx.send(event).await.is_err() {
-        return AcpPermissionDecision {
-            outcome: PermissionDecisionOutcome::Cancelled,
-            extra: BTreeMap::new(),
-        };
+        return cancelled_permission();
     }
 
-    let decision = tokio::select! {
-        biased;
-        () = req.cancellation.cancelled() => {
-            resp_rx.close();
-            let _ = events_tx.send(HarnessStreamEvent::PermissionCancelled { approval_id }).await;
-            Ok(HarnessPermissionDecision::Cancelled)
+    // 此任务通过驱动的提交回执结束，独立于可能被对端取消的审批回调。
+    tokio::spawn(async move {
+        let committed = req.response_committed.await.unwrap_or(false);
+        let _ = committed_tx.send(committed);
+        if !committed {
+            let _ = events_tx
+                .send(HarnessStreamEvent::PermissionCancelled { approval_id })
+                .await;
         }
-        decision = &mut resp_rx => decision,
-    };
-    let outcome = match decision {
+    });
+    let outcome = match resp_rx.await {
         Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
             if let Ok(raw) = RawValue::from_string(option_id_raw_json) {
                 PermissionDecisionOutcome::Selected { option_id: raw }
@@ -940,6 +998,13 @@ async fn forward_permission_request(
 
     AcpPermissionDecision {
         outcome,
+        extra: BTreeMap::new(),
+    }
+}
+
+fn cancelled_permission() -> AcpPermissionDecision {
+    AcpPermissionDecision {
+        outcome: PermissionDecisionOutcome::Cancelled,
         extra: BTreeMap::new(),
     }
 }
