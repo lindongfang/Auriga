@@ -19,7 +19,7 @@ Milestone 2-1 已落地多端协同、两级幂等、严格权限审批与上行
 - **下行 ACP 驱动（`auriga-harness-driver`）**：扩展 `InitializeResult.agent_info` 与连接级协商摘要 `AcpNegotiatedInfo`；完整透传连接上多 `sessionId` 的通知与审批请求，强化 Pi 外部 ACP 服务端兼容性（未知委托 `-32601` 隔离与非 ACP 输出快败回收）。
 - **展示快照库（`auriga-transcript`）**：升级至 Schema v2（含 `v1 -> v2` 单事务迁移与高版本只读拒启），新增 `session_subagents` 侧表及索引、`transcript_events.subagent_session_id`/`delegation_json`、同事务 upsert、硬删除级联回收及 `query_turns_page_scoped` / `list_subagents` 只读 API。
 - **核心控制面（`auriga-control-plane`）**：在 `ports::snapshot` 新增只读端口 `SnapshotReadSource`（保持与 `auriga-transcript` 物理零依赖）及非清脏预刷方法；扩展 `ports::harness` 与 `ApprovalAuditRecord`；在唯一根 `SessionActor` 实现主子会话树定序、多层嵌套子步骤与 `0ms` 子审批；修复 `ingress::session` `AnchorMeta` 合并保留子会话元数据；在 `app` 与 `domain::ops` 落地 `SessionHistoryPage` / `SessionSubagentsList` 只读编排（`ClientReadToken` 鉴权 + `CommandDurability::Ephemeral` 内存瞬态幂等 + 零进程拉起）。
-- **宿主装配与跨端验收（`auriga-host`）**：`SqliteControlStore` 迁移至 v3 补齐 `approval_audit.subagent_session_id`；`HostSnapshotRecoveryAdapter` 实现 `SnapshotReadSource`；`HostHarnessAdapter` 解析主/子会话事件、子审批来源与 `AURIGA_PI_ACP_CMD` 注册；升级 `mock_acp_harness` 并新增 M2-2 端到端集成测试、Release 200ms 首屏基准与真实 Codex/Pi ACP L6 探针。
+- **宿主装配与跨端验收（`auriga-host`）**：`SqliteControlStore` 迁移至 v3 补齐 `approval_audit.subagent_session_id`；`HostSnapshotReadAdapter` 实现 `SnapshotReadSource`（`HostSnapshotWriteAdapter` 实现 `flush_pending_keep_dirty`）；`HostHarnessAdapter` 解析主/子会话事件、子审批来源与 `AURIGA_PI_ACP_CMD` 注册；升级 `mock_acp_harness` 并新增 M2-2 端到端集成测试、Release 200ms 首屏基准与真实 Codex/Pi ACP L6 探针。
 
 ## Capabilities
 

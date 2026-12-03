@@ -1,6 +1,6 @@
-//! M2-1 控制面多端协同、两级有界幂等、设备撤销断连、严格权限审批与 Blob 租约单测。
+//! M2-1 & M2-2 控制面多端协同、主子会话树、零进程历史分页、严格权限审批与 Blob 租约单测。
 //!
-//! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-010`、`APPR-001`~`APPR-003`。
+//! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`APPR-001`~`APPR-004`。
 #![allow(clippy::too_many_lines)]
 
 use std::collections::VecDeque;
@@ -1989,6 +1989,7 @@ impl SnapshotWriteSink for RecordingSnapshotSink {
 struct StubSnapshotReadSource {
     history_calls: AtomicUsize,
     subagents_calls: AtomicUsize,
+    recorded_turns_per_page: Mutex<Vec<u16>>,
 }
 
 impl StubSnapshotReadSource {
@@ -1996,6 +1997,7 @@ impl StubSnapshotReadSource {
         Self {
             history_calls: AtomicUsize::new(0),
             subagents_calls: AtomicUsize::new(0),
+            recorded_turns_per_page: Mutex::new(Vec::new()),
         }
     }
 }
@@ -2008,9 +2010,12 @@ impl SnapshotReadSource for StubSnapshotReadSource {
         subagent_session_id: Option<&str>,
         _direction: TurnPageDirectionWire,
         _cursor_turn: Option<u32>,
-        _turns_per_page: u16,
+        turns_per_page: u16,
     ) -> Result<SessionHistoryPageResult, ContractErrorCategory> {
         self.history_calls.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut list) = self.recorded_turns_per_page.lock() {
+            list.push(turns_per_page);
+        }
         let gen_val = generation.unwrap_or_else(|| TimelineGeneration::new(0x5555, 1));
         let stamp = TimelineEventStamp::try_in_place_update(
             gen_val,
@@ -2450,9 +2455,31 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
             })
             .await;
     }
+    // 再补充一次 SubagentDelegation 首帧 -> Running 与完成更新交错折叠，验证 delegation 元数据保真及 Replace 语义不丢失。
+    let _ = ev_tx
+        .send(HarnessStreamEvent::SubagentDelegated {
+            delegation_id: "del-coalesce".to_owned(),
+            subagent_session_id: "sub-gamma".to_owned(),
+            parent_session_id: sid.clone(),
+            parent_tool_call_id: Some("tc-coal".to_owned()),
+            title: "Gamma Initial".to_owned(),
+            status: SubagentStatus::Running,
+        })
+        .await;
+    let _ = ev_tx
+        .send(HarnessStreamEvent::SubagentDelegated {
+            delegation_id: "del-coalesce".to_owned(),
+            subagent_session_id: "sub-gamma".to_owned(),
+            parent_session_id: sid.clone(),
+            parent_tool_call_id: None,
+            title: "Gamma Final".to_owned(),
+            status: SubagentStatus::Completed,
+        })
+        .await;
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     let mut coalesced_frames = Vec::new();
+    let mut del_coalesce_frame = None;
     while let Ok(Some(frame)) =
         tokio::time::timeout(Duration::from_millis(120), c_slow.rx.recv()).await
     {
@@ -2461,10 +2488,19 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
             frame,
         } = frame
             && subscription_id == "sub-slow"
-            && (frame.delta.text_delta.as_deref() == Some("A1-A2")
-                || frame.delta.text_delta.as_deref() == Some("B1-B2"))
         {
-            coalesced_frames.push(frame);
+            if frame.delta.text_delta.as_deref() == Some("A1-A2")
+                || frame.delta.text_delta.as_deref() == Some("B1-B2")
+            {
+                coalesced_frames.push(frame);
+            } else if frame
+                .delta
+                .delegation
+                .as_ref()
+                .is_some_and(|d| d.delegation_id == "del-coalesce")
+            {
+                del_coalesce_frame = Some(frame);
+            }
         }
     }
     assert_eq!(coalesced_frames.len(), 2, "4 条交错分片必须严格折叠为 2 帧");
@@ -2480,6 +2516,14 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
         coalesced_frames[1].delta.subagent_session_id.as_deref(),
         Some("sub-beta")
     );
+    let del_cf = del_coalesce_frame.unwrap_or_else(|| panic!("missing coalesced delegation frame"));
+    assert!(del_cf.coalesced);
+    assert_eq!(del_cf.merge_mode, DeltaMergeMode::Replace);
+    assert_eq!(
+        del_cf.delta.delegation.as_ref().map(|d| d.status),
+        Some(SubagentStatus::Completed)
+    );
+    assert_eq!(del_cf.delta.text_delta.as_deref(), Some("Gamma Final"));
     assert_eq!(env.harness.start_calls.load(Ordering::SeqCst), 1);
 
     env.shutdown.cancel();
@@ -2699,6 +2743,24 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
 
     let mut owner = connect_manual_owner_with_cap(&env, 32).await;
 
+    // 预登记目标冷会话记录，用于区分已登记合法冷查与未登记会话拒斥。
+    let _ = env.store.register_workspace(WorkspaceRecord {
+        workspace_id: "ws-cold".to_owned(),
+        canonical_path: "D:/cold-repo".to_owned(),
+        display_name: "ColdRepo".to_owned(),
+        created_at_ms: 100,
+    });
+    let _ = env.store.create_session(SessionRecord {
+        session_id: "cold-sess".to_owned(),
+        workspace_id: "ws-cold".to_owned(),
+        harness_id: "codex".to_owned(),
+        native_session_id: None,
+        title: Some("Cold".to_owned()),
+        archived: false,
+        created_at_ms: 100,
+        updated_at_ms: 100,
+    });
+
     for (idx, client) in [&mut admin, &mut notif].into_iter().enumerate() {
         for (sub_idx, cmd) in [
             CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
@@ -2737,6 +2799,19 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
     assert_eq!(env.sink.flush_keep_dirty_calls.load(Ordering::SeqCst), 0);
 
     for (idx, bad_cmd) in [
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: "missing-sess".to_owned(),
+            generation: None,
+            subagent_session_id: None,
+            direction: None,
+            cursor_turn: None,
+            turns_per_page: None,
+        }),
+        CommandPayload::SessionSubagentsList(SessionSubagentsListParams {
+            session_id: "missing-sess".to_owned(),
+            generation: None,
+            parent_session_id: None,
+        }),
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
             session_id: "cold-sess".to_owned(),
             generation: None,
@@ -2788,18 +2863,18 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
 
     owner
         .send(ClientFrame::Command {
-            request_id: "hist-ok".to_owned(),
+            request_id: "hist-default".to_owned(),
             command: CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
                 session_id: "cold-sess".to_owned(),
                 generation: None,
                 subagent_session_id: Some("sub-cold".to_owned()),
                 direction: Some(TurnPageDirectionWire::ForwardFromFirst),
                 cursor_turn: None,
-                turns_per_page: Some(10),
+                turns_per_page: None,
             }),
         })
         .await;
-    match owner.recv_cmd_outcome("hist-ok").await {
+    match owner.recv_cmd_outcome("hist-default").await {
         CommandOutcome::Ok {
             response: CommandResponse::SessionHistoryPage(page),
         } => {
@@ -2807,8 +2882,28 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
             assert_eq!(page.subagent_session_id.as_deref(), Some("sub-cold"));
             assert_eq!(page.items.len(), 1);
         }
-        other => panic!("unexpected hist-ok outcome: {other:?}"),
+        other => panic!("unexpected hist-default outcome: {other:?}"),
     }
+
+    owner
+        .send(ClientFrame::Command {
+            request_id: "hist-clamp".to_owned(),
+            command: CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                session_id: "cold-sess".to_owned(),
+                generation: None,
+                subagent_session_id: None,
+                direction: None,
+                cursor_turn: None,
+                turns_per_page: Some(999),
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner.recv_cmd_outcome("hist-clamp").await,
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionHistoryPage(_),
+        }
+    ));
 
     owner
         .send(ClientFrame::Command {
@@ -2830,8 +2925,17 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
         other => panic!("unexpected subs-ok outcome: {other:?}"),
     }
 
-    assert_eq!(env.sink.flush_keep_dirty_calls.load(Ordering::SeqCst), 2);
-    assert_eq!(env.reader.history_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        env.reader
+            .recorded_turns_per_page
+            .lock()
+            .expect("lock turns")
+            .as_slice(),
+        &[10, 50],
+        "未传 turns_per_page 应默认 10，超出 50 必须钳制至 50"
+    );
+    assert_eq!(env.sink.flush_keep_dirty_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(env.reader.history_calls.load(Ordering::SeqCst), 2);
     assert_eq!(env.reader.subagents_calls.load(Ordering::SeqCst), 1);
     assert_eq!(env.harness.start_calls.load(Ordering::SeqCst), 0);
     assert_eq!(env.harness.resume_calls.load(Ordering::SeqCst), 0);

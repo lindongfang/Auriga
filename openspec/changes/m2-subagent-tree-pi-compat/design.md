@@ -136,7 +136,7 @@
    - 新增 `SnapshotReadSource: Send + Sync`：
      - `fn query_history_page(&self, root_session_id: &str, generation: Option<TimelineGeneration>, subagent_session_id: Option<&str>, direction: TurnPageDirectionWire, cursor_turn: Option<u32>, turns_per_page: u16) -> Result<SessionHistoryPageResult, ContractErrorCategory>`；
      - `fn list_subagents(&self, root_session_id: &str, generation: Option<TimelineGeneration>, parent_session_id: Option<&str>) -> Result<SessionSubagentsListResult, ContractErrorCategory>`。
-   - 新增 `NoopSnapshotReadSource`；`HostSnapshotRecoveryAdapter` 在 `Unavailable` 降级态时 `SnapshotReadSource` 方法均返回 `Err(ContractErrorCategory::InternalUnavailable)`。
+   - 新增 `NoopSnapshotReadSource`；`HostSnapshotReadAdapter` 实现 `SnapshotReadSource`，处于 `Unavailable` 降级态时方法均返回 `Err(ContractErrorCategory::InternalUnavailable)`。
    - `ControlPlaneApp::dispatch_authorized_command` 处理 `SessionHistoryPage` 与 `SessionSubagentsList`：
      - 强制校验 `grant.read_token()`（`LocalAdmin` 与 `RemoteNotifier` 返回 `Unauthorized`）；
      - 归类为 `CommandDurability::Ephemeral`（内存瞬态 LRU 去重，不触碰 `control.db` 写锁）；

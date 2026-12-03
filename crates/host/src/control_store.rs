@@ -231,7 +231,7 @@ pub struct SqliteControlStore {
 }
 
 impl SqliteControlStore {
-    /// 以默认支持版本（`v2`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v3`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///

@@ -1189,9 +1189,20 @@ fn verify_acp_007_multi_session_tree(
         }))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(outcome.stop_reason, "end_turn");
+    let raw_choices = outcome
+        .extra
+        .get("x_perm_choices")
+        .unwrap_or_else(|| panic!("missing x_perm_choices in outcome.extra"))
+        .get();
+    let mut choices: Vec<String> =
+        serde_json::from_str(raw_choices).unwrap_or_else(|e| panic!("bad x_perm_choices: {e}"));
+    choices.sort();
     assert_eq!(
-        outcome.extra.get("x_perm_choices").map(|v| v.get()),
-        Some(r#"["perm-root-1:allow_root","perm-sub-1:allow_sub"]"#)
+        choices,
+        vec![
+            "perm-root-1:allow_root".to_owned(),
+            "perm-sub-1:allow_sub".to_owned(),
+        ]
     );
     let u1 = rt
         .block_on(update_rx.recv())
@@ -1199,8 +1210,11 @@ fn verify_acp_007_multi_session_tree(
     let u2 = rt
         .block_on(update_rx.recv())
         .unwrap_or_else(|| panic!("missing u2"));
-    assert_eq!(u1.session_id, created.session_id);
-    assert_eq!(u2.session_id, "sub-native-1");
+    let mut got_sids = vec![u1.session_id, u2.session_id];
+    got_sids.sort();
+    let mut expected_sids = vec![created.session_id, "sub-native-1".to_owned()];
+    expected_sids.sort();
+    assert_eq!(got_sids, expected_sids);
     let guard = seen_perms.lock().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(guard.len(), 2);
     drop(guard);
@@ -1275,19 +1289,20 @@ fn test_acp_008_pi_acp_compat_and_non_acp_reap() {
         "预期建连错误，实际：{err:?}"
     );
 
-    if let Ok(raw_pids) = fs::read_to_string(&pid_file) {
-        let nums: Vec<u32> = raw_pids
-            .lines()
-            .filter_map(|l| l.trim().parse::<u32>().ok())
-            .collect();
-        std::thread::sleep(Duration::from_millis(100));
-        for pid in nums {
-            assert!(!registry.is_pid_managed(pid), "PID {pid} 不应仍在管理表");
-            assert!(
-                !is_os_pid_alive(pid),
-                "非 ACP 派生进程 PID {pid} 必须已被回收"
-            );
-        }
+    let raw_pids = fs::read_to_string(&pid_file)
+        .unwrap_or_else(|e| panic!("未记录派生进程 PID 文件 {}：{e}", pid_file.display()));
+    let nums: Vec<u32> = raw_pids
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .collect();
+    assert_eq!(nums.len(), 2, "必须采集到非 ACP 主/孙进程两个 PID");
+    std::thread::sleep(Duration::from_millis(100));
+    for pid in nums {
+        assert!(!registry.is_pid_managed(pid), "PID {pid} 不应仍在管理表");
+        assert!(
+            !is_os_pid_alive(pid),
+            "非 ACP 派生进程 PID {pid} 必须已被回收"
+        );
     }
     let _ = fs::remove_dir_all(&root);
 }

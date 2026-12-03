@@ -159,6 +159,7 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
             });
         };
 
+        let bounded_page_size = turns_per_page.clamp(1, 50);
         let page = store
             .query_turns_page_scoped(
                 root_session_id,
@@ -166,7 +167,7 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
                 subagent_session_id,
                 dir,
                 cursor_turn,
-                turns_per_page,
+                bounded_page_size,
             )
             .map_err(|err| map_transcript_read_error(&err))?;
         let items: Vec<TimelineHistoryItem> = page

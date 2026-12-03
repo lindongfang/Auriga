@@ -918,6 +918,19 @@ async fn handle_cursor_stream_delta(
     subscription_id: &str,
 ) -> bool {
     let anchor = frame.stamp.anchor_seq().get();
+    let norm_sub = frame
+        .delta
+        .subagent_session_id
+        .filter(|s| !s.trim().is_empty());
+    let delta_del = frame.delta.delegation;
+    let delta_card = frame.delta.approval_card;
+    let payload = frame.delta.text_delta.unwrap_or_default();
+    let generation = frame.stamp.generation();
+    let outcome = coalescer.push(frame.stamp, frame.merge_mode, payload);
+
+    if matches!(outcome, CoalesceOutcome::GenerationReset { .. }) {
+        meta_by_anchor.clear();
+    }
     let prev = meta_by_anchor.get(&anchor).cloned();
     let prev_sub = prev.as_ref().and_then(|m| m.subagent_session_id.clone());
     let prev_del = prev.as_ref().and_then(|m| m.delegation.clone());
@@ -929,19 +942,19 @@ async fn handle_cursor_stream_delta(
             kind: frame.delta.kind,
             turn_index: frame.delta.turn_index,
             is_complete: frame.delta.is_complete,
-            subagent_session_id: frame.delta.subagent_session_id.or(prev_sub),
-            delegation: frame.delta.delegation.or(prev_del),
-            approval_card: frame.delta.approval_card.or(prev_card),
+            subagent_session_id: norm_sub.or(prev_sub),
+            delegation: delta_del.or(prev_del),
+            approval_card: delta_card.or(prev_card),
         },
     );
-    let payload = frame.delta.text_delta.unwrap_or_default();
-    match coalescer.push(frame.stamp, frame.merge_mode, payload) {
+
+    match outcome {
         CoalesceOutcome::Buffered => true,
         CoalesceOutcome::GenerationReset { .. } => {
             let _ = tx_frames
                 .send(ServerFrame::StreamReset {
                     subscription_id: subscription_id.to_owned(),
-                    generation: frame.stamp.generation(),
+                    generation,
                 })
                 .await;
             true

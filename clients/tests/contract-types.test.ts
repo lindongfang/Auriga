@@ -120,7 +120,13 @@ export async function verifyStrongCommandAndWatchTypes(
       const card: ApprovalCardPayload | null | undefined = frame.delta.approvalCard;
       const options: ReadonlyArray<PermissionOptionWire> | undefined = card?.options;
       const rawOptionId: string | undefined = options?.[0]?.optionIdRawJson;
+      const deltaSubId: string | null | undefined = frame.delta.subagentSessionId;
+      const cardSubId: string | null | undefined = card?.subagentSessionId;
+      const delegationTitle: string | undefined = frame.delta.delegation?.title;
       void rawOptionId;
+      void deltaSubId;
+      void cardSubId;
+      void delegationTitle;
     },
   });
   stopHostWatch();

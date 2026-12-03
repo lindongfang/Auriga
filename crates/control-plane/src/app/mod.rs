@@ -613,7 +613,8 @@ impl ControlPlaneApp {
                 TurnPageDirectionWire::BackwardFromLatest
             }
         });
-        let turns_per_page = params.turns_per_page.unwrap_or(20);
+        let turns_per_page = params.turns_per_page.unwrap_or(10).clamp(1, 50);
+        let control_store = Arc::clone(&self.control_store);
         let sink = Arc::clone(&self.snapshot_sink);
         let reader = Arc::clone(&self.snapshot_reader);
         let root_sid = params.session_id;
@@ -621,6 +622,13 @@ impl ControlPlaneApp {
         let gen_opt = params.generation;
         let cursor_turn = params.cursor_turn;
         spawn_blocking(move || {
+            let exists = control_store
+                .get_session(&root_sid)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .is_some();
+            if !exists {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
             // 运行期若存在滞后写批，在不移除 active_dirty_sessions 脏标的前提下对齐至最新落盘水位。
             sink.flush_pending_keep_dirty(&root_sid);
             reader.query_history_page(
@@ -656,12 +664,20 @@ impl ControlPlaneApp {
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        let control_store = Arc::clone(&self.control_store);
         let sink = Arc::clone(&self.snapshot_sink);
         let reader = Arc::clone(&self.snapshot_reader);
         let root_sid = params.session_id;
         let parent_sid = params.parent_session_id;
         let gen_opt = params.generation;
         spawn_blocking(move || {
+            let exists = control_store
+                .get_session(&root_sid)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .is_some();
+            if !exists {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
             sink.flush_pending_keep_dirty(&root_sid);
             reader.list_subagents(&root_sid, gen_opt, parent_sid.as_deref())
         })

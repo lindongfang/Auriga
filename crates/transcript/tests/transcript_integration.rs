@@ -1,4 +1,4 @@
-//! `auriga-transcript` 集成验收测试（覆盖 `TRNS-001`~`TRNS-005`）。
+//! `auriga-transcript` 集成验收测试（覆盖 `TRNS-001`~`TRNS-009`）。
 
 use std::fs;
 use std::num::NonZeroU64;
