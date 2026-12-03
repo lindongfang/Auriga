@@ -2,22 +2,21 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use auriga_contract::{
-    ClientFrame, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+    ApprovalCardPayload, ClientFrame, CommandOutcome, CommandPayload, ContractErrorCategory,
     CursorStreamFrame, DisconnectReason, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION,
     ServerFrame, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget, TimelineDelta,
-    TimelineItemKind, WatchTopic, WelcomeFrame,
+    TimelineItemKind, WatchState, WatchTopic, WelcomeFrame,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::ControlPlaneApp;
-use crate::domain::ops::{ConnectionIdempotencyWindow, IdempotencyLookup};
 use crate::domain::session_hub::{CursorSubscription, SessionStreamEvent};
-use crate::domain::trust::{ConnectionGrant, LocalPeerEvidence};
+use crate::domain::trust::{ConnectionGrant, LocalPeerEvidence, TrustGate};
 use crate::ingress::coalescer::{CoalesceOutcome, IndexedStreamCoalescer};
 
 /// 控制面连接首帧 `Hello` 握手超时硬上限（5 秒，见 ADR-0011）。
@@ -38,11 +37,26 @@ pub enum IngressPeerAuth {
     PreAuthorized(ConnectionGrant),
 }
 
-/// 活跃协议连接注册表（支持停机 `Goodbye` 广播与按批排空）。
+struct RegisteredConnection {
+    client_id: String,
+    device_id: Option<String>,
+    auth_generation: u64,
+    tx_frames: mpsc::Sender<ServerFrame>,
+    conn_cancel: CancellationToken,
+    goodbye_sent: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct RegistryState {
+    conns: HashMap<u64, RegisteredConnection>,
+    client_counts: HashMap<String, usize>,
+}
+
+/// 活跃协议连接注册表（支持停机 `Goodbye` 广播、设备撤销踢出与同 `clientId` 归零计数）。
 #[derive(Default)]
 pub struct ConnectionRegistry {
     next_id: AtomicU64,
-    conns: tokio::sync::Mutex<HashMap<u64, mpsc::Sender<ServerFrame>>>,
+    state: tokio::sync::Mutex<RegistryState>,
 }
 
 impl ConnectionRegistry {
@@ -53,22 +67,163 @@ impl ConnectionRegistry {
     }
 
     /// 登记一条已通过握手的连接并分配唯一连接标识。
-    pub async fn register(&self, tx: mpsc::Sender<ServerFrame>) -> u64 {
+    pub async fn register(
+        &self,
+        grant: &ConnectionGrant,
+        tx_frames: mpsc::Sender<ServerFrame>,
+        conn_cancel: CancellationToken,
+        goodbye_sent: Arc<AtomicBool>,
+    ) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut guard = self.conns.lock().await;
-        guard.insert(id, tx);
+        let client_id = grant.client_id().to_owned();
+        let entry = RegisteredConnection {
+            client_id: client_id.clone(),
+            device_id: grant.device_id().map(str::to_owned),
+            auth_generation: grant.auth_generation(),
+            tx_frames,
+            conn_cancel,
+            goodbye_sent,
+        };
+        let mut guard = self.state.lock().await;
+        guard.conns.insert(id, entry);
+        let count = guard.client_counts.entry(client_id).or_insert(0);
+        *count = count.saturating_add(1);
         id
     }
 
-    /// 从注册表注销已关闭的连接。
-    pub async fn unregister(&self, conn_id: u64) {
-        let mut guard = self.conns.lock().await;
-        guard.remove(&conn_id);
+    /// 从注册表注销已关闭的连接；仅当该 `client_id` 活跃连接计数归零时返回 `Some(client_id)`。
+    pub async fn unregister(&self, conn_id: u64) -> Option<String> {
+        let mut guard = self.state.lock().await;
+        let removed = guard.conns.remove(&conn_id)?;
+        if let Some(count) = guard.client_counts.get_mut(&removed.client_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                guard.client_counts.remove(&removed.client_id);
+                return Some(removed.client_id);
+            }
+        }
+        None
     }
 
-    /// 返回当前已登记的活跃连接数。
+    /// 返回当前已登记的活跃连接总数。
     pub async fn active_count(&self) -> usize {
-        self.conns.lock().await.len()
+        self.state.lock().await.conns.len()
+    }
+
+    /// 返回指定权威 `client_id` 当前活跃连接数。
+    pub async fn active_client_connection_count(&self, client_id: &str) -> usize {
+        self.state
+            .lock()
+            .await
+            .client_counts
+            .get(client_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// 主动踢出指定设备中认证代际低于 `min_valid_generation` 的全部在线连接。
+    pub async fn disconnect_device(
+        &self,
+        device_id: &str,
+        min_valid_generation: u64,
+        reason: DisconnectReason,
+    ) -> usize {
+        let targets: Vec<(
+            mpsc::Sender<ServerFrame>,
+            CancellationToken,
+            Arc<AtomicBool>,
+        )> = {
+            let guard = self.state.lock().await;
+            guard
+                .conns
+                .values()
+                .filter(|c| {
+                    c.device_id.as_deref() == Some(device_id)
+                        && c.auth_generation < min_valid_generation
+                })
+                .map(|c| {
+                    (
+                        c.tx_frames.clone(),
+                        c.conn_cancel.clone(),
+                        Arc::clone(&c.goodbye_sent),
+                    )
+                })
+                .collect()
+        };
+        let count = targets.len();
+        for (tx, cancel, goodbye_sent) in targets {
+            send_goodbye_once(&tx, &goodbye_sent, reason);
+            cancel.cancel();
+        }
+        count
+    }
+
+    /// 全量扫除连接注册表中已受撤销或重配对淘汰的远程连接（应对 `broadcast` `Lagged` 兜底）。
+    pub async fn sweep_revoked_connections(&self, trust: &TrustGate) -> usize {
+        let targets: Vec<(
+            mpsc::Sender<ServerFrame>,
+            CancellationToken,
+            Arc<AtomicBool>,
+            DisconnectReason,
+        )> = {
+            let guard = self.state.lock().await;
+            guard
+                .conns
+                .values()
+                .filter_map(|c| {
+                    let dev_id = c.device_id.as_deref()?;
+                    let reason = trust.check_device_invalidation(dev_id, c.auth_generation)?;
+                    Some((
+                        c.tx_frames.clone(),
+                        c.conn_cancel.clone(),
+                        Arc::clone(&c.goodbye_sent),
+                        reason,
+                    ))
+                })
+                .collect()
+        };
+        let count = targets.len();
+        for (tx, cancel, goodbye_sent, reason) in targets {
+            send_goodbye_once(&tx, &goodbye_sent, reason);
+            cancel.cancel();
+        }
+        count
+    }
+
+    /// 启动后台监听任务，实时将 `TrustGate` 的设备撤销与重配对广播转化为连接 `Goodbye` 断连。
+    #[must_use]
+    pub fn spawn_invalidation_listener(
+        self: &Arc<Self>,
+        trust: Arc<TrustGate>,
+        shutdown: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
+        let registry = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut rx = trust.subscribe_invalidations();
+            loop {
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => break,
+                    res = rx.recv() => {
+                        match res {
+                            Ok(ev) => {
+                                let _ = registry
+                                    .disconnect_device(
+                                        &ev.device_id,
+                                        ev.min_valid_generation,
+                                        ev.reason,
+                                    )
+                                    .await;
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                let _ = registry.sweep_revoked_connections(&trust).await;
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+        })
     }
 
     /// 向当前全部活跃连接广播停机 `Goodbye` 并等待排空退出。
@@ -77,12 +232,16 @@ impl ConnectionRegistry {
         reason: DisconnectReason,
         drain_timeout: Duration,
     ) {
-        let senders: Vec<mpsc::Sender<ServerFrame>> = {
-            let guard = self.conns.lock().await;
-            guard.values().cloned().collect()
+        let targets: Vec<(mpsc::Sender<ServerFrame>, Arc<AtomicBool>)> = {
+            let guard = self.state.lock().await;
+            guard
+                .conns
+                .values()
+                .map(|c| (c.tx_frames.clone(), Arc::clone(&c.goodbye_sent)))
+                .collect()
         };
-        for tx in senders {
-            let _ = tx.try_send(ServerFrame::Goodbye { reason });
+        for (tx, goodbye_sent) in targets {
+            send_goodbye_once(&tx, &goodbye_sent, reason);
         }
         let deadline = tokio::time::Instant::now() + drain_timeout;
         while tokio::time::Instant::now() < deadline {
@@ -91,6 +250,16 @@ impl ConnectionRegistry {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+}
+
+fn send_goodbye_once(
+    tx_frames: &mpsc::Sender<ServerFrame>,
+    goodbye_sent: &AtomicBool,
+    reason: DisconnectReason,
+) {
+    if !goodbye_sent.swap(true, Ordering::AcqRel) {
+        let _ = tx_frames.try_send(ServerFrame::Goodbye { reason });
     }
 }
 
@@ -117,7 +286,7 @@ pub fn open_in_process_channel(
     (client_tx, client_rx)
 }
 
-/// 控制面统一连接处理循环：强制首帧 `Hello` 握手、能力令牌校验、并发限流、幂等去重与背压下发。
+/// 控制面统一连接处理循环：强制首帧 `Hello` 握手、能力令牌校验、并发限流、两级幂等与撤销断连。
 #[allow(clippy::too_many_lines)]
 pub async fn serve_connection(
     app: Arc<ControlPlaneApp>,
@@ -133,37 +302,70 @@ pub async fn serve_connection(
         return;
     };
     let grant = Arc::new(grant);
-    let conn_id = registry.register(tx_frames.clone()).await;
+    let conn_cancel = shutdown_token.child_token();
+    let goodbye_sent = Arc::new(AtomicBool::new(false));
+    let conn_id = registry
+        .register(
+            &grant,
+            tx_frames.clone(),
+            conn_cancel.clone(),
+            Arc::clone(&goodbye_sent),
+        )
+        .await;
 
-    let mut idempotency = ConnectionIdempotencyWindow::default();
     let in_flight = Arc::new(AtomicUsize::new(0));
-    let (cmd_done_tx, mut cmd_done_rx) = mpsc::channel::<(String, String, CommandOutcome)>(64);
+    let (cmd_done_tx, mut cmd_done_rx) = mpsc::channel::<(String, CommandOutcome)>(64);
     let (sub_done_tx, mut sub_done_rx) = mpsc::channel::<String>(32);
     let mut subscriptions: HashMap<String, CancellationToken> = HashMap::new();
-    let mut goodbye_sent = false;
+    let is_remote = grant.device_id().is_some();
+    let mut invalidation_rx = is_remote.then(|| app.trust().subscribe_invalidations());
 
     loop {
         tokio::select! {
             biased;
-            () = shutdown_token.cancelled() => {
-                while let Ok((req_id, fp, outcome)) = cmd_done_rx.try_recv() {
-                    idempotency.record(&req_id, fp, outcome.clone());
+            () = conn_cancel.cancelled() => {
+                while let Ok((req_id, outcome)) = cmd_done_rx.try_recv() {
                     let _ = tx_frames.try_send(ServerFrame::CommandResult {
                         request_id: req_id,
                         outcome,
                     });
                 }
-                if !goodbye_sent {
-                    let _ = tx_frames.try_send(ServerFrame::Goodbye {
-                        reason: DisconnectReason::HostShutdown,
-                    });
-                    goodbye_sent = true;
-                }
+                let reason = app
+                    .trust()
+                    .check_grant_invalidation(&grant)
+                    .unwrap_or(DisconnectReason::HostShutdown);
+                send_goodbye_once(&tx_frames, &goodbye_sent, reason);
                 break;
             }
+            ev_res = async {
+                match invalidation_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if invalidation_rx.is_some() => {
+                let reason_opt = match ev_res {
+                    Ok(ev) if grant.device_id() == Some(ev.device_id.as_str())
+                        && grant.auth_generation() < ev.min_valid_generation =>
+                    {
+                        Some(ev.reason)
+                    }
+                    Ok(_) => None,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        app.trust().check_grant_invalidation(&grant)
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        invalidation_rx = None;
+                        app.trust().check_grant_invalidation(&grant)
+                    }
+                };
+                if let Some(reason) = reason_opt {
+                    send_goodbye_once(&tx_frames, &goodbye_sent, reason);
+                    conn_cancel.cancel();
+                    break;
+                }
+            }
             done = cmd_done_rx.recv() => {
-                if let Some((req_id, fp, outcome)) = done {
-                    idempotency.record(&req_id, fp, outcome.clone());
+                if let Some((req_id, outcome)) = done {
                     let _ = tx_frames.send(ServerFrame::CommandResult {
                         request_id: req_id,
                         outcome,
@@ -181,17 +383,13 @@ pub async fn serve_connection(
                 };
                 match frame {
                     ClientFrame::Hello { .. } => {
-                        let _ = tx_frames.try_send(ServerFrame::Goodbye {
-                            reason: DisconnectReason::Unauthorized,
-                        });
-                        goodbye_sent = true;
+                        send_goodbye_once(&tx_frames, &goodbye_sent, DisconnectReason::Unauthorized);
                         break;
                     }
                     ClientFrame::Command { request_id, command } => {
                         handle_command_frame(
                             &app,
                             &grant,
-                            &mut idempotency,
                             &in_flight,
                             &cmd_done_tx,
                             &tx_frames,
@@ -206,7 +404,7 @@ pub async fn serve_connection(
                             &mut subscriptions,
                             &sub_done_tx,
                             &tx_frames,
-                            &shutdown_token,
+                            &conn_cancel,
                             subscription_id,
                             target,
                         ).await;
@@ -225,11 +423,13 @@ pub async fn serve_connection(
         }
     }
 
+    conn_cancel.cancel();
     for (_, sub_cancel) in subscriptions.drain() {
         sub_cancel.cancel();
     }
-    let _ = goodbye_sent;
-    registry.unregister(conn_id).await;
+    if let Some(last_client_id) = registry.unregister(conn_id).await {
+        let _ = app.release_owner_leases(&last_client_id).await;
+    }
 }
 
 async fn perform_handshake(
@@ -285,7 +485,11 @@ async fn perform_handshake(
                     .await;
                 return None;
             }
-            if !app.trust().is_grant_current(&g) || !g.access_scope().is_known() {
+            if let Some(reason) = app.trust().check_grant_invalidation(&g) {
+                let _ = tx_frames.send(ServerFrame::Goodbye { reason }).await;
+                return None;
+            }
+            if !g.access_scope().is_known() {
                 let _ = tx_frames
                     .send(ServerFrame::Goodbye {
                         reason: DisconnectReason::Unauthorized,
@@ -318,13 +522,11 @@ const fn accepted_features(_hello: &HelloFrame) -> Vec<String> {
     Vec::new()
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn handle_command_frame(
     app: &Arc<ControlPlaneApp>,
     grant: &Arc<ConnectionGrant>,
-    idempotency: &mut ConnectionIdempotencyWindow,
     in_flight: &Arc<AtomicUsize>,
-    cmd_done_tx: &mpsc::Sender<(String, String, CommandOutcome)>,
+    cmd_done_tx: &mpsc::Sender<(String, CommandOutcome)>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     request_id: String,
     command: CommandPayload,
@@ -340,29 +542,6 @@ async fn handle_command_frame(
             })
             .await;
         return;
-    }
-
-    let fingerprint = format!("{command:?}");
-    match idempotency.check(&request_id, &fingerprint) {
-        IdempotencyLookup::Replay(outcome) => {
-            let _ = tx_frames
-                .send(ServerFrame::CommandResult {
-                    request_id,
-                    outcome,
-                })
-                .await;
-            return;
-        }
-        IdempotencyLookup::Conflict => {
-            let _ = tx_frames
-                .send(ServerFrame::CommandResult {
-                    request_id,
-                    outcome: ConnectionIdempotencyWindow::conflict_outcome(),
-                })
-                .await;
-            return;
-        }
-        IdempotencyLookup::Fresh => {}
     }
 
     let max_in_flight = app.config().max_in_flight_commands_per_conn.max(1);
@@ -386,106 +565,12 @@ async fn handle_command_frame(
     let in_flight_cloned = Arc::clone(in_flight);
     let done_tx = cmd_done_tx.clone();
     tokio::spawn(async move {
-        let outcome = dispatch_command(&app_cloned, &grant_cloned, command).await;
+        let outcome = app_cloned
+            .execute_idempotent_command(&grant_cloned, &request_id, command)
+            .await;
         in_flight_cloned.fetch_sub(1, Ordering::AcqRel);
-        let _ = done_tx.send((request_id, fingerprint, outcome)).await;
+        let _ = done_tx.send((request_id, outcome)).await;
     });
-}
-
-async fn dispatch_command(
-    app: &ControlPlaneApp,
-    grant: &ConnectionGrant,
-    command: CommandPayload,
-) -> CommandOutcome {
-    if !app.trust().is_grant_current(grant) {
-        return CommandOutcome::Err {
-            category: ContractErrorCategory::Unauthorized,
-            message: "连接授权已失效".to_owned(),
-        };
-    }
-
-    match command {
-        CommandPayload::HostStatus(_) => {
-            let Some(admin) = grant.admin_token() else {
-                return unauthorized_outcome("缺少本机管理令牌");
-            };
-            match app.host_status(admin).await {
-                Ok(snap) => CommandOutcome::Ok {
-                    response: CommandResponse::HostStatus(snap),
-                },
-                Err(category) => err_outcome(category, "查询宿主状态失败"),
-            }
-        }
-        CommandPayload::HostDoctor(_) => {
-            let Some(admin) = grant.admin_token() else {
-                return unauthorized_outcome("缺少本机管理令牌");
-            };
-            match app.host_doctor(admin) {
-                Ok(summary) => CommandOutcome::Ok {
-                    response: CommandResponse::HostDoctor(summary),
-                },
-                Err(category) => err_outcome(category, "执行宿主诊断失败"),
-            }
-        }
-        CommandPayload::HostShutdown(_) => {
-            let Some(admin) = grant.admin_token() else {
-                return unauthorized_outcome("缺少本机管理令牌");
-            };
-            match app.request_host_shutdown(admin) {
-                Ok(ack) => CommandOutcome::Ok {
-                    response: CommandResponse::HostShutdown(ack),
-                },
-                Err(category) => err_outcome(category, "请求宿主停机失败"),
-            }
-        }
-        CommandPayload::SessionCreate(params) => {
-            let Some(write) = grant.write_token() else {
-                return unauthorized_outcome("当前连接范围无会话写入权限");
-            };
-            match app.session_create(write, params).await {
-                Ok(res) => CommandOutcome::Ok {
-                    response: CommandResponse::SessionCreate(res),
-                },
-                Err(category) => err_outcome(category, "创建会话失败"),
-            }
-        }
-        CommandPayload::SessionPrompt(params) => {
-            let Some(write) = grant.write_token() else {
-                return unauthorized_outcome("当前连接范围无会话写入权限");
-            };
-            match app.session_prompt(write, params).await {
-                Ok(res) => CommandOutcome::Ok {
-                    response: CommandResponse::SessionPrompt(res),
-                },
-                Err(category) => err_outcome(category, "提交提示词失败"),
-            }
-        }
-        CommandPayload::SessionCancel(params) => {
-            let Some(write) = grant.write_token() else {
-                return unauthorized_outcome("当前连接范围无会话写入权限");
-            };
-            match app.session_cancel(write, params).await {
-                Ok(ack) => CommandOutcome::Ok {
-                    response: CommandResponse::SessionCancel(ack),
-                },
-                Err(category) => err_outcome(category, "取消会话失败"),
-            }
-        }
-    }
-}
-
-fn unauthorized_outcome(msg: &str) -> CommandOutcome {
-    CommandOutcome::Err {
-        category: ContractErrorCategory::Unauthorized,
-        message: msg.to_owned(),
-    }
-}
-
-fn err_outcome(category: ContractErrorCategory, msg: &str) -> CommandOutcome {
-    CommandOutcome::Err {
-        category,
-        message: msg.to_owned(),
-    }
 }
 
 async fn reject_subscription(
@@ -510,7 +595,7 @@ async fn handle_subscribe_frame(
     subscriptions: &mut HashMap<String, CancellationToken>,
     sub_done_tx: &mpsc::Sender<String>,
     tx_frames: &mpsc::Sender<ServerFrame>,
-    shutdown_token: &CancellationToken,
+    conn_cancel: &CancellationToken,
     subscription_id: String,
     target: SubscriptionTarget,
 ) {
@@ -531,8 +616,9 @@ async fn handle_subscribe_frame(
                 app,
                 grant,
                 subscriptions,
+                sub_done_tx,
                 tx_frames,
-                shutdown_token,
+                conn_cancel,
                 subscription_id,
                 topic,
             )
@@ -548,7 +634,7 @@ async fn handle_subscribe_frame(
                 subscriptions,
                 sub_done_tx,
                 tx_frames,
-                shutdown_token,
+                conn_cancel,
                 subscription_id,
                 stream_id,
                 resume_cursor,
@@ -558,12 +644,14 @@ async fn handle_subscribe_frame(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn subscribe_watch(
     app: &Arc<ControlPlaneApp>,
     grant: &Arc<ConnectionGrant>,
     subscriptions: &mut HashMap<String, CancellationToken>,
+    sub_done_tx: &mpsc::Sender<String>,
     tx_frames: &mpsc::Sender<ServerFrame>,
-    shutdown_token: &CancellationToken,
+    conn_cancel: &CancellationToken,
     subscription_id: String,
     topic: WatchTopic,
 ) {
@@ -588,20 +676,80 @@ async fn subscribe_watch(
         return;
     }
     match app.read_watch_snapshot(grant, topic).await {
-        Ok(state) => {
-            subscriptions.insert(subscription_id.clone(), shutdown_token.child_token());
+        Ok(initial_state) => {
+            let sub_cancel = conn_cancel.child_token();
+            subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
             let _ = tx_frames
                 .send(ServerFrame::WatchUpdate {
-                    subscription_id,
+                    subscription_id: subscription_id.clone(),
                     revision: 1,
-                    state,
+                    state: initial_state.clone(),
                 })
                 .await;
+
+            if matches!(topic, WatchTopic::HostStatus | WatchTopic::SessionsSummary) {
+                tokio::spawn(run_watch_subscription_task(
+                    Arc::clone(app),
+                    Arc::clone(grant),
+                    subscription_id,
+                    topic,
+                    initial_state,
+                    tx_frames.clone(),
+                    sub_done_tx.clone(),
+                    sub_cancel,
+                ));
+            }
         }
         Err(cat) => {
             reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_watch_subscription_task(
+    app: Arc<ControlPlaneApp>,
+    grant: Arc<ConnectionGrant>,
+    subscription_id: String,
+    topic: WatchTopic,
+    mut last_state: WatchState,
+    tx_frames: mpsc::Sender<ServerFrame>,
+    sub_done_tx: mpsc::Sender<String>,
+    cancel: CancellationToken,
+) {
+    let mut rev_rx = app.subscribe_watch_revisions();
+    let mut local_revision = 1_u64;
+
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            changed = rev_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let Ok(next_state) = app.read_watch_snapshot(&grant, topic).await else {
+                    continue;
+                };
+                if next_state != last_state {
+                    local_revision = local_revision.saturating_add(1);
+                    if tx_frames
+                        .send(ServerFrame::WatchUpdate {
+                            subscription_id: subscription_id.clone(),
+                            revision: local_revision,
+                            state: next_state.clone(),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    last_state = next_state;
+                }
+            }
+        }
+    }
+    let _ = sub_done_tx.try_send(subscription_id);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -611,7 +759,7 @@ async fn subscribe_cursor(
     subscriptions: &mut HashMap<String, CancellationToken>,
     sub_done_tx: &mpsc::Sender<String>,
     tx_frames: &mpsc::Sender<ServerFrame>,
-    shutdown_token: &CancellationToken,
+    conn_cancel: &CancellationToken,
     subscription_id: String,
     stream_id: String,
     resume_cursor: Option<StreamResumeCursor>,
@@ -641,7 +789,7 @@ async fn subscribe_cursor(
         .await
     {
         Ok(subscription) => {
-            let sub_cancel = shutdown_token.child_token();
+            let sub_cancel = conn_cancel.child_token();
             subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
             tokio::spawn(run_cursor_subscription_task(
                 subscription_id,
@@ -696,7 +844,106 @@ const fn check_watch_permission(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[derive(Clone)]
+struct AnchorMeta {
+    item_key: String,
+    kind: TimelineItemKind,
+    turn_index: u32,
+    is_complete: bool,
+    approval_card: Option<ApprovalCardPayload>,
+}
+
+fn pop_and_build_stream_delta_frame(
+    coalescer: &mut IndexedStreamCoalescer,
+    meta_by_anchor: &mut HashMap<u64, AnchorMeta>,
+    subscription_id: &str,
+    stream_id: &str,
+) -> Option<ServerFrame> {
+    let item = coalescer.pop_front()?;
+    let anchor = item.stamp.anchor_seq().get();
+    let meta = meta_by_anchor
+        .get(&anchor)
+        .cloned()
+        .unwrap_or_else(|| AnchorMeta {
+            item_key: format!("item_{anchor}"),
+            kind: TimelineItemKind::AssistantMessage,
+            turn_index: 0,
+            is_complete: false,
+            approval_card: None,
+        });
+    if meta.is_complete {
+        meta_by_anchor.remove(&anchor);
+    }
+    Some(ServerFrame::StreamDelta {
+        subscription_id: subscription_id.to_owned(),
+        frame: CursorStreamFrame {
+            stream_id: stream_id.to_owned(),
+            stamp: item.stamp,
+            merge_mode: item.merge_mode,
+            coalesced: item.coalesced,
+            delta: TimelineDelta {
+                item_key: meta.item_key,
+                kind: meta.kind,
+                turn_index: meta.turn_index,
+                is_complete: meta.is_complete,
+                text_delta: Some(item.payload),
+                approval_card: meta.approval_card,
+            },
+        },
+    })
+}
+
+async fn handle_cursor_stream_delta(
+    frame: CursorStreamFrame<TimelineDelta>,
+    coalescer: &mut IndexedStreamCoalescer,
+    meta_by_anchor: &mut HashMap<u64, AnchorMeta>,
+    tx_frames: &mpsc::Sender<ServerFrame>,
+    subscription_id: &str,
+) -> bool {
+    let anchor = frame.stamp.anchor_seq().get();
+    let prev_card = meta_by_anchor
+        .get(&anchor)
+        .and_then(|m| m.approval_card.clone());
+    meta_by_anchor.insert(
+        anchor,
+        AnchorMeta {
+            item_key: frame.delta.item_key,
+            kind: frame.delta.kind,
+            turn_index: frame.delta.turn_index,
+            is_complete: frame.delta.is_complete,
+            approval_card: frame.delta.approval_card.or(prev_card),
+        },
+    );
+    let payload = frame.delta.text_delta.unwrap_or_default();
+    match coalescer.push(frame.stamp, frame.merge_mode, payload) {
+        CoalesceOutcome::Buffered => true,
+        CoalesceOutcome::GenerationReset { .. } => {
+            let _ = tx_frames
+                .send(ServerFrame::StreamReset {
+                    subscription_id: subscription_id.to_owned(),
+                    generation: frame.stamp.generation(),
+                })
+                .await;
+            true
+        }
+        CoalesceOutcome::Lagged(notice) => {
+            let _ = tx_frames
+                .send(ServerFrame::StreamLagged {
+                    subscription_id: subscription_id.to_owned(),
+                    notice,
+                })
+                .await;
+            let _ = tx_frames
+                .send(ServerFrame::SubscriptionClosed {
+                    subscription_id: subscription_id.to_owned(),
+                    reason: SubscriptionCloseReason::Lagged,
+                })
+                .await;
+            false
+        }
+    }
+}
+
 async fn run_cursor_subscription_task(
     subscription_id: String,
     stream_id: String,
@@ -707,44 +954,20 @@ async fn run_cursor_subscription_task(
     cancel: CancellationToken,
 ) {
     let mut coalescer = IndexedStreamCoalescer::with_max_bytes(coalescer_max_bytes);
-    let mut meta_by_anchor: HashMap<u64, (String, TimelineItemKind, u32, bool)> = HashMap::new();
+    let mut meta_by_anchor: HashMap<u64, AnchorMeta> = HashMap::new();
     let mut stream_closed = false;
 
     loop {
         while coalescer.pending_len() > 0 {
             match tx_frames.try_reserve() {
                 Ok(permit) => {
-                    if let Some(item) = coalescer.pop_front() {
-                        let (item_key, kind, turn_index, is_complete) = meta_by_anchor
-                            .get(&item.stamp.anchor_seq().get())
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                (
-                                    format!("item_{}", item.stamp.anchor_seq().get()),
-                                    TimelineItemKind::AssistantMessage,
-                                    0,
-                                    false,
-                                )
-                            });
-                        if is_complete {
-                            meta_by_anchor.remove(&item.stamp.anchor_seq().get());
-                        }
-                        permit.send(ServerFrame::StreamDelta {
-                            subscription_id: subscription_id.clone(),
-                            frame: CursorStreamFrame {
-                                stream_id: stream_id.clone(),
-                                stamp: item.stamp,
-                                merge_mode: item.merge_mode,
-                                coalesced: item.coalesced,
-                                delta: TimelineDelta {
-                                    item_key,
-                                    kind,
-                                    turn_index,
-                                    is_complete,
-                                    text_delta: Some(item.payload),
-                                },
-                            },
-                        });
+                    if let Some(frame) = pop_and_build_stream_delta_frame(
+                        &mut coalescer,
+                        &mut meta_by_anchor,
+                        &subscription_id,
+                        &stream_id,
+                    ) {
+                        permit.send(frame);
                     }
                 }
                 Err(mpsc::error::TrySendError::Full(())) => break,
@@ -765,37 +988,17 @@ async fn run_cursor_subscription_task(
             ev = subscription.events.recv(), if !stream_closed => {
                 match ev {
                     Some(SessionStreamEvent::Delta(frame)) => {
-                        let anchor = frame.stamp.anchor_seq().get();
-                        meta_by_anchor.insert(
-                            anchor,
-                            (
-                                frame.delta.item_key,
-                                frame.delta.kind,
-                                frame.delta.turn_index,
-                                frame.delta.is_complete,
-                            ),
-                        );
-                        let payload = frame.delta.text_delta.unwrap_or_default();
-                        match coalescer.push(frame.stamp, frame.merge_mode, payload) {
-                            CoalesceOutcome::Buffered => {}
-                            CoalesceOutcome::GenerationReset { .. } => {
-                                let _ = tx_frames.send(ServerFrame::StreamReset {
-                                    subscription_id: subscription_id.clone(),
-                                    generation: frame.stamp.generation(),
-                                }).await;
-                            }
-                            CoalesceOutcome::Lagged(notice) => {
-                                let _ = tx_frames.send(ServerFrame::StreamLagged {
-                                    subscription_id: subscription_id.clone(),
-                                    notice,
-                                }).await;
-                                let _ = tx_frames.send(ServerFrame::SubscriptionClosed {
-                                    subscription_id: subscription_id.clone(),
-                                    reason: SubscriptionCloseReason::Lagged,
-                                }).await;
-                                let _ = sub_done_tx.try_send(subscription_id);
-                                return;
-                            }
+                        if !handle_cursor_stream_delta(
+                            *frame,
+                            &mut coalescer,
+                            &mut meta_by_anchor,
+                            &tx_frames,
+                            &subscription_id,
+                        )
+                        .await
+                        {
+                            let _ = sub_done_tx.try_send(subscription_id);
+                            return;
                         }
                     }
                     Some(SessionStreamEvent::Reset(generation)) => {
@@ -824,37 +1027,13 @@ async fn run_cursor_subscription_task(
             }
             permit_res = tx_frames.reserve(), if coalescer.pending_len() > 0 => {
                 if let Ok(permit) = permit_res {
-                    if let Some(item) = coalescer.pop_front() {
-                        let (item_key, kind, turn_index, is_complete) = meta_by_anchor
-                            .get(&item.stamp.anchor_seq().get())
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                (
-                                    format!("item_{}", item.stamp.anchor_seq().get()),
-                                    TimelineItemKind::AssistantMessage,
-                                    0,
-                                    false,
-                                )
-                            });
-                        if is_complete {
-                            meta_by_anchor.remove(&item.stamp.anchor_seq().get());
-                        }
-                        permit.send(ServerFrame::StreamDelta {
-                            subscription_id: subscription_id.clone(),
-                            frame: CursorStreamFrame {
-                                stream_id: stream_id.clone(),
-                                stamp: item.stamp,
-                                merge_mode: item.merge_mode,
-                                coalesced: item.coalesced,
-                                delta: TimelineDelta {
-                                    item_key,
-                                    kind,
-                                    turn_index,
-                                    is_complete,
-                                    text_delta: Some(item.payload),
-                                },
-                            },
-                        });
+                    if let Some(frame) = pop_and_build_stream_delta_frame(
+                        &mut coalescer,
+                        &mut meta_by_anchor,
+                        &subscription_id,
+                        &stream_id,
+                    ) {
+                        permit.send(frame);
                     }
                 } else {
                     let _ = sub_done_tx.try_send(subscription_id);

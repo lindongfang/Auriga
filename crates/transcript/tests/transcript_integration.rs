@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use auriga_contract::{
-    DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    ApprovalCardPayload, ApprovalCardStatus, DeltaMergeMode, PermissionOptionWire, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
 use auriga_transcript::{
-    CURRENT_TRANSCRIPT_SCHEMA_VERSION, TranscriptDeltaEntry, TranscriptError, TranscriptStore,
-    TranscriptStoreConfig, TurnPageDirection,
+    CURRENT_TRANSCRIPT_SCHEMA_VERSION, DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, TranscriptDeltaEntry,
+    TranscriptError, TranscriptStore, TranscriptStoreConfig, TurnPageDirection,
 };
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
@@ -57,6 +58,7 @@ fn make_entry(
             turn_index,
             is_complete: false,
             text_delta: Some(text.to_owned()),
+            approval_card: None,
         },
     }
 }
@@ -155,6 +157,7 @@ fn trns_002_coalescing_sticky_replace_and_bidirectional_turn_paging() {
         flush_window: Duration::from_millis(40),
         max_batch_size: 64,
         orphan_tmp_grace: Duration::from_secs(60),
+        ..TranscriptStoreConfig::default()
     };
     let store = TranscriptStore::open(&db_path, &blobs_dir, cfg).unwrap_or_else(|e| panic!("{e}"));
 
@@ -282,6 +285,7 @@ fn trns_003_queue_full_and_write_failure_nonblocking_gap() {
         flush_window: Duration::from_millis(20),
         max_batch_size: 16,
         orphan_tmp_grace: Duration::from_secs(60),
+        ..TranscriptStoreConfig::default()
     };
     let store = TranscriptStore::open(&db_path, &blobs_dir, cfg).unwrap_or_else(|e| panic!("{e}"));
 
@@ -494,6 +498,7 @@ fn trns_005_blob_atomic_traversal_purge_and_hard_delete_vacuum() {
         flush_window: Duration::from_millis(10),
         max_batch_size: 32,
         orphan_tmp_grace: Duration::from_secs(30),
+        ..TranscriptStoreConfig::default()
     };
     let store = TranscriptStore::open(&db_path, &blobs_dir, cfg).unwrap_or_else(|e| panic!("{e}"));
 
@@ -638,4 +643,431 @@ fn verify_hard_delete_vacuum(store: &TranscriptStore, db_path: &Path, valid_id: 
         "增量真空回收后数据库总页数应真实缩减：before={pages_before}, after={pages_after}"
     );
     assert_eq!(y_count, 1, "硬删除 sess-x 不得影响保留会话 sess-y");
+}
+
+#[test]
+fn trns_006_ephemeral_blob_size_cap_anti_overwrite_and_atomic_claim() {
+    assert_eq!(
+        TranscriptStoreConfig::default().max_ephemeral_blob_bytes,
+        16 * 1024 * 1024
+    );
+    assert_eq!(DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, 16 * 1024 * 1024);
+
+    let root = unique_temp_dir("trns006");
+    let db_path = root.join("transcript.db");
+    let blobs_dir = root.join("blobs");
+    let limit = 64_usize;
+    let cfg = TranscriptStoreConfig {
+        max_ephemeral_blob_bytes: limit,
+        ..TranscriptStoreConfig::default()
+    };
+    let store = TranscriptStore::open(&db_path, &blobs_dir, cfg).unwrap_or_else(|e| panic!("{e}"));
+
+    let now_ms = 1_700_000_000_000_i64;
+    let valid_exp = now_ms + 60_000;
+    let expired_exp = now_ms - 1_000;
+
+    verify_trns_006_size_limits(&store, limit, valid_exp);
+    verify_trns_006_conflict_and_claim(&store, &db_path, now_ms, valid_exp, expired_exp);
+
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_trns_006_size_limits(store: &TranscriptStore, limit: usize, valid_exp: i64) {
+    let exact_bytes = vec![0x41_u8; limit];
+    let over_bytes = vec![0x42_u8; limit + 1];
+    let exact_id = "blob-exact-000000001";
+    let over_id = "blob-over-0000000002";
+
+    let exact_meta = store
+        .stage_ephemeral_blob(
+            exact_id,
+            "client-a",
+            "application/octet-stream",
+            &exact_bytes,
+            valid_exp,
+        )
+        .unwrap_or_else(|e| panic!("恰好等于上限应暂存成功：{e}"));
+    let mut hasher = Sha256::new();
+    hasher.update(&exact_bytes);
+    assert_eq!(exact_meta.sha256_hex, format!("{:x}", hasher.finalize()));
+    assert!(exact_meta.is_ephemeral);
+    assert_eq!(exact_meta.owner_client_id.as_deref(), Some("client-a"));
+
+    let over_err = store
+        .stage_ephemeral_blob(
+            over_id,
+            "client-a",
+            "application/octet-stream",
+            &over_bytes,
+            valid_exp,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("超过单附件硬上限必须拒绝"));
+    assert!(matches!(
+        over_err,
+        TranscriptError::PayloadTooLarge {
+            byte_len: 65,
+            limit_bytes: 64
+        }
+    ));
+    assert!(matches!(
+        store.read_blob_range(over_id, 0, 16),
+        Err(TranscriptError::BlobNotFound)
+    ));
+}
+
+fn verify_trns_006_conflict_and_claim(
+    store: &TranscriptStore,
+    db_path: &Path,
+    now_ms: i64,
+    valid_exp: i64,
+    expired_exp: i64,
+) {
+    let a1 = "blob-a1-000000000001";
+    let a2 = "blob-a2-000000000002";
+    let b1 = "blob-b1-000000000003";
+    let a_exp = "blob-exp-00000000004";
+    let missing = "blob-miss-0000000005";
+
+    let a1_payload = b"client-a-precious-payload-1";
+    let a2_payload = b"client-a-precious-payload-2";
+    store
+        .stage_ephemeral_blob(a1, "client-a", "text/plain", a1_payload, valid_exp)
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .stage_ephemeral_blob(a2, "client-a", "text/plain", a2_payload, valid_exp)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let collision_err = store
+        .stage_ephemeral_blob(a1, "client-b", "text/plain", b"tampered", valid_exp)
+        .err()
+        .unwrap_or_else(|| panic!("碰撞他人临时 Blob 必须拒绝"));
+    assert!(matches!(
+        collision_err,
+        TranscriptError::BlobConflict { .. }
+    ));
+    assert_eq!(
+        store.read_blob_range(a1, 0, 128).ok().as_deref(),
+        Some(a1_payload.as_slice())
+    );
+
+    store
+        .stage_ephemeral_blob(b1, "client-b", "text/plain", b"client-b-data", valid_exp)
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .stage_ephemeral_blob(a_exp, "client-a", "text/plain", b"expired", expired_exp)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    for bad_combo in [
+        vec![a1.to_owned(), b1.to_owned()],
+        vec![a1.to_owned(), a_exp.to_owned()],
+        vec![a1.to_owned(), missing.to_owned()],
+    ] {
+        let claim_err = store
+            .claim_for_session(&bad_combo, "sess-1", "client-a", now_ms)
+            .err()
+            .unwrap_or_else(|| panic!("非法组合 {bad_combo:?} 必须回滚拒绝"));
+        assert!(matches!(
+            claim_err,
+            TranscriptError::BlobLeaseError { .. } | TranscriptError::BlobNotFound
+        ));
+        assert_blob_row_state(db_path, a1, None, 1, Some(valid_exp));
+    }
+
+    let claimed = store
+        .claim_for_session(
+            &[a1.to_owned(), a2.to_owned()],
+            "sess-1",
+            "client-a",
+            now_ms,
+        )
+        .unwrap_or_else(|e| panic!("合法组合应转正成功：{e}"));
+    assert_eq!(claimed.len(), 2);
+    assert!(
+        claimed
+            .iter()
+            .all(|m| !m.is_ephemeral && m.expires_at_ms.is_none())
+    );
+    assert_blob_row_state(db_path, a1, Some("sess-1"), 0, None);
+    assert_blob_row_state(db_path, a2, Some("sess-1"), 0, None);
+
+    let overwrite_claimed_err = store
+        .stage_ephemeral_blob(a1, "client-a", "text/plain", b"overwrite", valid_exp + 1000)
+        .err()
+        .unwrap_or_else(|| panic!("已转正持久 Blob 禁止再被临时覆写"));
+    assert!(matches!(
+        overwrite_claimed_err,
+        TranscriptError::BlobConflict { .. }
+    ));
+    assert_eq!(
+        store.read_blob_range(a1, 0, 128).ok().as_deref(),
+        Some(a1_payload.as_slice())
+    );
+}
+
+fn assert_blob_row_state(
+    db_path: &Path,
+    blob_id: &str,
+    expected_sid: Option<&str>,
+    expected_eph: i64,
+    expected_exp: Option<i64>,
+) {
+    let ro = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (sid, is_eph, exp): (Option<String>, i64, Option<i64>) = ro
+        .query_row(
+            "SELECT root_session_id, is_ephemeral, expires_at_ms FROM blobs WHERE blob_id = ?1",
+            rusqlite::params![blob_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(sid.as_deref(), expected_sid);
+    assert_eq!(is_eph, expected_eph);
+    assert_eq!(exp, expected_exp);
+}
+
+#[test]
+fn trns_007_idempotent_release_owner_disconnect_cleanup_and_ttl_purge() {
+    let root = unique_temp_dir("trns007");
+    let db_path = root.join("transcript.db");
+    let blobs_dir = root.join("blobs");
+    let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let now_ms = 1_700_000_000_000_i64;
+    let tmp1 = "blob-tmp-1-0000000000";
+    let tmp2 = "blob-tmp-2-0000000000";
+    let claimed_id = "blob-claimed-1-000000";
+    let ttl_expired = "blob-ttl-expired-0000";
+    let ttl_fresh = "blob-ttl-fresh-000000";
+
+    for (id, owner, data, exp) in [
+        (tmp1, "client-a", b"tmp1".as_slice(), now_ms + 60_000),
+        (tmp2, "client-a", b"tmp2".as_slice(), now_ms + 60_000),
+        (
+            claimed_id,
+            "client-a",
+            b"claimed-keep".as_slice(),
+            now_ms + 60_000,
+        ),
+        (
+            ttl_expired,
+            "client-b",
+            b"ttl-old".as_slice(),
+            now_ms + 5_000,
+        ),
+        (
+            ttl_fresh,
+            "client-b",
+            b"ttl-keep".as_slice(),
+            now_ms + 120_000,
+        ),
+    ] {
+        store
+            .stage_ephemeral_blob(id, owner, "text/plain", data, exp)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    store
+        .claim_for_session(&[claimed_id.to_owned()], "sess-1", "client-a", now_ms)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    verify_trns_007_release_and_purge(
+        &store,
+        tmp1,
+        tmp2,
+        claimed_id,
+        ttl_expired,
+        ttl_fresh,
+        now_ms,
+    );
+
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_trns_007_release_and_purge(
+    store: &TranscriptStore,
+    tmp1: &str,
+    tmp2: &str,
+    claimed_id: &str,
+    ttl_expired: &str,
+    ttl_fresh: &str,
+    now_ms: i64,
+) {
+    let unauth_release = store
+        .release_ephemeral(tmp1, "client-b")
+        .err()
+        .unwrap_or_else(|| panic!("越权释放必须拒绝"));
+    assert!(matches!(
+        unauth_release,
+        TranscriptError::BlobLeaseError { .. }
+    ));
+
+    store
+        .release_ephemeral(tmp1, "client-a")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        store.read_blob_range(tmp1, 0, 16),
+        Err(TranscriptError::BlobNotFound)
+    ));
+    store
+        .release_ephemeral(tmp1, "client-a")
+        .unwrap_or_else(|e| panic!("重复释放必须幂等成功：{e}"));
+
+    let release_claimed_err = store
+        .release_ephemeral(claimed_id, "client-a")
+        .err()
+        .unwrap_or_else(|| panic!("已转正 Blob 不得被释放"));
+    assert!(matches!(
+        release_claimed_err,
+        TranscriptError::BlobLeaseError { .. }
+    ));
+
+    let released_count = store
+        .release_owner_leases("client-a")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(released_count, 1);
+    assert!(matches!(
+        store.read_blob_range(tmp2, 0, 16),
+        Err(TranscriptError::BlobNotFound)
+    ));
+    assert_eq!(
+        store.read_blob_range(claimed_id, 0, 32).ok().as_deref(),
+        Some(b"claimed-keep".as_slice())
+    );
+
+    let purged = store
+        .purge_expired_ephemeral_blobs(now_ms + 10_000)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(purged, 1);
+    assert!(matches!(
+        store.read_blob_range(ttl_expired, 0, 16),
+        Err(TranscriptError::BlobNotFound)
+    ));
+    assert_eq!(
+        store.read_blob_range(ttl_fresh, 0, 16).ok().as_deref(),
+        Some(b"ttl-keep".as_slice())
+    );
+    assert_eq!(
+        store.read_blob_range(claimed_id, 0, 32).ok().as_deref(),
+        Some(b"claimed-keep".as_slice())
+    );
+}
+
+#[test]
+fn legacy_v1_schema_backfills_missing_columns_and_persists_approval_card() {
+    let root = unique_temp_dir("trns_compat");
+    let db_path = root.join("transcript.db");
+    let blobs_dir = root.join("blobs");
+    fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    seed_legacy_v1_transcript_db(&db_path);
+
+    let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("旧库应平滑补列打开：{e}"));
+
+    let now_ms = 1_700_000_000_000_i64;
+    store
+        .stage_ephemeral_blob(
+            "blob-compat-0000001",
+            "local:owner",
+            "text/plain",
+            b"ok",
+            now_ms + 30_000,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let gen1 = TimelineGeneration::new(0x7777, 1);
+    let stamp1 =
+        TimelineEventStamp::try_new_anchor(gen1, NonZeroU64::MIN).unwrap_or_else(|e| panic!("{e}"));
+    let card = ApprovalCardPayload {
+        approval_id: "appr-1".to_owned(),
+        tool_call_id: "tc-1".to_owned(),
+        tool_name: "shell.exec".to_owned(),
+        status: ApprovalCardStatus::Pending,
+        selected_option_id: None,
+        options: vec![PermissionOptionWire {
+            option_id: "42".to_owned(),
+            option_id_raw_json: "42".to_owned(),
+            label: Some("Allow".to_owned()),
+            kind: Some("allow_once".to_owned()),
+            raw_json: r#"{"optionId":42,"name":"Allow"}"#.to_owned(),
+        }],
+    };
+
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "sess-card".to_owned(),
+        stamp: stamp1,
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            item_key: "approval:appr-1".to_owned(),
+            kind: TimelineItemKind::ApprovalCard,
+            turn_index: 0,
+            is_complete: false,
+            text_delta: Some("等待审批".to_owned()),
+            approval_card: Some(card.clone()),
+        },
+    });
+    store
+        .flush_session_clean("sess-card")
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let page = store
+        .query_turns_page(
+            "sess-card",
+            gen1,
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            10,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].approval_card, Some(card));
+
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn seed_legacy_v1_transcript_db(db_path: &Path) {
+    let c = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
+    c.execute_batch(
+        "PRAGMA auto_vacuum = INCREMENTAL;
+         CREATE TABLE transcript_sessions (
+           root_session_id TEXT PRIMARY KEY,
+           generation TEXT NOT NULL,
+           last_event_seq INTEGER NOT NULL,
+           has_write_gap INTEGER NOT NULL DEFAULT 0,
+           updated_at_ms INTEGER NOT NULL
+         );
+         CREATE TABLE transcript_events (
+           root_session_id TEXT NOT NULL,
+           generation TEXT NOT NULL,
+           anchor_seq INTEGER NOT NULL,
+           event_seq INTEGER NOT NULL,
+           turn_index INTEGER NOT NULL,
+           item_kind TEXT NOT NULL,
+           merge_mode TEXT NOT NULL,
+           is_complete INTEGER NOT NULL DEFAULT 0,
+           payload_json TEXT NOT NULL,
+           PRIMARY KEY (root_session_id, generation, anchor_seq)
+         );
+         CREATE TABLE active_dirty_sessions (
+           root_session_id TEXT PRIMARY KEY,
+           marked_at_ms INTEGER NOT NULL
+         );
+         CREATE TABLE blobs (
+           blob_id TEXT PRIMARY KEY,
+           root_session_id TEXT,
+           media_type TEXT NOT NULL,
+           byte_len INTEGER NOT NULL,
+           sha256_hex TEXT NOT NULL,
+           is_ephemeral INTEGER NOT NULL DEFAULT 0,
+           expires_at_ms INTEGER,
+           created_at_ms INTEGER NOT NULL
+         );
+         PRAGMA user_version = 1;",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
 }

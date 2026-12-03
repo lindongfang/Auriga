@@ -85,7 +85,7 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
 
 enum SnapshotWriteCmd {
     MarkActive(String),
-    AppendDelta(TranscriptDeltaEntry),
+    AppendDelta(Box<TranscriptDeltaEntry>),
     FlushClean(String),
     DrainAndShutdown(SyncSender<()>),
 }
@@ -220,7 +220,7 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
                 state.pending_deltas += 1;
                 state
                     .ops
-                    .push_back(SnapshotWriteCmd::AppendDelta(entry.clone()));
+                    .push_back(SnapshotWriteCmd::AppendDelta(Box::new(entry.clone())));
                 cv.notify_one();
                 true
             } else {
@@ -281,7 +281,7 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
                 let _ = store.mark_session_active(&sid);
             }
             SnapshotWriteCmd::AppendDelta(entry) => {
-                let _ = store.append_delta(entry);
+                let _ = store.append_delta(*entry);
             }
             SnapshotWriteCmd::FlushClean(sid) => {
                 let _ = store.flush_session_clean(&sid);

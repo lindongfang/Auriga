@@ -1,4 +1,4 @@
-//! `auriga-host` 控制面与展示快照存储集成验收测试（覆盖 `CSTR-001`~`CSTR-004`）。
+//! `auriga-host` 控制面与展示快照存储集成验收测试（覆盖 `CSTR-001`~`CSTR-006`）。
 
 use std::fs;
 use std::num::NonZeroU64;
@@ -11,8 +11,9 @@ use auriga_contract::{
     DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
 use auriga_control_plane::ports::control_store::{
-    ControlStore, ControlStoreError, InMemoryControlStore, SessionRecord, StoreReadiness,
-    WorkspaceRecord,
+    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
+    ControlStoreError, InMemoryControlStore, PersistentIdempotencyEntry,
+    PersistentIdempotencyLookup, SessionRecord, StoreReadiness, WorkspaceRecord,
 };
 use auriga_control_plane::ports::snapshot::{
     SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState,
@@ -156,7 +157,7 @@ fn cstr_002_online_backup_forward_migration_rotation_and_atomic_rollback() {
     let db_ok = root.join("ok").join("control.db");
     let backups_ok = root.join("ok").join("backups");
 
-    // 1. 准备 v1 库与业务数据。
+    // 1. 准备当前支持版本的库与业务数据。
     {
         let s = SqliteControlStore::open(&db_ok, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));
@@ -172,25 +173,27 @@ fn cstr_002_online_backup_forward_migration_rotation_and_atomic_rollback() {
         queue_capacity: 64,
         max_backups: 5,
     };
-    let migration_sqls = [
-        (2_u32, "CREATE TABLE mig_v2 (id INTEGER PRIMARY KEY);"),
-        (3_u32, "CREATE TABLE mig_v3 (id INTEGER PRIMARY KEY);"),
-        (4_u32, "CREATE TABLE mig_v4 (id INTEGER PRIMARY KEY);"),
-        (5_u32, "CREATE TABLE mig_v5 (id INTEGER PRIMARY KEY);"),
-        (6_u32, "CREATE TABLE mig_v6 (id INTEGER PRIMARY KEY);"),
-        (7_u32, "CREATE TABLE mig_v7 (id INTEGER PRIMARY KEY);"),
-    ];
-    for &(ver, sql) in &migration_sqls {
+    let base_ver = CURRENT_CONTROL_SCHEMA_VERSION;
+    let migration_sqls: Vec<(u32, String)> = (1_u32..=6_u32)
+        .map(|offset| {
+            let ver = base_ver + offset;
+            (
+                ver,
+                format!("CREATE TABLE mig_v{ver} (id INTEGER PRIMARY KEY);"),
+            )
+        })
+        .collect();
+    for (ver, sql) in &migration_sqls {
         applied_steps.push(MigrationStep {
-            target_version: ver,
+            target_version: *ver,
             sql,
         });
-        let upgraded = SqliteControlStore::open_with_migrations(&db_ok, cfg, ver, &applied_steps)
+        let upgraded = SqliteControlStore::open_with_migrations(&db_ok, cfg, *ver, &applied_steps)
             .unwrap_or_else(|e| panic!("升级至 v{ver} 失败：{e}"));
         assert_eq!(
             upgraded.readiness(),
             Ok(StoreReadiness {
-                schema_version: ver
+                schema_version: *ver
             })
         );
         assert!(upgraded.get_workspace("ws-keep").is_ok_and(|w| w.is_some()));
@@ -237,21 +240,23 @@ fn verify_failed_migration_rollback(root: &Path, cfg: ControlStoreConfig) {
         s.shutdown().unwrap_or_else(|e| panic!("{e}"));
     }
 
+    let fail_ver = CURRENT_CONTROL_SCHEMA_VERSION + 1;
     let failing_steps = [MigrationStep {
-        target_version: 2,
-        sql: "CREATE TABLE test_v2_partial(id INTEGER);
+        target_version: fail_ver,
+        sql: "CREATE TABLE test_next_partial(id INTEGER);
               INSERT INTO nonexistent_table_trigger_fail VALUES (1);",
     }];
-    let fail_res = SqliteControlStore::open_with_migrations(&db_fail, cfg, 2, &failing_steps);
+    let fail_res =
+        SqliteControlStore::open_with_migrations(&db_fail, cfg, fail_ver, &failing_steps);
     assert!(matches!(
         fail_res,
         Err(ControlStoreInitError::MigrationFailed {
-            target_version: 2,
+            target_version,
             ..
-        })
+        }) if target_version == fail_ver
     ));
 
-    // 备份必须保留，主库版本号必须回滚为 1 且 test_v2_partial 不存在。
+    // 备份必须保留，主库版本号必须回滚为当前基线版本且 test_next_partial 不存在。
     assert_eq!(collect_backup_files(&backups_fail).len(), 1);
     let verify = Connection::open_with_flags(&db_fail, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -260,7 +265,7 @@ fn verify_failed_migration_rollback(root: &Path, cfg: ControlStoreConfig) {
         .unwrap_or(0);
     let partial_exists: i64 = verify
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'test_v2_partial';",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'test_next_partial';",
             [],
             |r| r.get(0),
         )
@@ -272,7 +277,10 @@ fn verify_failed_migration_rollback(root: &Path, cfg: ControlStoreConfig) {
             |r| r.get(0),
         )
         .unwrap_or(0);
-    assert_eq!(ver_after, 1, "失败迁移必须完整回滚版本号至 1");
+    assert_eq!(
+        ver_after, CURRENT_CONTROL_SCHEMA_VERSION,
+        "失败迁移必须完整回滚版本号至当前基线"
+    );
     assert_eq!(partial_exists, 0, "失败迁移的部分建表副作用必须回滚清除");
     assert_eq!(safe_ws_count, 1);
 }
@@ -426,6 +434,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             turn_index: 0,
             is_complete: true,
             text_delta: Some("ok".to_owned()),
+            approval_card: None,
         },
     });
     store
@@ -456,6 +465,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             turn_index: 0,
             is_complete: false,
             text_delta: Some("gap".to_owned()),
+            approval_card: None,
         },
     });
     std::thread::sleep(Duration::from_millis(80));
@@ -485,6 +495,431 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
         fallback_adapter.recovery_state("any-session"),
         SnapshotRecoveryState::unavailable()
     );
+}
+
+#[test]
+fn cstr_005_v1_online_backup_upgrade_v2_rollback_and_empty_db_init() {
+    let root = unique_temp_dir("cstr005");
+    verify_v1_to_v2_upgrade(&root);
+    verify_v1_to_v2_failure_rollback(&root);
+    verify_empty_v2_init_without_backup(&root);
+    verify_v2_newer_schema_zero_mutation(&root);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn seed_real_v1_database(db_path: &Path) {
+    if let Some(parent) = db_path.parent() {
+        fs::create_dir_all(parent).unwrap_or_else(|e| panic!("创建目录失败：{e}"));
+    }
+    let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("创建 v1 库失败：{e}"));
+    conn.execute_batch(
+        "CREATE TABLE workspaces (
+           workspace_id   TEXT PRIMARY KEY,
+           canonical_path TEXT NOT NULL UNIQUE,
+           display_name   TEXT NOT NULL,
+           created_at_ms  INTEGER NOT NULL
+         );
+         CREATE TABLE sessions (
+           session_id        TEXT PRIMARY KEY,
+           workspace_id      TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE RESTRICT,
+           harness_id        TEXT NOT NULL,
+           native_session_id TEXT,
+           title             TEXT,
+           archived          INTEGER NOT NULL DEFAULT 0,
+           created_at_ms     INTEGER NOT NULL,
+           updated_at_ms     INTEGER NOT NULL
+         );
+         CREATE INDEX idx_sessions_workspace
+           ON sessions (workspace_id, updated_at_ms DESC);
+         INSERT INTO workspaces (workspace_id, canonical_path, display_name, created_at_ms)
+           VALUES ('ws-v1', 'D:/legacy/ws1', 'Legacy WS', 100);
+         INSERT INTO sessions (session_id, workspace_id, harness_id, native_session_id, title, archived, created_at_ms, updated_at_ms)
+           VALUES ('s-v1', 'ws-v1', 'codex', 'nat-v1', 'Old Title', 0, 100, 200);
+         PRAGMA user_version = 1;",
+    )
+    .unwrap_or_else(|e| panic!("写入真实 v1 数据失败：{e}"));
+}
+
+fn table_exists(conn: &Connection, table_name: &str) -> bool {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1;",
+            [table_name],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    count == 1
+}
+
+fn index_exists(conn: &Connection, index_name: &str) -> bool {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1;",
+            [index_name],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    count == 1
+}
+
+fn verify_v1_to_v2_upgrade(root: &Path) {
+    let dir = root.join("upgrade");
+    let db_path = dir.join("control.db");
+    seed_real_v1_database(&db_path);
+
+    let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+        .unwrap_or_else(|e| panic!("v1 自动迁移 v2 失败：{e}"));
+    assert_eq!(
+        store.readiness(),
+        Ok(StoreReadiness {
+            schema_version: CURRENT_CONTROL_SCHEMA_VERSION
+        })
+    );
+    let ws = store
+        .get_workspace("ws-v1")
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("迁移后原有 workspace 丢失"));
+    assert_eq!(ws.canonical_path, "D:/legacy/ws1");
+    let sess = store
+        .get_session("s-v1")
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("迁移后原有 session 丢失"));
+    assert_eq!(sess.native_session_id.as_deref(), Some("nat-v1"));
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    // 核对在线备份可独立只读打开且保留迁移前 v1 数据与结构。
+    let backups = collect_backup_files(&dir.join("backups"));
+    assert_eq!(backups.len(), 1, "v1->v2 迁移应生成 1 份在线备份");
+    let ro_bak = Connection::open_with_flags(&backups[0], OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("备份库只读打开失败：{e}"));
+    let bak_ver: u32 = ro_bak
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(bak_ver, 1);
+    assert!(!table_exists(&ro_bak, "command_idempotency"));
+    let bak_ws: i64 = ro_bak
+        .query_row(
+            "SELECT COUNT(*) FROM workspaces WHERE workspace_id = 'ws-v1';",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    assert_eq!(bak_ws, 1);
+    drop(ro_bak);
+
+    // 核对升级后主库表与索引结构。
+    let ro_main = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("主库只读打开失败：{e}"));
+    let main_ver: u32 = ro_main
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(main_ver, 2);
+    assert!(table_exists(&ro_main, "workspaces"));
+    assert!(table_exists(&ro_main, "sessions"));
+    assert!(table_exists(&ro_main, "command_idempotency"));
+    assert!(table_exists(&ro_main, "approval_audit"));
+    assert!(index_exists(
+        &ro_main,
+        "idx_command_idempotency_client_time"
+    ));
+}
+
+fn verify_v1_to_v2_failure_rollback(root: &Path) {
+    let dir = root.join("rollback");
+    let db_path = dir.join("control.db");
+    seed_real_v1_database(&db_path);
+
+    let failing_v2 = [MigrationStep {
+        target_version: 2,
+        sql: "CREATE TABLE half_baked_v2(id INTEGER PRIMARY KEY);
+              INSERT INTO non_existent_fail_v2 VALUES (1);",
+    }];
+    let res = SqliteControlStore::open_with_migrations(
+        &db_path,
+        ControlStoreConfig::default(),
+        2,
+        &failing_v2,
+    );
+    assert!(matches!(
+        res,
+        Err(ControlStoreInitError::MigrationFailed {
+            target_version: 2,
+            ..
+        })
+    ));
+    assert_eq!(collect_backup_files(&dir.join("backups")).len(), 1);
+
+    let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ver: u32 = ro
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(ver, 1);
+    assert!(!table_exists(&ro, "half_baked_v2"));
+    assert!(!table_exists(&ro, "command_idempotency"));
+    let kept: i64 = ro
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE session_id = 's-v1';",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    assert_eq!(kept, 1);
+}
+
+fn verify_empty_v2_init_without_backup(root: &Path) {
+    let dir = root.join("empty");
+    let db_path = dir.join("control.db");
+    let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+        .unwrap_or_else(|e| panic!("空库初始化 v2 失败：{e}"));
+    assert_eq!(
+        store.readiness(),
+        Ok(StoreReadiness {
+            schema_version: CURRENT_CONTROL_SCHEMA_VERSION
+        })
+    );
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    assert!(
+        !dir.join("backups").exists(),
+        "全新空库直接初始化至 v2 不得生成多余迁移前备份目录"
+    );
+    let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ver: u32 = ro
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(ver, 2);
+    assert!(table_exists(&ro, "workspaces"));
+    assert!(table_exists(&ro, "sessions"));
+    assert!(table_exists(&ro, "command_idempotency"));
+    assert!(table_exists(&ro, "approval_audit"));
+    assert!(index_exists(&ro, "idx_command_idempotency_client_time"));
+}
+
+fn verify_v2_newer_schema_zero_mutation(root: &Path) {
+    let dir = root.join("newer");
+    fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let db_path = dir.join("control.db");
+    {
+        let c = Connection::open(&db_path).unwrap_or_else(|e| panic!("{e}"));
+        c.execute_batch("CREATE TABLE v99(id INTEGER); PRAGMA user_version = 99;")
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let hash_before = sha256_file(&db_path);
+    let entries_before = list_dir_names(&dir);
+
+    let res = SqliteControlStore::open(&db_path, ControlStoreConfig::default());
+    assert!(matches!(
+        res,
+        Err(ControlStoreInitError::IncompatibleNewerSchema {
+            found: 99,
+            supported: CURRENT_CONTROL_SCHEMA_VERSION,
+        })
+    ));
+    assert_eq!(sha256_file(&db_path), hash_before);
+    assert_eq!(list_dir_names(&dir), entries_before);
+}
+
+#[test]
+fn cstr_006_persistent_idempotency_pruning_and_approval_audit_parity() {
+    let root = unique_temp_dir("cstr006");
+    let db_path = root.join("control.db");
+
+    let mem = InMemoryControlStore::new();
+    let sql = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let mem_trace = exercise_m2_parity(&mem);
+    let sql_trace = exercise_m2_parity(&sql);
+    assert_eq!(
+        mem_trace, sql_trace,
+        "InMemoryControlStore 与 SqliteControlStore 的持久幂等与审批最小审计语义必须 100% 一致"
+    );
+
+    sql.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct IdempotencyParityTrace {
+    replay_in_window: Result<PersistentIdempotencyLookup, ControlStoreError>,
+    conflict_in_window: Result<PersistentIdempotencyLookup, ControlStoreError>,
+    record_conflict: Result<(), ControlStoreError>,
+    expired_lookup: Result<PersistentIdempotencyLookup, ControlStoreError>,
+    pruned_old_lookup: Result<PersistentIdempotencyLookup, ControlStoreError>,
+    evicted_cap_lookup: Result<PersistentIdempotencyLookup, ControlStoreError>,
+    retained_boundary_lookup: Result<PersistentIdempotencyLookup, ControlStoreError>,
+    retained_latest_lookup: Result<PersistentIdempotencyLookup, ControlStoreError>,
+    other_client_isolated_lookup: Result<PersistentIdempotencyLookup, ControlStoreError>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ApprovalAuditParityTrace {
+    audit_1_ok: Result<(), ControlStoreError>,
+    audit_dup_conflict: Result<(), ControlStoreError>,
+    audit_2_ok: Result<(), ControlStoreError>,
+    listed_audits: Result<Vec<ApprovalAuditRecord>, ControlStoreError>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct M2ParityTrace {
+    readiness: Result<StoreReadiness, auriga_contract::ContractErrorCategory>,
+    idempotency: IdempotencyParityTrace,
+    approval_audit: ApprovalAuditParityTrace,
+}
+
+fn exercise_m2_parity<S: ControlStore>(store: &S) -> M2ParityTrace {
+    M2ParityTrace {
+        readiness: store.readiness(),
+        idempotency: exercise_idempotency_parity(store),
+        approval_audit: exercise_approval_audit_parity(store),
+    }
+}
+
+fn exercise_idempotency_parity<S: ControlStore>(store: &S) -> IdempotencyParityTrace {
+    let window_ms: i64 = 86_400_000;
+    let t0: i64 = 1_000_000_000;
+    let outcome_a = r#"{"ok":true,"val":"a"}"#.to_owned();
+
+    assert_eq!(
+        store.check_persistent_idempotency("client-a", "req-1", "fp-a", t0, window_ms),
+        Ok(PersistentIdempotencyLookup::Fresh)
+    );
+    store
+        .record_persistent_idempotency(
+            PersistentIdempotencyEntry {
+                client_id: "client-a".to_owned(),
+                request_id: "req-1".to_owned(),
+                fingerprint: "fp-a".to_owned(),
+                outcome_json: outcome_a.clone(),
+                created_at_ms: t0,
+            },
+            512,
+            t0 - window_ms,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let replay_in_window =
+        store.check_persistent_idempotency("client-a", "req-1", "fp-a", t0 + 1000, window_ms);
+    let conflict_in_window =
+        store.check_persistent_idempotency("client-a", "req-1", "fp-b", t0 + 1000, window_ms);
+    let record_conflict = normalize_err(store.record_persistent_idempotency(
+        PersistentIdempotencyEntry {
+            client_id: "client-a".to_owned(),
+            request_id: "req-1".to_owned(),
+            fingerprint: "fp-b".to_owned(),
+            outcome_json: outcome_a,
+            created_at_ms: t0 + 500,
+        },
+        512,
+        t0 - window_ms,
+    ));
+
+    // 时钟推进超过 24 小时窗口，旧记录被淘汰返回 Fresh。
+    let expired_lookup =
+        store.check_persistent_idempotency("client-a", "req-1", "fp-a", t0 + window_ms, window_ms);
+
+    // 验证窗口裁剪 + 单客户端 512 条上限裁剪 + 跨客户端隔离。
+    let t_base: i64 = 2_000_000_000;
+    seed_pruning_fixture(store, t_base, window_ms);
+
+    let check_ts = t_base + 600;
+    IdempotencyParityTrace {
+        replay_in_window,
+        conflict_in_window,
+        record_conflict,
+        expired_lookup,
+        pruned_old_lookup: store
+            .check_persistent_idempotency("client-a", "req-old", "fp-old", check_ts, window_ms),
+        evicted_cap_lookup: store
+            .check_persistent_idempotency("client-a", "req-007", "fp-007", check_ts, window_ms),
+        retained_boundary_lookup: store
+            .check_persistent_idempotency("client-a", "req-008", "fp-008", check_ts, window_ms),
+        retained_latest_lookup: store
+            .check_persistent_idempotency("client-a", "req-519", "fp-519", check_ts, window_ms),
+        other_client_isolated_lookup: store
+            .check_persistent_idempotency("client-b", "req-b1", "fp-b1", check_ts, window_ms),
+    }
+}
+
+fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64) {
+    store
+        .record_persistent_idempotency(
+            PersistentIdempotencyEntry {
+                client_id: "client-b".to_owned(),
+                request_id: "req-b1".to_owned(),
+                fingerprint: "fp-b1".to_owned(),
+                outcome_json: r#"{"client":"b"}"#.to_owned(),
+                created_at_ms: t_base + 1,
+            },
+            512,
+            t_base - window_ms,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .record_persistent_idempotency(
+            PersistentIdempotencyEntry {
+                client_id: "client-a".to_owned(),
+                request_id: "req-old".to_owned(),
+                fingerprint: "fp-old".to_owned(),
+                outcome_json: r#"{"old":true}"#.to_owned(),
+                created_at_ms: t_base - window_ms - 10,
+            },
+            512,
+            0,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    for i in 0_i64..520_i64 {
+        let ts = t_base + i;
+        store
+            .record_persistent_idempotency(
+                PersistentIdempotencyEntry {
+                    client_id: "client-a".to_owned(),
+                    request_id: format!("req-{i:03}"),
+                    fingerprint: format!("fp-{i:03}"),
+                    outcome_json: format!(r#"{{"seq":{i}}}"#),
+                    created_at_ms: ts,
+                },
+                512,
+                t_base - window_ms,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+fn exercise_approval_audit_parity<S: ControlStore>(store: &S) -> ApprovalAuditParityTrace {
+    let audit_1 = ApprovalAuditRecord {
+        session_id: "sess-audit".to_owned(),
+        approval_id: "appr-1".to_owned(),
+        decision: ApprovalAuditDecision::Selected,
+        selected_option_id: Some("allow_once".to_owned()),
+        source_channel: ApprovalSourceChannel::RemoteWss,
+        source_actor: "device:dev-audit-1".to_owned(),
+        decided_at_ms: 5000,
+    };
+    let audit_2 = ApprovalAuditRecord {
+        session_id: "sess-audit".to_owned(),
+        approval_id: "appr-2".to_owned(),
+        decision: ApprovalAuditDecision::Cancelled,
+        selected_option_id: None,
+        source_channel: ApprovalSourceChannel::InProcess,
+        source_actor: "local:owner".to_owned(),
+        decided_at_ms: 6000,
+    };
+
+    let audit_1_ok = store.record_approval_audit(audit_1.clone());
+    let audit_dup_conflict = normalize_err(store.record_approval_audit(audit_1));
+    let audit_2_ok = store.record_approval_audit(audit_2);
+    let listed_audits = store.list_approval_audits("sess-audit");
+
+    ApprovalAuditParityTrace {
+        audit_1_ok,
+        audit_dup_conflict,
+        audit_2_ok,
+        listed_audits,
+    }
 }
 
 fn is_busy_or_locked(err: &rusqlite::Error) -> bool {

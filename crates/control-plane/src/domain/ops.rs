@@ -1,8 +1,26 @@
 //! 两级有界命令幂等、最小审计、归档与硬删除及一致性备份恢复边界。
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use auriga_contract::{CommandOutcome, ContractErrorCategory};
+use auriga_contract::{CommandOutcome, CommandPayload, ContractErrorCategory};
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+
+use crate::ports::control_store::{
+    ControlStore, ControlStoreError, PersistentIdempotencyEntry, PersistentIdempotencyLookup,
+};
+
+/// 持久级指令幂等默认保留窗口（24 小时）。
+pub const DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 单权威客户端持久级指令幂等最大保留条数。
+pub const DEFAULT_MAX_PERSISTENT_IDEMPOTENCY_PER_CLIENT: usize = 512;
+
+/// 同步存储桥接超时保护窗口。
+const IDEMPOTENCY_STORE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 命令幂等记录的存储持久级别。
 ///
@@ -13,6 +31,34 @@ pub enum CommandDurability {
     Persistent,
     /// 权威仅在运行期内存且重启归零的瞬态协调指令（如临时上传槽位释放、环境快照刷新）：在内存有界 LRU 中去重。
     Ephemeral,
+}
+
+/// 由强类型指令静态判定幂等存储级别（客户端不可声明或降级）。
+#[must_use]
+pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
+    match command {
+        CommandPayload::SessionCreate(_)
+        | CommandPayload::SessionPrompt(_)
+        | CommandPayload::SessionCancel(_)
+        | CommandPayload::ApprovalDecide(_) => CommandDurability::Persistent,
+        CommandPayload::HostStatus(_)
+        | CommandPayload::HostShutdown(_)
+        | CommandPayload::HostDoctor(_)
+        | CommandPayload::BlobLeaseRelease(_) => CommandDurability::Ephemeral,
+    }
+}
+
+/// 使用 `serde_json` 规范序列化强类型指令后计算 SHA-256 十六进制指纹。
+///
+/// # Errors
+///
+/// 序列化失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
+pub fn command_payload_sha256(command: &CommandPayload) -> Result<String, ContractErrorCategory> {
+    let encoded =
+        serde_json::to_vec(command).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+    let mut hasher = Sha256::new();
+    hasher.update(&encoded);
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// 一致性备份包默认是否仅打包 `control.db` 而排除体积较大的展示快照库（`transcript.db` 与 `blobs/`，见 ADR-0016、ADR-0017）。
@@ -112,4 +158,355 @@ impl ConnectionIdempotencyWindow {
             message: "同一 requestId 使用了不同的指令参数".to_owned(),
         }
     }
+}
+
+type InFlightKey = (String, String);
+
+struct InFlightEntry {
+    fingerprint: String,
+    notify: Arc<watch::Sender<Option<CommandOutcome>>>,
+}
+
+type InFlightTable = Arc<Mutex<HashMap<InFlightKey, InFlightEntry>>>;
+
+struct InFlightGuard {
+    table: InFlightTable,
+    key: InFlightKey,
+    notify: Arc<watch::Sender<Option<CommandOutcome>>>,
+    completed: bool,
+}
+
+impl InFlightGuard {
+    fn complete(mut self, outcome: CommandOutcome) {
+        self.completed = true;
+        if let Ok(mut guard) = self.table.lock() {
+            guard.remove(&self.key);
+        }
+        let _ = self.notify.send(Some(outcome));
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut guard) = self.table.lock() {
+                guard.remove(&self.key);
+            }
+            let _ = self.notify.send(Some(CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                message: "请求执行已取消或中断".to_owned(),
+            }));
+        }
+    }
+}
+
+enum AcquireSlot {
+    Leader(InFlightGuard),
+    Waiter(watch::Receiver<Option<CommandOutcome>>),
+    Conflict,
+    Unavailable,
+}
+
+/// 跨连接协同的 `(clientId, requestId)` 两级有界幂等与在途防重协调服务。
+///
+/// - 在单个同步 `std::sync::Mutex` 内完成查表与在途占位，消除 TOCTOU 竞态；
+/// - 配 RAII [`InFlightGuard`] 确保任务取消或意外异常时自动释放槽位并唤醒等待者；
+/// - `InternalUnavailable` 瞬态失败绝不写入持久表与内存 LRU，确保安全重试。
+pub struct TwoTierIdempotencyService {
+    control_store: Arc<dyn ControlStore>,
+    ephemeral_capacity: usize,
+    persistent_window_ms: i64,
+    max_persistent_per_client: usize,
+    in_flight: InFlightTable,
+    ephemeral_windows: Mutex<HashMap<String, ConnectionIdempotencyWindow>>,
+}
+
+impl TwoTierIdempotencyService {
+    /// 使用标准默认配置构造两级幂等协调服务。
+    #[must_use]
+    pub fn new(control_store: Arc<dyn ControlStore>) -> Self {
+        Self::with_limits(
+            control_store,
+            DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+            DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS,
+            DEFAULT_MAX_PERSISTENT_IDEMPOTENCY_PER_CLIENT,
+        )
+    }
+
+    /// 使用自定义窗口与容量限制构造两级幂等协调服务（供测试验证淘汰边界）。
+    #[must_use]
+    pub fn with_limits(
+        control_store: Arc<dyn ControlStore>,
+        ephemeral_capacity: usize,
+        persistent_window_ms: i64,
+        max_persistent_per_client: usize,
+    ) -> Self {
+        Self {
+            control_store,
+            ephemeral_capacity: ephemeral_capacity.max(1),
+            persistent_window_ms: persistent_window_ms.max(1),
+            max_persistent_per_client: max_persistent_per_client.max(1),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            ephemeral_windows: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 按 `(client_id, request_id)` 与命令规范化指纹执行两级有界幂等与并发在途防重合并。
+    pub async fn execute<F, Fut>(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        command: &CommandPayload,
+        handler: F,
+    ) -> CommandOutcome
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = CommandOutcome>,
+    {
+        if client_id.trim().is_empty() || request_id.trim().is_empty() {
+            return CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                message: "clientId 与 requestId 不能为空".to_owned(),
+            };
+        }
+
+        let Ok(fingerprint) = command_payload_sha256(command) else {
+            return unavailable_outcome("计算命令幂等指纹失败");
+        };
+
+        match self.acquire_in_flight(client_id, request_id, &fingerprint) {
+            AcquireSlot::Conflict => ConnectionIdempotencyWindow::conflict_outcome(),
+            AcquireSlot::Unavailable => unavailable_outcome("幂等在途锁不可用"),
+            AcquireSlot::Waiter(rx) => wait_for_leader(rx).await,
+            AcquireSlot::Leader(guard) => {
+                let outcome = self
+                    .execute_as_leader(client_id, request_id, command, fingerprint, handler)
+                    .await;
+                guard.complete(outcome.clone());
+                outcome
+            }
+        }
+    }
+
+    fn acquire_in_flight(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        fingerprint: &str,
+    ) -> AcquireSlot {
+        let key = (client_id.to_owned(), request_id.to_owned());
+        let Ok(mut table) = self.in_flight.lock() else {
+            return AcquireSlot::Unavailable;
+        };
+        if let Some(existing) = table.get(&key) {
+            if existing.fingerprint == fingerprint {
+                return AcquireSlot::Waiter(existing.notify.subscribe());
+            }
+            return AcquireSlot::Conflict;
+        }
+        let (tx, _) = watch::channel(None);
+        let notify = Arc::new(tx);
+        table.insert(
+            key.clone(),
+            InFlightEntry {
+                fingerprint: fingerprint.to_owned(),
+                notify: Arc::clone(&notify),
+            },
+        );
+        AcquireSlot::Leader(InFlightGuard {
+            table: Arc::clone(&self.in_flight),
+            key,
+            notify,
+            completed: false,
+        })
+    }
+
+    async fn execute_as_leader<F, Fut>(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        command: &CommandPayload,
+        fingerprint: String,
+        handler: F,
+    ) -> CommandOutcome
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = CommandOutcome>,
+    {
+        let durability = command_durability(command);
+        let now_ms = current_unix_ms();
+
+        // 1. 预检命中重放或冲突时直接返回。
+        match durability {
+            CommandDurability::Ephemeral => {
+                if let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint) {
+                    return hit;
+                }
+            }
+            CommandDurability::Persistent => {
+                if let Some(hit) = self
+                    .check_persistent(client_id, request_id, &fingerprint, now_ms)
+                    .await
+                {
+                    return hit;
+                }
+            }
+        }
+
+        // 2. 实际执行命令逻辑。
+        let outcome = handler().await;
+
+        // 3. 瞬态 InternalUnavailable 失败绝不写入持久表或内存 LRU，确保安全重试。
+        if matches!(
+            outcome,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                ..
+            }
+        ) {
+            return outcome;
+        }
+
+        // 4. 确定性结果落入对应分级窗口。
+        match durability {
+            CommandDurability::Ephemeral => {
+                self.record_ephemeral(client_id, request_id, fingerprint, outcome.clone());
+                outcome
+            }
+            CommandDurability::Persistent => {
+                self.record_persistent(client_id, request_id, fingerprint, outcome, now_ms)
+                    .await
+            }
+        }
+    }
+
+    fn check_ephemeral(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        fingerprint: &str,
+    ) -> Option<CommandOutcome> {
+        let Ok(windows) = self.ephemeral_windows.lock() else {
+            return Some(unavailable_outcome("内存幂等窗口锁不可用"));
+        };
+        let window = windows.get(client_id)?;
+        match window.check(request_id, fingerprint) {
+            IdempotencyLookup::Fresh => None,
+            IdempotencyLookup::Replay(outcome) => Some(outcome),
+            IdempotencyLookup::Conflict => Some(ConnectionIdempotencyWindow::conflict_outcome()),
+        }
+    }
+
+    fn record_ephemeral(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        fingerprint: String,
+        outcome: CommandOutcome,
+    ) {
+        if let Ok(mut windows) = self.ephemeral_windows.lock() {
+            let window = windows
+                .entry(client_id.to_owned())
+                .or_insert_with(|| ConnectionIdempotencyWindow::new(self.ephemeral_capacity));
+            window.record(request_id, fingerprint, outcome);
+        }
+    }
+
+    async fn check_persistent(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        fingerprint: &str,
+        now_ms: i64,
+    ) -> Option<CommandOutcome> {
+        let store = Arc::clone(&self.control_store);
+        let cid = client_id.to_owned();
+        let rid = request_id.to_owned();
+        let fp = fingerprint.to_owned();
+        let window_ms = self.persistent_window_ms;
+        let fut = tokio::task::spawn_blocking(move || {
+            store.check_persistent_idempotency(&cid, &rid, &fp, now_ms, window_ms)
+        });
+        let Ok(Ok(joined)) = tokio::time::timeout(IDEMPOTENCY_STORE_TIMEOUT, fut).await else {
+            return Some(unavailable_outcome("控制面幂等预检超时或失败"));
+        };
+        match joined {
+            Ok(PersistentIdempotencyLookup::Fresh) => None,
+            Ok(PersistentIdempotencyLookup::Conflict) => {
+                Some(ConnectionIdempotencyWindow::conflict_outcome())
+            }
+            Ok(PersistentIdempotencyLookup::Replay(outcome_json)) => {
+                match serde_json::from_str::<CommandOutcome>(&outcome_json) {
+                    Ok(decoded) => Some(decoded),
+                    Err(_) => Some(unavailable_outcome("持久化幂等结果反序列化损坏")),
+                }
+            }
+            Err(err) => Some(CommandOutcome::Err {
+                category: ContractErrorCategory::from(&err),
+                message: "控制面幂等存储预检失败".to_owned(),
+            }),
+        }
+    }
+
+    async fn record_persistent(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        fingerprint: String,
+        outcome: CommandOutcome,
+        now_ms: i64,
+    ) -> CommandOutcome {
+        let Ok(outcome_json) = serde_json::to_string(&outcome) else {
+            return unavailable_outcome("序列化命令幂等结果失败");
+        };
+        let entry = PersistentIdempotencyEntry {
+            client_id: client_id.to_owned(),
+            request_id: request_id.to_owned(),
+            fingerprint,
+            outcome_json,
+            created_at_ms: now_ms,
+        };
+        let store = Arc::clone(&self.control_store);
+        let max_per_client = self.max_persistent_per_client;
+        let prune_before_ms = now_ms.saturating_sub(self.persistent_window_ms);
+        let fut = tokio::task::spawn_blocking(move || {
+            store.record_persistent_idempotency(entry, max_per_client, prune_before_ms)
+        });
+        match tokio::time::timeout(IDEMPOTENCY_STORE_TIMEOUT, fut).await {
+            Ok(Ok(Ok(()))) => outcome,
+            Ok(Ok(Err(ControlStoreError::AlreadyExists(_)))) => {
+                ConnectionIdempotencyWindow::conflict_outcome()
+            }
+            Ok(Ok(Err(err))) => CommandOutcome::Err {
+                category: ContractErrorCategory::from(&err),
+                message: "写入持久幂等记录失败".to_owned(),
+            },
+            Ok(Err(_)) | Err(_) => unavailable_outcome("写入持久幂等记录超时或中断"),
+        }
+    }
+}
+
+async fn wait_for_leader(mut rx: watch::Receiver<Option<CommandOutcome>>) -> CommandOutcome {
+    loop {
+        if let Some(outcome) = rx.borrow_and_update().clone() {
+            return outcome;
+        }
+        if rx.changed().await.is_err() {
+            return unavailable_outcome("并发在途请求协调异常中断");
+        }
+    }
+}
+
+fn unavailable_outcome(msg: &str) -> CommandOutcome {
+    CommandOutcome::Err {
+        category: ContractErrorCategory::InternalUnavailable,
+        message: msg.to_owned(),
+    }
+}
+
+fn current_unix_ms() -> i64 {
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
 }

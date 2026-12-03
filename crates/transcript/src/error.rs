@@ -24,6 +24,23 @@ pub enum TranscriptError {
     InvalidBlobId,
     /// 请求读取的 `Blob` 不存在。
     BlobNotFound,
+    /// 上传临时 `Blob` 字节长度超出配置的硬上限。
+    PayloadTooLarge {
+        /// 实际提交字节长度。
+        byte_len: usize,
+        /// 允许的最大字节上限。
+        limit_bytes: usize,
+    },
+    /// 目标 `blob_id` 已被占用或已转正，禁止覆盖写入。
+    BlobConflict {
+        /// 冲突的 `Blob` 标识。
+        blob_id: String,
+    },
+    /// 临时 `Blob` 租约校验、归属或状态转换错误。
+    BlobLeaseError {
+        /// 校验失败上下文。
+        context: &'static str,
+    },
     /// 磁盘 `Blob` 校验和或完整性校验失败。
     BlobIntegrityFailed,
     /// 调用参数不合法。
@@ -80,6 +97,17 @@ impl fmt::Display for TranscriptError {
             Self::CorruptDatabase { reason } => write!(f, "transcript.db 已损坏：{reason}"),
             Self::InvalidBlobId => f.write_str("blob_id 格式非法或包含不允许的路径字符"),
             Self::BlobNotFound => f.write_str("目标 Blob 不存在"),
+            Self::PayloadTooLarge {
+                byte_len,
+                limit_bytes,
+            } => write!(
+                f,
+                "临时 Blob 字节长度（{byte_len}）超出单附件硬上限（{limit_bytes}）"
+            ),
+            Self::BlobConflict { blob_id } => {
+                write!(f, "目标 Blob（{blob_id}）已存在或已转正，禁止覆写")
+            }
+            Self::BlobLeaseError { context } => write!(f, "临时 Blob 租约操作被拒绝：{context}"),
             Self::BlobIntegrityFailed => f.write_str("Blob 完整性校验失败"),
             Self::InvalidArgument { context } => write!(f, "参数无效：{context}"),
             Self::StoreClosed => f.write_str("展示快照存储已关闭"),

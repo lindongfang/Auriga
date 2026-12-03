@@ -166,8 +166,12 @@ use std::fmt;
 use std::sync::RwLock;
 
 use auriga_contract::{
-    AccessScope, ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame, RemotePeerRole,
+    AccessScope, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
+    RemotePeerRole,
 };
+use tokio::sync::broadcast;
+
+use crate::ports::control_store::ApprovalSourceChannel;
 
 /// 本机 Owner 连接绑定的固定认证代际（本机连接不经设备账本，不随撤销换代）。
 const LOCAL_OWNER_AUTH_GENERATION: u64 = 0;
@@ -308,17 +312,19 @@ enum GrantInner {
 /// - `RemoteNotifier`：仅持有中继作用域提醒监听令牌（结构上**物理不含 `ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken` 与 `LocalAdminToken`**）。
 #[derive(Debug)]
 pub struct ConnectionGrant {
+    client_id: Box<str>,
     inner: GrantInner,
 }
 
 impl ConnectionGrant {
-    pub(in crate::domain::trust) const fn local_owner(
+    pub(in crate::domain::trust) fn local_owner(
         read: ClientReadToken,
         write: SessionWriteToken,
         owner: LocalOwnerToken,
         admin: LocalAdminToken,
     ) -> Self {
         Self {
+            client_id: "local:owner".into(),
             inner: GrantInner::LocalOwner {
                 read,
                 write,
@@ -328,18 +334,21 @@ impl ConnectionGrant {
         }
     }
 
-    pub(in crate::domain::trust) const fn local_admin(admin: LocalAdminToken) -> Self {
+    pub(in crate::domain::trust) fn local_admin(admin: LocalAdminToken) -> Self {
         Self {
+            client_id: "local:admin".into(),
             inner: GrantInner::LocalAdmin { admin },
         }
     }
 
-    pub(in crate::domain::trust) const fn remote_client(
+    pub(in crate::domain::trust) fn remote_client(
         device_id: Box<str>,
         read: ClientReadToken,
         write: SessionWriteToken,
     ) -> Self {
+        let client_id: Box<str> = format!("device:{device_id}").into_boxed_str();
         Self {
+            client_id,
             inner: GrantInner::RemoteClient {
                 device_id,
                 read,
@@ -348,16 +357,37 @@ impl ConnectionGrant {
         }
     }
 
-    pub(in crate::domain::trust) const fn remote_notifier(
+    pub(in crate::domain::trust) fn remote_notifier(
         device_id: Box<str>,
         notifier: NotifierWatchToken,
     ) -> Self {
+        let client_id: Box<str> = format!("notifier:{device_id}").into_boxed_str();
         Self {
+            client_id,
             inner: GrantInner::RemoteNotifier {
                 device_id,
                 notifier,
             },
         }
+    }
+
+    /// 返回由准入闸门权威派生的不可伪造客户端标识（用于两级幂等与临时 `Blob` 租约归属隔离）。
+    #[must_use]
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
+    /// 返回供控制面审批最小审计使用的 `(来源通道, 来源主体标识)` 二元组。
+    #[must_use]
+    pub fn audit_source(&self) -> (ApprovalSourceChannel, String) {
+        let channel = match &self.inner {
+            GrantInner::LocalOwner { .. } => ApprovalSourceChannel::InProcess,
+            GrantInner::LocalAdmin { .. } => ApprovalSourceChannel::LocalOwnerIpc,
+            GrantInner::RemoteClient { .. } | GrantInner::RemoteNotifier { .. } => {
+                ApprovalSourceChannel::RemoteWss
+            }
+        };
+        (channel, self.client_id.as_ref().to_owned())
     }
 
     /// 返回该连接在握手时被授予的权限范围。
@@ -548,6 +578,17 @@ struct DeviceEntry {
     revoked: bool,
 }
 
+/// 设备撤销或重新配对推进认证代际时发布的实时授权失效广播事件。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthInvalidationEvent {
+    /// 受影响的设备标识。
+    pub device_id: String,
+    /// 当前要求持有的最低有效认证代际（低于此代际的连接须立即 `Goodbye` 断开）。
+    pub min_valid_generation: u64,
+    /// 失效原因（`DeviceRevoked` 或 `RepairingInvalidated`）。
+    pub reason: DisconnectReason,
+}
+
 /// 控制面唯一的连接准入与令牌签发闸门。
 ///
 /// 信任账本当前为运行期内存实现，Milestone 4（远程接入）改由 `control.db` 事务持久化，对外接口保持不变。
@@ -556,6 +597,7 @@ pub struct TrustGate {
     owner: OsUserId,
     verifier: Box<dyn DeviceSignatureVerifier>,
     devices: RwLock<HashMap<Box<str>, DeviceEntry>>,
+    invalidation_tx: broadcast::Sender<AuthInvalidationEvent>,
 }
 
 impl fmt::Debug for TrustGate {
@@ -574,12 +616,20 @@ impl TrustGate {
         owner: OsUserId,
         verifier: Box<dyn DeviceSignatureVerifier>,
     ) -> Self {
+        let (invalidation_tx, _) = broadcast::channel(64);
         Self {
             host_boot_id,
             owner,
             verifier,
             devices: RwLock::new(HashMap::new()),
+            invalidation_tx,
         }
+    }
+
+    /// 订阅设备撤销与重配对推进代际的实时失效广播（供连接注册表主动踢出旧连接）。
+    #[must_use]
+    pub fn subscribe_invalidations(&self) -> broadcast::Receiver<AuthInvalidationEvent> {
+        self.invalidation_tx.subscribe()
     }
 
     /// 返回当前控制面实例绑定的宿主启动代际。
@@ -689,9 +739,10 @@ impl TrustGate {
             .devices
             .write()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        let auth_generation = devices
-            .get(device.device_id.as_str())
-            .map_or(1, |previous| previous.auth_generation.saturating_add(1));
+        let previous = devices.get(device.device_id.as_str());
+        let had_previous = previous.is_some();
+        let auth_generation = previous.map_or(1, |prev| prev.auth_generation.saturating_add(1));
+        let device_id_for_event = device.device_id.clone();
         devices.insert(
             device.device_id.into_boxed_str(),
             DeviceEntry {
@@ -702,6 +753,13 @@ impl TrustGate {
             },
         );
         drop(devices);
+        if had_previous {
+            let _ = self.invalidation_tx.send(AuthInvalidationEvent {
+                device_id: device_id_for_event,
+                min_valid_generation: auth_generation,
+                reason: DisconnectReason::RepairingInvalidated,
+            });
+        }
         Ok(())
     }
 
@@ -719,14 +777,54 @@ impl TrustGate {
             .devices
             .write()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        Ok(match devices.get_mut(device_id) {
+        let invalidated_gen = match devices.get_mut(device_id) {
             Some(entry) if !entry.revoked => {
                 entry.revoked = true;
                 entry.auth_generation = entry.auth_generation.saturating_add(1);
-                true
+                Some(entry.auth_generation)
             }
-            _ => false,
-        })
+            _ => None,
+        };
+        drop(devices);
+        if let Some(min_valid_generation) = invalidated_gen {
+            let _ = self.invalidation_tx.send(AuthInvalidationEvent {
+                device_id: device_id.to_owned(),
+                min_valid_generation,
+                reason: DisconnectReason::DeviceRevoked,
+            });
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// 核验指定远程设备与认证代际是否仍有效；失效时返回明确的 [`DisconnectReason`]。
+    #[must_use]
+    pub fn check_device_invalidation(
+        &self,
+        device_id: &str,
+        auth_generation: u64,
+    ) -> Option<DisconnectReason> {
+        let Ok(devices) = self.devices.read() else {
+            return Some(DisconnectReason::Unauthorized);
+        };
+        let Some(entry) = devices.get(device_id) else {
+            return Some(DisconnectReason::DeviceRevoked);
+        };
+        if entry.revoked {
+            return Some(DisconnectReason::DeviceRevoked);
+        }
+        if entry.auth_generation != auth_generation {
+            return Some(DisconnectReason::RepairingInvalidated);
+        }
+        None
+    }
+
+    /// 核验连接授权是否仍有效；若已失效则返回对应 [`DisconnectReason`]。
+    #[must_use]
+    pub fn check_grant_invalidation(&self, grant: &ConnectionGrant) -> Option<DisconnectReason> {
+        let device_id = grant.device_id()?;
+        self.check_device_invalidation(device_id, grant.auth_generation())
     }
 
     /// 处理每个请求前复核连接授权仍然有效（设备撤销或重新配对后，既有远程连接立即失效）。
@@ -734,15 +832,7 @@ impl TrustGate {
     /// 信任账本不可用时按失败关闭处理，返回 `false`。
     #[must_use]
     pub fn is_grant_current(&self, grant: &ConnectionGrant) -> bool {
-        let Some(device_id) = grant.device_id() else {
-            return true;
-        };
-        let Ok(devices) = self.devices.read() else {
-            return false;
-        };
-        devices
-            .get(device_id)
-            .is_some_and(|entry| !entry.revoked && entry.auth_generation == grant.auth_generation())
+        self.check_grant_invalidation(grant).is_none()
     }
 }
 

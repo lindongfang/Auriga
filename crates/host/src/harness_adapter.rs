@@ -7,25 +7,31 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use auriga_contract::{ContractErrorCategory, DeltaMergeMode, TimelineItemKind};
 use auriga_control_plane::ports::harness::{
-    BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+    BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
     HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_harness_driver::{
-    AcpConnection, AcpDriverError, AcpLaunchConfig, AcpUpdateEvent, SessionCancelParams,
-    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
+    AcpConnection, AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
+    AcpUpdateEvent, PermissionDecisionOutcome, SessionCancelParams, SessionLoadParams,
+    SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
 };
 use auriga_platform::env::{LoginEnvSnapshot, capture_login_shell_env};
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::logging::redact_sensitive_text;
+
+static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 单个已知 Harness 的可执行路径、固定参数及可选覆写环境变量配置。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -137,6 +143,7 @@ impl HostHarnessAdapter {
     fn build_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let cmd_spec = {
             let guard = self
@@ -158,6 +165,10 @@ impl HostHarnessAdapter {
 
         let mut cfg = AcpLaunchConfig::new(proc_spec);
         cfg.request_timeout = self.request_timeout;
+        cfg.permission_handler = Some(Arc::new(move |req: AcpPermissionRequest| {
+            let tx = events_tx.clone();
+            Box::pin(async move { forward_permission_request(req, tx).await })
+        }));
         Ok(cfg)
     }
 }
@@ -175,7 +186,8 @@ impl HarnessPort for HostHarnessAdapter {
         spec: HarnessLaunchSpec,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
-        let cfg_res = self.build_launch_config(&spec);
+        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone());
         Box::pin(async move {
             let cfg = cfg_res?;
             let (conn, update_rx) = connect_acp(registry, cfg)
@@ -190,7 +202,13 @@ impl HarnessPort for HostHarnessAdapter {
                 })
                 .await
                 .map_err(|err| map_driver_error(&err))?;
-            Ok(wrap_opened_session(conn, created.session_id, update_rx))
+            Ok(wrap_opened_session(
+                conn,
+                created.session_id,
+                update_rx,
+                events_tx,
+                events_rx,
+            ))
         })
     }
 
@@ -200,7 +218,8 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
-        let cfg_res = self.build_launch_config(&spec);
+        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone());
         Box::pin(async move {
             let cfg = cfg_res?;
             let (conn, update_rx) = connect_acp(registry, cfg)
@@ -229,7 +248,13 @@ impl HarnessPort for HostHarnessAdapter {
                 }
                 Err(err) => return Err(map_driver_error(&err)),
             };
-            Ok(wrap_opened_session(conn, resolved_id, update_rx))
+            Ok(wrap_opened_session(
+                conn,
+                resolved_id,
+                update_rx,
+                events_tx,
+                events_rx,
+            ))
         })
     }
 }
@@ -238,8 +263,9 @@ fn wrap_opened_session(
     conn: Arc<AcpConnection>,
     native_session_id: String,
     update_rx: mpsc::Receiver<AcpUpdateEvent>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    events_rx: mpsc::Receiver<HarnessStreamEvent>,
 ) -> OpenedHarnessSession {
-    let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
     let (prompt_tx, prompt_rx) = mpsc::channel::<(String, oneshot::Sender<()>)>(16);
     tokio::spawn(run_session_pump(
         Arc::clone(&conn),
@@ -269,7 +295,11 @@ struct AcpHarnessSessionHandle {
 }
 
 impl HarnessSessionHandle for AcpHarnessSessionHandle {
-    fn prompt(&self, text: &str) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+    fn prompt(
+        &self,
+        text: &str,
+        _attachment_blob_ids: &[String],
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         let sender = self.prompt_tx.lock().ok().and_then(|g| g.clone());
         let text = text.to_owned();
         Box::pin(async move {
@@ -464,6 +494,131 @@ fn translate_acp_update(
         merge_mode,
         text_delta: text,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawToolCallMeta {
+    #[serde(default)]
+    tool_call_id: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    tool_name: Option<String>,
+    #[serde(default)]
+    tool: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawPermissionOption<'a> {
+    #[serde(borrow, rename = "optionId")]
+    option_id: &'a RawValue,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+fn extract_redacted_tool_meta(tool_call_raw: &RawValue, seq: u64) -> (String, String) {
+    let parsed = serde_json::from_str::<RawToolCallMeta>(tool_call_raw.get()).ok();
+    let raw_id = parsed
+        .as_ref()
+        .and_then(|m| m.tool_call_id.as_ref().or(m.id.as_ref()))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("tc_{seq}"), str::to_owned);
+    let raw_name = parsed
+        .as_ref()
+        .and_then(|m| {
+            m.tool_name
+                .as_ref()
+                .or(m.tool.as_ref())
+                .or(m.name.as_ref())
+                .or(m.kind.as_ref())
+        })
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| "tool".to_owned(), str::to_owned);
+    (
+        redact_sensitive_text(&raw_id),
+        redact_sensitive_text(&raw_name),
+    )
+}
+
+fn parse_permission_options(raw_options: &[Box<RawValue>]) -> Option<Vec<HarnessPermissionOption>> {
+    let mut out = Vec::with_capacity(raw_options.len());
+    for raw_opt in raw_options {
+        let raw_json = raw_opt.get().to_owned();
+        let parsed = serde_json::from_str::<RawPermissionOption<'_>>(&raw_json).ok()?;
+        let option_id_raw_json = parsed.option_id.get().to_owned();
+        let option_id = serde_json::from_str::<String>(&option_id_raw_json)
+            .unwrap_or_else(|_| option_id_raw_json.clone());
+        let label = parsed
+            .label
+            .or(parsed.name)
+            .map(|s| redact_sensitive_text(&s));
+        let kind = parsed.kind.map(|s| redact_sensitive_text(&s));
+        out.push(HarnessPermissionOption {
+            option_id,
+            option_id_raw_json,
+            label,
+            kind,
+            raw_json,
+        });
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+async fn forward_permission_request(
+    req: AcpPermissionRequest,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+) -> AcpPermissionDecision {
+    let seq = NEXT_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let approval_id = format!("appr_{seq}");
+    let (tool_call_id, tool_name) = extract_redacted_tool_meta(&req.params.tool_call, seq);
+    let Some(options) = parse_permission_options(&req.params.options) else {
+        return AcpPermissionDecision {
+            outcome: PermissionDecisionOutcome::Cancelled,
+            extra: BTreeMap::new(),
+        };
+    };
+
+    let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
+    let event = HarnessStreamEvent::PermissionRequested(HarnessPermissionRequest {
+        approval_id,
+        tool_call_id,
+        tool_name,
+        options,
+        responder,
+    });
+    if events_tx.send(event).await.is_err() {
+        return AcpPermissionDecision {
+            outcome: PermissionDecisionOutcome::Cancelled,
+            extra: BTreeMap::new(),
+        };
+    }
+
+    let outcome = match resp_rx.await {
+        Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
+            if let Ok(raw) = RawValue::from_string(option_id_raw_json) {
+                PermissionDecisionOutcome::Selected { option_id: raw }
+            } else {
+                PermissionDecisionOutcome::Cancelled
+            }
+        }
+        Ok(HarnessPermissionDecision::Cancelled) | Err(_) => PermissionDecisionOutcome::Cancelled,
+    };
+
+    AcpPermissionDecision {
+        outcome,
+        extra: BTreeMap::new(),
+    }
 }
 
 const fn map_driver_error(err: &AcpDriverError) -> ContractErrorCategory {

@@ -150,6 +150,65 @@ export type TimelineEventStamp = { generation: TimelineGenerationToken, eventSeq
 export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card" | "unknown";
 
 /**
+ * 权限审批卡片时间线条目的生命周期状态。
+ */
+export type ApprovalCardStatus = "pending" | "approved" | "cancelled" | "unknown";
+
+/**
+ * 严格权限审批候选项的线格式描述（保留 ACP 原始 `optionId` 词法与完整原始 JSON）。
+ */
+export type PermissionOptionWire = {
+/**
+ * 用于展示与匹配用的规范选项标识（若原始 `optionId` 为 JSON 字符串则取解析后原串，否则取 `option_id_raw_json` 原始字面量）。
+ */
+optionId: string,
+/**
+ * ACP 原始 `optionId` 字段的精确 JSON 字面量文本（如 `"\"allow_once\""` 或 `"42"`）。
+ */
+optionIdRawJson: string,
+/**
+ * 可选展示标签。
+ */
+label: string | null,
+/**
+ * 可选选项类型（如 `"allow_once"`、`"reject_once"` 等）。
+ */
+kind: string | null,
+/**
+ * 原始 ACP `PermissionOption` 对象的完整 JSON 文本。
+ */
+rawJson: string, };
+
+/**
+ * 随 [`TimelineDelta`] 承载的结构化严格权限审批卡片载荷。
+ */
+export type ApprovalCardPayload = {
+/**
+ * 权限审批唯一标识。
+ */
+approvalId: string,
+/**
+ * 关联工具调用标识。
+ */
+toolCallId: string,
+/**
+ * 脱敏工具名称或操作摘要（严禁含未脱敏敏感正文）。
+ */
+toolName: string,
+/**
+ * 当前审批状态。
+ */
+status: ApprovalCardStatus,
+/**
+ * 若已批准，记录所选定的规范 `optionId`。
+ */
+selectedOptionId: string | null,
+/**
+ * 完整保留词法的候选选项列表。
+ */
+options: Array<PermissionOptionWire>, };
+
+/**
  * 单条结构化对话时间线条目投影模型（单一真源）。
  */
 export type TimelineItemModel = {
@@ -197,7 +256,11 @@ isComplete: boolean,
 /**
  * 可选文本增量片段。
  */
-textDelta: string | null, };
+textDelta: string | null,
+/**
+ * 可选严格权限审批卡片载荷（非审批卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
+ */
+approvalCard?: ApprovalCardPayload | null, };
 
 /**
  * 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。
@@ -282,9 +345,44 @@ export type SessionCancelParams = {
 sessionId: string, };
 
 /**
+ * 客户端提交的权限审批裁决输入。
+ */
+export type PermissionDecisionInput = { "outcome": "selected",
+/**
+ * 选定的规范选项标识。
+ */
+optionId: string, } | { "outcome": "cancelled" };
+
+/**
+ * `approval_decide` 指令参数。
+ */
+export type ApprovalDecideParams = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 待决权限审批标识。
+ */
+approvalId: string,
+/**
+ * 提交的审批裁决。
+ */
+decision: PermissionDecisionInput, };
+
+/**
+ * `blob_lease_release` 指令参数。
+ */
+export type BlobLeaseReleaseParams = {
+/**
+ * 待释放的临时 `Blob` 标识。
+ */
+blobId: string, };
+
+/**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -372,9 +470,26 @@ sessionId: string,
 runId: string, };
 
 /**
+ * `approval_decide` 成功响应载荷。
+ */
+export type ApprovalDecidedResult = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 已裁决的权限审批标识。
+ */
+approvalId: string,
+/**
+ * 裁决是否已被控制面唯一受理应用。
+ */
+applied: boolean, };
+
+/**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -475,7 +590,11 @@ isRunning: boolean,
 /**
  * 待决权限审批数量。
  */
-pendingApprovals: number, };
+pendingApprovals: number,
+/**
+ * 当前共享排队待执行输入数量（兼容旧版缺失时默认为 `0`）。
+ */
+queuedInputs: number, };
 
 /**
  * `WatchUpdate` 帧下发的强类型状态快照联合。

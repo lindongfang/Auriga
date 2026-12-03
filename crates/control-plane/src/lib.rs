@@ -11,11 +11,13 @@
 //!   空闲进程卸载与运行期策略（[`domain::session_hub::SessionResourcePolicy`]）、共享队列与严格权限审批；
 //! - [`domain::ops`]：两级有界命令幂等（宿主决定持久级别）、最小操作审计、会话归档与硬删除及一致性备份恢复；
 //! - [`ports`]：依赖反转窄端口（由 `auriga-host` 适配注入）：[`ports::control_store`]（`control.db` 端口）、
-//!   [`ports::snapshot`]（`transcript.db` 恢复端口）与 [`ports::harness`]（下行 ACP 驱动端口）。
+//!   [`ports::snapshot`]（`transcript.db` 恢复端口）、[`ports::blob`]（临时 `Blob` 租约端口）与 [`ports::harness`]（下行 ACP 驱动端口）。
 
 pub mod app;
 pub mod domain;
 pub mod ingress;
+#[cfg(test)]
+mod m2_tests;
 pub mod ports;
 #[cfg(test)]
 mod tests;

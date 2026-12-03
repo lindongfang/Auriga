@@ -843,7 +843,7 @@ fn in_memory_control_store_enforces_workspace_contracts() {
     };
 
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 1 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 2 }));
 
     let ws1 = WorkspaceRecord {
         workspace_id: "ws-1".to_owned(),
@@ -1078,7 +1078,11 @@ mod runtime_tests {
     }
 
     impl HarnessSessionHandle for FakeHarnessSession {
-        fn prompt(&self, text: &str) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        fn prompt(
+            &self,
+            text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
             let mode = Arc::clone(&self.mode);
             let tx = self.events_tx.clone();
             let text_owned = text.to_owned();

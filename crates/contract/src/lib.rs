@@ -640,6 +640,98 @@ pub struct SessionCancelParams {
     pub session_id: String,
 }
 
+/// 严格权限审批候选项的线格式描述（保留 ACP 原始 `optionId` 词法与完整原始 JSON）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOptionWire {
+    /// 用于展示与匹配用的规范选项标识（若原始 `optionId` 为 JSON 字符串则取解析后原串，否则取 `option_id_raw_json` 原始字面量）。
+    pub option_id: String,
+    /// ACP 原始 `optionId` 字段的精确 JSON 字面量文本（如 `"\"allow_once\""` 或 `"42"`）。
+    pub option_id_raw_json: String,
+    /// 可选展示标签。
+    pub label: Option<String>,
+    /// 可选选项类型（如 `"allow_once"`、`"reject_once"` 等）。
+    pub kind: Option<String>,
+    /// 原始 ACP `PermissionOption` 对象的完整 JSON 文本。
+    pub raw_json: String,
+}
+
+/// 客户端提交的权限审批裁决输入。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(
+    tag = "outcome",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PermissionDecisionInput {
+    /// 选择某个候选 [`PermissionOptionWire::option_id`]。
+    Selected {
+        /// 选定的规范选项标识。
+        option_id: String,
+    },
+    /// 取消或拒绝该权限审批请求。
+    Cancelled,
+}
+
+/// `approval_decide` 指令参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecideParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 待决权限审批标识。
+    pub approval_id: String,
+    /// 提交的审批裁决。
+    pub decision: PermissionDecisionInput,
+}
+
+/// `blob_lease_release` 指令参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct BlobLeaseReleaseParams {
+    /// 待释放的临时 `Blob` 标识。
+    pub blob_id: String,
+}
+
+/// 权限审批卡片时间线条目的生命周期状态。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalCardStatus {
+    /// 等待授权客户端裁决。
+    Pending,
+    /// 已选定选项批准放行。
+    Approved,
+    /// 已取消或失败关闭。
+    Cancelled,
+    /// 未知未来审批状态（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 随 [`TimelineDelta`] 承载的结构化严格权限审批卡片载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalCardPayload {
+    /// 权限审批唯一标识。
+    pub approval_id: String,
+    /// 关联工具调用标识。
+    pub tool_call_id: String,
+    /// 脱敏工具名称或操作摘要（严禁含未脱敏敏感正文）。
+    pub tool_name: String,
+    /// 当前审批状态。
+    pub status: ApprovalCardStatus,
+    /// 若已批准，记录所选定的规范 `optionId`。
+    pub selected_option_id: Option<String>,
+    /// 完整保留词法的候选选项列表。
+    pub options: Vec<PermissionOptionWire>,
+}
+
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -657,6 +749,10 @@ pub enum CommandPayload {
     SessionPrompt(SessionPromptParams),
     /// 请求取消指定会话当前运行中任务。
     SessionCancel(SessionCancelParams),
+    /// 对待决权限审批提交唯一裁决。
+    ApprovalDecide(ApprovalDecideParams),
+    /// 显式释放未转正的临时上传 `Blob` 租约。
+    BlobLeaseRelease(BlobLeaseReleaseParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -725,6 +821,19 @@ pub struct SessionPromptAcceptedResult {
     pub run_id: String,
 }
 
+/// `approval_decide` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecidedResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 已裁决的权限审批标识。
+    pub approval_id: String,
+    /// 裁决是否已被控制面唯一受理应用。
+    pub applied: bool,
+}
+
 /// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -742,6 +851,10 @@ pub enum CommandResponse {
     SessionPrompt(SessionPromptAcceptedResult),
     /// `session_cancel` 响应。
     SessionCancel(EmptyCommandAck),
+    /// `approval_decide` 响应。
+    ApprovalDecide(ApprovalDecidedResult),
+    /// `blob_lease_release` 响应。
+    BlobLeaseRelease(EmptyCommandAck),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -837,6 +950,9 @@ pub struct SessionSummary {
     pub is_running: bool,
     /// 待决权限审批数量。
     pub pending_approvals: u32,
+    /// 当前共享排队待执行输入数量（兼容旧版缺失时默认为 `0`）。
+    #[serde(default)]
+    pub queued_inputs: u32,
 }
 
 /// `WatchUpdate` 帧下发的强类型状态快照联合。
@@ -908,6 +1024,9 @@ pub struct TimelineDelta {
     pub is_complete: bool,
     /// 可选文本增量片段。
     pub text_delta: Option<String>,
+    /// 可选严格权限审批卡片载荷（非审批卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_card: Option<ApprovalCardPayload>,
 }
 
 /// `CursorStream` 原语的线上有序增量帧。
@@ -1238,6 +1357,7 @@ mod tests {
                         turn_index: 0,
                         is_complete: false,
                         text_delta: Some("hi".to_owned()),
+                        approval_card: None,
                     },
                 },
             },
@@ -1315,6 +1435,7 @@ mod tests {
                     generation: g1(),
                     is_running: true,
                     pending_approvals: 0,
+                    queued_inputs: 2,
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -1339,7 +1460,7 @@ mod tests {
     }
 
     #[test]
-    fn strongly_typed_commands_cover_all_6_actions_and_reject_unknown_or_invalid() {
+    fn strongly_typed_commands_cover_all_8_actions_and_reject_unknown_or_invalid() {
         let payloads = vec![
             CommandPayload::HostStatus(EmptyCommandParams {}),
             CommandPayload::HostShutdown(EmptyCommandParams {}),
@@ -1356,6 +1477,21 @@ mod tests {
             }),
             CommandPayload::SessionCancel(SessionCancelParams {
                 session_id: "s1".to_owned(),
+            }),
+            CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: "s1".to_owned(),
+                approval_id: "appr-1".to_owned(),
+                decision: PermissionDecisionInput::Selected {
+                    option_id: "allow_once".to_owned(),
+                },
+            }),
+            CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: "s1".to_owned(),
+                approval_id: "appr-2".to_owned(),
+                decision: PermissionDecisionInput::Cancelled,
+            }),
+            CommandPayload::BlobLeaseRelease(BlobLeaseReleaseParams {
+                blob_id: "deadbeef01234567".to_owned(),
             }),
         ];
         for cmd in payloads {
@@ -1388,6 +1524,12 @@ mod tests {
                 run_id: "r1".to_owned(),
             }),
             CommandResponse::SessionCancel(EmptyCommandAck { accepted: true }),
+            CommandResponse::ApprovalDecide(ApprovalDecidedResult {
+                session_id: "s1".to_owned(),
+                approval_id: "appr-1".to_owned(),
+                applied: true,
+            }),
+            CommandResponse::BlobLeaseRelease(EmptyCommandAck { accepted: true }),
         ];
         for resp in responses {
             let outcome = CommandOutcome::Ok { response: resp };
@@ -1403,12 +1545,108 @@ mod tests {
             r#"{"action":"unknown_action","payload":{}}"#,
             r#"{"action":"session_prompt","payload":{"text":"hi"}}"#,
             r#"{"action":"session_create","payload":{"workspacePath":123,"harnessId":"codex","title":null}}"#,
+            r#"{"action":"approval_decide","payload":{"sessionId":"s1","approvalId":"a1","decision":{"outcome":"selected"}}}"#,
+            r#"{"action":"blob_lease_release","payload":{}}"#,
         ] {
             assert!(
                 serde_json::from_str::<CommandPayload>(bad).is_err(),
                 "非法指令必须拒绝：{bad}"
             );
         }
+    }
+
+    #[test]
+    fn prot_009_approval_card_wire_lexical_fidelity_and_v1_backwards_compatibility() {
+        let pending_card = ApprovalCardPayload {
+            approval_id: "appr-42".to_owned(),
+            tool_call_id: "tc-9".to_owned(),
+            tool_name: "shell.exec".to_owned(),
+            status: ApprovalCardStatus::Pending,
+            selected_option_id: None,
+            options: vec![
+                PermissionOptionWire {
+                    option_id: "allow_once".to_owned(),
+                    option_id_raw_json: "\"allow_once\"".to_owned(),
+                    label: Some("允许一次".to_owned()),
+                    kind: Some("allow_once".to_owned()),
+                    raw_json: r#"{"optionId":"allow_once","name":"允许一次","kind":"allow_once","extra":{"scope":"turn"}}"#.to_owned(),
+                },
+                PermissionOptionWire {
+                    option_id: "42".to_owned(),
+                    option_id_raw_json: "42".to_owned(),
+                    label: None,
+                    kind: None,
+                    raw_json: r#"{"optionId":42,"custom":true}"#.to_owned(),
+                },
+            ],
+        };
+        let pending_delta = TimelineDelta {
+            item_key: "approval:appr-42".to_owned(),
+            kind: TimelineItemKind::ApprovalCard,
+            turn_index: 1,
+            is_complete: false,
+            text_delta: Some("请求执行命令".to_owned()),
+            approval_card: Some(pending_card),
+        };
+        let pending_json = serde_json::to_string(&pending_delta).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<TimelineDelta>(&pending_json).ok(),
+            Some(pending_delta)
+        );
+
+        let complete_delta = TimelineDelta {
+            item_key: "approval:appr-42".to_owned(),
+            kind: TimelineItemKind::ApprovalCard,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: None,
+            approval_card: Some(ApprovalCardPayload {
+                approval_id: "appr-42".to_owned(),
+                tool_call_id: "tc-9".to_owned(),
+                tool_name: "shell.exec".to_owned(),
+                status: ApprovalCardStatus::Approved,
+                selected_option_id: Some("42".to_owned()),
+                options: vec![],
+            }),
+        };
+        let complete_json = serde_json::to_string(&complete_delta).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<TimelineDelta>(&complete_json).ok(),
+            Some(complete_delta)
+        );
+
+        // 未知 ApprovalCardStatus 应平滑降级为 Unknown。
+        assert_eq!(
+            serde_json::from_str::<ApprovalCardStatus>("\"future_status\"").ok(),
+            Some(ApprovalCardStatus::Unknown)
+        );
+
+        // 校验缺失 queuedInputs 与 approvalCard 的旧版 v1 JSON 样本零破坏兼容反序列化。
+        let legacy_summary_json = format!(
+            r#"{{"sessionId":"sess-v1","workspacePath":"/work","harnessId":"codex","title":null,"generation":"{}","isRunning":false,"pendingApprovals":0}}"#,
+            g1().encode_token()
+        );
+        let decoded_summary: SessionSummary =
+            serde_json::from_str(&legacy_summary_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(decoded_summary.queued_inputs, 0);
+
+        let legacy_delta_json = r#"{"itemKey":"msg-v1","kind":"assistant_message","turnIndex":0,"isComplete":true,"textDelta":"done"}"#;
+        let decoded_delta: TimelineDelta =
+            serde_json::from_str(legacy_delta_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(decoded_delta.approval_card, None);
+
+        // 非审批卡 TimelineDelta 不应多余输出 approvalCard 字段。
+        let serialized_non_card = serde_json::to_value(&decoded_delta).unwrap_or_default();
+        assert!(serialized_non_card.get("approvalCard").is_none());
+
+        // 核查 crates/contract/Cargo.toml 零新增外部运行时依赖。
+        let cargo_toml =
+            std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .unwrap_or_default();
+        assert!(cargo_toml.contains("serde.workspace = true"));
+        assert!(cargo_toml.contains("serde_json.workspace = true"));
+        assert!(!cargo_toml.contains("tokio"));
+        assert!(!cargo_toml.contains("rusqlite"));
     }
 
     #[test]
@@ -1687,6 +1925,9 @@ mod ts_bindings {
         push_decl::<DeviceAssertion>(&cfg, &mut out);
         push_decl::<TimelineEventStamp>(&cfg, &mut out);
         push_decl::<TimelineItemKind>(&cfg, &mut out);
+        push_decl::<ApprovalCardStatus>(&cfg, &mut out);
+        push_decl::<PermissionOptionWire>(&cfg, &mut out);
+        push_decl::<ApprovalCardPayload>(&cfg, &mut out);
         push_decl::<TimelineItemModel>(&cfg, &mut out);
         push_decl::<TimelineDelta>(&cfg, &mut out);
         push_decl::<StreamLaggedNotice>(&cfg, &mut out);
@@ -1695,12 +1936,16 @@ mod ts_bindings {
         push_decl::<SessionCreateParams>(&cfg, &mut out);
         push_decl::<SessionPromptParams>(&cfg, &mut out);
         push_decl::<SessionCancelParams>(&cfg, &mut out);
+        push_decl::<PermissionDecisionInput>(&cfg, &mut out);
+        push_decl::<ApprovalDecideParams>(&cfg, &mut out);
+        push_decl::<BlobLeaseReleaseParams>(&cfg, &mut out);
         push_decl::<CommandPayload>(&cfg, &mut out);
         push_decl::<HostStatusSnapshot>(&cfg, &mut out);
         push_decl::<EmptyCommandAck>(&cfg, &mut out);
         push_decl::<HostDoctorSummary>(&cfg, &mut out);
         push_decl::<SessionCreatedResult>(&cfg, &mut out);
         push_decl::<SessionPromptAcceptedResult>(&cfg, &mut out);
+        push_decl::<ApprovalDecidedResult>(&cfg, &mut out);
         push_decl::<CommandResponse>(&cfg, &mut out);
         push_decl::<CommandOutcome>(&cfg, &mut out);
         push_decl::<StreamResumeCursor>(&cfg, &mut out);
