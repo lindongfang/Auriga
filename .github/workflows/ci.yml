@@ -51,6 +51,18 @@ jobs:
         run: |
           cargo test --workspace --all-targets --locked
           cargo test --workspace --doc --locked
+      - name: Release 性能与资源验收（DAEM-006、SESS-013、DAEM-012）
+        timeout-minutes: 15
+        run: |
+          cargo test --release -p auriga-host --locked --no-run \
+            --test mock_acp_harness --test headless_session_loop \
+            --test m2_subagent_pi_e2e --test m2_lifecycle_external_backup
+          cargo test --release -p auriga-host --locked --test headless_session_loop \
+            -- --ignored --exact daem_006_release_performance_and_resource_baseline --test-threads=1 --nocapture
+          cargo test --release -p auriga-host --locked --test m2_subagent_pi_e2e \
+            -- --ignored --exact sess_013_cold_snapshot_first_screen_under_200ms --test-threads=1 --nocapture
+          cargo test --release -p auriga-host --locked --test m2_lifecycle_external_backup \
+            -- --ignored --exact m2_3_baseline_memory_and_idle_reclaim --test-threads=1 --nocapture
   checks:
     name: 开发工具安装与依赖审计
     runs-on: ubuntu-latest

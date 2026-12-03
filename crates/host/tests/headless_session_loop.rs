@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
@@ -32,11 +32,60 @@ use tracing_subscriber::fmt::MakeWriter as _;
 
 use support::{
     InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
-    mock_harness_registry, observe_acp_and_shutdown,
+    live_os_process_ids, mock_harness_registry, observe_acp_and_shutdown,
 };
 
 fn auri_bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_auri"))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn plat_001_linux_xdg_data_and_state_paths() {
+    let tmp = TempTestDir::new("plat001-xdg");
+    let home = tmp.sub("home");
+    let xdg_data = tmp.sub("xdg-data");
+    let xdg_state = tmp.sub("xdg-state");
+    let fallback_data = home.join(".local/share");
+    let fallback_state = home.join(".local/state");
+    for (data, state) in [
+        (Some(&xdg_data), Some(&xdg_state)),
+        (Some(&xdg_data), None),
+        (None, Some(&xdg_state)),
+        (None, None),
+    ] {
+        let mut command = Command::new(auri_bin_path());
+        command
+            .args(["doctor", "--json"])
+            .env("HOME", &home)
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_STATE_HOME");
+        if let Some(data) = data {
+            command.env("XDG_DATA_HOME", data);
+        }
+        if let Some(state) = state {
+            command.env("XDG_STATE_HOME", state);
+        }
+        let output = command.output().expect("auri doctor");
+        assert!(
+            output.status.success(),
+            "doctor must resolve standard Linux directories"
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).expect("doctor JSON");
+        assert_eq!(
+            report["dataDir"].as_str().map(Path::new),
+            Some(data.unwrap_or(&fallback_data).join("auriga").as_path())
+        );
+        assert_eq!(
+            report["logDir"].as_str().map(Path::new),
+            Some(
+                state
+                    .unwrap_or(&fallback_state)
+                    .join("auriga/logs")
+                    .as_path()
+            )
+        );
+    }
 }
 
 fn start_test_host(
@@ -988,161 +1037,230 @@ fn daem_005_unauthorized_subscribe_never_drops_valid_connection() {
     });
 }
 
-#[tokio::test]
-#[ignore = "DAEM-006: M1 release performance baseline"]
-async fn daem_006_release_performance_and_resource_baseline() {
-    let tmp = TempTestDir::new("daem006-rel");
-    let data_dir = tmp.sub("data");
-    let log_dir = tmp.sub("logs");
+struct BaselineDaemon(Child);
+
+impl Drop for BaselineDaemon {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn daem_006_cold_start_and_stop_samples() {
+    let mut startup_ms = Vec::new();
+    let mut clean_stop_ms = Vec::new();
     let auri = auri_bin_path();
-
-    // 1. 实测无头独立进程启动至可连就绪耗时 <= 500ms，空闲 RSS <= 50MB，空闲 CPU < 1%，停机 <= 5s
-    let t_start = Instant::now();
-    let mut daemon_child = Command::new(&auri)
-        .args([
-            "daemon",
-            "start",
-            "--foreground",
-            "--data-dir",
-            data_dir.to_string_lossy().as_ref(),
-            "--log-dir",
-            log_dir.to_string_lossy().as_ref(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn foreground daemon");
-    let pid = daemon_child.id();
-
-    let ready_deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if Command::new(&auri)
-            .args(["status", "--data-dir", data_dir.to_string_lossy().as_ref()])
+    for round in 0..5 {
+        let tmp = TempTestDir::new("daem006-daemon");
+        let data = tmp.sub("data");
+        let start = Instant::now();
+        let mut daemon = BaselineDaemon(
+            Command::new(&auri)
+                .args(["daemon", "start", "--foreground", "--data-dir"])
+                .arg(&data)
+                .arg("--log-dir")
+                .arg(tmp.sub("logs"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn foreground daemon"),
+        );
+        while !Command::new(&auri)
+            .args(["status", "--data-dir"])
+            .arg(&data)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|s| s.success())
+            .expect("status probe")
+            .success()
         {
-            break;
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "startup probe timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(Instant::now() < ready_deadline, "无头宿主启动探测超时");
-        std::thread::sleep(Duration::from_millis(5));
+        startup_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        if round == 0 {
+            daem_006_sample_idle(daemon.0.id());
+        }
+
+        let stop = Instant::now();
+        assert!(
+            Command::new(&auri)
+                .args(["stop", "--data-dir"])
+                .arg(&data)
+                .stdout(Stdio::null())
+                .status()
+                .expect("stop daemon")
+                .success()
+        );
+        while daemon.0.try_wait().expect("wait for daemon").is_none() {
+            assert!(
+                stop.elapsed() < Duration::from_secs(5),
+                "daemon did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _lock = DirectoryLock::try_acquire(&data.join("host.lock"), None)
+            .expect("daemon released host.lock");
+        clean_stop_ms.push(stop.elapsed().as_secs_f64() * 1000.0);
     }
-    let startup_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-    println!("PV7_STARTUP_MS={startup_ms:.2}");
-    assert!(startup_ms <= 500.0, "启动耗时超出 500ms: {startup_ms:.2}");
+    println!("DAEM-006 startup_ms={startup_ms:?} clean_stop_ms={clean_stop_ms:?}");
+    assert!(startup_ms.iter().all(|&ms| ms <= 500.0));
+    assert!(clean_stop_ms.iter().all(|&ms| ms <= 5000.0));
+}
 
-    // 空闲资源采样（RSS <= 50 MiB, CPU < 1%）
-    std::thread::sleep(Duration::from_millis(200));
-    let m1 = sample_process_metrics(pid).expect("sample metrics 1");
-    std::thread::sleep(Duration::from_secs(1));
-    let m2 = sample_process_metrics(pid).expect("sample metrics 2");
-    #[allow(clippy::cast_precision_loss)]
-    let rss_mb = m2.rss_bytes as f64 / (1024.0 * 1024.0);
-    let cpu_delta_ms = m2.cpu_time.saturating_sub(m1.cpu_time).as_secs_f64() * 1000.0;
-    let idle_cpu_pct = cpu_delta_ms / 1000.0 * 100.0;
-    println!("PV7_IDLE_RSS_MB={rss_mb:.2} PV7_IDLE_CPU_PCT={idle_cpu_pct:.3}");
-    assert!(
-        m2.rss_bytes <= 50 * 1024 * 1024,
-        "空闲 RSS 超出 50 MiB: {rss_mb:.2} MiB"
-    );
-    assert!(idle_cpu_pct < 1.0, "空闲 CPU 超出 1%: {idle_cpu_pct:.3}%");
+fn daem_006_sample_idle(pid: u32) {
+    std::thread::sleep(Duration::from_secs(3));
+    let start = Instant::now();
+    let first = sample_process_metrics(pid).expect("idle sample 1");
+    std::thread::sleep(Duration::from_millis(2500));
+    let middle = sample_process_metrics(pid).expect("idle sample 2");
+    std::thread::sleep(Duration::from_millis(2500));
+    let last = sample_process_metrics(pid).expect("idle sample 3");
+    let rss = [first.rss_bytes, middle.rss_bytes, last.rss_bytes];
+    let cpu = 100.0 * last.cpu_time.saturating_sub(first.cpu_time).as_secs_f64()
+        / start.elapsed().as_secs_f64();
+    println!("DAEM-006 idle_rss_bytes={rss:?} idle_cpu_pct={cpu:.3}");
+    assert!(rss.iter().all(|&bytes| bytes <= 50_000_000));
+    assert!(cpu < 1.0);
+}
 
-    // 正常停机耗时 <= 5s
-    let t_stop = Instant::now();
-    let stop_status = Command::new(&auri)
-        .args(["stop", "--data-dir", data_dir.to_string_lossy().as_ref()])
-        .status()
-        .expect("auri stop");
-    assert!(stop_status.success());
-    let _ = daemon_child.wait();
-    let clean_stop_ms = t_stop.elapsed().as_secs_f64() * 1000.0;
-    println!("PV7_CLEAN_STOP_MS={clean_stop_ms:.2}");
-    assert!(
-        clean_stop_ms <= 5000.0,
-        "正常停机超过 5s: {clean_stop_ms:.2}"
-    );
-
-    // 2. 本机流式增量延迟 p95 <= 50ms（60 轮连续往返增量）
-    let tmp2 = TempTestDir::new("daem006-lat");
-    let ws2 = tmp2.sub("ws");
-    fs::create_dir_all(&ws2).expect("ws2");
-    let host = start_test_host(&tmp2.sub("data"), &tmp2.sub("logs"), BTreeMap::new());
-    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
-    let sid = match client
-        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-            workspace_path: ws2.to_string_lossy().into_owned(),
-            harness_id: "mock".to_owned(),
-            title: Some("latency".to_owned()),
-        }))
-        .await
-    {
-        Ok(CommandResponse::SessionCreate(r)) => r.session_id,
-        other => panic!("create failed: {other:?}"),
-    };
-    let _ = client.subscribe_cursor("sub-lat", &sid, None).await;
-
-    let mut latencies_ms = Vec::with_capacity(60);
-    for _ in 0..60 {
-        let t0 = Instant::now();
-        let _ = client
+async fn daem_006_stream_samples(client: &mut InProcessProtocolClient, session_id: &str) {
+    const SAMPLE_COUNT: usize = 110;
+    let mut samples = Vec::with_capacity(SAMPLE_COUNT);
+    for seq in 0..SAMPLE_COUNT {
+        client
             .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: sid.clone(),
-                text: "fast".to_owned(),
+                session_id: session_id.to_owned(),
+                text: format!("[MEASURE_CHUNK]{seq}"),
                 attachment_blob_ids: Vec::new(),
             }))
             .await
-            .expect("prompt");
-        let mut got_first_chunk = false;
-        loop {
-            let f = client
-                .next_frame(Duration::from_secs(5))
-                .await
-                .expect("frame");
-            if let ServerFrame::StreamDelta { frame: df, .. } = f {
-                if !got_first_chunk && !df.delta.item_key.starts_with("user_") {
-                    latencies_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-                    got_first_chunk = true;
+            .expect("start measured prompt");
+        let prefix = format!("measure:{seq}:");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = client
+                    .recv_frame()
+                    .await
+                    .expect("measured update or terminal");
+                let received = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock");
+                let ServerFrame::StreamDelta { frame, .. } = frame else {
+                    continue;
+                };
+                if frame.delta.item_key.ends_with(":turn_end") {
+                    break;
                 }
-                if df.delta.item_key.ends_with(":turn_end") {
+                if frame.delta.kind == TimelineItemKind::AssistantMessage
+                    && let Some(sent_us) = frame
+                        .delta
+                        .text_delta
+                        .as_deref()
+                        .and_then(|text| text.strip_prefix(&prefix))
+                {
+                    let sent = Duration::from_micros(sent_us.parse().expect("send timestamp"));
+                    samples.push(
+                        received
+                            .checked_sub(sent)
+                            .expect("clock monotonic over sample"),
+                    );
+                }
+            }
+        })
+        .await
+        .expect("measured turn deadline");
+        assert_eq!(
+            samples.len(),
+            seq + 1,
+            "one correlated increment per sample"
+        );
+    }
+    let stream_ms: Vec<_> = samples
+        .iter()
+        .map(|sample| sample.as_secs_f64() * 1000.0)
+        .collect();
+    let p95_idx = (SAMPLE_COUNT * 95).div_ceil(100) - 1;
+    let (_, p95, _) = samples.select_nth_unstable(p95_idx);
+    println!(
+        "DAEM-006 stream_one_way_ms={stream_ms:?} stream_p95_ms={:.3}",
+        p95.as_secs_f64() * 1000.0
+    );
+    assert!(*p95 <= Duration::from_millis(50));
+}
+
+#[tokio::test]
+#[ignore = "DAEM-006: M1 release performance baseline"]
+async fn daem_006_release_performance_and_resource_baseline() {
+    daem_006_cold_start_and_stop_samples();
+    let mut forced_reap_ms = Vec::new();
+    for round in 0..3 {
+        let tmp = TempTestDir::new("daem006-stream");
+        let workspace = tmp.sub("ws");
+        fs::create_dir_all(&workspace).expect("workspace");
+        let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let Ok(CommandResponse::SessionCreate(session)) = client
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: workspace.to_string_lossy().into_owned(),
+                harness_id: "mock".to_owned(),
+                title: None,
+            }))
+            .await
+        else {
+            panic!("baseline session creation failed")
+        };
+        client
+            .subscribe_cursor("baseline", &session.session_id, None)
+            .await;
+        if round == 0 {
+            daem_006_stream_samples(&mut client, &session.session_id).await;
+        }
+        client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: session.session_id,
+                text: "[HANG_GRANDCHILD]".to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }))
+            .await
+            .expect("start hanging prompt");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let ServerFrame::StreamDelta { frame, .. } =
+                    client.recv_frame().await.expect("hanging turn update")
+                    && frame.delta.text_delta.as_deref() == Some("grandchild-spawned")
+                {
                     break;
                 }
             }
-        }
-    }
-    latencies_ms.sort_by(f64::total_cmp);
-    let p95_idx = ((latencies_ms.len() * 95).div_ceil(100)).min(latencies_ms.len() - 1);
-    let p95 = latencies_ms[p95_idx];
-    println!("PV7_STREAM_P95_MS={p95:.2}");
-    assert!(p95 <= 50.0, "增量延迟 p95 超出 50ms: {p95:.2}");
-
-    // 3. 不响应子进程强杀回收耗时 <= 10s
-    let _ = client
-        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-            session_id: sid,
-            text: "[HANG_GRANDCHILD]".to_owned(),
-            attachment_blob_ids: Vec::new(),
-        }))
+        })
         .await
-        .expect("hang prompt");
-    loop {
-        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
-            client.next_frame(Duration::from_secs(5)).await
-            && df.delta.text_delta.as_deref() == Some("grandchild-spawned")
-        {
-            break;
-        }
+        .expect("hanging process tree ready");
+        let managed: Vec<_> = live_os_process_ids()
+            .expect("processes before shutdown")
+            .into_iter()
+            .filter(|&pid| host.process_registry().is_pid_managed(pid))
+            .collect();
+        let stop = Instant::now();
+        drop(client);
+        host.shutdown().await;
+        forced_reap_ms.push(stop.elapsed().as_secs_f64() * 1000.0);
+        assert!(
+            managed.len() >= 2,
+            "expected the ACP fixture and its child process"
+        );
+        let live = live_os_process_ids().expect("processes after shutdown");
+        assert!(
+            !managed.iter().any(|pid| live.contains(pid)),
+            "orphan survived shutdown"
+        );
     }
-    let t_reap = Instant::now();
-    drop(client);
-    host.shutdown().await;
-    let kill_reap_ms = t_reap.elapsed().as_secs_f64() * 1000.0;
-    println!("PV7_KILL_REAP_MS={kill_reap_ms:.2}");
-    assert!(
-        kill_reap_ms <= 10_000.0,
-        "不响应子进程强杀回收超出 10s: {kill_reap_ms:.2}"
-    );
+    println!("DAEM-006 forced_reap_ms={forced_reap_ms:?}");
+    assert!(forced_reap_ms.iter().all(|&ms| ms <= 10_000.0));
 }
 
 const ACP_PROBE_SUBSCRIPTION: &str = "acp-acceptance";
