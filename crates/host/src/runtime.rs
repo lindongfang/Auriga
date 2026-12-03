@@ -178,6 +178,10 @@ impl HeadlessHost {
     /// # Errors
     ///
     /// 当数据目录被其他存活宿主独占、系统环境不合法或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
+    #[cfg_attr(
+        feature = "s1-topology-probe",
+        allow(clippy::too_many_lines, reason = "S1 startup phase markers are inline")
+    )]
     pub fn start_with_device_verifier(
         config: HeadlessHostConfig,
         verifier: Box<dyn DeviceSignatureVerifier>,
