@@ -1,14 +1,13 @@
 //! 短路径本机 Owner 通道（Windows 命名管道 / Unix 短路径 UDS）与对端操作系统用户及受管进程树核验。
 
 use std::io::{self, Read, Write};
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::error::PlatformError;
+use crate::paths::canonicalize_workspace_path;
 use crate::process::ManagedProcessRegistry;
 
 /// Unix `sockaddr_un.sun_path` 安全字节长度上限（macOS 上限 104 字节含结尾 NUL，因此路径必须严格 `< 104`）。
@@ -72,8 +71,17 @@ impl LocalOwnerEndpoint {
                 context: "派生本机通道端点时数据目录不能为空",
             });
         }
-        let hash = fnv1a_64(data_dir.to_string_lossy().as_bytes());
+        let hash = data_dir_short_hash(data_dir)?;
         Self::from_tag(&format!("{hash:016x}"))
+    }
+
+    /// 计算用于派生短路径通道标签的确定性 64 位 FNV-1a 哈希（供主通道与上行旁路共用）。
+    ///
+    /// # Errors
+    ///
+    /// 当 `data_dir` 为空路径时返回 [`PlatformError::InvalidPath`]。
+    pub fn data_dir_hash(data_dir: &Path) -> Result<u64, PlatformError> {
+        data_dir_short_hash(data_dir)
     }
 
     /// 按显式短标签构造端点（主要用于跨测试隔离）。
@@ -497,39 +505,6 @@ pub struct LocalOwnerStream {
 }
 
 impl LocalOwnerStream {
-    /// Returns the kernel-reported server PID for the S1 reattachment probe.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the peer PID cannot be read from the connection.
-    #[cfg(feature = "s1-topology-probe")]
-    pub fn s1_server_pid(&self) -> Result<u32, PlatformError> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
-
-            let WindowsPipeStream::Client(client) = &self.inner else {
-                return Err(PlatformError::PeerRejected {
-                    reason: "expected a client pipe handle",
-                });
-            };
-            let mut pid = 0;
-            // SAFETY: the live client handle and the output PID are valid for this call.
-            if unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &raw mut pid) } == 0 {
-                return Err(PlatformError::io(
-                    "read named pipe server PID",
-                    io::Error::last_os_error(),
-                ));
-            }
-            Ok(pid)
-        }
-        #[cfg(unix)]
-        {
-            Ok(read_unix_peer_identity(&self.stream)?.pid)
-        }
-    }
-
     /// 从客户端连接到指定本机 Owner 通道端点。
     ///
     /// # Errors
@@ -539,13 +514,12 @@ impl LocalOwnerStream {
         Self::connect_with_busy_retry(endpoint, Duration::from_millis(200))
     }
 
-    /// Attempts one connection for the S1 probe, leaving retry timing to the caller.
+    /// 执行一次非阻塞忙等探测连接（不进行内部重试，重试退避交由上层附着循环控制）。
     ///
     /// # Errors
     ///
-    /// Returns an I/O error if the endpoint is missing or unavailable.
-    #[cfg(feature = "s1-topology-probe")]
-    pub fn s1_try_connect(endpoint: &LocalOwnerEndpoint) -> Result<Self, PlatformError> {
+    /// 端点不存在或当前忙/不可用时返回 [`PlatformError::Io`]。
+    pub fn try_connect(endpoint: &LocalOwnerEndpoint) -> Result<Self, PlatformError> {
         Self::connect_with_busy_retry(endpoint, Duration::ZERO)
     }
 
@@ -1186,6 +1160,86 @@ fn read_unix_peer_identity(
     }
 }
 
+/// 根据对端进程标识查询并返回规范化的物理可执行文件路径（用于本机桌面核验）。
+///
+/// - **Windows**：`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW`；
+/// - **Linux**：读取 `/proc/{pid}/exe` 符号链接；
+/// - **macOS**：`libc::proc_pidpath`。
+///
+/// 统一经 [`canonicalize_workspace_path`] 去除前缀与符号链接差异。
+///
+/// # Errors
+///
+/// - `pid == 0` 返回 [`PlatformError::InvalidPath`]；
+/// - 进程不存在、已退出、权限不足或路径规范化失败时返回 [`PlatformError`]。
+pub fn resolve_peer_executable_path(pid: u32) -> Result<PathBuf, PlatformError> {
+    if pid == 0 {
+        return Err(PlatformError::InvalidPath {
+            context: "查询对端可执行文件路径时进程标识不能为 0",
+        });
+    }
+    let image = read_process_image_path(pid)
+        .map_err(|err| PlatformError::io("查询对端进程可执行文件路径", err))?;
+    canonicalize_workspace_path(&image)
+}
+
+#[cfg(windows)]
+fn read_process_image_path(pid: u32) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::FALSE;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+
+    // SAFETY: 使用最小只读权限打开指定 PID，句柄由 `OwnedWinHandle` 自动关闭。
+    let raw_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    if raw_proc.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let proc_guard = OwnedWinHandle(raw_proc);
+    let mut len = 32_768_u32;
+    let mut image = vec![0_u16; len as usize];
+    // SAFETY: `proc_guard.0` 有效，`image` 可写且 `len` 指向缓冲容量。
+    let ok =
+        unsafe { QueryFullProcessImageNameW(proc_guard.0, 0, image.as_mut_ptr(), &raw mut len) };
+    if ok == 0 || len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    image.truncate(len as usize);
+    Ok(PathBuf::from(OsString::from_wide(&image)))
+}
+
+#[cfg(target_os = "linux")]
+fn read_process_image_path(pid: u32) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+}
+
+#[cfg(target_os = "macos")]
+fn read_process_image_path(pid: u32) -> io::Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let pid = i32::try_from(pid).map_err(io::Error::other)?;
+    let mut image = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = u32::try_from(image.len()).map_err(io::Error::other)?;
+    // SAFETY: `image` 可写且长度不少于 `len` 字节，`proc_pidpath` 仅按 PID 写入 NUL 结尾路径。
+    if unsafe { libc::proc_pidpath(pid, image.as_mut_ptr().cast(), len) } <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = CStr::from_bytes_until_nul(&image).map_err(io::Error::other)?;
+    Ok(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+}
+
+fn data_dir_short_hash(data_dir: &Path) -> Result<u64, PlatformError> {
+    if data_dir.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath {
+            context: "派生本机通道端点时数据目录不能为空",
+        });
+    }
+    Ok(fnv1a_64(data_dir.to_string_lossy().as_bytes()))
+}
+
 const fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut idx = 0;
@@ -1540,6 +1594,73 @@ mod tests {
         assert!(
             wake_elapsed < Duration::from_millis(500),
             "停机唤醒退出耗时过长：{wake_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn resolves_live_peer_executable_path_and_rejects_dead_or_invalid_pids() {
+        // 无效 PID 必须明确报错而非 panic 或返回空路径。
+        assert!(resolve_peer_executable_path(0).is_err());
+        assert!(resolve_peer_executable_path(u32::MAX - 1).is_err());
+
+        let registry = ManagedProcessRegistry::new();
+        let Ok(endpoint) = LocalOwnerEndpoint::from_tag(&unique_tag("exe")) else {
+            unreachable!("创建隔离测试端点失败");
+        };
+        let Ok(mut listener) = LocalOwnerListener::bind(endpoint.clone(), registry) else {
+            unreachable!("绑定测试监听器失败");
+        };
+        let ep_display = endpoint.as_display_path();
+        let Ok(exe) = std::env::current_exe() else {
+            unreachable!("无法获取当前测试二进制路径");
+        };
+        let Ok(expected_canonical) = canonicalize_workspace_path(&exe) else {
+            unreachable!("当前测试二进制路径必须可规范化");
+        };
+
+        let server_thread = std::thread::spawn(move || {
+            let Ok((mut stream, peer)) = listener.accept() else {
+                return Err("accept 失败".to_owned());
+            };
+            let resolved = resolve_peer_executable_path(peer.pid)
+                .map_err(|err| format!("查询存活对端路径失败：{err}"))?;
+            let mut req = [0_u8; 4];
+            if stream.read_exact(&mut req).is_err() || &req != b"PING" {
+                return Err("未收到 PING".to_owned());
+            }
+            if stream.write_all(b"PONG").is_err() || stream.flush().is_err() {
+                return Err("写回 PONG 失败".to_owned());
+            }
+            Ok((peer.pid, resolved))
+        });
+
+        let Ok(mut child) = std::process::Command::new(&exe)
+            .arg("--exact")
+            .arg("ipc::tests::ipc_client_helper_anchor")
+            .env(HELPER_MODE_ENV, "ping")
+            .env(HELPER_ENDPOINT_ENV, ep_display)
+            .spawn()
+        else {
+            unreachable!("拉起非受管子进程失败");
+        };
+        let child_status = child
+            .wait()
+            .unwrap_or_else(|_| unreachable!("等待子进程失败"));
+        assert_eq!(child_status.code(), Some(0));
+
+        let Ok((peer_pid, resolved_path)) = server_thread
+            .join()
+            .unwrap_or_else(|_| Err("服务端线程异常".to_owned()))
+        else {
+            unreachable!("服务端对端路径查询必须成功");
+        };
+        assert_eq!(resolved_path, expected_canonical);
+
+        // 对端进程退出并被回收后，再次查询同 PID 必须返回错误。
+        let dead_res = resolve_peer_executable_path(peer_pid);
+        assert!(
+            dead_res.is_err(),
+            "已退出回收的 PID {peer_pid} 不应再返回有效路径：{dead_res:?}"
         );
     }
 }

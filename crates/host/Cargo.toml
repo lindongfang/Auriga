@@ -14,6 +14,11 @@ path = "src/lib.rs"
 name = "auri"
 path = "src/bin/auri.rs"
 
+[[bin]]
+name = "auri-desktop"
+path = "src/bin/auri_desktop.rs"
+required-features = ["desktop-shell"]
+
 [[test]]
 name = "mock_acp_harness"
 path = "tests/mock_acp_harness.rs"
@@ -27,8 +32,17 @@ path = "tests/workspace_dependency_rules.rs"
 name = "headless_session_loop"
 path = "tests/headless_session_loop.rs"
 
+[[test]]
+name = "m3_daemon_startup_and_trust"
+path = "tests/m3_daemon_startup_and_trust.rs"
+
+[[test]]
+name = "m3_desktop_shell"
+path = "tests/m3_desktop_shell.rs"
+required-features = ["desktop-shell"]
+
 [features]
-s1-topology-probe = ["auriga-control-plane/s1-topology-probe", "auriga-platform/s1-topology-probe"]
+desktop-shell = ["dep:tauri", "dep:tauri-build"]
 
 [dependencies]
 auriga-contract.workspace = true
@@ -41,10 +55,14 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol", "x11"], optional = true }
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", default-features = false, features = ["config-json"], optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

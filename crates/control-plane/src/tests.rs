@@ -2346,4 +2346,178 @@ mod runtime_tests {
         shutdown.cancel();
         app.shutdown_sessions().await;
     }
+
+    #[test]
+    fn trust_gate_verified_desktop_peer_enforces_allowlist_and_audit_channel() {
+        use super::{
+            AccessScope, ClientKind, ContractErrorCategory, FixedJwsVerifier, HelloFrame, owner,
+            trust,
+        };
+        let trusted_path = std::path::PathBuf::from(if cfg!(windows) {
+            r"D:\Auriga\bin\auri-desktop.exe"
+        } else {
+            "/opt/auriga/bin/auri-desktop"
+        });
+        let untrusted_path = std::path::PathBuf::from(if cfg!(windows) {
+            r"D:\Temp\rogue.exe"
+        } else {
+            "/tmp/rogue"
+        });
+
+        let gate_with_allowlist = trust::TrustGate::new(0xB1, owner(), Box::new(FixedJwsVerifier))
+            .with_trusted_desktop_executables(vec![trusted_path.clone()]);
+        let gate_empty_allowlist = trust::TrustGate::new(0xB2, owner(), Box::new(FixedJwsVerifier));
+
+        let desktop_hello = HelloFrame::current(ClientKind::LocalWorkbench);
+        let cli_hello = HelloFrame::current(ClientKind::LocalAdminCli);
+
+        // 1. 进程内通道授 LocalOwner 且审计通道标识为 InProcess。
+        let Ok(in_proc) = gate_with_allowlist
+            .admit_local(&desktop_hello, &trust::LocalPeerEvidence::InProcessChannel)
+        else {
+            unreachable!("进程内桌面通道必须获准");
+        };
+        assert_eq!(in_proc.access_scope(), AccessScope::LocalOwner);
+        assert_eq!(
+            in_proc.audit_source(),
+            (
+                crate::ports::control_store::ApprovalSourceChannel::InProcess,
+                "local:owner".to_owned()
+            )
+        );
+
+        // 2. 受托路径 + LocalWorkbench + 同用户 -> 授 LocalOwner 且审计通道标识为 LocalOwnerIpc。
+        let trusted_evidence = trust::LocalPeerEvidence::VerifiedDesktopPeer {
+            user: owner(),
+            peer_executable: trusted_path.clone(),
+        };
+        let Ok(ipc_owner) = gate_with_allowlist.admit_local(&desktop_hello, &trusted_evidence)
+        else {
+            unreachable!("受托桌面路径必须获得 LocalOwner");
+        };
+        assert_eq!(ipc_owner.access_scope(), AccessScope::LocalOwner);
+        assert!(ipc_owner.write_token().is_some());
+        assert_eq!(
+            ipc_owner.audit_source(),
+            (
+                crate::ports::control_store::ApprovalSourceChannel::LocalOwnerIpc,
+                "local:owner".to_owned()
+            )
+        );
+
+        // Windows 上大小写差异（同规范化路径）仍精确匹配。
+        #[cfg(windows)]
+        {
+            let upper_evidence = trust::LocalPeerEvidence::VerifiedDesktopPeer {
+                user: owner(),
+                peer_executable: std::path::PathBuf::from(r"d:\auriga\bin\AURI-DESKTOP.EXE"),
+            };
+            let Ok(upper_grant) = gate_with_allowlist.admit_local(&desktop_hello, &upper_evidence)
+            else {
+                unreachable!("Windows 盘符与大小写差异应通过规范比对");
+            };
+            assert_eq!(upper_grant.access_scope(), AccessScope::LocalOwner);
+        }
+
+        // 3. 受托路径自报 LocalAdminCli -> 降级为 LocalAdmin。
+        let Ok(cli_downgraded) = gate_with_allowlist.admit_local(&cli_hello, &trusted_evidence)
+        else {
+            unreachable!("同用户受托路径自报 CLI 应降级为 LocalAdmin");
+        };
+        assert_eq!(cli_downgraded.access_scope(), AccessScope::LocalAdmin);
+        assert!(cli_downgraded.read_token().is_none());
+        assert!(cli_downgraded.write_token().is_none());
+
+        // 4. 非受托路径或空白名单伪报 LocalWorkbench -> 自动降级为 LocalAdmin。
+        let untrusted_evidence = trust::LocalPeerEvidence::VerifiedDesktopPeer {
+            user: owner(),
+            peer_executable: untrusted_path,
+        };
+        let Ok(untrusted_grant) =
+            gate_with_allowlist.admit_local(&desktop_hello, &untrusted_evidence)
+        else {
+            unreachable!("同用户非受托程序应降级为 LocalAdmin");
+        };
+        assert_eq!(untrusted_grant.access_scope(), AccessScope::LocalAdmin);
+        assert!(untrusted_grant.write_token().is_none());
+
+        let Ok(empty_allowlist_grant) =
+            gate_empty_allowlist.admit_local(&desktop_hello, &trusted_evidence)
+        else {
+            unreachable!("白名单为空时同用户外连应降级为 LocalAdmin");
+        };
+        assert_eq!(
+            empty_allowlist_grant.access_scope(),
+            AccessScope::LocalAdmin
+        );
+        assert!(empty_allowlist_grant.write_token().is_none());
+
+        // 5. 异用户哪怕命中桌面路径也拒绝。
+        let other_evidence = trust::LocalPeerEvidence::VerifiedDesktopPeer {
+            user: trust::OsUserId::new("S-1-5-21-other").unwrap_or_else(|| unreachable!()),
+            peer_executable: trusted_path,
+        };
+        assert_eq!(
+            gate_with_allowlist
+                .admit_local(&desktop_hello, &other_evidence)
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+    }
+
+    #[tokio::test]
+    async fn async_host_doctor_awaits_probe_without_blocking() {
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xC1,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let mut cfg = AppConfig::new("async-doctor");
+        cfg.doctor_probe = Arc::new(|| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                auriga_contract::HostDoctorSummary {
+                    os: "test-os".to_owned(),
+                    arch: "x86_64".to_owned(),
+                    data_dir_ok: true,
+                    path_entries_count: 17,
+                    keyring_available: false,
+                }
+            })
+        });
+        let app = Arc::new(ControlPlaneApp::new(
+            cfg,
+            trust,
+            store,
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::new(FakeHarnessPort::new(FakeMode::EmitAndFinish { count: 0 })),
+        ));
+        let grant = app
+            .trust()
+            .admit_local(
+                &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("管理员准入失败：{e:?}"));
+        let outcome = app
+            .execute_idempotent_command(
+                &grant,
+                "doc-req-1",
+                CommandPayload::HostDoctor(auriga_contract::EmptyCommandParams {}),
+            )
+            .await;
+        match outcome {
+            CommandOutcome::Ok {
+                response: CommandResponse::HostDoctor(summary),
+            } => {
+                assert_eq!(summary.os, "test-os");
+                assert_eq!(summary.path_entries_count, 17);
+            }
+            other => unreachable!("异步 HostDoctor 必须返回更新后摘要：{other:?}"),
+        }
+    }
 }

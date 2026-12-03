@@ -39,6 +39,11 @@ export const FORBIDDEN_TAURI_MARKERS = Object.freeze([
   { name: "__TAURI__ / __TAURI_INTERNALS__", re: /__TAURI/ },
 ]);
 
+/** 桌面工作台禁止使用的原生分裂外观表单控件（统一改用 `@kobalte/core` 无样式原语）。 */
+export const FORBIDDEN_NATIVE_SELECT = Object.freeze([
+  { name: "native <select>", re: /<select(?:\s|>)/i },
+]);
+
 /**
  * 去除 JS/TS 源码中的注释，保留字符串字面量与换行（便于按行号报告）。
  */

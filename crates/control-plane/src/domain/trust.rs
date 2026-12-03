@@ -163,6 +163,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use auriga_contract::{
@@ -283,6 +284,7 @@ impl NotifierWatchToken {
 #[derive(Debug)]
 enum GrantInner {
     LocalOwner {
+        source_channel: ApprovalSourceChannel,
         read: ClientReadToken,
         write: SessionWriteToken,
         owner: LocalOwnerToken,
@@ -323,9 +325,35 @@ impl ConnectionGrant {
         owner: LocalOwnerToken,
         admin: LocalAdminToken,
     ) -> Self {
+        Self::local_owner_with_channel(ApprovalSourceChannel::InProcess, read, write, owner, admin)
+    }
+
+    pub(in crate::domain::trust) fn local_owner_ipc(
+        read: ClientReadToken,
+        write: SessionWriteToken,
+        owner: LocalOwnerToken,
+        admin: LocalAdminToken,
+    ) -> Self {
+        Self::local_owner_with_channel(
+            ApprovalSourceChannel::LocalOwnerIpc,
+            read,
+            write,
+            owner,
+            admin,
+        )
+    }
+
+    fn local_owner_with_channel(
+        source_channel: ApprovalSourceChannel,
+        read: ClientReadToken,
+        write: SessionWriteToken,
+        owner: LocalOwnerToken,
+        admin: LocalAdminToken,
+    ) -> Self {
         Self {
             client_id: "local:owner".into(),
             inner: GrantInner::LocalOwner {
+                source_channel,
                 read,
                 write,
                 owner,
@@ -381,7 +409,7 @@ impl ConnectionGrant {
     #[must_use]
     pub fn audit_source(&self) -> (ApprovalSourceChannel, String) {
         let channel = match &self.inner {
-            GrantInner::LocalOwner { .. } => ApprovalSourceChannel::InProcess,
+            GrantInner::LocalOwner { source_channel, .. } => *source_channel,
             GrantInner::LocalAdmin { .. } => ApprovalSourceChannel::LocalOwnerIpc,
             GrantInner::RemoteClient { .. } | GrantInner::RemoteNotifier { .. } => {
                 ApprovalSourceChannel::RemoteWss
@@ -518,9 +546,13 @@ pub enum LocalPeerEvidence {
     /// 本机 Owner 通道由 `auriga-platform` 读取的对端操作系统用户凭据
     /// （Windows Named Pipe 客户端 SID / Linux `SO_PEERCRED` / macOS `getpeereid`）。
     OsPeerCredential(OsUserId),
-    /// Same-user peer whose executable was verified by the S1 host adapter.
-    #[cfg(feature = "s1-topology-probe")]
-    S1VerifiedDesktop(OsUserId),
+    /// 本机 Owner 通道经内核读取到同用户身份且成功查询到规范化对端可执行文件路径的凭据。
+    VerifiedDesktopPeer {
+        /// 对端操作系统用户标识。
+        user: OsUserId,
+        /// 经平台层规范化后的对端可执行文件物理路径。
+        peer_executable: PathBuf,
+    },
 }
 
 /// 已配对远程设备在信任账本中登记的类型（由本机 Owner 配对审批时确定，而非连接时自报）。
@@ -598,6 +630,7 @@ pub struct AuthInvalidationEvent {
 pub struct TrustGate {
     host_boot_id: u64,
     owner: OsUserId,
+    trusted_desktop_executables: Vec<PathBuf>,
     verifier: Box<dyn DeviceSignatureVerifier>,
     devices: RwLock<HashMap<Box<str>, DeviceEntry>>,
     invalidation_tx: broadcast::Sender<AuthInvalidationEvent>,
@@ -607,6 +640,10 @@ impl fmt::Debug for TrustGate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TrustGate")
             .field("host_boot_id", &self.host_boot_id)
+            .field(
+                "trusted_desktop_executables_count",
+                &self.trusted_desktop_executables.len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -623,9 +660,41 @@ impl TrustGate {
         Self {
             host_boot_id,
             owner,
+            trusted_desktop_executables: Vec::new(),
             verifier,
             devices: RwLock::new(HashMap::new()),
             invalidation_tx,
+        }
+    }
+
+    /// 配置受托桌面可执行程序白名单（由宿主完成软链规范化后传入，严禁来自环境变量）。
+    #[must_use]
+    pub fn with_trusted_desktop_executables(mut self, executables: Vec<PathBuf>) -> Self {
+        self.trusted_desktop_executables = executables;
+        self
+    }
+
+    /// 返回当前登记的受托桌面可执行程序白名单路径切片。
+    #[must_use]
+    pub fn trusted_desktop_executables(&self) -> &[PathBuf] {
+        &self.trusted_desktop_executables
+    }
+
+    fn is_trusted_desktop_executable(&self, candidate: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            let candidate_text = candidate.to_string_lossy();
+            self.trusted_desktop_executables.iter().any(|allowed| {
+                allowed
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&candidate_text)
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            self.trusted_desktop_executables
+                .iter()
+                .any(|allowed| allowed == candidate)
         }
     }
 
@@ -642,8 +711,8 @@ impl TrustGate {
     }
 
     /// 受理本机连接：校验协议版本、拒绝远程专属客户端形态，并按通道证据区分桌面 `LocalOwner` 与管理 `LocalAdmin`（见 ADR-0004、ADR-0005）：
-    /// - 进程内通道（仅限 `LocalWorkbench`）：授予完整 `LocalOwner`；
-    /// - 本机 Owner 通道（比对对端操作系统用户等于节点所有者）：Milestone 3 对端桌面程序核验落地前一律只授予 `LocalAdmin`（无会话读写与审批权）。
+    /// - 进程内通道（仅限 `LocalWorkbench`）：授予完整 `LocalOwner`（`ApprovalSourceChannel::InProcess`）；
+    /// - 本机 Owner 通道（`VerifiedDesktopPeer`）：同用户、对端可执行路径命中受托桌面程序白名单且自报 `LocalWorkbench` 时授予 `LocalOwner`（`ApprovalSourceChannel::LocalOwnerIpc`）；其他同用户连接自动降级授予 `LocalAdmin`（无会话读写与审批权）。
     ///
     /// # Errors
     ///
@@ -665,18 +734,23 @@ impl TrustGate {
                 }
                 Ok(Self::local_owner_grant())
             }
-            #[cfg(feature = "s1-topology-probe")]
-            LocalPeerEvidence::S1VerifiedDesktop(user)
-                if *user == self.owner && hello.client_kind == ClientKind::LocalWorkbench =>
-            {
-                Ok(Self::local_owner_grant())
+            LocalPeerEvidence::VerifiedDesktopPeer {
+                user,
+                peer_executable,
+            } if *user == self.owner => {
+                if hello.client_kind == ClientKind::LocalWorkbench
+                    && self.is_trusted_desktop_executable(peer_executable)
+                {
+                    Ok(Self::local_owner_ipc_grant())
+                } else {
+                    Ok(ConnectionGrant::local_admin(
+                        LocalAdminToken::mint_verified(),
+                    ))
+                }
             }
-            #[cfg(feature = "s1-topology-probe")]
-            LocalPeerEvidence::S1VerifiedDesktop(user) if *user == self.owner => Ok(
-                ConnectionGrant::local_admin(LocalAdminToken::mint_verified()),
-            ),
-            #[cfg(feature = "s1-topology-probe")]
-            LocalPeerEvidence::S1VerifiedDesktop(_) => Err(ContractErrorCategory::Unauthorized),
+            LocalPeerEvidence::VerifiedDesktopPeer { .. } => {
+                Err(ContractErrorCategory::Unauthorized)
+            }
             LocalPeerEvidence::OsPeerCredential(user) if *user == self.owner => Ok(
                 ConnectionGrant::local_admin(LocalAdminToken::mint_verified()),
             ),
@@ -686,6 +760,15 @@ impl TrustGate {
 
     fn local_owner_grant() -> ConnectionGrant {
         ConnectionGrant::local_owner(
+            ClientReadToken::mint(LOCAL_OWNER_AUTH_GENERATION),
+            SessionWriteToken::mint(LOCAL_OWNER_AUTH_GENERATION),
+            LocalOwnerToken::mint_verified(),
+            LocalAdminToken::mint_verified(),
+        )
+    }
+
+    fn local_owner_ipc_grant() -> ConnectionGrant {
+        ConnectionGrant::local_owner_ipc(
             ClientReadToken::mint(LOCAL_OWNER_AUTH_GENERATION),
             SessionWriteToken::mint(LOCAL_OWNER_AUTH_GENERATION),
             LocalOwnerToken::mint_verified(),

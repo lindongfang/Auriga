@@ -41,6 +41,10 @@ fn main() {
         run_mock_acp_stdio(true);
         return;
     }
+    if args.iter().any(|a| a == "--role=ipc-workbench-probe") {
+        run_ipc_workbench_probe();
+        return;
+    }
     if env::var_os("AURIGA_HOST_TEST_MOCK_ACP").is_some() {
         run_mock_acp_stdio(false);
         return;
@@ -323,6 +327,111 @@ fn record_mock_pid_log() {
     {
         let _ = writeln!(f, "{}", std::process::id());
     }
+    if let Some(dump_path) = env::var_os("AURIGA_MOCK_ENV_DUMP_FILE") {
+        let path_val = env::var("PATH").unwrap_or_default();
+        let marker = env::var("AURIGA_TEST_LOGIN_MARKER").unwrap_or_default();
+        let payload = serde_json::json!({
+            "pid": std::process::id(),
+            "path": path_val,
+            "marker": marker,
+        });
+        let _ = fs::write(dump_path, serde_json::to_vec(&payload).unwrap_or_default());
+    }
+}
+
+fn run_ipc_workbench_probe() {
+    use auriga_contract::codec::{encode_frame_bytes, read_frame};
+    use auriga_contract::{ClientKind, SubscriptionTarget, WatchTopic};
+    use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
+    use std::io::Write as _;
+
+    let data_dir = PathBuf::from(env::var_os("AURIGA_PROBE_DATA_DIR").expect("data_dir"));
+    let workspace = env::var("AURIGA_PROBE_WORKSPACE").unwrap_or_else(|_| ".".to_owned());
+    let mode = env::var("AURIGA_PROBE_MODE").unwrap_or_else(|_| "workbench_session".to_owned());
+
+    if mode == "blob_ingress_spoof" {
+        let ingress_ep =
+            auriga_host::blob_ingress::blob_ingress_endpoint_for_data_dir(&data_dir).expect("ep");
+        let mut bstream = LocalOwnerStream::connect(&ingress_ep).expect("connect blob ingress");
+        let payload = vec![0x5Au8; 512 * 1024];
+        let meta = serde_json::json!({
+            "blobId": "ab1234567890cdef1234",
+            "mediaType": "application/octet-stream",
+            "byteLen": payload.len(),
+            "ttlSeconds": 120,
+            "ownerClientId": "remote:spoofed",
+        });
+        let meta_bytes = serde_json::to_vec(&meta).expect("meta");
+        let len_be = u32::try_from(meta_bytes.len()).expect("u32").to_be_bytes();
+        bstream.write_all(&len_be).expect("len");
+        bstream.write_all(&meta_bytes).expect("meta");
+        bstream.write_all(&payload).expect("body");
+        bstream.flush().expect("flush");
+        let mut rlen_buf = [0_u8; 4];
+        std::io::Read::read_exact(&mut bstream, &mut rlen_buf).expect("resp len");
+        let rlen = usize::try_from(u32::from_be_bytes(rlen_buf)).expect("rlen");
+        let mut rbuf = vec![0_u8; rlen];
+        std::io::Read::read_exact(&mut bstream, &mut rbuf).expect("resp body");
+        println!("{}", String::from_utf8_lossy(&rbuf));
+        return;
+    }
+
+    let client_kind = if env::var("AURIGA_PROBE_KIND").as_deref() == Ok("cli") {
+        ClientKind::LocalAdminCli
+    } else {
+        ClientKind::LocalWorkbench
+    };
+
+    let endpoint = LocalOwnerEndpoint::for_data_dir(&data_dir).expect("endpoint");
+    let mut stream = LocalOwnerStream::connect(&endpoint).expect("connect local endpoint");
+    let hello_bytes = encode_frame_bytes(&ClientFrame::Hello {
+        hello: HelloFrame::current(client_kind),
+        device_assertion: None,
+    })
+    .expect("encode hello");
+    stream.write_all(&hello_bytes).expect("write hello");
+    stream.flush().expect("flush hello");
+
+    let welcome = read_frame::<_, ServerFrame>(&mut stream).expect("read welcome");
+    let granted_scope = match &welcome {
+        ServerFrame::Welcome { welcome } => format!("{:?}", welcome.granted_scope),
+        other => panic!("expected Welcome frame, got {other:?}"),
+    };
+
+    let req1 = encode_frame_bytes(&ClientFrame::Command {
+        request_id: "probe-create".to_owned(),
+        command: CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace,
+            harness_id: "mock".to_owned(),
+            title: Some("probe".to_owned()),
+        }),
+    })
+    .expect("encode create");
+    stream.write_all(&req1).expect("write create");
+    stream.flush().expect("flush create");
+    let create_res = read_frame::<_, ServerFrame>(&mut stream).expect("read create");
+
+    let mut sub_res = Value::Null;
+    if mode == "workbench_session" {
+        let sub_bytes = encode_frame_bytes(&ClientFrame::Subscribe {
+            subscription_id: "probe-watch".to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::SessionsSummary,
+            },
+        })
+        .expect("encode watch");
+        stream.write_all(&sub_bytes).expect("write watch");
+        stream.flush().expect("flush watch");
+        let ack = read_frame::<_, ServerFrame>(&mut stream).expect("read watch ack");
+        sub_res = serde_json::json!(format!("{ack:?}"));
+    }
+
+    let report = serde_json::json!({
+        "grantedScope": granted_scope,
+        "createResult": format!("{create_res:?}"),
+        "subResult": sub_res,
+    });
+    println!("{report}");
 }
 
 fn dispatch_mock_session_restore(

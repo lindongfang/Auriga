@@ -9,12 +9,25 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc --build tsconfig.json",
-    "check": "tsc --build tsconfig.json --pretty false && tsc --noEmit -p tests/tsconfig.json && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs",
-    "test": "npm run build && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs"
+    "build": "tsc --build tsconfig.json && npm --workspace=@auriga/desktop-workbench run build",
+    "lint": "eslint .",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test",
+    "check:static": "tsc --build tsconfig.json --pretty false && tsc --noEmit -p tests/tsconfig.json && tsc --noEmit -p apps/desktop-workbench/tsconfig.app.json && npm run lint && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs",
+    "check": "npm run check:static && npm run test:unit && npm --workspace=@auriga/desktop-workbench run build && npm run test:e2e",
+    "test": "npm run build && npm run test:unit && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs"
   },
   "devDependencies": {
-    "typescript": "7.0.2"
+    "@eslint/js": "^9.22.0",
+    "@playwright/test": "^1.51.1",
+    "eslint": "^9.22.0",
+    "eslint-plugin-solid": "^0.14.5",
+    "globals": "^16.0.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.26.1",
+    "vite": "^6.2.2",
+    "vite-plugin-solid": "^2.11.2",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "auriga": "file:.."

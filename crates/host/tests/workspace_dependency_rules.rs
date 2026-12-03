@@ -338,3 +338,104 @@ fn only_platform_crate_directly_depends_on_os_syscall_crates() {
         }
     }
 }
+
+#[test]
+fn default_headless_auri_has_zero_gui_dependencies() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            "auriga-host",
+            "--no-default-features",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .unwrap_or_else(|err| panic!("无法执行 cargo tree 检查无头 auri 依赖：{err}"));
+    assert!(
+        output.status.success(),
+        "cargo tree 检查 auri 失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let packages: BTreeSet<&str> = stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    for forbidden in ["tauri", "wry", "tao", "webkit2gtk", "gtk", "gtk-sys"] {
+        assert!(
+            !packages.contains(forbidden),
+            "默认无头 auri 二进制严禁传递依赖桌面图形库 {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn desktop_shell_runtime_closure_forbids_option_ext_and_build_only_mpl_across_all_six_targets() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let targets = [
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ];
+    let forbidden = [
+        "option-ext",
+        "cssparser",
+        "cssparser-macros",
+        "dtoa-short",
+        "selectors",
+    ];
+
+    for target in targets {
+        let output = Command::new(env!("CARGO"))
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "-p",
+                "auriga-host",
+                "--features",
+                "desktop-shell",
+                "--target",
+                target,
+                "--edges",
+                "normal,no-proc-macro",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ])
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .output()
+            .unwrap_or_else(|err| panic!("无法为目标 {target} 执行 cargo tree：{err}"));
+        assert!(
+            output.status.success(),
+            "目标 {target} 执行 cargo tree 失败：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let runtime_packages: BTreeSet<&str> = stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        for pkg in forbidden {
+            assert!(
+                !runtime_packages.contains(pkg),
+                "桌面目标 {target} 的运行时正常非宏闭包严禁包含 {pkg}"
+            );
+        }
+    }
+}

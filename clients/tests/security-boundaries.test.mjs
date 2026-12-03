@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   FORBIDDEN_HTML_SINKS,
+  FORBIDDEN_NATIVE_SELECT,
   FORBIDDEN_TAURI_MARKERS,
   declaredDependencies,
   displayPath,
@@ -95,6 +96,29 @@ test("前端工作区精确收敛为 contract-client 与 desktop-workbench 两�
 test("全部前端源码禁止原始 HTML 注入接口", () => {
   const violations = scanWorkspaces([...workspaces.keys()], FORBIDDEN_HTML_SINKS);
   assert.deepEqual(violations, [], `发现原始 HTML 注入：\n${violations.join("\n")}`);
+});
+
+test("桌面工作台禁止使用原生 <select> 控件", () => {
+  assert.equal(findViolations("<select><option>a</option></select>", FORBIDDEN_NATIVE_SELECT).length, 1);
+  assert.equal(findViolations("// <select> 禁止使用", FORBIDDEN_NATIVE_SELECT).length, 0);
+  const violations = scanWorkspaces([DESKTOP_APP], FORBIDDEN_NATIVE_SELECT);
+  assert.deepEqual(violations, [], `发现原生 <select>：\n${violations.join("\n")}`);
+});
+
+test("ESLint SolidJS 规则负向自检：拦截 innerHTML 与 props 解构", async () => {
+  const { ESLint } = await import("eslint");
+  const eslint = new ESLint({ cwd: join(import.meta.dirname, "..") });
+  const results = await eslint.lintText(
+    [
+      "export function Bad({ label }: { label: string }) {",
+      '  return <div innerHTML={label} />;',
+      "}",
+    ].join("\n"),
+    { filePath: join(workspaces.get(DESKTOP_APP).dir, "src", "components", "__bad_sample__.tsx") },
+  );
+  const ruleIds = new Set(results.flatMap((r) => r.messages.map((m) => m.ruleId)));
+  assert.ok(ruleIds.has("solid/no-destructure"), `应拦截 props 解构，实际规则：${[...ruleIds]}`);
+  assert.ok(ruleIds.has("solid/no-innerhtml"), `应拦截 innerHTML，实际规则：${[...ruleIds]}`);
 });
 
 test("纯协议内核包 (@auriga/contract-client) 保持零 Tauri 与零 DOM 编译库绑定", () => {

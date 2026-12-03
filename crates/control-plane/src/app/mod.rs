@@ -3,6 +3,8 @@
 //! 严格遵循四层单向目录约束：`ingress → app → domain → ports`（严禁引用 `crate::ingress`）。
 //! 对外所有用例操作均强制要求由 `domain::trust` 唯一签发的不可伪造能力令牌。
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,6 +44,12 @@ use crate::ports::snapshot::{
 /// 单连接待发流合并缓冲区默认硬上限（`4 MiB`）。
 pub const DEFAULT_APP_STREAM_COALESCER_MAX_BYTES: usize = 4 * 1024 * 1024;
 
+/// 异步环境诊断探针返回的 Future 类型。
+pub type DoctorProbeFuture = Pin<Box<dyn Future<Output = HostDoctorSummary> + Send>>;
+
+/// 脱敏环境诊断异步探测回调类型。
+pub type AsyncDoctorProbe = Arc<dyn Fn() -> DoctorProbeFuture + Send + Sync>;
+
 /// 控制面应用服务运行时配置。
 #[derive(Clone)]
 pub struct AppConfig {
@@ -67,8 +75,8 @@ pub struct AppConfig {
     pub max_in_flight_commands_per_conn: usize,
     /// 远程网关当前热开关状态探测回调。
     pub remote_gateway_enabled_probe: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// 脱敏环境诊断信息探测回调。
-    pub doctor_probe: Arc<dyn Fn() -> HostDoctorSummary + Send + Sync>,
+    /// 脱敏环境诊断信息异步探测回调。
+    pub doctor_probe: AsyncDoctorProbe,
 }
 
 impl AppConfig {
@@ -87,12 +95,16 @@ impl AppConfig {
             max_concurrent_subscriptions_per_conn: 16,
             max_in_flight_commands_per_conn: 16,
             remote_gateway_enabled_probe: Arc::new(|| false),
-            doctor_probe: Arc::new(|| HostDoctorSummary {
-                os: std::env::consts::OS.to_owned(),
-                arch: std::env::consts::ARCH.to_owned(),
-                data_dir_ok: true,
-                path_entries_count: 0,
-                keyring_available: false,
+            doctor_probe: Arc::new(|| {
+                Box::pin(async {
+                    HostDoctorSummary {
+                        os: std::env::consts::OS.to_owned(),
+                        arch: std::env::consts::ARCH.to_owned(),
+                        data_dir_ok: true,
+                        path_entries_count: 0,
+                        keyring_available: false,
+                    }
+                })
             }),
         }
     }
@@ -394,7 +406,7 @@ impl ControlPlaneApp {
                     return unauthorized_outcome("缺少本机管理令牌");
                 };
                 map_outcome(
-                    self.host_doctor(admin),
+                    self.host_doctor(admin).await,
                     CommandResponse::HostDoctor,
                     "执行宿主诊断失败",
                 )
@@ -501,17 +513,20 @@ impl ControlPlaneApp {
         })
     }
 
-    /// 执行脱敏宿主环境诊断汇总（需持 [`LocalAdminToken`]）。
+    /// 执行脱敏宿主环境异步诊断汇总（需持 [`LocalAdminToken`]）。
     ///
     /// # Errors
     ///
     /// 存储不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
-    pub fn host_doctor(
+    pub async fn host_doctor(
         &self,
         _admin: &LocalAdminToken,
     ) -> Result<HostDoctorSummary, ContractErrorCategory> {
-        let _ = self.control_store.readiness()?;
-        Ok((self.config.doctor_probe)())
+        let control_store = Arc::clone(&self.control_store);
+        spawn_blocking(move || control_store.readiness())
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        Ok((self.config.doctor_probe)().await)
     }
 
     /// 触发宿主确定性停机流程（需持 [`LocalAdminToken`]）。

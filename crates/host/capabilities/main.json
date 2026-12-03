@@ -1,0 +1,14 @@
+{
+  "identifier": "main",
+  "description": "Auriga main workbench window minimal capabilities",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-desktop-bootstrap-state",
+    "allow-desktop-send-frame",
+    "allow-desktop-stage-ephemeral-blob",
+    "allow-desktop-query-close-guard",
+    "allow-desktop-pick-directory"
+  ]
+}

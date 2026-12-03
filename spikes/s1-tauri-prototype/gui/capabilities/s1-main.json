@@ -1,6 +1,0 @@
-{
-  "identifier": "s1-main",
-  "description": "Report interactive and loaded states from the S1 main window",
-  "windows": ["main"],
-  "permissions": ["allow-page-ready", "allow-page-loaded"]
-}

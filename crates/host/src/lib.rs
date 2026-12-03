@@ -4,7 +4,7 @@
 //! 强制 `Origin` 核验的 `auriga-blob` 旁路响应契约以及窄后端远程网关装配：
 //! - **无头守护模式（[`HostRunMode::HeadlessDaemon`]，首选本地宿主形态）**：`auri daemon` 纯命令行宿主，获取目录独占锁并暴露本机 Owner 通道；桌面界面升级、刷新或退出均不中断后台运行中任务；
 //! - **本机通道附着模式（[`DesktopConnectionBacking::AttachedOwnerPipe`]，首选桌面接入形态）**：桌面端检测或自动拉起后台守护进程后，经有界退避窗口接入本机 Owner 通道，`auriga-blob` 走旁路分流避免控制管道队头阻塞；
-//! - **桌面托盘进程内候选回退形态（[`HostRunMode::DesktopTray`] / [`DesktopConnectionBacking::InProcessHost`]）**：仅作为 Milestone 3 前三平台对端桌面程序身份核验原型验证期间保留的备选回退路径（核验跑通后删除）；
+//! - **桌面托盘进程内候选回退形态（[`HostRunMode::DesktopTray`] / [`DesktopConnectionBacking::InProcessHost`]）**：按 S1 三平台桌面拓扑验证结论暂缓移除，保留作为备选双工接入路径（待 Milestone 3 全量落地并完成复验后再评估去留）；
 //! - **免配证书纯协议远程网关（[`RemoteGateway`]）**：注入绑定控制面 [`TrustGate`] 的 [`HostRemoteBackend`]，
 //!   远程权限范围以信任账本配对登记为准，会话句柄为控制面 [`ConnectionGrant`]。
 
@@ -12,9 +12,13 @@ use std::sync::Arc;
 
 pub mod backup;
 pub mod blob_adapter;
+pub mod blob_ingress;
 pub mod control_store;
+#[cfg(feature = "desktop-shell")]
+pub mod desktop;
 pub mod harness_adapter;
 pub mod logging;
+pub mod login_env;
 pub mod runtime;
 pub mod snapshot_adapter;
 

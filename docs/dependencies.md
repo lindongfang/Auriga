@@ -37,7 +37,7 @@
 | `getrandom` | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 仅启用 `std` 特性，读取操作系统密码学安全随机熵源生成宿主启动标识。 |
 | `tauri`（v2 核心库） | 仅限 `auriga-host` | Apache-2.0 OR MIT | 跨平台桌面窗口、原生菜单/托盘与 `auriga-blob` 自定义协议宿主容器。 |
 
-独立的 S1 实验分支使用锁定的 `tauri` 与构建工具 `tauri-build`（均为 `Apache-2.0 OR MIT`）。原型独立审计配置验证构建期许可证例外不会进入六个桌面目标的运行依赖图。原型使用保留 MIT／Apache-2.0 原许可的 `dirs-sys` 最小补丁，以标准库等值比较移除 `option-ext` 运行依赖。详见 [S1 审计配置生成器](../spikes/s1-tauri-prototype/gui/audit-config.py)。
+正式依赖锁定的 `tauri = "=2.13.0"`（`default-features = false`，仅启用 `wry`、`custom-protocol`、`x11`）与构建工具 `tauri-build = "=2.8.0"`（均为 `Apache-2.0 OR MIT`，置于 `auriga-host` 可选特性 `desktop-shell` 后方）。仓库根 `[patch.crates-io]` 使用保留 MIT／Apache-2.0 原许可的 `patches/dirs-sys/` 最小补丁，以标准库等值比较移除 `option-ext` 运行依赖；[license 审计策略](../deny.toml) 仅对四项构建期脚本包精确登记 `MPL-2.0` 例外，并由 [工作区依赖方向与闭包守卫测试](../crates/host/tests/workspace_dependency_rules.rs) 对全部六大桌面目标强制验证运行时零 `option-ext`、零 `MPL-2.0` 与默认无头 `auri` 零 GUI 依赖。
 
 ### 2.3 桌面前端与仓库工程工具链
 

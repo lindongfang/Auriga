@@ -29,6 +29,8 @@ jobs:
         run: rustup show active-toolchain
       - run: npm ci
       - run: npm ci --prefix clients
+      - name: 安装 Playwright 双内核浏览器（Chromium + WebKit）
+        run: npx --prefix clients playwright install chromium webkit
       - name: Rust 与前端工作区格式、静态、测试和构建
         run: |
           . ./testing/ci/windows-owner.ps1
@@ -43,14 +45,51 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            clients/package-lock.json
       - name: 读取 Rust 工具链
         run: rustup show active-toolchain
+      - name: 安装 Ubuntu WebKitGTK 与虚拟显示依赖
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev xvfb xauth
+      - name: 安装前端依赖并构建桌面前端资源
+        run: |
+          npm ci --prefix clients
+          npm run build:web
+      - name: 校验默认无头 auri 二进制零 GUI 依赖
+        run: |
+          cargo build -p auriga-host --bin auri --locked
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            if ldd target/debug/auri | grep -E 'libwebkit2gtk|libgtk'; then
+              echo "默认无头 auri 不得链接 GTK / WebKitGTK"
+              exit 1
+            fi
+          fi
       - name: 全特性 Rust Clippy 门禁
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - name: Rust 单元测试与文档测试
+      - name: Rust 全特性单元测试与文档测试
         run: |
-          cargo test --workspace --all-targets --locked
+          cargo test --workspace --all-targets --all-features --locked
           cargo test --workspace --doc --locked
+      - name: Ubuntu xvfb-run 桌面壳冷启动与附着探针
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo build -p auriga-host --features desktop-shell --bin auri-desktop --bin auri --locked
+          mkdir -p "$RUNNER_TEMP/auri-smoke/data" "$RUNNER_TEMP/auri-smoke/logs"
+          xvfb-run -a target/debug/auri-desktop \
+            --data-dir "$RUNNER_TEMP/auri-smoke/data" \
+            --log-dir "$RUNNER_TEMP/auri-smoke/logs" \
+            --smoke-exit-after-ready
+          target/debug/auri daemon stop \
+            --data-dir "$RUNNER_TEMP/auri-smoke/data" \
+            --log-dir "$RUNNER_TEMP/auri-smoke/logs"
       - name: 构建 Release 验收用例
         id: release-build
         timeout-minutes: 15
@@ -88,6 +127,8 @@ jobs:
       - run: npm ci --prefix clients
       - name: 规范与计划结构校验
         run: npm run check:spec
+      - name: 安装 Playwright 双内核浏览器与系统依赖
+        run: npx --prefix clients playwright install --with-deps chromium webkit
       - name: 前端工作区跨平台构建与边界检查
         run: npm run check:web
       - name: 读取 Rust 工具链版本

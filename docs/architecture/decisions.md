@@ -252,3 +252,16 @@
   - 全仓 Cargo 清单、依赖方向门禁（`workspace_dependency_rules.rs`）、前端 `package.json` 与边界扫描测试同步切换至 `auriga-*` 与 `@auriga/*`；
   - `auriga-control-plane` 公开路径收敛为 `ingress`、`domain::{trust, session_hub, ops}` 与 `ports::{control_store, snapshot, harness}`，并在 `auriga-control-plane` 测试中补充内部目录单向导入静态断言；
   - 重新生成 `contract.ts` 并更新桌面握手测试断言。
+
+## ADR-0019 桌面壳附着拓扑（AttachedOwnerPipe）、旁路鉴权与零运行时 MPL-2.0 供应链合规
+
+- **状态**：已实现（2026-12-03）
+- **背景**：M3-1 将桌面工作台正式并入主架构。需要明确桌面进程与后台守护进程的默认连接拓扑、大体积附件传输与下行渲染的安全隔离边界，以及消除 Tauri v2 依赖图中的隐性弱 Copyleft 传染风险与跨内核 UI 工具链差异。
+- **决策**：
+  1. **桌面壳隔离特性与 `AttachedOwnerPipe` 默认拓扑**：在 `crates/host` 新增可选特性 `desktop-shell` 与独立二进制 `auri-desktop`，保持默认无头 `auri` 零 GUI 依赖传递；桌面壳启动后默认探测同用户数据目录 `LocalOwnerEndpoint`，未就绪时无 Shell 拉起同目录 `auri daemon` 并经受托路径白名单核验取得 `LocalOwner`（同时保留 `InProcessHost` 备选通道供后续评估）；关窗不中断后台活跃 `Run`，并由 `query_close_guard` 与异常失联事件承担提醒与故障报告（严禁私自删除 `host.lock`）。
+  2. **可执行路径白名单 + `LocalBlobIngressEndpoint` + 封闭 `auriga-blob`**：`HeadlessHost` 仅将先规范化 `current_exe()` 后同级的官方 `auri-desktop` 纳入 `TrustGate` 受托白名单，未授权进程即使自报 `LocalWorkbench` 亦统一降权为 `LocalAdmin` 且受管子进程树被 `LocalOwnerListener` 拒绝；大体积临时附件走 `LocalBlobIngressEndpoint`（短标签 `b-{hash:016x}`、忽略客户端自报 `ownerClientId`、写令牌由 `TrustGate` 权威签发）；桌面主窗口启用零内联/零外部连接 CSP、最小 `capabilities` 权限白名单与仅放行当前平台 `MAIN_ORIGIN` 主窗口的 `auriga-blob`（魔数 MIME 白名单判定、主动载荷降级 `text/plain`、`open_readonly_share_delete` 与 `206 Range` 读完）。
+  3. **冷启动优先监听与异步单次 `LoginEnvProvider`**：`HeadlessHost::start` 先绑定本机控制与旁路监听，再于后台通过 `OnceCell` 单次预热脱敏登录环境快照（3 秒有界超时回退 + 五步停机取消回收），`HostDoctor` 改为异步探针模型。
+  4. **零运行时 `MPL-2.0` 供应链 A 方案与双包/双内核前端基线**：锁定 `tauri = "=2.13.0"`（裁剪默认特性）与 `tauri-build = "=2.8.0"`，通过根 `[patch.crates-io]` 中的 `patches/dirs-sys/` 消除 `option-ext`，在 `deny.toml` 精确登记构建期四包 `MPL-2.0` 例外并在 `workspace_dependency_rules.rs` 对六大桌面目标实施运行时闭包静态清零守卫；`@auriga/clients-workspace` 回归 TypeScript `5.8.x`、在 `@auriga/desktop-workbench` 引入 SolidJS + `@kobalte/core` + `eslint-plugin-solid`、`vite`（`dist/web/`）与 `tsc`（`dist/main.js`）分离构建并落地五道跨桌面 WebView 样式防线与 Playwright `chromium` + `webkit` 自动化回归门禁。
+- **影响**：
+  - 彻底移除独立 S1 实验原型目录、探针工作流与原型专属连接门控入口；
+  - 根 CI `.github/workflows/ci.yml` 在三平台全量开启 `--all-features` 编译测试、无头 `auri` 零 GUI 依赖校验、Ubuntu `xvfb-run` 桌面冒烟与 Chromium/WebKit 双内核门禁。
