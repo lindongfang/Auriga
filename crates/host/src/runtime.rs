@@ -197,36 +197,11 @@ impl HeadlessHost {
         #[cfg(feature = "s1-topology-probe")]
         s1_phase("host_start");
 
-        config.paths.prepare_storage_dirs()?;
-        let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)?;
-        let meta = endpoint.as_display_path();
-        let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
-        #[cfg(feature = "s1-topology-probe")]
-        s1_phase("storage_locked");
-
-        let control_store = Arc::new(SqliteControlStore::open(
-            &config.paths.control_db,
-            ControlStoreConfig::default(),
-        )?);
-        let anchor =
-            load_or_init_node_anchor(&config.paths.data_dir).map_err(HostStartError::Runtime)?;
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0_i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        let identity = control_store
-            .get_or_init_node_identity(&config.node_id, &anchor.fingerprint, now_ms)
-            .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
-        #[cfg(feature = "s1-topology-probe")]
-        s1_phase("control_db_ready");
-
-        let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
-            open_transcript_adapters(&config.paths);
-        let blob_lease_adapter = transcript_store.as_ref().map_or_else(
-            || Arc::new(HostBlobLeaseAdapter::unavailable()),
-            |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
-        );
-        #[cfg(feature = "s1-topology-probe")]
-        s1_phase("transcript_ready");
+        let storage = open_host_storage(
+            &config,
+            #[cfg(feature = "s1-topology-probe")]
+            s1_phase,
+        )?;
 
         let trust = init_trust_gate(verifier)?;
         let process_registry = ManagedProcessRegistry::new();
@@ -243,43 +218,37 @@ impl HeadlessHost {
         let assembled = assemble_control_plane_runtime(
             HostRuntimeAssemblyInputs {
                 data_dir: &config.paths.data_dir,
-                node_id: &identity.node_id,
+                node_id: &storage.node_id,
                 policy: config.policy,
                 idle_reclaim_override: config.idle_reclaim_override,
                 purge_interval: config.ephemeral_blob_purge_interval,
                 env_path_count,
             },
-            Arc::clone(&control_store),
+            Arc::clone(&storage.control_store),
             Arc::clone(&trust),
             (
-                recovery_adapter,
-                snapshot_read_adapter,
-                snapshot_write_adapter.clone(),
+                storage.recovery_adapter,
+                storage.snapshot_read_adapter,
+                Arc::clone(&storage.snapshot_write_adapter),
             ),
             (
                 Arc::clone(&harness_adapter),
-                Arc::clone(&blob_lease_adapter),
+                Arc::clone(&storage.blob_lease_adapter),
             ),
         );
-        let app = assembled.app;
-        let registry = assembled.registry;
-        let shutdown_token = assembled.shutdown_token;
-        let stop_flag = assembled.stop_flag;
-        let conn_threads = assembled.conn_threads;
-        let bg_tasks = assembled.bg_tasks;
         #[cfg(feature = "s1-topology-probe")]
         s1_phase("control_plane_ready");
 
         let accept_thread = if config.bind_local_ipc {
             Some(spawn_ipc_accept_thread(
-                &endpoint,
+                &storage.endpoint,
                 &process_registry,
-                &app,
-                &registry,
-                &shutdown_token,
-                &stop_flag,
+                &assembled.app,
+                &assembled.registry,
+                &assembled.shutdown_token,
+                &assembled.stop_flag,
                 rt_handle,
-                &conn_threads,
+                &assembled.conn_threads,
                 #[cfg(feature = "s1-topology-probe")]
                 config.s1_desktop_exe,
             )?)
@@ -290,29 +259,29 @@ impl HeadlessHost {
         s1_phase("owner_listener_started");
 
         info!(
-            endpoint = %endpoint.as_display_path(),
+            endpoint = %storage.endpoint.as_display_path(),
             data_dir = %config.paths.data_dir.display(),
             "Auriga 无头守护宿主初始化完成"
         );
 
         Ok(Self {
             paths: config.paths,
-            endpoint,
-            control_store,
-            transcript_store,
-            snapshot_write_adapter,
-            blob_lease_adapter,
+            endpoint: storage.endpoint,
+            control_store: storage.control_store,
+            transcript_store: storage.transcript_store,
+            snapshot_write_adapter: storage.snapshot_write_adapter,
+            blob_lease_adapter: storage.blob_lease_adapter,
             process_registry,
             harness_adapter,
             trust,
-            app,
-            registry,
-            shutdown_token,
-            stop_flag,
-            dir_lock: Mutex::new(Some(dir_lock)),
+            app: assembled.app,
+            registry: assembled.registry,
+            shutdown_token: assembled.shutdown_token,
+            stop_flag: assembled.stop_flag,
+            dir_lock: Mutex::new(Some(storage.dir_lock)),
             accept_thread: Mutex::new(accept_thread),
-            conn_threads,
-            bg_tasks,
+            conn_threads: assembled.conn_threads,
+            bg_tasks: assembled.bg_tasks,
             shutdown_completed: AtomicBool::new(false),
         })
     }
@@ -636,6 +605,67 @@ fn spawn_ipc_connection(
         guard.retain(|h| !h.is_finished());
         guard.push(handle);
     }
+}
+
+struct HostStorage {
+    blob_lease_adapter: Arc<HostBlobLeaseAdapter>,
+    snapshot_write_adapter: Arc<HostSnapshotWriteAdapter>,
+    snapshot_read_adapter: Arc<HostSnapshotReadAdapter>,
+    recovery_adapter: Arc<HostSnapshotRecoveryAdapter>,
+    transcript_store: Option<Arc<TranscriptStore>>,
+    node_id: String,
+    control_store: Arc<SqliteControlStore>,
+    endpoint: LocalOwnerEndpoint,
+    // Keep the data directory locked until storage drops on startup failure.
+    dir_lock: DirectoryLock,
+}
+
+fn open_host_storage(
+    config: &HeadlessHostConfig,
+    #[cfg(feature = "s1-topology-probe")] s1_phase: impl Fn(&str),
+) -> Result<HostStorage, HostStartError> {
+    config.paths.prepare_storage_dirs()?;
+    let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)?;
+    let meta = endpoint.as_display_path();
+    let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
+    #[cfg(feature = "s1-topology-probe")]
+    s1_phase("storage_locked");
+
+    let control_store = Arc::new(SqliteControlStore::open(
+        &config.paths.control_db,
+        ControlStoreConfig::default(),
+    )?);
+    let anchor =
+        load_or_init_node_anchor(&config.paths.data_dir).map_err(HostStartError::Runtime)?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0_i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let identity = control_store
+        .get_or_init_node_identity(&config.node_id, &anchor.fingerprint, now_ms)
+        .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
+    #[cfg(feature = "s1-topology-probe")]
+    s1_phase("control_db_ready");
+
+    let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
+        open_transcript_adapters(&config.paths);
+    let blob_lease_adapter = transcript_store.as_ref().map_or_else(
+        || Arc::new(HostBlobLeaseAdapter::unavailable()),
+        |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
+    );
+    #[cfg(feature = "s1-topology-probe")]
+    s1_phase("transcript_ready");
+
+    Ok(HostStorage {
+        endpoint,
+        dir_lock,
+        control_store,
+        node_id: identity.node_id,
+        transcript_store,
+        recovery_adapter,
+        snapshot_read_adapter,
+        snapshot_write_adapter,
+        blob_lease_adapter,
+    })
 }
 
 fn init_trust_gate(
