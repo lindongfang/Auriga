@@ -1,8 +1,8 @@
 # host-daemon 长期验收套件
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
-- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
+- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -21,6 +21,7 @@
 | openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 进程内单会话闭环、强杀脏恢复与真实基线实测 | DAEM-004、DAEM-005、DAEM-006 |
 | openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 真实 Codex ACP 可配置适配器 L6 验证 | DAEM-007 |
 | openspec/specs/host-daemon/spec.md | 宿主多端协同、持久化跨重启幂等与严格审批端到端闭环 | 宿主装配下的多客户端协同、跨重启持久幂等与严格审批闭环 | DAEM-008、DAEM-009 |
+| openspec/specs/host-daemon/spec.md | `auri backup` 一致性备份校验与终端强交互隔离恢复 | 在线/离线一致性备份创建、完整性校验、非交互拒恢复及同机与跨机恢复语义 | DAEM-010、DAEM-011 |
 
 ## Cases
 
@@ -77,3 +78,15 @@
 - 用例级别：L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时目录装配完整 `HeadlessHost`（含 `HostBlobLeaseAdapter` 与可配置短周期 TTL 回收任务）：① 客户端甲暂存合法临时 `blob-keep` 并附带于 `SessionPrompt` 送入模拟 ACP 会话执行，同时暂存未消费的 `blob-conn-orphan`，随后断开客户端甲连接；② 客户端乙暂存短 TTL 临时 `blob-ttl-expired` 后等待超过 TTL 及周期清理任务触发；③ 核对 `blobs/` 磁盘文件目录与 `transcript.db` `blobs` 表中上述 3 个 `Blob` 的留存状态，停机后清理临时目录；④ 在仓库根目录依次执行 `cargo test -p auriga-host --test workspace_dependency_rules --locked`、`cargo test -p auriga-control-plane control_plane_internal_directories_enforce_one_way_layering --locked` 与 `cargo test --workspace --doc --locked`（覆盖 13 个防伪造令牌 `compile_fail` doctest）。
 - 预期结果：① 已随 `SessionPrompt` 转正的 `blob-keep` 在原连接断开及周期 TTL 任务运行后仍完整保留；② 未转正的 `blob-conn-orphan` 在客户端甲连接数归零断开时即被清理删盘，过期的 `blob-ttl-expired` 在周期清理触发后彻底从数据库与 `blobs/` 目录清除；③ 全仓 7-Crate 单向依赖门禁、控制面四层内部目录门禁与全部 workspace doctest（含 13 个 `compile_fail` 防伪造令牌边界测试）全部通过退出码为 `0`。
+
+### DAEM-010 `auri backup create | verify` 在线/离线一致封包、排除快照与篡改/超限校验
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时 `--data-dir`、`--log-dir` 中启动 `HeadlessHost` 并写入工作区、会话、`node_identity`、`paired_devices`、多页 `transcript.db` 与 `blobs/` 载荷，然后执行真实 CLI 与封包校验：① **授权边界与自覆写保护**：分别通过已预授权的 `RemoteClient` 与 `RemoteNotifier` 通道发送 `HostBackupCreate` 验证权限拦截，同时验证 `LocalAdmin` 与 `LocalOwner` 通道均被允许；尝试通过 `HostBackupCreate` IPC 与 `auri backup create --data-dir <dir> --output <dir>/control.db` 验证禁止覆写运行期 `control.db`、`node_key.anchor` 等文件保护；② **在线热备与白盒校验**：在宿主运行持锁期间执行真实 `auri backup create --data-dir <dir> --output <bak_online>`（通过本机 `LocalAdmin` 通道在线导出），随后调用 `auri backup verify --input <bak_online>`，并白盒解析封包头魔数（`AURIGABK\x00\x01`）、Manifest JSON（`excludes_transcript_db == true`、`control_schema_version == 4`、`control_db_sha256`、`node_id`、`identity_fingerprint`）与独立 SQLite 负载内容；③ **离线持锁备份**：优雅停机宿主后执行 `auri backup create --data-dir <dir> --output <bak_offline>` 并运行 `auri backup verify --input <bak_offline>`（另在全新无 `control.db` 空目录运行离线备份验证拒绝空建库）；④ **篡改与超限负向测试**：分别构造“篡改 Payload 1 字节”、“修改魔数头”、“将 Manifest 长度头设为 `65537` 字节超上限防 OOM”、“Manifest 置 `excludes_transcript_db: false`”与“将 Payload `user_version` 设为 `99` **并同步重算更新合法 Manifest 长度与 `control_db_sha256`**（确保穿过摘要校验命中版本兼容检查）”的 5 类异常包文件，逐一运行 `auri backup verify` 验证结果并清理临时目录。
+- 预期结果：① `RemoteClient` 与 `RemoteNotifier` 调用 `HostBackupCreate` 均返回 `Unauthorized`，`LocalAdmin` 与 `LocalOwner` 获准执行；指向当前 `control.db` 等核心文件的自覆写目标立即拒绝；② 在线热备与离线持锁备份均返回退出码 `0` 生成自包含一致单文件包，严禁包含 `transcript.db` 或 `blobs/`，空目录拒绝隐式建库；③ 合法包 `auri backup verify` 全部退出码 `0` 且导出 SQLite 可独立只读打开；④ 全部 5 类篡改或非法封包均以非零退出码明确报错失败（第 5 类错误输出明确命中版本不兼容语义），不触发大内存分配 OOM 且不残留临时文件。
+
+### DAEM-011 `auri backup restore` 非交互拒启、运行期拒覆写、终端强确认、同机/跨机恢复及全链路脱敏
+
+- 用例级别：L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时 `--data-dir`、`--log-dir` 准备已包含基准 `control.db`（记录恢复前字节级 SHA-256）、`node_key.anchor`、既有 `transcript.db` 及两份合法备份包（包含非空 `paired_devices` 记录的 `bak_v4`、不含 `paired_devices` 的旧版 `bak_v3`）开展恢复验证：① **真实 CLI 非交互拒绝与防绕过参数检查**：尝试向真实 `auri backup restore` 传递 `--yes` / `--force` 参数；随后在非交互重定向管道（包括 `stdin` 为空及通过管道喂入 `"RESTORE\n"` 的非 TTY 进程）运行 `auri backup restore --data-dir <dir> --input <bak_v4>`，核对退出码及恢复前后 `control.db`、`-wal`、`-shm`、`node_key.anchor` 的 SHA-256；② **运行期锁冲突与错误口令拒绝**：保持无头宿主运行占用 `DirectoryLock`，以模拟交互终端入口 `restore_backup_with_terminal` 输入 `"RESTORE"` 执行恢复；停机宿主后通过 `restore_backup_with_terminal` 输入错误确认词（`"yes"` 与空行）；③ **同机保留恢复**：离线删除原库一条非身份会话记录并保留同指纹 `node_key.anchor`，对 `bak_v4` 经 `restore_backup_with_terminal` 精确输入 `"RESTORE"` 恢复，核查 `control.db.pre-restore.<ts>` 备份留存、陈旧 `-wal`/`-shm` 清理、`node_id` 与全部 `paired_devices` 记录保留及既有 `transcript.db` 物理完整留存；④ **跨机/丢锚点与 v3 迁移恢复**：移除或更换 `node_key.anchor` 后，**分别**对包含非空 `paired_devices` 的 `bak_v4` 以及旧版 `bak_v3` 经 `restore_backup_with_terminal` 精确输入 `"RESTORE"` 执行跨机恢复，检查各自生成的全新 `node_id` 与新指纹、`node_key.anchor` 同步更新、`paired_devices` 从非零真实清零为 `0` 行、`v3 -> v4` 自动迁移、重启后 `WelcomeFrame.nodeId` 对齐权威新 `node_id` 及临时目录清理；⑤ **全链路脱敏与架构门禁**：在备份与错误路径注入预设敏感样本检查日志/CLI 错误零泄漏，并运行 `workspace_dependency_rules` 与四层单向门禁，最后清理临时目录。
+- 预期结果：① `--yes`/`--force` 不存在并被 CLI 解析以退出码 `2` 拒绝；非交互终端（即使管道喂入 `"RESTORE\n"`）一律立即报错拒绝，原 `control.db`、`-wal`、`-shm` 与 `node_key.anchor` 字节级 SHA-256 严格零改写；② 宿主运行中及错误口令均拒绝恢复且零损坏原库；③ 同机恢复留存 `.pre-restore.<ts>`、清除陈旧 `-wal`/`-shm`、完整还原原 `nodeId` 与全部 `paired_devices` 记录且保持外部 `transcript.db` 物理未删；④ 跨机/丢锚点恢复对 `bak_v4` 与 `bak_v3` 均完成隔离区校验与按需 `v3 -> v4` 迁移、生成全新 `nodeId` 与 `identity_fingerprint`、同步更新 `node_key.anchor` 并在重启后反映于 `Welcome.nodeId`、且将原非空 `paired_devices` 彻底清空至 `0` 行，无临时目录残留；⑤ 预设敏感样本在 CLI 错误与日志中零出现，工作区与控制面依赖门禁全部通过。

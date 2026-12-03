@@ -47,7 +47,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 reviewer（R1 Tech/Sec `e2cd31c7` + Spec/QA `2b27648b` + R2 冷启动 `cd6a258d`） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 空闲定时与并发唤醒防 TOCTOU、硬删除 FIFO 排空顺序、v4 SQLite 迁移回滚、备份包长度硬上限与非交互终端确认门禁、外部会话零落库与进程归零、`tests.md` 覆盖与防假阳性 | `verify-suite.mjs --change m2-lifecycle-external-backup` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 -> R2 (clean-pass)`：R1 双视角检出 3 blocker / 8 major / minor 全部修正并经原 R1 核销关闭；冷启动 R2 (`cd6a258d`) 裁定出口 ① `0 findings / clean-pass` 放行编码 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（Tech/Sec + Spec/QA 双视角 + 按需 R2） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、依赖零新增、进程树与句柄清理、Red Check 证据、Release 内存基线实测与 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | pending | 待锁定集成 SHA 后审阅 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（R1 Tech/Sec `63dd3140` + Spec/QA `f495b3ad` + R2 冷启动 `2b2edbf4`） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、依赖零新增、进程树与句柄清理、Red Check 证据、Release 内存基线实测与 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | passed | `R1 (a8540159) -> Fix (86332f25) -> R2 (2b2edbf4 clean-pass)`：R1 检出 0 P0 / 4 P1 / P2 与测试补强全部修复闭环；冷启动 R2 核销通过 |
 
 ## Main E2E
 
@@ -87,15 +87,37 @@ mode: required
 | R1-SQA-07 | R1 Spec/QA (`2b27648b`) | major | pre-code | `DAEM-010` 高版本样本未重算 Manifest 摘要导致 SHA-256 提前拦截的假阳性 | pre-code（修订 `tests.md` `DAEM-010` 明确重算合法 Manifest 与 SHA-256 命中高版本拒启分支） | closed | 原 R1 Spec/QA(`2b27648b`) 核销关闭 |
 | R1-TS-M1 | R1 Tech/Sec (`e2cd31c7`) | major | pre-code | `DAEM-011` 跨机恢复仅测无 `paired_devices` 表的 `bak_v3` 存在清表假阳性 | pre-code（修订 `tests.md` `DAEM-011` 补充含设备记录的 `bak_v4` 跨机清表实测） | closed | 原 R1 Tech/Sec(`e2cd31c7`) 核销关闭 |
 | R1-SQA-08~13 / m1~m3 | R1 Spec/QA & Tech/Sec | minor | pre-code | 补充 `HeadlessHost` 权威 `node_id` 装配、离线空库拦截、硬删除丢弃 `coalescer`、任务落点说明及 `tests.md` 笔误与阶段消歧 | pre-code（已全部吸收进 `design.md`、`tasks.md` 与 `tests.md`） | closed | 原 R1 Spec/QA(`2b27648b`) 与 Tech/Sec(`e2cd31c7`) 核销关闭 |
+| R1-INT-P1-1 | R1 Tech/Sec(`63dd3140`) | major (`P1`) | `a8540159` | `session_hub.rs` 提前 `mark_session_active` 且冷启失败回滚未同步清理 `transcript.db` 与磁盘 Blob，存在残留脏数据 | `86332f25`（延后 `mark_session_active` 至 `ensure_harness_ready` 后，回滚持 `deleting_sessions` 守卫同步 `snapshot_sink.delete_session_hard`） | closed | 冷启动 R2(`2b2edbf4`) 复审闭环 |
+| R1-INT-P1-2 | R1 Tech/Sec(`63dd3140`) | major (`P1`) | `a8540159` | `harness_adapter.rs` `resume_session` 回退 `session/load` 未并发消费 `update_rx`，超过 256 条历史通知会触发通道反压死锁 | `86332f25`（`tokio::select!` 并发消费 `update_rx` 并排空尾帧） | closed | 冷启动 R2(`2b2edbf4`) 与 `SESS-015` 270 条通知用例核销 |
+| R1-INT-P1-3 | R1 Tech/Sec(`63dd3140`) | major (`P1`) | `a8540159` | `session_hub.rs` `live_summaries` 未校验 `actor_instance_id`，旧实例退出或异常路径可能误删并发重建的新实例摘要 | `86332f25`（按 `actor_instance_id` 精确隔离校验） | closed | 冷启动 R2(`2b2edbf4`) 复审闭环 |
+| R1-INT-P1-4 | R1 Tech/Sec(`63dd3140`) | major (`P1`) | `a8540159` | `HostSnapshotRecoveryAdapter` 未接入队列排空等待屏障，冷启恢复快照前可能读取尚未落盘的展示层尾帧 | `86332f25`（新增 `SyncBarrier` / `wait_queue_synced` 并注入恢复适配器） | closed | 冷启动 R2(`2b2edbf4`) 复审闭环 |
+| R1-INT-P2-1 | R1 Tech/Sec & Spec/QA | minor (`P2`) | `a8540159` | `backup.rs` 校验与恢复事务、路径遍历边界及 `control_store.rs` `v4` 注释待完善；`ACP-010`/`CSTR-007`/`SESS-015~018`/`DAEM-010~011` 边界断言需补强 | `86332f25`（补齐 `product_version`/`control_db_bytes`/`user_version`、`blobs/` 路径组件校验、先解包回显摘要再确认、`tmp_install` 刷盘后原子移库，并补全 8 项边界断言） | closed | 冷启动 R2 Reviewer(`2b2edbf4`) 与 Tester(`46163aed`) 核销通过 |
 
 ## Verification Results
 
-- 受测版本：待锁定集成 `commit SHA`
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：集成 `commit SHA` `86332f25886ff293ef70ec6ae24c04d6bcda92a6`（`feat/m2-lifecycle-external-backup`）
+- 执行者与环境：独立冷启动 `Tester R2` (`46163aed-d1c5-4ec1-aea1-8ed3411e0ae4`) 与 `Reviewer R2` (`2b2edbf4-0b38-4cc8-8d78-4e540709ef90`)，Windows 11 / PowerShell 5.1 / Rust + Node 工作区
+- 验证命令及退出码：
+  - `npm run check`（含 `check:spec`、`check:web`、`cargo fmt --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --all-targets --locked`、`cargo test --workspace --doc --locked`）：exit `0`（Spec: 9 passed + 5 archived passed，8 长期套件 77 用例 59/59 scenarios，1 活跃变更 12 用例；Web: 8/8；Rust 全量通过）
+  - `npm run build:rust`：exit `0`
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked`：exit `0`（6/6）
+  - `cargo test -p auriga-host --test m2_lifecycle_external_backup --locked`：exit `0`（7 passed，1 ignored 基准用例转入 Release 串行执行）
+  - `cargo build --release -p auriga-host --locked` + `cargo test --release -p auriga-host --test mock_acp_harness --no-run --locked` + `cargo test --release -p auriga-host --test m2_lifecycle_external_backup -- --ignored m2_3_baseline_ --test-threads=1 --nocapture`：exit `0`（1 passed；实测 `base_median_bytes = 8634368`, `active_median_bytes = 11976704`, `per_session_delta_bytes = 668467` ≈ `0.64 MiB <= 5242880`, `idle_reclaim_5_sessions_ms = 296`，报告落盘于 `testing/runs/m2-lifecycle-external-backup/daem-012-release-baseline.json`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| `PROT-013` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-contract` 序列化与 `check:web` 强类型端口及 v1 兼容验证全绿 |
+| `ACP-010` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-harness-driver` 覆盖 `session/list`、`session/delete`、`x_item_tag` 扩展保真与 `-32601` 透传 |
+| `TRNS-010` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-transcript` 覆盖干净排空重启后准确返回 `next_turn_index` 防轮次覆盖 |
+| `CSTR-007` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-control-plane` / `auriga-host` 覆盖 `v3 -> v4` 迁移与回滚、`v99` 零改写、`command_idempotency` 保留及 `NotFound` |
+| `SESS-014` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证 300ms 缩时空闲静默卸载、`idle_reclaim_seconds = 0` 禁用与子进程零存活 |
+| `SESS-015` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证并发 `tokio::join!` 防 TOCTOU 唯一唤醒、`SessionCancel` 续期及 270 通知回退 `session/load` |
+| `SESS-016` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证外部原生会话停机双库零写入浏览 |
+| `SESS-017` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证冷启失败回滚清理脏标/磁盘 Blob 与跨重启幂等重放 |
+| `SESS-018` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证越权拒绝、排空后 `SubscriptionClosed(SessionDeleted)`、`incremental_vacuum` 降页、保留 `approval_audit` 与子表归零 |
+| `DAEM-010` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证在线一致备份、`blobs-backup.aurigabk`、白盒无 `transcript_events` 与 `verify` 摘要核对 |
+| `DAEM-011` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证 `Stdio::null()` 非交互拒绝、陈旧 `-wal`/`-shm` 清理、摘要回显后确认、`WelcomeFrame.nodeId` 重置与跨机恢复 |
+| `DAEM-012` | `Tester R2` (`46163aed`) | `86332f25` | passed | Release 串行基准：`per_session_delta_bytes = 668467 B`（`0.64 MiB <= 5 MiB`），5 会话卸载耗时 `296 ms` |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：M2-3 新增 12 条用例已在受测集成 commit `86332f25` 全部通过（含 Release 基线 `DAEM-012`）；真实外部 `Pi` / `Codex` 进程手工探针（`ACP-009`）及前序切片已归档专项（`DAEM-006`、`DAEM-007`、`SESS-013`）属前序或外部环境专属验证，未在本切片重复执行。
+- 问题关闭依据：R1 技术/安全与规格/QA 检出项（4 项 `P1` 及 `P2`/测试补强）均已在 `86332f25` 修复完成，并由冷启动独立 `Reviewer R2` (`2b2edbf4`) 与 `Tester R2` (`46163aed`) 在干净工作区全量验证后核销关闭（`0` 剩余 `P0/P1/P2`）。
