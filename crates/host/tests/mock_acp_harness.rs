@@ -373,22 +373,7 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
                 );
             }
             "session/resume" => {
-                record_counter_event("session_resume");
-                let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
-                req_sid.clone_into(&mut active_session);
-                if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
-                    && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
-                {
-                    let _ = writeln!(f, "resume:{req_sid}");
-                }
-                write_json(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "sessionId": active_session }
-                    }),
-                );
+                handle_mock_session_resume(&msg, id.as_ref(), &mut active_session, &mut stdout);
             }
             "session/list" => handle_mock_session_list(&msg, id.as_ref(), &mut stdout),
             "session/load" => {
@@ -417,6 +402,43 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
             }
         }
     }
+}
+
+fn handle_mock_session_resume(
+    msg: &Value,
+    id: Option<&Value>,
+    active_session: &mut String,
+    stdout: &mut impl Write,
+) {
+    if env::var("AURIGA_MOCK_UNSUPPORTED_RESUME").as_deref() == Ok("1")
+        || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
+    {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found: session/resume" }
+            }),
+        );
+        return;
+    }
+    record_counter_event("session_resume");
+    let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
+    req_sid.clone_into(active_session);
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
+    {
+        let _ = writeln!(f, "resume:{req_sid}");
+    }
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "sessionId": active_session }
+        }),
+    );
 }
 
 fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl Write) {
@@ -482,7 +504,9 @@ fn handle_mock_session_load(
     active_session: &mut String,
     stdout: &mut impl Write,
 ) {
-    if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1") {
+    if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1")
+        || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
+    {
         write_json(
             stdout,
             &serde_json::json!({

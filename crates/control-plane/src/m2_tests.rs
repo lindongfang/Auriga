@@ -14,11 +14,10 @@ use auriga_contract::{
     ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome,
     CommandPayload, CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
     DisconnectReason, EmptyCommandParams, HelloFrame, PermissionDecisionInput, ServerFrame,
-    SessionCancelParams, SessionCreateParams, SessionHistoryPageParams, SessionHistoryPageResult,
-    SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    SubagentIndexEntry, SubagentStatus, SubscriptionTarget, TimelineDelta, TimelineEventStamp,
-    TimelineGeneration, TimelineHistoryItem, TimelineItemKind, TurnPageDirectionWire, WatchState,
-    WatchTopic,
+    SessionCreateParams, SessionHistoryPageParams, SessionHistoryPageResult, SessionPromptParams,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary, SubagentIndexEntry,
+    SubagentStatus, SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration,
+    TimelineHistoryItem, TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -1847,9 +1846,11 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                 client
                     .send(ClientFrame::Command {
                         request_id: "do-cancel".to_owned(),
-                        command: CommandPayload::SessionCancel(SessionCancelParams {
-                            session_id: sid.clone(),
-                        }),
+                        command: CommandPayload::SessionCancel(
+                            auriga_contract::SessionCancelParams {
+                                session_id: sid.clone(),
+                            },
+                        ),
                     })
                     .await;
                 let _ = client.recv_cmd_outcome("do-cancel").await;
@@ -2672,7 +2673,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
     client
         .send(ClientFrame::Command {
             request_id: "cancel-all".to_owned(),
-            command: CommandPayload::SessionCancel(SessionCancelParams {
+            command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
                 session_id: sid.clone(),
             }),
         })
@@ -4011,6 +4012,10 @@ mod m2_3_tests {
             .set_session_archived("sess-1", true, 200)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(archived.archived);
+        assert!(matches!(
+            store.set_session_archived("missing-sess-v4", true, 200),
+            Err(ControlStoreError::NotFound(_))
+        ));
         assert!(store.list_sessions(false).unwrap_or_default().is_empty());
         assert_eq!(store.list_sessions(true).unwrap_or_default().len(), 1);
 
@@ -4461,31 +4466,69 @@ mod m2_3_tests {
             before_prompt_calls + 1
         );
 
-        // 临界窗口并发 TOCTOU Red Check：高频交错发送 Prompt 必须全部成功。
+        // 验证 SessionCancel 与 ApprovalDecide 均刷新 last_activity 推迟空闲卸载，并通过 tokio::join! 在临界窗口并发压测。
         let fast_env = build_m23_env(
             SessionResourcePolicy::standard(),
-            Some(Duration::from_millis(25)),
+            Some(Duration::from_millis(30)),
         );
         let mut fclient = M23Client::new(open_owner(&fast_env).await);
         let (fsid, _) = fclient.create_session("c-fast", "D:/ws/fast").await;
-        for i in 0..16_u32 {
-            let delay_ms = if i % 2 == 0 { 24 } else { 26 };
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            let req = format!("toctou-{i}");
+
+        // 每间隔 20ms 发送 SessionCancel，持续超过 30ms 空闲阈值仍应刷新活跃度而不被卸载。
+        for k in 0..3_u32 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let cancel_req = format!("keepalive-cancel-{k}");
             fclient
                 .send(ClientFrame::Command {
-                    request_id: req.clone(),
-                    command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    request_id: cancel_req.clone(),
+                    command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
                         session_id: fsid.clone(),
-                        text: format!("msg-{i}"),
-                        attachment_blob_ids: vec![],
                     }),
                 })
                 .await;
             assert!(matches!(
-                fclient.recv_cmd_outcome(&req).await,
+                fclient.recv_cmd_outcome(&cancel_req).await,
                 CommandOutcome::Ok { .. }
             ));
+        }
+        assert_eq!(fclient.query_active_sessions("q-keepalive-cancel").await, 1);
+
+        // 也验证临界窗口双客户并发 tokio::join!（Prompt + ApprovalDecide/Cancel 交错）全数成功：
+        let mut fclient2 = M23Client::new(open_owner(&fast_env).await);
+        for i in 0..8_u32 {
+            let delay_ms = if i % 2 == 0 { 28 } else { 31 };
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let req_p = format!("toctou-p-{i}");
+            let req_c = format!("toctou-c-{i}");
+            let fsid_p = fsid.clone();
+            let fsid_c = fsid.clone();
+            let send_p = async {
+                fclient
+                    .send(ClientFrame::Command {
+                        request_id: req_p.clone(),
+                        command: CommandPayload::SessionPrompt(SessionPromptParams {
+                            session_id: fsid_p,
+                            text: format!("msg-{i}"),
+                            attachment_blob_ids: vec![],
+                        }),
+                    })
+                    .await;
+                fclient.recv_cmd_outcome(&req_p).await
+            };
+            let send_c = async {
+                fclient2
+                    .send(ClientFrame::Command {
+                        request_id: req_c.clone(),
+                        command: CommandPayload::SessionCancel(
+                            auriga_contract::SessionCancelParams { session_id: fsid_c },
+                        ),
+                    })
+                    .await;
+                fclient2.recv_cmd_outcome(&req_c).await
+            };
+            let (out_p, out_c) = tokio::join!(send_p, send_c);
+            assert!(matches!(out_p, CommandOutcome::Ok { .. }));
+            assert!(matches!(out_c, CommandOutcome::Ok { .. }));
         }
 
         fast_env.shutdown.cancel();
@@ -4873,22 +4916,42 @@ mod m2_3_tests {
             (&admin_tx, &mut admin_rx, "admin"),
             (&notif_tx, &mut notif_rx, "notif"),
         ] {
-            let r = format!("{tag}-slist");
-            let _ = tx
-                .send(ClientFrame::Command {
-                    request_id: r.clone(),
-                    command: CommandPayload::SessionList(SessionListParams {
+            for (suffix, cmd) in [
+                (
+                    "slist",
+                    CommandPayload::SessionList(SessionListParams {
                         include_archived: false,
                     }),
-                })
-                .await;
-            assert!(matches!(
-                recv_cmd_outcome(rx, &r).await,
-                CommandOutcome::Err {
-                    category: ContractErrorCategory::Unauthorized,
-                    ..
-                }
-            ));
+                ),
+                (
+                    "sarch",
+                    CommandPayload::SessionArchive(SessionArchiveParams {
+                        session_id: sid_a.clone(),
+                        archived: true,
+                    }),
+                ),
+                (
+                    "sdel",
+                    CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                        session_id: sid_a.clone(),
+                    }),
+                ),
+            ] {
+                let r = format!("{tag}-{suffix}");
+                let _ = tx
+                    .send(ClientFrame::Command {
+                        request_id: r.clone(),
+                        command: cmd,
+                    })
+                    .await;
+                assert!(matches!(
+                    recv_cmd_outcome(rx, &r).await,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ));
+            }
         }
 
         for (tx, rx, tag) in [

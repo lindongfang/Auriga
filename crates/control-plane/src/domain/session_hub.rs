@@ -671,7 +671,7 @@ struct ActorContext {
     control_store: Arc<dyn ControlStore>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     harness_port: Arc<dyn HarnessPort>,
-    live_summaries: Arc<Mutex<HashMap<String, SessionLiveSummary>>>,
+    live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     watch_tx: Arc<watch::Sender<u64>>,
 }
 
@@ -896,7 +896,13 @@ impl ActorContext {
             queued_inputs: u32::try_from(self.queued_prompts.len()).unwrap_or(u32::MAX),
         };
         if let Ok(mut guard) = self.live_summaries.lock() {
-            guard.insert(self.session_id.clone(), summary);
+            let can_write = match guard.get(&self.session_id) {
+                Some((inst, _)) => *inst == self.actor_instance_id,
+                None => true,
+            };
+            if can_write {
+                guard.insert(self.session_id.clone(), (self.actor_instance_id, summary));
+            }
         }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
@@ -947,12 +953,12 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
     ) -> Result<(), ContractErrorCategory> {
+        // 先确保驱动与原生会话就绪，防止握手失败回滚时向 transcript.db 写入孤儿脏标。
+        let handle = self.ensure_harness_ready().await?;
         if !self.is_dirty {
             self.snapshot_sink.mark_session_active(&self.session_id);
             self.is_dirty = true;
         }
-
-        let handle = self.ensure_harness_ready().await?;
 
         self.prompt_seq = self.prompt_seq.wrapping_add(1);
         let user_item_key = format!("user_{}", self.prompt_seq);
@@ -1464,7 +1470,11 @@ impl ActorContext {
         self.harness_events = None;
         self.active_run_id = None;
         self.is_dirty = false;
-        if let Ok(mut guard) = self.live_summaries.lock() {
+        if let Ok(mut guard) = self.live_summaries.lock()
+            && guard
+                .get(&self.session_id)
+                .is_some_and(|(inst, _)| *inst == self.actor_instance_id)
+        {
             guard.remove(&self.session_id);
         }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
@@ -1650,61 +1660,81 @@ pub struct ExternalRegistration {
     pub newly_registered: bool,
 }
 
-async fn run_idle_coordinator(
-    mut idle_rx: mpsc::Receiver<(String, u64)>,
-    actors_weak: Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
-    summaries_weak: Weak<Mutex<HashMap<String, SessionLiveSummary>>>,
-    watch_weak: Weak<watch::Sender<u64>>,
-    cancel: CancellationToken,
-) {
-    loop {
-        let notice = tokio::select! {
-            () = cancel.cancelled() => break,
-            msg = idle_rx.recv() => match msg {
-                Some(m) => m,
-                None => break,
+async fn run_idle_coordinator_step(
+    idle_rx: &mut mpsc::Receiver<(String, u64)>,
+    actors_weak: &Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
+    summaries_weak: &Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    watch_weak: &Weak<watch::Sender<u64>>,
+    cancel: &CancellationToken,
+) -> bool {
+    let notice = tokio::select! {
+        () = cancel.cancelled() => return false,
+        msg = idle_rx.recv() => match msg {
+            Some(m) => m,
+            None => return false,
+        }
+    };
+    let (session_id, expected_actor_id) = notice;
+    let Some(actors) = actors_weak.upgrade() else {
+        return false;
+    };
+    let candidate = {
+        let guard = actors.lock().await;
+        guard
+            .get(&session_id)
+            .filter(|h| h.actor_instance_id == expected_actor_id)
+            .cloned()
+    };
+    let Some(handle) = candidate else {
+        return true;
+    };
+    // 严格保持在 actors 锁外 await Actor 确认，避免与重恢复形成锁序死锁。
+    if handle.try_idle_shutdown().await == Some(true) {
+        let removed = {
+            let mut guard = actors.lock().await;
+            if guard
+                .get(&session_id)
+                .is_some_and(|h| h.actor_instance_id == expected_actor_id)
+            {
+                guard.remove(&session_id)
+            } else {
+                None
             }
         };
-        let (session_id, expected_actor_id) = notice;
-        let Some(actors) = actors_weak.upgrade() else {
-            break;
-        };
-        let candidate = {
-            let guard = actors.lock().await;
-            guard
-                .get(&session_id)
-                .filter(|h| h.actor_instance_id == expected_actor_id)
-                .cloned()
-        };
-        let Some(handle) = candidate else {
-            continue;
-        };
-        // 严格保持在 actors 锁外 await Actor 确认，避免与重恢复形成锁序死锁。
-        if handle.try_idle_shutdown().await == Some(true) {
-            let removed = {
-                let mut guard = actors.lock().await;
-                if guard
-                    .get(&session_id)
-                    .is_some_and(|h| h.actor_instance_id == expected_actor_id)
-                {
-                    guard.remove(&session_id)
-                } else {
-                    None
-                }
-            };
-            if let Some(old_handle) = removed {
-                old_handle.wait_exit().await;
-                if let Some(summaries) = summaries_weak.upgrade()
-                    && let Ok(mut g) = summaries.lock()
-                {
-                    g.remove(&session_id);
-                }
-                if let Some(watch_tx) = watch_weak.upgrade() {
-                    watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
-                }
+        if let Some(old_handle) = removed {
+            let old_inst = old_handle.actor_instance_id;
+            old_handle.wait_exit().await;
+            if let Some(summaries) = summaries_weak.upgrade()
+                && let Ok(mut g) = summaries.lock()
+                && g.get(&session_id)
+                    .is_some_and(|(inst, _)| *inst == old_inst)
+            {
+                g.remove(&session_id);
+            }
+            if let Some(watch_tx) = watch_weak.upgrade() {
+                watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
             }
         }
     }
+    true
+}
+
+async fn run_idle_coordinator(
+    mut idle_rx: mpsc::Receiver<(String, u64)>,
+    actors_weak: Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
+    summaries_weak: Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    watch_weak: Weak<watch::Sender<u64>>,
+    cancel: CancellationToken,
+) {
+    while run_idle_coordinator_step(
+        &mut idle_rx,
+        &actors_weak,
+        &summaries_weak,
+        &watch_weak,
+        &cancel,
+    )
+    .await
+    {}
 }
 
 /// 监督并按需恢复全部单根活跃会话 `SessionActor` 的控制面运行时中枢。
@@ -1723,7 +1753,7 @@ pub struct SessionHub {
     next_actor_instance_id: AtomicU64,
     actors: Arc<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
     deleting_sessions: Arc<Mutex<HashSet<String>>>,
-    live_summaries: Arc<Mutex<HashMap<String, SessionLiveSummary>>>,
+    live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     watch_tx: Arc<watch::Sender<u64>>,
     idle_tx: mpsc::Sender<(String, u64)>,
     idle_rx: Mutex<Option<mpsc::Receiver<(String, u64)>>>,
@@ -1799,7 +1829,7 @@ impl SessionHub {
         self.live_summaries
             .lock()
             .ok()
-            .and_then(|g| g.get(session_id).map(|s| s.generation))
+            .and_then(|g| g.get(session_id).map(|(_, s)| s.generation))
     }
 
     /// 由已规范化的工作区路径计算确定性控制面 `workspace_id`。
@@ -1854,7 +1884,11 @@ impl SessionHub {
     pub fn live_summaries(&self) -> HashMap<String, SessionLiveSummary> {
         self.live_summaries
             .lock()
-            .map(|g| g.clone())
+            .map(|g| {
+                g.iter()
+                    .map(|(k, (_, summary))| (k.clone(), *summary))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1904,9 +1938,16 @@ impl SessionHub {
             guard.remove(session_id)
         };
         if let Some(handle) = removed {
+            let old_inst = handle.actor_instance_id;
             handle.delete_shutdown().await;
-        }
-        if let Ok(mut summaries) = self.live_summaries.lock() {
+            if let Ok(mut summaries) = self.live_summaries.lock()
+                && summaries
+                    .get(session_id)
+                    .is_some_and(|(inst, _)| *inst == old_inst)
+            {
+                summaries.remove(session_id);
+            }
+        } else if let Ok(mut summaries) = self.live_summaries.lock() {
             summaries.remove(session_id);
         }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
@@ -2069,7 +2110,12 @@ impl SessionHub {
 
     /// 首次自动登记外部会话后若后续校验或唤醒失败，回滚刚创建的孤儿会话记录及内存状态。
     pub async fn rollback_new_session(&self, session_id: &str) {
+        let _delete_guard = self.begin_deleting_session(session_id).ok();
         self.delete_active_session(session_id).await;
+        let sink = Arc::clone(&self.snapshot_sink);
+        let sid_snap = session_id.to_owned();
+        let snap_bridge = tokio::task::spawn_blocking(move || sink.delete_session_hard(&sid_snap));
+        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, snap_bridge).await;
         let store = Arc::clone(&self.control_store);
         let sid = session_id.to_owned();
         let bridge = tokio::task::spawn_blocking(move || store.delete_session_hard(&sid));
@@ -2219,10 +2265,15 @@ impl SessionHub {
             guard.remove(session_id)
         };
         if let Some(handle) = removed {
+            let old_inst = handle.actor_instance_id;
             handle.shutdown().await;
-        }
-        if let Ok(mut summaries) = self.live_summaries.lock() {
-            summaries.remove(session_id);
+            if let Ok(mut summaries) = self.live_summaries.lock()
+                && summaries
+                    .get(session_id)
+                    .is_some_and(|(inst, _)| *inst == old_inst)
+            {
+                summaries.remove(session_id);
+            }
         }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
@@ -2293,6 +2344,30 @@ impl SessionHub {
         self.ensure_actor_for_record(record, workspace_path).await
     }
 
+    async fn load_recovery_for_record(
+        &self,
+        session_id: &str,
+    ) -> Result<(SessionEventSequencer, TimelineGeneration, u32), ContractErrorCategory> {
+        let recovery_src = Arc::clone(&self.snapshot_recovery);
+        let sid_for_recovery = session_id.to_owned();
+        let recovery_state =
+            tokio::task::spawn_blocking(move || recovery_src.recovery_state(&sid_for_recovery))
+                .await
+                .unwrap_or_else(|_| SnapshotRecoveryState::unavailable());
+
+        let recovered = SessionEventSequencer::recover(recovery_state, &self.allocator)
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let initial_gen = recovered.sequencer.generation();
+        let resumed_next_turn = if recovered.resumed {
+            recovery_state
+                .watermark
+                .map_or(0, |wm| wm.next_turn_index())
+        } else {
+            0
+        };
+        Ok((recovered.sequencer, initial_gen, resumed_next_turn))
+    }
+
     async fn ensure_actor_for_record(
         &self,
         record: SessionRecord,
@@ -2318,23 +2393,8 @@ impl SessionHub {
             break g;
         };
 
-        let recovery_src = Arc::clone(&self.snapshot_recovery);
-        let sid_for_recovery = record.session_id.clone();
-        let recovery_state =
-            tokio::task::spawn_blocking(move || recovery_src.recovery_state(&sid_for_recovery))
-                .await
-                .unwrap_or_else(|_| SnapshotRecoveryState::unavailable());
-
-        let recovered = SessionEventSequencer::recover(recovery_state, &self.allocator)
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        let initial_gen = recovered.sequencer.generation();
-        let resumed_next_turn = if recovered.resumed {
-            recovery_state
-                .watermark
-                .map_or(0, |wm| wm.next_turn_index())
-        } else {
-            0
-        };
+        let (sequencer, initial_gen, resumed_next_turn) =
+            self.load_recovery_for_record(&record.session_id).await?;
 
         if self.is_deleting_session(&record.session_id)? {
             return Err(ContractErrorCategory::InvalidRequest);
@@ -2349,7 +2409,7 @@ impl SessionHub {
             workspace_path,
             harness_id: record.harness_id,
             native_session_id: record.native_session_id,
-            sequencer: recovered.sequencer,
+            sequencer,
             replay_ring: ReplayRing::new(self.replay_ring_capacity, self.replay_ring_max_bytes),
             next_sub_id: 0,
             subscribers: HashMap::new(),
@@ -2380,12 +2440,15 @@ impl SessionHub {
         if let Ok(mut summaries) = self.live_summaries.lock() {
             summaries.insert(
                 record.session_id.clone(),
-                SessionLiveSummary {
-                    generation: initial_gen,
-                    is_running: false,
-                    pending_approvals: 0,
-                    queued_inputs: 0,
-                },
+                (
+                    actor_instance_id,
+                    SessionLiveSummary {
+                        generation: initial_gen,
+                        is_running: false,
+                        pending_approvals: 0,
+                        queued_inputs: 0,
+                    },
+                ),
             );
         }
         let child_cancel = self.shutdown_token.child_token();

@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, SessionHistoryPageResult, SessionSubagentsListResult,
@@ -26,6 +27,7 @@ const SNAPSHOT_SINK_QUEUE_CAPACITY: usize = 2048;
 /// 宿主展示快照恢复适配器：将 [`TranscriptStore`] 或只读故障安全映射为 [`SnapshotRecoveryState`]。
 pub struct HostSnapshotRecoveryAdapter {
     backend: AdapterBackend,
+    write_barrier: Option<Arc<HostSnapshotWriteAdapter>>,
 }
 
 enum AdapterBackend {
@@ -40,6 +42,19 @@ impl HostSnapshotRecoveryAdapter {
     pub const fn new(store: Arc<TranscriptStore>) -> Self {
         Self {
             backend: AdapterBackend::Store(store),
+            write_barrier: None,
+        }
+    }
+
+    /// 构造绑定异步写队列排空屏障的恢复适配器，消除快速卸载与立即唤醒间误读残留脏标的竞态。
+    #[must_use]
+    pub const fn with_write_barrier(
+        store: Arc<TranscriptStore>,
+        write_adapter: Arc<HostSnapshotWriteAdapter>,
+    ) -> Self {
+        Self {
+            backend: AdapterBackend::Store(store),
+            write_barrier: Some(write_adapter),
         }
     }
 
@@ -48,6 +63,7 @@ impl HostSnapshotRecoveryAdapter {
     pub const fn unavailable() -> Self {
         Self {
             backend: AdapterBackend::Unavailable,
+            write_barrier: None,
         }
     }
 
@@ -66,6 +82,12 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
         let AdapterBackend::Store(store) = &self.backend else {
             return SnapshotRecoveryState::unavailable();
         };
+
+        if let Some(write_adapter) = &self.write_barrier
+            && !write_adapter.wait_queue_synced(Duration::from_secs(2))
+        {
+            return SnapshotRecoveryState::unavailable();
+        }
 
         let Ok(snap) = store.recovery_snapshot(root_session_id) else {
             return SnapshotRecoveryState::unavailable();
@@ -287,6 +309,7 @@ enum SnapshotWriteCmd {
     AppendDelta(Box<TranscriptDeltaEntry>),
     FlushClean(String),
     FlushKeepDirty(String, SyncSender<()>),
+    SyncBarrier(SyncSender<()>),
     DeleteSessionHard(String, SyncSender<Result<(), ContractErrorCategory>>),
     DrainAndShutdown(SyncSender<()>),
 }
@@ -343,6 +366,29 @@ impl HostSnapshotWriteAdapter {
             queue: None,
             worker: Mutex::new(None),
         }
+    }
+
+    /// 等待当前 FIFO 写队列中的全部在途操作处理完毕并落盘（不向库写入任何新脏标记）。
+    #[must_use]
+    pub fn wait_queue_synced(&self, timeout: Duration) -> bool {
+        let Some(shared) = &self.queue else {
+            return true;
+        };
+        let (lock, cv) = &**shared;
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        let pushed = if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            state.ops.push_back(SnapshotWriteCmd::SyncBarrier(ack_tx));
+            cv.notify_one();
+            true
+        } else {
+            false
+        };
+        if !pushed {
+            return false;
+        }
+        ack_rx.recv_timeout(timeout).is_ok()
     }
 
     /// 阻塞等待 FIFO 队列内全部先发命令转发落盘，并有序回收内部转发线程（五步停机 Step 4 调用）。
@@ -538,6 +584,9 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
             }
             SnapshotWriteCmd::FlushKeepDirty(sid, ack) => {
                 let _ = store.flush_pending_keep_dirty(&sid);
+                let _ = ack.send(());
+            }
+            SnapshotWriteCmd::SyncBarrier(ack) => {
                 let _ = ack.send(());
             }
             SnapshotWriteCmd::DeleteSessionHard(sid, ack) => {

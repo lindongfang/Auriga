@@ -1,4 +1,4 @@
-//! `auriga-host` M2-3 会话全生命周期自动卸载、外部原生会话只读浏览器与自动登记、
+//! `auriga-host` M2-3 会话全生命周期自动卸载、外部原生会话只读浏览与自动登记、
 //! 级联硬删除、一致性备份恢复及 Release 内存基线端到端集成验收测试。
 //!
 //! 覆盖：`SESS-014`~`SESS-018`、`DAEM-010`~`DAEM-011`、`DAEM-012`（`#[ignore]` Release 基线）。
@@ -386,7 +386,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
     let host = start_e2e_host(
         &data_dir,
         &log_dir,
-        mock_harness_registry(envs),
+        mock_harness_registry(envs.clone()),
         SessionResourcePolicy::standard(),
         Some(Duration::from_millis(140)),
         false,
@@ -494,6 +494,68 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
     assert_eq!(
         resume_cnt, 2,
         "两次唤醒必须均走 session/resume: {counters:?}"
+    );
+
+    // 会话 3：验证 session/resume 返回 -32601 回退 session/load 且重放 270 条更新时不死锁、保代际与续轮次（P1-2）。
+    let (sid3, gen3) = create_session_and_sub(&mut client, &ws, "s3").await;
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid3.clone(),
+            text: "s3-turn0".to_owned(),
+            attachment_blob_ids: vec![],
+        }))
+        .await
+        .expect("s3 turn 0");
+    let (last_seq_3, _) = wait_turn_done_with_seq(&mut client, "s3").await;
+
+    let deadline3 = Instant::now() + Duration::from_secs(4);
+    while query_host_active_sessions(&mut client).await > 0 {
+        assert!(Instant::now() < deadline3, "等待 s3 自动空闲卸载超时");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let mut fallback_envs = envs;
+    fallback_envs.insert("AURIGA_MOCK_UNSUPPORTED_RESUME".to_owned(), "1".to_owned());
+    fallback_envs.insert("AURIGA_MOCK_LOAD_UPDATE_COUNT".to_owned(), "270".to_owned());
+    host.harness_adapter().set_command(
+        "mock",
+        mock_harness_registry(fallback_envs)
+            .get("mock")
+            .expect("mock")
+            .clone(),
+    );
+
+    let initial_3 = client
+        .subscribe_cursor(
+            "s3-resumed",
+            &sid3,
+            Some(StreamResumeCursor {
+                generation: gen3,
+                last_event_seq: last_seq_3,
+            }),
+        )
+        .await;
+    assert!(initial_3.is_none());
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid3,
+            text: "s3-turn1".to_owned(),
+            attachment_blob_ids: vec![],
+        }))
+        .await
+        .expect("s3 turn 1");
+    let (_, resumed_turn_3) =
+        wait_turn_done_with_initial(&mut client, "s3-resumed", initial_3).await;
+    assert_eq!(resumed_turn_3, 1);
+
+    let counters_after = read_mock_counters(&counters_file);
+    let load_cnt = counters_after
+        .iter()
+        .filter(|c| *c == "session_load")
+        .count();
+    assert_eq!(
+        load_cnt, 1,
+        "270 条重放更新回退 session/load 必须一次性唤醒成功不死锁: {counters_after:?}"
     );
 
     drop(client);
@@ -626,7 +688,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     assert_eq!(read_pid_log(&pid_log).len(), 3);
     assert_all_logged_pids_dead(&pid_log, "sess_016 short-lived external commands").await;
 
-    // 零落库检查：control.db 与 transcript.db 零新增记录！
+    // 零落库检查：control.db（含 workspaces、sessions、command_idempotency）与 transcript.db 零新增记录！
     assert!(
         host.control_store()
             .list_workspaces()
@@ -640,7 +702,6 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             .is_empty()
     );
     assert_eq!(query_host_active_sessions(&mut owner_client).await, 0);
-
     // 切换为不支持外部能力的模拟桩测试 -32601 -> CapabilityUnsupported 与进程回收：
     let mut unsup_envs = envs;
     unsup_envs.insert(
@@ -682,6 +743,30 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     drop(notif_client);
     drop(owner_client);
     host.shutdown().await;
+
+    // 停机释放独占锁后只读校验双库零写盘痕迹：
+    {
+        let ctrl_ro = Connection::open(data_dir.join("control.db")).expect("ctrl ro");
+        let idem_cnt: i64 = ctrl_ro
+            .query_row("SELECT COUNT(*) FROM command_idempotency", [], |r| r.get(0))
+            .expect("idem cnt");
+        assert_eq!(
+            idem_cnt, 0,
+            "外部只读预览/列表绝不得污染 command_idempotency"
+        );
+        let ts_ro = Connection::open(data_dir.join("transcript.db")).expect("ts ro");
+        for tbl in [
+            "transcript_events",
+            "session_subagents",
+            "blobs",
+            "active_dirty_sessions",
+        ] {
+            let cnt: i64 = ts_ro
+                .query_row(&format!("SELECT COUNT(*) FROM {tbl}"), [], |r| r.get(0))
+                .expect("ts tbl cnt");
+            assert_eq!(cnt, 0, "外部只读浏览绝不得写入 {tbl}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -707,7 +792,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
     let host = start_e2e_host(
         &data_dir,
         &log_dir,
-        mock_harness_registry(envs),
+        mock_harness_registry(envs.clone()),
         SessionResourcePolicy::standard(),
         None,
         false,
@@ -882,7 +967,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
         .send_command_with_id(
             idem_key,
             CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
-                workspace_path: alt_ws_str,
+                workspace_path: alt_ws_str.clone(),
                 harness_id: "mock".to_owned(),
                 native_session_id: "ext-nat-2".to_owned(),
                 title: None,
@@ -901,7 +986,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
     let CommandResponse::ExternalSessionsList(listed) = owner
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
-                workspace_path: ws_str,
+                workspace_path: ws_str.clone(),
                 harness_id: "mock".to_owned(),
                 cursor: None,
             },
@@ -920,10 +1005,137 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
         Some(res_b1.session_id.as_str())
     );
 
+    // 验证首次自动登记在 ensure_harness_ready 失败时的双库与 Blob 回滚零残留（P1-1）：
+    let owner_grant = host
+        .trust_gate()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .expect("owner grant 17");
+    host.stage_ephemeral_blob_for_grant(
+        &owner_grant,
+        "blob-ext-rollback-01".to_owned(),
+        "text/plain".to_owned(),
+        b"temp rollback attachment".to_vec(),
+        i64::MAX / 2,
+    )
+    .await
+    .expect("stage rollback blob");
+
+    let mut fail_envs = envs.clone();
+    fail_envs.insert(
+        "AURIGA_MOCK_FAIL_RESUME_AND_LOAD".to_owned(),
+        "1".to_owned(),
+    );
+    host.harness_adapter().set_command(
+        "mock",
+        mock_harness_registry(fail_envs)
+            .get("mock")
+            .expect("mock")
+            .clone(),
+    );
+    let fail_err = owner
+        .send_command(CommandPayload::ExternalSessionPrompt(
+            ExternalSessionPromptParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-3".to_owned(),
+                title: Some("Should Rollback".to_owned()),
+                text: Some("fail-rollback-msg".to_owned()),
+                attachment_blob_ids: vec!["blob-ext-rollback-01".to_owned()],
+            },
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(fail_err.0, ContractErrorCategory::CapabilityUnsupported);
+
+    let ws_id = auriga_control_plane::domain::session_hub::SessionHub::workspace_id_for_canonical(
+        &auriga_platform::paths::canonicalize_workspace_path(&ws)
+            .expect("canon ws")
+            .to_string_lossy(),
+    );
+    assert!(
+        host.control_store()
+            .find_session_by_native_id(&ws_id, "mock", "ext-nat-3")
+            .expect("find rolled back")
+            .is_none()
+    );
+    assert!(
+        !data_dir
+            .join("blobs")
+            .join("bl")
+            .join("blob-ext-rollback-01")
+            .exists(),
+        "回滚后已转正的孤儿 Blob 磁盘文件必须被清理"
+    );
+    {
+        let ts_ro = Connection::open(data_dir.join("transcript.db")).expect("ts ro 17");
+        let dirty_cnt: i64 = ts_ro
+            .query_row("SELECT COUNT(*) FROM active_dirty_sessions", [], |r| {
+                r.get(0)
+            })
+            .expect("dirty cnt");
+        let blob_cnt: i64 = ts_ro
+            .query_row(
+                "SELECT COUNT(*) FROM blobs WHERE blob_id = 'blob-ext-rollback-01'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("blob cnt");
+        assert_eq!(dirty_cnt, 0, "回滚后不得遗留 active_dirty_sessions");
+        assert_eq!(blob_cnt, 0, "回滚后不得遗留孤儿 blobs 元数据");
+    }
+
+    let count_before_restart = host
+        .control_store()
+        .list_sessions(true)
+        .expect("list before restart")
+        .len();
     drop(admin_client);
     drop(notif_client);
     drop(owner);
     host.shutdown().await;
+    assert_all_logged_pids_dead(&pid_log, "sess_017 before restart").await;
+
+    // 重启 HeadlessHost 后使用相同幂等键重放 ExternalSessionPrompt，必须命中 control.db 持久化幂等表：
+    let host_re = start_e2e_host(
+        &data_dir,
+        &log_dir,
+        mock_harness_registry(envs),
+        SessionResourcePolicy::standard(),
+        None,
+        false,
+    );
+    let mut owner_re = InProcessProtocolClient::connect_local_owner(&host_re).await;
+    let CommandResponse::ExternalSessionPrompt(res_restart_replay) = owner_re
+        .send_command_with_id(
+            idem_key,
+            CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                workspace_path: alt_ws_str,
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-2".to_owned(),
+                title: None,
+                text: Some("second msg".to_owned()),
+                attachment_blob_ids: vec![],
+            }),
+        )
+        .await
+        .expect("cross-restart idem replay")
+    else {
+        panic!("expected cross-restart replay");
+    };
+    assert_eq!(res_restart_replay.run_id, res_b2.run_id);
+    assert_eq!(
+        host_re
+            .control_store()
+            .list_sessions(true)
+            .expect("list after restart")
+            .len(),
+        count_before_restart
+    );
+    drop(owner_re);
+    host_re.shutdown().await;
     assert_all_logged_pids_dead(&pid_log, "sess_017 end").await;
 }
 
@@ -950,7 +1162,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
     let host = start_e2e_host(
         &data_dir,
         &log_dir,
-        mock_harness_registry(envs),
+        mock_harness_registry(envs.clone()),
         SessionResourcePolicy::standard(),
         None,
         false,
@@ -1036,7 +1248,42 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
         .expect("decide A");
     let _ = wait_turn_done_with_seq(&mut owner, "sub-a").await;
 
-    // 同样给对照会话 B 写入一条记录，确认不受硬删波及：
+    // 写入子 Agent 委派记录到 session_subagents 侧表，裁决其权限请求，并精准记录会话 A 的 OS PID：
+    let _ = owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_a.clone(),
+            text: "[SUBAGENT_TREE] spawn child".to_owned(),
+            attachment_blob_ids: vec![],
+        }))
+        .await
+        .expect("subagent tree A");
+    let sub_appr_id = loop {
+        if let Some(ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        }) = owner.next_frame(Duration::from_secs(5)).await
+            && subscription_id == "sub-a"
+            && let Some(card) = frame.delta.approval_card
+        {
+            break card.approval_id;
+        }
+    };
+    let _ = owner
+        .send_command(CommandPayload::ApprovalDecide(ApprovalDecideParams {
+            session_id: sid_a.clone(),
+            approval_id: sub_appr_id,
+            decision: PermissionDecisionInput::Selected {
+                option_id: "allow_once".to_owned(),
+            },
+        }))
+        .await
+        .expect("decide subagent A");
+    let _ = wait_turn_done_with_seq(&mut owner, "sub-a").await;
+    let pids_after_a = read_pid_log(&pid_log);
+    assert_eq!(pids_after_a.len(), 1);
+    let pid_a = pids_after_a[0];
+
+    // 同样给对照会话 B 写入一条记录，确认不受硬删波及，并记录会话 B 的 OS PID：
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid_b.clone(),
@@ -1046,6 +1293,9 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
         .await
         .expect("prompt B");
     let _ = wait_turn_done_with_seq(&mut owner, "sub-b").await;
+    let pids_after_b = read_pid_log(&pid_log);
+    assert_eq!(pids_after_b.len(), 2);
+    let pid_b = pids_after_b[1];
 
     // 对齐落盘后记录 page_count_before：
     host.transcript_store()
@@ -1105,7 +1355,35 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             .any(|s| s.session_id == sid_a && s.archived)
     );
 
-    // 3. 执行 SessionDeleteHard(A)，核查 SubscriptionClosed(SessionDeleted)、B 正常收消息与 FIFO 排空空间回收！
+    // 3. 在【活跃运行 + 未决审批 + 排队输入】并发竞态下执行 SessionDeleteHard(A)，核查关闭订阅、PID 精准回收与 FIFO 排空！
+    let _ = owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_a.clone(),
+            text: "[PERM_ASK] race pending approval".to_owned(),
+            attachment_blob_ids: vec![],
+        }))
+        .await
+        .expect("race perm prompt A");
+    loop {
+        if let Some(ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        }) = owner.next_frame(Duration::from_secs(5)).await
+            && subscription_id == "sub-a"
+            && frame.delta.approval_card.is_some()
+        {
+            break;
+        }
+    }
+    let _ = owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_a.clone(),
+            text: "queued-before-delete".to_owned(),
+            attachment_blob_ids: vec![],
+        }))
+        .await
+        .expect("queued prompt A");
+
     let del_key = "del-a-e2e";
     let CommandResponse::SessionDeleteHard(del_res) = owner
         .send_command_with_id(
@@ -1127,6 +1405,17 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             .unwrap_or_default()
             .contains("delete:")
     );
+
+    // 删 A 后立即校验 A 的受管 ACP 进程退出且 B 进程仍存活：
+    let pid_deadline = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(pid_a) && Instant::now() < pid_deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !is_os_pid_alive(pid_a),
+        "会话 A 的 ACP 进程必须在硬删除后退出"
+    );
+    assert!(is_os_pid_alive(pid_b), "对照会话 B 的 ACP 进程必须保持存活");
 
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -1167,7 +1456,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
     assert!(saw_a_deleted);
     assert!(saw_b_turn_done);
 
-    // 验证 A 的受管 ACP 进程确已退出归零，而 B 进程仍健康运行，且重复非幂等硬删被拒绝、幂等重放成功：
+    // 验证重复非幂等硬删被拒绝、幂等重放成功：
     let second_del_err = owner
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: sid_a.clone(),
@@ -1189,7 +1478,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
     };
     assert!(replay_res.deleted);
 
-    // 验证 control.db 删 A 保留 approval_audit、transcript.db 彻底清空 A 并实际回收磁盘页面：
+    // 验证 control.db 删 A 保留 approval_audit、transcript.db 彻底清空 A（含子 Agent 侧表）并实际回收磁盘页面：
     assert!(
         host.control_store()
             .get_session(&sid_a)
@@ -1201,7 +1490,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             .list_approval_audits(&sid_a)
             .expect("audits")
             .len(),
-        1
+        2
     );
     assert!(
         !data_dir
@@ -1232,6 +1521,20 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
                 |r| r.get(0),
             )
             .expect("a rows");
+        for side_tbl in [
+            "session_subagents",
+            "transcript_sessions",
+            "active_dirty_sessions",
+        ] {
+            let cnt: i64 = rw
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {side_tbl} WHERE root_session_id = ?1"),
+                    rusqlite::params![sid_a],
+                    |r| r.get(0),
+                )
+                .expect("side tbl zero");
+            assert_eq!(cnt, 0, "硬删除后 {side_tbl} 对会话 A 必须归零");
+        }
         let bc: i64 = rw
             .query_row(
                 "SELECT COUNT(*) FROM transcript_events WHERE root_session_id = ?1",
@@ -1420,7 +1723,7 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
         .expect("verify online");
     assert!(out_verify_on.status.success());
 
-    // 白盒解析魔数、Manifest JSON 及确认排除 transcript.db：
+    // 白盒解析魔数、Manifest JSON 及确认排除 transcript.db（不含 transcript_events 表及正文）：
     let raw_bytes = fs::read(&online_bak).expect("read online bak");
     assert_eq!(&raw_bytes[..10], BACKUP_MAGIC);
     let m_len =
@@ -1429,8 +1732,41 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
         serde_json::from_slice(&raw_bytes[14..14 + m_len]).expect("manifest json");
     assert!(manifest.excludes_transcript_db);
     assert_eq!(manifest.control_schema_version, 4);
+    assert!(!manifest.product_version.is_empty());
+    assert_eq!(
+        manifest.control_db_bytes,
+        u64::try_from(raw_bytes.len() - 14 - m_len).expect("len")
+    );
     assert!(!manifest.node_id.is_empty());
     assert!(!manifest.identity_fingerprint.is_empty());
+    let payload_slice = &raw_bytes[14 + m_len..];
+    assert!(
+        !String::from_utf8_lossy(payload_slice).contains("transcript must be excluded"),
+        "备份载荷字节绝不能泄露 transcript.db 内容"
+    );
+    let unpack_check = tmp.sub("unpacked_check.sqlite");
+    fs::write(&unpack_check, payload_slice).expect("write unpack check");
+    {
+        let u_conn = Connection::open(&unpack_check).expect("open unpacked sqlite");
+        let ts_tbl_cnt: i64 = u_conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'transcript_events'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("check no transcript_events");
+        assert_eq!(ts_tbl_cnt, 0);
+    }
+
+    // 与 data_dir/blobs 同前缀的非 blobs 目录文件（例如 <data_dir>/blobs-backup.aurigabk）不得被误拒：
+    let sibling_prefix_bak = data_dir.join("blobs-backup.aurigabk");
+    let res_sibling = owner
+        .send_command(CommandPayload::HostBackupCreate(HostBackupCreateParams {
+            output_path: sibling_prefix_bak.to_string_lossy().into_owned(),
+        }))
+        .await;
+    assert!(res_sibling.is_ok(), "同级前缀合法备份文件名不得被误拒");
+    assert!(sibling_prefix_bak.exists());
 
     // 优雅停机后验证离线备份（含空目录拒绝隐式建库）：
     drop(rem_cli);
@@ -1522,6 +1858,7 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
     let v99_bytes = fs::read(&v99_sqlite).expect("read v99 sqlite");
     let mut m5 = manifest;
     m5.control_schema_version = 99;
+    m5.control_db_bytes = u64::try_from(v99_bytes.len()).expect("v99 len");
     m5.control_db_sha256 = sha256_file_hex(&v99_sqlite);
     let m5_bytes = serde_json::to_vec(&m5).expect("m5");
     let mut b5 = Vec::new();
@@ -1642,11 +1979,13 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         let v3_sha = sha256_file_hex(&v3_sqlite);
         let m = BackupManifest {
             format_version: 1,
+            product_version: env!("CARGO_PKG_VERSION").to_owned(),
             created_at_ms: 1000,
             node_id: "node-v3-legacy".to_owned(),
             identity_fingerprint: String::new(),
             control_schema_version: 3,
             control_db_sha256: v3_sha,
+            control_db_bytes: u64::try_from(v3_bytes.len()).expect("v3 len"),
             excludes_transcript_db: true,
         };
         let mb = serde_json::to_vec(&m).expect("mb");
@@ -1658,7 +1997,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         fs::write(&bak_v3, &raw).expect("write bak_v3");
     }
 
-    // 2. 真实 CLI 防绕过参数与非交互管道拒绝验证（校验字节级零改写）：
+    // 2. 真实 CLI 防绕过参数与非交互管道（含空 Stdio::null 与喂入 RESTORE）拒绝验证（校验字节级零改写）：
     for bad_flag in ["--yes", "--force"] {
         let out = Command::new(&auri)
             .args([
@@ -1677,6 +2016,28 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
 
     let ctrl_sha_before = sha256_file_hex(&data_dir.join("control.db"));
     let anchor_sha_before = sha256_file_hex(&data_dir.join(NODE_ANCHOR_FILE));
+
+    let null_out = Command::new(&auri)
+        .args([
+            "backup",
+            "restore",
+            "--data-dir",
+            data_dir.to_string_lossy().as_ref(),
+            "--input",
+            bak_v4.to_string_lossy().as_ref(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("null stdin");
+    assert!(!null_out.status.success(), "空 stdin 非 TTY 必须拒绝恢复");
+    assert_eq!(
+        sha256_file_hex(&data_dir.join("control.db")),
+        ctrl_sha_before
+    );
+    assert_eq!(
+        sha256_file_hex(&data_dir.join(NODE_ANCHOR_FILE)),
+        anchor_sha_before
+    );
 
     let mut piped = Command::new(&auri)
         .args([
@@ -1728,8 +2089,14 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
 
     for wrong in [b"yes\n".as_slice(), b"\n".as_slice()] {
         let mut w_in = Cursor::new(wrong);
+        let mut w_out = Vec::new();
         assert!(
-            restore_backup_with_terminal(&data_dir, &bak_v4, true, &mut w_in, &mut r_out).is_err()
+            restore_backup_with_terminal(&data_dir, &bak_v4, true, &mut w_in, &mut w_out).is_err()
+        );
+        let prompt_txt = String::from_utf8_lossy(&w_out);
+        assert!(
+            prompt_txt.contains(&orig_node_id),
+            "确认提示必须先解包回显来源 nodeId: {prompt_txt}"
         );
     }
 
@@ -1741,13 +2108,25 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         assert_eq!(st.delete_session_hard(&saved_sid), Ok(true));
         st.shutdown().expect("shut");
     }
+    let stale_wal = data_dir.join("control.db-wal");
+    let stale_shm = data_dir.join("control.db-shm");
+    fs::write(&stale_wal, b"STALE-WAL-GARBAGE").expect("write stale wal");
+    fs::write(&stale_shm, b"STALE-SHM-GARBAGE").expect("write stale shm");
+
     let mut same_in = Cursor::new(b"RESTORE\n");
-    let same_res = restore_backup_with_terminal(&data_dir, &bak_v4, true, &mut same_in, &mut r_out)
-        .expect("same machine restore");
+    let mut same_out = Vec::new();
+    let same_res =
+        restore_backup_with_terminal(&data_dir, &bak_v4, true, &mut same_in, &mut same_out)
+            .expect("same machine restore");
+    let same_prompt = String::from_utf8_lossy(&same_out);
+    assert!(same_prompt.contains(&orig_node_id));
+    assert!(same_prompt.contains("同机恢复"));
     assert_eq!(same_res.mode, RestoreIdentityMode::SameMachinePreserved);
     assert_eq!(same_res.node_id, orig_node_id);
     assert_eq!(same_res.paired_devices_count, 1);
     assert!(same_res.pre_restore_backup_path.is_some());
+    assert!(!stale_wal.exists(), "恢复后陈旧 control.db-wal 必须已清除");
+    assert!(!stale_shm.exists(), "恢复后陈旧 control.db-shm 必须已清除");
     assert!(
         data_dir.join("transcript.db").exists(),
         "既有 transcript.db 必须完好保留"
@@ -1770,7 +2149,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
     );
     host_after_same.shutdown().await;
 
-    // 5. 跨机/丢锚点恢复：分别对 bak_v4 与 bak_v3 执行跨机恢复并检查重启后 Welcome.nodeId 对齐新权威 node_id！
+    // 5. 跨机/丢锚点恢复：分别对 bak_v4 与 bak_v3 执行跨机恢复并检查重启后 WelcomeFrame.nodeId 与 HostStatus.nodeId 对齐新权威 node_id！
     for (tag, bak_file, expected_sid) in [
         ("cross-v4", &bak_v4, saved_sid.as_str()),
         ("cross-v3", &bak_v3, "sess-v3-legacy"),
@@ -1782,6 +2161,8 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         let mut c_out = Vec::new();
         let res = restore_backup_with_terminal(&cross_data, bak_file, true, &mut c_in, &mut c_out)
             .unwrap_or_else(|e| panic!("{tag} restore failed: {e}"));
+        let c_prompt = String::from_utf8_lossy(&c_out);
+        assert!(c_prompt.contains("跨机"));
         assert_eq!(res.mode, RestoreIdentityMode::CrossMachineRotated);
         assert_ne!(res.node_id, orig_node_id);
         assert_eq!(
@@ -1797,6 +2178,9 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
             None,
             true,
         );
+        let welcome_client = InProcessProtocolClient::connect_local_owner(&re_host).await;
+        assert_eq!(welcome_client.welcome_node_id, res.node_id);
+        drop(welcome_client);
         let endpoint = LocalOwnerEndpoint::for_data_dir(&cross_data).expect("ep");
         // 用本地管理 RPC 查 HostStatus.nodeId 与恢复后的新 node_id 一致！
         let CommandResponse::HostStatus(snap) = execute_local_admin_rpc(
@@ -1833,7 +2217,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         re_host.shutdown().await;
     }
 
-    // 3. 测试校验坏包错误路径注入敏感样本并核验脱敏与 CLI 零泄露：
+    // 6. 测试校验坏包错误路径注入敏感样本并核验脱敏与 CLI 零泄露：
     let canary = "sk-secret-canary-daem011";
     let bad_canary_bak = tmp.sub("canary-bad.aurigabk");
     fs::write(&bad_canary_bak, format!("bad-header-{canary}")).expect("write canary bad");

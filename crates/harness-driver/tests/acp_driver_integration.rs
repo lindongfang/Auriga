@@ -1415,6 +1415,10 @@ fn verify_acp_010_list_and_delete(
         .unwrap_or_else(|e| panic!("session/list 第一页失败：{e}"));
     assert_eq!(page1.sessions.len(), 1);
     assert_eq!(page1.sessions[0].session_id, "nat-1");
+    assert_eq!(
+        page1.sessions[0].extra.get("x_item_tag").map(|v| v.get()),
+        Some("42")
+    );
     assert_eq!(page1.next_cursor.as_deref(), Some("page-2"));
     assert_eq!(
         page1.extra.get("x_big_int").map(|v| v.get()),

@@ -170,6 +170,7 @@ pub struct InProcessProtocolClient {
     tx: mpsc::Sender<ClientFrame>,
     rx: mpsc::Receiver<ServerFrame>,
     buffered: VecDeque<ServerFrame>,
+    pub welcome_node_id: String,
 }
 
 impl InProcessProtocolClient {
@@ -210,17 +211,19 @@ impl InProcessProtocolClient {
             .await
             .expect("welcome timeout")
             .expect("welcome frame");
-        match frame {
+        let welcome_node_id = match frame {
             ServerFrame::Welcome { welcome } => {
                 assert_eq!(welcome.granted_scope, expected_scope);
+                welcome.node_id
             }
             other => panic!("预期 Welcome，实际收到: {other:?}"),
-        }
+        };
 
         Self {
             tx,
             rx,
             buffered: VecDeque::new(),
+            welcome_node_id,
         }
     }
 

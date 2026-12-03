@@ -301,7 +301,7 @@ impl HarnessPort for HostHarnessAdapter {
             self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&root_native_id));
         Box::pin(async move {
             let cfg = cfg_res?;
-            let (conn, update_rx) = connect_acp(registry, cfg)
+            let (conn, mut update_rx) = connect_acp(registry, cfg)
                 .await
                 .map_err(|err| map_driver_error(&err))?;
             let conn = Arc::new(conn);
@@ -315,15 +315,30 @@ impl HarnessPort for HostHarnessAdapter {
             let resolved_id = match resume_res {
                 Ok(resumed) => resumed.session_id.unwrap_or(native_session_id),
                 Err(AcpDriverError::CapabilityUnsupported { .. }) => {
-                    match conn
-                        .session_load(&SessionLoadParams {
-                            session_id: native_session_id.clone(),
-                            cwd: spec.workspace_path,
-                            extra: BTreeMap::new(),
-                        })
-                        .await
-                    {
-                        Ok(loaded) => loaded.session_id.unwrap_or(native_session_id),
+                    // 回退 session/load 时边请求边消费历史重放更新，防止写满 256 槽通道阻塞 stdout 读线程导致死锁。
+                    let load_params = SessionLoadParams {
+                        session_id: native_session_id.clone(),
+                        cwd: spec.workspace_path,
+                        extra: BTreeMap::new(),
+                    };
+                    let mut load_fut = std::pin::pin!(conn.session_load(&load_params));
+                    let mut update_open = true;
+                    let load_res = loop {
+                        tokio::select! {
+                            biased;
+                            res = &mut load_fut => break res,
+                            ev = update_rx.recv(), if update_open => {
+                                if ev.is_none() {
+                                    update_open = false;
+                                }
+                            }
+                        }
+                    };
+                    match load_res {
+                        Ok(loaded) => {
+                            while update_rx.try_recv().is_ok() {}
+                            loaded.session_id.unwrap_or(native_session_id)
+                        }
                         Err(err) => {
                             let _ = conn.shutdown().await;
                             return Err(map_driver_error(&err));

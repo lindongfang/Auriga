@@ -812,9 +812,12 @@ fn open_transcript_adapters(
     match transcript_res {
         Ok(ts) => {
             let ts_arc = Arc::new(ts);
-            let rec = Arc::new(HostSnapshotRecoveryAdapter::new(Arc::clone(&ts_arc)));
-            let reader = Arc::new(HostSnapshotReadAdapter::new(Arc::clone(&ts_arc)));
             let sink = Arc::new(HostSnapshotWriteAdapter::new(Arc::clone(&ts_arc)));
+            let rec = Arc::new(HostSnapshotRecoveryAdapter::with_write_barrier(
+                Arc::clone(&ts_arc),
+                Arc::clone(&sink),
+            ));
+            let reader = Arc::new(HostSnapshotReadAdapter::new(Arc::clone(&ts_arc)));
             (Some(ts_arc), rec, reader, sink)
         }
         Err(err) => {

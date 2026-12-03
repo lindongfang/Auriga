@@ -302,7 +302,7 @@ pub struct SqliteControlStore {
 }
 
 impl SqliteControlStore {
-    /// 以默认支持版本（`v3`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v4`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -2095,10 +2095,24 @@ mod tests {
         assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
 
         let backups_dir = dir.join("backups");
-        let bak_count = std::fs::read_dir(&backups_dir)
+        let entries: Vec<PathBuf> = std::fs::read_dir(&backups_dir)
             .unwrap_or_else(|e| panic!("{e}"))
-            .count();
-        assert_eq!(bak_count, 1);
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        let bak_conn = Connection::open_with_flags(&entries[0], OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let bak_ok: String = bak_conn
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(bak_ok, "ok");
+        drop(bak_conn);
+
+        assert!(matches!(
+            store.check_persistent_idempotency("cli-legacy", "req-legacy", "fp-legacy", 130, 60_000),
+            Ok(PersistentIdempotencyLookup::Replay(ref outcome)) if outcome.contains("ok")
+        ));
 
         let found = store
             .find_session_by_native_id("ws-1", "mock", "nat-legacy")
@@ -2137,6 +2151,10 @@ mod tests {
             .set_session_archived("s-legacy", true, 250)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(archived.archived);
+        assert!(matches!(
+            store.set_session_archived("missing-sess-sqlite", true, 250),
+            Err(ControlStoreError::NotFound(_))
+        ));
         assert_eq!(store.list_sessions(false).unwrap_or_default().len(), 2);
         assert_eq!(store.list_sessions(true).unwrap_or_default().len(), 3);
 
@@ -2214,6 +2232,69 @@ mod tests {
         );
     }
 
+    fn verify_cstr_007_rollback_and_newer_version(v3_template: &Path, sub_dir: &Path) {
+        std::fs::create_dir_all(sub_dir).unwrap_or_else(|e| panic!("{e}"));
+        // 1. 取 v3 副本注入部分 DDL 失败迁移，验证原子回滚保 v3 且不推进版本号：
+        let rollback_db = sub_dir.join("rollback_v3.db");
+        std::fs::copy(v3_template, &rollback_db).unwrap_or_else(|e| panic!("{e}"));
+        let bad_migrations = [
+            MigrationStep {
+                target_version: 2,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 3,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 4,
+                sql: "CREATE TABLE partial_ok(id INTEGER PRIMARY KEY); INVALID SQL SYNTAX HERE;",
+            },
+        ];
+        let fail_res = SqliteControlStore::open_with_migrations(
+            &rollback_db,
+            ControlStoreConfig::default(),
+            4,
+            &bad_migrations,
+        );
+        assert!(matches!(
+            fail_res,
+            Err(ControlStoreInitError::MigrationFailed { .. })
+        ));
+        let rb_conn = Connection::open_with_flags(&rollback_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let rb_ver: u32 = rb_conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rb_ver, 3);
+        let partial_cnt: i64 = rb_conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'partial_ok'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(partial_cnt, 0);
+        drop(rb_conn);
+
+        // 2. 高版本 (user_version = 99) 拒启前后原始字节级零改写：
+        let v99_db = sub_dir.join("newer_v99.db");
+        std::fs::copy(v3_template, &v99_db).unwrap_or_else(|e| panic!("{e}"));
+        {
+            let c = Connection::open(&v99_db).unwrap_or_else(|e| panic!("{e}"));
+            c.execute_batch("PRAGMA user_version = 99;")
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let raw_before = std::fs::read(&v99_db).unwrap_or_else(|e| panic!("{e}"));
+        let err99 = SqliteControlStore::open(&v99_db, ControlStoreConfig::default());
+        assert!(matches!(
+            err99,
+            Err(ControlStoreInitError::IncompatibleNewerSchema { .. })
+        ));
+        let raw_after = std::fs::read(&v99_db).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(raw_before, raw_after);
+    }
+
     #[test]
     fn cstr_007_sqlite_v3_to_v4_migration_and_new_ports_contract() {
         let dir = TempTestDir::new("cstr007");
@@ -2260,12 +2341,17 @@ mod tests {
                  );
                  INSERT INTO workspaces VALUES ('ws-1', 'D:/ws/1', 'WS 1', 100);
                  INSERT INTO sessions VALUES ('s-legacy', 'ws-1', 'mock', 'nat-legacy', 'Legacy', 0, 100, 100);
+                 INSERT INTO command_idempotency VALUES ('cli-legacy', 'req-legacy', 'fp-legacy', '{\"status\":\"ok\"}', 110);
                  INSERT INTO approval_audit (session_id, subagent_session_id, approval_id, decision, selected_option_id, source_channel, source_actor, decided_at_ms)
                  VALUES ('s-legacy', NULL, 'appr-legacy', 'selected', 'allow', 'local_owner_ipc', 'local:owner', 120);
                  PRAGMA user_version = 3;",
             )
             .unwrap_or_else(|e| panic!("{e}"));
         }
+
+        let v3_template = dir.0.join("v3_template.db");
+        std::fs::copy(&db_path, &v3_template).unwrap_or_else(|e| panic!("{e}"));
+        verify_cstr_007_rollback_and_newer_version(&v3_template, &dir.0.join("sub_checks"));
 
         let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));

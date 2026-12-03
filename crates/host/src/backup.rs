@@ -49,6 +49,9 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 pub struct BackupManifest {
     /// 封包格式版本号（当前为 `1`）。
     pub format_version: u32,
+    /// 生成封包的 Auriga 产品版本。
+    #[serde(default)]
+    pub product_version: String,
     /// 创建时间戳（Unix 毫秒）。
     pub created_at_ms: i64,
     /// 源宿主权威 `node_id`。
@@ -59,6 +62,9 @@ pub struct BackupManifest {
     pub control_schema_version: u32,
     /// 一致性 `control.db` 二进制载荷的小写十六进制 SHA-256 摘要。
     pub control_db_sha256: String,
+    /// 一致性 `control.db` 二进制载荷精确字节数。
+    #[serde(default)]
+    pub control_db_bytes: u64,
     /// 是否严格排除展示快照 `transcript.db`（必须为 `true`）。
     pub excludes_transcript_db: bool,
 }
@@ -329,10 +335,15 @@ fn validate_backup_output_path(data_dir: &Path, output_path: &Path) -> Result<()
     {
         return Err("备份输出路径不能覆盖运行期 control.db".to_owned());
     }
-    let out_str = output_path.to_string_lossy();
-    let blobs_prefix = data_dir.join("blobs");
-    if output_path.starts_with(&blobs_prefix)
-        || out_str.starts_with(&*blobs_prefix.to_string_lossy())
+    let canon_blobs =
+        std::fs::canonicalize(data_dir.join("blobs")).unwrap_or_else(|_| canon_data.join("blobs"));
+    let canon_out_full = output_path.file_name().map_or_else(
+        || canon_out_parent.clone(),
+        |name| canon_out_parent.join(name),
+    );
+    if canon_out_full == canon_blobs
+        || canon_out_full.starts_with(&canon_blobs)
+        || output_path.starts_with(data_dir.join("blobs"))
     {
         return Err("禁止将备份写入 blobs 存储目录".to_owned());
     }
@@ -459,11 +470,13 @@ pub fn create_online_backup(
 
     let manifest = BackupManifest {
         format_version: BACKUP_FORMAT_VERSION,
+        product_version: env!("CARGO_PKG_VERSION").to_owned(),
         created_at_ms: current_unix_ms(),
         node_id,
         identity_fingerprint,
         control_schema_version: meta.control_schema_version,
         control_db_sha256: meta.control_db_sha256,
+        control_db_bytes: meta.byte_len,
         excludes_transcript_db: true,
     };
     let byte_len = seal_backup_bundle(&exported_sqlite, output_path, &manifest)
@@ -524,11 +537,13 @@ pub fn create_offline_backup(
 
     let manifest = BackupManifest {
         format_version: BACKUP_FORMAT_VERSION,
+        product_version: env!("CARGO_PKG_VERSION").to_owned(),
         created_at_ms: current_unix_ms(),
         node_id,
         identity_fingerprint,
         control_schema_version: meta.control_schema_version,
         control_db_sha256: meta.control_db_sha256,
+        control_db_bytes: meta.byte_len,
         excludes_transcript_db: true,
     };
     let byte_len = seal_backup_bundle(&exported_sqlite, output_path, &manifest)?;
@@ -606,6 +621,12 @@ fn read_and_unpack_to_staging(
     if total_payload == 0 {
         return Err("备份 SQLite 载荷为空，已拒绝".to_owned());
     }
+    if manifest.control_db_bytes > 0 && total_payload != manifest.control_db_bytes {
+        return Err(format!(
+            "备份载荷字节长度与 Manifest 不匹配（期望 {}，实际 {}）",
+            manifest.control_db_bytes, total_payload
+        ));
+    }
 
     let digest = hasher.finalize();
     let mut actual_sha256 = String::with_capacity(64);
@@ -616,7 +637,13 @@ fn read_and_unpack_to_staging(
         return Err("备份封包 SHA-256 摘要校验失败：载荷可能已遭篡改或损坏".to_owned());
     }
 
-    validate_staged_sqlite_readonly(staging_sqlite_path)?;
+    let payload_ver = validate_staged_sqlite_readonly(staging_sqlite_path)?;
+    if payload_ver != manifest.control_schema_version {
+        return Err(format!(
+            "备份 Manifest 版本（v{}）与实际 SQLite 载荷版本（v{payload_ver}）不一致",
+            manifest.control_schema_version
+        ));
+    }
     Ok((manifest, total_payload))
 }
 
@@ -679,20 +706,32 @@ pub fn restore_backup(
     restore_backup_with_terminal(data_dir, input_path, is_terminal, &mut reader, &mut writer)
 }
 
-/// 可注入模拟交互终端流（供单元测试及端到端 `DAEM-011`）的隔离恢复入口。
-///
-/// # Errors
-///
-/// 非交互终端立即拒启、确认口令不精确为 `"RESTORE"`、目录被活跃宿主锁定或封包无效时拒绝并保留原库字节级零改写。
 fn prompt_restore_confirmation(
+    manifest: &BackupManifest,
+    mode: RestoreIdentityMode,
     reader: &mut dyn BufRead,
     writer: &mut dyn Write,
 ) -> Result<(), String> {
+    let fp_prefix: String = manifest.identity_fingerprint.chars().take(12).collect();
+    let mode_desc = match mode {
+        RestoreIdentityMode::SameMachinePreserved => {
+            "同机恢复（保留原 nodeId 与已配对设备 paired_devices）"
+        }
+        RestoreIdentityMode::CrossMachineRotated => {
+            "跨机/缺失锚点恢复（将重置生成全新 nodeId 并清空原 paired_devices）"
+        }
+    };
     writeln!(
         writer,
-        "警告：即将从备份恢复 Auriga 控制面数据库（control.db），此操作将覆盖当前会话索引与设备配对状态（展示快照 transcript.db 将保持不动）。"
+        "警告：即将从备份恢复 Auriga 控制面数据库（control.db），展示快照 transcript.db 将保持不动。"
     )
     .map_err(|err| redact_error(&format!("写入终端提示失败：{err}")))?;
+    writeln!(
+        writer,
+        "备份摘要：来源节点 nodeId={}, 指纹前缀={}, control.db v{}, 恢复模式={}",
+        manifest.node_id, fp_prefix, manifest.control_schema_version, mode_desc
+    )
+    .map_err(|err| redact_error(&format!("写入终端摘要失败：{err}")))?;
     write!(
         writer,
         "如确认执行恢复，请精确输入 {RESTORE_CONFIRM_PHRASE} 后回车: "
@@ -720,6 +759,20 @@ fn install_restored_control_db(
     new_anchor_to_install: Option<&NodeKeyAnchorFile>,
     now_ms: i64,
 ) -> Result<Option<PathBuf>, String> {
+    // 1. 先在目标挂载点就位并刷盘临时恢复库，确保磁盘空间充足后再触碰原有 control.db 与锚点。
+    let tmp_install = data_dir.join(format!("control.db.restore-tmp-{now_ms}"));
+    {
+        let mut src = File::open(clean_export_db)
+            .map_err(|err| redact_error(&format!("打开干净导出控制面库失败：{err}")))?;
+        let mut dst = File::create(&tmp_install)
+            .map_err(|err| redact_error(&format!("创建临时控制面数据库文件失败：{err}")))?;
+        std::io::copy(&mut src, &mut dst)
+            .map_err(|err| redact_error(&format!("写入临时控制面数据库文件失败：{err}")))?;
+        dst.sync_all()
+            .map_err(|err| redact_error(&format!("刷盘临时控制面数据库文件失败：{err}")))?;
+    }
+
+    // 2. 留存旧库副本并清除陈旧伴生文件。
     let target_ctrl_db = data_dir.join("control.db");
     let pre_restore_backup_path = if target_ctrl_db.exists() {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -745,18 +798,15 @@ fn install_restored_control_db(
         write_restricted_file(&data_dir.join(NODE_ANCHOR_FILE), &encoded)?;
     }
 
-    let tmp_install = data_dir.join(format!("control.db.restore-tmp-{now_ms}"));
-    std::fs::copy(clean_export_db, &tmp_install)
-        .map_err(|err| redact_error(&format!("写入新控制面数据库文件失败：{err}")))?;
     replace_file_atomically(&tmp_install, &target_ctrl_db)?;
     Ok(pre_restore_backup_path)
 }
 
-/// 使用给定终端输入输出流从 `.aurigabk` 恢复控制面数据库。
+/// 可注入模拟交互终端流（供单元测试及端到端 `DAEM-011`）的隔离恢复入口。
 ///
 /// # Errors
 ///
-/// 当非交互终端调用、输入封包不存在、目录被运行中宿主锁定、确认口令不匹配、封包校验/迁移失败或原子落盘异常时返回脱敏错误。
+/// 当非交互终端调用、输入封包不存在、目录被运行中宿主锁定、确认口令不匹配、封包校验/迁移失败或原子落盘异常时返回脱敏错误，且原库与锚点保持零改写。
 pub fn restore_backup_with_terminal(
     data_dir: &Path,
     input_path: &Path,
@@ -783,8 +833,7 @@ pub fn restore_backup_with_terminal(
                 .to_owned()
         })?;
 
-    prompt_restore_confirmation(reader, writer)?;
-
+    // 先在隔离区解包校验并确定同机/跨机身份模式，向终端回显真实摘要后才要求键入 RESTORE。
     let work = TempWorkspaceGuard::create(None, "restore")?;
     let staged_raw_db = work.path().join("staged_control.db");
     let (manifest, _) = read_and_unpack_to_staging(input_path, &staged_raw_db)?;
@@ -799,13 +848,24 @@ pub fn restore_backup_with_terminal(
     .map_err(|err| map_init_error("在隔离工作区打开并迁移备份库失败", &err))?;
 
     let existing_anchor = read_node_anchor_if_exists(data_dir)?;
-    let now_ms = current_unix_ms();
-
-    let (mode, effective_node_id, effective_fingerprint, new_anchor_to_install) =
-        if let Some(anchor) = existing_anchor
-            && !manifest.identity_fingerprint.trim().is_empty()
+    let is_same_machine = existing_anchor.as_ref().is_some_and(|anchor| {
+        !manifest.identity_fingerprint.trim().is_empty()
             && anchor.fingerprint == manifest.identity_fingerprint
-        {
+    });
+    let mode = if is_same_machine {
+        RestoreIdentityMode::SameMachinePreserved
+    } else {
+        RestoreIdentityMode::CrossMachineRotated
+    };
+
+    if let Err(err) = prompt_restore_confirmation(&manifest, mode, reader, writer) {
+        let _ = staged_store.shutdown();
+        return Err(err);
+    }
+
+    let now_ms = current_unix_ms();
+    let (effective_node_id, effective_fingerprint, new_anchor_to_install) =
+        if let Some(anchor) = existing_anchor.filter(|_| is_same_machine) {
             let node_id = if manifest.node_id.trim().is_empty() {
                 "auriga-local".to_owned()
             } else {
@@ -814,12 +874,7 @@ pub fn restore_backup_with_terminal(
             let id_rec = staged_store
                 .get_or_init_node_identity(&node_id, &anchor.fingerprint, now_ms)
                 .map_err(|err| redact_error(&format!("校验隔离恢复身份失败：{err}")))?;
-            (
-                RestoreIdentityMode::SameMachinePreserved,
-                id_rec.node_id,
-                id_rec.identity_fingerprint,
-                None,
-            )
+            (id_rec.node_id, id_rec.identity_fingerprint, None)
         } else {
             let suffix = generate_host_boot_id()
                 .map_err(|err| redact_error(&format!("生成新节点随机标识失败：{err}")))?;
@@ -837,7 +892,6 @@ pub fn restore_backup_with_terminal(
                     redact_error(&format!("跨机恢复旋转节点身份并清空配对设备失败：{err}"))
                 })?;
             (
-                RestoreIdentityMode::CrossMachineRotated,
                 rotated.node_id,
                 rotated.identity_fingerprint,
                 Some(new_anchor),
