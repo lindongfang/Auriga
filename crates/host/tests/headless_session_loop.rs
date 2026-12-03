@@ -22,7 +22,7 @@ use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::logging::{
     RotatingLogConfig, RotatingLogWriter, init_host_logging, redact_sensitive_text,
 };
-use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
@@ -1055,6 +1055,7 @@ fn daem_006_cold_start_and_stop_samples() {
     for round in 0..5 {
         let tmp = TempTestDir::new("daem006-daemon");
         let data = tmp.sub("data");
+        let endpoint = LocalOwnerEndpoint::for_data_dir(&data).expect("baseline IPC endpoint");
         let start = Instant::now();
         let mut daemon = BaselineDaemon(
             Command::new(&auri)
@@ -1068,15 +1069,14 @@ fn daem_006_cold_start_and_stop_samples() {
                 .spawn()
                 .expect("spawn foreground daemon"),
         );
-        while !Command::new(&auri)
-            .args(["status", "--data-dir"])
-            .arg(&data)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("status probe")
-            .success()
-        {
+        while !matches!(
+            execute_local_admin_rpc(
+                &endpoint,
+                CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+                Duration::from_millis(100),
+            ),
+            Ok(CommandResponse::HostStatus(_))
+        ) {
             assert!(
                 start.elapsed() < Duration::from_secs(3),
                 "startup probe timed out"
