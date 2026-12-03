@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -165,6 +166,75 @@ pub fn mock_harness_registry(mut env_overrides: BTreeMap<String, String>) -> Har
     cfg
 }
 
+fn live_os_process_ids() -> Result<Vec<u32>, String> {
+    #[cfg(windows)]
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance -ClassName Win32_Process -Property ProcessId -ErrorAction Stop | ForEach-Object { $_.ProcessId }",
+        ])
+        .output();
+    #[cfg(unix)]
+    let output = Command::new("ps")
+        .args(["-ax", "-o", "pid=", "-o", "stat="])
+        .output();
+
+    let output = output.map_err(|err| format!("启动系统进程枚举失败：{err}"))?;
+    if !output.status.success() {
+        return Err(format!("系统进程枚举失败：{}", output.status));
+    }
+    let stdout = std::str::from_utf8(&output.stdout).map_err(|_| "进程枚举输出编码无效")?;
+    let mut pids = Vec::new();
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let mut fields = line.split_ascii_whitespace();
+        let pid = fields
+            .next()
+            .and_then(|value| value.parse::<u32>().ok())
+            .ok_or("进程枚举输出缺少有效 PID")?;
+        #[cfg(unix)]
+        if fields
+            .next()
+            .ok_or("进程枚举输出缺少进程状态")?
+            .starts_with('Z')
+        {
+            continue;
+        }
+        pids.push(pid);
+    }
+    if pids.is_empty() {
+        return Err("系统进程枚举未返回任何存活进程".to_owned());
+    }
+    Ok(pids)
+}
+
+/// 观测结果与回收结果分别返回。关闭前保存受管树的 OS 进程身份，停机完成后检查实际存活状态。
+pub async fn observe_acp_and_shutdown<T>(
+    host: &HeadlessHost,
+    observation: impl Future<Output = T>,
+) -> (T, Result<usize, String>) {
+    let observation = observation.await;
+    let managed_pids = live_os_process_ids().map(|mut pids| {
+        pids.retain(|&pid| host.process_registry().is_pid_managed(pid));
+        pids
+    });
+    host.shutdown().await;
+    let live_after_shutdown = live_os_process_ids();
+    let cleanup = managed_pids.and_then(|managed| {
+        let live = live_after_shutdown?;
+        let surviving: Vec<_> = managed.iter().filter(|pid| live.contains(pid)).collect();
+        if !surviving.is_empty() {
+            return Err(format!("停机后仍有受管进程存活：{surviving:?}"));
+        }
+        if managed.len() < 2 {
+            return Err("停机前未观测到 ACP 适配器及其子进程".to_owned());
+        }
+        Ok(managed.len())
+    });
+    (observation, cleanup)
+}
+
 /// 仅测试编译的进程内协议客户端（支持本机 Owner 通道及预授权多客户端通道，经线缆编解码校验）。
 pub struct InProcessProtocolClient {
     tx: mpsc::Sender<ClientFrame>,
@@ -176,6 +246,13 @@ pub struct InProcessProtocolClient {
 impl InProcessProtocolClient {
     /// 经由 `HeadlessHost` 开启进程内通道并完成真实 `Hello(LocalWorkbench)` → `Welcome(LocalOwner)` 握手。
     pub async fn connect_local_owner(host: &HeadlessHost) -> Self {
+        tokio::time::timeout(Duration::from_secs(5), Self::try_connect_local_owner(host))
+            .await
+            .expect("welcome timeout")
+            .expect("LocalOwner handshake")
+    }
+
+    pub async fn try_connect_local_owner(host: &HeadlessHost) -> Result<Self, &'static str> {
         let (tx, rx) = host.open_in_process_channel();
         Self::handshake_channel(tx, rx, ClientKind::LocalWorkbench, AccessScope::LocalOwner).await
     }
@@ -188,50 +265,52 @@ impl InProcessProtocolClient {
         expected_scope: AccessScope,
     ) -> Self {
         let (tx, rx) = host.open_pre_authorized_channel(grant);
-        Self::handshake_channel(tx, rx, client_kind, expected_scope).await
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            Self::handshake_channel(tx, rx, client_kind, expected_scope),
+        )
+        .await
+        .expect("welcome timeout")
+        .expect("pre-authorized handshake")
     }
 
     async fn handshake_channel(
         tx: mpsc::Sender<ClientFrame>,
-        mut rx: mpsc::Receiver<ServerFrame>,
+        rx: mpsc::Receiver<ServerFrame>,
         client_kind: ClientKind,
         expected_scope: AccessScope,
-    ) -> Self {
-        let hello = ClientFrame::Hello {
-            hello: HelloFrame::current(client_kind),
-            device_assertion: None,
-        };
-        // 在内存投递前后校验真实长度前缀编解码契约。
-        let encoded = encode_frame_bytes(&hello).expect("encode ClientFrame::Hello");
-        let mut cursor = std::io::Cursor::new(encoded);
-        let decoded: ClientFrame = read_frame(&mut cursor).expect("decode ClientFrame::Hello");
-        tx.send(decoded).await.expect("send hello");
-
-        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-            .await
-            .expect("welcome timeout")
-            .expect("welcome frame");
-        let welcome_node_id = match frame {
-            ServerFrame::Welcome { welcome } => {
-                assert_eq!(welcome.granted_scope, expected_scope);
-                welcome.node_id
-            }
-            other => panic!("预期 Welcome，实际收到: {other:?}"),
-        };
-
-        Self {
+    ) -> Result<Self, &'static str> {
+        let mut client = Self {
             tx,
             rx,
             buffered: VecDeque::new(),
-            welcome_node_id,
+            welcome_node_id: String::new(),
+        };
+        client
+            .try_send_raw(ClientFrame::Hello {
+                hello: HelloFrame::current(client_kind),
+                device_assertion: None,
+            })
+            .await?;
+        match client.recv_frame().await {
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == expected_scope => {
+                client.welcome_node_id = welcome.node_id;
+                Ok(client)
+            }
+            _ => Err("握手未返回具有预期权限的 Welcome 帧"),
         }
     }
 
     pub async fn send_raw(&self, frame: ClientFrame) {
-        let encoded = encode_frame_bytes(&frame).expect("encode ClientFrame");
+        self.try_send_raw(frame).await.expect("send frame");
+    }
+
+    pub async fn try_send_raw(&self, frame: ClientFrame) -> Result<(), &'static str> {
+        // 在内存投递前后校验真实长度前缀编解码契约。
+        let encoded = encode_frame_bytes(&frame).map_err(|_| "ClientFrame 编码失败")?;
         let mut cursor = std::io::Cursor::new(encoded);
-        let decoded: ClientFrame = read_frame(&mut cursor).expect("decode ClientFrame");
-        self.tx.send(decoded).await.expect("send frame");
+        let decoded = read_frame(&mut cursor).map_err(|_| "ClientFrame 解码失败")?;
+        self.tx.send(decoded).await.map_err(|_| "发送通道已关闭")
     }
 
     pub async fn send_command_with_id(
@@ -361,13 +440,17 @@ impl InProcessProtocolClient {
     }
 
     pub async fn next_frame(&mut self, timeout: Duration) -> Option<ServerFrame> {
-        if let Some(frame) = self.buffered.pop_front() {
-            return Some(frame);
-        }
-        tokio::time::timeout(timeout, self.rx.recv())
+        tokio::time::timeout(timeout, self.recv_frame())
             .await
             .ok()
             .flatten()
+    }
+
+    pub async fn recv_frame(&mut self) -> Option<ServerFrame> {
+        if let Some(frame) = self.buffered.pop_front() {
+            return Some(frame);
+        }
+        self.rx.recv().await
     }
 }
 

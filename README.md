@@ -62,6 +62,18 @@ cargo run -p auriga-host --bin auri -- backup --help
 
 依赖准入原则、技术栈选型与许可证边界见 [技术选型与依赖合规](docs/dependencies.md)。
 
+### 真实 Codex ACP 验收
+
+Auriga 在连接时优先请求 ACP v2。外部 Harness 同时支持 v1 和 v2 时使用 v2，服务端选择 v1 时按 v1 交互，返回不支持的版本时拒绝连接。
+
+`DAEM-007` 是单独运行的真实模型验收。运行前确认 `AURIGA_CODEX_ACP_CMD` 指向已核对固定版本的 `codex-acp` 适配器绝对可执行路径。可用 `CODEX_PATH` 固定 Codex CLI 路径，再用该 CLI 的 `login status` 确认登录。参考组合为 `codex-acp` 2.13.0 和 Codex CLI 0.172.0。Windows 的 JavaScript 入口可由工作区外的原生启动器直接调用 `node.exe`。缺少已认证的 CLI、适配器或模型服务时，记录为 `not-run` 并注明原因。
+
+```sh
+cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_007_real_codex_acp_e2e
+```
+
+用例在临时数据、日志和工作区内经 `LocalOwner` 协议通道提交无工具提示，核对 ACP v2 协商、助手文本 `OK`、严格递增的事件序号、唯一 `end_turn` 及日志脱敏。无论观测成功、失败或超时，用例均等待宿主完成停机，再通过操作系统进程列表核对适配器及子进程已退出。日常三平台测试使用仓库内的确定性 ACP 子进程。
+
 ## 仓库导航
 
 | 位置 | 用途 |

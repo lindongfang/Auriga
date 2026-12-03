@@ -15,11 +15,12 @@ use auriga_contract::{
     TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::ports::control_store::{
-    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore, SessionRecord,
-    WorkspaceRecord,
+    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
+    ControlStoreError, SessionRecord, WorkspaceRecord,
 };
 use crate::ports::harness::{
     HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
@@ -47,6 +48,7 @@ const SESSION_ACTOR_MAILBOX_CAPACITY: usize = 64;
 
 /// 控制面同步存储桥接 `spawn_blocking` 的超时保护窗口。
 const STORE_BRIDGE_TIMEOUT: Duration = Duration::from_secs(5);
+const APPROVAL_AUDIT_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// 单个 `SessionActor` 向空闲卸载协调器汇报到期事件的有界通道容量。
 const IDLE_NOTICE_CHANNEL_CAPACITY: usize = 256;
@@ -632,6 +634,7 @@ struct PendingApproval {
     tool_name: String,
     options: Vec<HarnessPermissionOption>,
     responder: oneshot::Sender<HarnessPermissionDecision>,
+    response_committed: oneshot::Receiver<bool>,
     turn_index: u32,
 }
 
@@ -659,6 +662,8 @@ struct ActorContext {
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_approvals: BTreeMap<String, PendingApproval>,
     subagent_turns: HashMap<String, u32>,
+    approval_audit_finalizer: Option<JoinHandle<()>>,
+    stop_approval_audit: CancellationToken,
     next_run_seq: u64,
     turn_index: u32,
     prompt_seq: u64,
@@ -1002,8 +1007,11 @@ impl ActorContext {
         let Some(pending_ref) = self.pending_approvals.get(&approval_id) else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
+        if pending_ref.responder.is_closed() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
 
-        let (audit_decision, selected_option_id, harness_decision, card_status) = match decision {
+        let (selected_option_id, harness_decision, card_status) = match decision {
             PermissionDecisionInput::Selected { option_id } => {
                 let Some(matched) = pending_ref
                     .options
@@ -1014,7 +1022,6 @@ impl ActorContext {
                     return Err(ContractErrorCategory::InvalidRequest);
                 };
                 (
-                    ApprovalAuditDecision::Selected,
                     Some(matched.option_id.clone()),
                     HarnessPermissionDecision::Selected {
                         option_id_raw_json: matched.option_id_raw_json.clone(),
@@ -1023,43 +1030,52 @@ impl ActorContext {
                 )
             }
             PermissionDecisionInput::Cancelled => (
-                ApprovalAuditDecision::Cancelled,
                 None,
                 HarnessPermissionDecision::Cancelled,
                 ApprovalCardStatus::Cancelled,
             ),
         };
 
-        // 严格维持“先审计落库、后回送 Harness”不变量；写失败时不消费待决审批。
+        if self
+            .approval_audit_finalizer
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+
+        // 回送之前持久化来源和拟议裁决。只有驱动回执才能确定最终审计结果。
         let audit_record = ApprovalAuditRecord {
             session_id: self.session_id.clone(),
             subagent_session_id: pending_ref.subagent_session_id.clone(),
             approval_id: approval_id.clone(),
-            decision: audit_decision,
+            decision: ApprovalAuditDecision::Prepared,
             selected_option_id: selected_option_id.clone(),
             source_channel,
             source_actor,
             decided_at_ms: current_unix_ms(),
         };
-        let store = Arc::clone(&self.control_store);
-        let bridge = tokio::task::spawn_blocking(move || store.record_approval_audit(audit_record));
-        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|err| ContractErrorCategory::from(&err))?;
+        self.prepare_approval_audit(audit_record).await?;
 
         let Some(pending) = self.pending_approvals.remove(&approval_id) else {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
-        let _ = pending.responder.send(harness_decision);
+        let delivered = pending.responder.send(harness_decision).is_ok()
+            && pending.response_committed.await.unwrap_or(false);
+        let (status, selected_option_id) = if delivered {
+            (card_status, selected_option_id)
+        } else {
+            (ApprovalCardStatus::Cancelled, None)
+        };
+        self.finalize_approval_audit(approval_id.clone(), delivered)
+            .await;
 
         let item_key = format!("approval:{}", pending.approval_id);
         let card = ApprovalCardPayload {
             approval_id: pending.approval_id.clone(),
             tool_call_id: pending.tool_call_id,
             tool_name: pending.tool_name,
-            status: card_status,
+            status,
             selected_option_id,
             options: to_wire_options(&pending.options),
             subagent_session_id: pending.subagent_session_id.clone(),
@@ -1080,6 +1096,9 @@ impl ActorContext {
         );
         self.sync_live_state_and_bump_watch();
         self.touch_activity();
+        if !delivered {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
 
         Ok(ApprovalDecidedResult {
             session_id: self.session_id.clone(),
@@ -1114,6 +1133,60 @@ impl ActorContext {
             },
             DeltaMergeMode::Replace,
         );
+    }
+
+    async fn prepare_approval_audit(
+        &self,
+        record: ApprovalAuditRecord,
+    ) -> Result<(), ContractErrorCategory> {
+        let store = Arc::clone(&self.control_store);
+        let bridge = tokio::task::spawn_blocking(move || store.record_approval_audit(record));
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))
+    }
+
+    async fn finalize_approval_audit(&mut self, approval_id: String, committed: bool) {
+        if let Some(completed) = self.approval_audit_finalizer.take() {
+            let _ = completed.await;
+        }
+        let store = Arc::clone(&self.control_store);
+        let target = Arc::new((self.session_id.clone(), approval_id));
+        let stop = self.stop_approval_audit.clone();
+        let (first_attempt, attempted) = oneshot::channel();
+        self.approval_audit_finalizer = Some(tokio::spawn(async move {
+            let mut first_attempt = Some(first_attempt);
+            loop {
+                let store = Arc::clone(&store);
+                let target = Arc::clone(&target);
+                let result = tokio::task::spawn_blocking(move || {
+                    store.finalize_approval_audit(&target.0, &target.1, committed)
+                })
+                .await;
+                let retry = matches!(result, Ok(Err(ControlStoreError::Unavailable(_))));
+                if let Some(attempt) = first_attempt.take() {
+                    let _ = attempt.send(retry);
+                }
+                if !retry {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => break,
+                    () = tokio::time::sleep(APPROVAL_AUDIT_RETRY_DELAY) => {}
+                }
+            }
+        }));
+        // 常规路径在返回前定案。暂时不可写时，重试仅触及审计行。
+        if matches!(
+            tokio::time::timeout(STORE_BRIDGE_TIMEOUT, attempted).await,
+            Ok(Ok(false))
+        ) && let Some(completed) = self.approval_audit_finalizer.take()
+        {
+            let _ = completed.await;
+        }
     }
 
     fn fail_close_pending_approvals(&mut self) {
@@ -1201,6 +1274,12 @@ impl ActorContext {
             HarnessStreamEvent::PermissionRequested(req) => {
                 self.handle_permission_requested(req);
             }
+            HarnessStreamEvent::PermissionCancelled { approval_id } => {
+                if let Some(pending) = self.pending_approvals.remove(&approval_id) {
+                    self.fail_close_single_pending(pending);
+                    self.sync_live_state_and_bump_watch();
+                }
+            }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
                 self.fail_close_pending_approvals();
                 let turn_index = self.turn_index;
@@ -1245,6 +1324,7 @@ impl ActorContext {
                 self.harness = None;
                 self.harness_events = None;
                 self.sync_live_state_and_bump_watch();
+                self.turn_index = self.turn_index.saturating_add(1);
             }
         }
         self.touch_activity();
@@ -1413,6 +1493,7 @@ impl ActorContext {
                 tool_name: req.tool_name,
                 options: req.options,
                 responder: req.responder,
+                response_committed: req.response_committed,
                 turn_index,
             },
         );
@@ -1483,8 +1564,12 @@ impl ActorContext {
     async fn handle_shutdown(&mut self) {
         self.queued_prompts.clear();
         self.fail_close_pending_approvals();
+        self.stop_approval_audit.cancel();
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
+        }
+        if let Some(task) = self.approval_audit_finalizer.take() {
+            let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, task).await;
         }
         self.harness_events = None;
         self.active_run_id = None;
@@ -1613,6 +1698,7 @@ async fn run_session_actor(
                     ctx.handle_harness_event(event).await;
                 } else {
                     ctx.harness_events = None;
+                    ctx.harness = None;
                     ctx.fail_close_pending_approvals();
                     if ctx.active_run_id.is_some() {
                         ctx.handle_harness_event(HarnessStreamEvent::Failed {
@@ -2420,6 +2506,8 @@ impl SessionHub {
             queued_prompts: VecDeque::new(),
             pending_approvals: BTreeMap::new(),
             subagent_turns: HashMap::new(),
+            approval_audit_finalizer: None,
+            stop_approval_audit: CancellationToken::new(),
             next_run_seq: u64::from(resumed_next_turn),
             turn_index: resumed_next_turn,
             prompt_seq: u64::from(resumed_next_turn),

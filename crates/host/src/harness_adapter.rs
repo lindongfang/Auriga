@@ -20,7 +20,8 @@ use auriga_control_plane::ports::harness::{
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
-    AcpUpdateEvent, PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams,
+    AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, MAX_ACP_LINE_BYTES,
+    PermissionCallback, PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams,
     SessionListParams, SessionLoadParams, SessionNewParams, SessionPromptParams,
     SessionResumeParams, connect_acp,
 };
@@ -29,7 +30,9 @@ use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::logging::redact_sensitive_text;
 
@@ -212,13 +215,62 @@ impl HostHarnessAdapter {
         &self,
         spec: &HarnessLaunchSpec,
         events_tx: mpsc::Sender<HarnessStreamEvent>,
-        root_native_id: Arc<OnceLock<String>>,
+        native_root: Arc<OnceLock<NativeSessionRoute>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let mut cfg = self.build_base_launch_config(spec)?;
-        cfg.permission_handler = Some(Arc::new(move |req: AcpPermissionRequest| {
-            let tx = events_tx.clone();
-            let root_slot = Arc::clone(&root_native_id);
-            Box::pin(async move { forward_permission_request(req, tx, &root_slot).await })
+        let allow_subagents = spec.harness_id != "codex";
+        let established_root = Arc::clone(&native_root);
+        cfg.session_established_observer = Some(Arc::new(move |id, _generation| {
+            established_root
+                .get_or_init(|| NativeSessionRoute::new(id.to_owned(), allow_subagents));
+        }));
+        let update_root = native_root.clone();
+        cfg.update_observer = Some(Arc::new(move |event| {
+            if let Some(root) = update_root.get() {
+                root.observe_delegation(event);
+            }
+        }));
+        let root_events = events_tx.clone();
+        let root_callback: PermissionCallback = Arc::new(move |req| {
+            let events_tx = root_events.clone();
+            Box::pin(async move { forward_permission_request(req, events_tx, None).await })
+        });
+        let child_root = Arc::clone(&native_root);
+        let publication_timeout = self.request_timeout;
+        let child_callback: PermissionCallback = Arc::new(move |req| {
+            let events_tx = events_tx.clone();
+            let child_root = Arc::clone(&child_root);
+            Box::pin(async move {
+                let Some(mut published) = child_root
+                    .get()
+                    .and_then(|root| root.subagent_publication(&req.params.session_id))
+                else {
+                    return cancelled_permission();
+                };
+                // The driver also cancels this wait on peer cancellation or connection shutdown.
+                if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+                    .await
+                    .is_ok_and(|result| result.is_ok())
+                {
+                    return cancelled_permission();
+                }
+                let subagent_session_id = req.params.session_id.clone();
+                forward_permission_request(req, events_tx, Some(subagent_session_id)).await
+            })
+        });
+        cfg.permission_router = Some(Arc::new(move |req| {
+            let session_id = &req.session_id;
+            if session_id.trim().is_empty() {
+                return None;
+            }
+            let root = native_root.get()?;
+            if root.id == *session_id {
+                Some(Arc::clone(&root_callback))
+            } else if root.owns_subagent(session_id) {
+                Some(Arc::clone(&child_callback))
+            } else {
+                None
+            }
         }));
         Ok(cfg)
     }
@@ -240,6 +292,60 @@ impl HostHarnessAdapter {
     }
 }
 
+type SubagentPublications = Arc<RwLock<BTreeMap<String, watch::Sender<bool>>>>;
+
+#[derive(Clone)]
+struct NativeSessionRoute {
+    id: String,
+    subagents: Option<SubagentPublications>,
+}
+
+impl NativeSessionRoute {
+    fn new(id: String, allow_subagents: bool) -> Self {
+        let subagents = allow_subagents.then(|| Arc::new(RwLock::new(BTreeMap::new())));
+        Self { id, subagents }
+    }
+
+    fn owns_subagent(&self, id: &str) -> bool {
+        self.subagents
+            .as_ref()
+            .is_some_and(|ids| ids.read().is_ok_and(|ids| ids.contains_key(id)))
+    }
+
+    fn subagent_publication(&self, id: &str) -> Option<watch::Receiver<bool>> {
+        let ids = self.subagents.as_ref()?.read().ok()?;
+        ids.get(id).map(watch::Sender::subscribe)
+    }
+
+    fn accepts_delegation(&self, source: &str, parent: &str) -> bool {
+        (source == self.id || source == parent) && (parent == self.id || self.owns_subagent(parent))
+    }
+
+    fn observe_delegation(&self, event: &AcpUpdateEvent) {
+        let Some(ids) = &self.subagents else { return };
+        let Ok(update) = serde_json::from_str::<Value>(event.update.get()) else {
+            return;
+        };
+        if update.get("sessionUpdate").and_then(Value::as_str) != Some("subagent_delegated") {
+            return;
+        }
+        let Some(child) = subagent_id(&update) else {
+            return;
+        };
+        let parent = delegation_parent(&update, &event.session_id);
+        if self.accepts_child(&event.session_id, parent, child)
+            && let Ok(mut ids) = ids.write()
+        {
+            ids.entry(child.to_owned())
+                .or_insert_with(|| watch::Sender::new(false));
+        }
+    }
+
+    fn accepts_child(&self, source: &str, parent: &str, child: &str) -> bool {
+        child != self.id && child != parent && self.accepts_delegation(source, parent)
+    }
+}
+
 impl HarnessPort for HostHarnessAdapter {
     fn connection_health(
         &self,
@@ -254,16 +360,16 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let root_native_id = Arc::new(OnceLock::new());
-        let cfg_res =
-            self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&root_native_id));
+        let native_root = Arc::new(OnceLock::new());
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
             let cfg = cfg_res?;
+            let request_timeout = cfg.request_timeout;
             let (conn, update_rx) = connect_acp(registry, cfg)
                 .await
                 .map_err(|err| map_driver_error(&err))?;
             let conn = Arc::new(conn);
-            let created = match conn
+            if let Err(err) = conn
                 .session_new(&SessionNewParams {
                     cwd: spec.workspace_path,
                     mcp_servers: None,
@@ -271,20 +377,18 @@ impl HarnessPort for HostHarnessAdapter {
                 })
                 .await
             {
-                Ok(c) => c,
-                Err(err) => {
-                    let _ = conn.shutdown().await;
-                    return Err(map_driver_error(&err));
-                }
-            };
-            let _ = root_native_id.set(created.session_id.clone());
+                close_connection(&conn).await;
+                return Err(map_driver_error(&err));
+            }
+            let route = established_route(&conn, &native_root).await?;
             Ok(wrap_opened_session(
                 conn,
-                created.session_id,
-                root_native_id,
+                route,
                 update_rx,
                 events_tx,
                 events_rx,
+                request_timeout,
+                InitialActivity::default(),
             ))
         })
     }
@@ -296,68 +400,54 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let root_native_id = Arc::new(OnceLock::new());
-        let cfg_res =
-            self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&root_native_id));
+        let native_root = Arc::new(OnceLock::new());
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
             let cfg = cfg_res?;
+            let request_timeout = cfg.request_timeout;
             let (conn, mut update_rx) = connect_acp(registry, cfg)
                 .await
                 .map_err(|err| map_driver_error(&err))?;
             let conn = Arc::new(conn);
-            let resume_res = conn
-                .session_resume(&SessionResumeParams {
-                    session_id: native_session_id.clone(),
-                    cwd: spec.workspace_path.clone(),
-                    extra: BTreeMap::new(),
-                })
-                .await;
-            let resolved_id = match resume_res {
-                Ok(resumed) => resumed.session_id.unwrap_or(native_session_id),
-                Err(AcpDriverError::CapabilityUnsupported { .. }) => {
-                    // 回退 session/load 时边请求边消费历史重放更新，防止写满 256 槽通道阻塞 stdout 读线程导致死锁。
-                    let load_params = SessionLoadParams {
+            let restore = async {
+                let resumed = conn
+                    .session_resume(&SessionResumeParams {
                         session_id: native_session_id.clone(),
-                        cwd: spec.workspace_path,
+                        cwd: spec.workspace_path.clone(),
                         extra: BTreeMap::new(),
-                    };
-                    let mut load_fut = std::pin::pin!(conn.session_load(&load_params));
-                    let mut update_open = true;
-                    let load_res = loop {
-                        tokio::select! {
-                            biased;
-                            res = &mut load_fut => break res,
-                            ev = update_rx.recv(), if update_open => {
-                                if ev.is_none() {
-                                    update_open = false;
-                                }
-                            }
-                        }
-                    };
-                    match load_res {
-                        Ok(loaded) => {
-                            while update_rx.try_recv().is_ok() {}
-                            loaded.session_id.unwrap_or(native_session_id)
-                        }
-                        Err(err) => {
-                            let _ = conn.shutdown().await;
-                            return Err(map_driver_error(&err));
-                        }
+                    })
+                    .await;
+                match resumed {
+                    Err(AcpDriverError::CapabilityUnsupported { .. }) => {
+                        conn.session_load(&SessionLoadParams {
+                            session_id: native_session_id.clone(),
+                            cwd: spec.workspace_path,
+                            extra: BTreeMap::new(),
+                        })
+                        .await
                     }
+                    result => result,
                 }
+            };
+            let restored =
+                drain_restore_updates(&conn, &native_session_id, &mut update_rx, restore).await;
+            let mut activity = match restored {
+                Ok(activity) => activity,
                 Err(err) => {
-                    let _ = conn.shutdown().await;
+                    close_connection(&conn).await;
                     return Err(map_driver_error(&err));
                 }
             };
-            let _ = root_native_id.set(resolved_id.clone());
+            let route = established_route(&conn, &native_root).await?;
+            activity.foreground_active &= route.id == native_session_id;
             Ok(wrap_opened_session(
                 conn,
-                resolved_id,
-                root_native_id,
+                route,
                 update_rx,
                 events_tx,
                 events_rx,
+                request_timeout,
+                activity,
             ))
         })
     }
@@ -381,7 +471,7 @@ impl HarnessPort for HostHarnessAdapter {
                     extra: BTreeMap::new(),
                 })
                 .await;
-            let _ = conn.shutdown().await;
+            close_connection(&conn).await;
             let listed = rpc_res.map_err(|err| map_driver_error(&err))?;
             let sessions = listed
                 .sessions
@@ -444,7 +534,7 @@ impl HarnessPort for HostHarnessAdapter {
                     entries.push(entry);
                 }
             }
-            let _ = conn.shutdown().await;
+            close_connection(&conn).await;
             let _ = load_res.map_err(|err| map_driver_error(&err))?;
             Ok(entries)
         })
@@ -468,34 +558,143 @@ impl HarnessPort for HostHarnessAdapter {
                     extra: BTreeMap::new(),
                 })
                 .await;
-            let _ = conn.shutdown().await;
+            close_connection(&conn).await;
             let deleted = rpc_res.map_err(|err| map_driver_error(&err))?;
             Ok(deleted.deleted.unwrap_or(true))
         })
     }
 }
 
+async fn established_route(
+    conn: &AcpConnection,
+    native_root: &OnceLock<NativeSessionRoute>,
+) -> Result<NativeSessionRoute, ContractErrorCategory> {
+    if let Some(route) = native_root.get() {
+        return Ok(route.clone());
+    }
+    close_connection(conn).await;
+    Err(ContractErrorCategory::InternalUnavailable)
+}
+
+#[derive(Default)]
+struct InitialActivity {
+    foreground_active: bool,
+    first_live_update: Option<AcpUpdateEvent>,
+}
+
+// 原生重放用于恢复 Harness 上下文，界面历史已由 Auriga 展示快照承接。
+async fn drain_restore_updates<T>(
+    conn: &AcpConnection,
+    native_session_id: &str,
+    updates: &mut mpsc::Receiver<AcpUpdateEvent>,
+    restore: impl Future<Output = Result<T, AcpDriverError>>,
+) -> Result<InitialActivity, AcpDriverError> {
+    tokio::pin!(restore);
+    let is_v2 = conn.protocol_generation() == AcpProtocolGeneration::V2;
+    let mut activity = InitialActivity::default();
+    let mut drain_replay = |event: AcpUpdateEvent| {
+        if event.after_session_established {
+            activity.first_live_update = Some(event);
+            return false;
+        }
+        if is_v2
+            && event.session_id == native_session_id
+            && let Ok(update) = serde_json::from_str::<Value>(event.update.get())
+            && update.get("sessionUpdate").and_then(Value::as_str) == Some("state_update")
+        {
+            match update.get("state").and_then(Value::as_str) {
+                Some("running" | "requires_action") => activity.foreground_active = true,
+                Some("idle") => activity.foreground_active = false,
+                _ => {}
+            }
+        }
+        true
+    };
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut restore => {
+                result?;
+                while let Ok(event) = updates.try_recv() {
+                    if !drain_replay(event) {
+                        break;
+                    }
+                }
+                break;
+            }
+            event = updates.recv() => {
+                let event = event.ok_or_else(|| conn.transport_error())?;
+                if !drain_replay(event) {
+                    (&mut restore).await?;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(activity)
+}
+
+async fn close_connection(conn: &AcpConnection) -> bool {
+    if conn.shutdown().await.is_err() {
+        tracing::warn!("acp_shutdown_failed");
+        return false;
+    }
+    true
+}
+
 fn wrap_opened_session(
     conn: Arc<AcpConnection>,
-    native_session_id: String,
-    root_native_id: Arc<OnceLock<String>>,
+    route: NativeSessionRoute,
     update_rx: mpsc::Receiver<AcpUpdateEvent>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
+    request_timeout: Duration,
+    activity: InitialActivity,
 ) -> OpenedHarnessSession {
-    let (prompt_tx, prompt_rx) = mpsc::channel::<(String, oneshot::Sender<()>)>(16);
-    tokio::spawn(run_session_pump(
-        Arc::clone(&conn),
-        native_session_id.clone(),
-        root_native_id,
+    let requested_version = AcpProtocolGeneration::preferred_highest().as_u32();
+    let selected_version = conn.protocol_generation().as_u32();
+    tracing::debug!(requested_version, selected_version, "acp_negotiated");
+    let (prompt_tx, prompt_rx) = mpsc::channel(16);
+    let submission = Arc::new(Mutex::new(PromptSubmission::Ready));
+    let native_session_id = route.id.clone();
+    let pump = AcpSessionPump {
+        conn: Arc::clone(&conn),
+        route,
         update_rx,
-        prompt_rx,
-        events_tx,
-    ));
+        events_tx: events_tx.clone(),
+        request_timeout,
+        submission: Arc::clone(&submission),
+        seq_counter: 0,
+        foreground_active: activity.foreground_active,
+    };
+    let stop = CancellationToken::new();
+    let pump_stop = stop.clone();
+    let pump_conn = Arc::clone(&conn);
+    let pump_task = tokio::spawn(async move {
+        let result = tokio::select! {
+            () = pump_stop.cancelled() => Ok(()),
+            result = pump.run(prompt_rx, activity.first_live_update) => result,
+        };
+        let closed = close_connection(&pump_conn).await;
+        if let Err(failure) = result {
+            let failed = HarnessStreamEvent::Failed {
+                category: failure.category,
+                message: failure.message,
+            };
+            tokio::select! {
+                () = pump_stop.cancelled() => {},
+                _ = events_tx.send(failed) => {},
+            }
+        }
+        closed
+    });
     let handle: Arc<dyn HarnessSessionHandle> = Arc::new(AcpHarnessSessionHandle {
         conn,
         native_session_id: native_session_id.clone(),
-        prompt_tx: Mutex::new(Some(prompt_tx)),
+        prompt_tx,
+        submission,
+        stop,
+        pump_task: Mutex::new(Some(pump_task)),
     });
     OpenedHarnessSession {
         native_session_id: Some(native_session_id),
@@ -504,12 +703,29 @@ fn wrap_opened_session(
     }
 }
 
-type PromptRequestTx = mpsc::Sender<(String, oneshot::Sender<()>)>;
+type PromptRequest = (String, oneshot::Sender<Result<(), ContractErrorCategory>>);
+
+#[derive(Default, PartialEq, Eq)]
+enum PromptSubmission {
+    #[default]
+    Ready,
+    Deferred,
+    Cancelled,
+}
 
 struct AcpHarnessSessionHandle {
     conn: Arc<AcpConnection>,
     native_session_id: String,
-    prompt_tx: Mutex<Option<PromptRequestTx>>,
+    prompt_tx: mpsc::Sender<PromptRequest>,
+    submission: Arc<Mutex<PromptSubmission>>,
+    stop: CancellationToken,
+    pump_task: Mutex<Option<JoinHandle<bool>>>,
+}
+
+impl Drop for AcpHarnessSessionHandle {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
 }
 
 impl HarnessSessionHandle for AcpHarnessSessionHandle {
@@ -518,157 +734,530 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
         text: &str,
         _attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        let sender = self.prompt_tx.lock().ok().and_then(|g| g.clone());
         let text = text.to_owned();
         Box::pin(async move {
-            let Some(tx) = sender else {
-                return Err(ContractErrorCategory::InternalUnavailable);
-            };
             let (ack_tx, ack_rx) = oneshot::channel();
-            tx.send((text, ack_tx))
+            self.prompt_tx
+                .send((text, ack_tx))
                 .await
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
             ack_rx
                 .await
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
         })
     }
 
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        let conn = Arc::clone(&self.conn);
-        let session_id = self.native_session_id.clone();
         Box::pin(async move {
-            conn.session_cancel(&SessionCancelParams {
-                session_id,
-                extra: BTreeMap::new(),
-            })
-            .map_err(|err| map_driver_error(&err))
+            let mut submission = self
+                .submission
+                .lock()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            self.conn
+                .session_cancel(&SessionCancelParams {
+                    session_id: self.native_session_id.clone(),
+                    extra: BTreeMap::new(),
+                })
+                .map_err(|err| map_driver_error(&err))?;
+            if *submission == PromptSubmission::Deferred {
+                *submission = PromptSubmission::Cancelled;
+            }
+            Ok(())
         })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        if let Ok(mut guard) = self.prompt_tx.lock() {
-            guard.take();
-        }
-        let conn = Arc::clone(&self.conn);
+        self.stop.cancel();
+        let task = self
+            .pump_task
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
         Box::pin(async move {
-            let _ = conn.shutdown().await;
+            if let Some(task) = task
+                && !matches!(task.await, Ok(true))
+            {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
             Ok(())
         })
     }
 }
 
-async fn run_session_pump(
+struct AcpSessionPump {
     conn: Arc<AcpConnection>,
-    native_session_id: String,
-    root_native_id: Arc<OnceLock<String>>,
-    mut update_rx: mpsc::Receiver<AcpUpdateEvent>,
-    mut prompt_rx: mpsc::Receiver<(String, oneshot::Sender<()>)>,
+    route: NativeSessionRoute,
+    update_rx: mpsc::Receiver<AcpUpdateEvent>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
-) {
-    let mut seq_counter: u64 = 0;
+    request_timeout: Duration,
+    submission: Arc<Mutex<PromptSubmission>>,
+    seq_counter: u64,
+    foreground_active: bool,
+}
 
-    loop {
-        tokio::select! {
-            maybe_prompt = prompt_rx.recv() => {
-                let Some((text, ack)) = maybe_prompt else {
-                    break;
-                };
-                let _ = ack.send(());
-                let block_json = serde_json::json!({ "type": "text", "text": text }).to_string();
-                let Ok(raw_block) = RawValue::from_string(block_json) else {
-                    let _ = events_tx.send(HarnessStreamEvent::Failed {
-                        category: ContractErrorCategory::InvalidRequest,
-                        message: "提示词序列化失败".to_owned(),
-                    }).await;
-                    continue;
-                };
-                let params = SessionPromptParams {
-                    session_id: native_session_id.clone(),
-                    prompt: vec![raw_block],
-                    extra: BTreeMap::new(),
-                };
-                let rpc_conn = Arc::clone(&conn);
-                let (done_tx, mut done_rx) = oneshot::channel();
-                tokio::spawn(async move {
-                    let res = rpc_conn.session_prompt(&params).await;
-                    let _ = done_tx.send(res);
-                });
+struct PumpFailure {
+    category: ContractErrorCategory,
+    message: String,
+}
 
-                // 串行消费本轮期间到达的全部更新；收到 RPC 完成信号后立即先非阻塞排空 update_rx，再发 TurnFinished。
-                loop {
-                    tokio::select! {
-                        biased;
-                        maybe_u = update_rx.recv() => {
-                            if let Some(u) = maybe_u {
-                                emit_update_event(&u, &root_native_id, &mut seq_counter, &events_tx).await;
-                            } else {
-                                break;
-                            }
-                        }
-                        res = &mut done_rx => {
-                            while let Ok(u) = update_rx.try_recv() {
-                                emit_update_event(&u, &root_native_id, &mut seq_counter, &events_tx).await;
-                            }
-                            match res {
-                                Ok(Ok(outcome)) => {
-                                    let _ = events_tx.send(HarnessStreamEvent::TurnFinished {
-                                        stop_reason: outcome.stop_reason,
-                                    }).await;
-                                }
-                                Ok(Err(err)) => {
-                                    let _ = events_tx.send(HarnessStreamEvent::Failed {
-                                        category: map_driver_error(&err),
-                                        message: redact_sensitive_text(&format!("{err}")),
-                                    }).await;
-                                }
-                                Err(_) => {
-                                    let _ = events_tx.send(HarnessStreamEvent::Failed {
-                                        category: ContractErrorCategory::InternalUnavailable,
-                                        message: "Harness 提示词任务异常中断".to_owned(),
-                                    }).await;
-                                }
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-            maybe_u = update_rx.recv() => {
-                if let Some(u) = maybe_u {
-                    emit_update_event(&u, &root_native_id, &mut seq_counter, &events_tx).await;
-                } else {
-                    break;
-                }
-            }
+impl From<AcpDriverError> for PumpFailure {
+    fn from(err: AcpDriverError) -> Self {
+        Self {
+            category: map_driver_error(&err),
+            message: redact_sensitive_text(&err.to_string()),
         }
     }
 }
 
-async fn emit_update_event(
-    event: &AcpUpdateEvent,
-    root_native_id: &OnceLock<String>,
-    seq_counter: &mut u64,
-    events_tx: &mpsc::Sender<HarnessStreamEvent>,
-) {
-    if let Some(mapped) =
-        translate_acp_update(event, root_native_id.get().map(String::as_str), seq_counter)
-    {
-        let _ = events_tx.send(mapped).await;
+#[derive(Default)]
+struct V2Turn {
+    inserted_id: Option<String>,
+    message_stops: BTreeMap<String, Option<&'static str>>,
+    unconfirmed_message_bytes: usize,
+    cancelled_before_insertion: bool,
+}
+
+const MAX_UNCONFIRMED_ACP_MESSAGES: usize = 256;
+
+impl V2Turn {
+    fn record_message(&mut self, update: &Value) -> Result<(), AcpDriverError> {
+        let id = update
+            .get("messageId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or(AcpDriverError::InvalidPayload {
+                context: "ACP v2 用户消息缺少标识",
+            })?;
+        if self
+            .inserted_id
+            .as_deref()
+            .is_some_and(|inserted| inserted != id)
+            || self.message_stops.contains_key(id)
+        {
+            return Ok(());
+        }
+        if self.message_stops.len() == MAX_UNCONFIRMED_ACP_MESSAGES
+            || self.unconfirmed_message_bytes.saturating_add(id.len()) > MAX_ACP_LINE_BYTES
+        {
+            return Err(AcpDriverError::InvalidPayload {
+                context: "ACP v2 提示词关联窗口超过上限",
+            });
+        }
+        self.unconfirmed_message_bytes += id.len();
+        self.message_stops.insert(id.to_owned(), None);
+        Ok(())
+    }
+
+    fn finish_activity(&mut self, stop_reason: &'static str) {
+        for stop in self.message_stops.values_mut() {
+            if stop.is_none() {
+                *stop = Some(stop_reason);
+            }
+        }
+    }
+
+    fn terminal(&self, active: bool) -> Option<&'static str> {
+        if self.cancelled_before_insertion && !active {
+            return Some("cancelled");
+        }
+        self.message_stops
+            .get(self.inserted_id.as_deref()?)
+            .copied()
+            .flatten()
     }
 }
 
-fn non_empty_trimmed(val: Option<&Value>) -> Option<String> {
+impl AcpSessionPump {
+    async fn run(
+        mut self,
+        mut prompts: mpsc::Receiver<PromptRequest>,
+        first_live_update: Option<AcpUpdateEvent>,
+    ) -> Result<(), PumpFailure> {
+        let events_tx = self.events_tx.clone();
+        let mut pending = match first_live_update {
+            Some(update) => self.map_update(&update, None)?,
+            None => None,
+        };
+        loop {
+            tokio::select! {
+                update = self.update_rx.recv(), if pending.is_none() => {
+                    let update = update.ok_or_else(|| self.conn.transport_error())?;
+                    pending = self.map_update(&update, None)?;
+                }
+                permit = events_tx.reserve(), if pending.is_some() => {
+                    let Ok(permit) = permit else { return Ok(()); };
+                    if let Some(event) = pending.take() {
+                        self.publish_event(permit, event);
+                    }
+                }
+                prompt = prompts.recv() => match prompt {
+                    Some((text, queued)) => self.run_prompt(&text, queued, pending.take()).await?,
+                    None => return Ok(()),
+                },
+            }
+        }
+    }
+
+    async fn run_prompt(
+        &mut self,
+        text: &str,
+        queued: oneshot::Sender<Result<(), ContractErrorCategory>>,
+        pending: Option<HarnessStreamEvent>,
+    ) -> Result<(), PumpFailure> {
+        let preceding = self.take_preceding_updates(pending)?;
+        let block =
+            RawValue::from_string(serde_json::json!({ "type": "text", "text": text }).to_string())
+                .map_err(|_| AcpDriverError::InvalidPayload {
+                    context: "提示词序列化失败",
+                })?;
+        let params = SessionPromptParams {
+            session_id: self.route.id.clone(),
+            prompt: vec![block],
+            extra: BTreeMap::new(),
+        };
+        let conn = Arc::clone(&self.conn);
+        let (queued, preceding) = if self.foreground_active {
+            *self.submission.lock().map_err(|_| conn.transport_error())? =
+                PromptSubmission::Deferred;
+            // Let the actor handle the old activity's approvals and cancellation while it drains.
+            let _ = queued.send(Ok(()));
+            let drained =
+                tokio::time::timeout(self.request_timeout, self.drain_foreground(preceding))
+                    .await
+                    .map_err(|_| AcpDriverError::Timeout {
+                        operation: "ACP 上一轮前台结束",
+                    })??;
+            if !drained {
+                return Ok(());
+            }
+            (None, Vec::new())
+        } else {
+            (Some(queued), preceding)
+        };
+        let response = {
+            // This lock orders the two driver enqueues and lets cancellation abandon a deferred prompt.
+            let mut submission = self.submission.lock().map_err(|_| conn.transport_error())?;
+            (std::mem::take(&mut *submission) != PromptSubmission::Cancelled)
+                .then(|| conn.submit_prompt(&params))
+        };
+        let stop_reason = if let Some(response) = response {
+            if let Some(queued) = queued {
+                let _ = queued.send(response.as_ref().map(|_| ()).map_err(map_driver_error));
+            }
+            let response = response?;
+            if !self.forward_preceding(preceding).await {
+                return Ok(());
+            }
+            tokio::time::timeout(self.request_timeout, self.await_turn(response))
+                .await
+                .map_err(|_| AcpDriverError::Timeout {
+                    operation: "ACP 回合终态",
+                })??
+        } else {
+            tracing::debug!(stop_reason = "cancelled", "acp_turn_finished");
+            "cancelled".to_owned()
+        };
+        if stop_reason == "error" && self.conn.protocol_generation() == AcpProtocolGeneration::V2 {
+            return Err(PumpFailure {
+                category: ContractErrorCategory::InternalUnavailable,
+                message: "ACP 前台运行失败".to_owned(),
+            });
+        }
+        let _ = self
+            .send_event(HarnessStreamEvent::TurnFinished { stop_reason })
+            .await;
+        Ok(())
+    }
+
+    fn take_preceding_updates(
+        &mut self,
+        pending: Option<HarnessStreamEvent>,
+    ) -> Result<Vec<HarnessStreamEvent>, AcpDriverError> {
+        const MAX_PRE_PROMPT_UPDATES: usize = 512;
+        let mut buffered = Vec::new();
+        let mut buffered_bytes = 0usize;
+        if let Some(event) = pending {
+            buffered.push(event);
+        }
+        // Take only the currently queued updates before acknowledging, without waiting on actor capacity.
+        for _ in 0..self.update_rx.len() {
+            let update = match self.update_rx.try_recv() {
+                Ok(update) => update,
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Err(self.conn.transport_error());
+                }
+            };
+            if let Some(event) = self.map_update(&update, None)? {
+                buffered_bytes = buffered_bytes.saturating_add(update.update.get().len());
+                if buffered_bytes > MAX_ACP_LINE_BYTES || buffered.len() == MAX_PRE_PROMPT_UPDATES {
+                    return Err(AcpDriverError::InvalidPayload {
+                        context: "ACP 提示词前的待交付更新超过上限",
+                    });
+                }
+                buffered.push(event);
+            }
+        }
+        Ok(buffered)
+    }
+
+    async fn forward_preceding(&self, preceding: Vec<HarnessStreamEvent>) -> bool {
+        for event in preceding {
+            if !self.send_event(event).await {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn send_event(&self, event: HarnessStreamEvent) -> bool {
+        let Ok(permit) = self.events_tx.reserve().await else {
+            return false;
+        };
+        self.publish_event(permit, event);
+        true
+    }
+
+    fn publish_event(
+        &self,
+        permit: mpsc::Permit<'_, HarnessStreamEvent>,
+        event: HarnessStreamEvent,
+    ) {
+        let publication = match &event {
+            HarnessStreamEvent::SubagentDelegated {
+                subagent_session_id,
+                ..
+            } => self
+                .route
+                .subagents
+                .as_ref()
+                .and_then(|ids| ids.read().ok()?.get(subagent_session_id).cloned()),
+            _ => None,
+        };
+        permit.send(event);
+        if let Some(published) = publication {
+            published.send_replace(true);
+        }
+    }
+
+    async fn drain_foreground(
+        &mut self,
+        preceding: Vec<HarnessStreamEvent>,
+    ) -> Result<bool, AcpDriverError> {
+        if !self.forward_preceding(preceding).await {
+            return Ok(false);
+        }
+        // A cancelled deferred prompt still waits for old native activity to reach idle.
+        while self.foreground_active {
+            let update = self
+                .update_rx
+                .recv()
+                .await
+                .ok_or_else(|| self.conn.transport_error())?;
+            if let Some(event) = self.map_update(&update, None)?
+                && !self.send_event(event).await
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn await_turn(
+        &mut self,
+        response: impl Future<Output = Result<AcpPromptResponse, AcpDriverError>>,
+    ) -> Result<String, AcpDriverError> {
+        tokio::pin!(response);
+        let mut v2 =
+            (self.conn.protocol_generation() == AcpProtocolGeneration::V2).then(V2Turn::default);
+        let mut waiting_response = true;
+        loop {
+            tokio::select! {
+                update = self.update_rx.recv() => {
+                    let update = update.ok_or_else(|| self.conn.transport_error())?;
+                    self.observe(&update, v2.as_mut()).await?;
+                }
+                result = &mut response, if waiting_response => {
+                    waiting_response = false;
+                    for _ in 0..self.update_rx.len() {
+                        if let Ok(update) = self.update_rx.try_recv() {
+                            self.observe(&update, v2.as_mut()).await?;
+                        }
+                    }
+                    match result {
+                        Ok(AcpPromptResponse::Finished(finished)) => return Ok(finished.stop_reason),
+                        Ok(AcpPromptResponse::Inserted(inserted)) => {
+                            let turn = v2.as_mut().ok_or(AcpDriverError::InvalidPayload {
+                                context: "ACP v1 收到 v2 提示词确认",
+                            })?;
+                            tracing::debug!("acp_prompt_inserted");
+                            turn.message_stops.retain(|id, _| id == &inserted.message_id);
+                            turn.unconfirmed_message_bytes = turn.message_stops.keys().map(String::len).sum();
+                            turn.inserted_id = Some(inserted.message_id);
+                        }
+                        Err(AcpDriverError::JsonRpcError { code: -32800, .. }) if v2.is_some() => {
+                            if let Some(turn) = &mut v2 {
+                                turn.cancelled_before_insertion = true;
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+            if let Some(stop_reason) = v2
+                .as_ref()
+                .and_then(|turn| turn.terminal(self.foreground_active))
+            {
+                tracing::debug!(stop_reason, "acp_turn_finished");
+                return Ok(stop_reason.to_owned());
+            }
+        }
+    }
+
+    async fn observe(
+        &mut self,
+        event: &AcpUpdateEvent,
+        turn: Option<&mut V2Turn>,
+    ) -> Result<(), AcpDriverError> {
+        if let Some(event) = self.map_update(event, turn)? {
+            let _ = self.send_event(event).await;
+        }
+        Ok(())
+    }
+
+    fn map_update(
+        &mut self,
+        event: &AcpUpdateEvent,
+        turn: Option<&mut V2Turn>,
+    ) -> Result<Option<HarnessStreamEvent>, AcpDriverError> {
+        let is_root = event.session_id == self.route.id;
+        let scope_sub =
+            if is_root || (self.route.subagents.is_some() && event.session_id.trim().is_empty()) {
+                None
+            } else if self.route.owns_subagent(&event.session_id) {
+                Some(event.session_id.as_str())
+            } else {
+                return Ok(None);
+            };
+        let update: Value = serde_json::from_str(event.update.get()).map_err(|_| {
+            AcpDriverError::InvalidPayload {
+                context: "ACP 会话更新格式无效",
+            }
+        })?;
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        match kind {
+            Some("subagent_delegated") if self.route.subagents.is_some() => {
+                let child = subagent_id(&update);
+                let parent = delegation_parent(&update, &event.session_id);
+                if child.is_some_and(|child| {
+                    !self.route.accepts_child(&event.session_id, parent, child)
+                }) {
+                    return Ok(None);
+                }
+                return Ok(Some(translate_subagent_delegated(
+                    &update,
+                    child,
+                    parent,
+                    scope_sub,
+                    &mut self.seq_counter,
+                )));
+            }
+            Some("subagent_turn_finished") if self.route.subagents.is_some() => {
+                let Some(sub_id) = subagent_id(&update).or(scope_sub) else {
+                    return Ok(None);
+                };
+                if (is_root || event.session_id == sub_id) && self.route.owns_subagent(sub_id) {
+                    let stop_reason =
+                        non_empty_trimmed(update.get("stopReason")).unwrap_or("end_turn");
+                    return Ok(Some(HarnessStreamEvent::SubagentTurnFinished {
+                        subagent_session_id: sub_id.to_owned(),
+                        stop_reason: stop_reason.to_owned(),
+                    }));
+                }
+                return Ok(None);
+            }
+            Some("subagent_delegated" | "subagent_turn_finished") => return Ok(None),
+            Some("state_update")
+                if is_root && self.conn.protocol_generation() == AcpProtocolGeneration::V2 =>
+            {
+                match update.get("state").and_then(Value::as_str) {
+                    Some("running" | "requires_action") => self.foreground_active = true,
+                    Some("idle") => {
+                        let was_active = std::mem::replace(&mut self.foreground_active, false);
+                        let stop = match update.get("stopReason") {
+                            None | Some(Value::Null) => "unknown",
+                            Some(Value::String(reason)) => v2_stop_reason(reason),
+                            _ => {
+                                return Err(AcpDriverError::InvalidPayload {
+                                    context: "ACP v2 停止原因格式无效",
+                                });
+                            }
+                        };
+                        if was_active && let Some(turn) = turn {
+                            turn.finish_activity(stop);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        return Err(AcpDriverError::InvalidPayload {
+                            context: "ACP v2 状态更新缺少状态",
+                        });
+                    }
+                }
+                return Ok(None);
+            }
+            Some("user_message" | "user_message_chunk") => {
+                if is_root && let Some(turn) = turn {
+                    turn.record_message(&update)?;
+                }
+                return Ok(None);
+            }
+            Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
+                tracing::debug!("acp_tool_update");
+            }
+            _ => {}
+        }
+        Ok(translate_acp_update(
+            &update,
+            kind,
+            scope_sub,
+            &mut self.seq_counter,
+        ))
+    }
+}
+
+fn v2_stop_reason(reason: &str) -> &'static str {
+    match reason {
+        "end_turn" => "end_turn",
+        "max_tokens" => "max_tokens",
+        "max_turn_requests" => "max_turn_requests",
+        "refusal" => "refusal",
+        "cancelled" => "cancelled",
+        "error" => "error",
+        _ => "unknown",
+    }
+}
+
+fn non_empty_trimmed(val: Option<&Value>) -> Option<&str> {
     val.and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+}
+
+fn subagent_id(val: &Value) -> Option<&str> {
+    non_empty_trimmed(val.get("subagentSessionId"))
+        .or_else(|| non_empty_trimmed(val.get("childSessionId")))
+}
+
+fn delegation_parent<'a>(val: &'a Value, source: &'a str) -> &'a str {
+    non_empty_trimmed(val.get("parentSessionId")).unwrap_or(source)
 }
 
 fn translate_subagent_delegated(
-    event: &AcpUpdateEvent,
     val: &Value,
-    scope_sub: Option<String>,
+    child: Option<&str>,
+    parent: &str,
+    scope_sub: Option<&str>,
     seq_counter: &mut u64,
 ) -> HarnessStreamEvent {
     let title = non_empty_trimmed(
@@ -676,19 +1265,18 @@ fn translate_subagent_delegated(
             .or_else(|| val.get("label"))
             .or_else(|| val.get("text")),
     )
-    .map_or_else(|| "Subagent".to_owned(), |s| redact_sensitive_text(&s));
+    .map_or_else(|| "Subagent".to_owned(), redact_sensitive_text);
 
     // 安全不变量：缺失明确非空 subagentSessionId 时严禁伪造委派实体，强制降级为普通 ToolCall。
-    let Some(sub_id) = non_empty_trimmed(
-        val.get("subagentSessionId")
-            .or_else(|| val.get("childSessionId")),
-    ) else {
+    let Some(sub_id) = child else {
         *seq_counter = seq_counter.wrapping_add(1);
-        let item_key = non_empty_trimmed(val.get("itemKey"))
-            .unwrap_or_else(|| format!("malformed_delegation_{seq_counter}"));
+        let item_key = non_empty_trimmed(val.get("itemKey")).map_or_else(
+            || format!("malformed_delegation_{seq_counter}"),
+            str::to_owned,
+        );
         return HarnessStreamEvent::Delta {
             item_key,
-            subagent_session_id: scope_sub,
+            subagent_session_id: scope_sub.map(str::to_owned),
             kind: TimelineItemKind::ToolCall,
             is_complete: val
                 .get("isComplete")
@@ -700,14 +1288,15 @@ fn translate_subagent_delegated(
     };
 
     let delegation_id = non_empty_trimmed(val.get("delegationId").or_else(|| val.get("id")))
-        .unwrap_or_else(|| {
-            *seq_counter = seq_counter.wrapping_add(1);
-            format!("del_{seq_counter}")
-        });
-    let parent_session_id =
-        non_empty_trimmed(val.get("parentSessionId")).unwrap_or_else(|| event.session_id.clone());
+        .map_or_else(
+            || {
+                *seq_counter = seq_counter.wrapping_add(1);
+                format!("del_{seq_counter}")
+            },
+            str::to_owned,
+        );
     let parent_tool_call_id =
-        non_empty_trimmed(val.get("parentToolCallId")).map(|s| redact_sensitive_text(&s));
+        non_empty_trimmed(val.get("parentToolCallId")).map(redact_sensitive_text);
     let status = match val
         .get("status")
         .and_then(Value::as_str)
@@ -723,8 +1312,8 @@ fn translate_subagent_delegated(
 
     HarnessStreamEvent::SubagentDelegated {
         delegation_id,
-        subagent_session_id: sub_id,
-        parent_session_id,
+        subagent_session_id: sub_id.to_owned(),
+        parent_session_id: parent.to_owned(),
         parent_tool_call_id,
         title,
         status,
@@ -732,77 +1321,66 @@ fn translate_subagent_delegated(
 }
 
 fn translate_acp_update(
-    event: &AcpUpdateEvent,
-    root_native_id: Option<&str>,
+    val: &Value,
+    update_kind: Option<&str>,
+    scope_sub: Option<&str>,
     seq_counter: &mut u64,
 ) -> Option<HarnessStreamEvent> {
-    let val: Value = serde_json::from_str(event.update.get()).ok()?;
-    let update_kind = val.get("sessionUpdate").and_then(Value::as_str);
-    let is_root =
-        event.session_id.trim().is_empty() || root_native_id == Some(event.session_id.as_str());
-    let scope_sub = if is_root {
-        None
-    } else {
-        Some(event.session_id.clone())
-    };
-
-    if matches!(update_kind, Some("subagent_delegated")) {
-        return Some(translate_subagent_delegated(
-            event,
-            &val,
-            scope_sub,
-            seq_counter,
-        ));
-    }
-    if matches!(update_kind, Some("subagent_turn_finished")) {
-        let sub_id = non_empty_trimmed(
-            val.get("subagentSessionId")
-                .or_else(|| val.get("childSessionId")),
-        )
-        .or(scope_sub)?;
-        let stop_reason =
-            non_empty_trimmed(val.get("stopReason")).unwrap_or_else(|| "end_turn".to_owned());
-        return Some(HarnessStreamEvent::SubagentTurnFinished {
-            subagent_session_id: sub_id,
-            stop_reason,
-        });
-    }
-
     let kind = match update_kind {
-        Some("agent_thought_chunk" | "plan") => TimelineItemKind::ReasoningBlock,
-        Some("tool_call" | "tool_call_update") => TimelineItemKind::ToolCall,
-        Some("user_message_chunk") => TimelineItemKind::UserPrompt,
+        Some("agent_thought" | "agent_thought_chunk" | "plan") => TimelineItemKind::ReasoningBlock,
+        Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
+            TimelineItemKind::ToolCall
+        }
+        Some("user_message" | "user_message_chunk") => TimelineItemKind::UserPrompt,
         _ => TimelineItemKind::AssistantMessage,
     };
 
-    let text = val
-        .get("content")
-        .and_then(|c| c.get("text"))
+    let content = val.get("content");
+    let text = content
+        .and_then(|block| block.get("text"))
         .and_then(Value::as_str)
         .or_else(|| val.get("text").and_then(Value::as_str))
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| {
+            content.and_then(Value::as_array).map(|blocks| {
+                blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect::<String>()
+            })
+        })
+        .filter(|text| !text.is_empty());
 
     let is_complete = val
         .get("isComplete")
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let item_key = val.get("itemKey").and_then(Value::as_str).map_or_else(
-        || {
-            if matches!(kind, TimelineItemKind::AssistantMessage) {
-                "assistant_stream".to_owned()
-            } else {
-                *seq_counter = seq_counter.wrapping_add(1);
-                format!("item_{seq_counter}")
-            }
-        },
-        str::to_owned,
-    );
+    let tool_id = (kind == TimelineItemKind::ToolCall)
+        .then(|| val.get("toolCallId").and_then(Value::as_str))
+        .flatten();
+    let item_key = if let Some(id) = tool_id {
+        format!("tool_call:{id}")
+    } else if let Some(id) = val.get("messageId").and_then(Value::as_str) {
+        let prefix = if kind == TimelineItemKind::ReasoningBlock {
+            "agent_thought"
+        } else {
+            "agent_message"
+        };
+        format!("{prefix}:{id}")
+    } else if let Some(key) = val.get("itemKey").and_then(Value::as_str) {
+        key.to_owned()
+    } else if kind == TimelineItemKind::AssistantMessage {
+        "assistant_stream".to_owned()
+    } else {
+        *seq_counter = seq_counter.wrapping_add(1);
+        format!("item_{seq_counter}")
+    };
 
-    let merge_mode = if matches!(
-        val.get("mergeMode").and_then(Value::as_str),
-        Some("replace")
-    ) {
+    let merge_mode = if matches!(update_kind, Some("agent_message" | "agent_thought"))
+        || val.get("mergeMode").and_then(Value::as_str) == Some("replace")
+    {
         DeltaMergeMode::Replace
     } else {
         DeltaMergeMode::Append
@@ -814,7 +1392,7 @@ fn translate_acp_update(
 
     Some(HarnessStreamEvent::Delta {
         item_key,
-        subagent_session_id: scope_sub,
+        subagent_session_id: scope_sub.map(str::to_owned),
         kind,
         is_complete,
         merge_mode,
@@ -827,7 +1405,23 @@ fn translate_update_to_preview(
     root_native_id: &str,
     seq_counter: &mut u64,
 ) -> Option<ExternalPreviewEntry> {
-    match translate_acp_update(event, Some(root_native_id), seq_counter)? {
+    let Ok(val) = serde_json::from_str::<Value>(event.update.get()) else {
+        return None;
+    };
+    let update_kind = val.get("sessionUpdate").and_then(Value::as_str);
+    if matches!(update_kind, Some("state_update" | "subagent_turn_finished")) {
+        return None;
+    }
+    let scope_sub = (!event.session_id.trim().is_empty() && event.session_id != root_native_id)
+        .then_some(event.session_id.as_str());
+    let mapped = if update_kind == Some("subagent_delegated") {
+        let child = subagent_id(&val);
+        let parent = delegation_parent(&val, &event.session_id);
+        translate_subagent_delegated(&val, child, parent, scope_sub, seq_counter)
+    } else {
+        translate_acp_update(&val, update_kind, scope_sub, seq_counter)?
+    };
+    match mapped {
         HarnessStreamEvent::Delta {
             kind,
             is_complete,
@@ -937,42 +1531,47 @@ fn parse_permission_options(raw_options: &[Box<RawValue>]) -> Option<Vec<Harness
 async fn forward_permission_request(
     req: AcpPermissionRequest,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
-    root_native_id: &OnceLock<String>,
+    subagent_session_id: Option<String>,
 ) -> AcpPermissionDecision {
+    tracing::debug!("acp_tool_update");
     let seq = NEXT_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let approval_id = format!("appr_{seq}");
-    let root_id = root_native_id.get().map(String::as_str);
-    let subagent_session_id = if req.params.session_id.trim().is_empty()
-        || root_id == Some(req.params.session_id.as_str())
-    {
-        None
-    } else {
-        Some(req.params.session_id.clone())
+    let Some((tool_call_id, tool_name)) = req
+        .params
+        .tool_call()
+        .map(|raw| extract_redacted_tool_meta(raw, seq))
+    else {
+        return cancelled_permission();
     };
-    let (tool_call_id, tool_name) = extract_redacted_tool_meta(&req.params.tool_call, seq);
     let Some(options) = parse_permission_options(&req.params.options) else {
-        return AcpPermissionDecision {
-            outcome: PermissionDecisionOutcome::Cancelled,
-            extra: BTreeMap::new(),
-        };
+        return cancelled_permission();
     };
 
     let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
+    let (committed_tx, committed_rx) = oneshot::channel();
     let event = HarnessStreamEvent::PermissionRequested(HarnessPermissionRequest {
-        approval_id,
+        approval_id: approval_id.clone(),
         subagent_session_id,
         tool_call_id,
         tool_name,
         options,
         responder,
+        response_committed: committed_rx,
     });
     if events_tx.send(event).await.is_err() {
-        return AcpPermissionDecision {
-            outcome: PermissionDecisionOutcome::Cancelled,
-            extra: BTreeMap::new(),
-        };
+        return cancelled_permission();
     }
 
+    // 此任务通过驱动的提交回执结束，独立于可能被对端取消的审批回调。
+    tokio::spawn(async move {
+        let committed = req.response_committed.await.unwrap_or(false);
+        let _ = committed_tx.send(committed);
+        if !committed {
+            let _ = events_tx
+                .send(HarnessStreamEvent::PermissionCancelled { approval_id })
+                .await;
+        }
+    });
     let outcome = match resp_rx.await {
         Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
             if let Ok(raw) = RawValue::from_string(option_id_raw_json) {
@@ -986,6 +1585,13 @@ async fn forward_permission_request(
 
     AcpPermissionDecision {
         outcome,
+        extra: BTreeMap::new(),
+    }
+}
+
+fn cancelled_permission() -> AcpPermissionDecision {
+    AcpPermissionDecision {
+        outcome: PermissionDecisionOutcome::Cancelled,
         extra: BTreeMap::new(),
     }
 }

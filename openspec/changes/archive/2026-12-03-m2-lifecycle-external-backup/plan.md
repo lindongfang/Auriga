@@ -107,7 +107,7 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | `PROT-013` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-contract` 序列化与 `check:web` 强类型端口及 v1 兼容验证全绿 |
-| `ACP-010` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-harness-driver` 覆盖 `session/list`、`session/delete`、`x_item_tag` 扩展保真与 `-32601` 透传 |
+| `ACP-021`（原 `ACP-010`） | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-harness-driver` 覆盖 `session/list`、`session/delete`、`x_item_tag` 扩展保真与 `-32601` 透传（合入 `main` #250 后由 `ACP-010` 顺延重编号为 `ACP-021`） |
 | `TRNS-010` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-transcript` 覆盖干净排空重启后准确返回 `next_turn_index` 防轮次覆盖 |
 | `CSTR-007` | `Tester R2` (`46163aed`) | `86332f25` | passed | `auriga-control-plane` / `auriga-host` 覆盖 `v3 -> v4` 迁移与回滚、`v99` 零改写、`command_idempotency` 保留及 `NotFound` |
 | `SESS-014` | `Tester R2` (`46163aed`) | `86332f25` | passed | `m2_lifecycle_external_backup` 验证 300ms 缩时空闲静默卸载、`idle_reclaim_seconds = 0` 禁用与子进程零存活 |

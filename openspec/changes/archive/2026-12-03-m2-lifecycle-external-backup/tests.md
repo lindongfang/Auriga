@@ -11,7 +11,7 @@
 | 当前增量路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
 | specs/client-protocol/spec.md | 会话管理、外部原生会话与宿主在线备份强类型指令契约 | 新增七类强类型指令往返序列化、旧版兼容与 TypeScript 同步 | PROT-013 |
-| specs/acp-driver/spec.md | 标准 ACP 原生会话列举与原生删除方法 | 标准 `session/list`、`session/delete` 扩展保真与 `-32601` 能力不支持透传 | ACP-010 |
+| specs/acp-driver/spec.md | 标准 ACP 原生会话列举与原生删除方法 | 标准 `session/list`、`session/delete` 扩展保真与 `-32601` 能力不支持透传 | ACP-021 |
 | specs/session-transcript/spec.md | 展示快照恢复水位保留下一次轮次起始索引 | 干净排空会话重启后准确返回 `next_turn_index` 防止唤醒轮次碰撞 | TRNS-010 |
 | specs/control-store/spec.md | 控制面数据库 v4 在线迁移、会话治理、节点身份与在线备份端口 | v3 控制面库升级 v4 及归档硬删除、原生检索、身份重置与在线备份端口一致性 | CSTR-007 |
 | specs/session-execution/spec.md | 人工交互会话空闲静默卸载、透明唤醒与每会话内存基线 | 默认策略、并发输入防误杀、缩时自动空闲卸载与原代际无感唤醒及内存基线 | SESS-014、SESS-015、DAEM-012 |
@@ -27,7 +27,7 @@
 - 操作步骤：在 `crates/contract` 与前端测试目录执行协议契约与同步检验：① 运行 `cargo test -p auriga-contract --locked`，构造并编解码 `session_list`（`includeArchived`）、`session_archive`（`sessionId`、`archived`）、`session_delete_hard`（`sessionId`）、`external_sessions_list`（`workspacePath`、`harnessId`、`cursor` 省略与显式传入）、`external_session_preview`（`workspacePath`、`harnessId`、`nativeSessionId`）、`external_session_prompt`（覆盖 `text: None`、`text: Some(...)`、`title`、`attachmentBlobIds`）与 `host_backup_create`（`outputPath`）全部 `CommandPayload` 与对应 `CommandResponse` 模型，验证 `serde_json` 与 `codec` 长度前缀帧往返，并核对 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量回归；② 构造缺失 `archived` 字段的旧版 `SessionSummary` JSON、含未知 `action`（如 `"session_unknown_lifecycle"`）及缺失必填参数的非法 JSON 执行反序列化，并核查 `crates/contract/Cargo.toml` 无新增外部依赖；③ 在未设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`；④ 在 `clients/tests/contract-types.test.ts` 中覆盖上述 7 类指令及 `SessionSummary.archived` 的 `SessionTransportPort.sendCommand` 正向类型推导，并补充至少一组带 `// @ts-expect-error` 的负向不匹配参数/响应断言，随后在仓库根目录执行 `npm run check:web`。
 - 预期结果：① 全部 7 类新指令与响应精确按 `snake_case` `action` 判别字段与 `camelCase` 属性键无损往返一致（不含客户端声明的 `durability`、`controlEpoch` 字段），省略 `archived` 的旧版 `SessionSummary` 默认解析为 `archived == false`，未知 `action` 或字段缺失在反序列化阶段立即报错拒绝；② `crates/contract/Cargo.toml` 保持零新增第三方依赖；③ `ts_bindings` 漂移检测与 `npm run check:web` 全部退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源逐字同步，全部 `// @ts-expect-error` 负向断言被 TypeScript 严格捕获（未出现 TS2578 未使用指令报错），且 `dist/` 不含测试文件。
 
-### ACP-010 标准 `session/list`、`session/delete` 扩展保真与 `-32601` 能力不支持透传
+### ACP-021 标准 `session/list`、`session/delete` 扩展保真与 `-32601` 能力不支持透传
 
 - 用例级别：L3/L4/L5（Windows/macOS/Linux）
 - 操作步骤：在 `crates/harness-driver` 测试（`cargo test -p auriga-harness-driver --locked`）中拉起跨进程模拟 ACP stdio 子进程桩验证新方法与错误边界：① **标准 `session/list` 与扩展保真**：发送带 `cwd` 与分页 `cursor` 的 `AcpConnection::session_list`，令模拟桩返回多条 `AcpListedSession`（含 `sessionId`、`cwd`、`title`、`updatedAt`）与 `nextCursor`，并在载荷中附带未知嵌套扩展字段（如 `"x_vendor_list": {"tag": 7}`）与超 IEEE 754 `2^53 - 1` 精度的大整数字面量（`900719925474099312345`）；② **标准 `session/delete`**：发送 `AcpConnection::session_delete`（含扩展字段），测试返回 `deleted: Some(true)` 与无 `deleted` 字段的合法响应；③ **`-32601` 能力不支持透传与超时收口**：切换至返回 JSON-RPC `-32601`（Method not found）的模拟桩以及挂起超时的模拟桩，分别调用 `session_list` 与 `session_delete`；④ 每段调用完成后均确定性执行 `conn.shutdown()` 并核验 OS 进程表与 `crates/harness-driver/Cargo.toml` 依赖约束，清理临时文件。

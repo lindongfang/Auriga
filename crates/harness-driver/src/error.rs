@@ -2,24 +2,6 @@
 
 use std::fmt;
 
-/// 诊断文本保留的最大字节数（防日志膨胀）。
-const MAX_DIAGNOSTIC_BYTES: usize = 256;
-
-/// 将原始诊断字符串做长度截断并清除控制字符，避免破坏单行结构化日志。
-#[must_use]
-pub(crate) fn sanitize_diagnostic_text(raw: &str) -> String {
-    let mut out = String::new();
-    for ch in raw.chars() {
-        let safe = if ch.is_control() { ' ' } else { ch };
-        if out.len() + safe.len_utf8() > MAX_DIAGNOSTIC_BYTES {
-            out.push_str("...");
-            break;
-        }
-        out.push(safe);
-    }
-    out.trim().to_owned()
-}
-
 /// 标准 ACP 下行驱动错误（所有公开展示严禁暴露提示词正文、工具参数或环境变量密钥）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AcpDriverError {
@@ -57,7 +39,7 @@ pub enum AcpDriverError {
     JsonRpcError {
         /// JSON-RPC 错误码。
         code: i64,
-        /// 经过长度截断与控制字符清理的错误描述。
+        /// 脱敏错误描述。
         message: String,
     },
     /// ACP 报文格式或必要字段无效。

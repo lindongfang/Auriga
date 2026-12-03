@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{CommandOutcome, CommandPayload, ContractErrorCategory};
+use auriga_contract::{CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
@@ -216,6 +216,14 @@ enum AcquireSlot {
     Unavailable,
 }
 
+#[derive(Clone)]
+struct UnpersistedApproval {
+    key: InFlightKey,
+    fingerprint: String,
+    outcome: CommandOutcome,
+    created_at_ms: i64,
+}
+
 /// 跨连接协同的 `(clientId, requestId)` 两级有界幂等与在途防重协调服务。
 ///
 /// - 在单个同步 `std::sync::Mutex` 内完成查表与在途占位，消除 TOCTOU 竞态；
@@ -228,6 +236,7 @@ pub struct TwoTierIdempotencyService {
     max_persistent_per_client: usize,
     in_flight: InFlightTable,
     ephemeral_windows: Mutex<HashMap<String, ConnectionIdempotencyWindow>>,
+    unpersisted_approvals: Mutex<VecDeque<UnpersistedApproval>>,
 }
 
 impl TwoTierIdempotencyService {
@@ -257,6 +266,7 @@ impl TwoTierIdempotencyService {
             max_persistent_per_client: max_persistent_per_client.max(1),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             ephemeral_windows: Mutex::new(HashMap::new()),
+            unpersisted_approvals: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -345,6 +355,13 @@ impl TwoTierIdempotencyService {
         let durability = command_durability(command);
         let now_ms = current_unix_ms();
 
+        if let Some(approval) = self.find_unpersisted_approval(client_id, request_id, now_ms) {
+            if approval.fingerprint != fingerprint {
+                return ConnectionIdempotencyWindow::conflict_outcome();
+            }
+            return self.replay_unpersisted_approval(approval, now_ms).await;
+        }
+
         // 1. 预检命中重放或冲突时直接返回。
         match durability {
             CommandDurability::Ephemeral => {
@@ -382,11 +399,87 @@ impl TwoTierIdempotencyService {
                 self.record_ephemeral(client_id, request_id, fingerprint, outcome.clone());
                 outcome
             }
-            CommandDurability::Persistent => {
-                self.record_persistent(client_id, request_id, fingerprint, outcome, now_ms)
-                    .await
-            }
+            CommandDurability::Persistent => match self
+                .record_persistent(
+                    client_id,
+                    request_id,
+                    &fingerprint,
+                    &outcome,
+                    now_ms,
+                    now_ms,
+                )
+                .await
+            {
+                Ok(()) => outcome,
+                Err(_)
+                    if matches!(&outcome, CommandOutcome::Ok {
+                    response: CommandResponse::ApprovalDecide(result)
+                } if result.applied) =>
+                {
+                    self.remember_unpersisted_approval(UnpersistedApproval {
+                        key: (client_id.to_owned(), request_id.to_owned()),
+                        fingerprint,
+                        outcome: outcome.clone(),
+                        created_at_ms: now_ms,
+                    });
+                    outcome
+                }
+                Err(failure) => failure,
+            },
         }
+    }
+
+    fn find_unpersisted_approval(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        now_ms: i64,
+    ) -> Option<UnpersistedApproval> {
+        let mut pending = self.unpersisted_approvals.lock().ok()?;
+        let cutoff = now_ms.saturating_sub(self.persistent_window_ms);
+        pending.retain(|approval| approval.created_at_ms >= cutoff);
+        pending
+            .iter()
+            .find(|approval| approval.key.0 == client_id && approval.key.1 == request_id)
+            .cloned()
+    }
+
+    fn remember_unpersisted_approval(&self, approval: UnpersistedApproval) {
+        if let Ok(mut pending) = self.unpersisted_approvals.lock() {
+            if pending.len() >= self.max_persistent_per_client {
+                pending.pop_front();
+            }
+            pending.push_back(approval);
+        }
+    }
+
+    async fn replay_unpersisted_approval(
+        &self,
+        approval: UnpersistedApproval,
+        now_ms: i64,
+    ) -> CommandOutcome {
+        let (client_id, request_id) = &approval.key;
+        let persisted = match self
+            .check_persistent(client_id, request_id, &approval.fingerprint, now_ms)
+            .await
+        {
+            None => self
+                .record_persistent(
+                    client_id,
+                    request_id,
+                    &approval.fingerprint,
+                    &approval.outcome,
+                    approval.created_at_ms,
+                    now_ms,
+                )
+                .await
+                .is_ok(),
+            Some(recorded) => recorded == approval.outcome,
+        };
+        if persisted && let Ok(mut pending) = self.unpersisted_approvals.lock() {
+            pending.retain(|candidate| candidate.key != approval.key);
+        }
+        approval.outcome
     }
 
     fn check_ephemeral(
@@ -461,19 +554,20 @@ impl TwoTierIdempotencyService {
         &self,
         client_id: &str,
         request_id: &str,
-        fingerprint: String,
-        outcome: CommandOutcome,
+        fingerprint: &str,
+        outcome: &CommandOutcome,
+        created_at_ms: i64,
         now_ms: i64,
-    ) -> CommandOutcome {
-        let Ok(outcome_json) = serde_json::to_string(&outcome) else {
-            return unavailable_outcome("序列化命令幂等结果失败");
+    ) -> Result<(), CommandOutcome> {
+        let Ok(outcome_json) = serde_json::to_string(outcome) else {
+            return Err(unavailable_outcome("序列化命令幂等结果失败"));
         };
         let entry = PersistentIdempotencyEntry {
             client_id: client_id.to_owned(),
             request_id: request_id.to_owned(),
-            fingerprint,
+            fingerprint: fingerprint.to_owned(),
             outcome_json,
-            created_at_ms: now_ms,
+            created_at_ms,
         };
         let store = Arc::clone(&self.control_store);
         let max_per_client = self.max_persistent_per_client;
@@ -482,15 +576,15 @@ impl TwoTierIdempotencyService {
             store.record_persistent_idempotency(entry, max_per_client, prune_before_ms)
         });
         match tokio::time::timeout(IDEMPOTENCY_STORE_TIMEOUT, fut).await {
-            Ok(Ok(Ok(()))) => outcome,
+            Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(ControlStoreError::AlreadyExists(_)))) => {
-                ConnectionIdempotencyWindow::conflict_outcome()
+                Err(ConnectionIdempotencyWindow::conflict_outcome())
             }
-            Ok(Ok(Err(err))) => CommandOutcome::Err {
+            Ok(Ok(Err(err))) => Err(CommandOutcome::Err {
                 category: ContractErrorCategory::from(&err),
                 message: "写入持久幂等记录失败".to_owned(),
-            },
-            Ok(Err(_)) | Err(_) => unavailable_outcome("写入持久幂等记录超时或中断"),
+            }),
+            Ok(Err(_)) | Err(_) => Err(unavailable_outcome("写入持久幂等记录超时或中断")),
         }
     }
 }

@@ -1,7 +1,7 @@
 //! `auriga-harness-driver` 标准 ACP（v1/v2）集成验收测试（含纯净 stdio 确定性模拟子进程桩）。
 //!
 //! 当环境变量 `AURIGA_TEST_ACP_MOCK_MODE` 存在时，本可执行文件立即作为确定性模拟 ACP Harness 运行
-//! （输出纯净 JSON-RPC 2.0 行协议，无测试框架标准输出污染）；否则顺序运行全部 `ACP-001`~`ACP-006` 用例。
+//! （输出纯净 JSON-RPC 2.0 行协议，无测试框架标准输出污染）；否则顺序运行全部 `ACP-001`~`ACP-011` 用例。
 
 use std::collections::BTreeMap;
 use std::env;
@@ -13,13 +13,15 @@ use std::time::{Duration, Instant};
 
 use auriga_harness_driver::{
     AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
-    AcpProtocolGeneration, MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome,
-    SessionCancelParams, SessionDeleteParams, SessionListParams, SessionLoadParams,
-    SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
+    AcpPromptResponse, AcpProtocolGeneration, JsonRpcId, MAX_ACP_LINE_BYTES, PermissionCallback,
+    PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams, SessionListParams,
+    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
 };
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde_json::Value;
 use serde_json::value::RawValue;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
 
 const MOCK_MODE_ENV: &str = "AURIGA_TEST_ACP_MOCK_MODE";
 const MOCK_OUT_ENV: &str = "AURIGA_TEST_ACP_MOCK_OUT";
@@ -64,12 +66,22 @@ fn main() {
             test_acp_008_pi_acp_compat_and_non_acp_reap,
         ),
         (
-            "ACP-010_session_list_delete_raw_extensions_and_32601",
-            test_acp_010_session_list_delete_and_unsupported,
+            "ACP-009_reverse_permission_cancel",
+            test_reverse_permission_cancel,
+        ),
+        ("ACP-010_fatal_transport", test_fatal_transport),
+        (
+            "ACP-011_pending_permission_shutdown",
+            test_pending_permission_shutdown,
+        ),
+        (
+            "ACP-021_session_list_delete_raw_extensions_and_32601",
+            test_acp_021_session_list_delete_and_unsupported,
         ),
     ];
 
     let filter = env::args().nth(1);
+    let mut executed = 0;
     for (name, func) in tests {
         if let Some(f) = &filter
             && !f.starts_with('-')
@@ -79,9 +91,11 @@ fn main() {
         }
         eprintln!("running {name} ...");
         func();
+        executed += 1;
         eprintln!("ok {name}");
     }
-    eprintln!("acp_driver_integration: {} tests passed", tests.len());
+    assert!(executed > 0, "no matching ACP driver integration cases");
+    eprintln!("acp_driver_integration: {executed} tests passed");
 }
 
 // ================================= 确定性模拟 ACP Harness 桩 =================================
@@ -138,7 +152,7 @@ fn mock_hang_with_grandchild(reader: &mut impl BufRead, stdout: &mut impl Write)
             let resp = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": val["id"],
-                "result": { "protocolVersion": 2 }
+                "result": { "protocolVersion": 2, "info": { "name": "strict-mock", "version": "1" } }
             });
             let _ = writeln!(stdout, "{resp}");
             let _ = stdout.flush();
@@ -164,7 +178,7 @@ fn mock_oversized_line(reader: &mut impl BufRead, stdout: &mut impl Write) {
         let resp = serde_json::json!({
             "jsonrpc": "2.0",
             "id": val["id"],
-            "result": { "protocolVersion": 2 }
+            "result": { "protocolVersion": 2, "info": { "name": "strict-mock", "version": "1" } }
         });
         let _ = writeln!(stdout, "{resp}");
         let _ = stdout.flush();
@@ -183,7 +197,7 @@ fn mock_oversized_line(reader: &mut impl BufRead, stdout: &mut impl Write) {
                 let _ = stdout.flush();
             } else {
                 let block = vec![b'x'; 64 * 1024];
-                for _ in 0..128 {
+                for _ in 0..=MAX_ACP_LINE_BYTES / block.len() {
                     if stdout.write_all(&block).is_err() || stdout.flush().is_err() {
                         return;
                     }
@@ -199,6 +213,7 @@ fn mock_oversized_line(reader: &mut impl BufRead, stdout: &mut impl Write) {
 fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl Write) {
     let mut line = String::new();
     let mut active_session = String::from("sess-v2-1");
+    let mut initialized = false;
     loop {
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -213,10 +228,20 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
         };
         let method = msg["method"].as_str().unwrap_or("");
         let id = msg.get("id").cloned();
+        if method == "initialize" {
+            assert!(!initialized, "unexpected second initialize");
+            initialized = true;
+        }
 
         match method {
             "initialize" => mock_handle_initialize(mode, trimmed, &msg, id.as_ref(), stdout),
             "session/new" => {
+                assert!(msg["params"]["cwd"].as_str().is_some());
+                if mock_uses_v1(mode) {
+                    assert_eq!(msg["params"]["mcpServers"], serde_json::json!([]));
+                } else {
+                    assert!(msg["params"].get("mcpServers").is_none());
+                }
                 mock_handle_session_new(trimmed, &msg, &active_session, id.as_ref(), stdout);
             }
             "session/resume" | "session/load" => {
@@ -241,6 +266,9 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
                 if !mock_handle_session_delete(mode, &msg, id.as_ref(), stdout) {
                     return;
                 }
+            }
+            "" if matches!(mode, "reverse_cancel" | "permission_shutdown") => {
+                panic!("unexpected permission reply")
             }
             _ => {
                 if let Some(id) = id {
@@ -342,18 +370,41 @@ fn mock_handle_initialize(
     }
     if let Ok(out_path) = env::var(MOCK_OUT_ENV) {
         let keys: Vec<String> = env::vars().map(|(k, _)| k).collect();
-        let _ = fs::write(&out_path, format!("REQ={trimmed}\nKEYS={}", keys.join(",")));
+        let _ = fs::write(
+            &out_path,
+            format!(
+                "REQ={trimmed}\nKEYS={}\nPID={}",
+                keys.join(","),
+                std::process::id()
+            ),
+        );
     }
     let req_ver = msg["params"]["protocolVersion"].as_u64().unwrap_or(0);
+    assert_eq!(req_ver, 2);
+    let params = &msg["params"];
+    assert_eq!(params["info"]["name"], "auriga-harness-driver");
+    assert_eq!(params["info"]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(params.get("clientInfo").is_none());
+    assert!(params.get("clientCapabilities").is_none());
+    assert!(params.get("capabilities").is_none());
     let reply_ver = match mode {
-        "v1_fallback" | "pi_acp_compat" => {
-            assert_eq!(req_ver, 2, "客户端必须优先以 protocolVersion 2 发起协商");
-            1
-        }
         "unsupported_version" => 99,
+        _ if mock_uses_v1(mode) => 1,
         _ => 2,
     };
     if let Some(id) = id {
+        if mode == "reject_initialize" {
+            write_rpc(
+                stdout,
+                &serde_json::json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32602, "message": "Rejected initialize" }
+                }),
+            );
+            return;
+        }
+
+        let info = r#"{"name":"strict-mock","version":"1","x_large":900719925474099312345}"#;
         let result = match mode {
             "v2_agent_info" => serde_json::json!({
                 "protocolVersion": 2,
@@ -367,17 +418,17 @@ fn mock_handle_initialize(
                     "loadSession": true,
                     "sessionCapabilities": { "resume": {} }
                 }
-            }),
+            })
+            .to_string(),
             "v2_agent_info_no_ver" => serde_json::json!({
                 "protocolVersion": 2,
                 "agentInfo": {
                     "name": "pi-acp-adapter",
                     "title": "Pi ACP"
                 },
-                "agentCapabilities": {
-                    "loadSession": false
-                }
-            }),
+                "agentCapabilities": { "loadSession": false }
+            })
+            .to_string(),
             "pi_acp_compat" => serde_json::json!({
                 "protocolVersion": 1,
                 "agentInfo": {
@@ -385,20 +436,37 @@ fn mock_handle_initialize(
                     "title": "Pi External ACP",
                     "version": "0.99.0-custom"
                 },
-                "agentCapabilities": {
-                    "loadSession": true
-                }
-            }),
-            _ => serde_json::json!({ "protocolVersion": reply_ver }),
+                "agentCapabilities": { "loadSession": true }
+            })
+            .to_string(),
+            _ if reply_ver == 1 => {
+                let capabilities = match mode {
+                    "v1_load_only" => r#"{"loadSession":true}"#,
+                    "v1_no_capability" => "{}",
+                    _ => r#"{"loadSession":true,"sessionCapabilities":{"resume":{}}}"#,
+                };
+                format!(
+                    r#"{{"protocolVersion":1,"agentInfo":{info},"agentCapabilities":{capabilities},"x_trace":900719925474099312345}}"#
+                )
+            }
+            _ if reply_ver == 2 => format!(
+                r#"{{"protocolVersion":2,"info":{info},"capabilities":{{"session":{{}},"x_large":900719925474099312345}},"x_trace":900719925474099312345}}"#
+            ),
+            _ => format!(r#"{{"protocolVersion":{reply_ver}}}"#),
         };
-        let resp = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": result
-        });
-        let _ = writeln!(stdout, "{resp}");
-        let _ = stdout.flush();
+        writeln!(stdout, r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#)
+            .expect("write initialize response");
+        stdout.flush().expect("flush initialize response");
     }
+}
+
+fn mock_uses_v1(mode: &str) -> bool {
+    mode.starts_with("v1_") || mode == "pi_acp_compat"
+}
+
+fn write_rpc(stdout: &mut impl Write, message: &Value) {
+    writeln!(stdout, "{message}").expect("write mock message");
+    stdout.flush().expect("flush mock message");
 }
 
 fn mock_handle_session_new(
@@ -439,6 +507,16 @@ fn mock_handle_resume_or_load(
     id: Option<&Value>,
     stdout: &mut impl Write,
 ) {
+    assert_ne!(
+        mode, "v1_no_capability",
+        "unsupported v1 method reached the wire"
+    );
+    if mock_uses_v1(mode) {
+        assert_eq!(msg["params"]["mcpServers"], serde_json::json!([]));
+        assert!(msg["params"]["cwd"].as_str().is_some());
+        assert!(msg["params"]["sessionId"].as_str().is_some());
+        assert!(mode != "v1_load_only" || method == "session/load");
+    }
     if mode == "missing_capability" {
         let resp = serde_json::json!({
             "jsonrpc": "2.0",
@@ -456,13 +534,42 @@ fn mock_handle_resume_or_load(
         .get("x_resume_tag")
         .cloned()
         .unwrap_or(Value::Null);
+    let result = if mode == "v1_fallback" && method == "session/resume" {
+        serde_json::json!({ "x_resume_tag": extra_echo })
+    } else {
+        serde_json::json!({ "sessionId": active_session, "x_resume_tag": extra_echo })
+    };
     let resp = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
-        "result": { "sessionId": active_session, "x_resume_tag": extra_echo }
+        "result": result
     });
     let _ = writeln!(stdout, "{resp}");
     let _ = stdout.flush();
+}
+
+fn mock_pending_permission(session_id: &Value, id: Option<&Value>, stdout: &mut impl Write) {
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": { "sessionId": session_id, "title": "Pending permission", "options": [] }
+        }),
+    );
+}
+
+fn mock_prompt_failure(stdout: &mut impl Write, id: Option<&Value>, prompt_text: &str) {
+    let mut stderr = std::io::stderr();
+    let _ = writeln!(stderr, "fatal\nerror\tcode=500 {prompt_text}");
+    let _ = stderr.flush();
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32000, "message": format!("internal\nexecution\tfailed: {prompt_text}") }
+        }),
+    );
 }
 
 fn mock_handle_prompt(
@@ -475,36 +582,26 @@ fn mock_handle_prompt(
 ) {
     let prompt_text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or("");
     if prompt_text.contains("TRIGGER_CRASH_WITH_SECRET") {
-        let mut stderr = std::io::stderr();
-        let _ = writeln!(stderr, "fatal\nerror\tcode=500");
-        let _ = stderr.flush();
-        let resp = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": -32000, "message": "internal\nexecution\tfailed" }
-        });
-        let _ = writeln!(stdout, "{resp}");
-        let _ = stdout.flush();
+        mock_prompt_failure(stdout, id, prompt_text);
         return;
     }
     if prompt_text.contains("DROP_TRANSPORT_IMMEDIATELY") {
         std::process::exit(2);
     }
-    if prompt_text.contains("WAIT_FOR_CANCEL") {
-        let mut cancel_line = String::new();
-        while reader.read_line(&mut cancel_line).unwrap_or(0) > 0 {
-            if cancel_line.contains("session/cancel") {
-                let resp = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": { "stopReason": "cancelled" }
-                });
-                let _ = writeln!(stdout, "{resp}");
-                let _ = stdout.flush();
-                break;
-            }
-            cancel_line.clear();
-        }
+    if prompt_text == "WAIT_FOR_CANCEL" {
+        mock_prompt_cancel(&msg["params"]["sessionId"], id, reader, stdout);
+        return;
+    }
+    if mode == "reverse_cancel" {
+        mock_reverse_cancel(msg, id, reader, stdout);
+        return;
+    }
+    if mode == "permission_shutdown" {
+        mock_pending_permission(&msg["params"]["sessionId"], id, stdout);
+        return;
+    }
+    if mode.starts_with("fatal_") {
+        mock_fatal_transport(mode, id, stdout);
         return;
     }
     if mode == "hang_request" {
@@ -523,49 +620,189 @@ fn mock_handle_prompt(
         mock_handle_prompt_pi_compat(sid, id, reader, stdout);
         return;
     }
+    let update_message_id = if mock_uses_v1(mode) {
+        ""
+    } else {
+        r#", "messageId":"assistant-1""#
+    };
     let upd1 = format!(
-        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"chunk":"part-1"}},"x_seq":900719925474099312345}}}}"#
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"part-1"}}{update_message_id}}},"x_seq":900719925474099312345}}}}"#
     );
     let upd2 = format!(
-        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"chunk":"part-2"}}}}}}"#
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"part-2"}}{update_message_id}}}}}}}"#
     );
     let _ = writeln!(stdout, "{upd1}");
     let _ = writeln!(stdout, "{upd2}");
     let _ = stdout.flush();
 
-    let perm_req = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": "perm-99",
-        "method": "session/request_permission",
-        "params": {
-            "sessionId": sid,
-            "toolCall": { "tool": "write_file", "path": "demo.txt" },
-            "options": [
-                { "optionId": "allow_once", "kind": "allow_once", "label": "Allow Once" },
-                { "optionId": "reject", "kind": "reject", "label": "Reject" }
-            ],
-            "x_perm_context": { "risk": "low" }
-        }
+    let mut permission = serde_json::json!({
+        "sessionId": sid,
+        "options": [
+            { "optionId": "allow_once", "kind": "allow_once", "name": "Allow Once" },
+            { "optionId": "reject", "kind": "reject_once", "name": "Reject" }
+        ],
+        "x_perm_context": { "risk": "low" }
     });
-    let _ = writeln!(stdout, "{perm_req}");
-    let _ = stdout.flush();
-
+    let tool =
+        serde_json::json!({ "toolCallId": "tc-99", "title": "Write file", "name": "write_file" });
+    if mock_uses_v1(mode) {
+        permission["toolCall"] = tool;
+    } else {
+        permission["title"] = serde_json::json!("Allow file edit?");
+        permission["subject"] =
+            serde_json::json!({"type": "tool_call", "toolCall": tool, "x_subject": true});
+    }
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": "perm-99", "method": "session/request_permission", "params": permission
+        }),
+    );
     let mut perm_reply = String::new();
     if reader.read_line(&mut perm_reply).unwrap_or(0) > 0 {
         let reply_val: Value = serde_json::from_str(perm_reply.trim()).unwrap_or_default();
         let chosen = reply_val["result"]["outcome"]["optionId"]
             .as_str()
             .unwrap_or("none");
-        let resp = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "stopReason": "end_turn",
-                "x_approved_option": chosen
-            }
-        });
-        let _ = writeln!(stdout, "{resp}");
-        let _ = stdout.flush();
+        assert_eq!(reply_val["id"], "perm-99");
+        let result = if mock_uses_v1(mode) {
+            serde_json::json!({ "stopReason": "end_turn", "x_approved_option": chosen })
+        } else {
+            serde_json::json!({ "messageId": "user-1", "x_approved_option": chosen })
+        };
+        write_rpc(
+            stdout,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        );
+    }
+}
+
+fn mock_prompt_cancel(
+    session_id: &Value,
+    id: Option<&Value>,
+    reader: &mut impl BufRead,
+    stdout: &mut impl Write,
+) {
+    let mut cancel_line = String::new();
+    reader
+        .read_line(&mut cancel_line)
+        .expect("read session/cancel");
+    let cancel: Value = serde_json::from_str(&cancel_line).expect("valid cancel request");
+    assert_eq!(cancel["method"], "session/cancel");
+    assert_eq!(&cancel["params"]["sessionId"], session_id);
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "result": { "stopReason": "cancelled" }
+        }),
+    );
+}
+
+fn mock_reverse_cancel(
+    prompt: &Value,
+    id: Option<&Value>,
+    reader: &mut impl BufRead,
+    stdout: &mut impl Write,
+) {
+    write_rpc(
+        stdout,
+        &serde_json::json!({ "jsonrpc": "2.0", "method": "_demo/notify", "params": [1] }),
+    );
+    let sid = &prompt["params"]["sessionId"];
+    writeln!(stdout, r#"{{"jsonrpc":"2.0","id":"42","method":"session/request_permission","params":{{"sessionId":{sid},"title":"Edit file?","subject":{{"type":"tool_call","toolCall":{{"toolCallId":"tc-42","x_large":900719925474099312345}}}},"options":[{{"optionId":"\u0061llow","name":"Allow","kind":"allow_once"}}]}}}}"#).expect("write first permission request");
+    stdout.flush().expect("flush first permission request");
+    let mut started = String::new();
+    assert!(
+        reader
+            .read_line(&mut started)
+            .expect("read callback barrier")
+            > 0
+    );
+    let started: Value = serde_json::from_str(&started).expect("valid callback barrier");
+    assert_eq!(started["method"], "session/cancel");
+    assert_eq!(&started["params"]["sessionId"], sid);
+    write_rpc(
+        stdout,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": -7, "method": "_demo/request" }),
+    );
+    writeln!(stdout, r#"{{"jsonrpc":"2.0","id":42,"method":"session/request_permission","params":{{"sessionId":{sid},"title":"Allow conversation?","subject":null,"options":[{{"optionId":"\u0061llow","name":"Allow","kind":"allow_once"}}]}}}}"#).expect("write second permission request");
+    for request_id in ["unknown", "42", "42"] {
+        write_rpc(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": request_id }
+            }),
+        );
+    }
+
+    let mut replies = BTreeMap::new();
+    for _ in 0..3 {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).expect("read response") > 0);
+        let response: Value = serde_json::from_str(&line).expect("valid response");
+        let key = response["id"].to_string();
+        if response["id"] == 42 {
+            assert!(
+                line.contains(r#""optionId":"\u0061llow""#),
+                "option ID changed lexically"
+            );
+        }
+        assert!(
+            replies.insert(key, response).is_none(),
+            "duplicate approval reply"
+        );
+    }
+    assert_eq!(replies["-7"]["error"]["code"], -32601);
+    assert_eq!(
+        replies["\"42\""]["result"]["outcome"],
+        serde_json::json!({ "outcome": "cancelled" })
+    );
+    assert_eq!(
+        replies["42"]["result"]["outcome"],
+        serde_json::json!({ "outcome": "selected", "optionId": "allow" })
+    );
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": 42 }
+        }),
+    );
+    write_rpc(
+        stdout,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "user-1" } }),
+    );
+}
+
+fn mock_fatal_transport(mode: &str, id: Option<&Value>, stdout: &mut impl Write) {
+    if mode == "fatal_v1_outcome" {
+        write_rpc(
+            stdout,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+        );
+        return;
+    }
+    if mode != "fatal_pending" {
+        write_rpc(
+            stdout,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "user-1" } }),
+        );
+    }
+    if mode == "fatal_oversize_after_ack" {
+        let block = vec![b'x'; 64 * 1024];
+        for _ in 0..=MAX_ACP_LINE_BYTES / block.len() {
+            stdout
+                .write_all(&block)
+                .expect("write oversized line block");
+        }
+        stdout.flush().expect("flush oversized frame");
+    } else {
+        write_rpc(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "result": null,
+                "error": { "code": -32000, "message": "a second response outcome" }
+            }),
+        );
     }
 }
 
@@ -580,12 +817,16 @@ fn mock_handle_prompt_multi_tree(
         serde_json::json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": sid, "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "root-step" } } }
+            "params": { "sessionId": sid, "update": { "sessionUpdate": "agent_message_chunk", "messageId": "root-1", "content": { "type": "text", "text": "root-step" } } }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": "perm-sub-early", "method": "session/request_permission",
+            "params": { "sessionId": sub_sid, "title": "Unbound child", "options": [] }
         }),
         serde_json::json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "sessionId": sub_sid, "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "sub-step" } } }
+            "params": { "sessionId": sub_sid, "update": { "sessionUpdate": "agent_message_chunk", "messageId": "sub-1", "content": { "type": "text", "text": "sub-step" } } }
         }),
         serde_json::json!({
             "jsonrpc": "2.0",
@@ -593,7 +834,8 @@ fn mock_handle_prompt_multi_tree(
             "method": "session/request_permission",
             "params": {
                 "sessionId": sid,
-                "toolCall": { "toolCallId": "tc-root", "title": "root_op" },
+                "title": "Approve root operation",
+                "subject": { "type": "tool_call", "toolCall": { "toolCallId": "tc-root", "title": "root_op" } },
                 "options": [{ "optionId": "allow_root", "kind": "allow_once", "name": "Allow Root" }]
             }
         }),
@@ -603,7 +845,8 @@ fn mock_handle_prompt_multi_tree(
             "method": "session/request_permission",
             "params": {
                 "sessionId": sub_sid,
-                "toolCall": { "toolCallId": "tc-sub", "title": "sub_op" },
+                "title": "Approve child operation",
+                "subject": { "type": "tool_call", "toolCall": { "toolCallId": "tc-sub", "title": "sub_op" } },
                 "options": [{ "optionId": "allow_sub", "kind": "allow_once", "name": "Allow Sub" }],
                 "x_sub_meta": "keep-raw"
             }
@@ -613,22 +856,28 @@ fn mock_handle_prompt_multi_tree(
         let _ = stdout.flush();
     }
     let mut choices = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let mut reply_line = String::new();
-        if reader.read_line(&mut reply_line).unwrap_or(0) > 0 {
-            let val: Value = serde_json::from_str(reply_line.trim()).unwrap_or_default();
-            let rid = val["id"].as_str().unwrap_or("").to_owned();
-            let opt = val["result"]["outcome"]["optionId"]
-                .as_str()
-                .unwrap_or("")
-                .to_owned();
+        assert!(
+            reader
+                .read_line(&mut reply_line)
+                .expect("read approval response")
+                > 0
+        );
+        let reply: Value = serde_json::from_str(&reply_line).expect("valid approval response");
+        let rid = reply["id"].as_str().expect("approval response id");
+        let outcome = &reply["result"]["outcome"];
+        if rid == "perm-sub-early" {
+            assert_eq!(outcome["outcome"], "cancelled");
+        } else {
+            let opt = outcome["optionId"].as_str().expect("approval option");
             choices.push(format!("{rid}:{opt}"));
         }
     }
     let resp = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
-        "result": { "stopReason": "end_turn", "x_perm_choices": choices }
+        "result": { "messageId": "user-1", "x_perm_choices": choices }
     });
     let _ = writeln!(stdout, "{resp}");
     let _ = stdout.flush();
@@ -848,6 +1097,28 @@ fn test_acp_002_version_negotiation() {
         ))
         .unwrap_or_else(|e| panic!("v2 握手失败：{e}"));
     assert_eq!(c2.protocol_generation(), AcpProtocolGeneration::V2);
+    let result = c2.initialize_result();
+    assert_eq!(result.protocol_version, 2);
+    assert!(
+        result
+            .agent_info
+            .as_ref()
+            .is_some_and(|raw| raw.get().contains("900719925474099312345"))
+    );
+    assert!(
+        result
+            .agent_capabilities
+            .as_ref()
+            .is_some_and(|raw| raw.get().contains("900719925474099312345"))
+    );
+    let info = c2.negotiated_info();
+    assert!(info.supports_resume_session);
+    assert!(!info.supports_load_session);
+    assert_eq!(
+        info.agent_info.expect("v2 implementation info").extra["x_large"].get(),
+        "900719925474099312345"
+    );
+    assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
     rt.block_on(c2.shutdown()).unwrap_or_else(|e| panic!("{e}"));
 
     let (c1, _) = rt
@@ -857,19 +1128,49 @@ fn test_acp_002_version_negotiation() {
         ))
         .unwrap_or_else(|e| panic!("v1 回退握手失败：{e}"));
     assert_eq!(c1.protocol_generation(), AcpProtocolGeneration::V1);
+    let result = c1.initialize_result();
+    assert_eq!(result.protocol_version, 1);
+    assert!(
+        result
+            .agent_info
+            .as_ref()
+            .is_some_and(|raw| raw.get().contains("strict-mock"))
+    );
+    assert!(
+        result
+            .agent_capabilities
+            .as_ref()
+            .is_some_and(|raw| raw.get().contains("loadSession"))
+    );
+    assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
     rt.block_on(c1.shutdown()).unwrap_or_else(|e| panic!("{e}"));
 
-    let err = rt
-        .block_on(connect_acp(
-            Arc::clone(&registry),
-            AcpLaunchConfig::new(mock_spec("unsupported_version", None)),
-        ))
-        .err()
-        .unwrap_or_else(|| panic!("不兼容版本必须拒绝连接"));
-    assert!(
-        matches!(err, AcpDriverError::ProtocolIncompatible { .. }),
-        "预期 ProtocolIncompatible，实际：{err:?}"
-    );
+    let root = unique_temp_dir("acp002");
+    assert!(fs::create_dir_all(&root).is_ok());
+    let inspect = root.join("inspect.txt");
+    for mode in ["unsupported_version", "reject_initialize"] {
+        let err = rt
+            .block_on(connect_acp(
+                Arc::clone(&registry),
+                AcpLaunchConfig::new(mock_spec(mode, Some(&inspect))),
+            ))
+            .err()
+            .expect("incompatible or refused initialize must fail");
+        assert!(
+            matches!(err, AcpDriverError::ProtocolIncompatible { .. }),
+            "{err:?}"
+        );
+        let evidence = fs::read_to_string(&inspect).expect("mock process identity");
+        let pid = evidence
+            .lines()
+            .find_map(|line| line.strip_prefix("PID="))
+            .expect("mock PID")
+            .parse::<u32>()
+            .expect("numeric mock PID");
+        assert!(!registry.is_pid_managed(pid));
+        assert!(!is_os_pid_alive(pid));
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
 fn test_acp_003_line_limit_prevents_oom() {
@@ -964,7 +1265,10 @@ fn test_acp_004_session_lifecycle_and_permission() {
             extra: BTreeMap::new(),
         }))
         .unwrap_or_else(|e| panic!("session/prompt 失败：{e}"));
-    assert_eq!(outcome.stop_reason, "end_turn");
+    let AcpPromptResponse::Inserted(outcome) = outcome else {
+        panic!("expected v2 insert response")
+    };
+    assert_eq!(outcome.message_id, "user-1");
     assert_eq!(
         outcome.extra.get("x_approved_option").map(|v| v.get()),
         Some(r#""allow_once""#)
@@ -979,18 +1283,82 @@ fn test_acp_004_session_lifecycle_and_permission() {
     assert!(u1.update.get().contains("part-1"));
     assert!(u2.update.get().contains("part-2"));
 
-    let perms = captured_perms.lock().unwrap_or_else(|e| panic!("{e}"));
+    let mut perms = captured_perms.lock().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(perms.len(), 1);
-    assert_eq!(perms[0].params.options.len(), 2);
-    assert!(perms[0].params.tool_call.get().contains("write_file"));
-    assert!(perms[0].params.extra.contains_key("x_perm_context"));
+    let request = perms.pop().expect("captured permission request");
     drop(perms);
+    assert_permission_payload(&request);
+    let committed = rt.block_on(async {
+        timeout(Duration::from_secs(3), request.response_committed)
+            .await
+            .expect("response commit receipt")
+            .expect("driver completed the receipt")
+    });
+    assert!(committed);
 
-    verify_resume_load_and_cancel(&rt, &conn, &created.session_id, &cwd_str);
+    rt.block_on(conn.shutdown()).expect("v2 shutdown");
 
-    rt.block_on(conn.shutdown())
-        .unwrap_or_else(|e| panic!("{e}"));
+    verify_v1_session_observer(&rt, &registry, &cwd_str);
     let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_v1_session_observer(
+    rt: &tokio::runtime::Runtime,
+    registry: &Arc<ManagedProcessRegistry>,
+    cwd_str: &str,
+) {
+    for mode in ["v1_fallback", "v1_load_only"] {
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let mut config = AcpLaunchConfig::new(mock_spec(mode, None));
+        let captured = Arc::clone(&observed);
+        config.session_established_observer = Some(Arc::new(move |session_id, generation| {
+            captured
+                .lock()
+                .expect("session observer lock")
+                .push((session_id.to_owned(), generation));
+        }));
+        let (conn, _) = rt
+            .block_on(connect_acp(Arc::clone(registry), config))
+            .expect("v1 connect");
+        let created = rt
+            .block_on(conn.session_new(&SessionNewParams {
+                cwd: cwd_str.to_owned(),
+                mcp_servers: None,
+                extra: BTreeMap::new(),
+            }))
+            .expect("v1 session/new");
+        verify_resume_load_and_cancel(
+            rt,
+            &conn,
+            &created.session_id,
+            cwd_str,
+            mode == "v1_fallback",
+        );
+        let expected_count = if mode == "v1_fallback" { 3 } else { 2 };
+        assert_eq!(
+            *observed.lock().expect("session observer lock"),
+            vec![(created.session_id, AcpProtocolGeneration::V1); expected_count],
+        );
+        rt.block_on(conn.shutdown()).expect("v1 shutdown");
+    }
+}
+
+fn assert_permission_payload(request: &AcpPermissionRequest) {
+    let params = &request.params;
+    assert_eq!(params.options.len(), 2);
+    assert_eq!(params.title.as_deref(), Some("Allow file edit?"));
+    assert!(
+        params
+            .subject
+            .as_ref()
+            .is_some_and(|subject| subject.get().contains("x_subject"))
+    );
+    assert!(
+        params
+            .tool_call()
+            .is_some_and(|tool_call| tool_call.get().contains("write_file"))
+    );
+    assert!(params.extra.contains_key("x_perm_context"));
 }
 
 fn verify_resume_load_and_cancel(
@@ -998,20 +1366,28 @@ fn verify_resume_load_and_cancel(
     conn: &auriga_harness_driver::AcpConnection,
     session_id: &str,
     cwd_str: &str,
+    has_resume: bool,
 ) {
     let mut resume_extra = BTreeMap::new();
     resume_extra.insert("x_resume_tag".to_owned(), raw(r#""resumed-ok""#));
-    let resumed = rt
-        .block_on(conn.session_resume(&SessionResumeParams {
-            session_id: session_id.to_owned(),
-            cwd: cwd_str.to_owned(),
-            extra: resume_extra,
-        }))
-        .unwrap_or_else(|e| panic!("session/resume 正向恢复失败：{e}"));
-    assert_eq!(
-        resumed.extra.get("x_resume_tag").map(|v| v.get()),
-        Some(r#""resumed-ok""#)
-    );
+    let resumed = rt.block_on(conn.session_resume(&SessionResumeParams {
+        session_id: session_id.to_owned(),
+        cwd: cwd_str.to_owned(),
+        extra: resume_extra,
+    }));
+    if has_resume {
+        let resumed = resumed.expect("v1 native resume");
+        assert_eq!(resumed.session_id, None);
+        assert_eq!(
+            resumed.extra.get("x_resume_tag").map(|value| value.get()),
+            Some(r#""resumed-ok""#)
+        );
+    } else {
+        assert!(matches!(
+            resumed,
+            Err(AcpDriverError::CapabilityUnsupported { .. })
+        ));
+    }
 
     let loaded = rt
         .block_on(conn.session_load(&SessionLoadParams {
@@ -1029,7 +1405,9 @@ fn verify_resume_load_and_cancel(
             extra: BTreeMap::new(),
         }))
         .unwrap_or_else(|e| panic!("恢复后继续 prompt 失败：{e}"));
-    assert_eq!(outcome2.stop_reason, "end_turn");
+    assert!(
+        matches!(outcome2, AcpPromptResponse::Finished(outcome) if outcome.stop_reason == "end_turn")
+    );
 
     let sid_for_cancel = session_id.to_owned();
     let cancelled = rt.block_on(async {
@@ -1038,19 +1416,17 @@ fn verify_resume_load_and_cancel(
             prompt: vec![raw(r#"{"type":"text","text":"WAIT_FOR_CANCEL"}"#)],
             extra: BTreeMap::new(),
         };
-        let prompt_fut = conn.session_prompt(&cancel_params);
-        let cancel_fut = async {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            conn.session_cancel(&SessionCancelParams {
-                session_id: sid_for_cancel,
-                extra: BTreeMap::new(),
-            })
-        };
-        let (p_res, c_res) = tokio::join!(prompt_fut, cancel_fut);
-        c_res.unwrap_or_else(|e| panic!("发送取消通知失败：{e}"));
-        p_res.unwrap_or_else(|e| panic!("等待取消终态失败：{e}"))
+        let prompt_fut = conn.submit_prompt(&cancel_params).expect("enqueue prompt");
+        conn.session_cancel(&SessionCancelParams {
+            session_id: sid_for_cancel,
+            extra: BTreeMap::new(),
+        })
+        .expect("enqueue cancellation before polling the prompt result");
+        prompt_fut.await.expect("v1 cancel response")
     });
-    assert_eq!(cancelled.stop_reason, "cancelled");
+    assert!(
+        matches!(cancelled, AcpPromptResponse::Finished(outcome) if outcome.stop_reason == "cancelled")
+    );
 }
 
 fn test_acp_005_unsupported_and_timeouts() {
@@ -1092,6 +1468,22 @@ fn test_acp_005_unsupported_and_timeouts() {
     );
     rt.block_on(conn.shutdown())
         .unwrap_or_else(|e| panic!("{e}"));
+
+    let (conn, _) = rt
+        .block_on(connect_acp(
+            Arc::clone(&registry),
+            AcpLaunchConfig::new(mock_spec("v1_no_capability", None)),
+        ))
+        .expect("v1 connect without recovery capabilities");
+    assert!(matches!(
+        rt.block_on(conn.session_load(&SessionLoadParams {
+            session_id: "s1".to_owned(),
+            cwd: "/tmp".to_owned(),
+            extra: BTreeMap::new(),
+        })),
+        Err(AcpDriverError::CapabilityUnsupported { .. })
+    ));
+    rt.block_on(conn.shutdown()).expect("v1 shutdown");
 
     let mut cfg = AcpLaunchConfig::new(mock_spec("hang_request", None));
     cfg.request_timeout = Duration::from_millis(150);
@@ -1236,7 +1628,7 @@ fn verify_acp_007_multi_session_tree(
     let seen_perms: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen_perms);
     let mut cfg = AcpLaunchConfig::new(mock_spec("multi_session_tree", None));
-    cfg.permission_handler = Some(Arc::new(move |req| {
+    let handler: PermissionCallback = Arc::new(move |req| {
         let seen = Arc::clone(&seen_clone);
         Box::pin(async move {
             let sid = req.params.session_id.clone();
@@ -1256,6 +1648,21 @@ fn verify_acp_007_multi_session_tree(
                 extra: BTreeMap::new(),
             }
         })
+    });
+    let observed_sessions = Arc::new(Mutex::new(Vec::new()));
+    let observed_by_reader = Arc::clone(&observed_sessions);
+    cfg.update_observer = Some(Arc::new(move |event| {
+        observed_by_reader
+            .lock()
+            .expect("observed sessions")
+            .push(event.session_id.clone());
+    }));
+    cfg.permission_router = Some(Arc::new(move |params| {
+        observed_sessions
+            .lock()
+            .expect("observed sessions")
+            .contains(&params.session_id)
+            .then(|| Arc::clone(&handler))
     }));
     let (conn_multi, mut update_rx) = rt
         .block_on(connect_acp(Arc::clone(registry), cfg))
@@ -1274,7 +1681,10 @@ fn verify_acp_007_multi_session_tree(
             extra: BTreeMap::new(),
         }))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(outcome.stop_reason, "end_turn");
+    let AcpPromptResponse::Inserted(outcome) = outcome else {
+        panic!("expected v2 insert response");
+    };
+    assert_eq!(outcome.message_id, "user-1");
     let raw_choices = outcome
         .extra
         .get("x_perm_choices")
@@ -1327,6 +1737,8 @@ fn test_acp_008_pi_acp_compat_and_non_acp_reap() {
         info.agent_info.as_ref().and_then(|a| a.version.as_deref()),
         Some("0.99.0-custom")
     );
+    assert!(info.supports_load_session);
+    assert!(!info.supports_resume_session);
     let created = rt
         .block_on(conn_pi.session_new(&SessionNewParams {
             cwd: root.to_string_lossy().into_owned(),
@@ -1341,6 +1753,9 @@ fn test_acp_008_pi_acp_compat_and_non_acp_reap() {
             extra: BTreeMap::new(),
         }))
         .unwrap_or_else(|e| panic!("未声明委托被拒绝后会话必须继续成功：{e}"));
+    let AcpPromptResponse::Finished(outcome) = outcome else {
+        panic!("expected v1 prompt outcome");
+    };
     assert_eq!(outcome.stop_reason, "end_turn");
     assert_eq!(
         outcome.extra.get("x_fs_code").map(|v| v.get()),
@@ -1366,13 +1781,8 @@ fn test_acp_008_pi_acp_compat_and_non_acp_reap() {
         .err()
         .unwrap_or_else(|| panic!("非 ACP 输出进程必须拒绝建连"));
     assert!(
-        matches!(
-            err,
-            AcpDriverError::Timeout { .. }
-                | AcpDriverError::TransportClosed { .. }
-                | AcpDriverError::ProtocolIncompatible { .. }
-        ),
-        "预期建连错误，实际：{err:?}"
+        matches!(err, AcpDriverError::InvalidPayload { .. }),
+        "预期非 ACP 报文解析失败，实际：{err:?}"
     );
 
     let raw_pids = fs::read_to_string(&pid_file)
@@ -1393,7 +1803,7 @@ fn test_acp_008_pi_acp_compat_and_non_acp_reap() {
     let _ = fs::remove_dir_all(&root);
 }
 
-fn verify_acp_010_list_and_delete(
+fn verify_acp_021_list_and_delete(
     rt: &tokio::runtime::Runtime,
     registry: &Arc<ManagedProcessRegistry>,
 ) {
@@ -1470,7 +1880,7 @@ fn verify_acp_010_list_and_delete(
     assert!(!is_os_pid_alive(pid_ok));
 }
 
-fn verify_acp_010_unsupported_and_timeout(
+fn verify_acp_021_unsupported_and_timeout(
     rt: &tokio::runtime::Runtime,
     registry: &Arc<ManagedProcessRegistry>,
 ) {
@@ -1535,9 +1945,184 @@ fn verify_acp_010_unsupported_and_timeout(
     assert!(!is_os_pid_alive(pid_hang));
 }
 
-fn test_acp_010_session_list_delete_and_unsupported() {
+fn test_acp_021_session_list_delete_and_unsupported() {
     let rt = build_rt();
     let registry = ManagedProcessRegistry::new();
-    verify_acp_010_list_and_delete(&rt, &registry);
-    verify_acp_010_unsupported_and_timeout(&rt, &registry);
+    verify_acp_021_list_and_delete(&rt, &registry);
+    verify_acp_021_unsupported_and_timeout(&rt, &registry);
+}
+
+fn test_reverse_permission_cancel() {
+    exercise_pending_permission("reverse_cancel");
+}
+
+fn test_pending_permission_shutdown() {
+    exercise_pending_permission("permission_shutdown");
+}
+
+fn exercise_pending_permission(mode: &str) {
+    build_rt().block_on(async {
+        let shutdown = mode == "permission_shutdown";
+        let deadline = Duration::from_secs(3);
+        let mut cfg = AcpLaunchConfig::new(mock_spec(mode, None));
+        cfg.request_timeout = deadline;
+        let (pending_tx, mut pending_rx) = mpsc::unbounded_channel();
+        cfg.permission_handler = Some(Arc::new(move |request| {
+            let pending_tx = pending_tx.clone();
+            Box::pin(async move {
+                match &request.request_id {
+                    JsonRpcId::String(id) if !shutdown && id == "42" => {
+                        let tool = request.params.tool_call().expect("v2 subject tool call");
+                        assert!(tool.get().contains("900719925474099312345"));
+                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
+                        assert!(!format!("{request:?}").contains("42"));
+                    }
+                    JsonRpcId::Number(42) if !shutdown => {
+                        assert!(request.params.tool_call().is_none());
+                        assert!(request.params.subject.is_none());
+                        assert!(!request.cancellation.is_cancelled());
+                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
+                        return AcpPermissionDecision {
+                            outcome: PermissionDecisionOutcome::Selected {
+                                option_id: raw(r#""\u0061llow""#),
+                            },
+                            extra: BTreeMap::new(),
+                        };
+                    }
+                    JsonRpcId::Number(_) if shutdown => {}
+                    _ => panic!("unexpected reverse permission request ID"),
+                }
+                let (lifetime_tx, lifetime_rx) = oneshot::channel::<()>();
+                assert!(!request.cancellation.is_cancelled());
+                pending_tx
+                    .send((
+                        request.response_committed,
+                        lifetime_tx,
+                        request.cancellation,
+                    ))
+                    .expect("report callback started");
+                let _ = lifetime_rx.await;
+                panic!("the driver must drop the pending callback");
+            })
+        }));
+        let (conn, _) = connect_acp(ManagedProcessRegistry::new(), cfg)
+            .await
+            .expect("v2 connect");
+        let session = SessionNewParams {
+            cwd: "/tmp".to_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        };
+        let created = conn.session_new(&session).await.expect("session/new");
+        let prompt = conn
+            .submit_prompt(&SessionPromptParams {
+                session_id: created.session_id.clone(),
+                prompt: vec![raw(r#"{"type":"text","text":"hello"}"#)],
+                extra: BTreeMap::new(),
+            })
+            .expect("enqueue prompt");
+        let (committed, mut lifetime, cancellation) = timeout(deadline, pending_rx.recv())
+            .await
+            .expect("callback started before cancellation")
+            .expect("callback reported its lifetime");
+        if shutdown {
+            conn.shutdown().await.expect("shutdown");
+            assert!(matches!(
+                prompt.await,
+                Err(AcpDriverError::TransportClosed { .. })
+            ));
+        } else {
+            conn.session_cancel(&SessionCancelParams {
+                session_id: created.session_id,
+                extra: BTreeMap::new(),
+            })
+            .expect("release the peer cancellation barrier");
+            let response = prompt
+                .await
+                .expect("exact approval replies accepted by the peer");
+            assert!(matches!(response, AcpPromptResponse::Inserted(_)));
+            conn.session_new(&session)
+                .await
+                .expect("peer observed no extra approval reply before session/new");
+        }
+        assert!(
+            !timeout(deadline, committed)
+                .await
+                .expect("response commit receipt")
+                .expect("driver completed the receipt")
+        );
+        timeout(deadline, lifetime.closed())
+            .await
+            .expect("driver dropped the uncooperative callback");
+        assert!(cancellation.is_cancelled());
+        if !shutdown {
+            conn.shutdown().await.expect("shutdown");
+        }
+    });
+}
+
+fn test_fatal_transport() {
+    build_rt().block_on(async {
+        for mode in [
+            "fatal_pending",
+            "fatal_malformed_after_ack",
+            "fatal_oversize_after_ack",
+            "fatal_v1_outcome",
+        ] {
+            let mut cfg = AcpLaunchConfig::new(mock_spec(mode, None));
+            cfg.request_timeout = Duration::from_secs(3);
+            let (conn, mut updates) = connect_acp(ManagedProcessRegistry::new(), cfg)
+                .await
+                .expect("v2 connect");
+            let created = conn
+                .session_new(&SessionNewParams {
+                    cwd: "/tmp".to_owned(),
+                    mcp_servers: None,
+                    extra: BTreeMap::new(),
+                })
+                .await
+                .expect("session/new");
+            let response = conn
+                .session_prompt(&SessionPromptParams {
+                    session_id: created.session_id,
+                    prompt: vec![raw(r#"{"type":"text","text":"hello"}"#)],
+                    extra: BTreeMap::new(),
+                })
+                .await;
+            if matches!(mode, "fatal_pending" | "fatal_v1_outcome") {
+                assert!(
+                    matches!(response, Err(AcpDriverError::InvalidPayload { .. })),
+                    "{mode}: {response:?}"
+                );
+            } else {
+                assert!(
+                    matches!(response, Ok(AcpPromptResponse::Inserted(_))),
+                    "{mode}: {response:?}"
+                );
+            }
+            if mode != "fatal_v1_outcome" {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(3), updates.recv())
+                        .await
+                        .expect("updates close on fatal frame")
+                        .is_none()
+                );
+                let error = conn.transport_error();
+                if mode == "fatal_oversize_after_ack" {
+                    assert_eq!(
+                        error,
+                        AcpDriverError::LineTooLarge {
+                            limit: MAX_ACP_LINE_BYTES
+                        }
+                    );
+                } else {
+                    assert!(
+                        matches!(error, AcpDriverError::InvalidPayload { .. }),
+                        "{mode}: {error:?}"
+                    );
+                }
+            }
+            conn.shutdown().await.expect("shutdown");
+        }
+    });
 }

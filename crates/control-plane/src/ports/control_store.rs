@@ -164,6 +164,8 @@ impl ApprovalSourceChannel {
 /// 权限审批审计裁决分类。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApprovalAuditDecision {
+    /// 已持久化提议裁决，等待提交结果。
+    Prepared,
     /// 选定了某个候选 `optionId`。
     Selected,
     /// 取消或失败关闭。
@@ -175,6 +177,7 @@ impl ApprovalAuditDecision {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Prepared => "prepared",
             Self::Selected => "selected",
             Self::Cancelled => "cancelled",
         }
@@ -184,6 +187,7 @@ impl ApprovalAuditDecision {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
+            "prepared" => Some(Self::Prepared),
             "selected" => Some(Self::Selected),
             "cancelled" => Some(Self::Cancelled),
             _ => None,
@@ -200,9 +204,9 @@ pub struct ApprovalAuditRecord {
     pub subagent_session_id: Option<String>,
     /// 权限审批唯一标识（与 `session_id` 共同构成唯一约束）。
     pub approval_id: String,
-    /// 审批最终裁决分类。
+    /// 审批审计裁决状态。
     pub decision: ApprovalAuditDecision,
-    /// 若 `decision == Selected`，记录选定的规范 `optionId`；否则为 `None`。
+    /// `Prepared` 时为提议的 `optionId`（`None` 表示本地取消），`Selected` 时为选定的 `optionId`。
     pub selected_option_id: Option<String>,
     /// 裁决来源通道分类。
     pub source_channel: ApprovalSourceChannel,
@@ -334,31 +338,44 @@ pub fn validate_persistent_idempotency_entry(
     Ok(())
 }
 
-/// 校验 [`ApprovalAuditRecord`] 的必填字段及裁决一致性（供各实现保持一致校验）。
+/// 校验审批审计记录的复合标识。
 ///
 /// # Errors
 ///
-/// 字段为空或 `Selected` 裁决缺少 `selected_option_id` 时返回 [`ControlStoreError::InvalidInput`]。
-pub fn validate_approval_audit_record(
-    record: &ApprovalAuditRecord,
+/// 任一标识为空或纯空白时返回 [`ControlStoreError::InvalidInput`]。
+pub fn validate_approval_audit_ids(
+    session_id: &str,
+    approval_id: &str,
 ) -> Result<(), ControlStoreError> {
-    if record.session_id.trim().is_empty() {
+    if session_id.trim().is_empty() {
         return Err(ControlStoreError::InvalidInput(
             "session_id 不能为空".to_owned(),
         ));
     }
+    if approval_id.trim().is_empty() {
+        return Err(ControlStoreError::InvalidInput(
+            "approval_id 不能为空".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// 校验 [`ApprovalAuditRecord`] 的必填字段及裁决一致性（供各实现保持一致校验）。
+///
+/// # Errors
+///
+/// 必填字段为空、`Selected` 缺少选项或 `Prepared`/`Selected` 提供空白选项时返回 [`ControlStoreError::InvalidInput`]。
+pub fn validate_approval_audit_record(
+    record: &ApprovalAuditRecord,
+) -> Result<(), ControlStoreError> {
+    validate_approval_audit_ids(&record.session_id, &record.approval_id)?;
     if record
         .subagent_session_id
         .as_deref()
-        .is_some_and(|s| s.trim().is_empty())
+        .is_some_and(|id| id.trim().is_empty())
     {
         return Err(ControlStoreError::InvalidInput(
             "subagent_session_id 不能为空白".to_owned(),
-        ));
-    }
-    if record.approval_id.trim().is_empty() {
-        return Err(ControlStoreError::InvalidInput(
-            "approval_id 不能为空".to_owned(),
         ));
     }
     if record.source_actor.trim().is_empty() {
@@ -367,6 +384,17 @@ pub fn validate_approval_audit_record(
         ));
     }
     match record.decision {
+        ApprovalAuditDecision::Prepared => {
+            if record
+                .selected_option_id
+                .as_deref()
+                .is_some_and(|option| option.trim().is_empty())
+            {
+                return Err(ControlStoreError::InvalidInput(
+                    "Prepared 审批审计的 selected_option_id 不能为空白".to_owned(),
+                ));
+            }
+        }
         ApprovalAuditDecision::Selected => {
             if record
                 .selected_option_id
@@ -510,6 +538,22 @@ pub trait ControlStore: Send + Sync {
     /// - 同 `(session_id, approval_id)` 已存在返回 [`ControlStoreError::AlreadyExists`]；
     /// - 存储不可用返回 [`ControlStoreError::Unavailable`]。
     fn record_approval_audit(&self, record: ApprovalAuditRecord) -> Result<(), ControlStoreError>;
+
+    /// 原子终结 `Prepared` 记录。已提交且有提议选项时选定该选项，其余情况记为取消并清除选项。
+    /// 保留原有审计来源及时间戳。
+    ///
+    /// # Errors
+    ///
+    /// - 标识空白返回 [`ControlStoreError::InvalidInput`]；
+    /// - 记录不存在返回 [`ControlStoreError::NotFound`]；
+    /// - 记录已经终结返回 [`ControlStoreError::AlreadyExists`]；
+    /// - 存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn finalize_approval_audit(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        committed: bool,
+    ) -> Result<(), ControlStoreError>;
 
     /// 按 `decided_at_ms` 升序查询指定会话全部审批来源审计记录。
     ///
@@ -995,6 +1039,42 @@ impl ControlStore for InMemoryControlStore {
         let audit_id = guard.next_audit_id;
         guard.next_audit_id = guard.next_audit_id.saturating_add(1);
         guard.approval_audits.push((audit_id, record));
+        Ok(())
+    }
+
+    fn finalize_approval_audit(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        committed: bool,
+    ) -> Result<(), ControlStoreError> {
+        validate_approval_audit_ids(session_id, approval_id)?;
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let (_, record) = guard
+            .approval_audits
+            .iter_mut()
+            .find(|(_, record)| {
+                record.session_id == session_id && record.approval_id == approval_id
+            })
+            .ok_or_else(|| {
+                ControlStoreError::NotFound(format!(
+                    "session_id={session_id} approval_id={approval_id} 审计记录不存在"
+                ))
+            })?;
+        if record.decision != ApprovalAuditDecision::Prepared {
+            return Err(ControlStoreError::AlreadyExists(format!(
+                "session_id={session_id} approval_id={approval_id} 审计记录已终结"
+            )));
+        }
+        record.decision = if committed && record.selected_option_id.is_some() {
+            ApprovalAuditDecision::Selected
+        } else {
+            record.selected_option_id = None;
+            ApprovalAuditDecision::Cancelled
+        };
         Ok(())
     }
 

@@ -11,6 +11,7 @@ use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
+use tokio_util::sync::CancellationToken;
 
 use crate::error::AcpDriverError;
 
@@ -87,18 +88,11 @@ impl JsonFieldEq for ClientInfo {
     }
 }
 
-impl JsonFieldEq for AgentInfo {
-    fn field_eq(&self, other: &Self) -> bool {
-        self == other
-    }
-}
-
 impl JsonFieldEq for AcpListedSession {
     fn field_eq(&self, other: &Self) -> bool {
         self == other
     }
 }
-
 impl JsonFieldEq for Box<RawValue> {
     fn field_eq(&self, other: &Self) -> bool {
         self.get() == other.get()
@@ -150,6 +144,12 @@ macro_rules! impl_extensible_json_struct {
                     $opt_field:ident : Option<$opt_ty:ty> = $opt_wire:literal ;
                 )*
             }
+            $(local {
+                $(
+                    $(#[$local_meta:meta])*
+                    $local_field:ident : $local_ty:ty ;
+                )*
+            })?
         }
     ) => {
         $(#[$struct_meta])*
@@ -162,6 +162,10 @@ macro_rules! impl_extensible_json_struct {
                 $(#[$opt_meta])*
                 pub $opt_field: Option<$opt_ty>,
             )*
+            $($(
+                $(#[$local_meta])*
+                pub $local_field: $local_ty,
+            )*)?
             /// 未知扩展字段原样透传映射（保留原始 JSON 字面量与大数词法）。
             pub extra: BTreeMap<String, Box<RawValue>>,
         }
@@ -171,6 +175,7 @@ macro_rules! impl_extensible_json_struct {
                 Self {
                     $($req_field: self.$req_field.clone(),)*
                     $($opt_field: self.$opt_field.clone(),)*
+                    $($($local_field: self.$local_field,)*)?
                     extra: clone_extra_map(&self.extra),
                 }
             }
@@ -181,6 +186,7 @@ macro_rules! impl_extensible_json_struct {
                 true
                     $(&& JsonFieldEq::field_eq(&self.$req_field, &other.$req_field))*
                     $(&& JsonFieldEq::field_eq(&self.$opt_field, &other.$opt_field))*
+                    $($(&& self.$local_field == other.$local_field)*)?
                     && JsonFieldEq::field_eq(&self.extra, &other.extra)
             }
         }
@@ -251,6 +257,7 @@ macro_rules! impl_extensible_json_struct {
                                 $req_field: $req_field.ok_or_else(|| de::Error::missing_field($req_wire))?,
                             )*
                             $($opt_field,)*
+                            $($($local_field: <$local_ty>::default(),)*)?
                             extra,
                         })
                     }
@@ -268,6 +275,8 @@ macro_rules! impl_extensible_json_struct {
 pub enum JsonRpcId {
     /// 非负整数请求编号。
     Number(u64),
+    /// 负整数请求编号。
+    NegativeNumber(i64),
     /// 字符串请求标识。
     String(String),
 }
@@ -292,9 +301,9 @@ impl_extensible_json_struct! {
         }
         optional {
             /// 客户端标识信息。
-            client_info: Option<ClientInfo> = "clientInfo";
+            client_info: Option<ClientInfo> = "info";
             /// 客户端能力声明（原始 JSON 保留扩展）。
-            client_capabilities: Option<Box<RawValue>> = "clientCapabilities";
+            client_capabilities: Option<Box<RawValue>> = "capabilities";
         }
     }
 }
@@ -315,20 +324,80 @@ impl_extensible_json_struct! {
     }
 }
 
-impl_extensible_json_struct! {
-    /// ACP `initialize` 握手响应结果。
-    #[derive(Debug)]
-    pub struct InitializeResult {
-        required {
-            /// 对端确认采用的协议版本号。
-            protocol_version: u32 = "protocolVersion";
+/// ACP `initialize` 握手响应，按协商版本提取信息和能力。
+#[derive(Clone, Debug)]
+pub struct InitializeResult {
+    /// 对端确认采用的协议版本号。
+    pub protocol_version: u32,
+    /// 对端实现信息及其扩展。
+    pub agent_info: Option<Box<RawValue>>,
+    /// 对端声明的原始能力对象。
+    pub agent_capabilities: Option<Box<RawValue>>,
+    /// 未知扩展字段的原始 JSON 数据。
+    pub extra: BTreeMap<String, Box<RawValue>>,
+}
+
+impl InitializeResult {
+    fn wire_keys(protocol_version: u32) -> (&'static str, &'static str) {
+        match AcpProtocolGeneration::from_u32(protocol_version) {
+            Some(AcpProtocolGeneration::V1) => ("agentInfo", "agentCapabilities"),
+            _ => ("info", "capabilities"),
         }
-        optional {
-            /// 服务端身份与展示元数据（无损保留未知字段）。
-            agent_info: Option<AgentInfo> = "agentInfo";
-            /// 服务端能力声明（原始 JSON 保留扩展）。
-            agent_capabilities: Option<Box<RawValue>> = "agentCapabilities";
+    }
+}
+
+impl PartialEq for InitializeResult {
+    fn eq(&self, other: &Self) -> bool {
+        self.protocol_version == other.protocol_version
+            && self.agent_info.field_eq(&other.agent_info)
+            && self.agent_capabilities.field_eq(&other.agent_capabilities)
+            && self.extra.field_eq(&other.extra)
+    }
+}
+
+impl Eq for InitializeResult {}
+
+impl Serialize for InitializeResult {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (info_key, capabilities_key) = Self::wire_keys(self.protocol_version);
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("protocolVersion", &self.protocol_version)?;
+        if let Some(info) = &self.agent_info {
+            map.serialize_entry(info_key, info)?;
         }
+        if let Some(capabilities) = &self.agent_capabilities {
+            map.serialize_entry(capabilities_key, capabilities)?;
+        }
+        for (key, value) in &self.extra {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for InitializeResult {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        impl_extensible_json_struct! {
+            pub struct WireInitializeResult {
+                required { protocol_version: u32 = "protocolVersion"; }
+                optional {}
+            }
+        }
+        let WireInitializeResult {
+            protocol_version,
+            mut extra,
+        } = WireInitializeResult::deserialize(deserializer)?;
+        let (info_key, capabilities_key) = Self::wire_keys(protocol_version);
+        let agent_info = extra.remove(info_key).filter(|value| value.get() != "null");
+        let agent_capabilities = extra
+            .remove(capabilities_key)
+            .filter(|value| value.get() != "null");
+        Ok(Self {
+            protocol_version,
+            agent_info,
+            agent_capabilities,
+            extra,
+        })
     }
 }
 
@@ -439,6 +508,27 @@ impl_extensible_json_struct! {
 }
 
 impl_extensible_json_struct! {
+    /// ACP v2 `session/prompt` 插入确认。
+    #[derive(Debug)]
+    pub struct PromptAccepted {
+        required {
+            /// Agent 为已插入消息分配的标识。
+            message_id: String = "messageId";
+        }
+        optional {}
+    }
+}
+
+/// 按协商版本返回提示词 RPC 的结果。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AcpPromptResponse {
+    /// ACP v1 回合终态。
+    Finished(PromptOutcome),
+    /// ACP v2 插入确认，前台终态由后续状态通知交付。
+    Inserted(PromptAccepted),
+}
+
+impl_extensible_json_struct! {
     /// ACP `session/cancel` 参数。
     #[derive(Debug)]
     pub struct SessionCancelParams {
@@ -534,6 +624,10 @@ impl_extensible_json_struct! {
             update: Box<RawValue> = "update";
         }
         optional {}
+        local {
+            /// 此通知是否在首个有效的会话建立响应之后到达（仅本地元数据）。
+            after_session_established: bool;
+        }
     }
 }
 
@@ -544,22 +638,99 @@ impl_extensible_json_struct! {
         required {
             /// 目标会话标识。
             session_id: String = "sessionId";
-            /// 请求审批的工具调用上下文（原样保真）。
-            tool_call: Box<RawValue> = "toolCall";
             /// Harness 给出的原始可选审批项数组（原样透传不擅自改写或伪造）。
             options: Vec<Box<RawValue>> = "options";
         }
-        optional {}
+        optional {
+            /// ACP v1 工具调用上下文。
+            tool_call: Option<Box<RawValue>> = "toolCall";
+            /// ACP v2 权限请求的展示标题。
+            title: Option<String> = "title";
+            /// ACP v2 权限请求主体及其原始扩展。
+            subject: Option<Box<RawValue>> = "subject";
+        }
+    }
+}
+
+impl AcpPermissionParams {
+    pub(crate) fn parse(
+        raw: &RawValue,
+        generation: AcpProtocolGeneration,
+    ) -> Result<Self, serde_json::Error> {
+        match generation {
+            AcpProtocolGeneration::V1 => {
+                impl_extensible_json_struct! {
+                    pub struct V1PermissionParams {
+                        required {
+                            session_id: String = "sessionId";
+                            options: Vec<Box<RawValue>> = "options";
+                        }
+                        optional { tool_call: Option<Box<RawValue>> = "toolCall"; }
+                    }
+                }
+                let v1: V1PermissionParams = serde_json::from_str(raw.get())?;
+                Ok(Self {
+                    session_id: v1.session_id,
+                    options: v1.options,
+                    tool_call: v1.tool_call,
+                    title: None,
+                    subject: None,
+                    extra: v1.extra,
+                })
+            }
+            AcpProtocolGeneration::V2 => {
+                let mut v2: Self = serde_json::from_str(raw.get())?;
+                if v2.title.is_none() {
+                    return Err(de::Error::missing_field("title"));
+                }
+                if let Some(tool_call) = v2.tool_call.take() {
+                    v2.extra.insert("toolCall".to_owned(), tool_call);
+                }
+                Ok(v2)
+            }
+        }
+    }
+
+    /// 返回 ACP v1 或 ACP v2 权限请求携带的原始工具调用上下文。
+    #[must_use]
+    pub fn tool_call(&self) -> Option<&RawValue> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Subject<'a> {
+            #[serde(rename = "type", borrow)]
+            kind: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            tool_call: Option<&'a RawValue>,
+        }
+
+        if let Some(tool_call) = &self.tool_call {
+            return Some(tool_call);
+        }
+        let subject: Subject<'_> = serde_json::from_str(self.subject.as_ref()?.get()).ok()?;
+        (subject.kind == "tool_call")
+            .then_some(subject.tool_call)
+            .flatten()
     }
 }
 
 /// 向上层回调提交的完整反向权限审批请求（含 JSON-RPC 请求标识与全部原始载荷）。
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AcpPermissionRequest {
     /// 对端 JSON-RPC 请求 `id`，回送响应时原样匹配。
     pub request_id: JsonRpcId,
     /// 原始 `session/request_permission` 参数体。
     pub params: AcpPermissionParams,
+    /// 观察当前反向请求的取消信号。
+    pub cancellation: CancellationToken,
+    /// 回调决定成功提交到出站队列时为 `true`，取消或提交失败时为 `false`。
+    /// 通道关闭也表示决定未提交。接收端须移交给独立任务等待，回调本身须先返回决定。
+    pub response_committed: tokio::sync::oneshot::Receiver<bool>,
+}
+
+impl fmt::Debug for AcpPermissionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcpPermissionRequest")
+            .finish_non_exhaustive()
+    }
 }
 
 /// 权限审批决策结果枚举。
@@ -678,7 +849,8 @@ pub(crate) const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct IncomingRpcError {
     pub code: i64,
-    pub message: String,
+    #[serde(rename = "message")]
+    _message: String,
 }
 
 /// 入站 JSON-RPC 2.0 原始帧中间结构体（仅识别顶层信封键）。
@@ -686,16 +858,22 @@ pub(crate) struct IncomingRpcError {
 struct RawIncomingRpcFrame {
     #[serde(default)]
     jsonrpc: Option<String>,
-    #[serde(default)]
-    id: Option<JsonRpcId>,
-    #[serde(default)]
-    method: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_raw")]
+    id: Option<Box<RawValue>>,
+    #[serde(default, deserialize_with = "present_raw")]
+    method: Option<Box<RawValue>>,
+    #[serde(default, deserialize_with = "present_raw")]
     params: Option<Box<RawValue>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_raw")]
     result: Option<Box<RawValue>>,
-    #[serde(default)]
-    error: Option<IncomingRpcError>,
+    #[serde(default, deserialize_with = "present_raw")]
+    error: Option<Box<RawValue>>,
+}
+
+fn present_raw<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(deserializer).map(Some)
 }
 
 /// 分类后的入站 JSON-RPC 2.0 消息。
@@ -714,48 +892,56 @@ pub(crate) enum IncomingRpcMessage {
         method: String,
         params: Option<Box<RawValue>>,
     },
+    UncorrelatedError,
 }
 
 /// 解析单行 UTF-8 JSON-RPC 2.0 报文。
 pub(crate) fn parse_incoming_rpc_line(line: &[u8]) -> Result<IncomingRpcMessage, AcpDriverError> {
-    let raw: RawIncomingRpcFrame =
-        serde_json::from_slice(line).map_err(|_| AcpDriverError::InvalidPayload {
-            context: "无法解析 JSON-RPC 2.0 行报文",
-        })?;
+    let invalid = || AcpDriverError::InvalidPayload {
+        context: "无法解析 JSON-RPC 2.0 行报文",
+    };
+    if line.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(invalid());
+    }
+    let raw: RawIncomingRpcFrame = serde_json::from_slice(line).map_err(|_| invalid())?;
     if raw.jsonrpc.as_deref() != Some("2.0") {
         return Err(AcpDriverError::InvalidPayload {
             context: "缺少或非法的 jsonrpc \"2.0\" 版本声明",
         });
     }
-    match (raw.id, raw.method) {
-        (Some(id), Some(method)) => Ok(IncomingRpcMessage::Request {
-            id,
-            method,
-            params: raw.params,
-        }),
-        (None, Some(method)) => Ok(IncomingRpcMessage::Notification {
-            method,
-            params: raw.params,
-        }),
-        (Some(id), None) => {
-            if let Some(err) = raw.error {
-                Ok(IncomingRpcMessage::Response {
-                    id,
-                    outcome: Err(err),
-                })
-            } else if let Some(result) = raw.result {
-                Ok(IncomingRpcMessage::Response {
-                    id,
-                    outcome: Ok(result),
-                })
-            } else {
-                Err(AcpDriverError::InvalidPayload {
-                    context: "JSON-RPC 响应既无 result 也无 error",
-                })
+    let id: Option<Option<JsonRpcId>> = raw
+        .id
+        .map(|id| serde_json::from_str(id.get()).map_err(|_| invalid()))
+        .transpose()?;
+    match (id, raw.method, raw.params, raw.result, raw.error) {
+        (id, Some(method), params, None, None) => {
+            let method = serde_json::from_str(method.get()).map_err(|_| invalid())?;
+            if params
+                .as_ref()
+                .is_some_and(|params| !params.get().starts_with(['{', '[']))
+            {
+                return Err(invalid());
+            }
+            match id {
+                Some(Some(id)) => Ok(IncomingRpcMessage::Request { id, method, params }),
+                None => Ok(IncomingRpcMessage::Notification { method, params }),
+                Some(None) => Err(invalid()),
             }
         }
-        (None, None) => Err(AcpDriverError::InvalidPayload {
-            context: "JSON-RPC 帧既无 id 也无 method",
+        (Some(Some(id)), None, None, Some(result), None) => Ok(IncomingRpcMessage::Response {
+            id,
+            outcome: Ok(result),
         }),
+        (Some(id), None, None, None, Some(error)) if error.get().starts_with('{') => {
+            let error = serde_json::from_str(error.get()).map_err(|_| invalid())?;
+            match id {
+                Some(id) => Ok(IncomingRpcMessage::Response {
+                    id,
+                    outcome: Err(error),
+                }),
+                None => Ok(IncomingRpcMessage::UncorrelatedError),
+            }
+        }
+        _ => Err(invalid()),
     }
 }
