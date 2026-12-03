@@ -14,7 +14,7 @@
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | 初始化、v1 参数、两版提示词响应和标准 v2 审批解码，ACP-010 至 ACP-012、ACP-015、ACP-016、ACP-018、ACP-019 | none | coder | `crates/harness-driver/src/`、`crates/harness-driver/tests/` | 精确线格式、失败回收与回归测试 | PV2 |
-| WP2 | 宿主有界会话泵、流式增量归属及 v2 前台回合状态，ACP-011、ACP-013 至 ACP-017、ACP-019 | WP1 | coder | `crates/host/src/harness_adapter.rs`、`crates/host/src/control_store.rs`、`crates/host/tests/`、`crates/control-plane/src/ports/`、`crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/m2_tests.rs` | 回合时序、精确审批取消与审计定案、恢复排空、失败隔离 | PV3 |
+| WP2 | 宿主有界会话泵、流式增量归属及 v2 前台回合状态，ACP-011、ACP-013 至 ACP-017、ACP-019 | WP1 | coder | `crates/host/src/harness_adapter.rs`、`crates/host/src/control_store.rs`、`crates/host/tests/`、`crates/control-plane/src/ports/`、`crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/domain/ops.rs`、`crates/control-plane/src/m2_tests.rs` | 回合时序、审批取消、审计与重放恢复、失败隔离 | PV3 |
 | WP3 | 加固真实探针并核对公开验收说明，ACP-020 | WP2 | coder | `crates/host/tests/headless_session_loop.rs`、`crates/host/tests/support/`、`README.md`、`docs/roadmap.md` | 具有整体截止和严格断言的独立 L6 入口 | PV4 |
 | WP4 | 固定受测集成提交并完成独立验收、检视及结果回填 | WP1、WP2、WP3 | tester & reviewer | `openspec/changes/codex-acp-interop/plan.md`、`openspec/changes/codex-acp-interop/tasks.md` | 独立证据及已关闭的问题 | PV1 至 PV4 |
 
@@ -85,6 +85,7 @@ mode: required
 | ACP-INT-03 | 集成交付 R1 | major | `cb29c8daac` | 非根审批可能落入根会话；贴邻建立响应的根审批也需正确分类 | 待复验 | open | 等原生根身份绑定后分类，其他会话回送取消 |
 | ACP-INT-04 | 集成交付 R1 | major | `cb29c8daac` | 本机审批与下行撤销竞争可能使卡片或审计记录与实际结果不一致 | 待复验 | open | 先持久化拟议裁决，再用驱动提交回执定案 |
 | ACP-INT-05 | 集成交付 R1 | major | `cb29c8daac` | 未响应回调可能阻塞反向取消回包 | 待复验 | open | 独立监听请求取消和关闭，提交唯一回复 |
+| ACP-INT-R2-01 | 集成交付 R2 | major | `fa58903331` | 持久幂等写入故障覆盖已生效审批结果，并使同键请求无法正常重放 | 待复验 | open | 保留已应用结果，恢复后补写原时间戳的重放记录 |
 
 ## Verification Results
 

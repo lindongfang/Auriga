@@ -65,6 +65,7 @@ impl SnapshotRecoverySource for UnavailableRecovery {
 struct FaultyControlStore {
     inner: InMemoryControlStore,
     fail_idempotency_check: AtomicBool,
+    fail_idempotency_write_once: AtomicBool,
     fail_approval_audit: AtomicBool,
     fail_approval_finalization_once: AtomicBool,
     approval_finalized: Notify,
@@ -76,6 +77,7 @@ impl FaultyControlStore {
         Self {
             inner: InMemoryControlStore::new(),
             fail_idempotency_check: AtomicBool::new(false),
+            fail_idempotency_write_once: AtomicBool::new(false),
             fail_approval_audit: AtomicBool::new(false),
             fail_approval_finalization_once: AtomicBool::new(false),
             approval_finalized: Notify::new(),
@@ -171,6 +173,14 @@ impl ControlStore for FaultyControlStore {
         prune_before_ms: i64,
     ) -> Result<(), ControlStoreError> {
         self.persistent_record_calls.fetch_add(1, Ordering::SeqCst);
+        if self
+            .fail_idempotency_write_once
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(ControlStoreError::Unavailable(
+                "injected idempotency write failure".to_owned(),
+            ));
+        }
         self.inner
             .record_persistent_idempotency(entry, max_per_client, prune_before_ms)
     }
@@ -2009,21 +2019,10 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
     env.store
         .fail_approval_finalization_once
         .store(true, Ordering::SeqCst);
-    rem.send(ClientFrame::Command {
-        request_id: "dec-ok".to_owned(),
-        command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
-            session_id: sid.clone(),
-            approval_id: "appr-audit-1".to_owned(),
-            decision: PermissionDecisionInput::Selected {
-                option_id: "allow_once".to_owned(),
-            },
-        }),
-    })
-    .await;
-    assert!(matches!(
-        rem.recv_cmd_outcome("dec-ok").await,
-        CommandOutcome::Ok { response: CommandResponse::ApprovalDecide(result) } if result.applied
-    ));
+    env.store
+        .fail_idempotency_write_once
+        .store(true, Ordering::SeqCst);
+    assert_applied_approval_replays_after_store_write_failure(&env, &mut rem, &sid).await;
     let approved = local.wait_for_approval_card(true).await;
     assert_eq!(approved.status, ApprovalCardStatus::Approved);
     wait_for_audit_finalization(&env).await;
@@ -2031,6 +2030,68 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
 
     env.shutdown.cancel();
     env.app.shutdown_sessions().await;
+}
+
+async fn assert_applied_approval_replays_after_store_write_failure(
+    env: &TestEnv,
+    rem: &mut TestClient,
+    sid: &str,
+) {
+    let request = ClientFrame::Command {
+        request_id: "dec-ok".to_owned(),
+        command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+            session_id: sid.to_owned(),
+            approval_id: "appr-audit-1".to_owned(),
+            decision: PermissionDecisionInput::Selected {
+                option_id: "allow_once".to_owned(),
+            },
+        }),
+    };
+    rem.send(request.clone()).await;
+    let applied = rem.recv_cmd_outcome("dec-ok").await;
+    assert!(matches!(&applied, CommandOutcome::Ok {
+        response: CommandResponse::ApprovalDecide(result)
+    } if result.applied));
+    assert!(!env.store.fail_idempotency_write_once.load(Ordering::SeqCst));
+
+    env.store
+        .fail_idempotency_check
+        .store(true, Ordering::SeqCst);
+    rem.send(request.clone()).await;
+    assert_eq!(rem.recv_cmd_outcome("dec-ok").await, applied);
+    rem.send(ClientFrame::Command {
+        request_id: "dec-ok".to_owned(),
+        command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+            session_id: sid.to_owned(),
+            approval_id: "appr-audit-1".to_owned(),
+            decision: PermissionDecisionInput::Cancelled,
+        }),
+    })
+    .await;
+    assert!(matches!(
+        rem.recv_cmd_outcome("dec-ok").await,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::InvalidRequest,
+            ..
+        }
+    ));
+    env.store
+        .fail_idempotency_check
+        .store(false, Ordering::SeqCst);
+
+    let write_count = env.store.persistent_record_calls.load(Ordering::SeqCst);
+    rem.send(request.clone()).await;
+    assert_eq!(rem.recv_cmd_outcome("dec-ok").await, applied);
+    assert_eq!(
+        env.store.persistent_record_calls.load(Ordering::SeqCst),
+        write_count + 1
+    );
+    rem.send(request).await;
+    assert_eq!(rem.recv_cmd_outcome("dec-ok").await, applied);
+    assert_eq!(
+        env.store.persistent_record_calls.load(Ordering::SeqCst),
+        write_count + 1
+    );
 }
 
 async fn wait_for_audit_finalization(env: &TestEnv) {
