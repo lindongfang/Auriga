@@ -20,9 +20,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{AcpDriverError, sanitize_diagnostic_text};
 use crate::protocol::{
-    AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest, AcpProtocolGeneration,
-    AcpUpdateEvent, ClientInfo, IncomingRpcError, IncomingRpcMessage, InitializeParams,
-    InitializeResult, JSONRPC_METHOD_NOT_FOUND, JsonRpcId, MAX_ACP_LINE_BYTES,
+    AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
+    AcpProtocolGeneration, AcpUpdateEvent, ClientInfo, IncomingRpcError, IncomingRpcMessage,
+    InitializeParams, InitializeResult, JSONRPC_METHOD_NOT_FOUND, JsonRpcId, MAX_ACP_LINE_BYTES,
     OutgoingRpcErrorResponse, OutgoingRpcNotification, OutgoingRpcRequest, OutgoingRpcResponse,
     PromptOutcome, RpcErrorObject, SessionCancelParams, SessionCreated, SessionLoadParams,
     SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
@@ -192,6 +192,7 @@ impl StderrRing {
 /// 已建立并完成 ACP 协议协商的受管 Harness 连接句柄。
 pub struct AcpConnection {
     generation: AcpProtocolGeneration,
+    init_result: Option<InitializeResult>,
     request_timeout: Duration,
     shutdown_grace_timeout: Duration,
     shutdown_force_timeout: Duration,
@@ -265,6 +266,7 @@ pub async fn connect_acp(
 
     let mut conn = AcpConnection {
         generation: AcpProtocolGeneration::preferred_highest(),
+        init_result: None,
         request_timeout: config.request_timeout,
         shutdown_grace_timeout: config.shutdown_grace_timeout,
         shutdown_force_timeout: config.shutdown_force_timeout,
@@ -282,8 +284,9 @@ pub async fn connect_acp(
     };
 
     match conn.negotiate_initialize().await {
-        Ok(gen_ver) => {
+        Ok((gen_ver, init_res)) => {
             conn.generation = gen_ver;
+            conn.init_result = Some(init_res);
             Ok((conn, update_rx))
         }
         Err(err) => {
@@ -300,6 +303,48 @@ impl AcpConnection {
         self.generation
     }
 
+    /// 返回对端 `initialize` 完整握手结果（无损保留 `agentInfo`、`agentCapabilities` 与扩展字段）。
+    #[must_use]
+    pub const fn initialize_result(&self) -> Option<&InitializeResult> {
+        self.init_result.as_ref()
+    }
+
+    /// 返回脱敏后的只读握手协商摘要（不锁定特定 Harness 版本号）。
+    #[must_use]
+    pub fn negotiated_info(&self) -> AcpNegotiatedInfo {
+        let mut supports_load_session = false;
+        let mut supports_resume_session = false;
+        if let Some(raw_caps) = self
+            .init_result
+            .as_ref()
+            .and_then(|res| res.agent_capabilities.as_ref())
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_caps.get())
+        {
+            supports_load_session = val
+                .get("loadSession")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            supports_resume_session = val
+                .get("resumeSession")
+                .and_then(serde_json::Value::as_bool)
+                .or_else(|| {
+                    val.get("sessionCapabilities")
+                        .and_then(|s| s.get("resume"))
+                        .map(|v| v.as_bool().unwrap_or_else(|| v.is_object()))
+                })
+                .unwrap_or(false);
+        }
+        AcpNegotiatedInfo {
+            protocol_generation: self.generation,
+            agent_info: self
+                .init_result
+                .as_ref()
+                .and_then(|res| res.agent_info.clone()),
+            supports_load_session,
+            supports_resume_session,
+        }
+    }
+
     /// 返回受管主进程的操作系统 PID（若连接尚未关闭）。
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
@@ -307,7 +352,9 @@ impl AcpConnection {
         guard.as_ref().map(|live| live.group.pid())
     }
 
-    async fn negotiate_initialize(&self) -> Result<AcpProtocolGeneration, AcpDriverError> {
+    async fn negotiate_initialize(
+        &self,
+    ) -> Result<(AcpProtocolGeneration, InitializeResult), AcpDriverError> {
         let params = InitializeParams {
             protocol_version: AcpProtocolGeneration::preferred_highest().as_u32(),
             client_info: Some(ClientInfo {
@@ -326,11 +373,12 @@ impl AcpConnection {
             }
             Err(other) => return Err(other),
         };
-        AcpProtocolGeneration::from_u32(res.protocol_version).ok_or_else(|| {
+        let gen_ver = AcpProtocolGeneration::from_u32(res.protocol_version).ok_or_else(|| {
             AcpDriverError::ProtocolIncompatible {
                 detail: format!("不支持的 ACP 协议版本 {}", res.protocol_version),
             }
-        })
+        })?;
+        Ok((gen_ver, res))
     }
 
     /// 创建新 ACP 会话（`session/new`）。

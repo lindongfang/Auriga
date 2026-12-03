@@ -11,9 +11,16 @@ import type {
   HostStatusSnapshot,
   PermissionOptionWire,
   SessionCreatedResult,
+  SessionHistoryPageResult,
+  SessionSubagentsListResult,
   SessionSummary,
   SessionTransportPort,
+  SubagentDelegationPayload,
+  SubagentIndexEntry,
+  SubagentStatus,
   TimelineDelta,
+  TimelineHistoryItem,
+  TurnPageDirectionWire,
 } from "@auriga/contract-client";
 
 export async function verifyStrongCommandAndWatchTypes(
@@ -55,11 +62,46 @@ export async function verifyStrongCommandAndWatchTypes(
       blobId: "deadbeef0123456789abcdef",
     },
   );
+  const histPageMinimal: SessionHistoryPageResult = await port.sendCommand(
+    "req-hist-min",
+    "session_history_page",
+    {
+      sessionId: created.sessionId,
+    },
+  );
+  const dirWire: TurnPageDirectionWire = "forward_from_first";
+  const histPageFull: SessionHistoryPageResult = await port.sendCommand(
+    "req-hist-full",
+    "session_history_page",
+    {
+      sessionId: created.sessionId,
+      generation: created.generation,
+      subagentSessionId: "sub-alpha",
+      direction: dirWire,
+      cursorTurn: 0,
+      turnsPerPage: 10,
+    },
+  );
+  const subagentsList: SessionSubagentsListResult = await port.sendCommand(
+    "req-sub-list",
+    "session_subagents_list",
+    {
+      sessionId: created.sessionId,
+    },
+  );
+  const firstEntry: SubagentIndexEntry | undefined = subagentsList.subagents[0];
+  const entryStatus: SubagentStatus | undefined = firstEntry?.status;
+  const firstHistItem: TimelineHistoryItem | undefined = histPageMinimal.items[0];
+  const histDelegation: SubagentDelegationPayload | null | undefined = firstHistItem?.delegation;
+  const watermarkSeq: number = histPageFull.persistedWatermarkSeq;
   void hostStatus;
   void canceled;
   void decided;
   void decidedCancelled;
   void blobReleased;
+  void entryStatus;
+  void histDelegation;
+  void watermarkSeq;
 
   // 正向匹配：subscribeWatch 按 KnownWatchTopic 推导对应 WatchState 快照类型。
   const stopHostWatch = port.subscribeWatch("host_status", (frame) => {
@@ -78,7 +120,13 @@ export async function verifyStrongCommandAndWatchTypes(
       const card: ApprovalCardPayload | null | undefined = frame.delta.approvalCard;
       const options: ReadonlyArray<PermissionOptionWire> | undefined = card?.options;
       const rawOptionId: string | undefined = options?.[0]?.optionIdRawJson;
+      const deltaSubId: string | null | undefined = frame.delta.subagentSessionId;
+      const cardSubId: string | null | undefined = card?.subagentSessionId;
+      const delegationTitle: string | undefined = frame.delta.delegation?.title;
       void rawOptionId;
+      void deltaSubId;
+      void cardSubId;
+      void delegationTitle;
     },
   });
   stopHostWatch();
@@ -119,4 +167,18 @@ export async function verifyStrongCommandAndWatchTypes(
     { blobId: "deadbeef0123456789abcdef" },
   );
   void wrongLeaseRes;
+
+  // 负向断言 6：session_history_page 传入未知字段或响应类型误配必须在编译期报错。
+  await port.sendCommand("req-bad-hist", "session_history_page", {
+    sessionId: created.sessionId,
+    // @ts-expect-error session_history_page 不存在 unknownParam 字段
+    unknownParam: 123,
+  });
+  // @ts-expect-error session_subagents_list 响应为 SessionSubagentsListResult，不能赋值给 SessionHistoryPageResult
+  const wrongSubRes: SessionHistoryPageResult = await port.sendCommand(
+    "req-bad-sub-res",
+    "session_subagents_list",
+    { sessionId: created.sessionId },
+  );
+  void wrongSubRes;
 }

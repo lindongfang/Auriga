@@ -1,8 +1,8 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
 
 ## 需求关联
 
@@ -10,7 +10,9 @@
 | --- | --- | --- | --- |
 | openspec/specs/session-execution/spec.md | 控制面四层单向分层与能力令牌鉴权 | 四层单向依赖守护与越权指令拦截 | SESS-001、SESS-002 |
 | openspec/specs/session-execution/spec.md | 协议入口连接生命周期、握手超时与资源限流 | 首帧握手超时、协议不兼容与在途并发限流 | SESS-003、SESS-004 |
-| openspec/specs/session-execution/spec.md | 单根会话 `SessionActor` 串行定序、无阻塞落库与回放环续传 | 单会话流式执行、回放环无缝续传、取消与慢连接隔离 | SESS-005、SESS-006 |
+| openspec/specs/session-execution/spec.md | 单根会话 `SessionActor` 串行定序、无阻塞落库与回放环续传 | 单会话流式执行、回放环无缝续传、取消与慢连接隔离 | SESS-005、SESS-006、SESS-012 |
+| openspec/specs/session-execution/spec.md | 单根会话 `SessionActor` 串行定序、无阻塞落库与回放环续传 | 多子 Agent 交错索引合并保真、多次委派与无身份工具结果不伪造子会话 | SESS-011 |
+| openspec/specs/session-execution/spec.md | 零进程拉起的历史只读分页与子 Agent 侧表查询编排 | 跨重启零进程拉起命中快照首屏与越权读拦截 | SESS-013 |
 | openspec/specs/session-execution/spec.md | `(clientId, requestId)` 两级有界幂等、在途防重与设备撤销主动断连 | 两级有界幂等在途合并、同键异参冲突与设备撤销主动断开 | SESS-007、SESS-008 |
 | openspec/specs/session-execution/spec.md | 多连接免顶号共享输入队列、动态状态推送与 Blob 租约旁路接入 | 多连接免顶号排队执行、动态 Watch 推送与非法附件拦截 | SESS-009、SESS-010 |
 
@@ -75,3 +77,22 @@
 - 用例级别：L3/L5
 - 操作步骤：在 `crates/control-plane` 测试中构建带探针记录的 `FakeBlobLeasePort` 与 `ControlPlaneApp`（同时核查 `auriga-control-plane/Cargo.toml` 不含 `auriga-transcript`）：① 为 `LocalOwner` 暂存合法临时 `blob-valid-1`，由另一客户端 `RemoteClient` 暂存归属于 `RemoteClient` 的 `blob-other-1`，另预设已过期 `blob-expired-1`；② 由 `LocalOwner` 分别提交携带 `blob-other-1`（越权）、`blob-expired-1`（过期）、`"../bad"`（格式非法）与未注册 `blob-missing-1` 的 `SessionPrompt`，记录是否调用 `FakeHarnessPort::prompt`；③ `LocalOwner` 提交携带 `blob-valid-1` 的合法 `SessionPrompt` 验证转正并执行；④ 对同一个 `client_id`（`RemoteClient`）建立两条并发连接，暂存 `blob-orphan-1` 后先断开第 1 条连接确认未误清，再断开第 2 条连接使该 `client_id` 活跃连接数归零（同时测试 `BlobLeaseRelease` 幂等释放与同连接内释放），结束后清理任务。
 - 预期结果：① 所有携带非法、不存在、过期或越权 `blobId` 的 `SessionPrompt` 均在送入 `SessionActor` 与 `FakeHarnessPort` 前被立即拒绝返回 `CommandOutcome::Err { category: ContractErrorCategory::InvalidRequest, .. }`；② 合法 `blob-valid-1` 经 `BlobLeasePort::claim_for_session` 转正后正常派发提示词执行；③ 当 `RemoteClient` 首条连接断开而尚有同 `client_id` 连接在线时不误删 `blob-orphan-1`，待该 `client_id` 活跃连接数归零时自动触发 `BlobLeasePort::release_owner_leases` 清理未转正 `blob-orphan-1` 而不影响已转正 `blob-valid-1`。
+
+
+### SESS-011 唯一根 `SessionActor` 主子定序、可靠身份委派约束与多子交错合并保真
+
+- 用例级别：L4/L5
+- 操作步骤：在 `crates/control-plane`（`cargo test -p auriga-control-plane --locked`）与 `crates/host` 单元测试中装配挂载 `FakeHarnessPort` 的 `ControlPlaneApp` 及独立 `IndexedStreamCoalescer` / `ingress::session` 测试：① 通过 `LocalOwner` 创建根会话并订阅 `CursorStream`，由 `FakeHarnessPort` 在同一根会话上连续派发：同一 `subagent_session_id = "sub-1"` 的两次不同委派（`del-1`、`del-2`）、嵌套二级子委派（`parent_session_id = "sub-1"`, `subagent_session_id = "sub-2"`）、并行的 `"sub-1"` 与 `"sub-2"` 流式输出，以及一条仅含 `tool_call` 但无可靠非空子会话 ID 的工具调用结果（并对照验证空/纯空白 `subagent_session_id` 不得伪造子会话）；② 在 `IndexedStreamCoalescer` 与 `ingress::session` 积压合并测试中，在未发出窗口内连续推入交错帧序列 `[Sub1#10(Append, sub="sub-1", del=del-1), Sub2#11(Replace, sub="sub-2"), Sub1#10(Append, sub="sub-1", del=None), Sub2#11(Append, sub="sub-2")]`，再弹出合并后下发给订阅端的 `ServerFrame::StreamDelta`。
+- 预期结果：① 整棵主子会话树全部经唯一根 `SessionActor` 与共享 `SessionEventSequencer` 串行定序，全部输出 `event_seq` 严格单调递增；② 两次委派 `del-1` 与 `del-2` 均在父作用域分别生成独立 `delegation:{id}` 与不同 `anchor_seq`，嵌套 `sub-2` 委派归属 `subagent_session_id: Some("sub-1")`，子正文与工具增量携带各自 `sub:{sub_id}:t{turn}:{item_key}` 与 `subagent_session_id: Some(sub_id)`；③ 无可靠子会话 ID 的工具调用仅产生 `TimelineItemKind::ToolCall`（`subagent_session_id: None`），严禁伪造子会话或委派事件；④ 积压合并后弹出下发的 `ServerFrame::StreamDelta` 必须严格合并为 **`2` 帧**（锚点 `#10` 与 `#11` 各 1 帧，杜绝提前排空成 4 帧未合并而误绿）且对应 **`frame.coalesced == true`**，保持 `event_seq` 严格递增、`#11` 粘滞 `Replace` 语义以及各自 `subagentSessionId` 与首帧 `delegation` 元数据无丢失。
+
+### SESS-012 慢连接 mid-turn `StreamLagged` 降级、不清除脏标快照补齐与新水位重续恢复闭环
+
+- 用例级别：L4/L5
+- 操作步骤：在 `crates/host` 集成测试中装配真实 `TranscriptStore`（v2，保留 50ms 批落盘时间窗）、`HostSnapshotRecoveryAdapter`、`SqliteControlStore`（v3）与 `ControlPlaneApp`（设定有界小积压字节上限以确定性触发慢流），建立两条 `LocalOwner` 连接订阅同一会话的 `CursorStream`：健康连接 A 持续消费全部下行帧，慢连接 B 建立并收到初始几帧后暂停读取，在**回合尚未结束（mid-turn，未触发 `flush_session_clean` 且 `active_dirty_sessions` 仍保持脏标）**的阶段持续驱动根会话及多个并行子会话产生多轮交错流式增量，直至慢连接 B 积压超限触发 `StreamLagged`（期间并另测一条短断连重续连接 C 命中内存回放环无缝补帧、一次模拟脏崩溃换代触发 `StreamReset` 以及一次 `SessionCancel` 取消终态交付）。当慢连接 B 在 mid-turn 收到 `StreamLagged` 后，先只读检查 `transcript.db` `active_dirty_sessions` 确认当前会话仍为脏标，随后立即调用 `CommandPayload::SessionHistoryPage`（分别查询主会话与相关子会话隔离页，触发内置不清除脏标的队列排空屏障 `flush_pending_keep_dirty` 并返回 `persistedWatermarkSeq`），再核对 `active_dirty_sessions` 仍保持脏标，随后以已确认的 `persistedWatermarkSeq`（对齐 `notice.watermark_event_seq`）作为 `StreamResumeCursor { generation: notice.generation, last_event_seq: persisted_watermark_seq }` 重新发起 `Subscribe(CursorStream)` 并放行该回合剩余增量直至回合自然结束，最后将慢连接 B 通过快照分页补齐的条目与重续后收到的实时事件按 `event_seq` 拼接并清理临时目录。
+- 预期结果：① 慢连接 B 在 mid-turn 触及积压硬上限时精确收到 `ServerFrame::StreamLagged { subscription_id, notice }` 与 `ServerFrame::SubscriptionClosed { reason: Lagged }`，全程零阻塞健康连接 A 与 `SessionActor`；② 短断连连接 C 命中内存回放环无缝补发缺口不发 `StreamReset`，换代场景先下发 `StreamReset` 再推送新代际事件，`SessionCancel` 将终态完整投递至订阅端与快照库；③ `SessionHistoryPage` 通过 `flush_pending_keep_dirty` 将 50ms 落盘窗口内在途增量原子刷盘并返回准确 `persistedWatermarkSeq`，且整个补齐过程中 `active_dirty_sessions` 未被提前抹除（直到回合正常结束或停机才清脏）；④ 慢连接 B 携 `persistedWatermarkSeq` 重续订阅后无缝恢复实时接收，最终重拼序列 `[1..=final_seq]` 严格连续、零丢帧、零重复。
+
+### SESS-013 跨重启零进程拉起命中快照首屏、`LocalAdmin`/`RemoteNotifier` 越权拦截与 Release 200ms 基准
+
+- 用例级别：L3/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录执行权限边界与跨重启只读基线两项验证：① **控制面权限、降级态与零进程隔离边界**：在 `crates/control-plane` 验证 `auriga-control-plane/Cargo.toml` 零 `auriga-transcript` 依赖；通过 `ingress::serve_connection` 以 `LocalAdmin`、`RemoteNotifier`、`LocalOwner` 连接发起 `SessionHistoryPage`（覆盖传入 `TurnPageDirectionWire::Unknown`、`subagent_session_id: Some("")`/`Some("  ")` 与未登记 `session_id`）及 `SessionSubagentsList`（覆盖 `parent_session_id: Some("")`/`Some("  ")`），确认两类指令映射为 `CommandDurability::Ephemeral` 且 `FakeHarnessPort` 的 `start_calls == 0 && resume_calls == 0`；同时验证 `HostSnapshotRecoveryAdapter::unavailable()` 降级态下调用 `SnapshotReadSource`（`SessionHistoryPage` / `SessionSubagentsList`）返回 `ContractErrorCategory::InternalUnavailable`；② **跨重启零进程首屏与 Release 200ms 基线**：作为独立 `#[ignore = "SESS-013: M2-2 Release 200ms first-screen baseline"]` 用例，先在正常 `HeadlessHost` 会话中通过 `mock_acp_harness` 生成多轮主对话、多次子 Agent 委派（含嵌套二级子委派）与多轮子对话后执行五步停机；清零 `mock_acp_harness` 进程启动计数文件并重启全新 `HeadlessHost`（在 `HeadlessHost::start` 进程初始化完成且握手就绪后，排除宿主启动期耗时），在 `cargo build --release -p auriga-host --locked` 后执行 `cargo test --release -p auriga-host -- --ignored sess_013_ --test-threads=1 --nocapture`（将原始耗时采样存入 `testing/runs/m2-subagent-tree-pi-compat/`），由 `LocalOwner`（`ClientReadToken`）测量冷重启后**首次**（未预热缓存的）`SessionHistoryPage` + `SessionSubagentsList` 协议往返延迟，并查询 `HostStatus` 与启动计数文件，结束后停机清理临时目录。
+- 预期结果：① `LocalAdmin` 与 `RemoteNotifier` 发起的 `SessionHistoryPage` / `SessionSubagentsList` 一律返回 `CommandOutcome::Err { category: ContractErrorCategory::Unauthorized, .. }`；未登记 `session_id`、空白子/父 ID 或 `TurnPageDirectionWire::Unknown` 返回 `InvalidRequest`；两类只读指令均走 `CommandDurability::Ephemeral`（零写 `control.db` `command_idempotency`），控制面 `FakeHarnessPort` 保持 `start_calls == 0 && resume_calls == 0`；`HostSnapshotRecoveryAdapter::unavailable()` 降级态返回 `InternalUnavailable`；② 跨重启命中本地有效快照时，`LocalOwner` 精确取回隔离分页的父/子历史条目与嵌套委派侧表（含正确 `has_history`），Release 模式下冷重启首次 `SessionHistoryPage` + `SessionSubagentsList` 协议往返延迟（不含 `HeadlessHost::start` 耗时）`<= 200 ms`，且同步确认 `HostStatus.active_sessions == 0`、`mock_acp_harness` 启动计数 `== 0`。

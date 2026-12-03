@@ -44,7 +44,9 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         CommandPayload::HostStatus(_)
         | CommandPayload::HostShutdown(_)
         | CommandPayload::HostDoctor(_)
-        | CommandPayload::BlobLeaseRelease(_) => CommandDurability::Ephemeral,
+        | CommandPayload::BlobLeaseRelease(_)
+        | CommandPayload::SessionHistoryPage(_)
+        | CommandPayload::SessionSubagentsList(_) => CommandDurability::Ephemeral,
     }
 }
 

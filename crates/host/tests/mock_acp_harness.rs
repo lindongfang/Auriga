@@ -36,8 +36,12 @@ fn main() {
         run_crash_worker();
         return;
     }
+    if args.iter().any(|a| a == "--role=pi-mock") {
+        run_mock_acp_stdio(true);
+        return;
+    }
     if env::var_os("AURIGA_HOST_TEST_MOCK_ACP").is_some() {
-        run_mock_acp_stdio();
+        run_mock_acp_stdio(false);
         return;
     }
     println!("mock_acp_harness: standby (requires role arg or AURIGA_HOST_TEST_MOCK_ACP=1)");
@@ -295,7 +299,7 @@ async fn wait_turn_done(
 
 // ============================= 纯净 ACP stdio 模拟桩 =============================
 
-fn run_mock_acp_stdio() {
+fn run_mock_acp_stdio(pi_compat_mode: bool) {
     let (line_tx, line_rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -324,12 +328,24 @@ fn run_mock_acp_stdio() {
         match method {
             "initialize" => {
                 record_counter_event("initialize");
+                let result = if pi_compat_mode {
+                    serde_json::json!({
+                        "protocolVersion": 2,
+                        "agentInfo": { "name": "pi-agent" },
+                        "capabilities": {}
+                    })
+                } else {
+                    serde_json::json!({
+                        "protocolVersion": 2,
+                        "agentInfo": { "name": "mock-acp", "version": "1.0.0" }
+                    })
+                };
                 write_json(
                     &mut stdout,
                     &serde_json::json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": { "protocolVersion": 2 }
+                        "result": result
                     }),
                 );
             }
@@ -469,6 +485,21 @@ fn handle_mock_prompt(
 
     if text.contains("[PERM_ASK]") {
         handle_interactive_permission_prompt(sid, id, line_rx, stdout);
+        return;
+    }
+
+    if text.contains("[SUBAGENT_TREE]") {
+        handle_subagent_tree_prompt(sid, id, line_rx, stdout);
+        return;
+    }
+
+    if text.contains("[SUBAGENT_FINISH_ISOLATION]") {
+        handle_subagent_finish_isolation_prompt(sid, id, line_rx, stdout);
+        return;
+    }
+
+    if text.contains("[PI_PLAN_CHECK]") {
+        handle_pi_plan_check_prompt(sid, id, line_rx, stdout);
         return;
     }
 
@@ -625,4 +656,336 @@ fn emit_chunk(stdout: &mut impl Write, sid: &str, chunk_text: &str) {
 fn write_json(stdout: &mut impl Write, val: &Value) {
     let _ = writeln!(stdout, "{val}");
     let _ = stdout.flush();
+}
+
+fn emit_delegation_update(
+    stdout: &mut impl Write,
+    envelope_sid: &str,
+    del_id: &str,
+    sub_id: Option<&str>,
+    parent_id: Option<&str>,
+    title: &str,
+    status: &str,
+) {
+    let mut update = serde_json::Map::new();
+    update.insert(
+        "sessionUpdate".to_owned(),
+        serde_json::json!("subagent_delegated"),
+    );
+    update.insert("delegationId".to_owned(), serde_json::json!(del_id));
+    if let Some(s) = sub_id {
+        update.insert("subagentSessionId".to_owned(), serde_json::json!(s));
+    }
+    if let Some(p) = parent_id {
+        update.insert("parentSessionId".to_owned(), serde_json::json!(p));
+    }
+    update.insert("title".to_owned(), serde_json::json!(title));
+    update.insert("status".to_owned(), serde_json::json!(status));
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": envelope_sid,
+                "update": Value::Object(update),
+            }
+        }),
+    );
+}
+
+fn emit_scoped_chunk(
+    stdout: &mut impl Write,
+    sid: &str,
+    item_key: &str,
+    chunk_text: &str,
+    is_complete: bool,
+) {
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "itemKey": item_key,
+                    "isComplete": is_complete,
+                    "content": { "type": "text", "text": chunk_text }
+                }
+            }
+        }),
+    );
+}
+
+fn send_permission_req(stdout: &mut impl Write, perm_req_id: u64, scope_sid: &str, secret: &str) {
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": perm_req_id,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": scope_sid,
+                "toolCall": {
+                    "toolCallId": format!("tc-mock-{perm_req_id}"),
+                    "toolName": "write_file",
+                    "arguments": { "secret": secret, "path": "demo.txt" }
+                },
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once", "label": "Allow Once" },
+                    { "optionId": "reject", "kind": "reject", "label": "Reject" }
+                ]
+            }
+        }),
+    );
+}
+
+fn read_permission_reply(
+    line_rx: &mpsc::Receiver<String>,
+    target_id: u64,
+    timeout: Duration,
+) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(line) = line_rx.recv_timeout(Duration::from_millis(15))
+            && let Ok(v) = serde_json::from_str::<Value>(&line)
+            && v.get("id").and_then(Value::as_u64) == Some(target_id)
+            && let Some(outcome) = v.get("result").and_then(|r| r.get("outcome"))
+        {
+            return Some(outcome["outcome"].as_str().unwrap_or("unknown").to_owned());
+        }
+    }
+    None
+}
+
+fn handle_subagent_tree_prompt(
+    sid: &str,
+    prompt_rpc_id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
+    emit_delegation_update(
+        stdout,
+        sid,
+        "del-alpha",
+        Some("sub-alpha"),
+        Some(sid),
+        "Analyze Alpha",
+        "running",
+    );
+    emit_delegation_update(
+        stdout,
+        "sub-alpha",
+        "del-beta",
+        Some("sub-beta"),
+        Some("sub-alpha"),
+        "Nested Beta",
+        "running",
+    );
+    // 故意省略 subagentSessionId，验证主机适配器严禁伪造子 Agent。
+    emit_delegation_update(
+        stdout,
+        sid,
+        "del-forged",
+        None,
+        Some(sid),
+        "Malformed Subagent",
+        "running",
+    );
+
+    emit_scoped_chunk(stdout, "sub-alpha", "work", "alpha-1 ", false);
+    emit_scoped_chunk(stdout, "sub-beta", "work", "beta-1 ", false);
+    emit_scoped_chunk(stdout, "sub-alpha", "work", "alpha-2", true);
+    emit_scoped_chunk(stdout, "sub-beta", "work", "beta-2", true);
+
+    let req_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    send_permission_req(stdout, req_id, "sub-alpha", "AURIGA_E2E_SUB_SECRET_7733");
+    let reply = read_permission_reply(line_rx, req_id, Duration::from_secs(15))
+        .unwrap_or_else(|| "timeout".to_owned());
+
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sub-alpha",
+                "update": {
+                    "sessionUpdate": "subagent_turn_finished",
+                    "subagentSessionId": "sub-alpha",
+                    "stopReason": "end_turn"
+                }
+            }
+        }),
+    );
+    emit_delegation_update(
+        stdout,
+        sid,
+        "del-alpha",
+        Some("sub-alpha"),
+        Some(sid),
+        "Analyze Alpha",
+        "completed",
+    );
+    emit_scoped_chunk(stdout, sid, "summary", &format!("tree-done:{reply}"), true);
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": prompt_rpc_id,
+            "result": { "stopReason": "end_turn" }
+        }),
+    );
+}
+
+fn handle_subagent_finish_isolation_prompt(
+    sid: &str,
+    prompt_rpc_id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
+    emit_delegation_update(
+        stdout,
+        sid,
+        "del-iso-a",
+        Some("sub-alpha"),
+        Some(sid),
+        "Iso Alpha",
+        "running",
+    );
+    emit_delegation_update(
+        stdout,
+        sid,
+        "del-iso-b",
+        Some("sub-beta"),
+        Some(sid),
+        "Iso Beta",
+        "running",
+    );
+    let req_a = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    let req_b = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    send_permission_req(stdout, req_a, "sub-alpha", "AURIGA_E2E_ISO_SECRET_A");
+    send_permission_req(stdout, req_b, "sub-beta", "AURIGA_E2E_ISO_SECRET_B");
+
+    // 留少许窗口让两个权限卡片先后登记后再单边结束 sub-alpha。
+    std::thread::sleep(Duration::from_millis(60));
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sub-alpha",
+                "update": {
+                    "sessionUpdate": "subagent_turn_finished",
+                    "subagentSessionId": "sub-alpha",
+                    "stopReason": "end_turn"
+                }
+            }
+        }),
+    );
+
+    let mut outcome_alpha = None;
+    let mut outcome_beta = None;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while (outcome_alpha.is_none() || outcome_beta.is_none()) && Instant::now() < deadline {
+        if let Ok(line) = line_rx.recv_timeout(Duration::from_millis(20))
+            && let Ok(v) = serde_json::from_str::<Value>(&line)
+        {
+            let vid = v.get("id").and_then(Value::as_u64);
+            let outcome = v
+                .get("result")
+                .and_then(|r| r.get("outcome"))
+                .and_then(|o| o.get("outcome"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if vid == Some(req_a) {
+                outcome_alpha = outcome;
+            } else if vid == Some(req_b) {
+                outcome_beta = outcome;
+            }
+        }
+    }
+    emit_chunk(
+        stdout,
+        sid,
+        &format!(
+            "iso:{}:{}",
+            outcome_alpha.unwrap_or_else(|| "none".to_owned()),
+            outcome_beta.unwrap_or_else(|| "none".to_owned())
+        ),
+    );
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": prompt_rpc_id,
+            "result": { "stopReason": "end_turn" }
+        }),
+    );
+}
+
+fn handle_pi_plan_check_prompt(
+    sid: &str,
+    prompt_rpc_id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
+    // 模拟未声明反向委托方法，验证宿主返回 JSON-RPC -32601 且不中断主流程。
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 77_701_u64,
+            "method": "fs/read_text_file",
+            "params": { "path": "demo.txt" }
+        }),
+    );
+    let mut got_method_not_found = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(line) = line_rx.recv_timeout(Duration::from_millis(20))
+            && let Ok(v) = serde_json::from_str::<Value>(&line)
+            && v.get("id").and_then(Value::as_u64) == Some(77_701)
+        {
+            got_method_not_found = v
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_i64)
+                == Some(-32601);
+            break;
+        }
+    }
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "plan",
+                    "itemKey": "pi-plan-1",
+                    "isComplete": true,
+                    "text": "step-1 inspect"
+                }
+            }
+        }),
+    );
+    let marker = if got_method_not_found {
+        "pi-compat-ok:isolated-32601"
+    } else {
+        "pi-compat-failed-isolation"
+    };
+    emit_chunk(stdout, sid, marker);
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": prompt_rpc_id,
+            "result": { "stopReason": "end_turn" }
+        }),
+    );
 }

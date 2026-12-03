@@ -13,11 +13,11 @@ mod spawner;
 pub use connection::{AcpConnection, AcpLaunchConfig, PermissionCallback, connect_acp};
 pub use error::AcpDriverError;
 pub use protocol::{
-    AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest, AcpProtocolGeneration,
-    AcpUpdateEvent, ClientInfo, InitializeParams, InitializeResult, JsonRpcId, MAX_ACP_LINE_BYTES,
-    PermissionDecisionOutcome, PromptOutcome, SessionCancelParams, SessionCreated,
-    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
-    clone_extra_map,
+    AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
+    AcpProtocolGeneration, AcpUpdateEvent, AgentInfo, ClientInfo, InitializeParams,
+    InitializeResult, JsonRpcId, MAX_ACP_LINE_BYTES, PermissionDecisionOutcome, PromptOutcome,
+    SessionCancelParams, SessionCreated, SessionLoadParams, SessionNewParams, SessionPromptParams,
+    SessionResumeParams, SessionResumed, clone_extra_map,
 };
 
 /// 受管子进程沙箱的隔离与回收约束配置。

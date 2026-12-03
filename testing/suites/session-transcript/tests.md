@@ -1,19 +1,20 @@
 # session-transcript 长期验收套件
 
 - 对应长期规格：openspec/specs/session-transcript/spec.md
-- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
+- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
 
 ## 需求关联
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库与高版本库防降级保护 | TRNS-001 |
+| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库与高版本库防降级保护 | TRNS-001、TRNS-008 |
 | openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 时间窗批量合并及 Append 与 Replace 语义保持 | TRNS-002 |
 | openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 队列满与写入失败时零阻塞标记写入缺口 | TRNS-003 |
 | openspec/specs/session-transcript/spec.md | 会话级活跃脏表隔离与崩溃恢复水位读取 | 脏表精准隔离崩溃会话与损坏库保守降级 | TRNS-004 |
-| openspec/specs/session-transcript/spec.md | 大载荷原子存储、路径安全校验与硬删除空间回收 | 合法大载荷原子写入、区间读取、路径防穿越与硬删除回收 | TRNS-005 |
+| openspec/specs/session-transcript/spec.md | 大载荷原子存储、路径安全校验与硬删除空间回收 | 合法大载荷原子写入、区间读取、路径防穿越与硬删除回收 | TRNS-005、TRNS-009 |
 | openspec/specs/session-transcript/spec.md | 上行临时 `Blob` 单附件硬上限、归属原子转正与孤儿清理 | 临时 Blob 超上限拒绝、防覆写冲突、原子转正与幂等清理边界 | TRNS-006、TRNS-007 |
+| openspec/specs/session-transcript/spec.md | `session_subagents` 侧表维护与主子隔离只读轮次分页 | 多次委派独立落表、主子隔离分页与嵌套子步骤 O(1) 检索 | TRNS-009 |
 
 ## Cases
 
@@ -58,3 +59,16 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时目录打开 `TranscriptStore`：① 客户端甲暂存临时 `blob-tmp-1`、`blob-tmp-2`、`blob-claimed-1` 与已过期 `blob-ttl-expired`，并将 `blob-claimed-1` 通过 `claim_for_session` 转正为会话 `sess-1` 的持久附件；② 由客户端乙尝试调用 `release_ephemeral("blob-tmp-1", "client-b")` 越权释放，再由甲对 `blob-tmp-1` 连续两次调用 `release_ephemeral("blob-tmp-1", "client-a")`；③ 甲尝试调用 `release_ephemeral("blob-claimed-1", "client-a")`；④ 调用 `release_owner_leases("client-a")` 模拟客户端甲断连清理，核对 `blob-tmp-2` 与持久 `blob-claimed-1` 的数据库行和磁盘文件；⑤ 推进逻辑时钟超过 `blob-ttl-expired` 过期时间并调用 `purge_expired_ephemeral_blobs(now_ms)`，最后停机清理临时目录。
 - 预期结果：① 乙越权释放 `blob-tmp-1` 被拒绝报错；甲首次释放成功删除 `blob-tmp-1` 库行与磁盘文件，第二次重复释放保持幂等（不报错）且无副作用；② 已转正的 `blob-claimed-1` 在显式释放（保护拒绝）与 `release_owner_leases("client-a")` 断连批量清理中均不得被误删；③ `blob-tmp-2` 在断连批量清理后库行与物理文件彻底消失；④ `purge_expired_ephemeral_blobs` 精确删除过期 `blob-ttl-expired` 库行与文件，持久附件与未过期项完整保留。
+
+
+### TRNS-008 `transcript.db` v2 建库、v1→v2 单事务平滑迁移与高版本只读零字节拒启
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript` 集成测试（`cargo test -p auriga-transcript --locked`）的隔离临时目录中执行三组校验：① **全新 v2 建库**：调用 `TranscriptStore::open` 创建新库，检查 `PRAGMA auto_vacuum`、`PRAGMA journal_mode`、`PRAGMA user_version`、`session_subagents` 侧表及其索引（`idx_session_subagents_parent`、`idx_session_subagents_sub`）、`transcript_events` 新增列（`subagent_session_id`、`delegation_json`）与作用域复合索引（`idx_transcript_events_scope_turn`）；② **v1 → v2 单事务迁移**：用显式 SQLite DDL 构建真实 `v1`（`PRAGMA user_version = 1`）`transcript.db` 并写入多条历史 `transcript_sessions`、`transcript_events`、`active_dirty_sessions` 与 `blobs` 数据，调用 `TranscriptStore::open` 升级后查询 `PRAGMA user_version`、表结构完整性、历史明细与 `Blob` 保留情况（另测当某些目标列已存在时的 `ensure_column_exists` 幂等防御）；③ **高版本防降级保护**：准备包含数据的 `transcript.db` 并将 `PRAGMA user_version` 设为 `99` 后关闭连接，记录迁移前字节级 SHA-256 与目录文件列表，调用 `TranscriptStore::open` 后再次计算 SHA-256 并检查目录辅助文件，结束后停机清理临时目录。
+- 预期结果：① 全新库 `auto_vacuum = 2`（`INCREMENTAL`）、`journal_mode = wal`、`user_version == 2` 且全部 v2 表、列与索引完整；② `v1` 库在单事务内无损升至 `user_version == 2`，既有历史时间线与 `Blob` 记录零丢失（`subagent_session_id` 回填为空串 `""`），重复字段防御无报错；③ 高版本库打开立即返回 `TranscriptError::IncompatibleNewerSchema`，原库文件 SHA-256 与打开前完全一致（零字节改写），且目录中未新生成 `-wal` 或 `-shm` 文件。
+
+### TRNS-009 `session_subagents` 同事务维护、主子隔离分页、嵌套检索与硬删除回收
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript` 集成测试的隔离临时目录打开 `TranscriptStore`（v2）：① 在根会话 `root-1`（`gen-1`）内写入多轮主会话事件，并针对同一可靠子身份 `sub_id = "sub-alpha"` 先后发射两次独立委派事件（`delegation_id = "del-1"` 与 `"del-2"`），同时在 `"sub-alpha"` 内写入一个嵌套二级子委派（`delegation_id = "del-nested"`, `parent_session_id = "sub-alpha"`, `subagent_session_id = "sub-beta"`）及一个仅登记委派、无事件正文的 `"sub-empty"`，分别为 `"sub-alpha"` 与 `"sub-beta"` 写入多轮子对话增量并排空落盘；② 分别调用 `query_turns_page_scoped` 查询根会话（`subagent_session_id: None`，默认 `BackwardFromLatest`）与子会话 `"sub-alpha"`（`subagent_session_id: Some("sub-alpha")`，默认 `ForwardFromFirst`）的多页结果；③ 调用 `list_subagents` 分别按 `parent_session_id: None`（根直属子级）与 `Some("sub-alpha")`（嵌套二级子级）查询 `session_subagents` 侧表及 `has_history` 标志；④ 叠加校验合法 `Blob` 原子写与 `read_blob_range`、`../` 路径穿越拒绝及向 `root-1` 写入多页载荷后调用 `delete_session_hard("root-1")`（保留对照会话 `root-2`），核对 `session_subagents`、全部业务表、`blobs/` 磁盘文件与 `PRAGMA freelist_count`，全程核查外部子进程启动数，最后清理临时目录。
+- 预期结果：① `flush_batch` 同事务更新 `transcript_events` 与 `session_subagents`，`"sub-alpha"` 的两次独立委派 `del-1` 与 `del-2` 均独立落表互不覆盖；② `query_turns_page_scoped` 主会话按最新轮倒序翻页、子会话按第 1 轮正序翻页，页内条目均严格按时间从早到晚正序排列，主/子正文 100% 隔离不混排且游标精确；③ `list_subagents` 按直接父节点精确过滤（根查询返回 `del-1`、`del-2`、`sub-empty` 而不混入 `del-nested`，`Some("sub-alpha")` 精确返回 `del-nested`），`has_history` 对 `"sub-alpha"`/`"sub-beta"` 为 `true` 而对 `"sub-empty"` 为 `false`；④ 非法 `Blob` 标识立即报错且不触及文件系统；`delete_session_hard("root-1")` 单事务清除 `root-1` 的 `transcript_events`、`session_subagents` 与磁盘 `Blob` 并触发 `PRAGMA incremental_vacuum` 回收空闲页（`root-2` 完整保留），全过程零拉起外部进程。

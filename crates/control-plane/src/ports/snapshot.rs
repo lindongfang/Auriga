@@ -7,7 +7,10 @@
 //!
 //! 写入侧端口（有界通道批量合并落盘与写入缺口标记）随 Milestone 1 存储设计落地。
 
-use auriga_contract::{DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration};
+use auriga_contract::{
+    ContractErrorCategory, DeltaMergeMode, SessionHistoryPageResult, SessionSubagentsListResult,
+    TimelineDelta, TimelineEventStamp, TimelineGeneration, TurnPageDirectionWire,
+};
 
 /// 单个主会话在 `transcript.db` `active_dirty_sessions` 表中的持久化排空状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,6 +113,78 @@ pub trait SnapshotWriteSink: Send + Sync {
 
     /// 排空目标会话缓冲并移除 `active_dirty_sessions` 脏标记（按 FIFO 顺序在激活之后执行）。
     fn flush_session_clean(&self, root_session_id: &str);
+
+    /// 排空待写合并缓冲区但**保留** `active_dirty_sessions` 脏标记（用于运行中 `StreamLagged` 恢复查库前对齐）。
+    fn flush_pending_keep_dirty(&self, _root_session_id: &str) {}
+}
+
+/// 展示快照库零进程只读历史分页与子 Agent 侧表查询端口（由 `auriga-host` 实现注入）。
+pub trait SnapshotReadSource: Send + Sync {
+    /// 只读分页查询根会话或指定子 Agent 作用域下的历史条目（不拉起 `SessionActor` 或 Harness）。
+    ///
+    /// # Errors
+    ///
+    /// 传入空白作用域等非法参数返回 `InvalidRequest`；底层库故障/不可用返回 `InternalUnavailable`。
+    fn query_history_page(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        subagent_session_id: Option<&str>,
+        direction: TurnPageDirectionWire,
+        cursor_turn: Option<u32>,
+        turns_per_page: u16,
+    ) -> Result<SessionHistoryPageResult, ContractErrorCategory>;
+
+    /// 只读检索指定直接父作用域下的子 Agent 委派侧表记录（按 `parent_anchor_seq` 升序）。
+    ///
+    /// # Errors
+    ///
+    /// 传入空白 `parent_session_id` 返回 `InvalidRequest`；底层库故障/不可用返回 `InternalUnavailable`。
+    fn list_subagents(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        parent_session_id: Option<&str>,
+    ) -> Result<SessionSubagentsListResult, ContractErrorCategory>;
+}
+
+/// 空快照只读端口（默认用于无需持久化的纯内存控制面单元测试）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopSnapshotReadSource;
+
+impl SnapshotReadSource for NoopSnapshotReadSource {
+    fn query_history_page(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        subagent_session_id: Option<&str>,
+        _direction: TurnPageDirectionWire,
+        _cursor_turn: Option<u32>,
+        _turns_per_page: u16,
+    ) -> Result<SessionHistoryPageResult, ContractErrorCategory> {
+        Ok(SessionHistoryPageResult {
+            session_id: root_session_id.to_owned(),
+            generation,
+            subagent_session_id: subagent_session_id.map(str::to_owned),
+            items: Vec::new(),
+            next_cursor_turn: None,
+            persisted_watermark_seq: 0,
+            has_write_gap: false,
+        })
+    }
+
+    fn list_subagents(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        _parent_session_id: Option<&str>,
+    ) -> Result<SessionSubagentsListResult, ContractErrorCategory> {
+        Ok(SessionSubagentsListResult {
+            session_id: root_session_id.to_owned(),
+            generation,
+            subagents: Vec::new(),
+        })
+    }
 }
 
 /// 不执行任何落盘的空快照写入端口（供无需持久化的控制面测试或降级回退使用）。

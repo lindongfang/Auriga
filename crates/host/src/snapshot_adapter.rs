@@ -8,12 +8,18 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
-use auriga_contract::{DeltaMergeMode, TimelineDelta, TimelineEventStamp};
-use auriga_control_plane::ports::snapshot::{
-    SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWatermark,
-    SnapshotWriteSink,
+use auriga_contract::{
+    ContractErrorCategory, DeltaMergeMode, SessionHistoryPageResult, SessionSubagentsListResult,
+    SubagentIndexEntry, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineHistoryItem,
+    TurnPageDirectionWire,
 };
-use auriga_transcript::{TranscriptDeltaEntry, TranscriptError, TranscriptStore};
+use auriga_control_plane::ports::snapshot::{
+    SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource, SnapshotRecoveryState,
+    SnapshotWatermark, SnapshotWriteSink,
+};
+use auriga_transcript::{
+    TranscriptDeltaEntry, TranscriptError, TranscriptStore, TurnPageDirection,
+};
 
 const SNAPSHOT_SINK_QUEUE_CAPACITY: usize = 2048;
 
@@ -83,10 +89,196 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
     }
 }
 
+/// 宿主展示快照零进程只读分页与子 Agent 侧表适配器（实现 [`SnapshotReadSource`]）。
+pub struct HostSnapshotReadAdapter {
+    backend: AdapterBackend,
+}
+
+impl HostSnapshotReadAdapter {
+    /// 基于已打开的 [`TranscriptStore`] 构造只读适配器。
+    #[must_use]
+    pub const fn new(store: Arc<TranscriptStore>) -> Self {
+        Self {
+            backend: AdapterBackend::Store(store),
+        }
+    }
+
+    /// 构造处于降级不可用状态的只读适配器。
+    #[must_use]
+    pub const fn unavailable() -> Self {
+        Self {
+            backend: AdapterBackend::Unavailable,
+        }
+    }
+}
+
+fn map_transcript_read_error(err: &TranscriptError) -> ContractErrorCategory {
+    match err {
+        TranscriptError::InvalidArgument { .. } => ContractErrorCategory::InvalidRequest,
+        _ => ContractErrorCategory::InternalUnavailable,
+    }
+}
+
+impl SnapshotReadSource for HostSnapshotReadAdapter {
+    fn query_history_page(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        subagent_session_id: Option<&str>,
+        direction: TurnPageDirectionWire,
+        cursor_turn: Option<u32>,
+        turns_per_page: u16,
+    ) -> Result<SessionHistoryPageResult, ContractErrorCategory> {
+        let AdapterBackend::Store(store) = &self.backend else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        if root_session_id.trim().is_empty()
+            || subagent_session_id.is_some_and(|s| s.trim().is_empty())
+            || turns_per_page == 0
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let dir = match direction {
+            TurnPageDirectionWire::ForwardFromFirst => TurnPageDirection::ForwardFromFirst,
+            TurnPageDirectionWire::BackwardFromLatest => TurnPageDirection::BackwardFromLatest,
+            TurnPageDirectionWire::Unknown => return Err(ContractErrorCategory::InvalidRequest),
+        };
+        let snap = store
+            .recovery_snapshot(root_session_id)
+            .map_err(|err| map_transcript_read_error(&err))?;
+        let target_gen = generation.or_else(|| snap.watermark.map(|w| w.generation));
+        let Some(gen_val) = target_gen else {
+            return Ok(SessionHistoryPageResult {
+                session_id: root_session_id.to_owned(),
+                generation: None,
+                subagent_session_id: subagent_session_id.map(str::to_owned),
+                items: Vec::new(),
+                next_cursor_turn: None,
+                persisted_watermark_seq: 0,
+                has_write_gap: false,
+            });
+        };
+
+        let bounded_page_size = turns_per_page.clamp(1, 50);
+        let page = store
+            .query_turns_page_scoped(
+                root_session_id,
+                gen_val,
+                subagent_session_id,
+                dir,
+                cursor_turn,
+                bounded_page_size,
+            )
+            .map_err(|err| map_transcript_read_error(&err))?;
+        let items: Vec<TimelineHistoryItem> = page
+            .items
+            .into_iter()
+            .map(|item| {
+                let stamp = TimelineEventStamp::try_in_place_update(
+                    gen_val,
+                    std::num::NonZeroU64::new(item.event_seq).unwrap_or(std::num::NonZeroU64::MIN),
+                    std::num::NonZeroU64::new(item.anchor_seq).unwrap_or(std::num::NonZeroU64::MIN),
+                )
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+                Ok(TimelineHistoryItem {
+                    stamp,
+                    turn_index: item.turn_index,
+                    item_key: item.item_key,
+                    kind: item.kind,
+                    merge_mode: item.merge_mode,
+                    is_complete: item.is_complete,
+                    text: item.text,
+                    subagent_session_id: item.subagent_session_id,
+                    delegation: item.delegation,
+                    approval_card: item.approval_card,
+                })
+            })
+            .collect::<Result<Vec<_>, ContractErrorCategory>>()?;
+
+        let (persisted_watermark_seq, has_write_gap) = match snap.watermark {
+            Some(wm) if wm.generation == gen_val => (wm.last_event_seq, wm.has_write_gap),
+            _ => (
+                store
+                    .query_turns_page_scoped(
+                        root_session_id,
+                        gen_val,
+                        None,
+                        TurnPageDirection::BackwardFromLatest,
+                        None,
+                        1,
+                    )
+                    .ok()
+                    .and_then(|p| p.items.into_iter().map(|i| i.event_seq).max())
+                    .unwrap_or(0),
+                false,
+            ),
+        };
+        Ok(SessionHistoryPageResult {
+            session_id: root_session_id.to_owned(),
+            generation: Some(gen_val),
+            subagent_session_id: subagent_session_id.map(str::to_owned),
+            items,
+            next_cursor_turn: page.next_cursor_turn,
+            persisted_watermark_seq,
+            has_write_gap,
+        })
+    }
+
+    fn list_subagents(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        parent_session_id: Option<&str>,
+    ) -> Result<SessionSubagentsListResult, ContractErrorCategory> {
+        let AdapterBackend::Store(store) = &self.backend else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        if root_session_id.trim().is_empty()
+            || parent_session_id.is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let snap = store
+            .recovery_snapshot(root_session_id)
+            .map_err(|err| map_transcript_read_error(&err))?;
+        let target_gen = generation.or_else(|| snap.watermark.map(|w| w.generation));
+        let Some(gen_val) = target_gen else {
+            return Ok(SessionSubagentsListResult {
+                session_id: root_session_id.to_owned(),
+                generation: None,
+                subagents: Vec::new(),
+            });
+        };
+        let records = store
+            .list_subagents(root_session_id, gen_val, parent_session_id)
+            .map_err(|err| map_transcript_read_error(&err))?;
+        let subagents = records
+            .into_iter()
+            .map(|r| SubagentIndexEntry {
+                delegation_id: r.delegation_id,
+                subagent_session_id: r.subagent_session_id,
+                parent_session_id: r.parent_session_id,
+                parent_anchor_seq: r.parent_anchor_seq,
+                parent_turn_index: r.parent_turn_index,
+                parent_tool_call_id: r.parent_tool_call_id,
+                title: r.title,
+                status: r.status,
+                has_history: r.has_history,
+            })
+            .collect();
+        Ok(SessionSubagentsListResult {
+            session_id: root_session_id.to_owned(),
+            generation: Some(gen_val),
+            subagents,
+        })
+    }
+}
+
 enum SnapshotWriteCmd {
     MarkActive(String),
     AppendDelta(Box<TranscriptDeltaEntry>),
     FlushClean(String),
+    FlushKeepDirty(String, SyncSender<()>),
     DrainAndShutdown(SyncSender<()>),
 }
 
@@ -250,6 +442,29 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
             cv.notify_one();
         }
     }
+
+    fn flush_pending_keep_dirty(&self, root_session_id: &str) {
+        let Some(shared) = &self.queue else {
+            return;
+        };
+        let (lock, cv) = &**shared;
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        let pushed = if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            state.ops.push_back(SnapshotWriteCmd::FlushKeepDirty(
+                root_session_id.to_owned(),
+                ack_tx,
+            ));
+            cv.notify_one();
+            true
+        } else {
+            false
+        };
+        if pushed {
+            let _ = ack_rx.recv();
+        }
+    }
 }
 
 fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
@@ -285,6 +500,10 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
             }
             SnapshotWriteCmd::FlushClean(sid) => {
                 let _ = store.flush_session_clean(&sid);
+            }
+            SnapshotWriteCmd::FlushKeepDirty(sid, ack) => {
+                let _ = store.flush_pending_keep_dirty(&sid);
+                let _ = ack.send(());
             }
             SnapshotWriteCmd::DrainAndShutdown(ack) => {
                 let _ = ack.send(());

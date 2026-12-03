@@ -64,6 +64,8 @@ pub enum HarnessPermissionDecision {
 pub struct HarnessPermissionRequest {
     /// 宿主生成的唯一权限审批标识。
     pub approval_id: String,
+    /// 可选来源子 Agent 会话标识（根主会话请求为 `None`）。
+    pub subagent_session_id: Option<String>,
     /// 关联工具调用标识。
     pub tool_call_id: String,
     /// 脱敏工具名称或操作摘要（不含未脱敏参数正文）。
@@ -81,6 +83,8 @@ pub enum HarnessStreamEvent {
     Delta {
         /// 当前代际内用于原位更新定位的稳定条目键。
         item_key: String,
+        /// 可选归属子 Agent 会话标识（根主会话增量填 `None`）。
+        subagent_session_id: Option<String>,
         /// 原子条目类型。
         kind: TimelineItemKind,
         /// 是否已完成本条目输出。
@@ -89,6 +93,28 @@ pub enum HarnessStreamEvent {
         merge_mode: DeltaMergeMode,
         /// 可选文本增量片段。
         text_delta: Option<String>,
+    },
+    /// 可信子 Agent 委派通知或状态更新（仅在携带明确非空 `subagent_session_id` 时产生）。
+    SubagentDelegated {
+        /// 委派事件唯一标识（同一子会话可被多次独立委派）。
+        delegation_id: String,
+        /// 派生子 Agent 的逻辑会话标识。
+        subagent_session_id: String,
+        /// 直接父节点标识（根或上层子会话；由控制面进一步归一化）。
+        parent_session_id: String,
+        /// 可选父工具调用标识。
+        parent_tool_call_id: Option<String>,
+        /// 脱敏展示标题或任务摘要。
+        title: String,
+        /// 子 Agent 当前运行状态。
+        status: auriga_contract::SubagentStatus,
+    },
+    /// 指定子 Agent 单轮执行结束（仅 fail-close 该子会话下的待决审批，不影响其他树节点）。
+    SubagentTurnFinished {
+        /// 目标子 Agent 会话标识。
+        subagent_session_id: String,
+        /// 结束原因描述。
+        stop_reason: String,
     },
     /// 下行 Harness 发起的反向权限审批请求。
     PermissionRequested(HarnessPermissionRequest),

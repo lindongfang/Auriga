@@ -190,3 +190,19 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_APPR_PROMPT_SECRET_991122$''']
 paths = ['''^crates/control-plane/src/m2_tests\.rs$''', '''^openspec/changes/m2-collab-idempotency-approvals/tests\.md$''', '''^openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests\.md$''', '''^testing/suites/permission-approvals/tests\.md$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；M2-2 APPR-005 子会话审批日志与审计零泄漏回归测试使用的占位字符串，2026-12-03 核对，来源 38ae5e6dc61d；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_E2E_SUB_PROMPT_SECRET_8822$''']
+paths = ['''^crates/host/tests/m2_subagent_pi_e2e\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；M2-2 APPR-005 模拟 ACP 子工具参数脱敏回归测试使用的占位字符串，2026-12-03 核对，来源 38ae5e6dc61d；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_E2E_SUB_SECRET_7733$''']
+paths = ['''^crates/host/tests/m2_subagent_pi_e2e\.rs$''', '''^crates/host/tests/mock_acp_harness\.rs$''']

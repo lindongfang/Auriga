@@ -146,6 +146,8 @@ impl ApprovalAuditDecision {
 pub struct ApprovalAuditRecord {
     /// 目标会话标识。
     pub session_id: String,
+    /// 可选关联子 Agent 会话标识（根主会话审批为 `None`）。
+    pub subagent_session_id: Option<String>,
     /// 权限审批唯一标识（与 `session_id` 共同构成唯一约束）。
     pub approval_id: String,
     /// 审批最终裁决分类。
@@ -293,6 +295,15 @@ pub fn validate_approval_audit_record(
     if record.session_id.trim().is_empty() {
         return Err(ControlStoreError::InvalidInput(
             "session_id 不能为空".to_owned(),
+        ));
+    }
+    if record
+        .subagent_session_id
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(ControlStoreError::InvalidInput(
+            "subagent_session_id 不能为空白".to_owned(),
         ));
     }
     if record.approval_id.trim().is_empty() {
@@ -485,10 +496,10 @@ impl Default for InMemoryControlStore {
 }
 
 impl InMemoryControlStore {
-    /// 构造默认结构版本为 `2` 的纯内存控制面存储（与 `control.db` v2 契约对齐）。
+    /// 构造默认结构版本为 `3` 的纯内存控制面存储（与 `control.db` v3 契约对齐）。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(2)
+        Self::with_schema_version(3)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。

@@ -55,6 +55,14 @@ fn main() {
             "ACP-006_raw_extensions_bignum_and_redaction",
             test_acp_006_raw_extensions_bignum_and_redaction,
         ),
+        (
+            "ACP-007_agent_info_capabilities_and_multi_session_routing",
+            test_acp_007_agent_info_and_multi_session_routing,
+        ),
+        (
+            "ACP-008_pi_acp_compat_delegation_isolation_and_non_acp_reap",
+            test_acp_008_pi_acp_compat_and_non_acp_reap,
+        ),
     ];
 
     let filter = env::args().nth(1);
@@ -85,8 +93,29 @@ fn run_mock_acp_harness(mode: &str) {
 
     match mode {
         "hang_with_grandchild" => mock_hang_with_grandchild(&mut reader, &mut stdout),
+        "non_acp_with_grandchild" => mock_non_acp_with_grandchild(&mut stdout),
         "oversized_line" => mock_oversized_line(&mut reader, &mut stdout),
         _ => mock_standard_loop(mode, &mut reader, &mut stdout),
+    }
+}
+
+fn mock_non_acp_with_grandchild(stdout: &mut impl Write) {
+    if let Ok(out_path) = env::var(MOCK_OUT_ENV)
+        && let Ok(exe) = env::current_exe()
+        && let Ok(mut grand) = std::process::Command::new(exe)
+            .env(MOCK_MODE_ENV, "grandchild_hold")
+            .spawn()
+    {
+        let _ = fs::write(&out_path, format!("{}\n{}", std::process::id(), grand.id()));
+        // 模拟输出非 ACP 文本或 Pi RPC 非标准响应后挂起，验证建连立即快败并整树回收。
+        let _ = writeln!(stdout, "pi-rpc-banner: not an ACP server");
+        let _ = writeln!(
+            stdout,
+            r#"{{"type":"response","command":"prompt","success":true}}"#
+        );
+        let _ = stdout.flush();
+        std::thread::sleep(Duration::from_secs(10));
+        let _ = grand.kill();
     }
 }
 
@@ -231,7 +260,7 @@ fn mock_handle_initialize(
     }
     let req_ver = msg["params"]["protocolVersion"].as_u64().unwrap_or(0);
     let reply_ver = match mode {
-        "v1_fallback" => {
+        "v1_fallback" | "pi_acp_compat" => {
             assert_eq!(req_ver, 2, "客户端必须优先以 protocolVersion 2 发起协商");
             1
         }
@@ -239,10 +268,47 @@ fn mock_handle_initialize(
         _ => 2,
     };
     if let Some(id) = id {
+        let result = match mode {
+            "v2_agent_info" => serde_json::json!({
+                "protocolVersion": 2,
+                "agentInfo": {
+                    "name": "codex-acp",
+                    "title": "Codex ACP",
+                    "version": "1.2.3",
+                    "xVendorTier": "plus"
+                },
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "resume": {} }
+                }
+            }),
+            "v2_agent_info_no_ver" => serde_json::json!({
+                "protocolVersion": 2,
+                "agentInfo": {
+                    "name": "pi-acp-adapter",
+                    "title": "Pi ACP"
+                },
+                "agentCapabilities": {
+                    "loadSession": false
+                }
+            }),
+            "pi_acp_compat" => serde_json::json!({
+                "protocolVersion": 1,
+                "agentInfo": {
+                    "name": "pi-acp",
+                    "title": "Pi External ACP",
+                    "version": "0.99.0-custom"
+                },
+                "agentCapabilities": {
+                    "loadSession": true
+                }
+            }),
+            _ => serde_json::json!({ "protocolVersion": reply_ver }),
+        };
         let resp = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": { "protocolVersion": reply_ver }
+            "result": result
         });
         let _ = writeln!(stdout, "{resp}");
         let _ = stdout.flush();
@@ -363,6 +429,14 @@ fn mock_handle_prompt(
     let sid = msg["params"]["sessionId"]
         .as_str()
         .unwrap_or(active_session);
+    if mode == "multi_session_tree" {
+        mock_handle_prompt_multi_tree(sid, id, reader, stdout);
+        return;
+    }
+    if mode == "pi_acp_compat" {
+        mock_handle_prompt_pi_compat(sid, id, reader, stdout);
+        return;
+    }
     let upd1 = format!(
         r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"chunk":"part-1"}},"x_seq":900719925474099312345}}}}"#
     );
@@ -407,6 +481,126 @@ fn mock_handle_prompt(
         let _ = writeln!(stdout, "{resp}");
         let _ = stdout.flush();
     }
+}
+
+fn mock_handle_prompt_multi_tree(
+    sid: &str,
+    id: Option<&Value>,
+    reader: &mut impl BufRead,
+    stdout: &mut impl Write,
+) {
+    let sub_sid = "sub-native-1";
+    for payload in [
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": sid, "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "root-step" } } }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": sub_sid, "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "sub-step" } } }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "perm-root-1",
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": sid,
+                "toolCall": { "toolCallId": "tc-root", "title": "root_op" },
+                "options": [{ "optionId": "allow_root", "kind": "allow_once", "name": "Allow Root" }]
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "perm-sub-1",
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": sub_sid,
+                "toolCall": { "toolCallId": "tc-sub", "title": "sub_op" },
+                "options": [{ "optionId": "allow_sub", "kind": "allow_once", "name": "Allow Sub" }],
+                "x_sub_meta": "keep-raw"
+            }
+        }),
+    ] {
+        let _ = writeln!(stdout, "{payload}");
+        let _ = stdout.flush();
+    }
+    let mut choices = Vec::new();
+    for _ in 0..2 {
+        let mut reply_line = String::new();
+        if reader.read_line(&mut reply_line).unwrap_or(0) > 0 {
+            let val: Value = serde_json::from_str(reply_line.trim()).unwrap_or_default();
+            let rid = val["id"].as_str().unwrap_or("").to_owned();
+            let opt = val["result"]["outcome"]["optionId"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            choices.push(format!("{rid}:{opt}"));
+        }
+    }
+    let resp = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "stopReason": "end_turn", "x_perm_choices": choices }
+    });
+    let _ = writeln!(stdout, "{resp}");
+    let _ = stdout.flush();
+}
+
+fn mock_handle_prompt_pi_compat(
+    sid: &str,
+    id: Option<&Value>,
+    reader: &mut impl BufRead,
+    stdout: &mut impl Write,
+) {
+    let undeclared_fs = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "pi-fs-1",
+        "method": "fs/read_text_file",
+        "params": { "sessionId": sid, "path": "/etc/passwd" }
+    });
+    let _ = writeln!(stdout, "{undeclared_fs}");
+    let _ = stdout.flush();
+    let mut fs_reply = String::new();
+    let fs_err_code = if reader.read_line(&mut fs_reply).unwrap_or(0) > 0 {
+        let v: Value = serde_json::from_str(fs_reply.trim()).unwrap_or_default();
+        v["error"]["code"].as_i64().unwrap_or(0)
+    } else {
+        0
+    };
+
+    let undeclared_term = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "pi-term-1",
+        "method": "terminal/create",
+        "params": { "sessionId": sid, "command": "echo hi" }
+    });
+    let _ = writeln!(stdout, "{undeclared_term}");
+    let _ = stdout.flush();
+    let mut term_reply = String::new();
+    let term_err_code = if reader.read_line(&mut term_reply).unwrap_or(0) > 0 {
+        let v: Value = serde_json::from_str(term_reply.trim()).unwrap_or_default();
+        v["error"]["code"].as_i64().unwrap_or(0)
+    } else {
+        0
+    };
+
+    let upd = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "sessionId": sid, "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": format!("pi-ok:{fs_err_code}:{term_err_code}") } } }
+    });
+    let _ = writeln!(stdout, "{upd}");
+    let _ = stdout.flush();
+
+    let resp = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "stopReason": "end_turn", "x_fs_code": fs_err_code, "x_term_code": term_err_code }
+    });
+    let _ = writeln!(stdout, "{resp}");
+    let _ = stdout.flush();
 }
 
 // ================================= 测试支撑工具 =================================
@@ -889,4 +1083,226 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
 
     rt.block_on(conn.shutdown())
         .unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn test_acp_007_agent_info_and_multi_session_routing() {
+    let rt = build_rt();
+    let registry = ManagedProcessRegistry::new();
+    verify_acp_007_agent_info(&rt, &registry);
+    verify_acp_007_multi_session_tree(&rt, &registry);
+}
+
+fn verify_acp_007_agent_info(rt: &tokio::runtime::Runtime, registry: &Arc<ManagedProcessRegistry>) {
+    let (conn_v2, _) = rt
+        .block_on(connect_acp(
+            Arc::clone(registry),
+            AcpLaunchConfig::new(mock_spec("v2_agent_info", None)),
+        ))
+        .unwrap_or_else(|e| panic!("v2_agent_info 连接失败：{e}"));
+    let info = conn_v2.negotiated_info();
+    assert_eq!(info.protocol_generation, AcpProtocolGeneration::V2);
+    assert!(info.supports_load_session);
+    assert!(info.supports_resume_session);
+    let agent = info
+        .agent_info
+        .as_ref()
+        .unwrap_or_else(|| panic!("应保留 agentInfo"));
+    assert_eq!(agent.name.as_deref(), Some("codex-acp"));
+    assert_eq!(agent.title.as_deref(), Some("Codex ACP"));
+    assert_eq!(agent.version.as_deref(), Some("1.2.3"));
+    assert_eq!(
+        agent.extra.get("xVendorTier").map(|v| v.get()),
+        Some(r#""plus""#)
+    );
+    rt.block_on(conn_v2.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let (conn_no_ver, _) = rt
+        .block_on(connect_acp(
+            Arc::clone(registry),
+            AcpLaunchConfig::new(mock_spec("v2_agent_info_no_ver", None)),
+        ))
+        .unwrap_or_else(|e| panic!("缺少可选 version 字段不得拒绝握手：{e}"));
+    let info_no_ver = conn_no_ver.negotiated_info();
+    assert_eq!(
+        info_no_ver
+            .agent_info
+            .as_ref()
+            .and_then(|a| a.name.as_deref()),
+        Some("pi-acp-adapter")
+    );
+    assert_eq!(
+        info_no_ver
+            .agent_info
+            .as_ref()
+            .and_then(|a| a.version.as_deref()),
+        None
+    );
+    assert!(!info_no_ver.supports_load_session);
+    rt.block_on(conn_no_ver.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn verify_acp_007_multi_session_tree(
+    rt: &tokio::runtime::Runtime,
+    registry: &Arc<ManagedProcessRegistry>,
+) {
+    let seen_perms: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_perms);
+    let mut cfg = AcpLaunchConfig::new(mock_spec("multi_session_tree", None));
+    cfg.permission_handler = Some(Arc::new(move |req| {
+        let seen = Arc::clone(&seen_clone);
+        Box::pin(async move {
+            let sid = req.params.session_id.clone();
+            let opt = if sid == "sub-native-1" {
+                assert!(req.params.extra.contains_key("x_sub_meta"));
+                "allow_sub"
+            } else {
+                "allow_root"
+            };
+            if let Ok(mut g) = seen.lock() {
+                g.push((sid, format!("{:?}", req.request_id)));
+            }
+            AcpPermissionDecision {
+                outcome: PermissionDecisionOutcome::Selected {
+                    option_id: raw(&format!(r#""{opt}""#)),
+                },
+                extra: BTreeMap::new(),
+            }
+        })
+    }));
+    let (conn_multi, mut update_rx) = rt
+        .block_on(connect_acp(Arc::clone(registry), cfg))
+        .unwrap_or_else(|e| panic!("multi_session_tree 连接失败：{e}"));
+    let created = rt
+        .block_on(conn_multi.session_new(&SessionNewParams {
+            cwd: "/tmp".to_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let outcome = rt
+        .block_on(conn_multi.session_prompt(&SessionPromptParams {
+            session_id: created.session_id.clone(),
+            prompt: vec![raw(r#"{"type":"text","text":"run tree"}"#)],
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(outcome.stop_reason, "end_turn");
+    let raw_choices = outcome
+        .extra
+        .get("x_perm_choices")
+        .unwrap_or_else(|| panic!("missing x_perm_choices in outcome.extra"))
+        .get();
+    let mut choices: Vec<String> =
+        serde_json::from_str(raw_choices).unwrap_or_else(|e| panic!("bad x_perm_choices: {e}"));
+    choices.sort();
+    assert_eq!(
+        choices,
+        vec![
+            "perm-root-1:allow_root".to_owned(),
+            "perm-sub-1:allow_sub".to_owned(),
+        ]
+    );
+    let u1 = rt
+        .block_on(update_rx.recv())
+        .unwrap_or_else(|| panic!("missing u1"));
+    let u2 = rt
+        .block_on(update_rx.recv())
+        .unwrap_or_else(|| panic!("missing u2"));
+    let mut got_sids = vec![u1.session_id, u2.session_id];
+    got_sids.sort();
+    let mut expected_sids = vec![created.session_id, "sub-native-1".to_owned()];
+    expected_sids.sort();
+    assert_eq!(got_sids, expected_sids);
+    let guard = seen_perms.lock().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(guard.len(), 2);
+    drop(guard);
+    rt.block_on(conn_multi.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn test_acp_008_pi_acp_compat_and_non_acp_reap() {
+    let rt = build_rt();
+    let root = unique_temp_dir("acp008");
+    assert!(fs::create_dir_all(&root).is_ok());
+    let registry = ManagedProcessRegistry::new();
+
+    // 1. Pi 外部标准 ACP 无版本绑定接入与未声明委托 (-32601) 隔离不影响后续会话输出。
+    let (conn_pi, mut update_rx) = rt
+        .block_on(connect_acp(
+            Arc::clone(&registry),
+            AcpLaunchConfig::new(mock_spec("pi_acp_compat", None)),
+        ))
+        .unwrap_or_else(|e| panic!("Pi ACP 接入失败：{e}"));
+    let info = conn_pi.negotiated_info();
+    assert_eq!(info.protocol_generation, AcpProtocolGeneration::V1);
+    assert_eq!(
+        info.agent_info.as_ref().and_then(|a| a.version.as_deref()),
+        Some("0.99.0-custom")
+    );
+    let created = rt
+        .block_on(conn_pi.session_new(&SessionNewParams {
+            cwd: root.to_string_lossy().into_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let outcome = rt
+        .block_on(conn_pi.session_prompt(&SessionPromptParams {
+            session_id: created.session_id.clone(),
+            prompt: vec![raw(r#"{"type":"text","text":"hello pi"}"#)],
+            extra: BTreeMap::new(),
+        }))
+        .unwrap_or_else(|e| panic!("未声明委托被拒绝后会话必须继续成功：{e}"));
+    assert_eq!(outcome.stop_reason, "end_turn");
+    assert_eq!(
+        outcome.extra.get("x_fs_code").map(|v| v.get()),
+        Some("-32601")
+    );
+    assert_eq!(
+        outcome.extra.get("x_term_code").map(|v| v.get()),
+        Some("-32601")
+    );
+    let upd = rt
+        .block_on(update_rx.recv())
+        .unwrap_or_else(|| panic!("missing pi update"));
+    assert!(upd.update.get().contains("pi-ok:-32601:-32601"));
+    rt.block_on(conn_pi.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    // 2. 非 ACP / Pi RPC 风格输出进程在建连阶段快败并确定性回收含派生孙进程的整树。
+    let pid_file = root.join("non_acp_pids.txt");
+    let mut cfg = AcpLaunchConfig::new(mock_spec("non_acp_with_grandchild", Some(&pid_file)));
+    cfg.request_timeout = Duration::from_millis(250);
+    let err = rt
+        .block_on(connect_acp(Arc::clone(&registry), cfg))
+        .err()
+        .unwrap_or_else(|| panic!("非 ACP 输出进程必须拒绝建连"));
+    assert!(
+        matches!(
+            err,
+            AcpDriverError::Timeout { .. }
+                | AcpDriverError::TransportClosed { .. }
+                | AcpDriverError::ProtocolIncompatible { .. }
+        ),
+        "预期建连错误，实际：{err:?}"
+    );
+
+    let raw_pids = fs::read_to_string(&pid_file)
+        .unwrap_or_else(|e| panic!("未记录派生进程 PID 文件 {}：{e}", pid_file.display()));
+    let nums: Vec<u32> = raw_pids
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .collect();
+    assert_eq!(nums.len(), 2, "必须采集到非 ACP 主/孙进程两个 PID");
+    std::thread::sleep(Duration::from_millis(100));
+    for pid in nums {
+        assert!(!registry.is_pid_managed(pid), "PID {pid} 不应仍在管理表");
+        assert!(
+            !is_os_pid_alive(pid),
+            "非 ACP 派生进程 PID {pid} 必须已被回收"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
 }

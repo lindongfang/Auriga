@@ -843,7 +843,7 @@ fn in_memory_control_store_enforces_workspace_contracts() {
     };
 
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 2 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 3 }));
 
     let ws1 = WorkspaceRecord {
         workspace_id: "ws-1".to_owned(),
@@ -1102,6 +1102,7 @@ mod runtime_tests {
                                 let _ = tx
                                     .send(HarnessStreamEvent::Delta {
                                         item_key: key.to_owned(),
+                                        subagent_session_id: None,
                                         kind: if i % 2 == 0 {
                                             TimelineItemKind::AssistantMessage
                                         } else {
@@ -1144,6 +1145,7 @@ mod runtime_tests {
                                 let _ = tx
                                     .send(HarnessStreamEvent::Delta {
                                         item_key: format!("chunk_{i}"),
+                                        subagent_session_id: None,
                                         kind: TimelineItemKind::AssistantMessage,
                                         is_complete: false,
                                         merge_mode: DeltaMergeMode::Append,
@@ -1190,6 +1192,7 @@ mod runtime_tests {
     struct FakeHarnessPort {
         mode: Arc<FakeMode>,
         start_calls: AtomicUsize,
+        resume_calls: AtomicUsize,
     }
 
     impl FakeHarnessPort {
@@ -1197,6 +1200,7 @@ mod runtime_tests {
             Self {
                 mode: Arc::new(mode),
                 start_calls: AtomicUsize::new(0),
+                resume_calls: AtomicUsize::new(0),
             }
         }
     }
@@ -1236,6 +1240,7 @@ mod runtime_tests {
             _spec: HarnessLaunchSpec,
             native_session_id: String,
         ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.resume_calls.fetch_add(1, Ordering::Relaxed);
             let mode = Arc::clone(&self.mode);
             Box::pin(async move {
                 let (tx, rx) = mpsc::channel(128);

@@ -19,7 +19,9 @@ pub mod snapshot_adapter;
 
 pub use blob_adapter::HostBlobLeaseAdapter;
 pub use runtime::{HeadlessHost, HeadlessHostConfig, HostStartError, execute_local_admin_rpc};
-pub use snapshot_adapter::{HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter};
+pub use snapshot_adapter::{
+    HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
+};
 
 use auriga_contract::{
     AccessScope, ContractErrorCategory, DeviceAssertion, HelloFrame, product_version,

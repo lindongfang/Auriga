@@ -10,8 +10,10 @@ use auriga_contract::{
     ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, CommandOutcome,
     CommandPayload, CommandResponse, ContractErrorCategory, EmptyCommandAck, HostDoctorSummary,
     HostStatusSnapshot, PRODUCT_VERSION, PROTOCOL_VERSION, SessionCancelParams,
-    SessionCreateParams, SessionCreatedResult, SessionPromptAcceptedResult, SessionPromptParams,
-    SessionSummary, StreamResumeCursor, TimelineGeneration, WatchState, WatchTopic,
+    SessionCreateParams, SessionCreatedResult, SessionHistoryPageParams, SessionHistoryPageResult,
+    SessionPromptAcceptedResult, SessionPromptParams, SessionSubagentsListParams,
+    SessionSubagentsListResult, SessionSummary, StreamResumeCursor, TimelineGeneration,
+    TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
@@ -27,7 +29,9 @@ use crate::domain::trust::{
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::ControlStore;
 use crate::ports::harness::HarnessPort;
-use crate::ports::snapshot::{SnapshotRecoverySource, SnapshotWriteSink};
+use crate::ports::snapshot::{
+    NoopSnapshotReadSource, SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
+};
 
 /// 单连接待发流合并缓冲区默认硬上限（`4 MiB`）。
 pub const DEFAULT_APP_STREAM_COALESCER_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -85,13 +89,15 @@ pub struct ControlPlaneApp {
     trust: Arc<TrustGate>,
     control_store: Arc<dyn ControlStore>,
     blob_lease: Arc<dyn BlobLeasePort>,
+    snapshot_sink: Arc<dyn SnapshotWriteSink>,
+    snapshot_reader: Arc<dyn SnapshotReadSource>,
     idempotency: Arc<TwoTierIdempotencyService>,
     session_hub: Arc<SessionHub>,
     shutdown_trigger: CancellationToken,
 }
 
 impl ControlPlaneApp {
-    /// 装配控制面应用编排层并初始化核心会话监督中枢（默认使用零磁盘空租约端口）。
+    /// 装配控制面应用编排层并初始化核心会话监督中枢（默认使用零磁盘空租约端口与空只读快照端口）。
     #[must_use]
     pub fn new(
         config: AppConfig,
@@ -155,7 +161,7 @@ impl ControlPlaneApp {
             config.replay_ring_capacity,
             Arc::clone(&control_store),
             snapshot_recovery,
-            snapshot_sink,
+            Arc::clone(&snapshot_sink),
             harness_port,
         ));
         Self {
@@ -163,10 +169,19 @@ impl ControlPlaneApp {
             trust,
             control_store,
             blob_lease,
+            snapshot_sink,
+            snapshot_reader: Arc::new(NoopSnapshotReadSource),
             idempotency,
             session_hub,
             shutdown_trigger: CancellationToken::new(),
         }
+    }
+
+    /// 注入持久化快照零进程只读端口（由 `auriga-host` 运行时装配调用）。
+    #[must_use]
+    pub fn with_snapshot_reader(mut self, snapshot_reader: Arc<dyn SnapshotReadSource>) -> Self {
+        self.snapshot_reader = snapshot_reader;
+        self
     }
 
     /// 返回当前应用配置引用。
@@ -228,94 +243,126 @@ impl ControlPlaneApp {
             };
         }
         match command {
-            CommandPayload::HostStatus(_) => {
-                let Some(admin) = grant.admin_token() else {
-                    return unauthorized_outcome("缺少本机管理令牌");
-                };
-                match self.host_status(admin).await {
-                    Ok(snap) => CommandOutcome::Ok {
-                        response: CommandResponse::HostStatus(snap),
-                    },
-                    Err(category) => err_outcome(category, "查询宿主状态失败"),
-                }
-            }
-            CommandPayload::HostDoctor(_) => {
-                let Some(admin) = grant.admin_token() else {
-                    return unauthorized_outcome("缺少本机管理令牌");
-                };
-                match self.host_doctor(admin) {
-                    Ok(summary) => CommandOutcome::Ok {
-                        response: CommandResponse::HostDoctor(summary),
-                    },
-                    Err(category) => err_outcome(category, "执行宿主诊断失败"),
-                }
-            }
-            CommandPayload::HostShutdown(_) => {
-                let Some(admin) = grant.admin_token() else {
-                    return unauthorized_outcome("缺少本机管理令牌");
-                };
-                match self.request_host_shutdown(admin) {
-                    Ok(ack) => CommandOutcome::Ok {
-                        response: CommandResponse::HostShutdown(ack),
-                    },
-                    Err(category) => err_outcome(category, "请求宿主停机失败"),
-                }
+            CommandPayload::HostStatus(_)
+            | CommandPayload::HostDoctor(_)
+            | CommandPayload::HostShutdown(_)
+            | CommandPayload::SessionHistoryPage(_)
+            | CommandPayload::SessionSubagentsList(_) => {
+                self.dispatch_admin_or_read_command(grant, command).await
             }
             CommandPayload::SessionCreate(params) => {
                 let Some(write) = grant.write_token() else {
                     return unauthorized_outcome("当前连接范围无会话写入权限");
                 };
-                match self.session_create(write, params).await {
-                    Ok(res) => CommandOutcome::Ok {
-                        response: CommandResponse::SessionCreate(res),
-                    },
-                    Err(category) => err_outcome(category, "创建会话失败"),
-                }
+                map_outcome(
+                    self.session_create(write, params).await,
+                    CommandResponse::SessionCreate,
+                    "创建会话失败",
+                )
             }
             CommandPayload::SessionPrompt(params) => {
                 let Some(write) = grant.write_token() else {
                     return unauthorized_outcome("当前连接范围无会话写入权限");
                 };
-                match self.session_prompt(grant, write, params).await {
-                    Ok(res) => CommandOutcome::Ok {
-                        response: CommandResponse::SessionPrompt(res),
-                    },
-                    Err(category) => err_outcome(category, "提交提示词失败"),
-                }
+                map_outcome(
+                    self.session_prompt(grant, write, params).await,
+                    CommandResponse::SessionPrompt,
+                    "提交提示词失败",
+                )
             }
             CommandPayload::SessionCancel(params) => {
                 let Some(write) = grant.write_token() else {
                     return unauthorized_outcome("当前连接范围无会话写入权限");
                 };
-                match self.session_cancel(write, params).await {
-                    Ok(ack) => CommandOutcome::Ok {
-                        response: CommandResponse::SessionCancel(ack),
-                    },
-                    Err(category) => err_outcome(category, "取消会话失败"),
-                }
+                map_outcome(
+                    self.session_cancel(write, params).await,
+                    CommandResponse::SessionCancel,
+                    "取消会话失败",
+                )
             }
             CommandPayload::ApprovalDecide(params) => {
                 let Some(write) = grant.write_token() else {
                     return unauthorized_outcome("当前连接范围无权限审批裁决资格");
                 };
-                match self.approval_decide(grant, write, params).await {
-                    Ok(res) => CommandOutcome::Ok {
-                        response: CommandResponse::ApprovalDecide(res),
-                    },
-                    Err(category) => err_outcome(category, "权限审批裁决被拒绝"),
-                }
+                map_outcome(
+                    self.approval_decide(grant, write, params).await,
+                    CommandResponse::ApprovalDecide,
+                    "权限审批裁决被拒绝",
+                )
             }
             CommandPayload::BlobLeaseRelease(params) => {
                 let Some(write) = grant.write_token() else {
                     return unauthorized_outcome("当前连接范围无附件租约释放权限");
                 };
-                match self.release_ephemeral_blob(grant, write, params).await {
-                    Ok(ack) => CommandOutcome::Ok {
-                        response: CommandResponse::BlobLeaseRelease(ack),
-                    },
-                    Err(category) => err_outcome(category, "释放临时附件租约失败"),
-                }
+                map_outcome(
+                    self.release_ephemeral_blob(grant, write, params).await,
+                    CommandResponse::BlobLeaseRelease,
+                    "释放临时附件租约失败",
+                )
             }
+        }
+    }
+
+    async fn dispatch_admin_or_read_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        match command {
+            CommandPayload::HostStatus(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.host_status(admin).await,
+                    CommandResponse::HostStatus,
+                    "查询宿主状态失败",
+                )
+            }
+            CommandPayload::HostDoctor(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.host_doctor(admin),
+                    CommandResponse::HostDoctor,
+                    "执行宿主诊断失败",
+                )
+            }
+            CommandPayload::HostShutdown(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.request_host_shutdown(admin),
+                    CommandResponse::HostShutdown,
+                    "请求宿主停机失败",
+                )
+            }
+            CommandPayload::SessionHistoryPage(params) => {
+                let Some(read) = grant.read_token() else {
+                    return unauthorized_outcome("当前连接范围无会话历史只读权限");
+                };
+                map_outcome(
+                    self.session_history_page(read, params).await,
+                    CommandResponse::SessionHistoryPage,
+                    "查询会话历史分页失败",
+                )
+            }
+            CommandPayload::SessionSubagentsList(params) => {
+                let Some(read) = grant.read_token() else {
+                    return unauthorized_outcome("当前连接范围无子 Agent 侧表只读权限");
+                };
+                map_outcome(
+                    self.session_subagents_list(read, params).await,
+                    CommandResponse::SessionSubagentsList,
+                    "查询子 Agent 侧表失败",
+                )
+            }
+            _ => err_outcome(
+                ContractErrorCategory::InvalidRequest,
+                "未受支持的只读或管理命令",
+            ),
         }
     }
 
@@ -533,6 +580,111 @@ impl ControlPlaneApp {
             .await
     }
 
+    /// 零进程只读分页查询历史时间线（需持 [`ClientReadToken`]，先以非清脏语义对齐待写批量后再查快照）。
+    ///
+    /// # Errors
+    ///
+    /// 会话 ID、子作用域或分页方向非法时返回 [`ContractErrorCategory::InvalidRequest`]；底层库故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn session_history_page(
+        &self,
+        _read: &ClientReadToken,
+        params: SessionHistoryPageParams,
+    ) -> Result<SessionHistoryPageResult, ContractErrorCategory> {
+        if params.session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if params
+            .subagent_session_id
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if matches!(params.direction, Some(TurnPageDirectionWire::Unknown)) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if matches!(params.turns_per_page, Some(0)) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let direction = params.direction.unwrap_or_else(|| {
+            if params.subagent_session_id.is_some() {
+                TurnPageDirectionWire::ForwardFromFirst
+            } else {
+                TurnPageDirectionWire::BackwardFromLatest
+            }
+        });
+        let turns_per_page = params.turns_per_page.unwrap_or(10).clamp(1, 50);
+        let control_store = Arc::clone(&self.control_store);
+        let sink = Arc::clone(&self.snapshot_sink);
+        let reader = Arc::clone(&self.snapshot_reader);
+        let root_sid = params.session_id;
+        let sub_sid = params.subagent_session_id;
+        let gen_opt = params.generation;
+        let cursor_turn = params.cursor_turn;
+        spawn_blocking(move || {
+            let exists = control_store
+                .get_session(&root_sid)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .is_some();
+            if !exists {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            // 运行期若存在滞后写批，在不移除 active_dirty_sessions 脏标的前提下对齐至最新落盘水位。
+            sink.flush_pending_keep_dirty(&root_sid);
+            reader.query_history_page(
+                &root_sid,
+                gen_opt,
+                sub_sid.as_deref(),
+                direction,
+                cursor_turn,
+                turns_per_page,
+            )
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    /// 零进程只读检索指定主/子父节点派生的子 Agent 侧表索引（需持 [`ClientReadToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 会话 ID 或 `parent_session_id` 为空白字符串时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub async fn session_subagents_list(
+        &self,
+        _read: &ClientReadToken,
+        params: SessionSubagentsListParams,
+    ) -> Result<SessionSubagentsListResult, ContractErrorCategory> {
+        if params.session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if params
+            .parent_session_id
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let control_store = Arc::clone(&self.control_store);
+        let sink = Arc::clone(&self.snapshot_sink);
+        let reader = Arc::clone(&self.snapshot_reader);
+        let root_sid = params.session_id;
+        let parent_sid = params.parent_session_id;
+        let gen_opt = params.generation;
+        spawn_blocking(move || {
+            let exists = control_store
+                .get_session(&root_sid)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .is_some();
+            if !exists {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            sink.flush_pending_keep_dirty(&root_sid);
+            reader.list_subagents(&root_sid, gen_opt, parent_sid.as_deref())
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
     /// 读取指定 `Watch` 主题的当前状态快照（按 [`ConnectionGrant`] 校验主题权限）。
     ///
     /// # Errors
@@ -619,6 +771,22 @@ impl ControlPlaneApp {
     /// 收敛并释放全部活跃会话的 `SessionActor` 与受管子进程组。
     pub async fn shutdown_sessions(&self) {
         self.session_hub.shutdown_all().await;
+    }
+}
+
+fn map_outcome<T, F>(
+    res: Result<T, ContractErrorCategory>,
+    wrap: F,
+    err_msg: &str,
+) -> CommandOutcome
+where
+    F: FnOnce(T) -> CommandResponse,
+{
+    match res {
+        Ok(val) => CommandOutcome::Ok {
+            response: wrap(val),
+        },
+        Err(category) => err_outcome(category, err_msg),
     }
 }
 

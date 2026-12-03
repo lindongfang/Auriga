@@ -27,7 +27,9 @@ use auriga_control_plane::ingress::{
 };
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_control_plane::ports::harness::HarnessPort;
-use auriga_control_plane::ports::snapshot::{SnapshotRecoverySource, SnapshotWriteSink};
+use auriga_control_plane::ports::snapshot::{
+    SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
+};
 use auriga_platform::HostPaths;
 use auriga_platform::env::{LoginEnvSnapshot, capture_login_shell_env};
 use auriga_platform::ipc::{
@@ -45,7 +47,9 @@ use tracing::{info, warn};
 use crate::blob_adapter::HostBlobLeaseAdapter;
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
 use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
-use crate::snapshot_adapter::{HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter};
+use crate::snapshot_adapter::{
+    HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
+};
 
 /// 无头守护宿主启动配置。
 #[derive(Clone, Debug)]
@@ -179,7 +183,7 @@ impl HeadlessHost {
             ControlStoreConfig::default(),
         )?);
 
-        let (transcript_store, recovery_adapter, snapshot_write_adapter) =
+        let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
             open_transcript_adapters(&config.paths);
         let blob_lease_adapter = transcript_store.as_ref().map_or_else(
             || Arc::new(HostBlobLeaseAdapter::unavailable()),
@@ -205,18 +209,22 @@ impl HeadlessHost {
 
         let app_cfg = build_app_config(config.node_id, config.policy, env_path_count);
         let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
+        let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
         let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter.clone();
         let harness_port: Arc<dyn HarnessPort> = harness_adapter.clone();
         let blob_port: Arc<dyn BlobLeasePort> = blob_lease_adapter.clone();
-        let app = Arc::new(ControlPlaneApp::with_blob_lease(
-            app_cfg,
-            Arc::clone(&trust),
-            control_store.clone(),
-            rec_port,
-            sink_port,
-            harness_port,
-            blob_port,
-        ));
+        let app = Arc::new(
+            ControlPlaneApp::with_blob_lease(
+                app_cfg,
+                Arc::clone(&trust),
+                control_store.clone(),
+                rec_port,
+                sink_port,
+                harness_port,
+                blob_port,
+            )
+            .with_snapshot_reader(read_port),
+        );
         let registry = ConnectionRegistry::new();
         let shutdown_token = CancellationToken::new();
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -670,6 +678,7 @@ fn open_transcript_adapters(
 ) -> (
     Option<Arc<TranscriptStore>>,
     Arc<HostSnapshotRecoveryAdapter>,
+    Arc<HostSnapshotReadAdapter>,
     Arc<HostSnapshotWriteAdapter>,
 ) {
     let transcript_res = TranscriptStore::open(
@@ -681,14 +690,16 @@ fn open_transcript_adapters(
         Ok(ts) => {
             let ts_arc = Arc::new(ts);
             let rec = Arc::new(HostSnapshotRecoveryAdapter::new(Arc::clone(&ts_arc)));
+            let reader = Arc::new(HostSnapshotReadAdapter::new(Arc::clone(&ts_arc)));
             let sink = Arc::new(HostSnapshotWriteAdapter::new(Arc::clone(&ts_arc)));
-            (Some(ts_arc), rec, sink)
+            (Some(ts_arc), rec, reader, sink)
         }
         Err(err) => {
             warn!("transcript.db 打开失败，保守降级为不可用状态: {err}");
             (
                 None,
                 Arc::new(HostSnapshotRecoveryAdapter::unavailable()),
+                Arc::new(HostSnapshotReadAdapter::unavailable()),
                 Arc::new(HostSnapshotWriteAdapter::unavailable()),
             )
         }

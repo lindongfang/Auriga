@@ -24,7 +24,7 @@ use auriga_control_plane::ports::control_store::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 3;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -53,11 +53,22 @@ CREATE TABLE IF NOT EXISTS approval_audit (
 );
 ";
 
-/// 默认内置只前进迁移脚本表（`v1 -> v2`）。
-pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[MigrationStep {
-    target_version: 2,
-    sql: MIGRATION_V1_TO_V2_SQL,
-}];
+/// `v2 -> v3` 增量只前进迁移 SQL（为审批审计记录补充来源子 Agent 会话标识列）。
+const MIGRATION_V2_TO_V3_SQL: &str = "
+ALTER TABLE approval_audit ADD COLUMN subagent_session_id TEXT;
+";
+
+/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3`）。
+pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
+    MigrationStep {
+        target_version: 2,
+        sql: MIGRATION_V1_TO_V2_SQL,
+    },
+    MigrationStep {
+        target_version: 3,
+        sql: MIGRATION_V2_TO_V3_SQL,
+    },
+];
 
 static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -220,7 +231,7 @@ pub struct SqliteControlStore {
 }
 
 impl SqliteControlStore {
-    /// 以默认支持版本（`v2`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v3`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -628,7 +639,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v2_schema(&mut conn)?;
+        init_v3_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -643,7 +654,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v2_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v3_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -680,18 +691,19 @@ fn init_v2_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
            ON command_idempotency (client_id, created_at_ms DESC);
 
          CREATE TABLE IF NOT EXISTS approval_audit (
-           audit_id           INTEGER PRIMARY KEY AUTOINCREMENT,
-           session_id         TEXT NOT NULL,
-           approval_id        TEXT NOT NULL,
-           decision           TEXT NOT NULL,
-           selected_option_id TEXT,
-           source_channel     TEXT NOT NULL,
-           source_actor       TEXT NOT NULL,
-           decided_at_ms      INTEGER NOT NULL,
+           audit_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+           session_id          TEXT NOT NULL,
+           subagent_session_id TEXT,
+           approval_id         TEXT NOT NULL,
+           decision            TEXT NOT NULL,
+           selected_option_id  TEXT,
+           source_channel      TEXT NOT NULL,
+           source_actor        TEXT NOT NULL,
+           decided_at_ms       INTEGER NOT NULL,
            UNIQUE (session_id, approval_id)
          );
 
-         PRAGMA user_version = 2;",
+         PRAGMA user_version = 3;",
     )
     .map_err(|err| map_open_error(&err))?;
     tx.commit().map_err(|err| map_open_error(&err))?;
@@ -1351,11 +1363,12 @@ fn exec_record_approval_audit(
 
     let insert_res = tx.execute(
         "INSERT INTO approval_audit (
-           session_id, approval_id, decision, selected_option_id,
-           source_channel, source_actor, decided_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+           session_id, subagent_session_id, approval_id, decision,
+           selected_option_id, source_channel, source_actor, decided_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             record.session_id,
+            record.subagent_session_id,
             record.approval_id,
             record.decision.as_str(),
             record.selected_option_id,
@@ -1387,8 +1400,8 @@ fn exec_list_approval_audits(
 ) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError> {
     let mut stmt = conn
         .prepare(
-            "SELECT session_id, approval_id, decision, selected_option_id,
-                    source_channel, source_actor, decided_at_ms
+            "SELECT session_id, subagent_session_id, approval_id, decision,
+                    selected_option_id, source_channel, source_actor, decided_at_ms
              FROM approval_audit
              WHERE session_id = ?1
              ORDER BY decided_at_ms ASC, audit_id ASC",
@@ -1402,30 +1415,31 @@ fn exec_list_approval_audits(
 }
 
 fn map_approval_audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalAuditRecord> {
-    let decision_raw: String = row.get(2)?;
-    let channel_raw: String = row.get(4)?;
+    let decision_raw: String = row.get(3)?;
+    let channel_raw: String = row.get(5)?;
     let decision = ApprovalAuditDecision::parse(&decision_raw).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
-            2,
+            3,
             rusqlite::types::Type::Text,
             format!("未知 approval_audit decision: {decision_raw}").into(),
         )
     })?;
     let source_channel = ApprovalSourceChannel::parse(&channel_raw).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(
-            4,
+            5,
             rusqlite::types::Type::Text,
             format!("未知 approval_audit source_channel: {channel_raw}").into(),
         )
     })?;
     Ok(ApprovalAuditRecord {
         session_id: row.get(0)?,
-        approval_id: row.get(1)?,
+        subagent_session_id: row.get(1)?,
+        approval_id: row.get(2)?,
         decision,
-        selected_option_id: row.get(3)?,
+        selected_option_id: row.get(4)?,
         source_channel,
-        source_actor: row.get(5)?,
-        decided_at_ms: row.get(6)?,
+        source_actor: row.get(6)?,
+        decided_at_ms: row.get(7)?,
     })
 }
 
