@@ -81,6 +81,12 @@ impl JsonFieldEq for ClientInfo {
     }
 }
 
+impl JsonFieldEq for AgentInfo {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 impl JsonFieldEq for Box<RawValue> {
     fn field_eq(&self, other: &Self) -> bool {
         self.get() == other.get()
@@ -282,6 +288,22 @@ impl_extensible_json_struct! {
 }
 
 impl_extensible_json_struct! {
+    /// ACP 对端服务端（Agent）在 `initialize` 中声明的元数据（全可选并无损保真扩展字段）。
+    #[derive(Debug)]
+    pub struct AgentInfo {
+        required {}
+        optional {
+            /// Agent 内部标识符。
+            name: Option<String> = "name";
+            /// Agent 人类可读展示标题。
+            title: Option<String> = "title";
+            /// Agent 版本号（部分第三方适配器如早期 Pi ACP 可能省略，严禁因此误拒连）。
+            version: Option<String> = "version";
+        }
+    }
+}
+
+impl_extensible_json_struct! {
     /// ACP `initialize` 握手响应结果。
     #[derive(Debug)]
     pub struct InitializeResult {
@@ -290,10 +312,25 @@ impl_extensible_json_struct! {
             protocol_version: u32 = "protocolVersion";
         }
         optional {
+            /// 服务端身份与展示元数据（无损保留未知字段）。
+            agent_info: Option<AgentInfo> = "agentInfo";
             /// 服务端能力声明（原始 JSON 保留扩展）。
             agent_capabilities: Option<Box<RawValue>> = "agentCapabilities";
         }
     }
+}
+
+/// 连接完成 `initialize` 握手后的脱敏只读协商摘要。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcpNegotiatedInfo {
+    /// 最终协商定版的 ACP 协议主版本。
+    pub protocol_generation: AcpProtocolGeneration,
+    /// 对端可选声明的 `agentInfo`。
+    pub agent_info: Option<AgentInfo>,
+    /// 服务端是否显式声明支持 `loadSession`。
+    pub supports_load_session: bool,
+    /// 服务端是否显式声明支持 `session/resume`。
+    pub supports_resume_session: bool,
 }
 
 impl_extensible_json_struct! {

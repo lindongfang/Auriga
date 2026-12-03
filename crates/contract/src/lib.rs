@@ -730,6 +730,158 @@ pub struct ApprovalCardPayload {
     pub selected_option_id: Option<String>,
     /// 完整保留词法的候选选项列表。
     pub options: Vec<PermissionOptionWire>,
+    /// 可选归属子 Agent 会话标识（根主会话发起时为 `None`，兼容旧版省略）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+}
+
+/// 派生子 Agent 委派执行状态枚举（前向兼容兜底）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStatus {
+    /// 子 Agent 正在运行中。
+    Running,
+    /// 子 Agent 已正常完成。
+    Completed,
+    /// 子 Agent 执行异常失败。
+    Failed,
+    /// 子 Agent 被取消或因父会话终止而取消。
+    Cancelled,
+    /// 未知未来子 Agent 状态（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 展示快照轮次分页方向枚举（前向兼容兜底）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TurnPageDirectionWire {
+    /// 主会话默认方向：从最新轮次往早倒序翻页，页内条目保持正序。
+    BackwardFromLatest,
+    /// 子 Agent 默认方向：从第 1 轮正序向后翻页，页内条目保持正序。
+    ForwardFromFirst,
+    /// 未知未来分页方向（控制面查询收到时按非法请求拒绝）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 随父步骤时间线增量及快照侧表承载的派生子 Agent 委派元数据载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentDelegationPayload {
+    /// 本次委派唯一标识（同一可靠子身份的多次委派各自持有独立 `delegation_id`）。
+    pub delegation_id: String,
+    /// 可靠非空的子 Agent 原生或宿主子会话标识。
+    pub subagent_session_id: String,
+    /// 直接父节点标识（根直属委派归一化为根逻辑 `session_id`）。
+    pub parent_session_id: String,
+    /// 可选关联父工具调用标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tool_call_id: Option<String>,
+    /// 委派展示标题或脱敏摘要。
+    pub title: String,
+    /// 当前委派执行状态。
+    pub status: SubagentStatus,
+}
+
+/// 子 Agent 侧表（`session_subagents`）只读索引条目模型。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentIndexEntry {
+    /// 本次委派唯一标识。
+    pub delegation_id: String,
+    /// 关联的可靠子会话标识。
+    pub subagent_session_id: String,
+    /// 直接父节点标识。
+    pub parent_session_id: String,
+    /// 父步骤时间线锚点序号（用于父步骤内展开定位）。
+    pub parent_anchor_seq: u64,
+    /// 所属父会话轮次索引。
+    pub parent_turn_index: u32,
+    /// 可选关联父工具调用标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tool_call_id: Option<String>,
+    /// 委派展示标题或脱敏摘要。
+    pub title: String,
+    /// 当前委派状态。
+    pub status: SubagentStatus,
+    /// 本地展示快照库中是否已存在该子会话的正文历史记录。
+    pub has_history: bool,
+}
+
+/// 只读展示快照轮次分页返回的结构化历史条目模型。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineHistoryItem {
+    /// 统一事件定序戳。
+    pub stamp: TimelineEventStamp,
+    /// 所属轮次索引（主会话与各子会话各自独立计轮次）。
+    pub turn_index: u32,
+    /// 当前代际内稳定条目键。
+    pub item_key: String,
+    /// 原子条目类型。
+    pub kind: TimelineItemKind,
+    /// 合并模式语义。
+    pub merge_mode: DeltaMergeMode,
+    /// 是否已完成输出定稿。
+    pub is_complete: bool,
+    /// 合并后的文本内容。
+    pub text: String,
+    /// 可选归属子 Agent 会话标识（根主会话条目为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+    /// 可选委派卡片载荷（仅 `SubagentDelegation` 条目携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<SubagentDelegationPayload>,
+    /// 可选严格权限审批卡片载荷（仅 `ApprovalCard` 条目携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_card: Option<ApprovalCardPayload>,
+}
+
+/// `session_history_page` 只读历史分页查询参数（零进程拉起）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHistoryPageParams {
+    /// 目标根主会话标识。
+    pub session_id: String,
+    /// 可选目标时间线代际（省略时取当前快照水位最新代际）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken | null"))]
+    pub generation: Option<TimelineGeneration>,
+    /// 可选子会话作用域标识（省略查询根主会话；传 `Some("")` 或空白返回非法请求）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+    /// 可选分页方向（主会话默认 `backward_from_latest`，子会话默认 `forward_from_first`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<TurnPageDirectionWire>,
+    /// 可选轮次游标起点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_turn: Option<u32>,
+    /// 可选单页轮次上限（服务端钳制 `1..=50`，默认 `10`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns_per_page: Option<u16>,
+}
+
+/// `session_subagents_list` 只读子 Agent 侧表查询参数（零进程拉起）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSubagentsListParams {
+    /// 目标根主会话标识。
+    pub session_id: String,
+    /// 可选目标时间线代际（省略时取当前快照水位最新代际）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken | null"))]
+    pub generation: Option<TimelineGeneration>,
+    /// 可选直接父节点标识（省略查根直属子级，传入 `subagentSessionId` 查下级嵌套子委派）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
@@ -753,6 +905,10 @@ pub enum CommandPayload {
     ApprovalDecide(ApprovalDecideParams),
     /// 显式释放未转正的临时上传 `Blob` 租约。
     BlobLeaseRelease(BlobLeaseReleaseParams),
+    /// 只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。
+    SessionHistoryPage(SessionHistoryPageParams),
+    /// 只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。
+    SessionSubagentsList(SessionSubagentsListParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -834,6 +990,46 @@ pub struct ApprovalDecidedResult {
     pub applied: bool,
 }
 
+/// `session_history_page` 只读历史分页查询响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHistoryPageResult {
+    /// 目标根主会话标识。
+    pub session_id: String,
+    /// 实际命中的快照时间线代际（无快照时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken | null"))]
+    pub generation: Option<TimelineGeneration>,
+    /// 所查询的子会话作用域标识（主会话查询为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+    /// 当前页内始终按时间正序排列的历史条目列表。
+    pub items: Vec<TimelineHistoryItem>,
+    /// 下一页轮次游标（无更多页时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor_turn: Option<u32>,
+    /// 当前查询快照代际中已确定落盘的最大 `eventSeq`（无已落盘记录时为 `0`）。
+    pub persisted_watermark_seq: u64,
+    /// 当前快照代际内是否发生过持久化写入缺口。
+    pub has_write_gap: bool,
+}
+
+/// `session_subagents_list` 只读子 Agent 侧表查询响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSubagentsListResult {
+    /// 目标根主会话标识。
+    pub session_id: String,
+    /// 实际命中的快照时间线代际（无快照时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken | null"))]
+    pub generation: Option<TimelineGeneration>,
+    /// 匹配父作用域的子 Agent 委派侧表索引条目（按 `parent_anchor_seq` 升序排列）。
+    pub subagents: Vec<SubagentIndexEntry>,
+}
+
 /// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -855,6 +1051,10 @@ pub enum CommandResponse {
     ApprovalDecide(ApprovalDecidedResult),
     /// `blob_lease_release` 响应。
     BlobLeaseRelease(EmptyCommandAck),
+    /// `session_history_page` 只读历史分页响应。
+    SessionHistoryPage(SessionHistoryPageResult),
+    /// `session_subagents_list` 只读子 Agent 侧表响应。
+    SessionSubagentsList(SessionSubagentsListResult),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -1024,6 +1224,12 @@ pub struct TimelineDelta {
     pub is_complete: bool,
     /// 可选文本增量片段。
     pub text_delta: Option<String>,
+    /// 可选归属子 Agent 会话标识（根主会话条目省略为 `None`，兼容旧版）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+    /// 可选派生子 Agent 委派元数据载荷（仅 `SubagentDelegation` 条目携带，兼容旧版省略）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<SubagentDelegationPayload>,
     /// 可选严格权限审批卡片载荷（非审批卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_card: Option<ApprovalCardPayload>,
@@ -1094,6 +1300,8 @@ pub enum ClientFrame {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+// `StreamDelta` 是高频实时增量主载体，直接内嵌以避免每帧堆分配并保持公开枚举模式匹配稳定。
+#[allow(clippy::large_enum_variant)]
 pub enum ServerFrame {
     /// 握手准入确认帧。
     Welcome {
@@ -1357,6 +1565,8 @@ mod tests {
                         turn_index: 0,
                         is_complete: false,
                         text_delta: Some("hi".to_owned()),
+                        subagent_session_id: None,
+                        delegation: None,
                         approval_card: None,
                     },
                 },
@@ -1579,6 +1789,7 @@ mod tests {
                     raw_json: r#"{"optionId":42,"custom":true}"#.to_owned(),
                 },
             ],
+            subagent_session_id: None,
         };
         let pending_delta = TimelineDelta {
             item_key: "approval:appr-42".to_owned(),
@@ -1586,6 +1797,8 @@ mod tests {
             turn_index: 1,
             is_complete: false,
             text_delta: Some("请求执行命令".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
             approval_card: Some(pending_card),
         };
         let pending_json = serde_json::to_string(&pending_delta).unwrap_or_default();
@@ -1600,6 +1813,8 @@ mod tests {
             turn_index: 1,
             is_complete: true,
             text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
             approval_card: Some(ApprovalCardPayload {
                 approval_id: "appr-42".to_owned(),
                 tool_call_id: "tc-9".to_owned(),
@@ -1607,6 +1822,7 @@ mod tests {
                 status: ApprovalCardStatus::Approved,
                 selected_option_id: Some("42".to_owned()),
                 options: vec![],
+                subagent_session_id: None,
             }),
         };
         let complete_json = serde_json::to_string(&complete_delta).unwrap_or_default();
@@ -1635,9 +1851,11 @@ mod tests {
             serde_json::from_str(legacy_delta_json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(decoded_delta.approval_card, None);
 
-        // 非审批卡 TimelineDelta 不应多余输出 approvalCard 字段。
+        // 非审批卡 TimelineDelta 不应多余输出 approvalCard / subagentSessionId / delegation 字段。
         let serialized_non_card = serde_json::to_value(&decoded_delta).unwrap_or_default();
         assert!(serialized_non_card.get("approvalCard").is_none());
+        assert!(serialized_non_card.get("subagentSessionId").is_none());
+        assert!(serialized_non_card.get("delegation").is_none());
 
         // 核查 crates/contract/Cargo.toml 零新增外部运行时依赖。
         let cargo_toml =
@@ -1647,6 +1865,195 @@ mod tests {
         assert!(cargo_toml.contains("serde_json.workspace = true"));
         assert!(!cargo_toml.contains("tokio"));
         assert!(!cargo_toml.contains("rusqlite"));
+    }
+
+    #[test]
+    fn prot_011_subagent_tree_and_history_paging_contracts_roundtrip_and_fallback() {
+        assert_prot_011_minimal_and_frames();
+        assert_prot_011_responses_and_fallbacks();
+    }
+
+    fn assert_prot_011_minimal_and_frames() {
+        let history_req_json =
+            r#"{"action":"session_history_page","payload":{"sessionId":"sess-1"}}"#;
+        let history_req: CommandPayload =
+            serde_json::from_str(history_req_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            history_req,
+            CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                session_id: "sess-1".to_owned(),
+                generation: None,
+                subagent_session_id: None,
+                direction: None,
+                cursor_turn: None,
+                turns_per_page: None,
+            })
+        );
+
+        let subagents_req_json =
+            r#"{"action":"session_subagents_list","payload":{"sessionId":"sess-1"}}"#;
+        let subagents_req: CommandPayload =
+            serde_json::from_str(subagents_req_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            subagents_req,
+            CommandPayload::SessionSubagentsList(SessionSubagentsListParams {
+                session_id: "sess-1".to_owned(),
+                generation: None,
+                parent_session_id: None,
+            })
+        );
+
+        let delegation = SubagentDelegationPayload {
+            delegation_id: "del-1".to_owned(),
+            subagent_session_id: "sub-alpha".to_owned(),
+            parent_session_id: "sess-1".to_owned(),
+            parent_tool_call_id: Some("tc-del-1".to_owned()),
+            title: "Analyze crates".to_owned(),
+            status: SubagentStatus::Running,
+        };
+        let sub_delta_frame = ServerFrame::StreamDelta {
+            subscription_id: "sub-s".to_owned(),
+            frame: CursorStreamFrame {
+                stream_id: "sess-1".to_owned(),
+                stamp: stamp1(),
+                merge_mode: DeltaMergeMode::Replace,
+                coalesced: false,
+                delta: TimelineDelta {
+                    item_key: "delegation:del-1".to_owned(),
+                    kind: TimelineItemKind::SubagentDelegation,
+                    turn_index: 0,
+                    is_complete: false,
+                    text_delta: Some("delegated".to_owned()),
+                    subagent_session_id: None,
+                    delegation: Some(delegation),
+                    approval_card: None,
+                },
+            },
+        };
+        let sub_card_frame = ServerFrame::StreamDelta {
+            subscription_id: "sub-s".to_owned(),
+            frame: CursorStreamFrame {
+                stream_id: "sess-1".to_owned(),
+                stamp: stamp1(),
+                merge_mode: DeltaMergeMode::Replace,
+                coalesced: false,
+                delta: TimelineDelta {
+                    item_key: "approval:appr-sub-1".to_owned(),
+                    kind: TimelineItemKind::ApprovalCard,
+                    turn_index: 0,
+                    is_complete: false,
+                    text_delta: None,
+                    subagent_session_id: Some("sub-alpha".to_owned()),
+                    delegation: None,
+                    approval_card: Some(ApprovalCardPayload {
+                        approval_id: "appr-sub-1".to_owned(),
+                        tool_call_id: "tc-sub-1".to_owned(),
+                        tool_name: "read_file".to_owned(),
+                        status: ApprovalCardStatus::Pending,
+                        selected_option_id: None,
+                        options: vec![],
+                        subagent_session_id: Some("sub-alpha".to_owned()),
+                    }),
+                },
+            },
+        };
+        for frame in [sub_delta_frame, sub_card_frame] {
+            let mut framed = Vec::new();
+            crate::codec::write_frame(&mut framed, &frame).unwrap_or_else(|e| panic!("{e}"));
+            let mut cursor = std::io::Cursor::new(framed);
+            let decoded: ServerFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+    }
+
+    fn assert_prot_011_responses_and_fallbacks() {
+        let delegation = SubagentDelegationPayload {
+            delegation_id: "del-1".to_owned(),
+            subagent_session_id: "sub-alpha".to_owned(),
+            parent_session_id: "sess-1".to_owned(),
+            parent_tool_call_id: Some("tc-del-1".to_owned()),
+            title: "Analyze crates".to_owned(),
+            status: SubagentStatus::Running,
+        };
+
+        let hist_resp = CommandOutcome::Ok {
+            response: CommandResponse::SessionHistoryPage(SessionHistoryPageResult {
+                session_id: "sess-1".to_owned(),
+                generation: Some(g1()),
+                subagent_session_id: Some("sub-alpha".to_owned()),
+                items: vec![TimelineHistoryItem {
+                    stamp: stamp1(),
+                    turn_index: 0,
+                    item_key: "delegation:del-1".to_owned(),
+                    kind: TimelineItemKind::SubagentDelegation,
+                    merge_mode: DeltaMergeMode::Replace,
+                    is_complete: true,
+                    text: "delegated".to_owned(),
+                    subagent_session_id: None,
+                    delegation: Some(delegation),
+                    approval_card: None,
+                }],
+                next_cursor_turn: Some(1),
+                persisted_watermark_seq: 1,
+                has_write_gap: false,
+            }),
+        };
+        let list_resp = CommandOutcome::Ok {
+            response: CommandResponse::SessionSubagentsList(SessionSubagentsListResult {
+                session_id: "sess-1".to_owned(),
+                generation: Some(g1()),
+                subagents: vec![SubagentIndexEntry {
+                    delegation_id: "del-1".to_owned(),
+                    subagent_session_id: "sub-alpha".to_owned(),
+                    parent_session_id: "sess-1".to_owned(),
+                    parent_anchor_seq: 1,
+                    parent_turn_index: 0,
+                    parent_tool_call_id: Some("tc-del-1".to_owned()),
+                    title: "Analyze crates".to_owned(),
+                    status: SubagentStatus::Completed,
+                    has_history: true,
+                }],
+            }),
+        };
+        for outcome in [hist_resp, list_resp] {
+            let encoded = serde_json::to_string(&outcome).unwrap_or_default();
+            assert!(!encoded.contains("durability"));
+            assert!(!encoded.contains("controlEpoch"));
+            let decoded: CommandOutcome =
+                serde_json::from_str(&encoded).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, outcome);
+        }
+
+        // 2. 未知 SubagentStatus / TurnPageDirectionWire 兜底为 Unknown 且不破坏整帧解析。
+        let future_hist_cmd: CommandPayload = serde_json::from_str(
+            r#"{"action":"session_history_page","payload":{"sessionId":"sess-1","direction":"future_page_dir","futureHint":true}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            future_hist_cmd,
+            CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                session_id: "sess-1".to_owned(),
+                generation: None,
+                subagent_session_id: None,
+                direction: Some(TurnPageDirectionWire::Unknown),
+                cursor_turn: None,
+                turns_per_page: None,
+            })
+        );
+        let future_entry: SubagentIndexEntry = serde_json::from_str(
+            r#"{"delegationId":"del-f","subagentSessionId":"sub-f","parentSessionId":"sess-1","parentAnchorSeq":2,"parentTurnIndex":0,"title":"Future","status":"future_subagent_status","hasHistory":false,"extraMeta":123}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_entry.status, SubagentStatus::Unknown);
+
+        // 3. 未识别 action 必须明确拒绝。
+        assert!(
+            serde_json::from_str::<CommandPayload>(
+                r#"{"action":"session_unknown_op","payload":{"sessionId":"sess-1"}}"#,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1928,6 +2335,11 @@ mod ts_bindings {
         push_decl::<ApprovalCardStatus>(&cfg, &mut out);
         push_decl::<PermissionOptionWire>(&cfg, &mut out);
         push_decl::<ApprovalCardPayload>(&cfg, &mut out);
+        push_decl::<SubagentStatus>(&cfg, &mut out);
+        push_decl::<TurnPageDirectionWire>(&cfg, &mut out);
+        push_decl::<SubagentDelegationPayload>(&cfg, &mut out);
+        push_decl::<SubagentIndexEntry>(&cfg, &mut out);
+        push_decl::<TimelineHistoryItem>(&cfg, &mut out);
         push_decl::<TimelineItemModel>(&cfg, &mut out);
         push_decl::<TimelineDelta>(&cfg, &mut out);
         push_decl::<StreamLaggedNotice>(&cfg, &mut out);
@@ -1939,6 +2351,8 @@ mod ts_bindings {
         push_decl::<PermissionDecisionInput>(&cfg, &mut out);
         push_decl::<ApprovalDecideParams>(&cfg, &mut out);
         push_decl::<BlobLeaseReleaseParams>(&cfg, &mut out);
+        push_decl::<SessionHistoryPageParams>(&cfg, &mut out);
+        push_decl::<SessionSubagentsListParams>(&cfg, &mut out);
         push_decl::<CommandPayload>(&cfg, &mut out);
         push_decl::<HostStatusSnapshot>(&cfg, &mut out);
         push_decl::<EmptyCommandAck>(&cfg, &mut out);
@@ -1946,6 +2360,8 @@ mod ts_bindings {
         push_decl::<SessionCreatedResult>(&cfg, &mut out);
         push_decl::<SessionPromptAcceptedResult>(&cfg, &mut out);
         push_decl::<ApprovalDecidedResult>(&cfg, &mut out);
+        push_decl::<SessionHistoryPageResult>(&cfg, &mut out);
+        push_decl::<SessionSubagentsListResult>(&cfg, &mut out);
         push_decl::<CommandResponse>(&cfg, &mut out);
         push_decl::<CommandOutcome>(&cfg, &mut out);
         push_decl::<StreamResumeCursor>(&cfg, &mut out);

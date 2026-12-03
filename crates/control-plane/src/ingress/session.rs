@@ -8,8 +8,8 @@ use std::time::Duration;
 use auriga_contract::{
     ApprovalCardPayload, ClientFrame, CommandOutcome, CommandPayload, ContractErrorCategory,
     CursorStreamFrame, DisconnectReason, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION,
-    ServerFrame, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget, TimelineDelta,
-    TimelineItemKind, WatchState, WatchTopic, WelcomeFrame,
+    ServerFrame, StreamResumeCursor, SubagentDelegationPayload, SubscriptionCloseReason,
+    SubscriptionTarget, TimelineDelta, TimelineItemKind, WatchState, WatchTopic, WelcomeFrame,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -861,6 +861,8 @@ struct AnchorMeta {
     kind: TimelineItemKind,
     turn_index: u32,
     is_complete: bool,
+    subagent_session_id: Option<String>,
+    delegation: Option<SubagentDelegationPayload>,
     approval_card: Option<ApprovalCardPayload>,
 }
 
@@ -880,6 +882,8 @@ fn pop_and_build_stream_delta_frame(
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
             is_complete: false,
+            subagent_session_id: None,
+            delegation: None,
             approval_card: None,
         });
     if meta.is_complete {
@@ -898,6 +902,8 @@ fn pop_and_build_stream_delta_frame(
                 turn_index: meta.turn_index,
                 is_complete: meta.is_complete,
                 text_delta: Some(item.payload),
+                subagent_session_id: meta.subagent_session_id,
+                delegation: meta.delegation,
                 approval_card: meta.approval_card,
             },
         },
@@ -912,9 +918,10 @@ async fn handle_cursor_stream_delta(
     subscription_id: &str,
 ) -> bool {
     let anchor = frame.stamp.anchor_seq().get();
-    let prev_card = meta_by_anchor
-        .get(&anchor)
-        .and_then(|m| m.approval_card.clone());
+    let prev = meta_by_anchor.get(&anchor).cloned();
+    let prev_sub = prev.as_ref().and_then(|m| m.subagent_session_id.clone());
+    let prev_del = prev.as_ref().and_then(|m| m.delegation.clone());
+    let prev_card = prev.and_then(|m| m.approval_card);
     meta_by_anchor.insert(
         anchor,
         AnchorMeta {
@@ -922,6 +929,8 @@ async fn handle_cursor_stream_delta(
             kind: frame.delta.kind,
             turn_index: frame.delta.turn_index,
             is_complete: frame.delta.is_complete,
+            subagent_session_id: frame.delta.subagent_session_id.or(prev_sub),
+            delegation: frame.delta.delegation.or(prev_del),
             approval_card: frame.delta.approval_card.or(prev_card),
         },
     );

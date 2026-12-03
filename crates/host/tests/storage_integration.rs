@@ -434,6 +434,8 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             turn_index: 0,
             is_complete: true,
             text_delta: Some("ok".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
             approval_card: None,
         },
     });
@@ -465,6 +467,8 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             turn_index: 0,
             is_complete: false,
             text_delta: Some("gap".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
             approval_card: None,
         },
     });
@@ -613,7 +617,7 @@ fn verify_v1_to_v2_upgrade(root: &Path) {
     let main_ver: u32 = ro_main
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(main_ver, 2);
+    assert_eq!(main_ver, CURRENT_CONTROL_SCHEMA_VERSION);
     assert!(table_exists(&ro_main, "workspaces"));
     assert!(table_exists(&ro_main, "sessions"));
     assert!(table_exists(&ro_main, "command_idempotency"));
@@ -629,15 +633,21 @@ fn verify_v1_to_v2_failure_rollback(root: &Path) {
     let db_path = dir.join("control.db");
     seed_real_v1_database(&db_path);
 
-    let failing_v2 = [MigrationStep {
-        target_version: 2,
-        sql: "CREATE TABLE half_baked_v2(id INTEGER PRIMARY KEY);
-              INSERT INTO non_existent_fail_v2 VALUES (1);",
-    }];
+    let failing_v2 = [
+        MigrationStep {
+            target_version: 2,
+            sql: "CREATE TABLE half_baked_v2(id INTEGER PRIMARY KEY);
+                  INSERT INTO non_existent_fail_v2 VALUES (1);",
+        },
+        MigrationStep {
+            target_version: 3,
+            sql: "ALTER TABLE approval_audit ADD COLUMN subagent_session_id TEXT;",
+        },
+    ];
     let res = SqliteControlStore::open_with_migrations(
         &db_path,
         ControlStoreConfig::default(),
-        2,
+        CURRENT_CONTROL_SCHEMA_VERSION,
         &failing_v2,
     );
     assert!(matches!(
@@ -689,7 +699,7 @@ fn verify_empty_v2_init_without_backup(root: &Path) {
     let ver: u32 = ro
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(ver, 2);
+    assert_eq!(ver, CURRENT_CONTROL_SCHEMA_VERSION);
     assert!(table_exists(&ro, "workspaces"));
     assert!(table_exists(&ro, "sessions"));
     assert!(table_exists(&ro, "command_idempotency"));
@@ -892,6 +902,7 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
 fn exercise_approval_audit_parity<S: ControlStore>(store: &S) -> ApprovalAuditParityTrace {
     let audit_1 = ApprovalAuditRecord {
         session_id: "sess-audit".to_owned(),
+        subagent_session_id: Some("sub-alpha".to_owned()),
         approval_id: "appr-1".to_owned(),
         decision: ApprovalAuditDecision::Selected,
         selected_option_id: Some("allow_once".to_owned()),
@@ -901,6 +912,7 @@ fn exercise_approval_audit_parity<S: ControlStore>(store: &S) -> ApprovalAuditPa
     };
     let audit_2 = ApprovalAuditRecord {
         session_id: "sess-audit".to_owned(),
+        subagent_session_id: None,
         approval_id: "appr-2".to_owned(),
         decision: ApprovalAuditDecision::Cancelled,
         selected_option_id: None,

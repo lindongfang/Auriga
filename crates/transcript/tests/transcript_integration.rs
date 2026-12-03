@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use auriga_contract::{
-    ApprovalCardPayload, ApprovalCardStatus, DeltaMergeMode, PermissionOptionWire, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    ApprovalCardPayload, ApprovalCardStatus, DeltaMergeMode, PermissionOptionWire,
+    SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
+    TimelineGeneration, TimelineItemKind,
 };
 use auriga_transcript::{
     CURRENT_TRANSCRIPT_SCHEMA_VERSION, DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, TranscriptDeltaEntry,
@@ -58,6 +59,8 @@ fn make_entry(
             turn_index,
             is_complete: false,
             text_delta: Some(text.to_owned()),
+            subagent_session_id: None,
+            delegation: None,
             approval_card: None,
         },
     }
@@ -125,7 +128,7 @@ fn trns_001_incremental_vacuum_init_and_newer_schema_protection() {
             err,
             TranscriptError::IncompatibleNewerSchema {
                 found: 99,
-                supported: 1
+                supported: CURRENT_TRANSCRIPT_SCHEMA_VERSION
             }
         ),
         "实际返回：{err:?}"
@@ -995,6 +998,7 @@ fn legacy_v1_schema_backfills_missing_columns_and_persists_approval_card() {
             kind: Some("allow_once".to_owned()),
             raw_json: r#"{"optionId":42,"name":"Allow"}"#.to_owned(),
         }],
+        subagent_session_id: None,
     };
 
     let _ = store.append_delta(TranscriptDeltaEntry {
@@ -1007,6 +1011,8 @@ fn legacy_v1_schema_backfills_missing_columns_and_persists_approval_card() {
             turn_index: 0,
             is_complete: false,
             text_delta: Some("等待审批".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
             approval_card: Some(card.clone()),
         },
     });
@@ -1070,4 +1076,464 @@ fn seed_legacy_v1_transcript_db(db_path: &Path) {
          PRAGMA user_version = 1;",
     )
     .unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn trns_008_v2_schema_migration_and_downgrade_protection() {
+    let root = unique_temp_dir("trns008");
+    let db_path = root.join("transcript_v1.db");
+    let blobs_dir = root.join("blobs");
+    fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    seed_legacy_v1_transcript_db(&db_path);
+
+    let gen1 = TimelineGeneration::new(0x8888, 1);
+    {
+        let c = Connection::open(&db_path).unwrap_or_else(|e| panic!("{e}"));
+        let old_delta = serde_json::to_string(&TimelineDelta {
+            item_key: "msg-v1".to_owned(),
+            kind: TimelineItemKind::AssistantMessage,
+            turn_index: 0,
+            is_complete: true,
+            text_delta: Some("v1-preserved".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+        })
+        .unwrap_or_default();
+        c.execute(
+            "INSERT INTO transcript_sessions (root_session_id, generation, last_event_seq, has_write_gap, updated_at_ms)
+             VALUES (?1, ?2, 1, 0, 1000)",
+            rusqlite::params!["s-v1", gen1.encode_token()],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        c.execute(
+            "INSERT INTO transcript_events (root_session_id, generation, anchor_seq, event_seq, turn_index, item_kind, merge_mode, is_complete, payload_json)
+             VALUES (?1, ?2, 1, 1, 0, 'assistant_message', 'append', 1, ?3)",
+            rusqlite::params!["s-v1", gen1.encode_token(), old_delta],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        c.execute(
+            "INSERT INTO blobs (blob_id, root_session_id, media_type, byte_len, sha256_hex, is_ephemeral, created_at_ms)
+             VALUES ('blob-v1-keep', 's-v1', 'text/plain', 4, 'abcd', 0, 1000)",
+            [],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("v1->v2 迁移必须成功：{e}"));
+    let page = store
+        .query_turns_page(
+            "s-v1",
+            gen1,
+            TurnPageDirection::BackwardFromLatest,
+            None,
+            10,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].text, "v1-preserved");
+    assert_eq!(page.items[0].subagent_session_id, None);
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let user_ver: u32 = ro
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(user_ver, 2);
+    let has_side_table: i64 = ro
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_subagents'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    assert_eq!(has_side_table, 1);
+    drop(ro);
+
+    // 验证高版本只读零字节拒启（零 wal/shm）。
+    let newer_db = root.join("newer_v99.db");
+    {
+        let c = Connection::open(&newer_db).unwrap_or_else(|e| panic!("{e}"));
+        c.execute_batch("CREATE TABLE keep (id INTEGER); PRAGMA user_version = 99;")
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let before = sha256_file(&newer_db);
+    let err = TranscriptStore::open(&newer_db, root.join("nb"), TranscriptStoreConfig::default())
+        .err()
+        .unwrap_or_else(|| panic!("v99 必须拒绝打开"));
+    assert!(matches!(
+        err,
+        TranscriptError::IncompatibleNewerSchema {
+            found: 99,
+            supported: 2
+        }
+    ));
+    assert_eq!(sha256_file(&newer_db), before);
+    assert!(!root.join("newer_v99.db-wal").exists());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn trns_009_subagents_side_table_scoped_paging_and_hard_delete() {
+    let root = unique_temp_dir("trns009");
+    let db_path = root.join("transcript.db");
+    let blobs_dir = root.join("blobs");
+    let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let g1 = TimelineGeneration::new(0x9999, 1);
+    seed_trns_009_tree(&store, g1);
+    verify_trns_009_paging_and_subagents(&store, g1);
+    verify_trns_009_keep_dirty_and_hard_delete(&store, g1);
+
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_trns_009_paging_and_subagents(store: &TranscriptStore, g1: TimelineGeneration) {
+    let root_p1 = store
+        .query_turns_page_scoped(
+            "root-1",
+            g1,
+            None,
+            TurnPageDirection::BackwardFromLatest,
+            None,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(root_p1.items.len(), 2);
+    assert!(
+        root_p1
+            .items
+            .iter()
+            .all(|i| i.subagent_session_id.is_none() && i.turn_index == 1)
+    );
+    assert_eq!(root_p1.next_cursor_turn, Some(0));
+
+    let sub_p1 = store
+        .query_turns_page_scoped(
+            "root-1",
+            g1,
+            Some("sub-alpha"),
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(sub_p1.items.len(), 2);
+    assert!(
+        sub_p1
+            .items
+            .iter()
+            .all(|i| i.subagent_session_id.as_deref() == Some("sub-alpha") && i.turn_index == 0)
+    );
+    assert_eq!(sub_p1.next_cursor_turn, Some(1));
+
+    assert!(matches!(
+        store.query_turns_page_scoped(
+            "root-1",
+            g1,
+            Some("  "),
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            10
+        ),
+        Err(TranscriptError::InvalidArgument { .. })
+    ));
+    assert!(matches!(
+        store.list_subagents("root-1", g1, Some("")),
+        Err(TranscriptError::InvalidArgument { .. })
+    ));
+
+    let root_subs = store
+        .list_subagents("root-1", g1, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(root_subs.len(), 3);
+    assert_eq!(root_subs[0].delegation_id, "del-1");
+    assert_eq!(root_subs[0].subagent_session_id, "sub-alpha");
+    assert!(root_subs[0].has_history);
+    assert_eq!(root_subs[1].delegation_id, "del-2");
+    assert_eq!(root_subs[1].subagent_session_id, "sub-alpha");
+    assert!(root_subs[1].has_history);
+    assert_eq!(root_subs[2].delegation_id, "del-empty");
+    assert!(!root_subs[2].has_history);
+
+    let nested_subs = store
+        .list_subagents("root-1", g1, Some("sub-alpha"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(nested_subs.len(), 1);
+    assert_eq!(nested_subs[0].delegation_id, "del-nested");
+    assert_eq!(nested_subs[0].subagent_session_id, "sub-beta");
+    assert!(nested_subs[0].has_history);
+}
+
+fn verify_trns_009_keep_dirty_and_hard_delete(store: &TranscriptStore, g1: TimelineGeneration) {
+    store
+        .mark_session_active("root-1")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = store.append_delta(make_entry(
+        "root-1",
+        g1,
+        12,
+        12,
+        2,
+        DeltaMergeMode::Append,
+        "keep-dirty",
+    ));
+    store
+        .flush_pending_keep_dirty("root-1")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let snap = store
+        .recovery_snapshot("root-1")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(snap.is_dirty, "flush_pending_keep_dirty 不得移除脏标记");
+    assert_eq!(snap.watermark.map(|w| w.last_event_seq), Some(12));
+
+    let blob_id = "blobr10010123456789abcdef";
+    store
+        .put_blob(blob_id, Some("root-1"), "text/plain", b"hello", None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .delete_session_hard("root-1")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        store
+            .list_subagents("root-1", g1, None)
+            .unwrap_or_default()
+            .is_empty()
+    );
+    assert!(matches!(
+        store.read_blob_range(blob_id, 0, 16),
+        Err(TranscriptError::BlobNotFound)
+    ));
+    let r2_subs = store
+        .list_subagents("root-2", g1, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r2_subs.len(), 1);
+}
+
+fn make_delegation_entry(
+    root: &str,
+    g1: TimelineGeneration,
+    seq: u64,
+    turn: u32,
+    scope: Option<&str>,
+    meta: (&str, &str, &str, Option<&str>, &str, SubagentStatus),
+) -> TranscriptDeltaEntry {
+    let (del_id, sub_id, parent_id, tc_id, title, status) = meta;
+    make_scoped_entry(
+        root,
+        g1,
+        seq,
+        seq,
+        turn,
+        scope,
+        TimelineItemKind::SubagentDelegation,
+        del_id,
+        Some(SubagentDelegationPayload {
+            delegation_id: del_id.to_owned(),
+            subagent_session_id: sub_id.to_owned(),
+            parent_session_id: parent_id.to_owned(),
+            parent_tool_call_id: tc_id.map(str::to_owned),
+            title: title.to_owned(),
+            status,
+        }),
+    )
+}
+
+fn seed_trns_009_tree(store: &TranscriptStore, g1: TimelineGeneration) {
+    seed_trns_009_turn0(store, g1);
+    seed_trns_009_turn1_and_root2(store, g1);
+    store
+        .flush_session_clean("root-1")
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .flush_session_clean("root-2")
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn seed_trns_009_turn0(store: &TranscriptStore, g1: TimelineGeneration) {
+    for entry in [
+        make_scoped_entry(
+            "root-1",
+            g1,
+            1,
+            1,
+            0,
+            None,
+            TimelineItemKind::UserPrompt,
+            "root-t0",
+            None,
+        ),
+        make_delegation_entry(
+            "root-1",
+            g1,
+            2,
+            0,
+            None,
+            (
+                "del-1",
+                "sub-alpha",
+                "root-1",
+                Some("tc-1"),
+                "First Alpha",
+                SubagentStatus::Running,
+            ),
+        ),
+        make_scoped_entry(
+            "root-1",
+            g1,
+            3,
+            3,
+            0,
+            Some("sub-alpha"),
+            TimelineItemKind::AssistantMessage,
+            "alpha-t0",
+            None,
+        ),
+        make_delegation_entry(
+            "root-1",
+            g1,
+            4,
+            0,
+            Some("sub-alpha"),
+            (
+                "del-nested",
+                "sub-beta",
+                "sub-alpha",
+                None,
+                "Nested Beta",
+                SubagentStatus::Completed,
+            ),
+        ),
+        make_scoped_entry(
+            "root-1",
+            g1,
+            5,
+            5,
+            0,
+            Some("sub-beta"),
+            TimelineItemKind::AssistantMessage,
+            "beta-t0",
+            None,
+        ),
+    ] {
+        let _ = store.append_delta(entry);
+    }
+}
+
+fn seed_trns_009_turn1_and_root2(store: &TranscriptStore, g1: TimelineGeneration) {
+    for entry in [
+        make_scoped_entry(
+            "root-1",
+            g1,
+            6,
+            6,
+            1,
+            None,
+            TimelineItemKind::AssistantMessage,
+            "root-t1",
+            None,
+        ),
+        make_delegation_entry(
+            "root-1",
+            g1,
+            7,
+            1,
+            None,
+            (
+                "del-2",
+                "sub-alpha",
+                "root-1",
+                Some("tc-2"),
+                "Second Alpha",
+                SubagentStatus::Completed,
+            ),
+        ),
+        make_scoped_entry(
+            "root-1",
+            g1,
+            8,
+            8,
+            1,
+            Some("sub-alpha"),
+            TimelineItemKind::AssistantMessage,
+            "alpha-t1",
+            None,
+        ),
+        make_delegation_entry(
+            "root-1",
+            g1,
+            9,
+            0,
+            None,
+            (
+                "del-empty",
+                "sub-empty",
+                "root-1",
+                None,
+                "Empty Sub",
+                SubagentStatus::Cancelled,
+            ),
+        ),
+        make_delegation_entry(
+            "root-2",
+            g1,
+            1,
+            0,
+            None,
+            (
+                "del-r2",
+                "sub-r2",
+                "root-2",
+                None,
+                "Keep R2",
+                SubagentStatus::Running,
+            ),
+        ),
+    ] {
+        let _ = store.append_delta(entry);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_scoped_entry(
+    sid: &str,
+    gen_val: TimelineGeneration,
+    seq: u64,
+    anchor: u64,
+    turn_index: u32,
+    subagent_id: Option<&str>,
+    kind: TimelineItemKind,
+    text: &str,
+    delegation: Option<SubagentDelegationPayload>,
+) -> TranscriptDeltaEntry {
+    let stamp = TimelineEventStamp::try_in_place_update(
+        gen_val,
+        NonZeroU64::new(seq).unwrap_or(NonZeroU64::MIN),
+        NonZeroU64::new(anchor).unwrap_or(NonZeroU64::MIN),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    TranscriptDeltaEntry {
+        root_session_id: sid.to_owned(),
+        stamp,
+        merge_mode: if delegation.is_some() {
+            DeltaMergeMode::Replace
+        } else {
+            DeltaMergeMode::Append
+        },
+        delta: TimelineDelta {
+            item_key: format!("k-{anchor}"),
+            kind,
+            turn_index,
+            is_complete: true,
+            text_delta: Some(text.to_owned()),
+            subagent_session_id: subagent_id.map(str::to_owned),
+            delegation,
+            approval_card: None,
+        },
+    }
 }

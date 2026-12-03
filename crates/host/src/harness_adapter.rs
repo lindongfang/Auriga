@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use auriga_contract::{ContractErrorCategory, DeltaMergeMode, TimelineItemKind};
+use auriga_contract::{ContractErrorCategory, DeltaMergeMode, SubagentStatus, TimelineItemKind};
 use auriga_control_plane::ports::harness::{
     BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
     HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
@@ -57,11 +57,20 @@ impl HarnessRegistryConfig {
         Self::default()
     }
 
-    /// 从标准环境变量构建默认注册表（如配置了 `AURIGA_CODEX_ACP_CMD` 则自动注册 `"codex"`）。
+    /// 从标准环境变量构建默认注册表（支持 `AURIGA_CODEX_ACP_CMD` 与 `AURIGA_PI_ACP_CMD`/`AURIGA_PI_ACP_ARGS`）。
     #[must_use]
     pub fn from_env() -> Self {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// 基于给定键值读取回调构建注册表（内部及无竞态测试共用）。
+    #[must_use]
+    pub fn from_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         let mut cfg = Self::new();
-        if let Ok(cmd) = std::env::var("AURIGA_CODEX_ACP_CMD") {
+        if let Some(cmd) = lookup("AURIGA_CODEX_ACP_CMD") {
             let trimmed = cmd.trim();
             if !trimmed.is_empty() {
                 cfg.register(
@@ -69,6 +78,20 @@ impl HarnessRegistryConfig {
                     HarnessCommandSpec {
                         program: PathBuf::from(trimmed),
                         args: Vec::new(),
+                        env_overrides: BTreeMap::new(),
+                    },
+                );
+            }
+        }
+        if let Some(cmd) = lookup("AURIGA_PI_ACP_CMD") {
+            let trimmed = cmd.trim();
+            if !trimmed.is_empty() {
+                let args = parse_env_args(lookup("AURIGA_PI_ACP_ARGS").as_deref());
+                cfg.register(
+                    "pi",
+                    HarnessCommandSpec {
+                        program: PathBuf::from(trimmed),
+                        args,
                         env_overrides: BTreeMap::new(),
                     },
                 );
@@ -87,6 +110,22 @@ impl HarnessRegistryConfig {
     pub fn get(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
         self.entries.get(harness_id)
     }
+}
+
+fn parse_env_args(raw: Option<&str>) -> Vec<OsString> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('[')
+        && let Ok(items) = serde_json::from_str::<Vec<String>>(trimmed)
+    {
+        return items.into_iter().map(OsString::from).collect();
+    }
+    trimmed.split_whitespace().map(OsString::from).collect()
 }
 
 /// 基于 `auriga-harness-driver` 与 [`ManagedProcessRegistry`] 的宿主下行适配器。
@@ -144,6 +183,7 @@ impl HostHarnessAdapter {
         &self,
         spec: &HarnessLaunchSpec,
         events_tx: mpsc::Sender<HarnessStreamEvent>,
+        root_native_id: Arc<OnceLock<String>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let cmd_spec = {
             let guard = self
@@ -167,7 +207,8 @@ impl HostHarnessAdapter {
         cfg.request_timeout = self.request_timeout;
         cfg.permission_handler = Some(Arc::new(move |req: AcpPermissionRequest| {
             let tx = events_tx.clone();
-            Box::pin(async move { forward_permission_request(req, tx).await })
+            let root_slot = Arc::clone(&root_native_id);
+            Box::pin(async move { forward_permission_request(req, tx, &root_slot).await })
         }));
         Ok(cfg)
     }
@@ -187,7 +228,9 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone());
+        let root_native_id = Arc::new(OnceLock::new());
+        let cfg_res =
+            self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&root_native_id));
         Box::pin(async move {
             let cfg = cfg_res?;
             let (conn, update_rx) = connect_acp(registry, cfg)
@@ -202,9 +245,11 @@ impl HarnessPort for HostHarnessAdapter {
                 })
                 .await
                 .map_err(|err| map_driver_error(&err))?;
+            let _ = root_native_id.set(created.session_id.clone());
             Ok(wrap_opened_session(
                 conn,
                 created.session_id,
+                root_native_id,
                 update_rx,
                 events_tx,
                 events_rx,
@@ -219,7 +264,9 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone());
+        let root_native_id = Arc::new(OnceLock::new());
+        let cfg_res =
+            self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&root_native_id));
         Box::pin(async move {
             let cfg = cfg_res?;
             let (conn, update_rx) = connect_acp(registry, cfg)
@@ -248,9 +295,11 @@ impl HarnessPort for HostHarnessAdapter {
                 }
                 Err(err) => return Err(map_driver_error(&err)),
             };
+            let _ = root_native_id.set(resolved_id.clone());
             Ok(wrap_opened_session(
                 conn,
                 resolved_id,
+                root_native_id,
                 update_rx,
                 events_tx,
                 events_rx,
@@ -262,6 +311,7 @@ impl HarnessPort for HostHarnessAdapter {
 fn wrap_opened_session(
     conn: Arc<AcpConnection>,
     native_session_id: String,
+    root_native_id: Arc<OnceLock<String>>,
     update_rx: mpsc::Receiver<AcpUpdateEvent>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
@@ -270,6 +320,7 @@ fn wrap_opened_session(
     tokio::spawn(run_session_pump(
         Arc::clone(&conn),
         native_session_id.clone(),
+        root_native_id,
         update_rx,
         prompt_rx,
         events_tx,
@@ -343,6 +394,7 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
 async fn run_session_pump(
     conn: Arc<AcpConnection>,
     native_session_id: String,
+    root_native_id: Arc<OnceLock<String>>,
     mut update_rx: mpsc::Receiver<AcpUpdateEvent>,
     mut prompt_rx: mpsc::Receiver<(String, oneshot::Sender<()>)>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
@@ -382,14 +434,14 @@ async fn run_session_pump(
                         biased;
                         maybe_u = update_rx.recv() => {
                             if let Some(u) = maybe_u {
-                                emit_update_event(&u, &mut seq_counter, &events_tx).await;
+                                emit_update_event(&u, &root_native_id, &mut seq_counter, &events_tx).await;
                             } else {
                                 break;
                             }
                         }
                         res = &mut done_rx => {
                             while let Ok(u) = update_rx.try_recv() {
-                                emit_update_event(&u, &mut seq_counter, &events_tx).await;
+                                emit_update_event(&u, &root_native_id, &mut seq_counter, &events_tx).await;
                             }
                             match res {
                                 Ok(Ok(outcome)) => {
@@ -417,7 +469,7 @@ async fn run_session_pump(
             }
             maybe_u = update_rx.recv() => {
                 if let Some(u) = maybe_u {
-                    emit_update_event(&u, &mut seq_counter, &events_tx).await;
+                    emit_update_event(&u, &root_native_id, &mut seq_counter, &events_tx).await;
                 } else {
                     break;
                 }
@@ -428,25 +480,130 @@ async fn run_session_pump(
 
 async fn emit_update_event(
     event: &AcpUpdateEvent,
+    root_native_id: &OnceLock<String>,
     seq_counter: &mut u64,
     events_tx: &mpsc::Sender<HarnessStreamEvent>,
 ) {
-    if let Some(mapped) = translate_acp_update(event, seq_counter) {
+    if let Some(mapped) =
+        translate_acp_update(event, root_native_id.get().map(String::as_str), seq_counter)
+    {
         let _ = events_tx.send(mapped).await;
+    }
+}
+
+fn non_empty_trimmed(val: Option<&Value>) -> Option<String> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn translate_subagent_delegated(
+    event: &AcpUpdateEvent,
+    val: &Value,
+    scope_sub: Option<String>,
+    seq_counter: &mut u64,
+) -> HarnessStreamEvent {
+    let title = non_empty_trimmed(
+        val.get("title")
+            .or_else(|| val.get("label"))
+            .or_else(|| val.get("text")),
+    )
+    .map_or_else(|| "Subagent".to_owned(), |s| redact_sensitive_text(&s));
+
+    // 安全不变量：缺失明确非空 subagentSessionId 时严禁伪造委派实体，强制降级为普通 ToolCall。
+    let Some(sub_id) = non_empty_trimmed(
+        val.get("subagentSessionId")
+            .or_else(|| val.get("childSessionId")),
+    ) else {
+        *seq_counter = seq_counter.wrapping_add(1);
+        let item_key = non_empty_trimmed(val.get("itemKey"))
+            .unwrap_or_else(|| format!("malformed_delegation_{seq_counter}"));
+        return HarnessStreamEvent::Delta {
+            item_key,
+            subagent_session_id: scope_sub,
+            kind: TimelineItemKind::ToolCall,
+            is_complete: val
+                .get("isComplete")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            merge_mode: DeltaMergeMode::Replace,
+            text_delta: Some(title),
+        };
+    };
+
+    let delegation_id = non_empty_trimmed(val.get("delegationId").or_else(|| val.get("id")))
+        .unwrap_or_else(|| {
+            *seq_counter = seq_counter.wrapping_add(1);
+            format!("del_{seq_counter}")
+        });
+    let parent_session_id =
+        non_empty_trimmed(val.get("parentSessionId")).unwrap_or_else(|| event.session_id.clone());
+    let parent_tool_call_id =
+        non_empty_trimmed(val.get("parentToolCallId")).map(|s| redact_sensitive_text(&s));
+    let status = match val
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("completed" | "done") => SubagentStatus::Completed,
+        Some("failed" | "error") => SubagentStatus::Failed,
+        Some("cancelled" | "canceled") => SubagentStatus::Cancelled,
+        Some("running" | "in_progress" | "started") | None => SubagentStatus::Running,
+        Some(_) => SubagentStatus::Unknown,
+    };
+
+    HarnessStreamEvent::SubagentDelegated {
+        delegation_id,
+        subagent_session_id: sub_id,
+        parent_session_id,
+        parent_tool_call_id,
+        title,
+        status,
     }
 }
 
 fn translate_acp_update(
     event: &AcpUpdateEvent,
+    root_native_id: Option<&str>,
     seq_counter: &mut u64,
 ) -> Option<HarnessStreamEvent> {
     let val: Value = serde_json::from_str(event.update.get()).ok()?;
     let update_kind = val.get("sessionUpdate").and_then(Value::as_str);
+    let is_root =
+        event.session_id.trim().is_empty() || root_native_id == Some(event.session_id.as_str());
+    let scope_sub = if is_root {
+        None
+    } else {
+        Some(event.session_id.clone())
+    };
+
+    if matches!(update_kind, Some("subagent_delegated")) {
+        return Some(translate_subagent_delegated(
+            event,
+            &val,
+            scope_sub,
+            seq_counter,
+        ));
+    }
+    if matches!(update_kind, Some("subagent_turn_finished")) {
+        let sub_id = non_empty_trimmed(
+            val.get("subagentSessionId")
+                .or_else(|| val.get("childSessionId")),
+        )
+        .or(scope_sub)?;
+        let stop_reason =
+            non_empty_trimmed(val.get("stopReason")).unwrap_or_else(|| "end_turn".to_owned());
+        return Some(HarnessStreamEvent::SubagentTurnFinished {
+            subagent_session_id: sub_id,
+            stop_reason,
+        });
+    }
 
     let kind = match update_kind {
-        Some("agent_thought_chunk") => TimelineItemKind::ReasoningBlock,
+        Some("agent_thought_chunk" | "plan") => TimelineItemKind::ReasoningBlock,
         Some("tool_call" | "tool_call_update") => TimelineItemKind::ToolCall,
-        Some("plan") => TimelineItemKind::ApprovalCard,
         _ => TimelineItemKind::AssistantMessage,
     };
 
@@ -489,6 +646,7 @@ fn translate_acp_update(
 
     Some(HarnessStreamEvent::Delta {
         item_key,
+        subagent_session_id: scope_sub,
         kind,
         is_complete,
         merge_mode,
@@ -578,9 +736,18 @@ fn parse_permission_options(raw_options: &[Box<RawValue>]) -> Option<Vec<Harness
 async fn forward_permission_request(
     req: AcpPermissionRequest,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
+    root_native_id: &OnceLock<String>,
 ) -> AcpPermissionDecision {
     let seq = NEXT_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let approval_id = format!("appr_{seq}");
+    let root_id = root_native_id.get().map(String::as_str);
+    let subagent_session_id = if req.params.session_id.trim().is_empty()
+        || root_id == Some(req.params.session_id.as_str())
+    {
+        None
+    } else {
+        Some(req.params.session_id.clone())
+    };
     let (tool_call_id, tool_name) = extract_redacted_tool_meta(&req.params.tool_call, seq);
     let Some(options) = parse_permission_options(&req.params.options) else {
         return AcpPermissionDecision {
@@ -592,6 +759,7 @@ async fn forward_permission_request(
     let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
     let event = HarnessStreamEvent::PermissionRequested(HarnessPermissionRequest {
         approval_id,
+        subagent_session_id,
         tool_call_id,
         tool_name,
         options,

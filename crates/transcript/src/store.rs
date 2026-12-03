@@ -9,8 +9,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use auriga_contract::{
-    ApprovalCardPayload, DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration,
-    TimelineItemKind,
+    ApprovalCardPayload, DeltaMergeMode, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
 use auriga_platform::paths::exclude_from_cloud_backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -118,8 +118,39 @@ pub struct StoredTimelineItem {
     pub is_complete: bool,
     /// 合并后的完整文本内容。
     pub text: String,
+    /// 可选归属子 Agent 会话标识（根主会话条目为 `None`）。
+    pub subagent_session_id: Option<String>,
+    /// 可选派生子 Agent 委派元数据载荷（仅 `SubagentDelegation` 条目携带）。
+    pub delegation: Option<SubagentDelegationPayload>,
     /// 可选严格权限审批卡片载荷（当条目为 `ApprovalCard` 时保留并还原）。
     pub approval_card: Option<ApprovalCardPayload>,
+}
+
+/// 存储在 `transcript.db` `session_subagents` 侧表中的子 Agent 委派索引记录。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredSubagentRecord {
+    /// 所属根主会话标识。
+    pub root_session_id: String,
+    /// 时间线代际令牌。
+    pub generation: TimelineGeneration,
+    /// 本次委派唯一标识。
+    pub delegation_id: String,
+    /// 派生子会话标识。
+    pub subagent_session_id: String,
+    /// 直接父节点标识。
+    pub parent_session_id: String,
+    /// 父步骤时间线锚点序号。
+    pub parent_anchor_seq: u64,
+    /// 所属父轮次索引。
+    pub parent_turn_index: u32,
+    /// 可选父工具调用标识。
+    pub parent_tool_call_id: Option<String>,
+    /// 展示标题。
+    pub title: String,
+    /// 委派执行状态。
+    pub status: SubagentStatus,
+    /// 该子会话是否已落盘任何展示历史条目。
+    pub has_history: bool,
 }
 
 /// 轮次分页查询结果。
@@ -156,13 +187,16 @@ pub struct StoredBlobMeta {
 type GapMap = Arc<Mutex<HashMap<String, String>>>;
 
 enum WriteCmd {
-    AppendDelta(TranscriptDeltaEntry),
+    AppendDelta(Box<TranscriptDeltaEntry>),
     MarkActive {
         root_session_id: String,
         reply: mpsc::SyncSender<Result<(), TranscriptError>>,
     },
     FlushSessionClean {
         root_session_id: String,
+        reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+    FlushPendingKeepDirty {
         reply: mpsc::SyncSender<Result<(), TranscriptError>>,
     },
     PutBlob {
@@ -317,7 +351,7 @@ impl TranscriptStore {
             record_memory_gap(&self.gap_sessions, &sid, &gen_token);
             return Ok(WriteAcceptance::DroppedWithWriteGap);
         };
-        match sender.try_send(WriteCmd::AppendDelta(entry)) {
+        match sender.try_send(WriteCmd::AppendDelta(Box::new(entry))) {
             Ok(()) => Ok(WriteAcceptance::Queued),
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                 record_memory_gap(&self.gap_sessions, &sid, &gen_token);
@@ -358,6 +392,22 @@ impl TranscriptStore {
             root_session_id: root_session_id.to_owned(),
             reply,
         })
+    }
+
+    /// 排空写线程待写批量缓冲并同步落盘，但**保留 `active_dirty_sessions` 活跃脏标记不变**。
+    ///
+    /// 供运行中 `StreamLagged` 降级后立即只读查询 `SessionHistoryPage` 前对齐队列，绝不破坏崩溃恢复语义。
+    ///
+    /// # Errors
+    ///
+    /// `root_session_id` 为空或写线程已关闭时返回 [`TranscriptError`]。
+    pub fn flush_pending_keep_dirty(&self, root_session_id: &str) -> Result<(), TranscriptError> {
+        if root_session_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        self.send_sync_cmd(|reply| WriteCmd::FlushPendingKeepDirty { reply })
     }
 
     /// 只读查询目标会话的恢复依据（合并库内持久化与内存实时缺口状态，绝不拉起外部进程）。
@@ -440,7 +490,7 @@ impl TranscriptStore {
         })
     }
 
-    /// 按轮次分页只读检索展示时间线条目（页内始终保持从早到晚顺序，零进程拉起）。
+    /// 按轮次分页只读检索根主会话展示时间线条目（页内始终保持从早到晚顺序，零进程拉起）。
     ///
     /// # Errors
     ///
@@ -453,6 +503,45 @@ impl TranscriptStore {
         cursor_turn: Option<u32>,
         turns_per_page: u16,
     ) -> Result<TurnPage, TranscriptError> {
+        self.query_turns_page_scoped(
+            root_session_id,
+            generation,
+            None,
+            direction,
+            cursor_turn,
+            turns_per_page,
+        )
+    }
+
+    /// 按作用域（根主会话或指定子 Agent 会话）只读轮次分页检索时间线条目（页内正序，零进程拉起）。
+    ///
+    /// # Errors
+    ///
+    /// 传入 `Some("")`/纯空白 `subagent_session_id`、参数非法或数据库读取失败时返回 [`TranscriptError`]。
+    pub fn query_turns_page_scoped(
+        &self,
+        root_session_id: &str,
+        generation: TimelineGeneration,
+        subagent_session_id: Option<&str>,
+        direction: TurnPageDirection,
+        cursor_turn: Option<u32>,
+        turns_per_page: u16,
+    ) -> Result<TurnPage, TranscriptError> {
+        if root_session_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        let scope_id = match subagent_session_id {
+            Some(s) if s.trim().is_empty() => {
+                return Err(TranscriptError::InvalidArgument {
+                    context: "subagent_session_id 不得为空白字符串",
+                });
+            }
+            Some(s) => s,
+            None => "",
+        };
+
         let limit_turns = i64::from(turns_per_page.max(1));
         let conn = Connection::open_with_flags(
             &self.db_path,
@@ -465,6 +554,7 @@ impl TranscriptStore {
             &conn,
             root_session_id,
             &gen_token,
+            scope_id,
             direction,
             cursor_turn,
             limit_turns,
@@ -491,12 +581,114 @@ impl TranscriptStore {
             root_session_id,
             generation,
             &gen_token,
+            scope_id,
             &selected_turns,
         )?;
         Ok(TurnPage {
             items,
             next_cursor_turn,
         })
+    }
+
+    /// 按直接父节点只读查询 `session_subagents` 侧表索引（零进程拉起）。
+    ///
+    /// 当 `parent_session_id` 为 `None` 时默认按根会话 `root_session_id` 查询直接子委派；
+    /// 传入具体 `subagent_session_id` 可按直接父节点检索多层嵌套子委派。
+    ///
+    /// # Errors
+    ///
+    /// `root_session_id` 为空、传入 `Some("")`/纯空白 `parent_session_id` 或数据库读取失败时返回 [`TranscriptError`]。
+    pub fn list_subagents(
+        &self,
+        root_session_id: &str,
+        generation: TimelineGeneration,
+        parent_session_id: Option<&str>,
+    ) -> Result<Vec<StoredSubagentRecord>, TranscriptError> {
+        if root_session_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        let parent_id = match parent_session_id {
+            Some(p) if p.trim().is_empty() => {
+                return Err(TranscriptError::InvalidArgument {
+                    context: "parent_session_id 不得为空白字符串",
+                });
+            }
+            Some(p) => p,
+            None => root_session_id,
+        };
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|err| map_open_or_corrupt("只读打开子会话侧表查询", err))?;
+        let gen_token = generation.encode_token();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.delegation_id, s.subagent_session_id, s.parent_session_id,
+                        s.parent_anchor_seq, s.parent_turn_index, s.parent_tool_call_id,
+                        s.title, s.status,
+                        EXISTS(
+                          SELECT 1 FROM transcript_events te
+                          WHERE te.root_session_id = s.root_session_id
+                            AND te.generation = s.generation
+                            AND te.subagent_session_id = s.subagent_session_id
+                        ) AS has_history
+                 FROM session_subagents s
+                 WHERE s.root_session_id = ?1
+                   AND s.generation = ?2
+                   AND s.parent_session_id = ?3
+                 ORDER BY s.parent_anchor_seq ASC, s.delegation_id ASC",
+            )
+            .map_err(|err| map_open_or_corrupt("准备 session_subagents 查询", err))?;
+        let rows = stmt
+            .query_map(params![root_session_id, &gen_token, parent_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, u32>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                ))
+            })
+            .map_err(|err| map_open_or_corrupt("执行 session_subagents 查询", err))?;
+
+        let mut out = Vec::new();
+        for row_res in rows {
+            let (
+                delegation_id,
+                subagent_session_id,
+                parent_session_id,
+                parent_anchor_i64,
+                parent_turn_index,
+                parent_tool_call_id,
+                title,
+                status_str,
+                has_hist_i64,
+            ) = row_res.map_err(|err| map_open_or_corrupt("读取 session_subagents 行", err))?;
+            let status: SubagentStatus = serde_json::from_str(&format!("\"{status_str}\""))
+                .unwrap_or(SubagentStatus::Unknown);
+            out.push(StoredSubagentRecord {
+                root_session_id: root_session_id.to_owned(),
+                generation,
+                delegation_id,
+                subagent_session_id,
+                parent_session_id,
+                parent_anchor_seq: u64::try_from(parent_anchor_i64).unwrap_or(0),
+                parent_turn_index,
+                parent_tool_call_id,
+                title,
+                status,
+                has_history: has_hist_i64 != 0,
+            });
+        }
+        Ok(out)
     }
 
     /// 原子写入 `Blob` 并同事务登记元信息。
@@ -792,6 +984,7 @@ fn select_page_turns(
     conn: &Connection,
     root_session_id: &str,
     gen_token: &str,
+    scope_subagent_id: &str,
     direction: TurnPageDirection,
     cursor_turn: Option<u32>,
     limit_turns: i64,
@@ -802,13 +995,20 @@ fn select_page_turns(
             let mut stmt = conn
                 .prepare(
                     "SELECT DISTINCT turn_index FROM transcript_events
-                     WHERE root_session_id = ?1 AND generation = ?2 AND turn_index >= ?3
-                     ORDER BY turn_index ASC LIMIT ?4",
+                     WHERE root_session_id = ?1 AND generation = ?2
+                       AND subagent_session_id = ?3 AND turn_index >= ?4
+                     ORDER BY turn_index ASC LIMIT ?5",
                 )
                 .map_err(|err| map_open_or_corrupt("准备正序轮次查询", err))?;
             let rows = stmt
                 .query_map(
-                    params![root_session_id, gen_token, start_turn, limit_turns + 1],
+                    params![
+                        root_session_id,
+                        gen_token,
+                        scope_subagent_id,
+                        start_turn,
+                        limit_turns + 1
+                    ],
                     |row| row.get::<_, u32>(0),
                 )
                 .map_err(|err| map_open_or_corrupt("执行正序轮次查询", err))?;
@@ -820,8 +1020,9 @@ fn select_page_turns(
                 let mut stmt = conn
                     .prepare(
                         "SELECT DISTINCT turn_index FROM transcript_events
-                         WHERE root_session_id = ?1 AND generation = ?2 AND turn_index <= ?3
-                         ORDER BY turn_index DESC LIMIT ?4",
+                         WHERE root_session_id = ?1 AND generation = ?2
+                           AND subagent_session_id = ?3 AND turn_index <= ?4
+                         ORDER BY turn_index DESC LIMIT ?5",
                     )
                     .map_err(|err| map_open_or_corrupt("准备倒序轮次查询", err))?;
                 let rows = stmt
@@ -829,6 +1030,7 @@ fn select_page_turns(
                         params![
                             root_session_id,
                             gen_token,
+                            scope_subagent_id,
                             i64::from(bound),
                             limit_turns + 1
                         ],
@@ -842,12 +1044,18 @@ fn select_page_turns(
                     .prepare(
                         "SELECT DISTINCT turn_index FROM transcript_events
                          WHERE root_session_id = ?1 AND generation = ?2
-                         ORDER BY turn_index DESC LIMIT ?3",
+                           AND subagent_session_id = ?3
+                         ORDER BY turn_index DESC LIMIT ?4",
                     )
                     .map_err(|err| map_open_or_corrupt("准备最新轮次查询", err))?;
                 let rows = stmt
                     .query_map(
-                        params![root_session_id, gen_token, limit_turns + 1],
+                        params![
+                            root_session_id,
+                            gen_token,
+                            scope_subagent_id,
+                            limit_turns + 1
+                        ],
                         |row| row.get::<_, u32>(0),
                     )
                     .map_err(|err| map_open_or_corrupt("执行最新轮次查询", err))?;
@@ -863,6 +1071,7 @@ fn load_turn_items(
     root_session_id: &str,
     generation: TimelineGeneration,
     gen_token: &str,
+    scope_subagent_id: &str,
     selected_turns: &[u32],
 ) -> Result<Vec<StoredTimelineItem>, TranscriptError> {
     let min_turn = i64::from(selected_turns[0]);
@@ -870,17 +1079,25 @@ fn load_turn_items(
 
     let mut stmt = conn
         .prepare(
-            "SELECT anchor_seq, event_seq, turn_index, item_kind, merge_mode, is_complete, payload_json, approval_card_json
+            "SELECT anchor_seq, event_seq, turn_index, item_kind, merge_mode, is_complete,
+                    payload_json, approval_card_json, subagent_session_id, delegation_json
              FROM transcript_events
              WHERE root_session_id = ?1 AND generation = ?2
-               AND turn_index >= ?3 AND turn_index <= ?4
+               AND subagent_session_id = ?3
+               AND turn_index >= ?4 AND turn_index <= ?5
              ORDER BY anchor_seq ASC",
         )
         .map_err(|err| map_open_or_corrupt("准备分页明细查询", err))?;
 
     let rows = stmt
         .query_map(
-            params![root_session_id, gen_token, min_turn, max_turn],
+            params![
+                root_session_id,
+                gen_token,
+                scope_subagent_id,
+                min_turn,
+                max_turn
+            ],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -891,6 +1108,8 @@ fn load_turn_items(
                     row.get::<_, i64>(5)?,
                     row.get::<_, String>(6)?,
                     row.get::<_, Option<String>>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             },
         )
@@ -907,6 +1126,8 @@ fn load_turn_items(
             complete_i64,
             payload_str,
             card_json_opt,
+            sub_str,
+            del_json_opt,
         ) = row_res.map_err(|err| map_open_or_corrupt("扫描分页行", err))?;
         if !selected_turns.contains(&turn_idx) {
             continue;
@@ -920,6 +1141,12 @@ fn load_turn_items(
             card_json_opt.as_deref(),
             "approval_card_json 解析失败",
         )?;
+        let delegation = decode_stored_delegation(delta.delegation, del_json_opt.as_deref())?;
+        let subagent_session_id = normalize_opt_nonempty(if sub_str.trim().is_empty() {
+            delta.subagent_session_id
+        } else {
+            Some(sub_str)
+        });
         let kind: TimelineItemKind =
             serde_json::from_str(&format!("\"{kind_str}\"")).unwrap_or(TimelineItemKind::Unknown);
         let merge_mode: DeltaMergeMode =
@@ -935,6 +1162,8 @@ fn load_turn_items(
             merge_mode,
             is_complete: complete_i64 != 0,
             text: delta.text_delta.unwrap_or_default(),
+            subagent_session_id,
+            delegation,
             approval_card,
         });
     }
@@ -978,10 +1207,23 @@ struct PendingAnchor {
     is_complete: bool,
     item_key: String,
     text: String,
+    subagent_session_id: Option<String>,
+    delegation: Option<SubagentDelegationPayload>,
     approval_card: Option<ApprovalCardPayload>,
 }
 
 type BatchKey = (String, String, u64);
+
+fn normalize_opt_nonempty(opt: Option<String>) -> Option<String> {
+    opt.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    })
+}
 
 fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: TranscriptDeltaEntry) {
     let gen_token = entry.stamp.generation().encode_token();
@@ -991,6 +1233,8 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
         entry.stamp.anchor_seq().get(),
     );
     let new_text = entry.delta.text_delta.unwrap_or_default();
+    let new_sub = normalize_opt_nonempty(entry.delta.subagent_session_id);
+    let new_del = entry.delta.delegation;
     let new_card = entry.delta.approval_card;
 
     if let Some(existing) = batch.get_mut(&key) {
@@ -999,6 +1243,12 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
         existing.item_kind = entry.delta.kind;
         existing.is_complete |= entry.delta.is_complete;
         existing.item_key = entry.delta.item_key;
+        if existing.subagent_session_id.is_none() && new_sub.is_some() {
+            existing.subagent_session_id = new_sub;
+        }
+        if let Some(del) = new_del {
+            existing.delegation = Some(del);
+        }
         if let Some(card) = new_card {
             existing.approval_card = Some(card);
         }
@@ -1026,6 +1276,8 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 is_complete: entry.delta.is_complete,
                 item_key: entry.delta.item_key,
                 text: new_text,
+                subagent_session_id: new_sub,
+                delegation: new_del,
                 approval_card: new_card,
             },
         );
@@ -1102,7 +1354,7 @@ fn handle_writer_command(
             if acc.window_start.is_none() {
                 acc.window_start = Some(Instant::now());
             }
-            merge_into_batch(&mut acc.batch, entry);
+            merge_into_batch(&mut acc.batch, *entry);
             acc.count += 1;
             if acc.count >= ctx.config.max_batch_size {
                 acc.flush_into(ctx);
@@ -1123,6 +1375,12 @@ fn handle_writer_command(
         } => {
             acc.flush_into(ctx);
             let _ = reply.send(exec_flush_session_clean(ctx, &root_session_id));
+            false
+        }
+        WriteCmd::FlushPendingKeepDirty { reply } => {
+            // 排空当前写线程合并批量窗口，但严禁移除 active_dirty_sessions 脏标记。
+            acc.flush_into(ctx);
+            let _ = reply.send(Ok(()));
             false
         }
         WriteCmd::DeleteSessionHard {
@@ -1214,6 +1472,7 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
         WriteCmd::AppendDelta(_)
         | WriteCmd::MarkActive { .. }
         | WriteCmd::FlushSessionClean { .. }
+        | WriteCmd::FlushPendingKeepDirty { .. }
         | WriteCmd::DeleteSessionHard { .. }
         | WriteCmd::Shutdown { .. } => {}
     }
@@ -1325,35 +1584,93 @@ fn decode_stored_approval_card(
     }
 }
 
+fn decode_stored_delegation(
+    delta_delegation: Option<SubagentDelegationPayload>,
+    delegation_json: Option<&str>,
+) -> Result<Option<SubagentDelegationPayload>, TranscriptError> {
+    if let Some(del) = delta_delegation {
+        return Ok(Some(del));
+    }
+    match delegation_json {
+        Some(raw_del) => serde_json::from_str::<SubagentDelegationPayload>(raw_del)
+            .map(Some)
+            .map_err(|_| TranscriptError::CorruptDatabase {
+                reason: "delegation_json 解析失败".to_owned(),
+            }),
+        None => Ok(None),
+    }
+}
+
+struct ExistingAnchorRow {
+    merge_mode: String,
+    payload_json: String,
+    card_json: Option<String>,
+    subagent_str: String,
+    delegation_json: Option<String>,
+}
+
+struct MergedAnchorExisting {
+    merge_mode: String,
+    text: String,
+    subagent_session_id: Option<String>,
+    delegation: Option<SubagentDelegationPayload>,
+    approval_card: Option<ApprovalCardPayload>,
+}
+
 fn resolve_merged_anchor_payload(
-    existing: Option<(String, String, Option<String>)>,
+    existing: Option<ExistingAnchorRow>,
     item: &PendingAnchor,
     merge_str: String,
-) -> Result<(String, String, Option<ApprovalCardPayload>), TranscriptError> {
-    let Some((old_merge, old_payload_json, old_card_json)) = existing else {
-        return Ok((merge_str, item.text.clone(), None));
+) -> Result<MergedAnchorExisting, TranscriptError> {
+    let Some(old) = existing else {
+        return Ok(MergedAnchorExisting {
+            merge_mode: merge_str,
+            text: item.text.clone(),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+        });
     };
     let old_delta: TimelineDelta =
-        serde_json::from_str(&old_payload_json).map_err(|_| TranscriptError::CorruptDatabase {
+        serde_json::from_str(&old.payload_json).map_err(|_| TranscriptError::CorruptDatabase {
             reason: "已有 payload_json 损坏".to_owned(),
         })?;
     let existing_card = decode_stored_approval_card(
         old_delta.approval_card,
-        old_card_json.as_deref(),
+        old.card_json.as_deref(),
         "已有 approval_card_json 损坏",
     )?;
+    let existing_del =
+        decode_stored_delegation(old_delta.delegation, old.delegation_json.as_deref())?;
+    let existing_sub = normalize_opt_nonempty(if old.subagent_str.trim().is_empty() {
+        old_delta.subagent_session_id
+    } else {
+        Some(old.subagent_str)
+    });
     if item.merge_mode == DeltaMergeMode::Replace {
-        return Ok(("replace".to_owned(), item.text.clone(), existing_card));
+        return Ok(MergedAnchorExisting {
+            merge_mode: "replace".to_owned(),
+            text: item.text.clone(),
+            subagent_session_id: existing_sub,
+            delegation: existing_del,
+            approval_card: existing_card,
+        });
     }
     let mut combined = old_delta.text_delta.unwrap_or_default();
     combined.push_str(&item.text);
     // 跨批粘滞规则：若库内原行已是 Replace，追加文本后仍必须保持 Replace！
-    let sticky_merge = if old_merge == "replace" {
+    let sticky_merge = if old.merge_mode == "replace" {
         "replace".to_owned()
     } else {
         merge_str
     };
-    Ok((sticky_merge, combined, existing_card))
+    Ok(MergedAnchorExisting {
+        merge_mode: sticky_merge,
+        text: combined,
+        subagent_session_id: existing_sub,
+        delegation: existing_del,
+        approval_card: existing_card,
+    })
 }
 
 fn upsert_single_anchor_event(
@@ -1363,53 +1680,64 @@ fn upsert_single_anchor_event(
     let item_kind_str = enum_to_snake_str(&item.item_kind);
     let merge_str = enum_to_snake_str(&item.merge_mode);
 
-    let existing: Option<(String, String, Option<String>)> = tx
+    let existing = tx
         .query_row(
-            "SELECT merge_mode, payload_json, approval_card_json FROM transcript_events
+            "SELECT merge_mode, payload_json, approval_card_json, subagent_session_id, delegation_json
+             FROM transcript_events
              WHERE root_session_id = ?1 AND generation = ?2 AND anchor_seq = ?3",
             params![
                 item.root_session_id,
                 item.generation_token,
                 i64::try_from(item.anchor_seq).unwrap_or(i64::MAX),
             ],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok(ExistingAnchorRow {
+                    merge_mode: r.get(0)?,
+                    payload_json: r.get(1)?,
+                    card_json: r.get(2)?,
+                    subagent_str: r.get(3)?,
+                    delegation_json: r.get(4)?,
+                })
+            },
         )
         .optional()
         .map_err(|err| TranscriptError::sqlite("查询已有锚点事件", err))?;
 
-    let (final_merge_str, final_text, old_card) =
-        resolve_merged_anchor_payload(existing, item, merge_str)?;
-
-    let final_card = item.approval_card.clone().or(old_card);
-    let approval_card_json = match &final_card {
-        Some(card) => {
-            Some(
-                serde_json::to_string(card).map_err(|_| TranscriptError::InvalidArgument {
-                    context: "序列化 ApprovalCardPayload 失败",
-                })?,
-            )
-        }
-        None => None,
-    };
+    let merged = resolve_merged_anchor_payload(existing, item, merge_str)?;
+    let final_subagent = merged
+        .subagent_session_id
+        .or_else(|| item.subagent_session_id.clone());
+    let final_delegation = item.delegation.clone().or(merged.delegation);
+    let final_card = item.approval_card.clone().or(merged.approval_card);
+    let approval_card_json =
+        serialize_optional_json(final_card.as_ref(), "序列化 ApprovalCardPayload 失败")?;
+    let delegation_json = serialize_optional_json(
+        final_delegation.as_ref(),
+        "序列化 SubagentDelegationPayload 失败",
+    )?;
 
     let delta_payload = TimelineDelta {
         item_key: item.item_key.clone(),
         kind: item.item_kind,
         turn_index: item.turn_index,
         is_complete: item.is_complete,
-        text_delta: Some(final_text),
+        text_delta: Some(merged.text),
+        subagent_session_id: final_subagent.clone(),
+        delegation: final_delegation.clone(),
         approval_card: final_card,
     };
     let payload_json =
         serde_json::to_string(&delta_payload).map_err(|_| TranscriptError::InvalidArgument {
             context: "序列化 TimelineDelta 失败",
         })?;
+    let subagent_col = final_subagent.as_deref().unwrap_or("");
 
     tx.execute(
         "INSERT INTO transcript_events (
             root_session_id, generation, anchor_seq, event_seq, turn_index,
-            item_kind, merge_mode, is_complete, payload_json, approval_card_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            item_kind, merge_mode, is_complete, payload_json, approval_card_json,
+            subagent_session_id, delegation_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(root_session_id, generation, anchor_seq) DO UPDATE SET
             event_seq = MAX(transcript_events.event_seq, excluded.event_seq),
             turn_index = excluded.turn_index,
@@ -1417,7 +1745,12 @@ fn upsert_single_anchor_event(
             merge_mode = excluded.merge_mode,
             is_complete = MAX(transcript_events.is_complete, excluded.is_complete),
             payload_json = excluded.payload_json,
-            approval_card_json = excluded.approval_card_json",
+            approval_card_json = COALESCE(excluded.approval_card_json, transcript_events.approval_card_json),
+            subagent_session_id = CASE
+                WHEN transcript_events.subagent_session_id = '' THEN excluded.subagent_session_id
+                ELSE transcript_events.subagent_session_id
+            END,
+            delegation_json = COALESCE(excluded.delegation_json, transcript_events.delegation_json)",
         params![
             item.root_session_id,
             item.generation_token,
@@ -1425,13 +1758,80 @@ fn upsert_single_anchor_event(
             i64::try_from(item.event_seq).unwrap_or(i64::MAX),
             i64::from(item.turn_index),
             item_kind_str,
-            final_merge_str,
+            merged.merge_mode,
             i64::from(u8::from(item.is_complete)),
             payload_json,
             approval_card_json,
+            subagent_col,
+            delegation_json,
         ],
     )
     .map_err(|err| TranscriptError::sqlite("写入 transcript_events", err))?;
+
+    if let Some(del) = final_delegation {
+        upsert_session_subagent_row(tx, item, &del)?;
+    }
+    Ok(())
+}
+
+fn serialize_optional_json<T: serde::Serialize>(
+    value: Option<&T>,
+    err_context: &'static str,
+) -> Result<Option<String>, TranscriptError> {
+    match value {
+        Some(inner) => {
+            serde_json::to_string(inner)
+                .map(Some)
+                .map_err(|_| TranscriptError::InvalidArgument {
+                    context: err_context,
+                })
+        }
+        None => Ok(None),
+    }
+}
+
+fn upsert_session_subagent_row(
+    tx: &rusqlite::Transaction<'_>,
+    item: &PendingAnchor,
+    del: &SubagentDelegationPayload,
+) -> Result<(), TranscriptError> {
+    let status_str = enum_to_snake_str(&del.status);
+    let parent_id = if del.parent_session_id.trim().is_empty() {
+        item.root_session_id.as_str()
+    } else {
+        del.parent_session_id.as_str()
+    };
+    let updated_at_ms = now_unix_ms();
+    tx.execute(
+        "INSERT INTO session_subagents (
+            root_session_id, generation, delegation_id, subagent_session_id,
+            parent_session_id, parent_anchor_seq, parent_turn_index,
+            parent_tool_call_id, title, status, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(root_session_id, generation, delegation_id) DO UPDATE SET
+            subagent_session_id = excluded.subagent_session_id,
+            parent_session_id = excluded.parent_session_id,
+            parent_anchor_seq = excluded.parent_anchor_seq,
+            parent_turn_index = excluded.parent_turn_index,
+            parent_tool_call_id = COALESCE(excluded.parent_tool_call_id, session_subagents.parent_tool_call_id),
+            title = excluded.title,
+            status = excluded.status,
+            updated_at_ms = excluded.updated_at_ms",
+        params![
+            item.root_session_id,
+            item.generation_token,
+            del.delegation_id,
+            del.subagent_session_id,
+            parent_id,
+            i64::try_from(item.anchor_seq).unwrap_or(i64::MAX),
+            i64::from(item.turn_index),
+            del.parent_tool_call_id,
+            del.title,
+            status_str,
+            updated_at_ms,
+        ],
+    )
+    .map_err(|err| TranscriptError::sqlite("写入 session_subagents 侧表", err))?;
     Ok(())
 }
 
@@ -1924,6 +2324,11 @@ fn exec_delete_session_hard(
         params![root_session_id],
     )
     .map_err(|err| TranscriptError::sqlite("删除 transcript_events", err))?;
+    tx.execute(
+        "DELETE FROM session_subagents WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除 session_subagents", err))?;
     tx.execute(
         "DELETE FROM transcript_sessions WHERE root_session_id = ?1",
         params![root_session_id],

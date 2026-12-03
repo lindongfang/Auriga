@@ -121,6 +121,27 @@
       }
     },
     {
+      "type": "command",
+      "requestId": "req-hist-page",
+      "command": {
+        "action": "session_history_page",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sub-list",
+      "command": {
+        "action": "session_subagents_list",
+        "payload": {
+          "sessionId": "sess-01",
+          "parentSessionId": "sub-alpha"
+        }
+      }
+    },
+    {
       "type": "subscribe",
       "subscriptionId": "sub-1",
       "target": {
@@ -273,6 +294,69 @@
         "response": {
           "action": "blob_lease_release",
           "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-hist-page",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_history_page",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "items": [
+              {
+                "stamp": {
+                  "generation": "tg1_00000000000000a1_0000000000000001",
+                  "eventSeq": 8,
+                  "anchorSeq": 8
+                },
+                "turnIndex": 0,
+                "itemKey": "delegation:del-1",
+                "kind": "subagent_delegation",
+                "mergeMode": "replace",
+                "isComplete": true,
+                "text": "delegated",
+                "delegation": {
+                  "delegationId": "del-1",
+                  "subagentSessionId": "sub-alpha",
+                  "parentSessionId": "sess-01",
+                  "title": "Research",
+                  "status": "running"
+                }
+              }
+            ],
+            "persistedWatermarkSeq": 8,
+            "hasWriteGap": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sub-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_subagents_list",
+          "data": {
+            "sessionId": "sess-01",
+            "subagents": [
+              {
+                "delegationId": "del-1",
+                "subagentSessionId": "sub-alpha",
+                "parentSessionId": "sess-01",
+                "parentAnchorSeq": 8,
+                "parentTurnIndex": 0,
+                "title": "Research",
+                "status": "future_subagent_status",
+                "hasHistory": true
+              }
+            ]
+          }
         }
       }
     },

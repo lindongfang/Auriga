@@ -1,0 +1,101 @@
+# Plan
+
+## Execution Model
+
+- 执行：主执行者统筹，`coder` 按工作包顺序推进并完成各子包自测与文档同步；集成阶段绑定本地功能分支干净 Git `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行验收与检视。
+- 隔离：`tests.md` 已由不继承开发对话的独立 `openspec-tester` 子会话起草；编码前门禁与集成交付门禁的 `tester` / `reviewer` 均使用不继承 `coder` 对话的独立子会话；`WP1`~`WP5` 在本地功能分支 `feat/m2-subagent-tree-pi-compat` 上串行推进以避免跨包接口写冲突。
+- 门禁：只设两道独立门禁——① 编码前门禁（`node testing/suites/verify-suite.mjs --change m2-subagent-tree-pi-compat` 与 `npm run check:spec` 通过后，独立 `reviewer` 双视角 Tech/Sec + Spec/QA 按绑定 `[Lens-*]` 靶点审阅 6 份产物并完成受控两步收敛，在 `## Code Review` 标为 `passed`）；② 集成交付门禁（绑定同一受测 `commit SHA`，由独立 `tester` 实测验收 + 独立 `reviewer` 双视角交付检视）。
+
+## Parallel Assessment
+
+- `WP1`（`crates/contract` + `clients/`）被后续 `WP3`、`WP4`、`WP5` 消费，`WP2`（`crates/harness-driver`）与 `WP3`（`crates/transcript`）被 `WP5`（`crates/host`）装配消费，且 `WP4`（`crates/control-plane`）定义窄端口供 `WP5` 实现；因此按 `WP1 → WP2 → WP3 → WP4 → WP5 → WP6` 在单一工作区串行推进，确保每步编译与测试门禁清晰可测。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | 在 `auriga-contract` 扩展 `TimelineDelta`/`ApprovalCardPayload`、新增 `SubagentStatus`/`SubagentDelegationPayload`/`TurnPageDirectionWire`/`SubagentIndexEntry`/`TimelineHistoryItem`/`SessionHistoryPage`/`SessionSubagentsList`，同步 `wire_samples.json` 与 `contract.ts` 及前端正反类型测试（`PROT-011`、`PROT-012`、`SC1`） | none | coder | `crates/contract/src/lib.rs`, `crates/contract/tests/fixtures/v1/wire_samples.json`, `clients/packages/contract-client/src/generated/contract.ts`, `clients/tests/contract-types.test.ts` | 主子会话树结构化模型、只读分页强类型指令、样本前向兼容回归与 TS 零漂移（`auriga-contract` 零新增外部依赖） | `cargo test -p auriga-contract --locked && npm run check:web` |
+| WP2 | 在 `auriga-harness-driver` 扩展 `InitializeResult.agent_info`（专用可扩展 `AgentInfo`）与协商摘要 `AcpNegotiatedInfo`，保障多 `sessionId` 通知/审批无损透传及 Pi 外部标准 ACP 无版本绑定兼容、未知委托 `-32601` 隔离与非 ACP 进程树回收（`ACP-007`、`ACP-008`、`SC5`） | none | coder | `crates/harness-driver/src/protocol.rs`, `crates/harness-driver/src/connection.rs`, `crates/harness-driver/src/lib.rs`, `crates/harness-driver/tests/acp_driver_integration.rs` | `AgentInfo`/能力保留、多 `sessionId` 透传、未知委托 `-32601` 隔离、非 ACP 快败回收及集成单测（保持零 `auriga-contract` 依赖） | `cargo test -p auriga-harness-driver --locked` |
+| WP3 | 将 `auriga-transcript` 升级至 Schema v2（平滑迁移 v1、高版本只读拒启），落地 `session_subagents` 侧表、带 `subagent_session_id`/`delegation_json` 的 `transcript_events` 与复合索引、同事务更新与保留脏标的队列排空屏障 `flush_pending_keep_dirty`、`query_turns_page_scoped` / `list_subagents` 只读分页检索及硬删除回收（`TRNS-008`、`TRNS-009`、`SC3`） | WP1 | coder | `crates/transcript/src/schema.rs`, `crates/transcript/src/store.rs`, `crates/transcript/src/lib.rs`, `crates/transcript/tests/transcript_integration.rs` | `transcript.db` v2 迁移与侧表读写引擎、保留脏标预刷、主倒序/子正序隔离分页、嵌套检索、`has_history` 判定与硬删除清理测试 | `cargo test -p auriga-transcript --locked` |
+| WP4 | 在 `auriga-control-plane` 新增 `ports::snapshot::SnapshotReadSource` 与 `SnapshotWriteSink::flush_pending_keep_dirty`，扩展 `ports::harness` 与 `ApprovalAuditRecord`，实现唯一根 `SessionActor` 主子定序与 `0ms` 子审批登记/按子隔离 fail-close、可靠身份防伪造守卫、`ingress::session` `AnchorMeta` 元数据合并保真，以及 `app`/`ops`（`CommandDurability::Ephemeral`）只读分页编排与越权拦截，并同步更新 `tests.rs`（`SESS-011`、`SESS-012`、`SESS-013`、`APPR-004`、`SC2`、`SC4`） | WP1, WP3 | coder | `crates/control-plane/src/ports/snapshot.rs`, `crates/control-plane/src/ports/harness.rs`, `crates/control-plane/src/ports/control_store.rs`, `crates/control-plane/src/domain/session_hub.rs`, `crates/control-plane/src/domain/ops.rs`, `crates/control-plane/src/app/mod.rs`, `crates/control-plane/src/ingress/session.rs`, `crates/control-plane/src/tests.rs`, `crates/control-plane/src/m2_tests.rs` | 控制面主子树统一执行体、`0ms` 子审批、`SnapshotReadSource` 只读端口、交错合并保真、四层单向依赖零退化测试与 `tests.rs` 契约更新 | `cargo test -p auriga-control-plane --locked && cargo test -p auriga-control-plane --doc --locked` |
+| WP5 | 在 `auriga-host` 落地 `control.db` v2→v3 迁移（`approval_audit.subagent_session_id`）、`HostSnapshotRecoveryAdapter` 实现 `SnapshotReadSource`、`HostHarnessAdapter` 主/子事件与 `AURIGA_PI_ACP_CMD` 映射、升级 `mock_acp_harness` 并落地 `m2_subagent_pi_e2e.rs`（含 `0ms` 子审批、`StreamLagged` 补齐重续、脱敏审计、Release `<= 200 ms` 零进程首屏基准与 L6 探针）（`ACP-008`、`ACP-009`、`SESS-011`~`SESS-013`、`APPR-004`、`APPR-005`、`SC2`~`SC5`） | WP2, WP3, WP4 | coder | `crates/host/src/control_store.rs`, `crates/host/src/snapshot_adapter.rs`, `crates/host/src/harness_adapter.rs`, `crates/host/src/runtime.rs`, `crates/host/tests/mock_acp_harness.rs`, `crates/host/tests/storage_integration.rs`, `crates/host/tests/m2_collab_approvals.rs`, `crates/host/tests/m2_subagent_pi_e2e.rs` | 宿主端到端闭环、v2→v3 在线备份迁移、跨进程多子/Pi 模拟闭环、Release 200ms 基准与 L6 探针 | `npm run check && npm run build:rust` 与 Release 基准 `PV6` |
+| WP6 | 锁定本地功能分支干净集成 `commit SHA`，交独立 `tester` 与独立 `reviewer` 并行验收与双视角检视，闭环全部发现并回填摘要收口（`PROT-011`~`PROT-012`、`ACP-007`~`ACP-009`、`TRNS-008`~`TRNS-009`、`SESS-011`~`SESS-013`、`APPR-004`~`APPR-005`） | WP1, WP2, WP3, WP4, WP5 | tester & reviewer | `openspec/changes/m2-subagent-tree-pi-compat/plan.md`, `openspec/changes/m2-subagent-tree-pi-compat/tasks.md` | 绑定受测 `commit SHA` 的 `Verification Results` 摘要、问题闭环及集成交付门禁 `passed` | `npm run check:spec && npm run check && npm run build:rust` 与 `PV6` |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 首先冻结 `auriga-contract` 与 `contract.ts` 主子结构与只读指令真源 | `cargo test -p auriga-contract --locked && npm run check:web` |
+| 2 | WP2 | 在保持零 `auriga-contract` 依赖前提下完成 `auriga-harness-driver` 协议透传与 Pi 兼容增强 | `cargo test -p auriga-harness-driver --locked` |
+| 3 | WP3 | 基于 WP1 类型模型交付 `transcript.db` v2 侧表与主/子隔离只读分页引擎 | `cargo test -p auriga-transcript --locked` |
+| 4 | WP4 | 基于 WP1/WP3 契约在 `auriga-control-plane` 交付唯一根 `SessionActor`、`0ms` 子审批与 `SnapshotReadSource` 编排 | `cargo test -p auriga-control-plane --locked && cargo test -p auriga-control-plane --doc --locked` |
+| 5 | WP5 | 在 `auriga-host` 装配全部适配器、升级跨进程模拟桩并运行端到端闭环、Release 基准与 L6 探针 | `npm run check && npm run build:rust` 与 `PV6` |
+| 6 | WP6 | 锁定集成 `commit SHA` 交独立 `tester` 与 `reviewer` 并行执行集成交付门禁 | `npm run check:spec && npm run check && npm run build:rust` 与 `PV6` |
+
+## Project Verify
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | `npm run check:spec`（仓库根目录） | OpenSpec 规范、增量格式、四列映射覆盖率、相对链接与计划/任务双向绑定 0 错误通过 |
+| PV2 | `cargo test -p auriga-contract --locked && npm run check:web`（仓库根目录） | `PROT-011`、`PROT-012`、`ts_bindings` 契约零漂移与前端正反类型及边界扫描全绿 |
+| PV3 | `cargo test -p auriga-harness-driver --locked`（仓库根目录） | `ACP-007`、`ACP-008` 下行驱动协商、未知委托 `-32601` 隔离、4 MiB 防 OOM 与非 ACP 进程树回收全绿 |
+| PV4 | `cargo test -p auriga-transcript --locked`（仓库根目录） | `TRNS-008`、`TRNS-009`（v2 迁移、高版本拒启、`session_subagents` 侧表、主倒序/子正序隔离分页、硬删除）及既有 `TRNS-001`~`007` 全绿 |
+| PV5 | `cargo test -p auriga-control-plane --locked && cargo test -p auriga-control-plane --doc --locked`（仓库根目录） | `SESS-011`~`SESS-013`（控制面范围）、`APPR-004`、`compile_fail` doctests 及四层单向目录静态门禁全绿 |
+| PV6 | `cargo build --release -p auriga-host --locked && cargo test --release -p auriga-host -- --ignored sess_013_ --test-threads=1 --nocapture`（仓库根目录） | `SESS-013` Release 串行实测：跨重启零活跃进程下命中有效快照首屏 `SessionHistoryPage` + `SessionSubagentsList` 延迟 `<= 200 ms` 且 Harness 进程启动数 `== 0` |
+| PV7 | `cargo test -p auriga-host -- --ignored acp_009_real_codex_acp_probe --locked` 与 `cargo test -p auriga-host -- --ignored acp_009_real_pi_acp_probe --locked`（仓库根目录，按环境） | `ACP-009`：Codex 侧需 `AURIGA_CODEX_ACP_CMD` + 认证，Pi 侧需 `AURIGA_PI_ACP_CMD`；各自缺失时显式 `panic!` 防假阳性并严格记 `not-run` |
+| PV8 | `npm run check && npm run build:rust`（仓库根目录） | 全仓 `check:spec`、`check:web`、`rustfmt`、`clippy -D warnings`、7-Crate 依赖方向门禁、全量单测/文档测试及二进制构建通过 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁（方案与用例靶向审阅） | 独立双视角 reviewer（Tech/Sec `f920882e` + Spec/QA `c33d92e2` + R2 冷启动 `a3e8f766`） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 主子定序与可靠身份红线、`0ms` 子审批内存同步路由、`AnchorMeta` 合并保真、`transcript.db` v2 & `control.db` v3 只前进迁移与高版本零字节拒启、零进程快照读取边界、`auriga-harness-driver` 零 `auriga-contract` 依赖与 Pi 外部 ACP `-32601` 隔离、`tests.md` 覆盖与防假阳性 | `node testing/suites/verify-suite.mjs --change m2-subagent-tree-pi-compat` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 (f920882e, c33d92e2) -> R2 (a3e8f766, clean-pass)`: R1 全部 10 项发现均已修复并经原审阅者核销关闭，冷启动 R2 裁定出口 ① `0 findings / clean-pass` 放行编码 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 受测集成 `commit SHA` 全量 `git diff`、依赖方向与 `compile_fail` 边界、`0ms` 子审批与 `StreamLagged` 闭环断言真实性、敏感正文脱敏、Release 200ms 基准与 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | pending | 待锁定受测 `commit SHA` 后交独立门禁审阅 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+- **真实入口**：`InProcessProtocolClient`（`LocalOwner`）与经 `TrustGate` 预授权的 `RemoteClient` 接入装配真实 `SqliteControlStore`（v3）、`TranscriptStore`（v2）、`HostSnapshotRecoveryAdapter` 与 `HostHarnessAdapter` 的 `HeadlessHost`，拉起仓库内确定性跨进程模拟 ACP stdio 子进程桩（覆盖主子并发交错、`0ms` 子审批、嵌套二级子委派、无身份工具结果与 Pi 风格受限 ACP `-32601` 模式），端到端验证主子会话树定序、跨连接抢批、`StreamLagged → SessionHistoryPage → Subscribe` 恢复及跨重启零进程 ≤ 200 ms 首屏；`ACP-009` 提供可配置真实 Codex / Pi ACP L6 探针。
+- **数据隔离与清理验证**：所有测试均在独立随机临时 `--data-dir`、`--log-dir` 与工作区目录执行，绝不触碰用户真实本地目录或 `~/.codex`/`~/.pi` 数据；用例结束或异常退出时确认全部连接断开、受管进程及孙进程 PID 归零、双轨 SQLite 写线程退出与 `host.lock` 释放后再清理临时目录。
+
+## Risks
+
+- **`IndexedStreamCoalescer` 跨多子交错合并与游标补齐顺序边界**：若 `AnchorMeta` 未随合并槽位正确保留 `subagent_session_id` 与 `delegation`，合并帧可能丢失子会话归属；针对 `StreamLagged` 后只读 `SessionHistoryPage` 与重续 `Subscribe` 游标之间存在 `50 ms` 批量落盘窗口的问题，已冻结在 `SessionHistoryPage` 内置保留脏标的预刷屏障 `flush_pending_keep_dirty` 并返回 `persistedWatermarkSeq` 对齐衔接。
+- **Pi 外部标准 ACP 适配器差异与本地环境变量缺失**：Pi 的外部 ACP 服务端形态随外部适配器演进，严禁硬编码 Pi 版本或回退到 Pi RPC；本地 Windows 11 未配置 `AURIGA_CODEX_ACP_CMD` / `AURIGA_PI_ACP_CMD` 时，`ACP-009` 须如实记 `not-run` 而不冒充通过。
+- **Windows 环境无法执行 `#[cfg(unix)]` 原生路径**：`auriga-platform` 的 Unix 分支不在本机运行，继续由远端 GitHub Actions `ubuntu-latest` / `macos-latest` CI 核验。
+
+## Handoff
+
+- **功能分支**：`feat/m2-subagent-tree-pi-compat`（基线自 `main`）。
+- **权威输入**：`AGENTS.md`、`openspec/config.yaml`、`docs/architecture/{overview,modules,platform,protocol,security,operations,decisions}.md`、`docs/dependencies.md`、`openspec/changes/m2-subagent-tree-pi-compat/{proposal,design,tests,plan,tasks}.md` 及 `specs/`。
+- **交接要求**：编码前门禁在 `## Code Review` 标 `passed` 后方允许启动编码；`coder` 完成 `WP1`~`WP5` 并勾选 `1.x`~`5.x` 任务后，提交干净受测集成 `commit SHA`（保持 `6.1 WP6` 为 `- [ ]`），随即将同一 `commit SHA` 交接给不继承开发对话的独立 `tester` 与独立 `reviewer` 并行执行集成交付门禁。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| R1-TS-01 | R1 Tech/Sec（`f920882e`） | major | pre-code | `InitializeResult.agent_info` 复用 `ClientInfo` 会丢失 `title` 与扩展字段并在缺省 `version` 时误拒连 | pre-code（改用可扩展 `AgentInfo` 并重导出） | closed | 原 R1 Tech/Sec（`f920882e`）核销关闭 |
+| R1-TS-02 | R1 Tech/Sec（`f920882e`） | major | pre-code | `SessionHistoryPageParams` / `SessionSubagentsListParams` 及 `Result` 缺 `#[serde(default)]` 导致省略键失配 | pre-code（统一补齐 `#[serde(default, skip_serializing_if = "Option::is_none")]`） | closed | 原 R1 Tech/Sec（`f920882e`）核销关闭 |
+| R1-TS-03 | R1 Tech/Sec（`f920882e`） | minor | pre-code | 空串 `subagent_session_id`/`parent_session_id` 防混淆守卫与子轮次归属需定案 | pre-code（补入 `design.md` §1.3/§2.1/§3.2） | closed | 原 R1 Tech/Sec（`f920882e`）核销关闭 |
+| R1-TS-04 | R1 Tech/Sec（`f920882e`） | minor | pre-code | `HostHarnessAdapter` 反向审批共享 `root_native_session_id` 时序与 `CommandDurability` 枚举名对齐 | pre-code（明确 `Arc<OnceLock<String>>` 与 `Ephemeral`） | closed | 原 R1 Tech/Sec（`f920882e`）核销关闭 |
+| R1-SQA-01 | R1 Spec/QA（`c33d92e2`） | blocker | pre-code | `WP4` 写范围遗漏 `crates/control-plane/src/tests.rs` 导致 `schema_version` 与 `Delta` 字段必编译失败 | pre-code（纳入 `WP4` Write Scope 与 `tasks.md`） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
+| R1-SQA-02 | R1 Spec/QA（`c33d92e2`） | blocker | pre-code | `SESS-012` 存在 `50ms` 异步批量落盘窗口丢帧与假阳性竞态 | pre-code（新增 `flush_pending_keep_dirty` 非清脏预刷屏障与 `persistedWatermarkSeq` 并在 mid-turn 触发） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
+| R1-SQA-03 | R1 Spec/QA（`c33d92e2`） | blocker | pre-code | `ACP-009` 单函数“与/或”前提存在半边静默跳过风险 | pre-code（拆分为独立 `acp_009_real_codex_acp_probe` 与 `acp_009_real_pi_acp_probe`） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
+| R1-SQA-04 | R1 Spec/QA（`c33d92e2`） | major | pre-code | 根 `parent_session_id` 归一化、`HarnessStreamEvent` 签名与 `validate_approval_audit_record` 空串语义未冻结 | pre-code（在 `design.md` §2.2/§3.2 全部冻结） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
+| R1-SQA-05 | R1 Spec/QA（`c33d92e2`） | major | pre-code | `SESS-011` 合并断言、`SESS-013` `resume_calls`/冷首屏界定与 `APPR-004` 按子裁剪审批缺失防假阳性条款 | pre-code（在 `design.md` §3.2 与 `tests.md` 补齐） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
+| R1-SQA-06 | R1 Spec/QA（`c33d92e2`） | minor | pre-code | `CommandDurability::Ephemeral` 对齐、`AURIGA_PI_ACP_ARGS` 切分、`Unavailable` 降级与 `PendingAnchor` 粘滞保留 | pre-code（在 `proposal.md`、`design.md` 与 `tests.md` 补齐） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
+
+## Verification Results
+
+- 受测版本：待集成提交锁定
+- 执行者与环境：待独立 `tester` 执行
+- 验证命令及退出码：待补充
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+
+- 未执行项与已知限制：待执行后如实记录
+- 问题关闭依据：none

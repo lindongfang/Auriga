@@ -10,11 +10,14 @@ use std::time::Duration;
 
 use auriga_contract::{
     AccessScope, ApprovalCardPayload, ApprovalCardStatus, ApprovalDecideParams,
-    BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
-    CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion, DisconnectReason,
-    EmptyCommandParams, HelloFrame, PermissionDecisionInput, ServerFrame, SessionCancelParams,
-    SessionCreateParams, SessionPromptParams, SessionSummary, SubscriptionTarget, TimelineItemKind,
-    WatchState, WatchTopic,
+    ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome,
+    CommandPayload, CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
+    DisconnectReason, EmptyCommandParams, HelloFrame, PermissionDecisionInput, ServerFrame,
+    SessionCancelParams, SessionCreateParams, SessionHistoryPageParams, SessionHistoryPageResult,
+    SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    SubagentIndexEntry, SubagentStatus, SubscriptionTarget, TimelineDelta, TimelineEventStamp,
+    TimelineGeneration, TimelineHistoryItem, TimelineItemKind, TurnPageDirectionWire, WatchState,
+    WatchTopic,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -43,7 +46,8 @@ use crate::ports::harness::{
     HarnessStreamEvent, OpenedHarnessSession,
 };
 use crate::ports::snapshot::{
-    NoopSnapshotWriteSink, SnapshotRecoverySource, SnapshotRecoveryState,
+    NoopSnapshotWriteSink, SnapshotReadSource, SnapshotRecoverySource, SnapshotRecoveryState,
+    SnapshotWriteSink,
 };
 
 struct AlwaysValidVerifier;
@@ -206,6 +210,7 @@ enum InteractiveScript {
 struct InteractiveHarnessProbe {
     script: Mutex<InteractiveScript>,
     start_calls: AtomicUsize,
+    resume_calls: AtomicUsize,
     prompt_calls: AtomicUsize,
     recorded_prompts: Mutex<Vec<(String, Vec<String>)>>,
     recorded_decisions: Mutex<Vec<HarnessPermissionDecision>>,
@@ -218,6 +223,7 @@ impl InteractiveHarnessProbe {
         Arc::new(Self {
             script: Mutex::new(script),
             start_calls: AtomicUsize::new(0),
+            resume_calls: AtomicUsize::new(0),
             prompt_calls: AtomicUsize::new(0),
             recorded_prompts: Mutex::new(Vec::new()),
             recorded_decisions: Mutex::new(Vec::new()),
@@ -276,6 +282,7 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                         let _ = tx
                             .send(HarnessStreamEvent::Delta {
                                 item_key: "msg".to_owned(),
+                                subagent_session_id: None,
                                 kind: TimelineItemKind::AssistantMessage,
                                 is_complete: true,
                                 merge_mode: DeltaMergeMode::Append,
@@ -301,6 +308,7 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                         let _ = tx
                             .send(HarnessStreamEvent::Delta {
                                 item_key: format!("msg_{prompt_text}"),
+                                subagent_session_id: None,
                                 kind: TimelineItemKind::AssistantMessage,
                                 is_complete: true,
                                 merge_mode: DeltaMergeMode::Append,
@@ -328,6 +336,7 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                             .send(HarnessStreamEvent::PermissionRequested(
                                 HarnessPermissionRequest {
                                     approval_id,
+                                    subagent_session_id: None,
                                     tool_call_id,
                                     tool_name,
                                     options,
@@ -448,6 +457,7 @@ impl HarnessPort for InteractiveHarnessPort {
         spec: HarnessLaunchSpec,
         native_session_id: String,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        self.probe.resume_calls.fetch_add(1, Ordering::SeqCst);
         let fut = self.start_session(spec);
         Box::pin(async move {
             let mut opened = fut.await?;
@@ -828,7 +838,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 2 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 3 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -889,9 +899,27 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
         Ok(PersistentIdempotencyLookup::Replay("{}".to_owned()))
     );
 
-    // 审批最小审计唯一性校验与查询。
+    // 审批最小审计唯一性校验、空白子身份拒绝与查询。
+    let mut bad_sub = ApprovalAuditRecord {
+        session_id: "sess-1".to_owned(),
+        subagent_session_id: Some("   ".to_owned()),
+        approval_id: "appr-bad-sub".to_owned(),
+        decision: ApprovalAuditDecision::Cancelled,
+        selected_option_id: None,
+        source_channel: ApprovalSourceChannel::InProcess,
+        source_actor: "local:owner".to_owned(),
+        decided_at_ms: base_t,
+    };
+    assert!(matches!(
+        store.record_approval_audit(bad_sub.clone()),
+        Err(ControlStoreError::InvalidInput(_))
+    ));
+    bad_sub.subagent_session_id = Some("sub-alpha".to_owned());
+    assert_eq!(store.record_approval_audit(bad_sub.clone()), Ok(()));
+
     let rec = ApprovalAuditRecord {
         session_id: "sess-1".to_owned(),
+        subagent_session_id: None,
         approval_id: "appr-1".to_owned(),
         decision: ApprovalAuditDecision::Selected,
         selected_option_id: Some("allow_once".to_owned()),
@@ -904,7 +932,7 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
         store.record_approval_audit(rec.clone()),
         Err(ControlStoreError::AlreadyExists(_))
     ));
-    assert_eq!(store.list_approval_audits("sess-1"), Ok(vec![rec]));
+    assert_eq!(store.list_approval_audits("sess-1"), Ok(vec![bad_sub, rec]));
 }
 
 #[tokio::test]
@@ -1918,6 +1946,987 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
     assert_eq!(audits[0].selected_option_id.as_deref(), Some("allow_once"));
     let audit_dbg = format!("{audits:?}");
     assert!(!audit_dbg.contains(prompt_secret) && !audit_dbg.contains(tool_secret));
+
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+// ============================================================================
+// M2-2: 主子会话树统一 SessionActor、0ms 子审批与零进程只读分页测试
+// ============================================================================
+
+#[derive(Default)]
+struct RecordingSnapshotSink {
+    deltas: Mutex<Vec<(String, TimelineEventStamp, DeltaMergeMode, TimelineDelta)>>,
+    flush_keep_dirty_calls: AtomicUsize,
+    flush_clean_calls: AtomicUsize,
+}
+
+impl SnapshotWriteSink for RecordingSnapshotSink {
+    fn mark_session_active(&self, _root_session_id: &str) {}
+
+    fn append_delta(
+        &self,
+        root_session_id: &str,
+        stamp: TimelineEventStamp,
+        merge_mode: DeltaMergeMode,
+        delta: TimelineDelta,
+    ) {
+        if let Ok(mut list) = self.deltas.lock() {
+            list.push((root_session_id.to_owned(), stamp, merge_mode, delta));
+        }
+    }
+
+    fn flush_session_clean(&self, _root_session_id: &str) {
+        self.flush_clean_calls.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn flush_pending_keep_dirty(&self, _root_session_id: &str) {
+        self.flush_keep_dirty_calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct StubSnapshotReadSource {
+    history_calls: AtomicUsize,
+    subagents_calls: AtomicUsize,
+}
+
+impl StubSnapshotReadSource {
+    fn new() -> Self {
+        Self {
+            history_calls: AtomicUsize::new(0),
+            subagents_calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl SnapshotReadSource for StubSnapshotReadSource {
+    fn query_history_page(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        subagent_session_id: Option<&str>,
+        _direction: TurnPageDirectionWire,
+        _cursor_turn: Option<u32>,
+        _turns_per_page: u16,
+    ) -> Result<SessionHistoryPageResult, ContractErrorCategory> {
+        self.history_calls.fetch_add(1, Ordering::SeqCst);
+        let gen_val = generation.unwrap_or_else(|| TimelineGeneration::new(0x5555, 1));
+        let stamp = TimelineEventStamp::try_in_place_update(
+            gen_val,
+            std::num::NonZeroU64::new(42).unwrap_or(std::num::NonZeroU64::MIN),
+            std::num::NonZeroU64::new(42).unwrap_or(std::num::NonZeroU64::MIN),
+        )
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        Ok(SessionHistoryPageResult {
+            session_id: root_session_id.to_owned(),
+            generation: Some(gen_val),
+            subagent_session_id: subagent_session_id.map(str::to_owned),
+            items: vec![TimelineHistoryItem {
+                stamp,
+                turn_index: 0,
+                item_key: "cold-item".to_owned(),
+                kind: TimelineItemKind::AssistantMessage,
+                merge_mode: DeltaMergeMode::Append,
+                is_complete: true,
+                text: "from-cold-snapshot".to_owned(),
+                subagent_session_id: subagent_session_id.map(str::to_owned),
+                delegation: None,
+                approval_card: None,
+            }],
+            next_cursor_turn: None,
+            persisted_watermark_seq: 42,
+            has_write_gap: false,
+        })
+    }
+
+    fn list_subagents(
+        &self,
+        root_session_id: &str,
+        generation: Option<TimelineGeneration>,
+        parent_session_id: Option<&str>,
+    ) -> Result<SessionSubagentsListResult, ContractErrorCategory> {
+        self.subagents_calls.fetch_add(1, Ordering::SeqCst);
+        let gen_val = generation.unwrap_or_else(|| TimelineGeneration::new(0x5555, 1));
+        let eff_parent = parent_session_id.unwrap_or(root_session_id);
+        Ok(SessionSubagentsListResult {
+            session_id: root_session_id.to_owned(),
+            generation: Some(gen_val),
+            subagents: vec![SubagentIndexEntry {
+                delegation_id: "del-cold".to_owned(),
+                subagent_session_id: "sub-cold".to_owned(),
+                parent_session_id: eff_parent.to_owned(),
+                parent_anchor_seq: 2,
+                parent_turn_index: 0,
+                parent_tool_call_id: None,
+                title: "Cold Child".to_owned(),
+                status: SubagentStatus::Completed,
+                has_history: true,
+            }],
+        })
+    }
+}
+
+struct ManualHarnessSession {
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    cancelled: AtomicBool,
+}
+
+impl HarnessSessionHandle for ManualHarnessSession {
+    fn prompt(
+        &self,
+        _text: &str,
+        _attachment_blob_ids: &[String],
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let tx = self.events_tx.clone();
+        Box::pin(async move {
+            let _ = tx
+                .send(HarnessStreamEvent::TurnFinished {
+                    stop_reason: "cancelled".to_owned(),
+                })
+                .await;
+            Ok(())
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct ManualHarnessPort {
+    start_calls: AtomicUsize,
+    resume_calls: AtomicUsize,
+    last_events_tx: Mutex<Option<mpsc::Sender<HarnessStreamEvent>>>,
+}
+
+impl ManualHarnessPort {
+    fn new() -> Self {
+        Self {
+            start_calls: AtomicUsize::new(0),
+            resume_calls: AtomicUsize::new(0),
+            last_events_tx: Mutex::new(None),
+        }
+    }
+
+    fn sender(&self) -> mpsc::Sender<HarnessStreamEvent> {
+        self.last_events_tx
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| panic!("manual harness sender not initialized"))
+    }
+}
+
+impl HarnessPort for ManualHarnessPort {
+    fn connection_health(
+        &self,
+        _connection_id: &str,
+    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+        Ok(HarnessConnectionHealth::Ready)
+    }
+
+    fn start_session(
+        &self,
+        _spec: HarnessLaunchSpec,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let idx = self.start_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let slot = &self.last_events_tx;
+        let (tx, rx) = mpsc::channel(256);
+        if let Ok(mut g) = slot.lock() {
+            *g = Some(tx.clone());
+        }
+        Box::pin(async move {
+            Ok(OpenedHarnessSession {
+                native_session_id: Some(format!("native-root-{idx}")),
+                handle: Arc::new(ManualHarnessSession {
+                    events_tx: tx,
+                    cancelled: AtomicBool::new(false),
+                }),
+                events: rx,
+            })
+        })
+    }
+
+    fn resume_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        self.resume_calls.fetch_add(1, Ordering::SeqCst);
+        let fut = self.start_session(spec);
+        Box::pin(async move {
+            let mut opened = fut.await?;
+            opened.native_session_id = Some(native_session_id);
+            Ok(opened)
+        })
+    }
+}
+
+struct ManualTestEnv {
+    app: Arc<ControlPlaneApp>,
+    registry: Arc<ConnectionRegistry>,
+    store: Arc<FaultyControlStore>,
+    sink: Arc<RecordingSnapshotSink>,
+    reader: Arc<StubSnapshotReadSource>,
+    harness: Arc<ManualHarnessPort>,
+    shutdown: CancellationToken,
+}
+
+fn build_manual_env() -> ManualTestEnv {
+    let owner_id = OsUserId::new("owner-manual").unwrap_or_else(|| unreachable!());
+    let trust = Arc::new(TrustGate::new(
+        0xDEAD,
+        owner_id,
+        Box::new(AlwaysValidVerifier),
+    ));
+    let store = Arc::new(FaultyControlStore::new());
+    let sink = Arc::new(RecordingSnapshotSink::default());
+    let reader = Arc::new(StubSnapshotReadSource::new());
+    let harness = Arc::new(ManualHarnessPort::new());
+    let app = Arc::new(
+        ControlPlaneApp::new(
+            AppConfig::new("node-m22-manual"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(UnavailableRecovery),
+            Arc::clone(&sink) as Arc<dyn SnapshotWriteSink>,
+            Arc::clone(&harness) as Arc<dyn HarnessPort>,
+        )
+        .with_snapshot_reader(Arc::clone(&reader) as Arc<dyn SnapshotReadSource>),
+    );
+    ManualTestEnv {
+        app,
+        registry: ConnectionRegistry::new(),
+        store,
+        sink,
+        reader,
+        harness,
+        shutdown: CancellationToken::new(),
+    }
+}
+
+async fn connect_manual_owner_with_cap(env: &ManualTestEnv, cap: usize) -> TestClient {
+    let (in_tx, in_rx) = mpsc::channel(cap);
+    let (out_tx, mut out_rx) = mpsc::channel(cap);
+    tokio::spawn(serve_connection(
+        Arc::clone(&env.app),
+        Arc::clone(&env.registry),
+        IngressPeerAuth::Local(LocalPeerEvidence::InProcessChannel),
+        in_rx,
+        out_tx,
+        env.shutdown.child_token(),
+    ));
+    let _ = in_tx
+        .send(ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::LocalWorkbench),
+            device_assertion: None,
+        })
+        .await;
+    match tokio::time::timeout(Duration::from_secs(2), out_rx.recv()).await {
+        Ok(Some(ServerFrame::Welcome { welcome }))
+            if welcome.granted_scope == AccessScope::LocalOwner => {}
+        other => panic!("expected LocalOwner Welcome, got {other:?}"),
+    }
+    TestClient::new(in_tx, out_rx)
+}
+
+async fn create_and_subscribe_manual(client: &mut TestClient, sub_id: &str) -> String {
+    client
+        .send(ClientFrame::Command {
+            request_id: format!("c-{sub_id}"),
+            command: CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: "D:/repo-m22".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: Some("m22-tree".to_owned()),
+            }),
+        })
+        .await;
+    let sid = match client.recv_cmd_outcome(&format!("c-{sub_id}")).await {
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionCreate(r),
+        } => r.session_id,
+        other => panic!("unexpected create outcome: {other:?}"),
+    };
+    client
+        .send(ClientFrame::Subscribe {
+            subscription_id: sub_id.to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: sid.clone(),
+                resume_cursor: None,
+            },
+        })
+        .await;
+    sid
+}
+
+#[tokio::test]
+async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coalescing() {
+    let env = build_manual_env();
+    // 1. 验证父 ID 归一化、多层嵌套作用域与相同 item_key 在不同子作用域互不碰撞。
+    let mut c_full = connect_manual_owner_with_cap(&env, 128).await;
+    let sid = create_and_subscribe_manual(&mut c_full, "sub-full").await;
+
+    c_full
+        .send(ClientFrame::Command {
+            request_id: "p-tree".to_owned(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "spawn-tree".to_owned(),
+                attachment_blob_ids: vec![],
+            }),
+        })
+        .await;
+    assert!(matches!(
+        c_full.recv_cmd_outcome("p-tree").await,
+        CommandOutcome::Ok { .. }
+    ));
+
+    let ev_tx = env.harness.sender();
+    let _ = ev_tx
+        .send(HarnessStreamEvent::SubagentDelegated {
+            delegation_id: "del-alpha".to_owned(),
+            subagent_session_id: "sub-alpha".to_owned(),
+            parent_session_id: "native-root-1".to_owned(),
+            parent_tool_call_id: Some("tc-a".to_owned()),
+            title: "Alpha".to_owned(),
+            status: SubagentStatus::Running,
+        })
+        .await;
+    let _ = ev_tx
+        .send(HarnessStreamEvent::SubagentDelegated {
+            delegation_id: "del-beta".to_owned(),
+            subagent_session_id: "sub-beta".to_owned(),
+            parent_session_id: "sub-alpha".to_owned(),
+            parent_tool_call_id: None,
+            title: "Beta".to_owned(),
+            status: SubagentStatus::Running,
+        })
+        .await;
+    let _ = ev_tx
+        .send(HarnessStreamEvent::Delta {
+            item_key: "msg".to_owned(),
+            subagent_session_id: None,
+            kind: TimelineItemKind::AssistantMessage,
+            is_complete: false,
+            merge_mode: DeltaMergeMode::Append,
+            text_delta: Some("root-part".to_owned()),
+        })
+        .await;
+    let _ = ev_tx
+        .send(HarnessStreamEvent::Delta {
+            item_key: "msg".to_owned(),
+            subagent_session_id: Some("sub-alpha".to_owned()),
+            kind: TimelineItemKind::AssistantMessage,
+            is_complete: false,
+            merge_mode: DeltaMergeMode::Append,
+            text_delta: Some("alpha-part".to_owned()),
+        })
+        .await;
+    let _ = ev_tx
+        .send(HarnessStreamEvent::Delta {
+            item_key: "msg".to_owned(),
+            subagent_session_id: Some("sub-beta".to_owned()),
+            kind: TimelineItemKind::AssistantMessage,
+            is_complete: true,
+            merge_mode: DeltaMergeMode::Append,
+            text_delta: Some("beta-part".to_owned()),
+        })
+        .await;
+
+    let mut got_deltas = Vec::new();
+    for frame in c_full.buffered.drain(..) {
+        if let ServerFrame::StreamDelta { frame, .. } = frame {
+            got_deltas.push(frame);
+        }
+    }
+    while got_deltas.len() < 6 {
+        if let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_secs(2), c_full.rx.recv()).await
+        {
+            if let ServerFrame::StreamDelta { frame, .. } = frame {
+                got_deltas.push(frame);
+            }
+        } else {
+            break;
+        }
+    }
+    assert_eq!(got_deltas.len(), 6);
+    let del_alpha_frame = got_deltas
+        .iter()
+        .find(|f| {
+            f.delta
+                .delegation
+                .as_ref()
+                .is_some_and(|d| d.delegation_id == "del-alpha")
+        })
+        .unwrap_or_else(|| panic!("missing del-alpha"));
+    assert_eq!(del_alpha_frame.delta.subagent_session_id, None);
+    assert_eq!(
+        del_alpha_frame
+            .delta
+            .delegation
+            .as_ref()
+            .map(|d| d.parent_session_id.as_str()),
+        Some(sid.as_str()),
+        "原生根 ID 必须归一化为根会话逻辑 ID"
+    );
+    let del_beta_frame = got_deltas
+        .iter()
+        .find(|f| {
+            f.delta
+                .delegation
+                .as_ref()
+                .is_some_and(|d| d.delegation_id == "del-beta")
+        })
+        .unwrap_or_else(|| panic!("missing del-beta"));
+    assert_eq!(
+        del_beta_frame.delta.subagent_session_id.as_deref(),
+        Some("sub-alpha")
+    );
+    let root_msg = got_deltas
+        .iter()
+        .find(|f| f.delta.text_delta.as_deref() == Some("root-part"))
+        .unwrap_or_else(|| panic!("missing root-part"));
+    let alpha_msg = got_deltas
+        .iter()
+        .find(|f| f.delta.text_delta.as_deref() == Some("alpha-part"))
+        .unwrap_or_else(|| panic!("missing alpha-part"));
+    let beta_msg = got_deltas
+        .iter()
+        .find(|f| f.delta.text_delta.as_deref() == Some("beta-part"))
+        .unwrap_or_else(|| panic!("missing beta-part"));
+    assert_ne!(root_msg.stamp.anchor_seq(), alpha_msg.stamp.anchor_seq());
+    assert_ne!(alpha_msg.stamp.anchor_seq(), beta_msg.stamp.anchor_seq());
+
+    // 2. 验证慢连接合帧：先用 cap=1 通道阻塞出站排空，注入两个子 Agent 的 4 条交错分片后读取，严格合成 2 帧且 coalesced == true。
+    let mut c_slow = connect_manual_owner_with_cap(&env, 1).await;
+    c_slow
+        .send(ClientFrame::Subscribe {
+            subscription_id: "sub-slow".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: sid.clone(),
+                resume_cursor: None,
+            },
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(20), c_slow.rx.recv()).await
+    {
+    }
+
+    // 发一条只读命令占满 cap=1 出站队列且不消费，触发订阅侧积压合帧。
+    c_slow
+        .send(ClientFrame::Command {
+            request_id: "fill-cap".to_owned(),
+            command: CommandPayload::SessionSubagentsList(SessionSubagentsListParams {
+                session_id: sid.clone(),
+                generation: None,
+                parent_session_id: None,
+            }),
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
+
+    for (sub, is_done, text) in [
+        ("sub-alpha", false, "A1"),
+        ("sub-beta", false, "B1"),
+        ("sub-alpha", true, "-A2"),
+        ("sub-beta", true, "-B2"),
+    ] {
+        let _ = ev_tx
+            .send(HarnessStreamEvent::Delta {
+                item_key: "interleave".to_owned(),
+                subagent_session_id: Some(sub.to_owned()),
+                kind: TimelineItemKind::AssistantMessage,
+                is_complete: is_done,
+                merge_mode: DeltaMergeMode::Append,
+                text_delta: Some(text.to_owned()),
+            })
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let mut coalesced_frames = Vec::new();
+    while let Ok(Some(frame)) =
+        tokio::time::timeout(Duration::from_millis(120), c_slow.rx.recv()).await
+    {
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        } = frame
+            && subscription_id == "sub-slow"
+            && (frame.delta.text_delta.as_deref() == Some("A1-A2")
+                || frame.delta.text_delta.as_deref() == Some("B1-B2"))
+        {
+            coalesced_frames.push(frame);
+        }
+    }
+    assert_eq!(coalesced_frames.len(), 2, "4 条交错分片必须严格折叠为 2 帧");
+    assert!(
+        coalesced_frames.iter().all(|f| f.coalesced),
+        "每帧均须标记 coalesced == true"
+    );
+    assert_eq!(
+        coalesced_frames[0].delta.subagent_session_id.as_deref(),
+        Some("sub-alpha")
+    );
+    assert_eq!(
+        coalesced_frames[1].delta.subagent_session_id.as_deref(),
+        Some("sub-beta")
+    );
+    assert_eq!(env.harness.start_calls.load(Ordering::SeqCst), 1);
+
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+#[tokio::test]
+async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_siblings() {
+    let env = build_manual_env();
+    let mut client = connect_manual_owner_with_cap(&env, 128).await;
+    let sid = create_and_subscribe_manual(&mut client, "sub-cancel").await;
+
+    client
+        .send(ClientFrame::Command {
+            request_id: "p-c".to_owned(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "tree-approvals".to_owned(),
+                attachment_blob_ids: vec![],
+            }),
+        })
+        .await;
+    assert!(matches!(
+        client.recv_cmd_outcome("p-c").await,
+        CommandOutcome::Ok { .. }
+    ));
+
+    let ev_tx = env.harness.sender();
+    let opts = vec![HarnessPermissionOption {
+        option_id: "allow".to_owned(),
+        option_id_raw_json: "\"allow\"".to_owned(),
+        label: Some("Allow".to_owned()),
+        kind: None,
+        raw_json: r#"{"optionId":"allow"}"#.to_owned(),
+    }];
+    let (tx_root, mut rx_root) = oneshot::channel();
+    let (tx_alpha, mut rx_alpha) = oneshot::channel();
+    let (tx_beta, rx_beta) = oneshot::channel();
+
+    for (aid, sub, tx) in [
+        ("appr-root", None, tx_root),
+        ("appr-alpha", Some("sub-alpha".to_owned()), tx_alpha),
+        ("appr-beta", Some("sub-beta".to_owned()), tx_beta),
+    ] {
+        let _ = ev_tx
+            .send(HarnessStreamEvent::PermissionRequested(
+                HarnessPermissionRequest {
+                    approval_id: aid.to_owned(),
+                    subagent_session_id: sub,
+                    tool_call_id: format!("tc-{aid}"),
+                    tool_name: "shell".to_owned(),
+                    options: opts.clone(),
+                    responder: tx,
+                },
+            ))
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // 1. SubagentTurnFinished(sub-alpha) 只应 fail-close sub-alpha 的审批，不得影响 root 与 sub-beta！
+    let _ = ev_tx
+        .send(HarnessStreamEvent::SubagentTurnFinished {
+            subagent_session_id: "sub-alpha".to_owned(),
+            stop_reason: "end_turn".to_owned(),
+        })
+        .await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), &mut rx_alpha)
+            .await
+            .unwrap_or_else(|_| panic!("alpha responder timeout")),
+        Ok(HarnessPermissionDecision::Cancelled)
+    );
+    assert!(
+        matches!(rx_root.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+        "root 待决审批不应被子回合结束波及"
+    );
+
+    // 2. 主会话 SessionCancel 必须收敛剩余整棵树（root + sub-beta）全部待决审批并保留各自作用域。
+    client
+        .send(ClientFrame::Command {
+            request_id: "cancel-all".to_owned(),
+            command: CommandPayload::SessionCancel(SessionCancelParams {
+                session_id: sid.clone(),
+            }),
+        })
+        .await;
+    assert!(matches!(
+        client.recv_cmd_outcome("cancel-all").await,
+        CommandOutcome::Ok { .. }
+    ));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), rx_root)
+            .await
+            .unwrap_or_else(|_| panic!("root responder timeout")),
+        Ok(HarnessPermissionDecision::Cancelled)
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), rx_beta)
+            .await
+            .unwrap_or_else(|_| panic!("beta responder timeout")),
+        Ok(HarnessPermissionDecision::Cancelled)
+    );
+
+    let mut cancelled_cards = Vec::new();
+    for frame in client.buffered.drain(..) {
+        if let ServerFrame::StreamDelta { frame, .. } = frame
+            && let Some(card) = frame.delta.approval_card
+            && card.status == ApprovalCardStatus::Cancelled
+        {
+            assert_eq!(frame.delta.subagent_session_id, card.subagent_session_id);
+            cancelled_cards.push((card.approval_id, card.subagent_session_id));
+        }
+    }
+    while let Ok(Some(frame)) =
+        tokio::time::timeout(Duration::from_millis(80), client.rx.recv()).await
+    {
+        if let ServerFrame::StreamDelta { frame, .. } = frame
+            && let Some(card) = frame.delta.approval_card
+            && card.status == ApprovalCardStatus::Cancelled
+        {
+            assert_eq!(frame.delta.subagent_session_id, card.subagent_session_id);
+            cancelled_cards.push((card.approval_id, card.subagent_session_id));
+        }
+    }
+    assert!(cancelled_cards.contains(&("appr-alpha".to_owned(), Some("sub-alpha".to_owned()))));
+    assert!(cancelled_cards.contains(&("appr-beta".to_owned(), Some("sub-beta".to_owned()))));
+    assert!(cancelled_cards.contains(&("appr-root".to_owned(), None)));
+    assert_eq!(env.harness.start_calls.load(Ordering::SeqCst), 1);
+
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+#[tokio::test]
+async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validation() {
+    let env = build_manual_env();
+    let owner_id = OsUserId::new("owner-manual").unwrap_or_else(|| unreachable!());
+    let local_grant = env
+        .app
+        .trust()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap_or_else(|e| panic!("admit_local failed: {e:?}"));
+    let admin_tok = local_grant
+        .admin_token()
+        .unwrap_or_else(|| panic!("missing admin token"));
+    env.app
+        .trust()
+        .approve_pairing(
+            admin_tok,
+            PairedDevice {
+                device_id: "dev-notif".to_owned(),
+                kind: PairedDeviceKind::Notifier {
+                    notifier_scope_id: 1,
+                },
+                public_key: vec![1, 2, 3],
+            },
+        )
+        .unwrap_or_else(|e| panic!("approve_pairing failed: {e:?}"));
+    let notif_grant = env
+        .app
+        .trust()
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            &DeviceAssertion {
+                device_id: "dev-notif".to_owned(),
+                compact_jws: "valid-jws".to_owned(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("admit_remote failed: {e:?}"));
+
+    let (admin_tx, admin_in_rx) = mpsc::channel(32);
+    let (admin_out_tx, mut admin_rx) = mpsc::channel(32);
+    tokio::spawn(serve_connection(
+        Arc::clone(&env.app),
+        Arc::clone(&env.registry),
+        IngressPeerAuth::Local(LocalPeerEvidence::OsPeerCredential(owner_id)),
+        admin_in_rx,
+        admin_out_tx,
+        env.shutdown.child_token(),
+    ));
+    let _ = admin_tx
+        .send(ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::LocalAdminCli),
+            device_assertion: None,
+        })
+        .await;
+    assert!(matches!(
+        admin_rx.recv().await,
+        Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == AccessScope::LocalAdmin
+    ));
+    let mut admin = TestClient::new(admin_tx, admin_rx);
+
+    let (notif_tx, notif_in_rx) = mpsc::channel(32);
+    let (notif_out_tx, mut notif_rx) = mpsc::channel(32);
+    tokio::spawn(serve_connection(
+        Arc::clone(&env.app),
+        Arc::clone(&env.registry),
+        IngressPeerAuth::PreAuthorized(notif_grant),
+        notif_in_rx,
+        notif_out_tx,
+        env.shutdown.child_token(),
+    ));
+    let _ = notif_tx
+        .send(ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            device_assertion: None,
+        })
+        .await;
+    assert!(matches!(
+        notif_rx.recv().await,
+        Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == AccessScope::RemoteNotifier
+    ));
+    let mut notif = TestClient::new(notif_tx, notif_rx);
+
+    let mut owner = connect_manual_owner_with_cap(&env, 32).await;
+
+    for (idx, client) in [&mut admin, &mut notif].into_iter().enumerate() {
+        for (sub_idx, cmd) in [
+            CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                session_id: "cold-sess".to_owned(),
+                generation: None,
+                subagent_session_id: None,
+                direction: None,
+                cursor_turn: None,
+                turns_per_page: None,
+            }),
+            CommandPayload::SessionSubagentsList(SessionSubagentsListParams {
+                session_id: "cold-sess".to_owned(),
+                generation: None,
+                parent_session_id: None,
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let req_id = format!("unauth-{idx}-{sub_idx}");
+            client
+                .send(ClientFrame::Command {
+                    request_id: req_id.clone(),
+                    command: cmd,
+                })
+                .await;
+            assert!(matches!(
+                client.recv_cmd_outcome(&req_id).await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+    }
+    assert_eq!(env.sink.flush_keep_dirty_calls.load(Ordering::SeqCst), 0);
+
+    for (idx, bad_cmd) in [
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: "cold-sess".to_owned(),
+            generation: None,
+            subagent_session_id: Some("   ".to_owned()),
+            direction: None,
+            cursor_turn: None,
+            turns_per_page: None,
+        }),
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: "cold-sess".to_owned(),
+            generation: None,
+            subagent_session_id: None,
+            direction: Some(TurnPageDirectionWire::Unknown),
+            cursor_turn: None,
+            turns_per_page: None,
+        }),
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: "cold-sess".to_owned(),
+            generation: None,
+            subagent_session_id: None,
+            direction: None,
+            cursor_turn: None,
+            turns_per_page: Some(0),
+        }),
+        CommandPayload::SessionSubagentsList(SessionSubagentsListParams {
+            session_id: "cold-sess".to_owned(),
+            generation: None,
+            parent_session_id: Some(String::new()),
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rid = format!("bad-{idx}");
+        owner
+            .send(ClientFrame::Command {
+                request_id: rid.clone(),
+                command: bad_cmd,
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome(&rid).await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+    }
+
+    owner
+        .send(ClientFrame::Command {
+            request_id: "hist-ok".to_owned(),
+            command: CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                session_id: "cold-sess".to_owned(),
+                generation: None,
+                subagent_session_id: Some("sub-cold".to_owned()),
+                direction: Some(TurnPageDirectionWire::ForwardFromFirst),
+                cursor_turn: None,
+                turns_per_page: Some(10),
+            }),
+        })
+        .await;
+    match owner.recv_cmd_outcome("hist-ok").await {
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionHistoryPage(page),
+        } => {
+            assert_eq!(page.persisted_watermark_seq, 42);
+            assert_eq!(page.subagent_session_id.as_deref(), Some("sub-cold"));
+            assert_eq!(page.items.len(), 1);
+        }
+        other => panic!("unexpected hist-ok outcome: {other:?}"),
+    }
+
+    owner
+        .send(ClientFrame::Command {
+            request_id: "subs-ok".to_owned(),
+            command: CommandPayload::SessionSubagentsList(SessionSubagentsListParams {
+                session_id: "cold-sess".to_owned(),
+                generation: None,
+                parent_session_id: None,
+            }),
+        })
+        .await;
+    match owner.recv_cmd_outcome("subs-ok").await {
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionSubagentsList(list),
+        } => {
+            assert_eq!(list.subagents.len(), 1);
+            assert_eq!(list.subagents[0].parent_session_id, "cold-sess");
+        }
+        other => panic!("unexpected subs-ok outcome: {other:?}"),
+    }
+
+    assert_eq!(env.sink.flush_keep_dirty_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(env.reader.history_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(env.reader.subagents_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(env.harness.start_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(env.harness.resume_calls.load(Ordering::SeqCst), 0);
+
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+#[tokio::test]
+async fn appr_004_subagent_approval_0ms_serial_decision_and_audit() {
+    let env = build_manual_env();
+    let mut owner = connect_manual_owner_with_cap(&env, 64).await;
+    let sid = create_and_subscribe_manual(&mut owner, "sub-appr4").await;
+
+    owner
+        .send(ClientFrame::Command {
+            request_id: "p-appr4".to_owned(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "sub-approval-0ms".to_owned(),
+                attachment_blob_ids: vec![],
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner.recv_cmd_outcome("p-appr4").await,
+        CommandOutcome::Ok { .. }
+    ));
+
+    let ev_tx = env.harness.sender();
+    let (resp_tx, resp_rx) = oneshot::channel();
+    let _ = ev_tx
+        .send(HarnessStreamEvent::PermissionRequested(
+            HarnessPermissionRequest {
+                approval_id: "appr-sub-99".to_owned(),
+                subagent_session_id: Some("sub-alpha".to_owned()),
+                tool_call_id: "tc-99".to_owned(),
+                tool_name: "write_file".to_owned(),
+                options: vec![HarnessPermissionOption {
+                    option_id: "allow_once".to_owned(),
+                    option_id_raw_json: "\"allow_once\"".to_owned(),
+                    label: Some("Allow Once".to_owned()),
+                    kind: Some("allow_once".to_owned()),
+                    raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
+                }],
+                responder: resp_tx,
+            },
+        ))
+        .await;
+
+    let card = owner.wait_for_approval_card(false).await;
+    assert_eq!(card.approval_id, "appr-sub-99");
+    assert_eq!(card.subagent_session_id.as_deref(), Some("sub-alpha"));
+
+    // 0ms 无等待立即裁决：
+    owner
+        .send(ClientFrame::Command {
+            request_id: "decide-0ms".to_owned(),
+            command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: sid.clone(),
+                approval_id: "appr-sub-99".to_owned(),
+                decision: PermissionDecisionInput::Selected {
+                    option_id: "allow_once".to_owned(),
+                },
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner.recv_cmd_outcome("decide-0ms").await,
+        CommandOutcome::Ok {
+            response: CommandResponse::ApprovalDecide(ApprovalDecidedResult { applied: true, .. }),
+        }
+    ));
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), resp_rx)
+            .await
+            .unwrap_or_else(|_| panic!("harness responder timeout")),
+        Ok(HarnessPermissionDecision::Selected {
+            option_id_raw_json: "\"allow_once\"".to_owned(),
+        })
+    );
+
+    let done_card = owner.wait_for_approval_card(true).await;
+    assert_eq!(done_card.status, ApprovalCardStatus::Approved);
+    assert_eq!(done_card.subagent_session_id.as_deref(), Some("sub-alpha"));
+
+    let audits = env
+        .store
+        .list_approval_audits(&sid)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].subagent_session_id.as_deref(), Some("sub-alpha"));
+    assert_eq!(env.harness.start_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(env.harness.resume_calls.load(Ordering::SeqCst), 0);
 
     env.shutdown.cancel();
     env.app.shutdown_sessions().await;

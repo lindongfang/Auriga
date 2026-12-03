@@ -11,7 +11,8 @@ use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
     CursorStreamFrame, DeltaMergeMode, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
     PermissionOptionWire, SessionCreatedResult, SessionPromptAcceptedResult, StreamLaggedNotice,
-    StreamResumeCursor, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -452,9 +453,22 @@ impl ReplayRing {
                     .map(|o| o.raw_json.len() + 32)
                     .sum::<usize>()
         });
+        let del_bytes = frame.delta.delegation.as_ref().map_or(0, |d| {
+            d.delegation_id.len()
+                + d.subagent_session_id.len()
+                + d.parent_session_id.len()
+                + d.title.len()
+                + 32
+        });
         frame.delta.item_key.len()
             + frame.delta.text_delta.as_ref().map_or(0, String::len)
+            + frame
+                .delta
+                .subagent_session_id
+                .as_ref()
+                .map_or(0, String::len)
             + card_bytes
+            + del_bytes
             + 64
     }
 
@@ -481,6 +495,7 @@ impl ReplayRing {
 
 struct PendingApproval {
     approval_id: String,
+    subagent_session_id: Option<String>,
     tool_call_id: String,
     tool_name: String,
     options: Vec<HarnessPermissionOption>,
@@ -510,6 +525,7 @@ struct ActorContext {
     max_queued_inputs: usize,
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_approvals: BTreeMap<String, PendingApproval>,
+    subagent_turns: HashMap<String, u32>,
     next_run_seq: u64,
     turn_index: u32,
     prompt_seq: u64,
@@ -751,6 +767,8 @@ impl ActorContext {
                 turn_index,
                 is_complete: true,
                 text_delta: Some(text.clone()),
+                subagent_session_id: None,
+                delegation: None,
                 approval_card: None,
             },
             DeltaMergeMode::Replace,
@@ -810,6 +828,7 @@ impl ActorContext {
         // 严格维持“先审计落库、后回送 Harness”不变量；写失败时不消费待决审批。
         let audit_record = ApprovalAuditRecord {
             session_id: self.session_id.clone(),
+            subagent_session_id: pending_ref.subagent_session_id.clone(),
             approval_id: approval_id.clone(),
             decision: audit_decision,
             selected_option_id: selected_option_id.clone(),
@@ -838,6 +857,7 @@ impl ActorContext {
             status: card_status,
             selected_option_id,
             options: to_wire_options(&pending.options),
+            subagent_session_id: pending.subagent_session_id.clone(),
         };
         self.emit_delta(
             Some(&item_key),
@@ -847,6 +867,8 @@ impl ActorContext {
                 turn_index: pending.turn_index,
                 is_complete: true,
                 text_delta: None,
+                subagent_session_id: pending.subagent_session_id,
+                delegation: None,
                 approval_card: Some(card),
             },
             DeltaMergeMode::Replace,
@@ -860,34 +882,59 @@ impl ActorContext {
         })
     }
 
+    fn fail_close_single_pending(&mut self, pending: PendingApproval) {
+        let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
+        let item_key = format!("approval:{}", pending.approval_id);
+        let card = ApprovalCardPayload {
+            approval_id: pending.approval_id,
+            tool_call_id: pending.tool_call_id,
+            tool_name: pending.tool_name,
+            status: ApprovalCardStatus::Cancelled,
+            selected_option_id: None,
+            options: to_wire_options(&pending.options),
+            subagent_session_id: pending.subagent_session_id.clone(),
+        };
+        self.emit_delta(
+            Some(&item_key),
+            TimelineDelta {
+                item_key: item_key.clone(),
+                kind: TimelineItemKind::ApprovalCard,
+                turn_index: pending.turn_index,
+                is_complete: true,
+                text_delta: None,
+                subagent_session_id: pending.subagent_session_id,
+                delegation: None,
+                approval_card: Some(card),
+            },
+            DeltaMergeMode::Replace,
+        );
+    }
+
     fn fail_close_pending_approvals(&mut self) {
         if self.pending_approvals.is_empty() {
             return;
         }
         let drained = std::mem::take(&mut self.pending_approvals);
         for (_, pending) in drained {
-            let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
-            let item_key = format!("approval:{}", pending.approval_id);
-            let card = ApprovalCardPayload {
-                approval_id: pending.approval_id,
-                tool_call_id: pending.tool_call_id,
-                tool_name: pending.tool_name,
-                status: ApprovalCardStatus::Cancelled,
-                selected_option_id: None,
-                options: to_wire_options(&pending.options),
-            };
-            self.emit_delta(
-                Some(&item_key),
-                TimelineDelta {
-                    item_key: item_key.clone(),
-                    kind: TimelineItemKind::ApprovalCard,
-                    turn_index: pending.turn_index,
-                    is_complete: true,
-                    text_delta: None,
-                    approval_card: Some(card),
-                },
-                DeltaMergeMode::Replace,
-            );
+            self.fail_close_single_pending(pending);
+        }
+        self.sync_live_state_and_bump_watch();
+    }
+
+    fn fail_close_subagent_approvals(&mut self, subagent_session_id: &str) {
+        let matching_ids: Vec<String> = self
+            .pending_approvals
+            .iter()
+            .filter(|(_, p)| p.subagent_session_id.as_deref() == Some(subagent_session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if matching_ids.is_empty() {
+            return;
+        }
+        for id in matching_ids {
+            if let Some(pending) = self.pending_approvals.remove(&id) {
+                self.fail_close_single_pending(pending);
+            }
         }
         self.sync_live_state_and_bump_watch();
     }
@@ -903,34 +950,53 @@ impl ActorContext {
     }
 
     async fn handle_harness_event(&mut self, event: HarnessStreamEvent) {
-        let turn_index = self.turn_index;
         match event {
             HarnessStreamEvent::Delta {
                 item_key,
+                subagent_session_id,
                 kind,
                 is_complete,
                 merge_mode,
                 text_delta,
             } => {
-                let scoped_key = format!("t{turn_index}:{item_key}");
-                self.emit_delta(
-                    Some(&scoped_key),
-                    TimelineDelta {
-                        item_key: scoped_key.clone(),
-                        kind,
-                        turn_index,
-                        is_complete,
-                        text_delta,
-                        approval_card: None,
-                    },
+                self.handle_stream_delta(
+                    &item_key,
+                    subagent_session_id,
+                    kind,
+                    is_complete,
                     merge_mode,
+                    text_delta,
                 );
+            }
+            HarnessStreamEvent::SubagentDelegated {
+                delegation_id,
+                subagent_session_id,
+                parent_session_id,
+                parent_tool_call_id,
+                title,
+                status,
+            } => {
+                self.handle_subagent_delegated(
+                    delegation_id,
+                    subagent_session_id,
+                    parent_session_id,
+                    parent_tool_call_id,
+                    title,
+                    status,
+                );
+            }
+            HarnessStreamEvent::SubagentTurnFinished {
+                subagent_session_id,
+                stop_reason,
+            } => {
+                self.handle_subagent_turn_finished(&subagent_session_id, &stop_reason);
             }
             HarnessStreamEvent::PermissionRequested(req) => {
                 self.handle_permission_requested(req);
             }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
                 self.fail_close_pending_approvals();
+                let turn_index = self.turn_index;
                 let end_key = format!("t{turn_index}:turn_end");
                 self.emit_delta(
                     Some(&end_key),
@@ -944,6 +1010,8 @@ impl ActorContext {
                         } else {
                             None
                         },
+                        subagent_session_id: None,
+                        delegation: None,
                         approval_card: None,
                     },
                     DeltaMergeMode::Append,
@@ -974,8 +1042,136 @@ impl ActorContext {
         }
     }
 
+    fn handle_stream_delta(
+        &mut self,
+        item_key: &str,
+        subagent_session_id: Option<String>,
+        kind: TimelineItemKind,
+        is_complete: bool,
+        merge_mode: DeltaMergeMode,
+        text_delta: Option<String>,
+    ) {
+        let norm_sub = subagent_session_id.filter(|s| !s.trim().is_empty());
+        let (turn_index, scoped_key) = if let Some(ref sub) = norm_sub {
+            let sub_turn = *self.subagent_turns.get(sub).unwrap_or(&0);
+            (sub_turn, format!("sub:{sub}:t{sub_turn}:{item_key}"))
+        } else {
+            let root_turn = self.turn_index;
+            (root_turn, format!("t{root_turn}:{item_key}"))
+        };
+        self.emit_delta(
+            Some(&scoped_key),
+            TimelineDelta {
+                item_key: scoped_key.clone(),
+                kind,
+                turn_index,
+                is_complete,
+                text_delta,
+                subagent_session_id: norm_sub,
+                delegation: None,
+                approval_card: None,
+            },
+            merge_mode,
+        );
+    }
+
+    fn handle_subagent_delegated(
+        &mut self,
+        delegation_id: String,
+        subagent_session_id: String,
+        parent_session_id: String,
+        parent_tool_call_id: Option<String>,
+        title: String,
+        status: SubagentStatus,
+    ) {
+        if delegation_id.trim().is_empty() || subagent_session_id.trim().is_empty() {
+            return;
+        }
+        // 将根原生 ID 与空白 parent_session_id 归一化为根主会话逻辑 ID，确保侧表检索命中。
+        let norm_parent = if parent_session_id.trim().is_empty()
+            || self.native_session_id.as_deref() == Some(parent_session_id.as_str())
+        {
+            self.session_id.clone()
+        } else {
+            parent_session_id
+        };
+        self.subagent_turns
+            .entry(subagent_session_id.clone())
+            .or_insert(0);
+
+        let (scope_sub, scope_turn) = if norm_parent == self.session_id {
+            (None, self.turn_index)
+        } else {
+            let p_turn = *self.subagent_turns.get(&norm_parent).unwrap_or(&0);
+            (Some(norm_parent.clone()), p_turn)
+        };
+
+        let item_key = format!("delegation:{delegation_id}");
+        let is_complete = matches!(
+            status,
+            SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Cancelled
+        );
+        self.emit_delta(
+            Some(&item_key),
+            TimelineDelta {
+                item_key: item_key.clone(),
+                kind: TimelineItemKind::SubagentDelegation,
+                turn_index: scope_turn,
+                is_complete,
+                text_delta: Some(title.clone()),
+                subagent_session_id: scope_sub,
+                delegation: Some(SubagentDelegationPayload {
+                    delegation_id,
+                    subagent_session_id,
+                    parent_session_id: norm_parent,
+                    parent_tool_call_id,
+                    title,
+                    status,
+                }),
+                approval_card: None,
+            },
+            DeltaMergeMode::Replace,
+        );
+    }
+
+    fn handle_subagent_turn_finished(&mut self, subagent_session_id: &str, stop_reason: &str) {
+        if subagent_session_id.trim().is_empty() {
+            return;
+        }
+        self.fail_close_subagent_approvals(subagent_session_id);
+        let sub_turn = *self.subagent_turns.get(subagent_session_id).unwrap_or(&0);
+        let end_key = format!("sub:{subagent_session_id}:t{sub_turn}:turn_end");
+        self.emit_delta(
+            Some(&end_key),
+            TimelineDelta {
+                item_key: end_key.clone(),
+                kind: TimelineItemKind::AssistantMessage,
+                turn_index: sub_turn,
+                is_complete: true,
+                text_delta: if stop_reason == "cancelled" {
+                    Some(String::new())
+                } else {
+                    None
+                },
+                subagent_session_id: Some(subagent_session_id.to_owned()),
+                delegation: None,
+                approval_card: None,
+            },
+            DeltaMergeMode::Append,
+        );
+        let counter = self
+            .subagent_turns
+            .entry(subagent_session_id.to_owned())
+            .or_insert(0);
+        *counter = counter.saturating_add(1);
+        self.sync_live_state_and_bump_watch();
+    }
+
     fn handle_permission_requested(&mut self, req: HarnessPermissionRequest) {
-        let turn_index = self.turn_index;
+        let norm_sub = req.subagent_session_id.filter(|s| !s.trim().is_empty());
+        let turn_index = norm_sub.as_ref().map_or(self.turn_index, |sub| {
+            *self.subagent_turns.get(sub).unwrap_or(&0)
+        });
         let item_key = format!("approval:{}", req.approval_id);
         let card = ApprovalCardPayload {
             approval_id: req.approval_id.clone(),
@@ -984,6 +1180,7 @@ impl ActorContext {
             status: ApprovalCardStatus::Pending,
             selected_option_id: None,
             options: to_wire_options(&req.options),
+            subagent_session_id: norm_sub.clone(),
         };
         self.emit_delta(
             Some(&item_key),
@@ -993,6 +1190,8 @@ impl ActorContext {
                 turn_index,
                 is_complete: false,
                 text_delta: Some(req.tool_name.clone()),
+                subagent_session_id: norm_sub.clone(),
+                delegation: None,
                 approval_card: Some(card),
             },
             DeltaMergeMode::Replace,
@@ -1001,6 +1200,7 @@ impl ActorContext {
             req.approval_id.clone(),
             PendingApproval {
                 approval_id: req.approval_id,
+                subagent_session_id: norm_sub,
                 tool_call_id: req.tool_call_id,
                 tool_name: req.tool_name,
                 options: req.options,
@@ -1022,6 +1222,8 @@ impl ActorContext {
                 turn_index,
                 is_complete: true,
                 text_delta: Some(message),
+                subagent_session_id: None,
+                delegation: None,
                 approval_card: None,
             },
             DeltaMergeMode::Replace,
@@ -1453,6 +1655,7 @@ impl SessionHub {
             max_queued_inputs: self.policy.max_queued_inputs_per_session,
             queued_prompts: VecDeque::new(),
             pending_approvals: BTreeMap::new(),
+            subagent_turns: HashMap::new(),
             next_run_seq: 0,
             turn_index: 0,
             prompt_seq: 0,

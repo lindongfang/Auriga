@@ -206,7 +206,136 @@ selectedOptionId: string | null,
 /**
  * 完整保留词法的候选选项列表。
  */
-options: Array<PermissionOptionWire>, };
+options: Array<PermissionOptionWire>,
+/**
+ * 可选归属子 Agent 会话标识（根主会话发起时为 `None`，兼容旧版省略）。
+ */
+subagentSessionId?: string | null, };
+
+/**
+ * 派生子 Agent 委派执行状态枚举（前向兼容兜底）。
+ */
+export type SubagentStatus = "running" | "completed" | "failed" | "cancelled" | "unknown";
+
+/**
+ * 展示快照轮次分页方向枚举（前向兼容兜底）。
+ */
+export type TurnPageDirectionWire = "backward_from_latest" | "forward_from_first" | "unknown";
+
+/**
+ * 随父步骤时间线增量及快照侧表承载的派生子 Agent 委派元数据载荷。
+ */
+export type SubagentDelegationPayload = {
+/**
+ * 本次委派唯一标识（同一可靠子身份的多次委派各自持有独立 `delegation_id`）。
+ */
+delegationId: string,
+/**
+ * 可靠非空的子 Agent 原生或宿主子会话标识。
+ */
+subagentSessionId: string,
+/**
+ * 直接父节点标识（根直属委派归一化为根逻辑 `session_id`）。
+ */
+parentSessionId: string,
+/**
+ * 可选关联父工具调用标识。
+ */
+parentToolCallId?: string | null,
+/**
+ * 委派展示标题或脱敏摘要。
+ */
+title: string,
+/**
+ * 当前委派执行状态。
+ */
+status: SubagentStatus, };
+
+/**
+ * 子 Agent 侧表（`session_subagents`）只读索引条目模型。
+ */
+export type SubagentIndexEntry = {
+/**
+ * 本次委派唯一标识。
+ */
+delegationId: string,
+/**
+ * 关联的可靠子会话标识。
+ */
+subagentSessionId: string,
+/**
+ * 直接父节点标识。
+ */
+parentSessionId: string,
+/**
+ * 父步骤时间线锚点序号（用于父步骤内展开定位）。
+ */
+parentAnchorSeq: number,
+/**
+ * 所属父会话轮次索引。
+ */
+parentTurnIndex: number,
+/**
+ * 可选关联父工具调用标识。
+ */
+parentToolCallId?: string | null,
+/**
+ * 委派展示标题或脱敏摘要。
+ */
+title: string,
+/**
+ * 当前委派状态。
+ */
+status: SubagentStatus,
+/**
+ * 本地展示快照库中是否已存在该子会话的正文历史记录。
+ */
+hasHistory: boolean, };
+
+/**
+ * 只读展示快照轮次分页返回的结构化历史条目模型。
+ */
+export type TimelineHistoryItem = {
+/**
+ * 统一事件定序戳。
+ */
+stamp: TimelineEventStamp,
+/**
+ * 所属轮次索引（主会话与各子会话各自独立计轮次）。
+ */
+turnIndex: number,
+/**
+ * 当前代际内稳定条目键。
+ */
+itemKey: string,
+/**
+ * 原子条目类型。
+ */
+kind: TimelineItemKind,
+/**
+ * 合并模式语义。
+ */
+mergeMode: DeltaMergeMode,
+/**
+ * 是否已完成输出定稿。
+ */
+isComplete: boolean,
+/**
+ * 合并后的文本内容。
+ */
+text: string,
+/**
+ * 可选归属子 Agent 会话标识（根主会话条目为 `None`）。
+ */
+subagentSessionId?: string | null,
+/**
+ * 可选委派卡片载荷（仅 `SubagentDelegation` 条目携带）。
+ */
+delegation?: SubagentDelegationPayload | null,
+/**
+ * 可选严格权限审批卡片载荷（仅 `ApprovalCard` 条目携带）。
+ */
+approvalCard?: ApprovalCardPayload | null, };
 
 /**
  * 单条结构化对话时间线条目投影模型（单一真源）。
@@ -257,6 +386,14 @@ isComplete: boolean,
  * 可选文本增量片段。
  */
 textDelta: string | null,
+/**
+ * 可选归属子 Agent 会话标识（根主会话条目省略为 `None`，兼容旧版）。
+ */
+subagentSessionId?: string | null,
+/**
+ * 可选派生子 Agent 委派元数据载荷（仅 `SubagentDelegation` 条目携带，兼容旧版省略）。
+ */
+delegation?: SubagentDelegationPayload | null,
 /**
  * 可选严格权限审批卡片载荷（非审批卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
  */
@@ -380,9 +517,55 @@ export type BlobLeaseReleaseParams = {
 blobId: string, };
 
 /**
+ * `session_history_page` 只读历史分页查询参数（零进程拉起）。
+ */
+export type SessionHistoryPageParams = {
+/**
+ * 目标根主会话标识。
+ */
+sessionId: string,
+/**
+ * 可选目标时间线代际（省略时取当前快照水位最新代际）。
+ */
+generation?: TimelineGenerationToken | null,
+/**
+ * 可选子会话作用域标识（省略查询根主会话；传 `Some("")` 或空白返回非法请求）。
+ */
+subagentSessionId?: string | null,
+/**
+ * 可选分页方向（主会话默认 `backward_from_latest`，子会话默认 `forward_from_first`）。
+ */
+direction?: TurnPageDirectionWire | null,
+/**
+ * 可选轮次游标起点。
+ */
+cursorTurn?: number | null,
+/**
+ * 可选单页轮次上限（服务端钳制 `1..=50`，默认 `10`）。
+ */
+turnsPerPage?: number | null, };
+
+/**
+ * `session_subagents_list` 只读子 Agent 侧表查询参数（零进程拉起）。
+ */
+export type SessionSubagentsListParams = {
+/**
+ * 目标根主会话标识。
+ */
+sessionId: string,
+/**
+ * 可选目标时间线代际（省略时取当前快照水位最新代际）。
+ */
+generation?: TimelineGenerationToken | null,
+/**
+ * 可选直接父节点标识（省略查根直属子级，传入 `subagentSessionId` 查下级嵌套子委派）。
+ */
+parentSessionId?: string | null, };
+
+/**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -487,9 +670,59 @@ approvalId: string,
 applied: boolean, };
 
 /**
+ * `session_history_page` 只读历史分页查询响应载荷。
+ */
+export type SessionHistoryPageResult = {
+/**
+ * 目标根主会话标识。
+ */
+sessionId: string,
+/**
+ * 实际命中的快照时间线代际（无快照时为 `None`）。
+ */
+generation?: TimelineGenerationToken | null,
+/**
+ * 所查询的子会话作用域标识（主会话查询为 `None`）。
+ */
+subagentSessionId?: string | null,
+/**
+ * 当前页内始终按时间正序排列的历史条目列表。
+ */
+items: Array<TimelineHistoryItem>,
+/**
+ * 下一页轮次游标（无更多页时为 `None`）。
+ */
+nextCursorTurn?: number | null,
+/**
+ * 当前查询快照代际中已确定落盘的最大 `eventSeq`（无已落盘记录时为 `0`）。
+ */
+persistedWatermarkSeq: number,
+/**
+ * 当前快照代际内是否发生过持久化写入缺口。
+ */
+hasWriteGap: boolean, };
+
+/**
+ * `session_subagents_list` 只读子 Agent 侧表查询响应载荷。
+ */
+export type SessionSubagentsListResult = {
+/**
+ * 目标根主会话标识。
+ */
+sessionId: string,
+/**
+ * 实际命中的快照时间线代际（无快照时为 `None`）。
+ */
+generation?: TimelineGenerationToken | null,
+/**
+ * 匹配父作用域的子 Agent 委派侧表索引条目（按 `parent_anchor_seq` 升序排列）。
+ */
+subagents: Array<SubagentIndexEntry>, };
+
+/**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
