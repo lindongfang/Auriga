@@ -1376,6 +1376,20 @@ fn handle_mock_session_delete(msg: &Value, id: Option<&Value>, stdout: &mut impl
     );
 }
 
+fn handle_measured_chunk(sid: &str, seq: &str, id: Option<&Value>, stdout: &mut impl Write) {
+    let sent_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_micros();
+    emit_chunk(stdout, sid, &format!("measure:{seq}:{sent_us}"));
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" }
+        }),
+    );
+}
+
 fn handle_mock_prompt(
     sid: &str,
     text: &str,
@@ -1435,6 +1449,11 @@ fn handle_mock_prompt(
         loop {
             std::thread::sleep(Duration::from_secs(30));
         }
+    }
+
+    if let Some(seq) = text.strip_prefix("[MEASURE_CHUNK]") {
+        handle_measured_chunk(sid, seq, id, stdout);
+        return;
     }
 
     if let Some(rest) = text.strip_prefix("[BURST:")

@@ -166,7 +166,7 @@ pub fn mock_harness_registry(mut env_overrides: BTreeMap<String, String>) -> Har
     cfg
 }
 
-fn live_os_process_ids() -> Result<Vec<u32>, String> {
+pub fn live_os_process_ids() -> Result<Vec<u32>, String> {
     #[cfg(windows)]
     let output = Command::new("powershell.exe")
         .args([
