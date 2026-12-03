@@ -7,20 +7,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use auriga_contract::{
-    ContractErrorCategory, EmptyCommandAck, HostDoctorSummary, HostStatusSnapshot, PRODUCT_VERSION,
-    PROTOCOL_VERSION, SessionCancelParams, SessionCreateParams, SessionCreatedResult,
-    SessionPromptAcceptedResult, SessionPromptParams, SessionSummary, StreamResumeCursor,
-    TimelineGeneration, WatchState, WatchTopic,
+    ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, CommandOutcome,
+    CommandPayload, CommandResponse, ContractErrorCategory, EmptyCommandAck, HostDoctorSummary,
+    HostStatusSnapshot, PRODUCT_VERSION, PROTOCOL_VERSION, SessionCancelParams,
+    SessionCreateParams, SessionCreatedResult, SessionPromptAcceptedResult, SessionPromptParams,
+    SessionSummary, StreamResumeCursor, TimelineGeneration, WatchState, WatchTopic,
 };
+use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
+use crate::domain::ops::TwoTierIdempotencyService;
 use crate::domain::session_hub::{
     CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionResourcePolicy,
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, LocalAdminToken, SessionWriteToken, TrustGate,
 };
+use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::ControlStore;
 use crate::ports::harness::HarnessPort;
 use crate::ports::snapshot::{SnapshotRecoverySource, SnapshotWriteSink};
@@ -80,12 +84,14 @@ pub struct ControlPlaneApp {
     config: AppConfig,
     trust: Arc<TrustGate>,
     control_store: Arc<dyn ControlStore>,
+    blob_lease: Arc<dyn BlobLeasePort>,
+    idempotency: Arc<TwoTierIdempotencyService>,
     session_hub: Arc<SessionHub>,
     shutdown_trigger: CancellationToken,
 }
 
 impl ControlPlaneApp {
-    /// 装配控制面应用编排层并初始化核心会话监督中枢。
+    /// 装配控制面应用编排层并初始化核心会话监督中枢（默认使用零磁盘空租约端口）。
     #[must_use]
     pub fn new(
         config: AppConfig,
@@ -94,6 +100,54 @@ impl ControlPlaneApp {
         snapshot_recovery: Arc<dyn SnapshotRecoverySource>,
         snapshot_sink: Arc<dyn SnapshotWriteSink>,
         harness_port: Arc<dyn HarnessPort>,
+    ) -> Self {
+        Self::with_blob_lease(
+            config,
+            trust,
+            control_store,
+            snapshot_recovery,
+            snapshot_sink,
+            harness_port,
+            Arc::new(NoopBlobLeasePort),
+        )
+    }
+
+    /// 装配控制面应用编排层，注入自定义 [`BlobLeasePort`] 与默认两级幂等协调服务。
+    #[must_use]
+    pub fn with_blob_lease(
+        config: AppConfig,
+        trust: Arc<TrustGate>,
+        control_store: Arc<dyn ControlStore>,
+        snapshot_recovery: Arc<dyn SnapshotRecoverySource>,
+        snapshot_sink: Arc<dyn SnapshotWriteSink>,
+        harness_port: Arc<dyn HarnessPort>,
+        blob_lease: Arc<dyn BlobLeasePort>,
+    ) -> Self {
+        let idempotency = Arc::new(TwoTierIdempotencyService::new(Arc::clone(&control_store)));
+        Self::with_services(
+            config,
+            trust,
+            control_store,
+            snapshot_recovery,
+            snapshot_sink,
+            harness_port,
+            blob_lease,
+            idempotency,
+        )
+    }
+
+    /// 完全注入控制面全部窄端口与幂等服务实例（供自定义窗口策略单测或宿主装配）。
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_services(
+        config: AppConfig,
+        trust: Arc<TrustGate>,
+        control_store: Arc<dyn ControlStore>,
+        snapshot_recovery: Arc<dyn SnapshotRecoverySource>,
+        snapshot_sink: Arc<dyn SnapshotWriteSink>,
+        harness_port: Arc<dyn HarnessPort>,
+        blob_lease: Arc<dyn BlobLeasePort>,
+        idempotency: Arc<TwoTierIdempotencyService>,
     ) -> Self {
         let session_hub = Arc::new(SessionHub::new(
             trust.host_boot_id(),
@@ -108,6 +162,8 @@ impl ControlPlaneApp {
             config,
             trust,
             control_store,
+            blob_lease,
+            idempotency,
             session_hub,
             shutdown_trigger: CancellationToken::new(),
         }
@@ -123,6 +179,144 @@ impl ControlPlaneApp {
     #[must_use]
     pub fn trust(&self) -> &TrustGate {
         &self.trust
+    }
+
+    /// 克隆返回唯一信任闸门共享句柄（供连接注册表等后台任务订阅撤销事件）。
+    #[must_use]
+    pub fn trust_arc(&self) -> Arc<TrustGate> {
+        Arc::clone(&self.trust)
+    }
+
+    /// 订阅会话与宿主状态动态修订通知（供连接 `Watch` 推送循环使用）。
+    #[must_use]
+    pub fn subscribe_watch_revisions(&self) -> watch::Receiver<u64> {
+        self.session_hub.subscribe_watch_revisions()
+    }
+
+    /// 在受 `(clientId, requestId)` 两级有界幂等与在途防重保护下执行控制指令。
+    pub async fn execute_idempotent_command(
+        &self,
+        grant: &ConnectionGrant,
+        request_id: &str,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        if !self.trust.is_grant_current(grant) {
+            return CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                message: "连接授权已失效".to_owned(),
+            };
+        }
+        let client_id = grant.client_id();
+        let command_for_exec = command.clone();
+        self.idempotency
+            .execute(client_id, request_id, &command, move || async move {
+                self.dispatch_authorized_command(grant, command_for_exec)
+                    .await
+            })
+            .await
+    }
+
+    async fn dispatch_authorized_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        if !self.trust.is_grant_current(grant) {
+            return CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                message: "连接授权已失效".to_owned(),
+            };
+        }
+        match command {
+            CommandPayload::HostStatus(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                match self.host_status(admin).await {
+                    Ok(snap) => CommandOutcome::Ok {
+                        response: CommandResponse::HostStatus(snap),
+                    },
+                    Err(category) => err_outcome(category, "查询宿主状态失败"),
+                }
+            }
+            CommandPayload::HostDoctor(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                match self.host_doctor(admin) {
+                    Ok(summary) => CommandOutcome::Ok {
+                        response: CommandResponse::HostDoctor(summary),
+                    },
+                    Err(category) => err_outcome(category, "执行宿主诊断失败"),
+                }
+            }
+            CommandPayload::HostShutdown(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                match self.request_host_shutdown(admin) {
+                    Ok(ack) => CommandOutcome::Ok {
+                        response: CommandResponse::HostShutdown(ack),
+                    },
+                    Err(category) => err_outcome(category, "请求宿主停机失败"),
+                }
+            }
+            CommandPayload::SessionCreate(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话写入权限");
+                };
+                match self.session_create(write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(res),
+                    },
+                    Err(category) => err_outcome(category, "创建会话失败"),
+                }
+            }
+            CommandPayload::SessionPrompt(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话写入权限");
+                };
+                match self.session_prompt(grant, write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::SessionPrompt(res),
+                    },
+                    Err(category) => err_outcome(category, "提交提示词失败"),
+                }
+            }
+            CommandPayload::SessionCancel(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话写入权限");
+                };
+                match self.session_cancel(write, params).await {
+                    Ok(ack) => CommandOutcome::Ok {
+                        response: CommandResponse::SessionCancel(ack),
+                    },
+                    Err(category) => err_outcome(category, "取消会话失败"),
+                }
+            }
+            CommandPayload::ApprovalDecide(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无权限审批裁决资格");
+                };
+                match self.approval_decide(grant, write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::ApprovalDecide(res),
+                    },
+                    Err(category) => err_outcome(category, "权限审批裁决被拒绝"),
+                }
+            }
+            CommandPayload::BlobLeaseRelease(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无附件租约释放权限");
+                };
+                match self.release_ephemeral_blob(grant, write, params).await {
+                    Ok(ack) => CommandOutcome::Ok {
+                        response: CommandResponse::BlobLeaseRelease(ack),
+                    },
+                    Err(category) => err_outcome(category, "释放临时附件租约失败"),
+                }
+            }
+        }
     }
 
     /// 返回宿主停机通知取消令牌（当受理 `HostShutdown` 指令时触发）。
@@ -191,19 +385,122 @@ impl ControlPlaneApp {
             .await
     }
 
-    /// 向目标会话提交用户输入（需持 [`SessionWriteToken`]）。
+    /// 向目标会话提交用户输入并校验转正携带的临时附件（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。
     ///
     /// # Errors
     ///
-    /// 会话不存在、参数无效或驱动不可用时返回 [`ContractErrorCategory`]。
+    /// 会话不存在、参数无效、临时附件非法/过期/越权或驱动不可用时返回 [`ContractErrorCategory`]。
     pub async fn session_prompt(
         &self,
+        grant: &ConnectionGrant,
         _write: &SessionWriteToken,
         params: SessionPromptParams,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+        if params.text.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if !params.attachment_blob_ids.is_empty() {
+            self.session_hub
+                .ensure_session_ready(&params.session_id)
+                .await?;
+            let blob_lease = Arc::clone(&self.blob_lease);
+            let blob_ids = params.attachment_blob_ids.clone();
+            let sid = params.session_id.clone();
+            let owner = grant.client_id().to_owned();
+            let now_ms = current_unix_ms();
+            spawn_blocking(move || blob_lease.claim_for_session(&blob_ids, &sid, &owner, now_ms))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        }
         self.session_hub
-            .prompt_session(&params.session_id, params.text)
+            .prompt_session(
+                &params.session_id,
+                params.text,
+                params.attachment_blob_ids,
+                grant.client_id().to_owned(),
+            )
             .await
+    }
+
+    /// 对目标会话待决权限审批提交唯一裁决（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。
+    ///
+    /// # Errors
+    ///
+    /// 会话或审批不存在、选项不在候选集合内或审计持久化失败时返回 [`ContractErrorCategory`]。
+    pub async fn approval_decide(
+        &self,
+        grant: &ConnectionGrant,
+        _write: &SessionWriteToken,
+        params: ApprovalDecideParams,
+    ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
+        let (source_channel, source_actor) = grant.audit_source();
+        self.session_hub
+            .decide_approval(
+                &params.session_id,
+                params.approval_id,
+                params.decision,
+                source_channel,
+                source_actor,
+            )
+            .await
+    }
+
+    /// 由受控旁路入口为已授权连接暂存临时上行 `Blob`（归属严格取自 [`ConnectionGrant::client_id`]）。
+    ///
+    /// # Errors
+    ///
+    /// 标识非法、超出字节硬上限、碰撞冲突或底层存储不可用时返回对应 [`ContractErrorCategory`]。
+    pub async fn stage_ephemeral_blob(
+        &self,
+        grant: &ConnectionGrant,
+        _write: &SessionWriteToken,
+        blob_id: String,
+        media_type: String,
+        bytes: Vec<u8>,
+        expires_at_ms: i64,
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        let blob_lease = Arc::clone(&self.blob_lease);
+        let owner = grant.client_id().to_owned();
+        spawn_blocking(move || {
+            blob_lease.stage_ephemeral_blob(&blob_id, &owner, &media_type, &bytes, expires_at_ms)
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    /// 显式释放属于当前连接的未转正临时 `Blob` 租约（幂等；已转正或越权拒绝）。
+    ///
+    /// # Errors
+    ///
+    /// 标识非法、越权或目标已转正时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub async fn release_ephemeral_blob(
+        &self,
+        grant: &ConnectionGrant,
+        _write: &SessionWriteToken,
+        params: BlobLeaseReleaseParams,
+    ) -> Result<EmptyCommandAck, ContractErrorCategory> {
+        let blob_lease = Arc::clone(&self.blob_lease);
+        let owner = grant.client_id().to_owned();
+        spawn_blocking(move || blob_lease.release_ephemeral(&params.blob_id, &owner))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        Ok(EmptyCommandAck { accepted: true })
+    }
+
+    /// 当指定 `client_id` 的活跃连接数归零时清理该客户端尚未转正的临时 `Blob`。
+    ///
+    /// # Errors
+    ///
+    /// 底层存储不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn release_owner_leases(
+        &self,
+        client_id: &str,
+    ) -> Result<usize, ContractErrorCategory> {
+        let blob_lease = Arc::clone(&self.blob_lease);
+        let owner = client_id.to_owned();
+        spawn_blocking(move || blob_lease.release_owner_leases(&owner))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
     /// 请求取消目标会话当前运行中任务（需持 [`SessionWriteToken`]）。
@@ -281,6 +578,7 @@ impl ControlPlaneApp {
                     .map_err(|_| ContractErrorCategory::InternalUnavailable)?
                     .map_err(|err| ContractErrorCategory::from(&err))?;
                 let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
+                let live_map = self.session_hub.live_summaries();
                 let summaries = sessions
                     .into_iter()
                     .map(|s| {
@@ -288,14 +586,16 @@ impl ControlPlaneApp {
                             .iter()
                             .find(|w| w.workspace_id == s.workspace_id)
                             .map_or_else(String::new, |w| w.canonical_path.clone());
+                        let live = live_map.get(&s.session_id).copied();
                         SessionSummary {
                             session_id: s.session_id,
                             workspace_path: ws_path,
                             harness_id: s.harness_id,
                             title: s.title,
-                            generation: fallback_gen,
-                            is_running: false,
-                            pending_approvals: 0,
+                            generation: live.map_or(fallback_gen, |l| l.generation),
+                            is_running: live.is_some_and(|l| l.is_running),
+                            pending_approvals: live.map_or(0, |l| l.pending_approvals),
+                            queued_inputs: live.map_or(0, |l| l.queued_inputs),
                         }
                     })
                     .collect();
@@ -320,4 +620,25 @@ impl ControlPlaneApp {
     pub async fn shutdown_sessions(&self) {
         self.session_hub.shutdown_all().await;
     }
+}
+
+fn unauthorized_outcome(msg: &str) -> CommandOutcome {
+    CommandOutcome::Err {
+        category: ContractErrorCategory::Unauthorized,
+        message: msg.to_owned(),
+    }
+}
+
+fn err_outcome(category: ContractErrorCategory, msg: &str) -> CommandOutcome {
+    CommandOutcome::Err {
+        category,
+        message: msg.to_owned(),
+    }
+}
+
+fn current_unix_ms() -> i64 {
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
 }

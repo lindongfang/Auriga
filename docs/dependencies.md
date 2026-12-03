@@ -20,7 +20,7 @@
 | 依赖 | 允许依赖的模块 | 许可证 | 选型定位与强制特性约束 |
 |---|---|---|---|
 | `serde` | `auriga-contract`（及需序列化的后端模块） | MIT OR Apache-2.0 | 关闭默认特性，显式启用 `derive`、`std`；定义跨端唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`），反序列化边界强制执行安全整数与不变量校验。 |
-| `serde_json` | `auriga-contract`、`auriga-harness-driver`、`auriga-transcript`、`auriga-host` 及 JSON-RPC / 传输适配模块 | MIT OR Apache-2.0 | 显式启用 `std` 与 `raw_value` 特性；承载 `auriga-contract` 帧同步编解码、`auriga-harness-driver` `Box<RawValue>` 扩展保真与大数词法保真、`auriga-transcript` 时间线增量载荷及依赖方向门禁测试。 |
+| `serde_json` | `auriga-contract`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-transcript`、`auriga-host` 及 JSON-RPC / 传输适配模块 | MIT OR Apache-2.0 | 显式启用 `std` 与 `raw_value` 特性；承载 `auriga-contract` 帧同步编解码、`auriga-control-plane` 幂等载荷序列化与指纹编解码、`auriga-harness-driver` `Box<RawValue>` 扩展保真与大数词法保真、`auriga-transcript` 时间线增量载荷及依赖方向门禁测试。 |
 | `ts-rs` | `auriga-contract`（仅 `dev-dependencies`） | MIT | 仅启用 `serde-compat`，以 `cfg_attr(test, ...)` 挂载派生宏，在 `cargo test` 时生成并逐字校验 [contract.ts](../clients/packages/contract-client/src/generated/contract.ts) 防漂移（选用稳定版 `ts-rs` 而非预发布态 `specta` 2.x，且零产品构建依赖）。 |
 | `schemars`（按需） | `auriga-contract`（仅导出工具或 `dev-dependencies`） | MIT | 面向外部独立客户端项目导出标准 JSON Schema 时按需引入，不进入宿主核心运行路径。 |
 
@@ -30,7 +30,7 @@
 |---|---|---|---|
 | `tokio`、`tokio-util` | `auriga-host`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-remote-gateway` | MIT | 多线程异步运行时（与 Tauri v2 共用）及结构化任务树取消令牌（`CancellationToken` / `JoinSet`）；`auriga-contract` 与 `auriga-platform` 纯同步原语保持零异步运行时耦合。 |
 | `rusqlite` | 存储适配层（`auriga-transcript`、`auriga-host` 控制面存储实现） | MIT | **强制启用 `bundled` 与 `backup` 特性静态编译内置 SQLite**，确保 Windows、macOS、Linux 三平台的 WAL 并发、迁移前 `rusqlite::backup::Backup` 在线备份、`incremental_vacuum` 与 JSON/FTS 行为完全一致，不依赖系统动态库。 |
-| RustCrypto（`p256`、`sha2`、`hkdf`、`chacha20poly1305` / HPKE、`zeroize`） | `auriga-platform`、`auriga-transcript`、`auriga-host`、`auriga-remote-gateway` 认证、校验和与加密适配层 | Apache-2.0 OR MIT | `auriga-transcript` 计算 `Blob` 内容 `SHA-256` 完整性校验和；P-256 设备签名核验、RFC 9180 HPKE 推送摘要端到端加密及密钥内存清零。 |
+| RustCrypto（`p256`、`sha2`、`hkdf`、`chacha20poly1305` / HPKE、`zeroize`） | `auriga-platform`、`auriga-transcript`、`auriga-control-plane`、`auriga-host`、`auriga-remote-gateway` 认证、校验和与加密适配层 | Apache-2.0 OR MIT | `auriga-transcript` 计算 `Blob` 内容 `SHA-256` 完整性校验和；`auriga-control-plane` 计算命令幂等指纹 `SHA-256` 摘要；P-256 设备签名核验、RFC 9180 HPKE 推送摘要端到端加密及密钥内存清零。 |
 | `rustls`、`rcgen` | `auriga-remote-gateway`、`auriga-host`（远程客户端传输） | Apache-2.0 OR ISC OR MIT | 纯 Rust TLS 1.3 协议栈（**显式启用 `ring` provider**）与节点自签名 TLS 凭证生成（配合 SPKI 公钥指纹固定）。 |
 | `tracing`、`tracing-subscriber` | 后端运行时各模块（日志初始化集中于 `auriga-host`） | MIT | 结构化诊断日志与纯标准库文件轮转（`tracing-subscriber` `>= 0.3.22` 且关闭默认特性，仅启用 `std` 与 `fmt`，严禁开启 `env-filter` 与 `ansi` 以规避 `RUSTSEC-2025-0055`、`regex-automata` 多版本冲突与遗留 Win32 绑定）；敏感字段必须经专用脱敏包装类型输出。 |
 | `windows-sys` 及 Unix 系统接口库（`libc`） | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 封装命名管道、UDS 对端凭据、文件独占锁、DPAPI / 密钥环与受管进程组原语（`windows-sys` 仅开启所需最小特性集）。 |

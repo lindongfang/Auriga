@@ -19,8 +19,9 @@ pub use blob::validate_blob_id;
 pub use error::TranscriptError;
 pub use schema::CURRENT_TRANSCRIPT_SCHEMA_VERSION;
 pub use store::{
-    StoredBlobMeta, StoredTimelineItem, TranscriptDeltaEntry, TranscriptRecoverySnapshot,
-    TranscriptStore, TranscriptStoreConfig, TranscriptWatermark, TurnPage, WriteAcceptance,
+    DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, StoredBlobMeta, StoredTimelineItem, TranscriptDeltaEntry,
+    TranscriptRecoverySnapshot, TranscriptStore, TranscriptStoreConfig, TranscriptWatermark,
+    TurnPage, WriteAcceptance,
 };
 
 /// 默认单页轮次数量。

@@ -76,15 +76,16 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptE
              );
 
              CREATE TABLE IF NOT EXISTS transcript_events (
-               root_session_id TEXT NOT NULL,
-               generation      TEXT NOT NULL,
-               anchor_seq      INTEGER NOT NULL,
-               event_seq       INTEGER NOT NULL,
-               turn_index      INTEGER NOT NULL,
-               item_kind       TEXT NOT NULL,
-               merge_mode      TEXT NOT NULL,
-               is_complete     INTEGER NOT NULL DEFAULT 0,
-               payload_json    TEXT NOT NULL,
+               root_session_id    TEXT NOT NULL,
+               generation         TEXT NOT NULL,
+               anchor_seq         INTEGER NOT NULL,
+               event_seq          INTEGER NOT NULL,
+               turn_index         INTEGER NOT NULL,
+               item_kind          TEXT NOT NULL,
+               merge_mode         TEXT NOT NULL,
+               is_complete        INTEGER NOT NULL DEFAULT 0,
+               payload_json       TEXT NOT NULL,
+               approval_card_json TEXT,
                PRIMARY KEY (root_session_id, generation, anchor_seq)
              );
 
@@ -107,7 +108,8 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptE
                sha256_hex      TEXT NOT NULL,
                is_ephemeral    INTEGER NOT NULL DEFAULT 0,
                expires_at_ms   INTEGER,
-               created_at_ms   INTEGER NOT NULL
+               created_at_ms   INTEGER NOT NULL,
+               owner_client_id TEXT
              );
 
              CREATE INDEX IF NOT EXISTS idx_blobs_session
@@ -116,13 +118,63 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptE
              CREATE INDEX IF NOT EXISTS idx_blobs_ephemeral_expiry
                ON blobs (is_ephemeral, expires_at_ms);
 
+             CREATE INDEX IF NOT EXISTS idx_blobs_owner
+               ON blobs (owner_client_id, is_ephemeral);
+
              PRAGMA user_version = 1;",
         )
         .map_err(|err| TranscriptError::sqlite("创建 transcript 核心表结构", err))?;
         tx.commit()
             .map_err(|err| TranscriptError::sqlite("提交建表事务", err))?;
+    } else {
+        // 兼容已存在的预发布测试库：检查并补齐 M2-1 新增列及索引。
+        ensure_column_exists(conn, "blobs", "owner_client_id", "TEXT")?;
+        ensure_column_exists(conn, "transcript_events", "approval_card_json", "TEXT")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_blobs_owner
+               ON blobs (owner_client_id, is_ephemeral);",
+        )
+        .map_err(|err| TranscriptError::sqlite("补齐 blobs 归属索引", err))?;
     }
 
+    Ok(())
+}
+
+/// 通过 `PRAGMA table_info` 检查指定表是否已包含某列，缺失时安全执行 `ALTER TABLE ADD COLUMN`。
+fn ensure_column_exists(
+    conn: &Connection,
+    table_name: &'static str,
+    column_name: &'static str,
+    column_def: &'static str,
+) -> Result<(), TranscriptError> {
+    let pragma_sql = format!("PRAGMA table_info({table_name});");
+    let mut stmt = conn
+        .prepare(&pragma_sql)
+        .map_err(|err| TranscriptError::sqlite("查询表结构列信息", err))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|err| TranscriptError::sqlite("遍历表结构列信息", err))?;
+    let mut found = false;
+    while let Some(row) = rows
+        .next()
+        .map_err(|err| TranscriptError::sqlite("读取表结构列名", err))?
+    {
+        let name: String = row
+            .get(1)
+            .map_err(|err| TranscriptError::sqlite("解析表结构列名", err))?;
+        if name == column_name {
+            found = true;
+            break;
+        }
+    }
+    drop(rows);
+    drop(stmt);
+
+    if !found {
+        let alter_sql = format!("ALTER TABLE {table_name} ADD COLUMN {column_name} {column_def};");
+        conn.execute_batch(&alter_sql)
+            .map_err(|err| TranscriptError::sqlite("补齐表缺失列", err))?;
+    }
     Ok(())
 }
 

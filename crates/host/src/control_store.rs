@@ -16,13 +16,48 @@ use std::time::{Duration, SystemTime};
 
 use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::control_store::{
-    ControlStore, ControlStoreError, SessionRecord, StoreReadiness, WorkspaceRecord,
-    validate_session_record, validate_workspace_record,
+    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
+    ControlStoreError, PersistentIdempotencyEntry, PersistentIdempotencyLookup, SessionRecord,
+    StoreReadiness, WorkspaceRecord, validate_approval_audit_record,
+    validate_persistent_idempotency_entry, validate_session_record, validate_workspace_record,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 2;
+
+/// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
+const MIGRATION_V1_TO_V2_SQL: &str = "
+CREATE TABLE IF NOT EXISTS command_idempotency (
+  client_id     TEXT NOT NULL,
+  request_id    TEXT NOT NULL,
+  fingerprint   TEXT NOT NULL,
+  outcome_json  TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (client_id, request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_command_idempotency_client_time
+  ON command_idempotency (client_id, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS approval_audit (
+  audit_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id         TEXT NOT NULL,
+  approval_id        TEXT NOT NULL,
+  decision           TEXT NOT NULL,
+  selected_option_id TEXT,
+  source_channel     TEXT NOT NULL,
+  source_actor       TEXT NOT NULL,
+  decided_at_ms      INTEGER NOT NULL,
+  UNIQUE (session_id, approval_id)
+);
+";
+
+/// 默认内置只前进迁移脚本表（`v1 -> v2`）。
+pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[MigrationStep {
+    target_version: 2,
+    sql: MIGRATION_V1_TO_V2_SQL,
+}];
 
 static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -149,6 +184,28 @@ enum ControlDbRequest {
         updated_at_ms: i64,
         reply: mpsc::SyncSender<Result<SessionRecord, ControlStoreError>>,
     },
+    CheckPersistentIdempotency {
+        client_id: String,
+        request_id: String,
+        fingerprint: String,
+        now_ms: i64,
+        window_ms: i64,
+        reply: mpsc::SyncSender<Result<PersistentIdempotencyLookup, ControlStoreError>>,
+    },
+    RecordPersistentIdempotency {
+        entry: PersistentIdempotencyEntry,
+        max_per_client: usize,
+        prune_before_ms: i64,
+        reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
+    },
+    RecordApprovalAudit {
+        record: ApprovalAuditRecord,
+        reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
+    },
+    ListApprovalAudits {
+        session_id: String,
+        reply: mpsc::SyncSender<Result<Vec<ApprovalAuditRecord>, ControlStoreError>>,
+    },
     Shutdown {
         reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
     },
@@ -163,16 +220,21 @@ pub struct SqliteControlStore {
 }
 
 impl SqliteControlStore {
-    /// 以默认版本（v1）打开或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v2`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
-    /// 当文件版本高于当前支持版本、被其他进程持有独占锁或初始化失败时返回 [`ControlStoreInitError`]。
+    /// 当文件版本高于当前支持版本、被其他进程持有独占锁或初始化/迁移失败时返回 [`ControlStoreInitError`]。
     pub fn open(
         db_path: impl AsRef<Path>,
         config: ControlStoreConfig,
     ) -> Result<Self, ControlStoreInitError> {
-        Self::open_with_migrations(db_path, config, CURRENT_CONTROL_SCHEMA_VERSION, &[])
+        Self::open_with_migrations(
+            db_path,
+            config,
+            CURRENT_CONTROL_SCHEMA_VERSION,
+            DEFAULT_MIGRATIONS,
+        )
     }
 
     /// 使用受控迁移步骤表打开并按需在线备份后升级 `control.db`。
@@ -404,6 +466,73 @@ impl ControlStore for SqliteControlStore {
             reply,
         })
     }
+
+    fn check_persistent_idempotency(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        fingerprint: &str,
+        now_ms: i64,
+        window_ms: i64,
+    ) -> Result<PersistentIdempotencyLookup, ControlStoreError> {
+        if client_id.trim().is_empty()
+            || request_id.trim().is_empty()
+            || fingerprint.trim().is_empty()
+        {
+            return Err(ControlStoreError::InvalidInput(
+                "client_id / request_id / fingerprint 不能为空".to_owned(),
+            ));
+        }
+        if window_ms <= 0 {
+            return Err(ControlStoreError::InvalidInput(
+                "window_ms 必须大于 0".to_owned(),
+            ));
+        }
+        let client_id = client_id.to_owned();
+        let request_id = request_id.to_owned();
+        let fingerprint = fingerprint.to_owned();
+        self.send_req(|reply| ControlDbRequest::CheckPersistentIdempotency {
+            client_id,
+            request_id,
+            fingerprint,
+            now_ms,
+            window_ms,
+            reply,
+        })
+    }
+
+    fn record_persistent_idempotency(
+        &self,
+        entry: PersistentIdempotencyEntry,
+        max_per_client: usize,
+        prune_before_ms: i64,
+    ) -> Result<(), ControlStoreError> {
+        validate_persistent_idempotency_entry(&entry)?;
+        self.send_req(|reply| ControlDbRequest::RecordPersistentIdempotency {
+            entry,
+            max_per_client,
+            prune_before_ms,
+            reply,
+        })
+    }
+
+    fn record_approval_audit(&self, record: ApprovalAuditRecord) -> Result<(), ControlStoreError> {
+        validate_approval_audit_record(&record)?;
+        self.send_req(|reply| ControlDbRequest::RecordApprovalAudit { record, reply })
+    }
+
+    fn list_approval_audits(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        let session_id = session_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::ListApprovalAudits { session_id, reply })
+    }
 }
 
 fn check_newer_schema_read_only(
@@ -499,7 +628,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v1_schema(&mut conn)?;
+        init_v2_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -514,7 +643,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v1_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v2_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -538,7 +667,31 @@ fn init_v1_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
          CREATE INDEX IF NOT EXISTS idx_sessions_workspace
            ON sessions (workspace_id, updated_at_ms DESC);
 
-         PRAGMA user_version = 1;",
+         CREATE TABLE IF NOT EXISTS command_idempotency (
+           client_id     TEXT NOT NULL,
+           request_id    TEXT NOT NULL,
+           fingerprint   TEXT NOT NULL,
+           outcome_json  TEXT NOT NULL,
+           created_at_ms INTEGER NOT NULL,
+           PRIMARY KEY (client_id, request_id)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_command_idempotency_client_time
+           ON command_idempotency (client_id, created_at_ms DESC);
+
+         CREATE TABLE IF NOT EXISTS approval_audit (
+           audit_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+           session_id         TEXT NOT NULL,
+           approval_id        TEXT NOT NULL,
+           decision           TEXT NOT NULL,
+           selected_option_id TEXT,
+           source_channel     TEXT NOT NULL,
+           source_actor       TEXT NOT NULL,
+           decided_at_ms      INTEGER NOT NULL,
+           UNIQUE (session_id, approval_id)
+         );
+
+         PRAGMA user_version = 2;",
     )
     .map_err(|err| map_open_error(&err))?;
     tx.commit().map_err(|err| map_open_error(&err))?;
@@ -745,7 +898,51 @@ fn handle_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
             let _ = reply.send(Ok(()));
             true
         }
+        other => handle_m2_db_request(conn, other),
     }
+}
+
+fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
+    match req {
+        ControlDbRequest::CheckPersistentIdempotency {
+            client_id,
+            request_id,
+            fingerprint,
+            now_ms,
+            window_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_check_persistent_idempotency(
+                conn,
+                &client_id,
+                &request_id,
+                &fingerprint,
+                now_ms,
+                window_ms,
+            ));
+        }
+        ControlDbRequest::RecordPersistentIdempotency {
+            entry,
+            max_per_client,
+            prune_before_ms,
+            reply,
+        } => {
+            let _ = reply.send(exec_record_persistent_idempotency(
+                conn,
+                &entry,
+                max_per_client,
+                prune_before_ms,
+            ));
+        }
+        ControlDbRequest::RecordApprovalAudit { record, reply } => {
+            let _ = reply.send(exec_record_approval_audit(conn, &record));
+        }
+        ControlDbRequest::ListApprovalAudits { session_id, reply } => {
+            let _ = reply.send(exec_list_approval_audits(conn, &session_id));
+        }
+        _ => {}
+    }
+    false
 }
 
 fn exec_readiness(conn: &Connection) -> Result<StoreReadiness, ControlStoreError> {
@@ -1015,6 +1212,220 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         archived: archived_int != 0,
         created_at_ms: row.get(6)?,
         updated_at_ms: row.get(7)?,
+    })
+}
+
+fn exec_check_persistent_idempotency(
+    conn: &mut Connection,
+    client_id: &str,
+    request_id: &str,
+    fingerprint: &str,
+    now_ms: i64,
+    window_ms: i64,
+) -> Result<PersistentIdempotencyLookup, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let existing: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT fingerprint, outcome_json, created_at_ms
+             FROM command_idempotency
+             WHERE client_id = ?1 AND request_id = ?2",
+            params![client_id, request_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+
+    let Some((existing_fp, outcome_json, created_at_ms)) = existing else {
+        return Ok(PersistentIdempotencyLookup::Fresh);
+    };
+
+    if now_ms.saturating_sub(created_at_ms) >= window_ms {
+        tx.execute(
+            "DELETE FROM command_idempotency WHERE client_id = ?1 AND request_id = ?2",
+            params![client_id, request_id],
+        )
+        .map_err(|e| map_unavailable(&e))?;
+        tx.commit().map_err(|e| map_unavailable(&e))?;
+        return Ok(PersistentIdempotencyLookup::Fresh);
+    }
+
+    if existing_fp == fingerprint {
+        Ok(PersistentIdempotencyLookup::Replay(outcome_json))
+    } else {
+        Ok(PersistentIdempotencyLookup::Conflict)
+    }
+}
+
+fn exec_record_persistent_idempotency(
+    conn: &mut Connection,
+    entry: &PersistentIdempotencyEntry,
+    max_per_client: usize,
+    prune_before_ms: i64,
+) -> Result<(), ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+
+    // 1. 按时间窗口清理过期记录（保留 strictly greater than prune_before_ms）。
+    tx.execute(
+        "DELETE FROM command_idempotency WHERE created_at_ms <= ?1",
+        params![prune_before_ms],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+
+    // 2. 若窗口内仍存在同键记录，同指纹幂等覆盖，异指纹拒绝冲突。
+    let existing_fp: Option<String> = tx
+        .query_row(
+            "SELECT fingerprint
+             FROM command_idempotency
+             WHERE client_id = ?1 AND request_id = ?2",
+            params![entry.client_id, entry.request_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+    if let Some(fp) = existing_fp
+        && fp != entry.fingerprint
+    {
+        return Err(ControlStoreError::AlreadyExists(format!(
+            "client_id={} request_id={} 指纹冲突",
+            entry.client_id, entry.request_id
+        )));
+    }
+
+    tx.execute(
+        "INSERT INTO command_idempotency (
+           client_id, request_id, fingerprint, outcome_json, created_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(client_id, request_id) DO UPDATE SET
+           fingerprint = excluded.fingerprint,
+           outcome_json = excluded.outcome_json,
+           created_at_ms = excluded.created_at_ms",
+        params![
+            entry.client_id,
+            entry.request_id,
+            entry.fingerprint,
+            entry.outcome_json,
+            entry.created_at_ms,
+        ],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+
+    // 3. 按单客户端条数上限淘汰最旧条目（与内存端 created_at_ms ASC, request_id ASC 淘汰序严格一致）。
+    let cap = i64::try_from(max_per_client.max(1)).unwrap_or(i64::MAX);
+    tx.execute(
+        "DELETE FROM command_idempotency
+         WHERE client_id = ?1
+           AND request_id IN (
+             SELECT request_id
+             FROM command_idempotency
+             WHERE client_id = ?1
+             ORDER BY created_at_ms DESC, request_id DESC
+             LIMIT -1 OFFSET ?2
+           )",
+        params![entry.client_id, cap],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(())
+}
+
+fn exec_record_approval_audit(
+    conn: &mut Connection,
+    record: &ApprovalAuditRecord,
+) -> Result<(), ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let dup: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM approval_audit WHERE session_id = ?1 AND approval_id = ?2",
+            params![record.session_id, record.approval_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+    if dup.is_some() {
+        return Err(ControlStoreError::AlreadyExists(format!(
+            "session_id={} approval_id={} 审计记录已存在",
+            record.session_id, record.approval_id
+        )));
+    }
+
+    let insert_res = tx.execute(
+        "INSERT INTO approval_audit (
+           session_id, approval_id, decision, selected_option_id,
+           source_channel, source_actor, decided_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            record.session_id,
+            record.approval_id,
+            record.decision.as_str(),
+            record.selected_option_id,
+            record.source_channel.as_str(),
+            record.source_actor,
+            record.decided_at_ms,
+        ],
+    );
+    match insert_res {
+        Ok(_) => {}
+        Err(rusqlite::Error::SqliteFailure(inner, _))
+            if inner.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            return Err(ControlStoreError::AlreadyExists(format!(
+                "session_id={} approval_id={} 审计记录已存在",
+                record.session_id, record.approval_id
+            )));
+        }
+        Err(err) => return Err(map_unavailable(&err)),
+    }
+
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(())
+}
+
+fn exec_list_approval_audits(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT session_id, approval_id, decision, selected_option_id,
+                    source_channel, source_actor, decided_at_ms
+             FROM approval_audit
+             WHERE session_id = ?1
+             ORDER BY decided_at_ms ASC, audit_id ASC",
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    let rows = stmt
+        .query_map(params![session_id], map_approval_audit_row)
+        .map_err(|e| map_unavailable(&e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_unavailable(&e))
+}
+
+fn map_approval_audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalAuditRecord> {
+    let decision_raw: String = row.get(2)?;
+    let channel_raw: String = row.get(4)?;
+    let decision = ApprovalAuditDecision::parse(&decision_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Text,
+            format!("未知 approval_audit decision: {decision_raw}").into(),
+        )
+    })?;
+    let source_channel = ApprovalSourceChannel::parse(&channel_raw).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            4,
+            rusqlite::types::Type::Text,
+            format!("未知 approval_audit source_channel: {channel_raw}").into(),
+        )
+    })?;
+    Ok(ApprovalAuditRecord {
+        session_id: row.get(0)?,
+        approval_id: row.get(1)?,
+        decision,
+        selected_option_id: row.get(3)?,
+        source_channel,
+        source_actor: row.get(5)?,
+        decided_at_ms: row.get(6)?,
     })
 }
 

@@ -5,11 +5,15 @@
  */
 
 import type {
+  ApprovalCardPayload,
+  ApprovalDecidedResult,
   EmptyCommandAck,
   HostStatusSnapshot,
+  PermissionOptionWire,
   SessionCreatedResult,
   SessionSummary,
   SessionTransportPort,
+  TimelineDelta,
 } from "@auriga/contract-client";
 
 export async function verifyStrongCommandAndWatchTypes(
@@ -25,8 +29,37 @@ export async function verifyStrongCommandAndWatchTypes(
   const canceled: EmptyCommandAck = await port.sendCommand("req-cancel", "session_cancel", {
     sessionId: created.sessionId,
   });
+  const decided: ApprovalDecidedResult = await port.sendCommand("req-decide", "approval_decide", {
+    sessionId: created.sessionId,
+    approvalId: "appr-1",
+    decision: {
+      outcome: "selected",
+      optionId: "allow_once",
+    },
+  });
+  const decidedCancelled: ApprovalDecidedResult = await port.sendCommand(
+    "req-decide-cancel",
+    "approval_decide",
+    {
+      sessionId: created.sessionId,
+      approvalId: "appr-2",
+      decision: {
+        outcome: "cancelled",
+      },
+    },
+  );
+  const blobReleased: EmptyCommandAck = await port.sendCommand(
+    "req-blob-release",
+    "blob_lease_release",
+    {
+      blobId: "deadbeef0123456789abcdef",
+    },
+  );
   void hostStatus;
   void canceled;
+  void decided;
+  void decidedCancelled;
+  void blobReleased;
 
   // 正向匹配：subscribeWatch 按 KnownWatchTopic 推导对应 WatchState 快照类型。
   const stopHostWatch = port.subscribeWatch("host_status", (frame) => {
@@ -37,10 +70,20 @@ export async function verifyStrongCommandAndWatchTypes(
   });
   const stopSessionsWatch = port.subscribeWatch("sessions_summary", (frame) => {
     const items: ReadonlyArray<SessionSummary> = frame.state;
-    void items;
+    const queued: number | undefined = items[0]?.queuedInputs;
+    void queued;
+  });
+  const stopTimeline = port.subscribeStream<TimelineDelta>(created.sessionId, {
+    onFrame: (frame) => {
+      const card: ApprovalCardPayload | null | undefined = frame.delta.approvalCard;
+      const options: ReadonlyArray<PermissionOptionWire> | undefined = card?.options;
+      const rawOptionId: string | undefined = options?.[0]?.optionIdRawJson;
+      void rawOptionId;
+    },
   });
   stopHostWatch();
   stopSessionsWatch();
+  stopTimeline();
 
   // 负向断言 1：sendCommand 不匹配参数载荷必须在编译期报错。
   // @ts-expect-error session_prompt 不能接收 host_status 的空参数载荷
@@ -61,4 +104,19 @@ export async function verifyStrongCommandAndWatchTypes(
     const wrongState: Array<SessionSummary> = frame.state;
     void wrongState;
   });
+
+  // 负向断言 5：approval_decide 的 selected 裁决缺少 optionId 或 blob_lease_release 返回类型误配必须在编译期报错。
+  await port.sendCommand("req-bad-decide", "approval_decide", {
+    sessionId: created.sessionId,
+    approvalId: "appr-bad",
+    // @ts-expect-error outcome 为 "selected" 时必须提供 optionId
+    decision: { outcome: "selected" },
+  });
+  // @ts-expect-error blob_lease_release 响应为 EmptyCommandAck，不能赋值给 ApprovalDecidedResult
+  const wrongLeaseRes: ApprovalDecidedResult = await port.sendCommand(
+    "req-bad-lease-res",
+    "blob_lease_release",
+    { blobId: "deadbeef0123456789abcdef" },
+  );
+  void wrongLeaseRes;
 }

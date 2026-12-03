@@ -1,0 +1,141 @@
+//! 宿主展示快照库临时 `Blob` 租约旁路适配器（实现控制面 `ports::blob::BlobLeasePort`）。
+//!
+//! 隔离 `auriga-control-plane` 与 `auriga-transcript` 的依赖边界：
+//! 控制面仅通过 `BlobLeasePort` 发起暂存、原子认领转正与清理操作，
+//! 宿主侧将 `TranscriptStore` 的结构化存储错误统一映射为稳定协议错误分类。
+
+use std::fmt;
+use std::sync::Arc;
+
+use auriga_contract::ContractErrorCategory;
+use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
+use auriga_transcript::{StoredBlobMeta, TranscriptError, TranscriptStore};
+
+/// 将 [`TranscriptStore`] 适配为控制面 [`BlobLeasePort`] 的宿主桥接实现。
+#[derive(Clone)]
+pub struct HostBlobLeaseAdapter {
+    store: Option<Arc<TranscriptStore>>,
+}
+
+impl fmt::Debug for HostBlobLeaseAdapter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostBlobLeaseAdapter")
+            .field("available", &self.store.is_some())
+            .finish()
+    }
+}
+
+impl HostBlobLeaseAdapter {
+    /// 基于已打开的 [`TranscriptStore`] 构造临时 `Blob` 租约适配器。
+    #[must_use]
+    pub const fn new(store: Arc<TranscriptStore>) -> Self {
+        Self { store: Some(store) }
+    }
+
+    /// 构造降级不可用适配器（当 `transcript.db` 启动期损坏不可用时使用）。
+    #[must_use]
+    pub const fn unavailable() -> Self {
+        Self { store: None }
+    }
+}
+
+impl BlobLeasePort for HostBlobLeaseAdapter {
+    fn stage_ephemeral_blob(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+        expires_at_ms: i64,
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        let Some(store) = &self.store else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        store
+            .stage_ephemeral_blob(blob_id, owner_client_id, media_type, bytes, expires_at_ms)
+            .map(map_blob_meta)
+            .map_err(|err| map_transcript_error(&err))
+    }
+
+    fn claim_for_session(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        let Some(store) = &self.store else {
+            return if blob_ids.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(ContractErrorCategory::InternalUnavailable)
+            };
+        };
+        store
+            .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
+            .map(|items| items.into_iter().map(map_blob_meta).collect())
+            .map_err(|err| map_transcript_error(&err))
+    }
+
+    fn release_ephemeral(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        let Some(store) = &self.store else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        store
+            .release_ephemeral(blob_id, owner_client_id)
+            .map_err(|err| map_transcript_error(&err))
+    }
+
+    fn release_owner_leases(&self, owner_client_id: &str) -> Result<usize, ContractErrorCategory> {
+        let Some(store) = &self.store else {
+            return Ok(0);
+        };
+        store
+            .release_owner_leases(owner_client_id)
+            .map_err(|err| map_transcript_error(&err))
+    }
+
+    fn purge_expired(&self, now_ms: i64) -> Result<usize, ContractErrorCategory> {
+        let Some(store) = &self.store else {
+            return Ok(0);
+        };
+        store
+            .purge_expired_ephemeral_blobs(now_ms)
+            .map_err(|err| map_transcript_error(&err))
+    }
+}
+
+fn map_blob_meta(meta: StoredBlobMeta) -> StagedBlobInfo {
+    StagedBlobInfo {
+        blob_id: meta.blob_id,
+        owner_client_id: meta.owner_client_id.unwrap_or_default(),
+        media_type: meta.media_type,
+        byte_len: meta.byte_len,
+        sha256_hex: meta.sha256_hex,
+        is_ephemeral: meta.is_ephemeral,
+        expires_at_ms: meta.expires_at_ms,
+        root_session_id: meta.root_session_id,
+    }
+}
+
+const fn map_transcript_error(err: &TranscriptError) -> ContractErrorCategory {
+    match err {
+        TranscriptError::InvalidBlobId
+        | TranscriptError::BlobNotFound
+        | TranscriptError::PayloadTooLarge { .. }
+        | TranscriptError::BlobConflict { .. }
+        | TranscriptError::BlobLeaseError { .. }
+        | TranscriptError::InvalidArgument { .. } => ContractErrorCategory::InvalidRequest,
+        TranscriptError::IncompatibleNewerSchema { .. }
+        | TranscriptError::CorruptDatabase { .. }
+        | TranscriptError::BlobIntegrityFailed
+        | TranscriptError::StoreClosed
+        | TranscriptError::Sqlite { .. }
+        | TranscriptError::Io { .. }
+        | TranscriptError::Platform { .. } => ContractErrorCategory::InternalUnavailable,
+    }
+}

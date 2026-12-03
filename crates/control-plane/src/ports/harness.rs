@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use auriga_contract::{ContractErrorCategory, DeltaMergeMode, TimelineItemKind};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// 对象安全的装箱异步返回类型（避免额外引入第三方宏依赖）。
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -32,8 +32,50 @@ pub struct HarnessLaunchSpec {
     pub workspace_path: String,
 }
 
-/// 下行 Harness 向控制面 `SessionActor` 回传的领域中性会话事件。
+/// 领域中性的下行权限审批候选项（完整保留 ACP 原始 `optionId` 词法与原始 JSON）。
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HarnessPermissionOption {
+    /// 规范选项标识（供界面展示与匹配；字符串取解引用原串，非字符串取原始 JSON 字面量）。
+    pub option_id: String,
+    /// ACP 原始 `optionId` 字段的精确 JSON 字面量文本。
+    pub option_id_raw_json: String,
+    /// 可选展示标签。
+    pub label: Option<String>,
+    /// 可选选项类型提示。
+    pub kind: Option<String>,
+    /// 完整原始 `PermissionOption` JSON 文本。
+    pub raw_json: String,
+}
+
+/// 控制面向下行 Harness 回送的权限审批最终裁决。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HarnessPermissionDecision {
+    /// 选中特定候选项，原样回传精确 `option_id_raw_json`。
+    Selected {
+        /// 原始 `optionId` JSON 字面量文本。
+        option_id_raw_json: String,
+    },
+    /// 会话取消、断开或停机导致的失败关闭取消裁决。
+    Cancelled,
+}
+
+/// 下行 Harness 发起的反向权限审批请求（附带一次性回复通道）。
+#[derive(Debug)]
+pub struct HarnessPermissionRequest {
+    /// 宿主生成的唯一权限审批标识。
+    pub approval_id: String,
+    /// 关联工具调用标识。
+    pub tool_call_id: String,
+    /// 脱敏工具名称或操作摘要（不含未脱敏参数正文）。
+    pub tool_name: String,
+    /// 原始候选权限选项列表。
+    pub options: Vec<HarnessPermissionOption>,
+    /// 一次性审批结果回传通道。
+    pub responder: oneshot::Sender<HarnessPermissionDecision>,
+}
+
+/// 下行 Harness 向控制面 `SessionActor` 回传的领域中性会话事件。
+#[derive(Debug)]
 pub enum HarnessStreamEvent {
     /// 结构化时间线条目增量（按稳定条目键原位合并或新增）。
     Delta {
@@ -48,6 +90,8 @@ pub enum HarnessStreamEvent {
         /// 可选文本增量片段。
         text_delta: Option<String>,
     },
+    /// 下行 Harness 发起的反向权限审批请求。
+    PermissionRequested(HarnessPermissionRequest),
     /// 当前轮次运行正常或取消结束。
     TurnFinished {
         /// 结束原因描述（如 `"end_turn"` / `"cancelled"`）。
@@ -64,8 +108,12 @@ pub enum HarnessStreamEvent {
 
 /// 单个已建立的下行受管会话句柄。
 pub trait HarnessSessionHandle: Send + Sync {
-    /// 向当前下行会话投递用户输入提示词并启动一轮执行。
-    fn prompt(&self, text: &str) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;
+    /// 向当前下行会话投递用户输入提示词及已转正附件 `Blob` 标识列表并启动一轮执行。
+    fn prompt(
+        &self,
+        text: &str,
+        attachment_blob_ids: &[String],
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;
 
     /// 请求取消当前下行会话正在进行的执行。
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;

@@ -1,6 +1,6 @@
 //! 专用单写线程展示快照库（`transcript.db`）、时间窗合并落盘与轮次游标分页。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
@@ -9,18 +9,22 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use auriga_contract::{
-    DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    ApprovalCardPayload, DeltaMergeMode, TimelineDelta, TimelineEventStamp, TimelineGeneration,
+    TimelineItemKind,
 };
 use auriga_platform::paths::exclude_from_cloud_backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::TurnPageDirection;
 use crate::blob::{
-    read_blob_slice, remove_blob_file, remove_stale_orphan_tmps, validate_blob_id,
+    blob_file_path, read_blob_slice, remove_blob_file, remove_stale_orphan_tmps, validate_blob_id,
     write_blob_atomic,
 };
 use crate::error::TranscriptError;
 use crate::schema::{check_newer_schema_read_only, initialize_schema, map_open_or_corrupt};
+
+/// 上行临时 `Blob` 默认单附件字节硬上限（`16 MiB`）。
+pub const DEFAULT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
 
 /// 展示快照库运行配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +37,8 @@ pub struct TranscriptStoreConfig {
     pub max_batch_size: usize,
     /// 孤儿 `.tmp-*` 临时文件清理安全宽限时长（默认 `60 s`）。
     pub orphan_tmp_grace: Duration,
+    /// 上行临时 `Blob` 单附件字节硬上限（默认 `16 MiB`）。
+    pub max_ephemeral_blob_bytes: usize,
 }
 
 impl Default for TranscriptStoreConfig {
@@ -42,6 +48,7 @@ impl Default for TranscriptStoreConfig {
             flush_window: Duration::from_millis(50),
             max_batch_size: 64,
             orphan_tmp_grace: Duration::from_secs(60),
+            max_ephemeral_blob_bytes: DEFAULT_MAX_EPHEMERAL_BLOB_BYTES,
         }
     }
 }
@@ -111,6 +118,8 @@ pub struct StoredTimelineItem {
     pub is_complete: bool,
     /// 合并后的完整文本内容。
     pub text: String,
+    /// 可选严格权限审批卡片载荷（当条目为 `ApprovalCard` 时保留并还原）。
+    pub approval_card: Option<ApprovalCardPayload>,
 }
 
 /// 轮次分页查询结果。
@@ -139,6 +148,8 @@ pub struct StoredBlobMeta {
     pub is_ephemeral: bool,
     /// 过期时间戳（Unix 毫秒）。
     pub expires_at_ms: Option<i64>,
+    /// 暂存该附件的权威客户端标识（历史持久写入可为 `None`）。
+    pub owner_client_id: Option<String>,
 }
 
 /// 按 `(root_session_id, generation)` 记录内存态不可逆 `has_write_gap`。
@@ -162,6 +173,30 @@ enum WriteCmd {
         expires_at_ms: Option<i64>,
         reply: mpsc::SyncSender<Result<StoredBlobMeta, TranscriptError>>,
     },
+    StageEphemeralBlob {
+        blob_id: String,
+        owner_client_id: String,
+        media_type: String,
+        bytes: Vec<u8>,
+        expires_at_ms: i64,
+        reply: mpsc::SyncSender<Result<StoredBlobMeta, TranscriptError>>,
+    },
+    ClaimForSession {
+        blob_ids: Vec<String>,
+        root_session_id: String,
+        owner_client_id: String,
+        now_ms: i64,
+        reply: mpsc::SyncSender<Result<Vec<StoredBlobMeta>, TranscriptError>>,
+    },
+    ReleaseEphemeral {
+        blob_id: String,
+        owner_client_id: String,
+        reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+    ReleaseOwnerLeases {
+        owner_client_id: String,
+        reply: mpsc::SyncSender<Result<usize, TranscriptError>>,
+    },
     PurgeExpiredBlobs {
         now_ms: i64,
         reply: mpsc::SyncSender<Result<usize, TranscriptError>>,
@@ -180,6 +215,7 @@ pub struct TranscriptStore {
     db_path: PathBuf,
     blobs_dir: PathBuf,
     orphan_tmp_grace: Duration,
+    max_ephemeral_blob_bytes: usize,
     tx: Mutex<Option<SyncSender<WriteCmd>>>,
     writer_handle: Mutex<Option<JoinHandle<()>>>,
     /// `root_session_id -> generation_token_with_write_gap`（同一代际内永不重置回 false）。
@@ -250,6 +286,7 @@ impl TranscriptStore {
             db_path,
             blobs_dir,
             orphan_tmp_grace: config.orphan_tmp_grace,
+            max_ephemeral_blob_bytes: config.max_ephemeral_blob_bytes,
             tx: Mutex::new(Some(tx)),
             writer_handle: Mutex::new(Some(handle)),
             gap_sessions,
@@ -504,6 +541,144 @@ impl TranscriptStore {
         read_blob_slice(&self.blobs_dir, blob_id, offset, max_len)
     }
 
+    /// 原子暂存上行临时 `Blob`（落盘前执行标识格式、字节硬上限与防覆写冲突拦截）。
+    ///
+    /// # Errors
+    ///
+    /// - `blob_id` 非法时返回 [`TranscriptError::InvalidBlobId`]；
+    /// - 归属或媒体类型为空时返回 [`TranscriptError::InvalidArgument`]；
+    /// - 字节长度超出单附件硬上限时立即返回 [`TranscriptError::PayloadTooLarge`]；
+    /// - 目标 `blob_id` 已存在（含他人临时暂存或已转正持久态）时返回 [`TranscriptError::BlobConflict`]。
+    pub fn stage_ephemeral_blob(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+        expires_at_ms: i64,
+    ) -> Result<StoredBlobMeta, TranscriptError> {
+        validate_blob_id(blob_id)?;
+        if owner_client_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "owner_client_id 不能为空",
+            });
+        }
+        if media_type.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "media_type 不能为空",
+            });
+        }
+        if bytes.len() > self.max_ephemeral_blob_bytes {
+            return Err(TranscriptError::PayloadTooLarge {
+                byte_len: bytes.len(),
+                limit_bytes: self.max_ephemeral_blob_bytes,
+            });
+        }
+        let blob_id = blob_id.to_owned();
+        let owner_client_id = owner_client_id.to_owned();
+        let media_type = media_type.to_owned();
+        let bytes = bytes.to_vec();
+        self.send_sync_cmd(|reply| WriteCmd::StageEphemeralBlob {
+            blob_id,
+            owner_client_id,
+            media_type,
+            bytes,
+            expires_at_ms,
+            reply,
+        })
+    }
+
+    /// 在单写线程原子事务内校验并认领一组临时 `Blob` 转正为目标根会话持久附件。
+    ///
+    /// 任一附件不存在、非临时态、归属不匹配、已过期或磁盘缺失，均整批回滚拒绝。
+    ///
+    /// # Errors
+    ///
+    /// - `root_session_id` / `owner_client_id` 为空或 `blob_id` 非法时返回参数或标识错误；
+    /// - 任一附件不存在、已转正、归属他人或已过期时整批回滚并返回 [`TranscriptError::BlobNotFound`] / [`TranscriptError::BlobLeaseError`]。
+    pub fn claim_for_session(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<StoredBlobMeta>, TranscriptError> {
+        if root_session_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        if owner_client_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "owner_client_id 不能为空",
+            });
+        }
+        if blob_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut unique_ids = Vec::with_capacity(blob_ids.len());
+        let mut seen = HashSet::with_capacity(blob_ids.len());
+        for id in blob_ids {
+            validate_blob_id(id)?;
+            if seen.insert(id.clone()) {
+                unique_ids.push(id.clone());
+            }
+        }
+        let root_session_id = root_session_id.to_owned();
+        let owner_client_id = owner_client_id.to_owned();
+        self.send_sync_cmd(|reply| WriteCmd::ClaimForSession {
+            blob_ids: unique_ids,
+            root_session_id,
+            owner_client_id,
+            now_ms,
+            reply,
+        })
+    }
+
+    /// 显式释放归属于指定客户端的未转正临时 `Blob`（不存在或已释放保持幂等；越权或已转正拒绝）。
+    ///
+    /// # Errors
+    ///
+    /// - `blob_id` 非法或 `owner_client_id` 为空时返回对应参数/标识错误；
+    /// - 目标已转正或归属其他客户端时返回 [`TranscriptError::BlobLeaseError`]。
+    pub fn release_ephemeral(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+    ) -> Result<(), TranscriptError> {
+        validate_blob_id(blob_id)?;
+        if owner_client_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "owner_client_id 不能为空",
+            });
+        }
+        let blob_id = blob_id.to_owned();
+        let owner_client_id = owner_client_id.to_owned();
+        self.send_sync_cmd(|reply| WriteCmd::ReleaseEphemeral {
+            blob_id,
+            owner_client_id,
+            reply,
+        })
+    }
+
+    /// 按客户端连接归零断开清理全部未转正临时 `Blob`（已转正持久附件绝不误删）。
+    ///
+    /// # Errors
+    ///
+    /// `owner_client_id` 为空或数据库/文件清理失败时返回 [`TranscriptError`]。
+    pub fn release_owner_leases(&self, owner_client_id: &str) -> Result<usize, TranscriptError> {
+        if owner_client_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "owner_client_id 不能为空",
+            });
+        }
+        let owner_client_id = owner_client_id.to_owned();
+        self.send_sync_cmd(|reply| WriteCmd::ReleaseOwnerLeases {
+            owner_client_id,
+            reply,
+        })
+    }
+
     /// 清理已过期的临时租约 `Blob` 及超时孤儿 `.tmp-*` 临时文件。
     ///
     /// # Errors
@@ -571,6 +746,12 @@ impl TranscriptStore {
     #[must_use]
     pub const fn orphan_tmp_grace(&self) -> Duration {
         self.orphan_tmp_grace
+    }
+
+    /// 返回配置的上行临时 `Blob` 单附件字节硬上限。
+    #[must_use]
+    pub const fn max_ephemeral_blob_bytes(&self) -> usize {
+        self.max_ephemeral_blob_bytes
     }
 
     /// 仅用于测试验证：令下一次后台批事务写入模拟失败以核验零阻塞与 `has_write_gap` 降级。
@@ -689,7 +870,7 @@ fn load_turn_items(
 
     let mut stmt = conn
         .prepare(
-            "SELECT anchor_seq, event_seq, turn_index, item_kind, merge_mode, is_complete, payload_json
+            "SELECT anchor_seq, event_seq, turn_index, item_kind, merge_mode, is_complete, payload_json, approval_card_json
              FROM transcript_events
              WHERE root_session_id = ?1 AND generation = ?2
                AND turn_index >= ?3 AND turn_index <= ?4
@@ -709,6 +890,7 @@ fn load_turn_items(
                     row.get::<_, String>(4)?,
                     row.get::<_, i64>(5)?,
                     row.get::<_, String>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             },
         )
@@ -716,8 +898,16 @@ fn load_turn_items(
 
     let mut items = Vec::new();
     for row_res in rows {
-        let (anchor_i64, event_i64, turn_idx, kind_str, merge_str, complete_i64, payload_str) =
-            row_res.map_err(|err| map_open_or_corrupt("扫描分页行", err))?;
+        let (
+            anchor_i64,
+            event_i64,
+            turn_idx,
+            kind_str,
+            merge_str,
+            complete_i64,
+            payload_str,
+            card_json_opt,
+        ) = row_res.map_err(|err| map_open_or_corrupt("扫描分页行", err))?;
         if !selected_turns.contains(&turn_idx) {
             continue;
         }
@@ -725,6 +915,11 @@ fn load_turn_items(
             serde_json::from_str(&payload_str).map_err(|_| TranscriptError::CorruptDatabase {
                 reason: "payload_json 解析失败".to_owned(),
             })?;
+        let approval_card = decode_stored_approval_card(
+            delta.approval_card,
+            card_json_opt.as_deref(),
+            "approval_card_json 解析失败",
+        )?;
         let kind: TimelineItemKind =
             serde_json::from_str(&format!("\"{kind_str}\"")).unwrap_or(TimelineItemKind::Unknown);
         let merge_mode: DeltaMergeMode =
@@ -740,6 +935,7 @@ fn load_turn_items(
             merge_mode,
             is_complete: complete_i64 != 0,
             text: delta.text_delta.unwrap_or_default(),
+            approval_card,
         });
     }
     Ok(items)
@@ -782,6 +978,7 @@ struct PendingAnchor {
     is_complete: bool,
     item_key: String,
     text: String,
+    approval_card: Option<ApprovalCardPayload>,
 }
 
 type BatchKey = (String, String, u64);
@@ -794,6 +991,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
         entry.stamp.anchor_seq().get(),
     );
     let new_text = entry.delta.text_delta.unwrap_or_default();
+    let new_card = entry.delta.approval_card;
 
     if let Some(existing) = batch.get_mut(&key) {
         existing.event_seq = existing.event_seq.max(entry.stamp.event_seq().get());
@@ -801,6 +999,9 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
         existing.item_kind = entry.delta.kind;
         existing.is_complete |= entry.delta.is_complete;
         existing.item_key = entry.delta.item_key;
+        if let Some(card) = new_card {
+            existing.approval_card = Some(card);
+        }
         match entry.merge_mode {
             DeltaMergeMode::Replace => {
                 existing.merge_mode = DeltaMergeMode::Replace;
@@ -825,6 +1026,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 is_complete: entry.delta.is_complete,
                 item_key: entry.delta.item_key,
                 text: new_text,
+                approval_card: new_card,
             },
         );
     }
@@ -923,6 +1125,29 @@ fn handle_writer_command(
             let _ = reply.send(exec_flush_session_clean(ctx, &root_session_id));
             false
         }
+        WriteCmd::DeleteSessionHard {
+            root_session_id,
+            reply,
+        } => {
+            acc.batch.retain(|(sid, _, _), _| sid != &root_session_id);
+            acc.flush_into(ctx);
+            let _ = reply.send(exec_delete_session_hard(ctx, &root_session_id));
+            false
+        }
+        WriteCmd::Shutdown { reply } => {
+            acc.flush_into(ctx);
+            let _ = reply.send(exec_shutdown_clean(ctx));
+            true
+        }
+        blob_cmd => {
+            handle_blob_write_command(ctx, blob_cmd);
+            false
+        }
+    }
+}
+
+fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
+    match cmd {
         WriteCmd::PutBlob {
             blob_id,
             root_session_id,
@@ -940,26 +1165,57 @@ fn handle_writer_command(
                 expires_at_ms,
             );
             let _ = reply.send(res);
-            false
+        }
+        WriteCmd::StageEphemeralBlob {
+            blob_id,
+            owner_client_id,
+            media_type,
+            bytes,
+            expires_at_ms,
+            reply,
+        } => {
+            let res = exec_stage_ephemeral_blob(
+                ctx,
+                &blob_id,
+                &owner_client_id,
+                &media_type,
+                &bytes,
+                expires_at_ms,
+            );
+            let _ = reply.send(res);
+        }
+        WriteCmd::ClaimForSession {
+            blob_ids,
+            root_session_id,
+            owner_client_id,
+            now_ms,
+            reply,
+        } => {
+            let res =
+                exec_claim_for_session(ctx, &blob_ids, &root_session_id, &owner_client_id, now_ms);
+            let _ = reply.send(res);
+        }
+        WriteCmd::ReleaseEphemeral {
+            blob_id,
+            owner_client_id,
+            reply,
+        } => {
+            let _ = reply.send(exec_release_ephemeral(ctx, &blob_id, &owner_client_id));
+        }
+        WriteCmd::ReleaseOwnerLeases {
+            owner_client_id,
+            reply,
+        } => {
+            let _ = reply.send(exec_release_owner_leases(ctx, &owner_client_id));
         }
         WriteCmd::PurgeExpiredBlobs { now_ms, reply } => {
             let _ = reply.send(exec_purge_expired_blobs(ctx, now_ms));
-            false
         }
-        WriteCmd::DeleteSessionHard {
-            root_session_id,
-            reply,
-        } => {
-            acc.batch.retain(|(sid, _, _), _| sid != &root_session_id);
-            acc.flush_into(ctx);
-            let _ = reply.send(exec_delete_session_hard(ctx, &root_session_id));
-            false
-        }
-        WriteCmd::Shutdown { reply } => {
-            acc.flush_into(ctx);
-            let _ = reply.send(exec_shutdown_clean(ctx));
-            true
-        }
+        WriteCmd::AppendDelta(_)
+        | WriteCmd::MarkActive { .. }
+        | WriteCmd::FlushSessionClean { .. }
+        | WriteCmd::DeleteSessionHard { .. }
+        | WriteCmd::Shutdown { .. } => {}
     }
 }
 
@@ -1051,6 +1307,55 @@ fn apply_batch_tx(
     Ok(())
 }
 
+fn decode_stored_approval_card(
+    delta_card: Option<ApprovalCardPayload>,
+    card_json: Option<&str>,
+    corrupt_reason: &'static str,
+) -> Result<Option<ApprovalCardPayload>, TranscriptError> {
+    if let Some(card) = delta_card {
+        return Ok(Some(card));
+    }
+    match card_json {
+        Some(raw_card) => serde_json::from_str::<ApprovalCardPayload>(raw_card)
+            .map(Some)
+            .map_err(|_| TranscriptError::CorruptDatabase {
+                reason: corrupt_reason.to_owned(),
+            }),
+        None => Ok(None),
+    }
+}
+
+fn resolve_merged_anchor_payload(
+    existing: Option<(String, String, Option<String>)>,
+    item: &PendingAnchor,
+    merge_str: String,
+) -> Result<(String, String, Option<ApprovalCardPayload>), TranscriptError> {
+    let Some((old_merge, old_payload_json, old_card_json)) = existing else {
+        return Ok((merge_str, item.text.clone(), None));
+    };
+    let old_delta: TimelineDelta =
+        serde_json::from_str(&old_payload_json).map_err(|_| TranscriptError::CorruptDatabase {
+            reason: "已有 payload_json 损坏".to_owned(),
+        })?;
+    let existing_card = decode_stored_approval_card(
+        old_delta.approval_card,
+        old_card_json.as_deref(),
+        "已有 approval_card_json 损坏",
+    )?;
+    if item.merge_mode == DeltaMergeMode::Replace {
+        return Ok(("replace".to_owned(), item.text.clone(), existing_card));
+    }
+    let mut combined = old_delta.text_delta.unwrap_or_default();
+    combined.push_str(&item.text);
+    // 跨批粘滞规则：若库内原行已是 Replace，追加文本后仍必须保持 Replace！
+    let sticky_merge = if old_merge == "replace" {
+        "replace".to_owned()
+    } else {
+        merge_str
+    };
+    Ok((sticky_merge, combined, existing_card))
+}
+
 fn upsert_single_anchor_event(
     tx: &rusqlite::Transaction<'_>,
     item: &PendingAnchor,
@@ -1058,43 +1363,34 @@ fn upsert_single_anchor_event(
     let item_kind_str = enum_to_snake_str(&item.item_kind);
     let merge_str = enum_to_snake_str(&item.merge_mode);
 
-    let existing: Option<(String, String)> = tx
+    let existing: Option<(String, String, Option<String>)> = tx
         .query_row(
-            "SELECT merge_mode, payload_json FROM transcript_events
+            "SELECT merge_mode, payload_json, approval_card_json FROM transcript_events
              WHERE root_session_id = ?1 AND generation = ?2 AND anchor_seq = ?3",
             params![
                 item.root_session_id,
                 item.generation_token,
                 i64::try_from(item.anchor_seq).unwrap_or(i64::MAX),
             ],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(|err| TranscriptError::sqlite("查询已有锚点事件", err))?;
 
-    let (final_merge_str, final_text) =
-        match existing {
-            Some((old_merge, old_payload_json)) => {
-                if item.merge_mode == DeltaMergeMode::Replace {
-                    ("replace".to_owned(), item.text.clone())
-                } else {
-                    let old_delta: TimelineDelta = serde_json::from_str(&old_payload_json)
-                        .map_err(|_| TranscriptError::CorruptDatabase {
-                            reason: "已有 payload_json 损坏".to_owned(),
-                        })?;
-                    let mut combined = old_delta.text_delta.unwrap_or_default();
-                    combined.push_str(&item.text);
-                    // 跨批粘滞规则：若库内原行已是 Replace，追加文本后仍必须保持 Replace！
-                    let sticky_merge = if old_merge == "replace" {
-                        "replace".to_owned()
-                    } else {
-                        merge_str
-                    };
-                    (sticky_merge, combined)
-                }
-            }
-            None => (merge_str, item.text.clone()),
-        };
+    let (final_merge_str, final_text, old_card) =
+        resolve_merged_anchor_payload(existing, item, merge_str)?;
+
+    let final_card = item.approval_card.clone().or(old_card);
+    let approval_card_json = match &final_card {
+        Some(card) => {
+            Some(
+                serde_json::to_string(card).map_err(|_| TranscriptError::InvalidArgument {
+                    context: "序列化 ApprovalCardPayload 失败",
+                })?,
+            )
+        }
+        None => None,
+    };
 
     let delta_payload = TimelineDelta {
         item_key: item.item_key.clone(),
@@ -1102,6 +1398,7 @@ fn upsert_single_anchor_event(
         turn_index: item.turn_index,
         is_complete: item.is_complete,
         text_delta: Some(final_text),
+        approval_card: final_card,
     };
     let payload_json =
         serde_json::to_string(&delta_payload).map_err(|_| TranscriptError::InvalidArgument {
@@ -1111,15 +1408,16 @@ fn upsert_single_anchor_event(
     tx.execute(
         "INSERT INTO transcript_events (
             root_session_id, generation, anchor_seq, event_seq, turn_index,
-            item_kind, merge_mode, is_complete, payload_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            item_kind, merge_mode, is_complete, payload_json, approval_card_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(root_session_id, generation, anchor_seq) DO UPDATE SET
             event_seq = MAX(transcript_events.event_seq, excluded.event_seq),
             turn_index = excluded.turn_index,
             item_kind = excluded.item_kind,
             merge_mode = excluded.merge_mode,
             is_complete = MAX(transcript_events.is_complete, excluded.is_complete),
-            payload_json = excluded.payload_json",
+            payload_json = excluded.payload_json,
+            approval_card_json = excluded.approval_card_json",
         params![
             item.root_session_id,
             item.generation_token,
@@ -1130,6 +1428,7 @@ fn upsert_single_anchor_event(
             final_merge_str,
             i64::from(u8::from(item.is_complete)),
             payload_json,
+            approval_card_json,
         ],
     )
     .map_err(|err| TranscriptError::sqlite("写入 transcript_events", err))?;
@@ -1268,15 +1567,16 @@ fn exec_put_blob(
     let now_ms = now_unix_ms();
 
     let db_res = ctx.conn.execute(
-        "INSERT INTO blobs (blob_id, root_session_id, media_type, byte_len, sha256_hex, is_ephemeral, expires_at_ms, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO blobs (blob_id, root_session_id, media_type, byte_len, sha256_hex, is_ephemeral, expires_at_ms, created_at_ms, owner_client_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
          ON CONFLICT(blob_id) DO UPDATE SET
            root_session_id = excluded.root_session_id,
            media_type = excluded.media_type,
            byte_len = excluded.byte_len,
            sha256_hex = excluded.sha256_hex,
            is_ephemeral = excluded.is_ephemeral,
-           expires_at_ms = excluded.expires_at_ms",
+           expires_at_ms = excluded.expires_at_ms,
+           owner_client_id = NULL",
         params![
             blob_id,
             root_session_id,
@@ -1301,7 +1601,261 @@ fn exec_put_blob(
         sha256_hex,
         is_ephemeral,
         expires_at_ms,
+        owner_client_id: None,
     })
+}
+
+fn exec_stage_ephemeral_blob(
+    ctx: &mut WriterLoopContext,
+    blob_id: &str,
+    owner_client_id: &str,
+    media_type: &str,
+    bytes: &[u8],
+    expires_at_ms: i64,
+) -> Result<StoredBlobMeta, TranscriptError> {
+    if bytes.len() > ctx.config.max_ephemeral_blob_bytes {
+        return Err(TranscriptError::PayloadTooLarge {
+            byte_len: bytes.len(),
+            limit_bytes: ctx.config.max_ephemeral_blob_bytes,
+        });
+    }
+
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启暂存临时 Blob 事务", err))?;
+
+    // 在改写磁盘文件前先检查库内是否已存在冲突记录，严禁覆写他人暂存或已转正持久 Blob。
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM blobs WHERE blob_id = ?1 LIMIT 1",
+            params![blob_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|err| TranscriptError::sqlite("检查 Blob 冲突", err))?;
+    if exists.is_some() {
+        return Err(TranscriptError::BlobConflict {
+            blob_id: blob_id.to_owned(),
+        });
+    }
+
+    let (sha256_hex, byte_len) = write_blob_atomic(&ctx.blobs_dir, blob_id, bytes)?;
+    let now_ms = now_unix_ms();
+
+    let insert_res = tx.execute(
+        "INSERT INTO blobs (blob_id, root_session_id, media_type, byte_len, sha256_hex, is_ephemeral, expires_at_ms, created_at_ms, owner_client_id)
+         VALUES (?1, NULL, ?2, ?3, ?4, 1, ?5, ?6, ?7)",
+        params![
+            blob_id,
+            media_type,
+            i64::try_from(byte_len).unwrap_or(i64::MAX),
+            sha256_hex,
+            expires_at_ms,
+            now_ms,
+            owner_client_id,
+        ],
+    );
+    if let Err(err) = insert_res {
+        let _ = remove_blob_file(&ctx.blobs_dir, blob_id);
+        return Err(TranscriptError::sqlite("写入临时 Blob 元数据", err));
+    }
+    if let Err(err) = tx.commit() {
+        let _ = remove_blob_file(&ctx.blobs_dir, blob_id);
+        return Err(TranscriptError::sqlite("提交临时 Blob 暂存事务", err));
+    }
+
+    Ok(StoredBlobMeta {
+        blob_id: blob_id.to_owned(),
+        root_session_id: None,
+        media_type: media_type.to_owned(),
+        byte_len,
+        sha256_hex,
+        is_ephemeral: true,
+        expires_at_ms: Some(expires_at_ms),
+        owner_client_id: Some(owner_client_id.to_owned()),
+    })
+}
+
+struct ClaimCandidateRow {
+    media_type: String,
+    byte_len_i64: i64,
+    sha256_hex: String,
+    is_ephemeral: i64,
+    expires_at_ms: Option<i64>,
+    owner_client_id: Option<String>,
+}
+
+fn exec_claim_for_session(
+    ctx: &mut WriterLoopContext,
+    blob_ids: &[String],
+    root_session_id: &str,
+    owner_client_id: &str,
+    now_ms: i64,
+) -> Result<Vec<StoredBlobMeta>, TranscriptError> {
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启转正临时 Blob 事务", err))?;
+
+    let mut metas = Vec::with_capacity(blob_ids.len());
+    for blob_id in blob_ids {
+        let row: Option<ClaimCandidateRow> = tx
+            .query_row(
+                "SELECT media_type, byte_len, sha256_hex, is_ephemeral, expires_at_ms, owner_client_id
+                 FROM blobs WHERE blob_id = ?1",
+                params![blob_id],
+                |r| {
+                    Ok(ClaimCandidateRow {
+                        media_type: r.get(0)?,
+                        byte_len_i64: r.get(1)?,
+                        sha256_hex: r.get(2)?,
+                        is_ephemeral: r.get(3)?,
+                        expires_at_ms: r.get(4)?,
+                        owner_client_id: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| TranscriptError::sqlite("查询待转正 Blob 元数据", err))?;
+
+        let Some(candidate) = row else {
+            return Err(TranscriptError::BlobNotFound);
+        };
+        if candidate.is_ephemeral == 0 {
+            return Err(TranscriptError::BlobLeaseError {
+                context: "目标 Blob 已转正，不能重复认领",
+            });
+        }
+        if candidate.owner_client_id.as_deref() != Some(owner_client_id) {
+            return Err(TranscriptError::BlobLeaseError {
+                context: "无权认领非本客户端暂存的临时 Blob",
+            });
+        }
+        if candidate.expires_at_ms.is_none_or(|exp| exp <= now_ms) {
+            return Err(TranscriptError::BlobLeaseError {
+                context: "临时 Blob 租约已过期",
+            });
+        }
+        let disk_path = blob_file_path(&ctx.blobs_dir, blob_id)?;
+        if !disk_path.is_file() {
+            return Err(TranscriptError::BlobNotFound);
+        }
+
+        metas.push(StoredBlobMeta {
+            blob_id: blob_id.clone(),
+            root_session_id: Some(root_session_id.to_owned()),
+            media_type: candidate.media_type,
+            byte_len: u64::try_from(candidate.byte_len_i64).unwrap_or(0),
+            sha256_hex: candidate.sha256_hex,
+            is_ephemeral: false,
+            expires_at_ms: None,
+            owner_client_id: candidate.owner_client_id,
+        });
+    }
+
+    for meta in &metas {
+        let updated = tx
+            .execute(
+                "UPDATE blobs
+                 SET root_session_id = ?1, is_ephemeral = 0, expires_at_ms = NULL
+                 WHERE blob_id = ?2 AND is_ephemeral = 1 AND owner_client_id = ?3 AND expires_at_ms > ?4",
+                params![root_session_id, meta.blob_id, owner_client_id, now_ms],
+            )
+            .map_err(|err| TranscriptError::sqlite("更新转正 Blob 状态", err))?;
+        if updated != 1 {
+            return Err(TranscriptError::BlobLeaseError {
+                context: "转正临时 Blob 状态变更冲突",
+            });
+        }
+    }
+
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交转正临时 Blob 事务", err))?;
+    Ok(metas)
+}
+
+fn exec_release_ephemeral(
+    ctx: &mut WriterLoopContext,
+    blob_id: &str,
+    owner_client_id: &str,
+) -> Result<(), TranscriptError> {
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启释放临时 Blob 事务", err))?;
+
+    let row: Option<(i64, Option<String>)> = tx
+        .query_row(
+            "SELECT is_ephemeral, owner_client_id FROM blobs WHERE blob_id = ?1",
+            params![blob_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| TranscriptError::sqlite("查询待释放 Blob", err))?;
+
+    let Some((is_eph, row_owner)) = row else {
+        // 不存在或已释放保持幂等成功，顺带确保无遗留孤儿磁盘文件。
+        drop(tx);
+        return remove_blob_file(&ctx.blobs_dir, blob_id);
+    };
+    if is_eph == 0 {
+        return Err(TranscriptError::BlobLeaseError {
+            context: "已转正持久 Blob 禁止释放",
+        });
+    }
+    if row_owner.as_deref() != Some(owner_client_id) {
+        return Err(TranscriptError::BlobLeaseError {
+            context: "无权释放非本客户端暂存的临时 Blob",
+        });
+    }
+
+    tx.execute(
+        "DELETE FROM blobs WHERE blob_id = ?1 AND is_ephemeral = 1 AND owner_client_id = ?2",
+        params![blob_id, owner_client_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除临时 Blob 元数据", err))?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交释放临时 Blob 事务", err))?;
+
+    remove_blob_file(&ctx.blobs_dir, blob_id)
+}
+
+fn exec_release_owner_leases(
+    ctx: &mut WriterLoopContext,
+    owner_client_id: &str,
+) -> Result<usize, TranscriptError> {
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启批量清理归属租约事务", err))?;
+
+    let ids: Vec<String> = {
+        let mut stmt = tx
+            .prepare("SELECT blob_id FROM blobs WHERE is_ephemeral = 1 AND owner_client_id = ?1")
+            .map_err(|err| TranscriptError::sqlite("查询归属临时 Blob", err))?;
+        let rows = stmt
+            .query_map(params![owner_client_id], |r| r.get::<_, String>(0))
+            .map_err(|err| TranscriptError::sqlite("遍历归属临时 Blob", err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| TranscriptError::sqlite("读取归属临时 Blob ID", err))?
+    };
+
+    tx.execute(
+        "DELETE FROM blobs WHERE is_ephemeral = 1 AND owner_client_id = ?1",
+        params![owner_client_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除归属临时 Blob 元数据", err))?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交批量清理归属租约事务", err))?;
+
+    let mut deleted = 0_usize;
+    for id in &ids {
+        if validate_blob_id(id).is_ok() && remove_blob_file(&ctx.blobs_dir, id).is_ok() {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }
 
 fn exec_purge_expired_blobs(

@@ -1,6 +1,6 @@
 //! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、运行期监督中枢与有界回放环。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,16 +8,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use auriga_contract::{
-    ContractErrorCategory, CursorStreamFrame, DeltaMergeMode, MAX_SAFE_TIMELINE_SEQ,
-    SessionCreatedResult, SessionPromptAcceptedResult, StreamLaggedNotice, StreamResumeCursor,
-    TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
+    CursorStreamFrame, DeltaMergeMode, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
+    PermissionOptionWire, SessionCreatedResult, SessionPromptAcceptedResult, StreamLaggedNotice,
+    StreamResumeCursor, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::ports::control_store::{ControlStore, SessionRecord, WorkspaceRecord};
+use crate::ports::control_store::{
+    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore, SessionRecord,
+    WorkspaceRecord,
+};
 use crate::ports::harness::{
-    HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+    HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
 };
 use crate::ports::snapshot::{
     SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWatermark,
@@ -273,7 +278,7 @@ pub enum SessionStreamEvent {
     /// 时间线发生换代，客户端须重置当前代际缓冲。
     Reset(TimelineGeneration),
     /// 有序时间线增量帧。
-    Delta(CursorStreamFrame<TimelineDelta>),
+    Delta(Box<CursorStreamFrame<TimelineDelta>>),
     /// 订阅游标落后或下游接收阻塞，触发流滞后降级。
     Lagged(StreamLaggedNotice),
 }
@@ -286,10 +291,32 @@ pub struct CursorSubscription {
     pub events: mpsc::Receiver<SessionStreamEvent>,
 }
 
+/// 单个活跃会话在控制面内存中的实时运行摘要快照。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionLiveSummary {
+    /// 当前会话定序器代际。
+    pub generation: TimelineGeneration,
+    /// 是否正在运行轮次。
+    pub is_running: bool,
+    /// 当前待决权限审批数量。
+    pub pending_approvals: u32,
+    /// 当前共享输入队列排队数。
+    pub queued_inputs: u32,
+}
+
 enum ActorCommand {
     Prompt {
         text: String,
+        attachment_blob_ids: Vec<String>,
+        submitted_by: String,
         reply: oneshot::Sender<Result<SessionPromptAcceptedResult, ContractErrorCategory>>,
+    },
+    ApprovalDecide {
+        approval_id: String,
+        decision: PermissionDecisionInput,
+        source_channel: ApprovalSourceChannel,
+        source_actor: String,
+        reply: oneshot::Sender<Result<ApprovalDecidedResult, ContractErrorCategory>>,
     },
     Cancel {
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
@@ -313,11 +340,38 @@ impl SessionActorHandle {
     async fn prompt(
         &self,
         text: String,
+        attachment_blob_ids: Vec<String>,
+        submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Prompt {
                 text,
+                attachment_blob_ids,
+                submitted_by,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        reply_rx
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    async fn approval_decide(
+        &self,
+        approval_id: String,
+        decision: PermissionDecisionInput,
+        source_channel: ApprovalSourceChannel,
+        source_actor: String,
+    ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::ApprovalDecide {
+                approval_id,
+                decision,
+                source_channel,
+                source_actor,
                 reply: reply_tx,
             })
             .await
@@ -390,7 +444,18 @@ impl ReplayRing {
     }
 
     fn frame_bytes(frame: &CursorStreamFrame<TimelineDelta>) -> usize {
-        frame.delta.item_key.len() + frame.delta.text_delta.as_ref().map_or(0, String::len) + 64
+        let card_bytes = frame.delta.approval_card.as_ref().map_or(0, |c| {
+            c.approval_id.len()
+                + c.tool_name.len()
+                + c.options
+                    .iter()
+                    .map(|o| o.raw_json.len() + 32)
+                    .sum::<usize>()
+        });
+        frame.delta.item_key.len()
+            + frame.delta.text_delta.as_ref().map_or(0, String::len)
+            + card_bytes
+            + 64
     }
 
     fn push(&mut self, frame: CursorStreamFrame<TimelineDelta>) {
@@ -414,6 +479,22 @@ impl ReplayRing {
     }
 }
 
+struct PendingApproval {
+    approval_id: String,
+    tool_call_id: String,
+    tool_name: String,
+    options: Vec<HarnessPermissionOption>,
+    responder: oneshot::Sender<HarnessPermissionDecision>,
+    turn_index: u32,
+}
+
+struct QueuedPrompt {
+    run_id: String,
+    text: String,
+    attachment_blob_ids: Vec<String>,
+    _submitted_by: String,
+}
+
 struct ActorContext {
     session_id: String,
     workspace_path: String,
@@ -427,7 +508,8 @@ struct ActorContext {
     harness_events: Option<mpsc::Receiver<HarnessStreamEvent>>,
     active_run_id: Option<String>,
     max_queued_inputs: usize,
-    queued_prompts: VecDeque<(String, String)>,
+    queued_prompts: VecDeque<QueuedPrompt>,
+    pending_approvals: BTreeMap<String, PendingApproval>,
     next_run_seq: u64,
     turn_index: u32,
     prompt_seq: u64,
@@ -435,6 +517,8 @@ struct ActorContext {
     control_store: Arc<dyn ControlStore>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     harness_port: Arc<dyn HarnessPort>,
+    live_summaries: Arc<Mutex<HashMap<String, SessionLiveSummary>>>,
+    watch_tx: Arc<watch::Sender<u64>>,
 }
 
 impl ActorContext {
@@ -463,7 +547,7 @@ impl ActorContext {
             delta,
         };
         self.replay_ring.push(frame.clone());
-        self.broadcast_event(&SessionStreamEvent::Delta(frame));
+        self.broadcast_event(&SessionStreamEvent::Delta(Box::new(frame)));
     }
 
     fn broadcast_event(&mut self, event: &SessionStreamEvent) {
@@ -497,7 +581,7 @@ impl ActorContext {
                 let _ = tx.try_send(SessionStreamEvent::Reset(current_gen));
                 for frame in &self.replay_ring.frames {
                     if tx
-                        .try_send(SessionStreamEvent::Delta(frame.clone()))
+                        .try_send(SessionStreamEvent::Delta(Box::new(frame.clone())))
                         .is_err()
                     {
                         attach_live = false;
@@ -510,7 +594,7 @@ impl ActorContext {
                 for frame in &self.replay_ring.frames {
                     if frame.stamp.event_seq().get() > cursor.last_event_seq
                         && tx
-                            .try_send(SessionStreamEvent::Delta(frame.clone()))
+                            .try_send(SessionStreamEvent::Delta(Box::new(frame.clone())))
                             .is_err()
                     {
                         attach_live = false;
@@ -527,7 +611,7 @@ impl ActorContext {
         } else {
             for frame in &self.replay_ring.frames {
                 if tx
-                    .try_send(SessionStreamEvent::Delta(frame.clone()))
+                    .try_send(SessionStreamEvent::Delta(Box::new(frame.clone())))
                     .is_err()
                 {
                     attach_live = false;
@@ -590,9 +674,24 @@ impl ActorContext {
         Ok(handle)
     }
 
+    fn sync_live_state_and_bump_watch(&self) {
+        let summary = SessionLiveSummary {
+            generation: self.sequencer.generation(),
+            is_running: self.active_run_id.is_some(),
+            pending_approvals: u32::try_from(self.pending_approvals.len()).unwrap_or(u32::MAX),
+            queued_inputs: u32::try_from(self.queued_prompts.len()).unwrap_or(u32::MAX),
+        };
+        if let Ok(mut guard) = self.live_summaries.lock() {
+            guard.insert(self.session_id.clone(), summary);
+        }
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
     async fn handle_prompt(
         &mut self,
         text: String,
+        attachment_blob_ids: Vec<String>,
+        submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
@@ -603,7 +702,13 @@ impl ActorContext {
             }
             self.next_run_seq = self.next_run_seq.wrapping_add(1);
             let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
-            self.queued_prompts.push_back((run_id.clone(), text));
+            self.queued_prompts.push_back(QueuedPrompt {
+                run_id: run_id.clone(),
+                text,
+                attachment_blob_ids,
+                _submitted_by: submitted_by,
+            });
+            self.sync_live_state_and_bump_watch();
             return Ok(SessionPromptAcceptedResult {
                 session_id: self.session_id.clone(),
                 run_id,
@@ -612,7 +717,8 @@ impl ActorContext {
 
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
-        self.dispatch_prompt_now(&run_id, text).await?;
+        self.dispatch_prompt_now(&run_id, text, attachment_blob_ids)
+            .await?;
 
         Ok(SessionPromptAcceptedResult {
             session_id: self.session_id.clone(),
@@ -624,6 +730,7 @@ impl ActorContext {
         &mut self,
         run_id: &str,
         text: String,
+        attachment_blob_ids: Vec<String>,
     ) -> Result<(), ContractErrorCategory> {
         if !self.is_dirty {
             self.snapshot_sink.mark_session_active(&self.session_id);
@@ -644,20 +751,151 @@ impl ActorContext {
                 turn_index,
                 is_complete: true,
                 text_delta: Some(text.clone()),
+                approval_card: None,
             },
             DeltaMergeMode::Replace,
         );
 
         self.active_run_id = Some(run_id.to_owned());
-        if let Err(err) = handle.prompt(&text).await {
+        self.sync_live_state_and_bump_watch();
+        if let Err(err) = handle.prompt(&text, &attachment_blob_ids).await {
             self.active_run_id = None;
+            self.sync_live_state_and_bump_watch();
             return Err(err);
         }
         Ok(())
     }
 
+    async fn handle_approval_decide(
+        &mut self,
+        approval_id: String,
+        decision: PermissionDecisionInput,
+        source_channel: ApprovalSourceChannel,
+        source_actor: String,
+    ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
+        if approval_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let Some(pending_ref) = self.pending_approvals.get(&approval_id) else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+
+        let (audit_decision, selected_option_id, harness_decision, card_status) = match decision {
+            PermissionDecisionInput::Selected { option_id } => {
+                let Some(matched) = pending_ref
+                    .options
+                    .iter()
+                    .find(|opt| opt.option_id == option_id)
+                else {
+                    // 伪造或不存在的 optionId 绝不消费待决审批。
+                    return Err(ContractErrorCategory::InvalidRequest);
+                };
+                (
+                    ApprovalAuditDecision::Selected,
+                    Some(matched.option_id.clone()),
+                    HarnessPermissionDecision::Selected {
+                        option_id_raw_json: matched.option_id_raw_json.clone(),
+                    },
+                    ApprovalCardStatus::Approved,
+                )
+            }
+            PermissionDecisionInput::Cancelled => (
+                ApprovalAuditDecision::Cancelled,
+                None,
+                HarnessPermissionDecision::Cancelled,
+                ApprovalCardStatus::Cancelled,
+            ),
+        };
+
+        // 严格维持“先审计落库、后回送 Harness”不变量；写失败时不消费待决审批。
+        let audit_record = ApprovalAuditRecord {
+            session_id: self.session_id.clone(),
+            approval_id: approval_id.clone(),
+            decision: audit_decision,
+            selected_option_id: selected_option_id.clone(),
+            source_channel,
+            source_actor,
+            decided_at_ms: current_unix_ms(),
+        };
+        let store = Arc::clone(&self.control_store);
+        let bridge = tokio::task::spawn_blocking(move || store.record_approval_audit(audit_record));
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let Some(pending) = self.pending_approvals.remove(&approval_id) else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        let _ = pending.responder.send(harness_decision);
+
+        let item_key = format!("approval:{}", pending.approval_id);
+        let card = ApprovalCardPayload {
+            approval_id: pending.approval_id.clone(),
+            tool_call_id: pending.tool_call_id,
+            tool_name: pending.tool_name,
+            status: card_status,
+            selected_option_id,
+            options: to_wire_options(&pending.options),
+        };
+        self.emit_delta(
+            Some(&item_key),
+            TimelineDelta {
+                item_key: item_key.clone(),
+                kind: TimelineItemKind::ApprovalCard,
+                turn_index: pending.turn_index,
+                is_complete: true,
+                text_delta: None,
+                approval_card: Some(card),
+            },
+            DeltaMergeMode::Replace,
+        );
+        self.sync_live_state_and_bump_watch();
+
+        Ok(ApprovalDecidedResult {
+            session_id: self.session_id.clone(),
+            approval_id,
+            applied: true,
+        })
+    }
+
+    fn fail_close_pending_approvals(&mut self) {
+        if self.pending_approvals.is_empty() {
+            return;
+        }
+        let drained = std::mem::take(&mut self.pending_approvals);
+        for (_, pending) in drained {
+            let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
+            let item_key = format!("approval:{}", pending.approval_id);
+            let card = ApprovalCardPayload {
+                approval_id: pending.approval_id,
+                tool_call_id: pending.tool_call_id,
+                tool_name: pending.tool_name,
+                status: ApprovalCardStatus::Cancelled,
+                selected_option_id: None,
+                options: to_wire_options(&pending.options),
+            };
+            self.emit_delta(
+                Some(&item_key),
+                TimelineDelta {
+                    item_key: item_key.clone(),
+                    kind: TimelineItemKind::ApprovalCard,
+                    turn_index: pending.turn_index,
+                    is_complete: true,
+                    text_delta: None,
+                    approval_card: Some(card),
+                },
+                DeltaMergeMode::Replace,
+            );
+        }
+        self.sync_live_state_and_bump_watch();
+    }
+
     async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
         self.queued_prompts.clear();
+        self.fail_close_pending_approvals();
+        self.sync_live_state_and_bump_watch();
         let Some(handle) = &self.harness else {
             return Ok(());
         };
@@ -683,11 +921,16 @@ impl ActorContext {
                         turn_index,
                         is_complete,
                         text_delta,
+                        approval_card: None,
                     },
                     merge_mode,
                 );
             }
+            HarnessStreamEvent::PermissionRequested(req) => {
+                self.handle_permission_requested(req);
+            }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
+                self.fail_close_pending_approvals();
                 let end_key = format!("t{turn_index}:turn_end");
                 self.emit_delta(
                     Some(&end_key),
@@ -701,27 +944,71 @@ impl ActorContext {
                         } else {
                             None
                         },
+                        approval_card: None,
                     },
                     DeltaMergeMode::Append,
                 );
                 self.active_run_id = None;
                 self.turn_index = self.turn_index.saturating_add(1);
-                if let Some((next_run_id, next_text)) = self.queued_prompts.pop_front() {
-                    if let Err(cat) = self.dispatch_prompt_now(&next_run_id, next_text).await {
+                if let Some(next) = self.queued_prompts.pop_front() {
+                    if let Err(cat) = self
+                        .dispatch_prompt_now(&next.run_id, next.text, next.attachment_blob_ids)
+                        .await
+                    {
                         self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
                     }
                 } else if self.is_dirty {
                     self.snapshot_sink.flush_session_clean(&self.session_id);
                     self.is_dirty = false;
                 }
+                self.sync_live_state_and_bump_watch();
             }
             HarnessStreamEvent::Failed { category, message } => {
                 self.queued_prompts.clear();
+                self.fail_close_pending_approvals();
                 self.emit_failed_delta(category, message);
                 self.harness = None;
                 self.harness_events = None;
+                self.sync_live_state_and_bump_watch();
             }
         }
+    }
+
+    fn handle_permission_requested(&mut self, req: HarnessPermissionRequest) {
+        let turn_index = self.turn_index;
+        let item_key = format!("approval:{}", req.approval_id);
+        let card = ApprovalCardPayload {
+            approval_id: req.approval_id.clone(),
+            tool_call_id: req.tool_call_id.clone(),
+            tool_name: req.tool_name.clone(),
+            status: ApprovalCardStatus::Pending,
+            selected_option_id: None,
+            options: to_wire_options(&req.options),
+        };
+        self.emit_delta(
+            Some(&item_key),
+            TimelineDelta {
+                item_key: item_key.clone(),
+                kind: TimelineItemKind::ApprovalCard,
+                turn_index,
+                is_complete: false,
+                text_delta: Some(req.tool_name.clone()),
+                approval_card: Some(card),
+            },
+            DeltaMergeMode::Replace,
+        );
+        self.pending_approvals.insert(
+            req.approval_id.clone(),
+            PendingApproval {
+                approval_id: req.approval_id,
+                tool_call_id: req.tool_call_id,
+                tool_name: req.tool_name,
+                options: req.options,
+                responder: req.responder,
+                turn_index,
+            },
+        );
+        self.sync_live_state_and_bump_watch();
     }
 
     fn emit_failed_delta(&mut self, _category: ContractErrorCategory, message: String) {
@@ -735,6 +1022,7 @@ impl ActorContext {
                 turn_index,
                 is_complete: true,
                 text_delta: Some(message),
+                approval_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -743,6 +1031,7 @@ impl ActorContext {
 
     async fn handle_shutdown(&mut self) {
         self.queued_prompts.clear();
+        self.fail_close_pending_approvals();
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
         }
@@ -752,8 +1041,22 @@ impl ActorContext {
             self.snapshot_sink.flush_session_clean(&self.session_id);
             self.is_dirty = false;
         }
+        self.sync_live_state_and_bump_watch();
         self.subscribers.clear();
     }
+}
+
+fn to_wire_options(options: &[HarnessPermissionOption]) -> Vec<PermissionOptionWire> {
+    options
+        .iter()
+        .map(|opt| PermissionOptionWire {
+            option_id: opt.option_id.clone(),
+            option_id_raw_json: opt.option_id_raw_json.clone(),
+            label: opt.label.clone(),
+            kind: opt.kind.clone(),
+            raw_json: opt.raw_json.clone(),
+        })
+        .collect()
 }
 
 async fn run_session_actor(
@@ -775,8 +1078,30 @@ async fn run_session_actor(
                     break;
                 };
                 match cmd {
-                    ActorCommand::Prompt { text, reply } => {
-                        let res = ctx.handle_prompt(text).await;
+                    ActorCommand::Prompt {
+                        text,
+                        attachment_blob_ids,
+                        submitted_by,
+                        reply,
+                    } => {
+                        let res = ctx.handle_prompt(text, attachment_blob_ids, submitted_by).await;
+                        let _ = reply.send(res);
+                    }
+                    ActorCommand::ApprovalDecide {
+                        approval_id,
+                        decision,
+                        source_channel,
+                        source_actor,
+                        reply,
+                    } => {
+                        let res = ctx
+                            .handle_approval_decide(
+                                approval_id,
+                                decision,
+                                source_channel,
+                                source_actor,
+                            )
+                            .await;
                         let _ = reply.send(res);
                     }
                     ActorCommand::Cancel { reply } => {
@@ -804,6 +1129,7 @@ async fn run_session_actor(
                     ctx.handle_harness_event(event).await;
                 } else {
                     ctx.harness_events = None;
+                    ctx.fail_close_pending_approvals();
                     if ctx.active_run_id.is_some() {
                         ctx.handle_harness_event(HarnessStreamEvent::Failed {
                             category: ContractErrorCategory::InternalUnavailable,
@@ -828,6 +1154,8 @@ pub struct SessionHub {
     harness_port: Arc<dyn HarnessPort>,
     next_session_seq: AtomicU64,
     actors: tokio::sync::Mutex<HashMap<String, SessionActorHandle>>,
+    live_summaries: Arc<Mutex<HashMap<String, SessionLiveSummary>>>,
+    watch_tx: Arc<watch::Sender<u64>>,
     shutdown_token: CancellationToken,
 }
 
@@ -843,6 +1171,7 @@ impl SessionHub {
         snapshot_sink: Arc<dyn SnapshotWriteSink>,
         harness_port: Arc<dyn HarnessPort>,
     ) -> Self {
+        let (watch_tx, _) = watch::channel(1_u64);
         Self {
             allocator: Arc::new(TimelineGenerationAllocator::new(host_boot_id)),
             policy: policy.sanitized(),
@@ -854,6 +1183,8 @@ impl SessionHub {
             harness_port,
             next_session_seq: AtomicU64::new(1),
             actors: tokio::sync::Mutex::new(HashMap::new()),
+            live_summaries: Arc::new(Mutex::new(HashMap::new())),
+            watch_tx: Arc::new(watch_tx),
             shutdown_token: CancellationToken::new(),
         }
     }
@@ -864,10 +1195,38 @@ impl SessionHub {
         self.policy
     }
 
+    /// 订阅全局动态状态修订通知（会话创建、运行启停、排队与待决审批变更时递增）。
+    #[must_use]
+    pub fn subscribe_watch_revisions(&self) -> watch::Receiver<u64> {
+        self.watch_tx.subscribe()
+    }
+
+    /// 读取全部内存活跃会话实时状态摘要快照。
+    #[must_use]
+    pub fn live_summaries(&self) -> HashMap<String, SessionLiveSummary> {
+        self.live_summaries
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     /// 返回当前已装配并常驻内存的活跃会话数量。
     pub async fn active_session_count(&self) -> u32 {
         let guard = self.actors.lock().await;
         u32::try_from(guard.len()).unwrap_or(u32::MAX)
+    }
+
+    /// 确认目标会话存在并已就绪（供认领临时附件前前置验证，避免无效会话误转正）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在或不可用时返回对应 [`ContractErrorCategory`]。
+    pub async fn ensure_session_ready(
+        &self,
+        session_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        let _ = self.get_or_recover_actor(session_id).await?;
+        Ok(())
     }
 
     /// 在 `ControlStore` 登记工作区并创建主会话记录，同时分配首个时间线代际与监督 `SessionActor`。
@@ -918,13 +1277,14 @@ impl SessionHub {
 
         let handle = self.ensure_actor_for_record(stored, workspace_path).await?;
         let sub = handle.subscribe(None).await?;
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
         Ok(SessionCreatedResult {
             session_id,
             generation: sub.generation,
         })
     }
 
-    /// 向指定主会话派发用户输入提示词。
+    /// 向指定主会话派发用户输入提示词及已认领附件列表。
     ///
     /// # Errors
     ///
@@ -933,9 +1293,30 @@ impl SessionHub {
         &self,
         session_id: &str,
         text: String,
+        attachment_blob_ids: Vec<String>,
+        submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
-        handle.prompt(text).await
+        handle.prompt(text, attachment_blob_ids, submitted_by).await
+    }
+
+    /// 在目标主会话 `SessionActor` 内串行执行严格权限审批裁决。
+    ///
+    /// # Errors
+    ///
+    /// 会话或审批不存在、选定项不在候选集内或审计落盘失败时返回对应 [`ContractErrorCategory`]。
+    pub async fn decide_approval(
+        &self,
+        session_id: &str,
+        approval_id: String,
+        decision: PermissionDecisionInput,
+        source_channel: ApprovalSourceChannel,
+        source_actor: String,
+    ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
+        let handle = self.get_or_recover_actor(session_id).await?;
+        handle
+            .approval_decide(approval_id, decision, source_channel, source_actor)
+            .await
     }
 
     /// 请求取消指定主会话当前运行中任务。
@@ -971,6 +1352,10 @@ impl SessionHub {
         if let Some(handle) = removed {
             handle.shutdown().await;
         }
+        if let Ok(mut summaries) = self.live_summaries.lock() {
+            summaries.remove(session_id);
+        }
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
     /// 收敛全部活跃 `SessionActor` 并等待底层受管进程组全部回收完成。
@@ -983,6 +1368,10 @@ impl SessionHub {
         for handle in handles {
             handle.shutdown().await;
         }
+        if let Ok(mut summaries) = self.live_summaries.lock() {
+            summaries.clear();
+        }
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
     async fn get_or_recover_actor(
@@ -1046,6 +1435,7 @@ impl SessionHub {
 
         let recovered = SessionEventSequencer::recover(recovery_state, &self.allocator)
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let initial_gen = recovered.sequencer.generation();
 
         let (tx, rx) = mpsc::channel(SESSION_ACTOR_MAILBOX_CAPACITY);
         let ctx = ActorContext {
@@ -1062,6 +1452,7 @@ impl SessionHub {
             active_run_id: None,
             max_queued_inputs: self.policy.max_queued_inputs_per_session,
             queued_prompts: VecDeque::new(),
+            pending_approvals: BTreeMap::new(),
             next_run_seq: 0,
             turn_index: 0,
             prompt_seq: 0,
@@ -1069,7 +1460,20 @@ impl SessionHub {
             control_store: Arc::clone(&self.control_store),
             snapshot_sink: Arc::clone(&self.snapshot_sink),
             harness_port: Arc::clone(&self.harness_port),
+            live_summaries: Arc::clone(&self.live_summaries),
+            watch_tx: Arc::clone(&self.watch_tx),
         };
+        if let Ok(mut summaries) = self.live_summaries.lock() {
+            summaries.insert(
+                record.session_id.clone(),
+                SessionLiveSummary {
+                    generation: initial_gen,
+                    is_running: false,
+                    pending_approvals: 0,
+                    queued_inputs: 0,
+                },
+            );
+        }
         let child_cancel = self.shutdown_token.child_token();
         let join = tokio::spawn(run_session_actor(ctx, rx, child_cancel));
         let handle = SessionActorHandle {
@@ -1078,6 +1482,7 @@ impl SessionHub {
         };
         guard.insert(record.session_id, handle.clone());
         drop(guard);
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
         Ok(handle)
     }
 }

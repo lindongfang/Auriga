@@ -1,8 +1,8 @@
 # host-daemon 长期验收套件
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
-- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md
+- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -20,6 +20,7 @@
 | openspec/specs/host-daemon/spec.md | 结构化轮转脱敏日志与全链路敏感信息零泄漏 | 轮转日志与诊断输出的敏感样本零泄漏断言 | DAEM-003 |
 | openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 进程内单会话闭环、强杀脏恢复与真实基线实测 | DAEM-004、DAEM-005、DAEM-006 |
 | openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 真实 Codex ACP 可配置适配器 L6 验证 | DAEM-007 |
+| openspec/specs/host-daemon/spec.md | 宿主多端协同、持久化跨重启幂等与严格审批端到端闭环 | 宿主装配下的多客户端协同、跨重启持久幂等与严格审批闭环 | DAEM-008、DAEM-009 |
 
 ## Cases
 
@@ -64,3 +65,15 @@
 - 用例级别：L6
 - 操作步骤：验收执行前先核查环境前提：① 环境变量 `AURIGA_CODEX_ACP_CMD` 是否已设置且指向存在的真实标准 ACP 适配器可执行文件；② 本地 Codex 认证凭据（如 `~/.codex/auth.json` 或等价认证）是否就绪。若任一前置条件缺失，验收阶段**禁止执行**该用例并严格在结果表中记为 **`not-run`**（记录具体缺失项，严禁以模拟桩代替通过）；同时验证 `daem_007_real_codex_acp_e2e` 测试函数体在缺失 `AURIGA_CODEX_ACP_CMD` 或认证文件时必须显式 `panic!`（禁止静默 `return` 报 `ok` 假阳性）。当环境完全就绪时，使用隔离临时 `--data-dir`、`--log-dir` 与隔离临时工作区执行 `cargo test -p auriga-host -- --ignored daem_007_real_codex_acp_e2e --locked`：装配 `HeadlessHost` 将目标 Harness 配置指向 `AURIGA_CODEX_ACP_CMD`，通过 `InProcessProtocolClient` 完成握手、`SessionCreate`、`Subscribe(CursorStream)` 与简短确定性只读 `SessionPrompt`，等待真实模型流式响应与回合终态，随后执行五步停机并核查操作系统进程表与 `log_dir` 日志内容，最后清理临时目录。
 - 预期结果：环境就绪执行时，真实 Codex ACP 适配器完成协议握手并返回非空流式 `StreamDelta`（事件序号严格单调递增）及回合终态，停机后真实 Codex 适配进程及全部子孙进程彻底退出归零（无孤儿进程），且日志与错误输出零泄露提示词或 `~/.codex/auth.json` 凭据内容；当本地缺少 `AURIGA_CODEX_ACP_CMD` 或认证凭据时，测试代码若被强行触发必显式 `panic!` 阻断假阳性，且验收结论严格记为 `not-run`。
+
+### DAEM-008 真实无头宿主多端协同排队、严格审批闭环与跨重启持久幂等重放
+
+- 用例级别：L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时 `--data-dir`、`--log-dir` 与临时工作区启动装配真实 `SqliteControlStore`、`TranscriptStore`、`HostHarnessAdapter`、`HostBlobLeaseAdapter` 与仓库内交互式模拟 ACP 审批子进程（支持收到提示词后向宿主发送多自定义选项 `session/request_permission` 并等待响应后完成输出）的 `HeadlessHost`，接入 `InProcessProtocolClient`（`LocalOwner`）与经 `TrustGate` + `open_pre_authorized_channel` 接入的 `RemoteClient`：① 使用固定 `(request_id_create, params)` 创建工作区与会话，并发送一条 `Ephemeral` 指令（`HostStatus`）检查持久化表；② 两个客户端并发向同一会话入队提示词（含敏感样本 `"AURIGA_E2E_SECRET_778899"`），待模拟 ACP 子进程发起反向权限审批后由 `LocalOwner` 提交伪造 `optionId` 再由两客户端并发抢批合法 `optionId`，待先到方驱动模拟 ACP 子进程继续执行并输出终态；③ 执行五步确定性停机后在同一 `--data-dir` 重新装配启动新宿主，分别以原 `(LocalOwner, request_id_create)`、原 `(client, request_id_prompt)` 及同 `request_id_create` 但不同参数的请求重放发送，核对 `control.db`（`command_idempotency`、`approval_audit`）、模拟 ACP 启动/派发计数文件与日志内容，最后停机清理进程树与临时目录。
+- 预期结果：① `Ephemeral` 指令 `HostStatus` 不在 `control.db` `command_idempotency` 落盘；② 伪造 `optionId` 被拒斥，并发抢批严格先到唯一生效并精确原样回送原始 `optionId` 驱动 ACP 子进程正常输出回合终态；③ 宿主五步停机受管进程树退出归零并释放 `host.lock`；④ 跨重启重放先前已完成的 `SessionCreate`/`SessionPrompt` 直接返回与重启前一致的结果，**零重复拉起或派发至 ACP 子进程**，同键异参重放返回 `InvalidRequest`；⑤ `control.db` `approval_audit` 完整记录最小来源审计，全量日志与审计零出现 `"AURIGA_E2E_SECRET_778899"`。
+
+### DAEM-009 真实宿主临时 Blob 暂存转正、断连/周期孤儿清理与全仓门禁无退化
+
+- 用例级别：L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录装配完整 `HeadlessHost`（含 `HostBlobLeaseAdapter` 与可配置短周期 TTL 回收任务）：① 客户端甲暂存合法临时 `blob-keep` 并附带于 `SessionPrompt` 送入模拟 ACP 会话执行，同时暂存未消费的 `blob-conn-orphan`，随后断开客户端甲连接；② 客户端乙暂存短 TTL 临时 `blob-ttl-expired` 后等待超过 TTL 及周期清理任务触发；③ 核对 `blobs/` 磁盘文件目录与 `transcript.db` `blobs` 表中上述 3 个 `Blob` 的留存状态，停机后清理临时目录；④ 在仓库根目录依次执行 `cargo test -p auriga-host --test workspace_dependency_rules --locked`、`cargo test -p auriga-control-plane control_plane_internal_directories_enforce_one_way_layering --locked` 与 `cargo test --workspace --doc --locked`（覆盖 13 个防伪造令牌 `compile_fail` doctest）。
+- 预期结果：① 已随 `SessionPrompt` 转正的 `blob-keep` 在原连接断开及周期 TTL 任务运行后仍完整保留；② 未转正的 `blob-conn-orphan` 在客户端甲连接数归零断开时即被清理删盘，过期的 `blob-ttl-expired` 在周期清理触发后彻底从数据库与 `blobs/` 目录清除；③ 全仓 7-Crate 单向依赖门禁、控制面四层内部目录门禁与全部 workspace doctest（含 13 个 `compile_fail` 防伪造令牌边界测试）全部通过退出码为 `0`。

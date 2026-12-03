@@ -14,13 +14,18 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use auriga_contract::codec::{FrameCodecError, encode_frame_bytes};
-use auriga_contract::{ClientFrame, HostDoctorSummary, MAX_CONTROL_FRAME_BYTES, ServerFrame};
+use auriga_contract::{
+    ClientFrame, ContractErrorCategory, HostDoctorSummary, MAX_CONTROL_FRAME_BYTES, ServerFrame,
+};
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
-use auriga_control_plane::domain::trust::{OsUserId, RejectAllDeviceSignatures, TrustGate};
+use auriga_control_plane::domain::trust::{
+    ConnectionGrant, DeviceSignatureVerifier, OsUserId, RejectAllDeviceSignatures, TrustGate,
+};
 use auriga_control_plane::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
 };
+use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_control_plane::ports::harness::HarnessPort;
 use auriga_control_plane::ports::snapshot::{SnapshotRecoverySource, SnapshotWriteSink};
 use auriga_platform::HostPaths;
@@ -37,6 +42,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+use crate::blob_adapter::HostBlobLeaseAdapter;
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
 use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
 use crate::snapshot_adapter::{HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter};
@@ -56,6 +62,8 @@ pub struct HeadlessHostConfig {
     pub harness_request_timeout: Duration,
     /// 是否监听本机 Owner IPC 端点（测试可关闭或开启）。
     pub bind_local_ipc: bool,
+    /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
+    pub ephemeral_blob_purge_interval: Duration,
 }
 
 impl HeadlessHostConfig {
@@ -69,6 +77,7 @@ impl HeadlessHostConfig {
             harness_registry: HarnessRegistryConfig::from_env(),
             harness_request_timeout: Duration::from_secs(30),
             bind_local_ipc: true,
+            ephemeral_blob_purge_interval: Duration::from_secs(60),
         }
     }
 }
@@ -123,8 +132,10 @@ pub struct HeadlessHost {
     control_store: Arc<SqliteControlStore>,
     transcript_store: Option<Arc<TranscriptStore>>,
     snapshot_write_adapter: Arc<HostSnapshotWriteAdapter>,
+    blob_lease_adapter: Arc<HostBlobLeaseAdapter>,
     process_registry: Arc<ManagedProcessRegistry>,
     harness_adapter: Arc<HostHarnessAdapter>,
+    trust: Arc<TrustGate>,
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
     shutdown_token: CancellationToken,
@@ -132,16 +143,29 @@ pub struct HeadlessHost {
     dir_lock: Mutex<Option<DirectoryLock>>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
     conn_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     shutdown_completed: AtomicBool,
 }
 
 impl HeadlessHost {
-    /// 按架构初始化顺序启动无头守护宿主（必须在 Tokio 运行时上下文内调用）。
+    /// 按架构初始化顺序启动无头守护宿主（默认使用失败关闭签名核验器，必须在 Tokio 运行时上下文内调用）。
     ///
     /// # Errors
     ///
     /// 当数据目录被其他存活宿主独占、系统环境不合法或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
     pub fn start(config: HeadlessHostConfig) -> Result<Self, HostStartError> {
+        Self::start_with_device_verifier(config, Box::new(RejectAllDeviceSignatures))
+    }
+
+    /// 按架构初始化顺序并以显式设备签名核验器启动无头守护宿主（必须在 Tokio 运行时上下文内调用）。
+    ///
+    /// # Errors
+    ///
+    /// 当数据目录被其他存活宿主独占、系统环境不合法或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
+    pub fn start_with_device_verifier(
+        config: HeadlessHostConfig,
+        verifier: Box<dyn DeviceSignatureVerifier>,
+    ) -> Result<Self, HostStartError> {
         let rt_handle = Handle::try_current()
             .map_err(|err| HostStartError::Runtime(format!("缺少活跃 Tokio 运行时：{err}")))?;
 
@@ -157,16 +181,16 @@ impl HeadlessHost {
 
         let (transcript_store, recovery_adapter, snapshot_write_adapter) =
             open_transcript_adapters(&config.paths);
+        let blob_lease_adapter = transcript_store.as_ref().map_or_else(
+            || Arc::new(HostBlobLeaseAdapter::unavailable()),
+            |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
+        );
 
         let host_boot_id = generate_host_boot_id()?;
         let raw_uid = current_os_user_id()?;
         let owner_uid = OsUserId::new(raw_uid)
             .ok_or_else(|| HostStartError::Runtime("当前操作系统用户标识为空".to_owned()))?;
-        let trust = Arc::new(TrustGate::new(
-            host_boot_id,
-            owner_uid,
-            Box::new(RejectAllDeviceSignatures),
-        ));
+        let trust = Arc::new(TrustGate::new(host_boot_id, owner_uid, verifier));
 
         let process_registry = ManagedProcessRegistry::new();
         let login_env = capture_login_shell_env(Duration::from_secs(3))
@@ -179,50 +203,45 @@ impl HeadlessHost {
             config.harness_request_timeout,
         ));
 
-        let mut app_cfg = AppConfig::new(config.node_id);
-        app_cfg.policy = config.policy;
-        let path_count_u32 = u32::try_from(env_path_count).unwrap_or(u32::MAX);
-        app_cfg.doctor_probe = Arc::new(move || HostDoctorSummary {
-            os: std::env::consts::OS.to_owned(),
-            arch: std::env::consts::ARCH.to_owned(),
-            data_dir_ok: true,
-            path_entries_count: path_count_u32,
-            keyring_available: false,
-        });
-
+        let app_cfg = build_app_config(config.node_id, config.policy, env_path_count);
         let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
         let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter.clone();
         let harness_port: Arc<dyn HarnessPort> = harness_adapter.clone();
-        let app = Arc::new(ControlPlaneApp::new(
+        let blob_port: Arc<dyn BlobLeasePort> = blob_lease_adapter.clone();
+        let app = Arc::new(ControlPlaneApp::with_blob_lease(
             app_cfg,
-            trust,
+            Arc::clone(&trust),
             control_store.clone(),
             rec_port,
             sink_port,
             harness_port,
+            blob_port,
         ));
         let registry = ConnectionRegistry::new();
         let shutdown_token = CancellationToken::new();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let conn_threads = Arc::new(Mutex::new(Vec::new()));
 
+        let invalidation_task =
+            registry.spawn_invalidation_listener(Arc::clone(&trust), shutdown_token.child_token());
+        let purge_task = spawn_ephemeral_blob_purge_task(
+            Arc::clone(&blob_lease_adapter),
+            config.ephemeral_blob_purge_interval,
+            shutdown_token.child_token(),
+        );
+        let bg_tasks = Mutex::new(vec![invalidation_task, purge_task]);
+
         let accept_thread = if config.bind_local_ipc {
-            let listener =
-                LocalOwnerListener::bind(endpoint.clone(), Arc::clone(&process_registry))?;
-            let ctx = AcceptLoopContext {
-                listener,
-                app: Arc::clone(&app),
-                registry: Arc::clone(&registry),
-                shutdown_token: shutdown_token.clone(),
-                stop_flag: Arc::clone(&stop_flag),
+            Some(spawn_ipc_accept_thread(
+                &endpoint,
+                &process_registry,
+                &app,
+                &registry,
+                &shutdown_token,
+                &stop_flag,
                 rt_handle,
-                conn_threads: Arc::clone(&conn_threads),
-            };
-            let handle = std::thread::Builder::new()
-                .name("auriga-local-ipc-accept".to_owned())
-                .spawn(move || run_ipc_accept_loop(ctx))
-                .map_err(|err| HostStartError::Runtime(format!("启动 IPC 监听线程失败: {err}")))?;
-            Some(handle)
+                &conn_threads,
+            )?)
         } else {
             None
         };
@@ -239,8 +258,10 @@ impl HeadlessHost {
             control_store,
             transcript_store,
             snapshot_write_adapter,
+            blob_lease_adapter,
             process_registry,
             harness_adapter,
+            trust,
             app,
             registry,
             shutdown_token,
@@ -248,6 +269,7 @@ impl HeadlessHost {
             dir_lock: Mutex::new(Some(dir_lock)),
             accept_thread: Mutex::new(accept_thread),
             conn_threads,
+            bg_tasks,
             shutdown_completed: AtomicBool::new(false),
         })
     }
@@ -300,6 +322,18 @@ impl HeadlessHost {
         &self.process_registry
     }
 
+    /// 返回唯一信任闸门引用（供测试及配对准入控制使用）。
+    #[must_use]
+    pub const fn trust_gate(&self) -> &Arc<TrustGate> {
+        &self.trust
+    }
+
+    /// 返回临时 `Blob` 租约旁路适配器引用。
+    #[must_use]
+    pub const fn blob_lease_adapter(&self) -> &Arc<HostBlobLeaseAdapter> {
+        &self.blob_lease_adapter
+    }
+
     /// 开启一条直接接入本宿主控制面的进程内双工测试/内部通道。
     #[must_use]
     pub fn open_in_process_channel(
@@ -310,6 +344,52 @@ impl HeadlessHost {
             Arc::clone(&self.registry),
             self.shutdown_token.child_token(),
         )
+    }
+
+    /// 以已由 `TrustGate` 预授权的不可伪造 [`ConnectionGrant`] 开启受控协议通道（测试多客户端协同专用）。
+    #[must_use]
+    pub fn open_pre_authorized_channel(
+        &self,
+        grant: ConnectionGrant,
+    ) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
+        let (client_tx, server_rx) = mpsc::channel(64);
+        let (server_tx, client_rx) = mpsc::channel(64);
+        let app = Arc::clone(&self.app);
+        let registry = Arc::clone(&self.registry);
+        let cancel = self.shutdown_token.child_token();
+        tokio::spawn(async move {
+            serve_connection(
+                app,
+                registry,
+                IngressPeerAuth::PreAuthorized(grant),
+                server_rx,
+                server_tx,
+                cancel,
+            )
+            .await;
+        });
+        (client_tx, client_rx)
+    }
+
+    /// 受控测试旁路：按已授权 [`ConnectionGrant`] 的权威 `client_id` 暂存临时上行 `Blob`。
+    ///
+    /// # Errors
+    ///
+    /// 当授权缺少会话写权限、参数超限、标识冲突或底层存储不可用时返回 [`ContractErrorCategory`]。
+    pub async fn stage_ephemeral_blob_for_grant(
+        &self,
+        grant: &ConnectionGrant,
+        blob_id: String,
+        media_type: String,
+        bytes: Vec<u8>,
+        expires_at_ms: i64,
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        let Some(write) = grant.write_token() else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+        self.app
+            .stage_ephemeral_blob(grant, write, blob_id, media_type, bytes, expires_at_ms)
+            .await
     }
 
     /// 阻塞运行宿主主循环，直至通过 `HostShutdown` 或外部 `os_signal` 触发停机，随后完成五步确定性退出。
@@ -352,6 +432,14 @@ impl HeadlessHost {
 
         // Step 2: 广播停机取消令牌并在宽限窗口内等待各通道送出 Goodbye 并排空注销。
         self.shutdown_token.cancel();
+        let bg_joins = self
+            .bg_tasks
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        for task in bg_joins {
+            let _ = task.await;
+        }
         self.registry
             .broadcast_goodbye_and_drain(
                 auriga_contract::DisconnectReason::HostShutdown,
@@ -402,6 +490,11 @@ impl Drop for HeadlessHost {
             self.stop_flag.store(true, Ordering::Release);
             LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
             self.shutdown_token.cancel();
+            if let Ok(mut guard) = self.bg_tasks.lock() {
+                for task in std::mem::take(&mut *guard) {
+                    task.abort();
+                }
+            }
             if let Some(handle) = self.accept_thread.lock().ok().and_then(|mut g| g.take()) {
                 let _ = handle.join();
             }
@@ -489,6 +582,87 @@ fn spawn_ipc_connection(
         guard.retain(|h| !h.is_finished());
         guard.push(handle);
     }
+}
+
+fn build_app_config(
+    node_id: String,
+    policy: SessionResourcePolicy,
+    env_path_count: usize,
+) -> AppConfig {
+    let mut app_cfg = AppConfig::new(node_id);
+    app_cfg.policy = policy;
+    let path_count_u32 = u32::try_from(env_path_count).unwrap_or(u32::MAX);
+    app_cfg.doctor_probe = Arc::new(move || HostDoctorSummary {
+        os: std::env::consts::OS.to_owned(),
+        arch: std::env::consts::ARCH.to_owned(),
+        data_dir_ok: true,
+        path_entries_count: path_count_u32,
+        keyring_available: false,
+    });
+    app_cfg
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_ipc_accept_thread(
+    endpoint: &LocalOwnerEndpoint,
+    process_registry: &Arc<ManagedProcessRegistry>,
+    app: &Arc<ControlPlaneApp>,
+    registry: &Arc<ConnectionRegistry>,
+    shutdown_token: &CancellationToken,
+    stop_flag: &Arc<AtomicBool>,
+    rt_handle: Handle,
+    conn_threads: &Arc<Mutex<Vec<JoinHandle<()>>>>,
+) -> Result<JoinHandle<()>, HostStartError> {
+    let listener = LocalOwnerListener::bind(endpoint.clone(), Arc::clone(process_registry))?;
+    let ctx = AcceptLoopContext {
+        listener,
+        app: Arc::clone(app),
+        registry: Arc::clone(registry),
+        shutdown_token: shutdown_token.clone(),
+        stop_flag: Arc::clone(stop_flag),
+        rt_handle,
+        conn_threads: Arc::clone(conn_threads),
+    };
+    std::thread::Builder::new()
+        .name("auriga-local-ipc-accept".to_owned())
+        .spawn(move || run_ipc_accept_loop(ctx))
+        .map_err(|err| HostStartError::Runtime(format!("启动 IPC 监听线程失败: {err}")))
+}
+
+fn spawn_ephemeral_blob_purge_task(
+    blob_lease: Arc<HostBlobLeaseAdapter>,
+    interval: Duration,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let tick_interval = if interval.is_zero() {
+        Duration::from_millis(20)
+    } else {
+        interval
+    };
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(tick_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // 消耗 tokio::time::interval 首次立即触发的空 tick，等待实际周期后才开始清理。
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
+                _ = ticker.tick() => {
+                    let lease = Arc::clone(&blob_lease);
+                    let now_ms = current_unix_ms();
+                    let _ = tokio::task::spawn_blocking(move || lease.purge_expired(now_ms)).await;
+                }
+            }
+        }
+    })
+}
+
+fn current_unix_ms() -> i64 {
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
 }
 
 fn open_transcript_adapters(

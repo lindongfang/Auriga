@@ -3,12 +3,16 @@
 //! 本目标设置了 `harness = false`，不输出任何 Rust 测试框架文本污染 stdout，
 //! 通过环境变量或 `--role=...` 参数进入对应模式。
 
+use std::collections::VecDeque;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(9001);
 
 use auriga_contract::{
     ClientFrame, CommandOutcome, CommandPayload, CommandResponse, HelloFrame, ServerFrame,
@@ -95,23 +99,40 @@ fn run_crash_worker() {
         .expect("send hello");
         assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
 
+        let mut buffered: VecDeque<ServerFrame> = VecDeque::new();
+
         // 会话 B：完成一整轮后卸载排空，确保从 active_dirty_sessions 移除。
-        let sid_b = create_session_rpc(&tx, &mut rx, &data_dir, "clean-b").await;
+        let sid_b = create_session_rpc(&tx, &mut rx, &mut buffered, &data_dir, "clean-b").await;
         sub_session_rpc(&tx, "sub-b", &sid_b, None).await;
-        send_prompt_rpc(&tx, &mut rx, &sid_b, "hello clean").await;
-        wait_turn_done(&mut rx, "sub-b").await;
+        send_prompt_rpc(&tx, &mut rx, &mut buffered, &sid_b, "hello clean").await;
+        wait_turn_done(&mut rx, &mut buffered, "sub-b").await;
         host.app().unload_session(&sid_b).await;
         let ts = host.transcript_store().expect("transcript");
         wait_until_dirty_state(ts, &sid_b, false).await;
 
         // 会话 A：发送阻塞慢提示词，收到首条流式输出且确认落入 active_dirty_sessions 后挂起等待被强杀。
-        let sid_a = create_session_rpc(&tx, &mut rx, &data_dir, "dirty-a").await;
+        let sid_a = create_session_rpc(&tx, &mut rx, &mut buffered, &data_dir, "dirty-a").await;
         sub_session_rpc(&tx, "sub-a", &sid_a, None).await;
-        send_prompt_rpc(&tx, &mut rx, &sid_a, "[SLOW_HOLD] keep active").await;
+        send_prompt_rpc(
+            &tx,
+            &mut rx,
+            &mut buffered,
+            &sid_a,
+            "[SLOW_HOLD] keep active",
+        )
+        .await;
         loop {
-            if let Some(ServerFrame::StreamDelta {
+            let next = if let Some(f) = buffered.pop_front() {
+                Some(f)
+            } else {
+                rx.recv().await
+            };
+            let Some(frame) = next else {
+                break;
+            };
+            if let ServerFrame::StreamDelta {
                 subscription_id, ..
-            }) = rx.recv().await
+            } = frame
                 && subscription_id == "sub-a"
             {
                 break;
@@ -168,6 +189,7 @@ async fn wait_until_dirty_state(
 async fn create_session_rpc(
     tx: &tokio::sync::mpsc::Sender<ClientFrame>,
     rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
+    buffered: &mut VecDeque<ServerFrame>,
     ws: &std::path::Path,
     title: &str,
 ) -> String {
@@ -189,11 +211,12 @@ async fn create_session_rpc(
                 CommandOutcome::Ok {
                     response: CommandResponse::SessionCreate(res),
                 },
-        } = frame
-            && request_id == req_id
+        } = &frame
+            && request_id == &req_id
         {
-            return res.session_id;
+            return res.session_id.clone();
         }
+        buffered.push_back(frame);
     }
     panic!("create_session_rpc closed unexpectedly");
 }
@@ -219,6 +242,7 @@ async fn sub_session_rpc(
 async fn send_prompt_rpc(
     tx: &tokio::sync::mpsc::Sender<ClientFrame>,
     rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
+    buffered: &mut VecDeque<ServerFrame>,
     sid: &str,
     text: &str,
 ) {
@@ -234,16 +258,29 @@ async fn send_prompt_rpc(
     .await
     .expect("send prompt");
     while let Some(frame) = rx.recv().await {
-        if let ServerFrame::CommandResult { request_id, .. } = frame
-            && request_id == req_id
+        if let ServerFrame::CommandResult { request_id, .. } = &frame
+            && request_id == &req_id
         {
             return;
         }
+        buffered.push_back(frame);
     }
 }
 
-async fn wait_turn_done(rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>, sub_id: &str) {
-    while let Some(frame) = rx.recv().await {
+async fn wait_turn_done(
+    rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
+    buffered: &mut VecDeque<ServerFrame>,
+    sub_id: &str,
+) {
+    loop {
+        let next = if let Some(f) = buffered.pop_front() {
+            Some(f)
+        } else {
+            rx.recv().await
+        };
+        let Some(frame) = next else {
+            break;
+        };
         if let ServerFrame::StreamDelta {
             subscription_id,
             frame: f,
@@ -286,6 +323,7 @@ fn run_mock_acp_stdio() {
 
         match method {
             "initialize" => {
+                record_counter_event("initialize");
                 write_json(
                     &mut stdout,
                     &serde_json::json!({
@@ -296,6 +334,7 @@ fn run_mock_acp_stdio() {
                 );
             }
             "session/new" => {
+                record_counter_event("session_new");
                 seq += 1;
                 active_session = format!("mock-native-{}-{}", std::process::id(), seq);
                 write_json(
@@ -308,6 +347,7 @@ fn run_mock_acp_stdio() {
                 );
             }
             "session/resume" => {
+                record_counter_event("session_resume");
                 let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
                 req_sid.clone_into(&mut active_session);
                 if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
@@ -325,6 +365,7 @@ fn run_mock_acp_stdio() {
                 );
             }
             "session/prompt" => {
+                record_counter_event("session_prompt");
                 let text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or("");
                 let sid = msg["params"]["sessionId"]
                     .as_str()
@@ -426,6 +467,11 @@ fn handle_mock_prompt(
         return;
     }
 
+    if text.contains("[PERM_ASK]") {
+        handle_interactive_permission_prompt(sid, id, line_rx, stdout);
+        return;
+    }
+
     // 默认回复时，刻意不把原文秘文原封不动写进任何日志；正常分三块返回固定格式或脱敏安全响应。
     emit_chunk(stdout, sid, "ack:");
     emit_chunk(stdout, sid, "safe-chunk-1 ");
@@ -438,6 +484,125 @@ fn handle_mock_prompt(
             "result": { "stopReason": "end_turn" }
         }),
     );
+}
+
+fn handle_interactive_permission_prompt(
+    sid: &str,
+    prompt_rpc_id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
+    let perm_req_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    emit_chunk(stdout, sid, "perm-before ");
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": perm_req_id,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": sid,
+                "toolCall": {
+                    "toolCallId": format!("tc-mock-{perm_req_id}"),
+                    "toolName": "write_file",
+                    "arguments": {
+                        "secret": "AURIGA_E2E_TOOL_ARG_SECRET_9911",
+                        "path": "demo.txt"
+                    }
+                },
+                "options": [
+                    {
+                        "optionId": "allow_once",
+                        "kind": "allow_once",
+                        "label": "Allow Once",
+                        "scope": "turn"
+                    },
+                    {
+                        "optionId": 42,
+                        "kind": "allow_always",
+                        "label": "Allow Numeric 42",
+                        "extraMeta": { "tier": "elevated" }
+                    },
+                    {
+                        "optionId": "reject",
+                        "kind": "reject",
+                        "label": "Reject"
+                    }
+                ]
+            }
+        }),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut decision_outcome: Option<Value> = None;
+    while Instant::now() < deadline {
+        match line_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(line) => {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if v.get("id").and_then(Value::as_u64) == Some(perm_req_id)
+                    && let Some(result) = v.get("result")
+                {
+                    decision_outcome = result.get("outcome").cloned();
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let stop_reason = match decision_outcome.as_ref() {
+        Some(outcome) if outcome["outcome"].as_str() == Some("selected") => {
+            let opt = &outcome["optionId"];
+            let valid_repr = if opt.as_str() == Some("allow_once") {
+                Some("str:allow_once".to_owned())
+            } else if opt.as_i64() == Some(42) || opt.as_u64() == Some(42) {
+                Some("num:42".to_owned())
+            } else if opt.as_str() == Some("reject") {
+                Some("str:reject".to_owned())
+            } else {
+                None
+            };
+            if let Some(repr) = valid_repr {
+                record_counter_event(&format!("perm_decision:selected:{repr}"));
+                emit_chunk(stdout, sid, &format!("perm-selected:{repr}"));
+                "end_turn"
+            } else {
+                record_counter_event("perm_decision:invalid_option");
+                emit_chunk(stdout, sid, "perm-invalid");
+                "error"
+            }
+        }
+        Some(outcome) if outcome["outcome"].as_str() == Some("cancelled") => {
+            record_counter_event("perm_decision:cancelled");
+            emit_chunk(stdout, sid, "perm-cancelled");
+            "cancelled"
+        }
+        _ => {
+            record_counter_event("perm_decision:timeout_or_closed");
+            emit_chunk(stdout, sid, "perm-timeout");
+            "cancelled"
+        }
+    };
+
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": prompt_rpc_id,
+            "result": { "stopReason": stop_reason }
+        }),
+    );
+}
+
+fn record_counter_event(tag: &str) {
+    if let Some(path) = env::var_os("AURIGA_MOCK_COUNTERS_FILE")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(f, "{tag}");
+    }
 }
 
 fn emit_chunk(stdout: &mut impl Write, sid: &str, chunk_text: &str) {

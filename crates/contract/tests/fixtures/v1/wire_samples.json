@@ -82,6 +82,45 @@
       }
     },
     {
+      "type": "command",
+      "requestId": "req-appr-decide-sel",
+      "command": {
+        "action": "approval_decide",
+        "payload": {
+          "sessionId": "sess-01",
+          "approvalId": "appr-01",
+          "decision": {
+            "outcome": "selected",
+            "optionId": "allow_once"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-appr-decide-cancel",
+      "command": {
+        "action": "approval_decide",
+        "payload": {
+          "sessionId": "sess-01",
+          "approvalId": "appr-02",
+          "decision": {
+            "outcome": "cancelled"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-blob-release",
+      "command": {
+        "action": "blob_lease_release",
+        "payload": {
+          "blobId": "deadbeef0123456789abcdef"
+        }
+      }
+    },
+    {
       "type": "subscribe",
       "subscriptionId": "sub-1",
       "target": {
@@ -208,6 +247,134 @@
         "response": {
           "action": "session_cancel",
           "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-appr-decide-sel",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "approval_decide",
+          "data": {
+            "sessionId": "sess-01",
+            "approvalId": "appr-01",
+            "applied": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-blob-release",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "blob_lease_release",
+          "data": { "accepted": true }
+        }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ss-v1-compat",
+      "revision": 4,
+      "state": {
+        "topic": "sessions_summary",
+        "snapshot": [
+          {
+            "sessionId": "sess-v1",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex-default",
+            "title": null,
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0
+          },
+          {
+            "sessionId": "sess-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex-default",
+            "title": "M2-1",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": true,
+            "pendingApprovals": 1,
+            "queuedInputs": 2
+          }
+        ]
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 6,
+          "anchorSeq": 6
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "approval:appr-01",
+          "kind": "approval_card",
+          "turnIndex": 0,
+          "isComplete": false,
+          "textDelta": "waiting for permission",
+          "approvalCard": {
+            "approvalId": "appr-01",
+            "toolCallId": "tc-1",
+            "toolName": "shell.exec",
+            "status": "pending",
+            "selectedOptionId": null,
+            "options": [
+              {
+                "optionId": "allow_once",
+                "optionIdRawJson": "\"allow_once\"",
+                "label": "Allow once",
+                "kind": "allow_once",
+                "rawJson": "{\"optionId\":\"allow_once\",\"name\":\"Allow once\",\"kind\":\"allow_once\"}"
+              },
+              {
+                "optionId": "42",
+                "optionIdRawJson": "42",
+                "label": null,
+                "kind": null,
+                "rawJson": "{\"optionId\":42}"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 7,
+          "anchorSeq": 6
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "approval:appr-01",
+          "kind": "approval_card",
+          "turnIndex": 0,
+          "isComplete": true,
+          "textDelta": null,
+          "approvalCard": {
+            "approvalId": "appr-01",
+            "toolCallId": "tc-1",
+            "toolName": "shell.exec",
+            "status": "approved",
+            "selectedOptionId": "allow_once",
+            "options": []
+          }
         }
       }
     },

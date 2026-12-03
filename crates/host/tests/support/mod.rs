@@ -2,22 +2,82 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
-    AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
-    ContractErrorCategory, HelloFrame, ServerFrame, StreamResumeCursor, SubscriptionTarget,
+    AccessScope, ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame,
+    ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+    DeviceAssertion, EmptyCommandAck, HelloFrame, PermissionDecisionInput, ServerFrame,
+    StreamResumeCursor, SubscriptionTarget, WatchTopic,
     codec::{encode_frame_bytes, read_frame},
+};
+use auriga_control_plane::domain::trust::{
+    ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
 };
 use auriga_host::HeadlessHost;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use tokio::sync::mpsc;
 
+/// 测试专用远程设备签名核验器（要求公钥非空且 JWS 等于 `"valid-test-jws"`）。
+pub struct AcceptMatchingTestJws;
+
+impl DeviceSignatureVerifier for AcceptMatchingTestJws {
+    fn verify(&self, public_key: &[u8], assertion: &DeviceAssertion) -> bool {
+        !public_key.is_empty() && assertion.compact_jws == "valid-test-jws"
+    }
+}
+
+/// 经宿主 `TrustGate` 配对审批与远程验签准入，签发指定 `device_id` 的真实 `RemoteClient` 授权。
+#[must_use]
+pub fn admit_remote_client_grant(host: &HeadlessHost, device_id: &str) -> ConnectionGrant {
+    let trust = host.trust_gate();
+    let local = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .expect("admit local admin for pairing");
+    let admin = local.admin_token().expect("local admin token");
+    trust
+        .approve_pairing(
+            admin,
+            PairedDevice {
+                device_id: device_id.to_owned(),
+                kind: PairedDeviceKind::Client,
+                public_key: vec![1, 2, 3, 4],
+            },
+        )
+        .expect("approve remote client pairing");
+    trust
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
+            &DeviceAssertion {
+                device_id: device_id.to_owned(),
+                compact_jws: "valid-test-jws".to_owned(),
+            },
+        )
+        .expect("admit paired remote client")
+}
+
+/// 读取 `AURIGA_MOCK_COUNTERS_FILE` 中的事件计数行。
+#[must_use]
+pub fn read_mock_counters(path: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static GLOBAL_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// RAII 临时工作/数据目录（离开作用域自动清理，避免污染仓库与系统临时盘）。
 pub struct TempTestDir {
@@ -105,19 +165,39 @@ pub fn mock_harness_registry(mut env_overrides: BTreeMap<String, String>) -> Har
     cfg
 }
 
-/// 仅测试编译的进程内协议客户端（直连 `HeadlessHost::open_in_process_channel()` 并经线缆编解码校验）。
+/// 仅测试编译的进程内协议客户端（支持本机 Owner 通道及预授权多客户端通道，经线缆编解码校验）。
 pub struct InProcessProtocolClient {
     tx: mpsc::Sender<ClientFrame>,
     rx: mpsc::Receiver<ServerFrame>,
-    req_seq: u64,
+    buffered: VecDeque<ServerFrame>,
 }
 
 impl InProcessProtocolClient {
     /// 经由 `HeadlessHost` 开启进程内通道并完成真实 `Hello(LocalWorkbench)` → `Welcome(LocalOwner)` 握手。
     pub async fn connect_local_owner(host: &HeadlessHost) -> Self {
-        let (tx, mut rx) = host.open_in_process_channel();
+        let (tx, rx) = host.open_in_process_channel();
+        Self::handshake_channel(tx, rx, ClientKind::LocalWorkbench, AccessScope::LocalOwner).await
+    }
+
+    /// 经由 `HeadlessHost::open_pre_authorized_channel` 接入已签发 `ConnectionGrant` 并完成 `Hello` → `Welcome` 握手。
+    pub async fn connect_pre_authorized(
+        host: &HeadlessHost,
+        grant: ConnectionGrant,
+        client_kind: ClientKind,
+        expected_scope: AccessScope,
+    ) -> Self {
+        let (tx, rx) = host.open_pre_authorized_channel(grant);
+        Self::handshake_channel(tx, rx, client_kind, expected_scope).await
+    }
+
+    async fn handshake_channel(
+        tx: mpsc::Sender<ClientFrame>,
+        mut rx: mpsc::Receiver<ServerFrame>,
+        client_kind: ClientKind,
+        expected_scope: AccessScope,
+    ) -> Self {
         let hello = ClientFrame::Hello {
-            hello: HelloFrame::current(ClientKind::LocalWorkbench),
+            hello: HelloFrame::current(client_kind),
             device_assertion: None,
         };
         // 在内存投递前后校验真实长度前缀编解码契约。
@@ -132,12 +212,16 @@ impl InProcessProtocolClient {
             .expect("welcome frame");
         match frame {
             ServerFrame::Welcome { welcome } => {
-                assert_eq!(welcome.granted_scope, AccessScope::LocalOwner);
+                assert_eq!(welcome.granted_scope, expected_scope);
             }
             other => panic!("预期 Welcome，实际收到: {other:?}"),
         }
 
-        Self { tx, rx, req_seq: 0 }
+        Self {
+            tx,
+            rx,
+            buffered: VecDeque::new(),
+        }
     }
 
     pub async fn send_raw(&self, frame: ClientFrame) {
@@ -147,19 +231,28 @@ impl InProcessProtocolClient {
         self.tx.send(decoded).await.expect("send frame");
     }
 
-    pub async fn send_command(
+    pub async fn send_command_with_id(
         &mut self,
+        req_id: &str,
         command: CommandPayload,
     ) -> Result<CommandResponse, (ContractErrorCategory, String)> {
-        self.req_seq += 1;
-        let req_id = format!("inproc-req-{}", self.req_seq);
         self.send_raw(ClientFrame::Command {
-            request_id: req_id.clone(),
+            request_id: req_id.to_owned(),
             command,
         })
         .await;
 
         let deadline = Instant::now() + Duration::from_secs(10);
+        if let Some(pos) = self.buffered.iter().position(
+            |f| matches!(f, ServerFrame::CommandResult { request_id, .. } if request_id == req_id),
+        ) && let Some(ServerFrame::CommandResult { outcome, .. }) = self.buffered.remove(pos)
+        {
+            return match outcome {
+                CommandOutcome::Ok { response } => Ok(response),
+                CommandOutcome::Err { category, message } => Err((category, message)),
+            };
+        }
+
         loop {
             let rem = deadline.saturating_duration_since(Instant::now());
             assert!(!rem.is_zero(), "等待命令 {req_id} 响应超时");
@@ -167,17 +260,65 @@ impl InProcessProtocolClient {
                 .await
                 .expect("cmd recv timeout")
                 .expect("cmd channel closed");
-            if let ServerFrame::CommandResult {
-                request_id,
-                outcome,
-            } = frame
-                && request_id == req_id
-            {
-                return match outcome {
-                    CommandOutcome::Ok { response } => Ok(response),
-                    CommandOutcome::Err { category, message } => Err((category, message)),
-                };
+            match frame {
+                ServerFrame::CommandResult {
+                    request_id,
+                    outcome,
+                } if request_id == req_id => {
+                    return match outcome {
+                        CommandOutcome::Ok { response } => Ok(response),
+                        CommandOutcome::Err { category, message } => Err((category, message)),
+                    };
+                }
+                other => {
+                    self.buffered.push_back(other);
+                }
             }
+        }
+    }
+
+    pub async fn send_command(
+        &mut self,
+        command: CommandPayload,
+    ) -> Result<CommandResponse, (ContractErrorCategory, String)> {
+        let seq = GLOBAL_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        let req_id = format!("inproc-req-{}-{seq}", std::process::id());
+        self.send_command_with_id(&req_id, command).await
+    }
+
+    pub async fn approval_decide(
+        &mut self,
+        session_id: &str,
+        approval_id: &str,
+        decision: PermissionDecisionInput,
+    ) -> Result<ApprovalDecidedResult, (ContractErrorCategory, String)> {
+        match self
+            .send_command(CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: session_id.to_owned(),
+                approval_id: approval_id.to_owned(),
+                decision,
+            }))
+            .await
+        {
+            Ok(CommandResponse::ApprovalDecide(res)) => Ok(res),
+            Ok(other) => panic!("预期 ApprovalDecide 响应，实际：{other:?}"),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn blob_lease_release(
+        &mut self,
+        blob_id: &str,
+    ) -> Result<EmptyCommandAck, (ContractErrorCategory, String)> {
+        match self
+            .send_command(CommandPayload::BlobLeaseRelease(BlobLeaseReleaseParams {
+                blob_id: blob_id.to_owned(),
+            }))
+            .await
+        {
+            Ok(CommandResponse::BlobLeaseRelease(ack)) => Ok(ack),
+            Ok(other) => panic!("预期 BlobLeaseRelease 响应，实际：{other:?}"),
+            Err(err) => Err(err),
         }
     }
 
@@ -203,7 +344,23 @@ impl InProcessProtocolClient {
             .flatten()
     }
 
+    pub async fn subscribe_watch(
+        &mut self,
+        subscription_id: &str,
+        topic: WatchTopic,
+    ) -> Option<ServerFrame> {
+        self.send_raw(ClientFrame::Subscribe {
+            subscription_id: subscription_id.to_owned(),
+            target: SubscriptionTarget::Watch { topic },
+        })
+        .await;
+        self.next_frame(Duration::from_secs(2)).await
+    }
+
     pub async fn next_frame(&mut self, timeout: Duration) -> Option<ServerFrame> {
+        if let Some(frame) = self.buffered.pop_front() {
+            return Some(frame);
+        }
         tokio::time::timeout(timeout, self.rx.recv())
             .await
             .ok()
