@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::ports::control_store::{
-    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore, SessionRecord,
-    WorkspaceRecord,
+    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
+    ControlStoreError, SessionRecord, WorkspaceRecord,
 };
 use crate::ports::harness::{
     HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
@@ -784,7 +784,7 @@ impl ActorContext {
             return Err(ContractErrorCategory::InvalidRequest);
         }
 
-        let (audit_decision, selected_option_id, harness_decision, card_status) = match decision {
+        let (selected_option_id, harness_decision, card_status) = match decision {
             PermissionDecisionInput::Selected { option_id } => {
                 let Some(matched) = pending_ref
                     .options
@@ -795,7 +795,6 @@ impl ActorContext {
                     return Err(ContractErrorCategory::InvalidRequest);
                 };
                 (
-                    ApprovalAuditDecision::Selected,
                     Some(matched.option_id.clone()),
                     HarnessPermissionDecision::Selected {
                         option_id_raw_json: matched.option_id_raw_json.clone(),
@@ -804,30 +803,24 @@ impl ActorContext {
                 )
             }
             PermissionDecisionInput::Cancelled => (
-                ApprovalAuditDecision::Cancelled,
                 None,
                 HarnessPermissionDecision::Cancelled,
                 ApprovalCardStatus::Cancelled,
             ),
         };
 
-        // 严格维持“先审计落库、后回送 Harness”不变量；写失败时不消费待决审批。
+        // 回送之前持久化来源和拟议裁决。只有驱动回执才能确定最终审计结果。
         let audit_record = ApprovalAuditRecord {
             session_id: self.session_id.clone(),
             approval_id: approval_id.clone(),
-            decision: audit_decision,
+            decision: ApprovalAuditDecision::Prepared,
             selected_option_id: selected_option_id.clone(),
             source_channel,
             source_actor,
             decided_at_ms: current_unix_ms(),
         };
-        let store = Arc::clone(&self.control_store);
-        let bridge = tokio::task::spawn_blocking(move || store.record_approval_audit(audit_record));
-        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|err| ContractErrorCategory::from(&err))?;
+        self.write_approval_audit(move |store| store.record_approval_audit(audit_record))
+            .await?;
 
         let Some(pending) = self.pending_approvals.remove(&approval_id) else {
             return Err(ContractErrorCategory::InternalUnavailable);
@@ -839,6 +832,13 @@ impl ActorContext {
         } else {
             (ApprovalCardStatus::Cancelled, None)
         };
+        let audit_session_id = self.session_id.clone();
+        let audit_approval_id = approval_id.clone();
+        let finalized = self
+            .write_approval_audit(move |store| {
+                store.finalize_approval_audit(&audit_session_id, &audit_approval_id, delivered)
+            })
+            .await;
 
         let item_key = format!("approval:{}", pending.approval_id);
         let card = ApprovalCardPayload {
@@ -862,6 +862,7 @@ impl ActorContext {
             DeltaMergeMode::Replace,
         );
         self.sync_live_state_and_bump_watch();
+        finalized?;
         if !delivered {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -871,6 +872,19 @@ impl ActorContext {
             approval_id,
             applied: true,
         })
+    }
+
+    async fn write_approval_audit(
+        &self,
+        write: impl FnOnce(&dyn ControlStore) -> Result<(), ControlStoreError> + Send + 'static,
+    ) -> Result<(), ContractErrorCategory> {
+        let store = Arc::clone(&self.control_store);
+        let bridge = tokio::task::spawn_blocking(move || write(store.as_ref()));
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))
     }
 
     fn fail_close_pending_approvals(&mut self) {

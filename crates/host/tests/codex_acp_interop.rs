@@ -117,6 +117,34 @@ impl Fixture {
             .expect("cancel prompt");
     }
 
+    async fn expect_pending_approval(&mut self, tool_call_id: &str) -> ApprovalCardPayload {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let delta = self.delta(deadline).await.delta;
+            assert!(!terminal(&delta), "terminal before approval: {delta:?}");
+            if let Some(card) = delta.approval_card {
+                assert_eq!(card.tool_call_id, tool_call_id);
+                assert_eq!(card.status, ApprovalCardStatus::Pending);
+                return card;
+            }
+        }
+    }
+
+    async fn approve(&mut self, approval_id: &str) {
+        let decision = self
+            .client
+            .approval_decide(
+                &self.session_id,
+                approval_id,
+                PermissionDecisionInput::Selected {
+                    option_id: "second-option".to_owned(),
+                },
+            )
+            .await
+            .expect("commit approval");
+        assert!(decision.applied);
+    }
+
     fn release(&self, gate: &str) {
         std::fs::write(self.tmp.sub(gate), []).expect("release mock frame gate");
     }
@@ -401,6 +429,101 @@ async fn acp_int_02_autonomous_cancel_cannot_finish_the_next_local_turn() {
             "session_prompt"
         ]
     );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_int_02_resolves_autonomous_approval_while_the_next_local_prompt_is_deferred() {
+    let mut f = Fixture::v2().await;
+    f.prompt("start-autonomous-approval").await;
+    let first = f
+        .expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, first);
+    f.expect_stop_reason("end_turn");
+
+    f.release("start-autonomous-approval");
+    let pending = f.expect_pending_approval("autonomous-write-tool").await;
+    f.prompt("prompt-after-autonomous-approval").await;
+    f.approve(&pending.approval_id).await;
+    f.expect_text(&["autonomous-selected-on-wire"]).await;
+    f.release("finish-autonomous-approval");
+
+    let next = f
+        .expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    assert!(next > first);
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, next);
+    f.expect_stop_reason("end_turn");
+    f.quiet().await;
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_int_02_owner_cancel_abandons_the_deferred_prompt_until_autonomous_idle() {
+    let mut f = Fixture::v2().await;
+    f.prompt("start-autonomous-deferred-cancel").await;
+    let first = f
+        .expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, first);
+    f.expect_stop_reason("end_turn");
+
+    f.release("start-autonomous-deferred-cancel");
+    f.expect_text(&["autonomous-started"]).await;
+    f.prompt("cancelled-deferred-prompt").await;
+    f.cancel().await;
+    f.expect_text(&["autonomous-cancel-on-wire"]).await;
+    f.quiet().await;
+    f.release("finish-autonomous-deferred-cancel");
+
+    let end = f.expect_terminal(None).await.delta;
+    assert!(end.turn_index > first);
+    assert_eq!(end.text_delta.as_deref(), Some(""));
+    f.expect_stop_reason("cancelled");
+    f.quiet().await;
+
+    f.prompt("recovered-after-deferred-cancel").await;
+    let recovered = f
+        .expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    assert!(recovered > end.turn_index);
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, recovered);
+    f.expect_stop_reason("end_turn");
+    f.quiet().await;
+    assert_eq!(
+        read_mock_counters(&f.tmp.sub("counters")),
+        [
+            "initialize",
+            "session_new",
+            "session_prompt",
+            "session_cancel_autonomous",
+            "session_prompt"
+        ]
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_int_03_routes_root_permission_adjacent_to_session_new_reply() {
+    let mut f = Fixture::open(
+        "AURIGA_MOCK_ACP_V2_ADJACENT_PERMISSION",
+        Duration::from_secs(4),
+    )
+    .await;
+    f.prompt("finish-after-new-permission").await;
+    let pending = f.expect_pending_approval("new-root-tool").await;
+    f.approve(&pending.approval_id).await;
+    let turn = f
+        .expect_text(&[
+            "new-permission-selected-on-wire",
+            "assistant-part-1",
+            "assistant-part-2",
+        ])
+        .await;
+    assert_eq!(f.expect_terminal(None).await.delta.turn_index, turn);
+    f.expect_stop_reason("end_turn");
+    f.quiet().await;
     f.stop().await;
 }
 

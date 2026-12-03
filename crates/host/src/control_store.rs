@@ -18,7 +18,7 @@ use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
     ControlStoreError, PersistentIdempotencyEntry, PersistentIdempotencyLookup, SessionRecord,
-    StoreReadiness, WorkspaceRecord, validate_approval_audit_record,
+    StoreReadiness, WorkspaceRecord, validate_approval_audit_ids, validate_approval_audit_record,
     validate_persistent_idempotency_entry, validate_session_record, validate_workspace_record,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
@@ -200,6 +200,12 @@ enum ControlDbRequest {
     },
     RecordApprovalAudit {
         record: ApprovalAuditRecord,
+        reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
+    },
+    FinalizeApprovalAudit {
+        session_id: String,
+        approval_id: String,
+        committed: bool,
         reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
     },
     ListApprovalAudits {
@@ -519,6 +525,21 @@ impl ControlStore for SqliteControlStore {
     fn record_approval_audit(&self, record: ApprovalAuditRecord) -> Result<(), ControlStoreError> {
         validate_approval_audit_record(&record)?;
         self.send_req(|reply| ControlDbRequest::RecordApprovalAudit { record, reply })
+    }
+
+    fn finalize_approval_audit(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        committed: bool,
+    ) -> Result<(), ControlStoreError> {
+        validate_approval_audit_ids(session_id, approval_id)?;
+        self.send_req(|reply| ControlDbRequest::FinalizeApprovalAudit {
+            session_id: session_id.to_owned(),
+            approval_id: approval_id.to_owned(),
+            committed,
+            reply,
+        })
     }
 
     fn list_approval_audits(
@@ -936,6 +957,19 @@ fn handle_m2_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
         }
         ControlDbRequest::RecordApprovalAudit { record, reply } => {
             let _ = reply.send(exec_record_approval_audit(conn, &record));
+        }
+        ControlDbRequest::FinalizeApprovalAudit {
+            session_id,
+            approval_id,
+            committed,
+            reply,
+        } => {
+            let _ = reply.send(exec_finalize_approval_audit(
+                conn,
+                &session_id,
+                &approval_id,
+                committed,
+            ));
         }
         ControlDbRequest::ListApprovalAudits { session_id, reply } => {
             let _ = reply.send(exec_list_approval_audits(conn, &session_id));
@@ -1379,6 +1413,51 @@ fn exec_record_approval_audit(
 
     tx.commit().map_err(|e| map_unavailable(&e))?;
     Ok(())
+}
+
+fn exec_finalize_approval_audit(
+    conn: &mut Connection,
+    session_id: &str,
+    approval_id: &str,
+    committed: bool,
+) -> Result<(), ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let affected = tx
+        .execute(
+            "UPDATE approval_audit
+             SET decision = CASE WHEN ?3 AND selected_option_id IS NOT NULL THEN ?4 ELSE ?5 END,
+                 selected_option_id = CASE WHEN ?3 THEN selected_option_id ELSE NULL END
+             WHERE session_id = ?1 AND approval_id = ?2 AND decision = ?6",
+            params![
+                session_id,
+                approval_id,
+                committed,
+                ApprovalAuditDecision::Selected.as_str(),
+                ApprovalAuditDecision::Cancelled.as_str(),
+                ApprovalAuditDecision::Prepared.as_str(),
+            ],
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    if affected == 0 {
+        let exists = tx
+            .query_row(
+                "SELECT 1 FROM approval_audit WHERE session_id = ?1 AND approval_id = ?2",
+                params![session_id, approval_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| map_unavailable(&e))?;
+        return if exists.is_some() {
+            Err(ControlStoreError::AlreadyExists(format!(
+                "session_id={session_id} approval_id={approval_id} 审计记录已终结"
+            )))
+        } else {
+            Err(ControlStoreError::NotFound(format!(
+                "session_id={session_id} approval_id={approval_id} 审计记录不存在"
+            )))
+        };
+    }
+    tx.commit().map_err(|e| map_unavailable(&e))
 }
 
 fn exec_list_approval_audits(

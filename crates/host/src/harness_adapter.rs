@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use auriga_contract::{ContractErrorCategory, DeltaMergeMode, TimelineItemKind};
@@ -28,7 +28,7 @@ use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -147,7 +147,7 @@ impl HostHarnessAdapter {
         &self,
         spec: &HarnessLaunchSpec,
         events_tx: mpsc::Sender<HarnessStreamEvent>,
-        native_root: Arc<OnceLock<String>>,
+        native_root: watch::Receiver<Option<String>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let cmd_spec = {
             let guard = self
@@ -170,12 +170,18 @@ impl HostHarnessAdapter {
         let mut cfg = AcpLaunchConfig::new(proc_spec);
         cfg.request_timeout = self.request_timeout;
         cfg.permission_handler = Some(Arc::new(move |req: AcpPermissionRequest| {
-            let target =
-                (native_root.get() == Some(&req.params.session_id)).then(|| events_tx.clone());
+            let mut native_root = native_root.clone();
+            let events_tx = events_tx.clone();
             Box::pin(async move {
-                match target {
-                    Some(tx) => forward_permission_request(req, tx).await,
-                    None => cancelled_permission(),
+                // The reader can dispatch the permission before setup picks up the RPC reply.
+                let is_root = native_root
+                    .wait_for(Option::is_some)
+                    .await
+                    .is_ok_and(|root| root.as_ref() == Some(&req.params.session_id));
+                if is_root {
+                    forward_permission_request(req, events_tx).await
+                } else {
+                    cancelled_permission()
                 }
             })
         }));
@@ -197,8 +203,8 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let native_root = Arc::new(OnceLock::new());
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
+        let (native_root, root_rx) = watch::channel(None);
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), root_rx);
         Box::pin(async move {
             let cfg = cfg_res?;
             let request_timeout = cfg.request_timeout;
@@ -216,11 +222,12 @@ impl HarnessPort for HostHarnessAdapter {
             {
                 Ok(created) => created,
                 Err(err) => {
+                    drop(native_root);
                     close_connection(&conn).await;
                     return Err(map_driver_error(&err));
                 }
             };
-            let _ = native_root.set(created.session_id.clone());
+            let _ = native_root.send_replace(Some(created.session_id.clone()));
             Ok(wrap_opened_session(
                 conn,
                 created.session_id,
@@ -240,8 +247,8 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let native_root = Arc::new(OnceLock::new());
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
+        let (native_root, root_rx) = watch::channel(None);
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), root_rx);
         Box::pin(async move {
             let cfg = cfg_res?;
             let request_timeout = cfg.request_timeout;
@@ -274,11 +281,12 @@ impl HarnessPort for HostHarnessAdapter {
             let (resolved_id, foreground_active) = match restored {
                 Ok((resumed, active)) => (resumed.session_id.unwrap_or(native_session_id), active),
                 Err(err) => {
+                    drop(native_root);
                     close_connection(&conn).await;
                     return Err(map_driver_error(&err));
                 }
             };
-            let _ = native_root.set(resolved_id.clone());
+            let _ = native_root.send_replace(Some(resolved_id.clone()));
             Ok(wrap_opened_session(
                 conn,
                 resolved_id,
@@ -353,12 +361,14 @@ fn wrap_opened_session(
     let selected_version = conn.protocol_generation().as_u32();
     tracing::debug!(requested_version, selected_version, "acp_negotiated");
     let (prompt_tx, prompt_rx) = mpsc::channel(16);
+    let submission = Arc::new(Mutex::new(PromptSubmission::Ready));
     let pump = AcpSessionPump {
         conn: Arc::clone(&conn),
         native_session_id: native_session_id.clone(),
         update_rx,
         events_tx: events_tx.clone(),
         request_timeout,
+        submission: Arc::clone(&submission),
         seq_counter: 0,
         foreground_active,
     };
@@ -387,6 +397,7 @@ fn wrap_opened_session(
         conn,
         native_session_id: native_session_id.clone(),
         prompt_tx,
+        submission,
         stop,
         pump_task: Mutex::new(Some(pump_task)),
     });
@@ -399,10 +410,19 @@ fn wrap_opened_session(
 
 type PromptRequest = (String, oneshot::Sender<Result<(), ContractErrorCategory>>);
 
+#[derive(Default, PartialEq, Eq)]
+enum PromptSubmission {
+    #[default]
+    Ready,
+    Deferred,
+    Cancelled,
+}
+
 struct AcpHarnessSessionHandle {
     conn: Arc<AcpConnection>,
     native_session_id: String,
     prompt_tx: mpsc::Sender<PromptRequest>,
+    submission: Arc<Mutex<PromptSubmission>>,
     stop: CancellationToken,
     pump_task: Mutex<Option<JoinHandle<bool>>>,
 }
@@ -433,14 +453,21 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
     }
 
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        let conn = Arc::clone(&self.conn);
-        let session_id = self.native_session_id.clone();
         Box::pin(async move {
-            conn.session_cancel(&SessionCancelParams {
-                session_id,
-                extra: BTreeMap::new(),
-            })
-            .map_err(|err| map_driver_error(&err))
+            let mut submission = self
+                .submission
+                .lock()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            self.conn
+                .session_cancel(&SessionCancelParams {
+                    session_id: self.native_session_id.clone(),
+                    extra: BTreeMap::new(),
+                })
+                .map_err(|err| map_driver_error(&err))?;
+            if *submission == PromptSubmission::Deferred {
+                *submission = PromptSubmission::Cancelled;
+            }
+            Ok(())
         })
     }
 
@@ -468,6 +495,7 @@ struct AcpSessionPump {
     update_rx: mpsc::Receiver<AcpUpdateEvent>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     request_timeout: Duration,
+    submission: Arc<Mutex<PromptSubmission>>,
     seq_counter: u64,
     foreground_active: bool,
 }
@@ -574,11 +602,7 @@ impl AcpSessionPump {
         queued: oneshot::Sender<Result<(), ContractErrorCategory>>,
         pending: Option<HarnessStreamEvent>,
     ) -> Result<(), PumpFailure> {
-        let preceding = tokio::time::timeout(self.request_timeout, self.before_prompt(pending))
-            .await
-            .map_err(|_| AcpDriverError::Timeout {
-                operation: "ACP 上一轮前台结束",
-            })??;
+        let preceding = self.take_preceding_updates(pending)?;
         let block =
             RawValue::from_string(serde_json::json!({ "type": "text", "text": text }).to_string())
                 .map_err(|_| AcpDriverError::InvalidPayload {
@@ -590,24 +614,47 @@ impl AcpSessionPump {
             extra: BTreeMap::new(),
         };
         let conn = Arc::clone(&self.conn);
-        let response = match conn.submit_prompt(&params) {
-            Ok(response) => response,
-            Err(err) => {
-                let _ = queued.send(Err(map_driver_error(&err)));
-                return Err(err.into());
-            }
-        };
-        let _ = queued.send(Ok(()));
-        for event in preceding {
-            if self.events_tx.send(event).await.is_err() {
+        let (queued, preceding) = if self.foreground_active {
+            *self.submission.lock().map_err(|_| conn.transport_error())? =
+                PromptSubmission::Deferred;
+            // Let the actor handle the old activity's approvals and cancellation while it drains.
+            let _ = queued.send(Ok(()));
+            let drained =
+                tokio::time::timeout(self.request_timeout, self.drain_foreground(preceding))
+                    .await
+                    .map_err(|_| AcpDriverError::Timeout {
+                        operation: "ACP 上一轮前台结束",
+                    })??;
+            if !drained {
                 return Ok(());
             }
-        }
-        let stop_reason = tokio::time::timeout(self.request_timeout, self.await_turn(response))
-            .await
-            .map_err(|_| AcpDriverError::Timeout {
-                operation: "ACP 回合终态",
-            })??;
+            (None, Vec::new())
+        } else {
+            (Some(queued), preceding)
+        };
+        let response = {
+            // This lock orders the two driver enqueues and lets cancellation abandon a deferred prompt.
+            let mut submission = self.submission.lock().map_err(|_| conn.transport_error())?;
+            (std::mem::take(&mut *submission) != PromptSubmission::Cancelled)
+                .then(|| conn.submit_prompt(&params))
+        };
+        let stop_reason = if let Some(response) = response {
+            if let Some(queued) = queued {
+                let _ = queued.send(response.as_ref().map(|_| ()).map_err(map_driver_error));
+            }
+            let response = response?;
+            if !self.forward_preceding(preceding).await {
+                return Ok(());
+            }
+            tokio::time::timeout(self.request_timeout, self.await_turn(response))
+                .await
+                .map_err(|_| AcpDriverError::Timeout {
+                    operation: "ACP 回合终态",
+                })??
+        } else {
+            tracing::debug!(stop_reason = "cancelled", "acp_turn_finished");
+            "cancelled".to_owned()
+        };
         if stop_reason == "error" && self.conn.protocol_generation() == AcpProtocolGeneration::V2 {
             return Err(PumpFailure {
                 category: ContractErrorCategory::InternalUnavailable,
@@ -621,7 +668,7 @@ impl AcpSessionPump {
         Ok(())
     }
 
-    async fn before_prompt(
+    fn take_preceding_updates(
         &mut self,
         pending: Option<HarnessStreamEvent>,
     ) -> Result<Vec<HarnessStreamEvent>, AcpDriverError> {
@@ -631,15 +678,15 @@ impl AcpSessionPump {
         if let Some(event) = pending {
             buffered.push(event);
         }
-        let mut buffered_updates = self.update_rx.len();
-        // 先确认旧根活动已停止，再允许新请求写入。期间不等待 actor 的发送容量。
-        while buffered_updates > 0 || self.foreground_active {
-            let update = self
-                .update_rx
-                .recv()
-                .await
-                .ok_or_else(|| self.conn.transport_error())?;
-            buffered_updates = buffered_updates.saturating_sub(1);
+        // Take only the currently queued updates before acknowledging, without waiting on actor capacity.
+        for _ in 0..self.update_rx.len() {
+            let update = match self.update_rx.try_recv() {
+                Ok(update) => update,
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return Err(self.conn.transport_error());
+                }
+            };
             if let Some(event) = self.map_update(&update, None)? {
                 buffered_bytes = buffered_bytes.saturating_add(update.update.get().len());
                 if buffered_bytes > MAX_ACP_LINE_BYTES || buffered.len() == MAX_PRE_PROMPT_UPDATES {
@@ -651,6 +698,38 @@ impl AcpSessionPump {
             }
         }
         Ok(buffered)
+    }
+
+    async fn forward_preceding(&self, preceding: Vec<HarnessStreamEvent>) -> bool {
+        for event in preceding {
+            if self.events_tx.send(event).await.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn drain_foreground(
+        &mut self,
+        preceding: Vec<HarnessStreamEvent>,
+    ) -> Result<bool, AcpDriverError> {
+        if !self.forward_preceding(preceding).await {
+            return Ok(false);
+        }
+        // A cancelled deferred prompt still waits for old native activity to reach idle.
+        while self.foreground_active {
+            let update = self
+                .update_rx
+                .recv()
+                .await
+                .ok_or_else(|| self.conn.transport_error())?;
+            if let Some(event) = self.map_update(&update, None)?
+                && self.events_tx.send(event).await.is_err()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn await_turn(

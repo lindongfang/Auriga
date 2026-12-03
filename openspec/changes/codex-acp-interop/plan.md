@@ -14,7 +14,7 @@
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | 初始化、v1 参数、两版提示词响应和标准 v2 审批解码，ACP-010 至 ACP-012、ACP-015、ACP-016、ACP-018、ACP-019 | none | coder | `crates/harness-driver/src/`、`crates/harness-driver/tests/` | 精确线格式、失败回收与回归测试 | PV2 |
-| WP2 | 宿主有界会话泵、流式增量归属及 v2 前台回合状态，ACP-011、ACP-013 至 ACP-017、ACP-019 | WP1 | coder | `crates/host/src/harness_adapter.rs`、`crates/host/tests/`、`crates/control-plane/src/ports/harness.rs`、`crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/m2_tests.rs` | 回合时序、精确审批取消、恢复排空、失败隔离 | PV3 |
+| WP2 | 宿主有界会话泵、流式增量归属及 v2 前台回合状态，ACP-011、ACP-013 至 ACP-017、ACP-019 | WP1 | coder | `crates/host/src/harness_adapter.rs`、`crates/host/src/control_store.rs`、`crates/host/tests/`、`crates/control-plane/src/ports/`、`crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/m2_tests.rs` | 回合时序、精确审批取消与审计定案、恢复排空、失败隔离 | PV3 |
 | WP3 | 加固真实探针并核对公开验收说明，ACP-020 | WP2 | coder | `crates/host/tests/headless_session_loop.rs`、`crates/host/tests/support/`、`README.md`、`docs/roadmap.md` | 具有整体截止和严格断言的独立 L6 入口 | PV4 |
 | WP4 | 固定受测集成提交并完成独立验收、检视及结果回填 | WP1、WP2、WP3 | tester & reviewer | `openspec/changes/codex-acp-interop/plan.md`、`openspec/changes/codex-acp-interop/tasks.md` | 独立证据及已关闭的问题 | PV1 至 PV4 |
 
@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | PV1 | `node testing/suites/verify-suite.mjs --change codex-acp-interop` 与 `npm run check:spec` | 变更和长期用例映射、目录及链接均通过 |
 | PV2 | `cargo test -p auriga-harness-driver --test acp_driver_integration --locked` | ACP-010 至 ACP-012、ACP-016、ACP-018、ACP-019 的驱动断言通过 |
-| PV3 | `cargo test -p auriga-host --test mock_acp_harness --test headless_session_loop --test m2_collab_approvals --test codex_acp_interop --locked` | 从同一源码构建模拟子进程，覆盖宿主回合、审批、强制退出、两版夹具及既有 M2-1 回归 |
+| PV3 | `cargo test -p auriga-host --test mock_acp_harness --test headless_session_loop --test m2_collab_approvals --test codex_acp_interop --locked`、`cargo test -p auriga-host --test storage_integration --locked cstr_006` 与 `cargo test -p auriga-control-plane --lib --locked m2_tests` | 覆盖宿主回合、审批与审计定案、强制退出、两版夹具、内存与 SQLite 语义一致性及 M2-1 回归 |
 | PV4 | `cargo test -p auriga-host --test headless_session_loop --locked -- --ignored --exact daem_007_real_codex_acp_e2e` | 实际执行一个本地 L6 探针。SC3 全部有证据才能通过 |
 
 ## Code Review
@@ -81,9 +81,9 @@ mode: required
 | ACP-R2-01 | R2 | minor | planning | 需在已关联根回合中观察另一会话的终态 | planning | closed | R2 同会话复核 ACP-017① 通过 |
 | ACP-GATE-01 | 独立集成 tester | major | `cb29c8daac` | ACP-015 一个确认前取消分支偶发未收到撤销响应。测试曾并行提交两个独立上行命令 | `77553b3595` | closed | 原 tester 复验 6 用例通过，定向 ACP-015 另连续 3 次通过 |
 | ACP-INT-01 | 集成交付 R1 | major | `cb29c8daac` | 提示词确认前可能等待满载 actor 通道 | 待复验 | open | 有界暂存，确认前不等待 actor 容量 |
-| ACP-INT-02 | 集成交付 R1 | major | `cb29c8daac` | 自主活动取消终态可能错误归属下一轮 | 待复验 | open | 等已观察到的旧前台活动结束再请求新提示词 |
-| ACP-INT-03 | 集成交付 R1 | major | `cb29c8daac` | 非根会话的下行审批可能被根会话消费 | 待复验 | open | 绑定原生根身份，其他会话按取消回送 |
-| ACP-INT-04 | 集成交付 R1 | major | `cb29c8daac` | 本机审批显示与下行撤销可能竞争 | 待复验 | open | 以驱动提交回执决定是否应用裁决 |
+| ACP-INT-02 | 集成交付 R1 | major | `cb29c8daac` | 自主活动终态可能错误归属下一轮，等待旧活动时须继续接收审批与取消 | 待复验 | open | 明确本机接收与下行提交的顺序并保留裁决路径 |
+| ACP-INT-03 | 集成交付 R1 | major | `cb29c8daac` | 非根审批可能落入根会话；贴邻建立响应的根审批也需正确分类 | 待复验 | open | 等原生根身份绑定后分类，其他会话回送取消 |
+| ACP-INT-04 | 集成交付 R1 | major | `cb29c8daac` | 本机审批与下行撤销竞争可能使卡片或审计记录与实际结果不一致 | 待复验 | open | 先持久化拟议裁决，再用驱动提交回执定案 |
 | ACP-INT-05 | 集成交付 R1 | major | `cb29c8daac` | 未响应回调可能阻塞反向取消回包 | 待复验 | open | 独立监听请求取消和关闭，提交唯一回复 |
 
 ## Verification Results

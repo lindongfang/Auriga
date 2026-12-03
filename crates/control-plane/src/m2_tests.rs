@@ -180,6 +180,16 @@ impl ControlStore for FaultyControlStore {
         self.inner.record_approval_audit(record)
     }
 
+    fn finalize_approval_audit(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        committed: bool,
+    ) -> Result<(), ControlStoreError> {
+        self.inner
+            .finalize_approval_audit(session_id, approval_id, committed)
+    }
+
     fn list_approval_audits(
         &self,
         session_id: &str,
@@ -1862,7 +1872,7 @@ async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
         .send(ClientFrame::Command {
             request_id: "select-wire-cancelled".to_owned(),
             command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
-                session_id: sid,
+                session_id: sid.clone(),
                 approval_id: pending.approval_id.clone(),
                 decision: PermissionDecisionInput::Selected {
                     option_id: "allow".to_owned(),
@@ -1881,6 +1891,14 @@ async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
     assert_eq!(cancelled.approval_id, pending.approval_id);
     assert_eq!(cancelled.status, ApprovalCardStatus::Cancelled);
     assert!(cancelled.selected_option_id.is_none());
+    let audits = env
+        .store
+        .list_approval_audits(&sid)
+        .expect("approval audit");
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].approval_id, pending.approval_id);
+    assert_eq!(audits[0].decision, ApprovalAuditDecision::Cancelled);
+    assert!(audits[0].selected_option_id.is_none());
     env.shutdown.cancel();
     env.app.shutdown_sessions().await;
 }
@@ -1997,6 +2015,7 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
     assert_eq!(audits.len(), 1);
     assert_eq!(audits[0].source_channel, ApprovalSourceChannel::RemoteWss);
     assert_eq!(audits[0].source_actor, "device:dev-audit-1");
+    assert_eq!(audits[0].decision, ApprovalAuditDecision::Selected);
     assert_eq!(audits[0].selected_option_id.as_deref(), Some("allow_once"));
     let audit_dbg = format!("{audits:?}");
     assert!(!audit_dbg.contains(prompt_secret) && !audit_dbg.contains(tool_secret));

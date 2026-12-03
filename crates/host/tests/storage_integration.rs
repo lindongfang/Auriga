@@ -738,6 +738,13 @@ fn cstr_006_persistent_idempotency_pruning_and_approval_audit_parity() {
     );
 
     sql.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let reopened = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        reopened.list_approval_audits("sess-audit").unwrap(),
+        mem_trace.approval_audit,
+    );
+    reopened.shutdown().unwrap_or_else(|e| panic!("{e}"));
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -755,18 +762,10 @@ struct IdempotencyParityTrace {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-struct ApprovalAuditParityTrace {
-    audit_1_ok: Result<(), ControlStoreError>,
-    audit_dup_conflict: Result<(), ControlStoreError>,
-    audit_2_ok: Result<(), ControlStoreError>,
-    listed_audits: Result<Vec<ApprovalAuditRecord>, ControlStoreError>,
-}
-
-#[derive(Debug, Eq, PartialEq)]
 struct M2ParityTrace {
     readiness: Result<StoreReadiness, auriga_contract::ContractErrorCategory>,
     idempotency: IdempotencyParityTrace,
-    approval_audit: ApprovalAuditParityTrace,
+    approval_audit: Vec<ApprovalAuditRecord>,
 }
 
 fn exercise_m2_parity<S: ControlStore>(store: &S) -> M2ParityTrace {
@@ -889,7 +888,7 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
     }
 }
 
-fn exercise_approval_audit_parity<S: ControlStore>(store: &S) -> ApprovalAuditParityTrace {
+fn exercise_approval_audit_parity<S: ControlStore>(store: &S) -> Vec<ApprovalAuditRecord> {
     let audit_1 = ApprovalAuditRecord {
         session_id: "sess-audit".to_owned(),
         approval_id: "appr-1".to_owned(),
@@ -909,16 +908,125 @@ fn exercise_approval_audit_parity<S: ControlStore>(store: &S) -> ApprovalAuditPa
         decided_at_ms: 6000,
     };
 
-    let audit_1_ok = store.record_approval_audit(audit_1.clone());
-    let audit_dup_conflict = normalize_err(store.record_approval_audit(audit_1));
-    let audit_2_ok = store.record_approval_audit(audit_2);
-    let listed_audits = store.list_approval_audits("sess-audit");
+    let session_id = &audit_1.session_id;
+    store.record_approval_audit(audit_1.clone()).unwrap();
+    assert!(matches!(
+        store.record_approval_audit(audit_1.clone()),
+        Err(ControlStoreError::AlreadyExists(_))
+    ));
+    store.record_approval_audit(audit_2.clone()).unwrap();
 
-    ApprovalAuditParityTrace {
-        audit_1_ok,
-        audit_dup_conflict,
-        audit_2_ok,
-        listed_audits,
+    let prepared_selection = ApprovalAuditRecord {
+        approval_id: "prepared-selection".to_owned(),
+        decision: ApprovalAuditDecision::Prepared,
+        decided_at_ms: 7000,
+        ..audit_1.clone()
+    };
+    let prepared_uncommitted = ApprovalAuditRecord {
+        approval_id: "prepared-uncommitted".to_owned(),
+        decided_at_ms: 8000,
+        ..prepared_selection.clone()
+    };
+    let prepared_cancellation = ApprovalAuditRecord {
+        approval_id: "prepared-cancellation".to_owned(),
+        decision: ApprovalAuditDecision::Prepared,
+        decided_at_ms: 9000,
+        ..audit_2.clone()
+    };
+    let interrupted = ApprovalAuditRecord {
+        approval_id: "prepared-interrupted".to_owned(),
+        decided_at_ms: 10000,
+        ..prepared_selection.clone()
+    };
+
+    assert_invalid_prepared_audit(store, &prepared_selection);
+
+    let mut expected = vec![audit_1.clone(), audit_2.clone()];
+    for prepared in [
+        &prepared_selection,
+        &prepared_uncommitted,
+        &prepared_cancellation,
+        &interrupted,
+    ] {
+        store.record_approval_audit(prepared.clone()).unwrap();
+        expected.push(prepared.clone());
+    }
+    assert_eq!(store.list_approval_audits(session_id).unwrap(), expected);
+    assert!(matches!(
+        store.record_approval_audit(prepared_selection.clone()),
+        Err(ControlStoreError::AlreadyExists(_))
+    ));
+
+    store
+        .finalize_approval_audit(session_id, &prepared_selection.approval_id, true)
+        .unwrap();
+    store
+        .finalize_approval_audit(session_id, &prepared_uncommitted.approval_id, false)
+        .unwrap();
+    store
+        .finalize_approval_audit(session_id, &prepared_cancellation.approval_id, true)
+        .unwrap();
+    assert!(matches!(
+        store.record_approval_audit(prepared_selection.clone()),
+        Err(ControlStoreError::AlreadyExists(_))
+    ));
+    for (final_record, committed) in [
+        (&audit_1, false),
+        (&audit_2, true),
+        (&prepared_selection, false),
+        (&prepared_uncommitted, true),
+    ] {
+        assert!(matches!(
+            store.finalize_approval_audit(session_id, &final_record.approval_id, committed),
+            Err(ControlStoreError::AlreadyExists(_))
+        ));
+    }
+
+    expected[2].decision = ApprovalAuditDecision::Selected;
+    expected[3].decision = ApprovalAuditDecision::Cancelled;
+    expected[3].selected_option_id = None;
+    expected[4].decision = ApprovalAuditDecision::Cancelled;
+    let listed = store.list_approval_audits(session_id).unwrap();
+    assert_eq!(listed, expected);
+    listed
+}
+
+fn assert_invalid_prepared_audit(store: &impl ControlStore, prepared: &ApprovalAuditRecord) {
+    for invalid in [
+        ApprovalAuditRecord {
+            session_id: " \t".to_owned(),
+            ..prepared.clone()
+        },
+        ApprovalAuditRecord {
+            approval_id: " \t".to_owned(),
+            ..prepared.clone()
+        },
+        ApprovalAuditRecord {
+            source_actor: " \t".to_owned(),
+            ..prepared.clone()
+        },
+        ApprovalAuditRecord {
+            selected_option_id: Some(" \t".to_owned()),
+            ..prepared.clone()
+        },
+    ] {
+        assert!(matches!(
+            store.record_approval_audit(invalid),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+    }
+    assert!(matches!(
+        store.finalize_approval_audit(&prepared.session_id, &prepared.approval_id, true),
+        Err(ControlStoreError::NotFound(_))
+    ));
+    for (session_id, approval_id) in [
+        (" \t", prepared.approval_id.as_str()),
+        (prepared.session_id.as_str(), " \t"),
+    ] {
+        assert!(matches!(
+            store.finalize_approval_audit(session_id, approval_id, true),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
     }
 }
 

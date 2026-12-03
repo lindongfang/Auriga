@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(9001);
+const NEW_PERMISSION_ID: &str = "new-root-approval";
 
 use auriga_contract::{
     ClientFrame, CommandOutcome, CommandPayload, CommandResponse, HelloFrame, ServerFrame,
@@ -314,7 +315,8 @@ fn run_mock_acp_stdio() {
     let mut seq = 0u64;
     let mut active_session = String::new();
     let prompt_backlog = env::var_os("AURIGA_MOCK_ACP_V2_PROMPT_BACKLOG").is_some();
-    let v2 = prompt_backlog || env::var_os("AURIGA_MOCK_ACP_V2").is_some();
+    let adjacent_permission = env::var_os("AURIGA_MOCK_ACP_V2_ADJACENT_PERMISSION").is_some();
+    let v2 = prompt_backlog || adjacent_permission || env::var_os("AURIGA_MOCK_ACP_V2").is_some();
     let replay = env::var_os("AURIGA_MOCK_ACP_REPLAY").is_some();
     let mut initialized = false;
     let mut prompt_seq = 0u64;
@@ -341,7 +343,14 @@ fn run_mock_acp_stdio() {
                 assert_new_session_params(&msg["params"], v2);
                 seq += 1;
                 active_session = format!("mock-native-{}-{}", std::process::id(), seq);
-                mock_new_session(&mut stdout, id, &active_session, v2, prompt_backlog);
+                mock_new_session(
+                    &mut stdout,
+                    id,
+                    &active_session,
+                    v2,
+                    prompt_backlog,
+                    adjacent_permission,
+                );
             }
             "session/resume" | "session/load" => {
                 mock_restore(&mut stdout, method, &msg, &mut active_session, v2, replay);
@@ -357,7 +366,7 @@ fn run_mock_acp_stdio() {
             }
             "session/prompt" => {
                 record_counter_event("session_prompt");
-                let text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+                let text = mock_prompt_text(&msg);
                 let sid = msg["params"]["sessionId"]
                     .as_str()
                     .unwrap_or(&active_session);
@@ -368,12 +377,7 @@ fn run_mock_acp_stdio() {
                     if !handle_v2_prompt(sid, &message_id, text, id, &line_rx, &mut stdout) {
                         return;
                     }
-                    if text == "start-autonomous-after-turn" {
-                        wait_v2_gate("start-autonomous-after-turn");
-                        autonomous_active = true;
-                        v2_state(&mut stdout, sid, "running", None);
-                        v2_text(&mut stdout, sid, "autonomous-started");
-                    }
+                    mock_after_v2_prompt(&mut stdout, &line_rx, sid, text, &mut autonomous_active);
                 } else {
                     handle_mock_prompt(sid, text, id, &line_rx, &mut stdout);
                 }
@@ -394,6 +398,35 @@ fn run_mock_acp_stdio() {
     }
 }
 
+fn mock_prompt_text(msg: &Value) -> &str {
+    let text = msg["params"]["prompt"][0]["text"].as_str().unwrap_or("");
+    assert_ne!(
+        text, "cancelled-deferred-prompt",
+        "host sent a cancelled local prompt"
+    );
+    text
+}
+
+fn mock_after_v2_prompt(
+    stdout: &mut impl Write,
+    line_rx: &mpsc::Receiver<String>,
+    sid: &str,
+    text: &str,
+    autonomous_active: &mut bool,
+) {
+    match text {
+        "start-autonomous-after-turn" => {
+            wait_v2_gate(text);
+            *autonomous_active = true;
+            v2_state(stdout, sid, "running", None);
+            v2_text(stdout, sid, "autonomous-started");
+        }
+        "start-autonomous-approval" => mock_autonomous_approval(stdout, line_rx, sid),
+        "start-autonomous-deferred-cancel" => mock_autonomous_deferred_cancel(stdout, line_rx, sid),
+        _ => {}
+    }
+}
+
 fn mock_cancel_autonomous(
     stdout: &mut impl Write,
     line_rx: &mpsc::Receiver<String>,
@@ -411,6 +444,36 @@ fn mock_cancel_autonomous(
     v2_state(stdout, session_id, "idle", Some(Value::from("cancelled")));
 }
 
+fn mock_autonomous_approval(stdout: &mut impl Write, line_rx: &mpsc::Receiver<String>, sid: &str) {
+    wait_v2_gate("start-autonomous-approval");
+    v2_state(stdout, sid, "requires_action", None);
+    let id = Value::from("autonomous-approval");
+    v2_approval(stdout, sid, &id, "autonomous-write-tool");
+    assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
+    v2_text(stdout, sid, "autonomous-selected-on-wire");
+    wait_v2_gate("finish-autonomous-approval");
+    assert!(matches!(line_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+}
+
+fn mock_autonomous_deferred_cancel(
+    stdout: &mut impl Write,
+    line_rx: &mpsc::Receiver<String>,
+    sid: &str,
+) {
+    wait_v2_gate("start-autonomous-deferred-cancel");
+    v2_state(stdout, sid, "running", None);
+    v2_text(stdout, sid, "autonomous-started");
+    let cancel = read_mock_rpc(line_rx);
+    assert_eq!(cancel["method"], "session/cancel");
+    assert_eq!(cancel["params"]["sessionId"], sid);
+    assert!(cancel.get("id").is_none());
+    record_counter_event("session_cancel_autonomous");
+    v2_text(stdout, sid, "autonomous-cancel-on-wire");
+    wait_v2_gate("finish-autonomous-deferred-cancel");
+    v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
+}
+
 fn assert_new_session_params(params: &Value, v2: bool) {
     assert!(params["cwd"].is_string());
     if v2 {
@@ -426,12 +489,29 @@ fn mock_new_session(
     session_id: &str,
     v2: bool,
     prompt_backlog: bool,
+    adjacent_permission: bool,
 ) {
     if prompt_backlog {
         // Fill the driver queue before its consumer can start on session/new.
         v2_background_updates(stdout, session_id, 256);
     }
-    mock_result(stdout, id, &serde_json::json!({ "sessionId": session_id }));
+    let result = serde_json::json!({ "sessionId": session_id });
+    if adjacent_permission {
+        let mut frames = Vec::new();
+        mock_result(&mut frames, id, &result);
+        v2_approval(
+            &mut frames,
+            session_id,
+            &Value::from(NEW_PERMISSION_ID),
+            "new-root-tool",
+        );
+        stdout
+            .write_all(&frames)
+            .expect("write adjacent session/new frames");
+        stdout.flush().expect("flush adjacent session/new frames");
+    } else {
+        mock_result(stdout, id, &result);
+    }
     if prompt_backlog {
         // Keep old events pending while the host binds the session and submits.
         v2_background_updates(stdout, session_id, 32);
@@ -512,6 +592,18 @@ fn mock_restore(
     );
 }
 
+fn mock_expect_adjacent_permission_reply(
+    stdout: &mut impl Write,
+    line_rx: &mpsc::Receiver<String>,
+    sid: &str,
+) {
+    assert_eq!(
+        read_mock_rpc(line_rx),
+        v2_selected_reply(&Value::from(NEW_PERMISSION_ID))
+    );
+    v2_text(stdout, sid, "new-permission-selected-on-wire");
+}
+
 fn handle_v2_prompt(
     sid: &str,
     message_id: &str,
@@ -574,6 +666,9 @@ fn handle_v2_prompt(
         v2_approval(stdout, "child-session", &id, "child-write-tool");
         assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&id));
         v2_text(stdout, sid, "child-cancelled-on-wire");
+    }
+    if scenario == "finish-after-new-permission" {
+        mock_expect_adjacent_permission_reply(stdout, line_rx, sid);
     }
     if matches!(
         scenario,
@@ -716,10 +811,7 @@ fn v2_handle_approvals(
     }
     assert_eq!(
         read_mock_rpc(line_rx),
-        serde_json::json!({
-            "jsonrpc": "2.0", "id": 9002,
-            "result": { "outcome": { "outcome": "selected", "optionId": "second-option" } }
-        })
+        v2_selected_reply(&Value::from(9002))
     );
     v2_text(stdout, sid, "second-selected-on-wire");
     true
@@ -841,6 +933,13 @@ fn v2_approval(stdout: &mut impl Write, sid: &str, id: &Value, tool_call_id: &st
             }
         }),
     );
+}
+
+fn v2_selected_reply(id: &Value) -> Value {
+    serde_json::json!({
+        "jsonrpc": "2.0", "id": id,
+        "result": { "outcome": { "outcome": "selected", "optionId": "second-option" } }
+    })
 }
 
 fn v2_cancelled_reply(id: &Value) -> Value {
