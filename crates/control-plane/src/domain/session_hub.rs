@@ -14,6 +14,7 @@ use auriga_contract::{
     StreamResumeCursor, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::ports::control_store::{
@@ -46,6 +47,7 @@ const SESSION_ACTOR_MAILBOX_CAPACITY: usize = 64;
 
 /// 控制面同步存储桥接 `spawn_blocking` 的超时保护窗口。
 const STORE_BRIDGE_TIMEOUT: Duration = Duration::from_secs(5);
+const APPROVAL_AUDIT_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// 由宿主配置文件解析并注入控制面监督者的会话运行期策略（见 ADR-0017）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -511,6 +513,8 @@ struct ActorContext {
     max_queued_inputs: usize,
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_approvals: BTreeMap<String, PendingApproval>,
+    approval_audit_finalizer: Option<JoinHandle<()>>,
+    stop_approval_audit: CancellationToken,
     next_run_seq: u64,
     turn_index: u32,
     prompt_seq: u64,
@@ -809,6 +813,14 @@ impl ActorContext {
             ),
         };
 
+        if self
+            .approval_audit_finalizer
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+
         // 回送之前持久化来源和拟议裁决。只有驱动回执才能确定最终审计结果。
         let audit_record = ApprovalAuditRecord {
             session_id: self.session_id.clone(),
@@ -819,8 +831,7 @@ impl ActorContext {
             source_actor,
             decided_at_ms: current_unix_ms(),
         };
-        self.write_approval_audit(move |store| store.record_approval_audit(audit_record))
-            .await?;
+        self.prepare_approval_audit(audit_record).await?;
 
         let Some(pending) = self.pending_approvals.remove(&approval_id) else {
             return Err(ContractErrorCategory::InternalUnavailable);
@@ -832,12 +843,7 @@ impl ActorContext {
         } else {
             (ApprovalCardStatus::Cancelled, None)
         };
-        let audit_session_id = self.session_id.clone();
-        let audit_approval_id = approval_id.clone();
-        let finalized = self
-            .write_approval_audit(move |store| {
-                store.finalize_approval_audit(&audit_session_id, &audit_approval_id, delivered)
-            })
+        self.finalize_approval_audit(approval_id.clone(), delivered)
             .await;
 
         let item_key = format!("approval:{}", pending.approval_id);
@@ -862,7 +868,6 @@ impl ActorContext {
             DeltaMergeMode::Replace,
         );
         self.sync_live_state_and_bump_watch();
-        finalized?;
         if !delivered {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -874,17 +879,58 @@ impl ActorContext {
         })
     }
 
-    async fn write_approval_audit(
+    async fn prepare_approval_audit(
         &self,
-        write: impl FnOnce(&dyn ControlStore) -> Result<(), ControlStoreError> + Send + 'static,
+        record: ApprovalAuditRecord,
     ) -> Result<(), ContractErrorCategory> {
         let store = Arc::clone(&self.control_store);
-        let bridge = tokio::task::spawn_blocking(move || write(store.as_ref()));
+        let bridge = tokio::task::spawn_blocking(move || store.record_approval_audit(record));
         tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))
+    }
+
+    async fn finalize_approval_audit(&mut self, approval_id: String, committed: bool) {
+        if let Some(completed) = self.approval_audit_finalizer.take() {
+            let _ = completed.await;
+        }
+        let store = Arc::clone(&self.control_store);
+        let target = Arc::new((self.session_id.clone(), approval_id));
+        let stop = self.stop_approval_audit.clone();
+        let (first_attempt, attempted) = oneshot::channel();
+        self.approval_audit_finalizer = Some(tokio::spawn(async move {
+            let mut first_attempt = Some(first_attempt);
+            loop {
+                let store = Arc::clone(&store);
+                let target = Arc::clone(&target);
+                let result = tokio::task::spawn_blocking(move || {
+                    store.finalize_approval_audit(&target.0, &target.1, committed)
+                })
+                .await;
+                let retry = matches!(result, Ok(Err(ControlStoreError::Unavailable(_))));
+                if let Some(attempt) = first_attempt.take() {
+                    let _ = attempt.send(retry);
+                }
+                if !retry {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => break,
+                    () = tokio::time::sleep(APPROVAL_AUDIT_RETRY_DELAY) => {}
+                }
+            }
+        }));
+        // 常规路径在返回前定案。暂时不可写时，重试仅触及审计行。
+        if matches!(
+            tokio::time::timeout(STORE_BRIDGE_TIMEOUT, attempted).await,
+            Ok(Ok(false))
+        ) && let Some(completed) = self.approval_audit_finalizer.take()
+        {
+            let _ = completed.await;
+        }
     }
 
     fn fail_close_pending_approvals(&mut self) {
@@ -1071,8 +1117,12 @@ impl ActorContext {
     async fn handle_shutdown(&mut self) {
         self.queued_prompts.clear();
         self.fail_close_pending_approvals();
+        self.stop_approval_audit.cancel();
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
+        }
+        if let Some(task) = self.approval_audit_finalizer.take() {
+            let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, task).await;
         }
         self.harness_events = None;
         self.active_run_id = None;
@@ -1493,6 +1543,8 @@ impl SessionHub {
             max_queued_inputs: self.policy.max_queued_inputs_per_session,
             queued_prompts: VecDeque::new(),
             pending_approvals: BTreeMap::new(),
+            approval_audit_finalizer: None,
+            stop_approval_audit: CancellationToken::new(),
             next_run_seq: 0,
             turn_index: 0,
             prompt_seq: 0,

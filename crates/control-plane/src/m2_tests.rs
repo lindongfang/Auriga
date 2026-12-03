@@ -66,6 +66,8 @@ struct FaultyControlStore {
     inner: InMemoryControlStore,
     fail_idempotency_check: AtomicBool,
     fail_approval_audit: AtomicBool,
+    fail_approval_finalization_once: AtomicBool,
+    approval_finalized: Notify,
     persistent_record_calls: AtomicUsize,
 }
 
@@ -75,6 +77,8 @@ impl FaultyControlStore {
             inner: InMemoryControlStore::new(),
             fail_idempotency_check: AtomicBool::new(false),
             fail_approval_audit: AtomicBool::new(false),
+            fail_approval_finalization_once: AtomicBool::new(false),
+            approval_finalized: Notify::new(),
             persistent_record_calls: AtomicUsize::new(0),
         }
     }
@@ -186,8 +190,18 @@ impl ControlStore for FaultyControlStore {
         approval_id: &str,
         committed: bool,
     ) -> Result<(), ControlStoreError> {
+        if self
+            .fail_approval_finalization_once
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(ControlStoreError::Unavailable(
+                "injected audit finalization failure".to_owned(),
+            ));
+        }
         self.inner
-            .finalize_approval_audit(session_id, approval_id, committed)
+            .finalize_approval_audit(session_id, approval_id, committed)?;
+        self.approval_finalized.notify_one();
+        Ok(())
     }
 
     fn list_approval_audits(
@@ -1992,6 +2006,9 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
 
     // 2. 关闭故障开关后，由 RemoteClient (dev-audit-1) 重新审批通过并记录最小来源审计。
     env.store.fail_approval_audit.store(false, Ordering::SeqCst);
+    env.store
+        .fail_approval_finalization_once
+        .store(true, Ordering::SeqCst);
     rem.send(ClientFrame::Command {
         request_id: "dec-ok".to_owned(),
         command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
@@ -2005,12 +2022,45 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
     .await;
     assert!(matches!(
         rem.recv_cmd_outcome("dec-ok").await,
-        CommandOutcome::Ok { .. }
+        CommandOutcome::Ok { response: CommandResponse::ApprovalDecide(result) } if result.applied
     ));
+    let approved = local.wait_for_approval_card(true).await;
+    assert_eq!(approved.status, ApprovalCardStatus::Approved);
+    wait_for_audit_finalization(&env).await;
+    assert_final_approval_audit(&env, &sid, prompt_secret, tool_secret);
 
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+async fn wait_for_audit_finalization(env: &TestEnv) {
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        env.store.approval_finalized.notified(),
+    )
+    .await
+    .expect("retry temporary audit finalization failure");
+    assert!(
+        !env.store
+            .fail_approval_finalization_once
+            .load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        env.harness_probe
+            .recorded_decisions
+            .lock()
+            .unwrap()
+            .as_slice(),
+        &[HarnessPermissionDecision::Selected {
+            option_id_raw_json: "\"allow_once\"".to_owned()
+        }]
+    );
+}
+
+fn assert_final_approval_audit(env: &TestEnv, sid: &str, prompt_secret: &str, tool_secret: &str) {
     let audits = env
         .store
-        .list_approval_audits(&sid)
+        .list_approval_audits(sid)
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(audits.len(), 1);
     assert_eq!(audits[0].source_channel, ApprovalSourceChannel::RemoteWss);
@@ -2019,7 +2069,4 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
     assert_eq!(audits[0].selected_option_id.as_deref(), Some("allow_once"));
     let audit_dbg = format!("{audits:?}");
     assert!(!audit_dbg.contains(prompt_secret) && !audit_dbg.contains(tool_secret));
-
-    env.shutdown.cancel();
-    env.app.shutdown_sessions().await;
 }
