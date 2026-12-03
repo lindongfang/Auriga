@@ -69,7 +69,10 @@ impl SnapshotRecoverySource for UnavailableRecovery {
 struct FaultyControlStore {
     inner: InMemoryControlStore,
     fail_idempotency_check: AtomicBool,
+    fail_idempotency_write_once: AtomicBool,
     fail_approval_audit: AtomicBool,
+    fail_approval_finalization_once: AtomicBool,
+    approval_finalized: Notify,
     persistent_record_calls: AtomicUsize,
 }
 
@@ -78,7 +81,10 @@ impl FaultyControlStore {
         Self {
             inner: InMemoryControlStore::new(),
             fail_idempotency_check: AtomicBool::new(false),
+            fail_idempotency_write_once: AtomicBool::new(false),
             fail_approval_audit: AtomicBool::new(false),
+            fail_approval_finalization_once: AtomicBool::new(false),
+            approval_finalized: Notify::new(),
             persistent_record_calls: AtomicUsize::new(0),
         }
     }
@@ -171,6 +177,14 @@ impl ControlStore for FaultyControlStore {
         prune_before_ms: i64,
     ) -> Result<(), ControlStoreError> {
         self.persistent_record_calls.fetch_add(1, Ordering::SeqCst);
+        if self
+            .fail_idempotency_write_once
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(ControlStoreError::Unavailable(
+                "injected idempotency write failure".to_owned(),
+            ));
+        }
         self.inner
             .record_persistent_idempotency(entry, max_per_client, prune_before_ms)
     }
@@ -182,6 +196,26 @@ impl ControlStore for FaultyControlStore {
             ));
         }
         self.inner.record_approval_audit(record)
+    }
+
+    fn finalize_approval_audit(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        committed: bool,
+    ) -> Result<(), ControlStoreError> {
+        if self
+            .fail_approval_finalization_once
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(ControlStoreError::Unavailable(
+                "injected audit finalization failure".to_owned(),
+            ));
+        }
+        self.inner
+            .finalize_approval_audit(session_id, approval_id, committed)?;
+        self.approval_finalized.notify_one();
+        Ok(())
     }
 
     fn list_approval_audits(
@@ -204,6 +238,7 @@ enum InteractiveScript {
         tool_name: String,
         options: Vec<HarnessPermissionOption>,
         finish_after_decision: bool,
+        commit_decision: bool,
     },
 }
 
@@ -329,9 +364,11 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                     tool_name,
                     options,
                     finish_after_decision,
+                    commit_decision,
                 } => {
                     tokio::spawn(async move {
                         let (resp_tx, resp_rx) = oneshot::channel();
+                        let (committed_tx, committed_rx) = oneshot::channel();
                         let _ = tx
                             .send(HarnessStreamEvent::PermissionRequested(
                                 HarnessPermissionRequest {
@@ -341,6 +378,7 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                                     tool_name,
                                     options,
                                     responder: resp_tx,
+                                    response_committed: committed_rx,
                                 },
                             ))
                             .await;
@@ -348,6 +386,7 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                             if let Ok(mut list) = probe.recorded_decisions.lock() {
                                 list.push(decision);
                             }
+                            let _ = committed_tx.send(commit_decision);
                             probe.decision_notify.notify_waiters();
                             if finish_after_decision {
                                 let _ = tx
@@ -1540,6 +1579,7 @@ async fn appr_001_strict_permission_passthrough_forged_rejection_and_first_wins_
             tool_name: "shell.exec".to_owned(),
             options,
             finish_after_decision: true,
+            commit_decision: true,
         },
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
@@ -1733,6 +1773,7 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                     raw_json: r#"{"optionId":"allow"}"#.to_owned(),
                 }],
                 finish_after_decision: false,
+                commit_decision: true,
             },
             SessionResourcePolicy::standard(),
             DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
@@ -1833,6 +1874,88 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
 }
 
 #[tokio::test]
+async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
+    let env = build_env(
+        InteractiveScript::RequestPermission {
+            approval_id: "appr-wire-cancelled".to_owned(),
+            tool_call_id: "tool-wire-cancelled".to_owned(),
+            tool_name: "write".to_owned(),
+            options: vec![HarnessPermissionOption {
+                option_id: "allow".to_owned(),
+                option_id_raw_json: "\"allow\"".to_owned(),
+                label: None,
+                kind: Some("allow_once".to_owned()),
+                raw_json: r#"{"optionId":"allow"}"#.to_owned(),
+            }],
+            finish_after_decision: false,
+            commit_decision: false,
+        },
+        SessionResourcePolicy::standard(),
+        DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+    );
+    let (tx, rx) = connect_local_owner(&env).await;
+    let mut client = TestClient::new(tx, rx);
+    let sid = create_session_via_client(&client.tx, &mut client.rx, "wire-cancelled").await;
+    client
+        .send(ClientFrame::Subscribe {
+            subscription_id: "wire-cancelled".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: sid.clone(),
+                resume_cursor: None,
+            },
+        })
+        .await;
+    client
+        .send(ClientFrame::Command {
+            request_id: "prompt-wire-cancelled".to_owned(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "trigger permission".to_owned(),
+                attachment_blob_ids: vec![],
+            }),
+        })
+        .await;
+    assert!(matches!(
+        client.recv_cmd_outcome("prompt-wire-cancelled").await,
+        CommandOutcome::Ok { .. }
+    ));
+    let pending = client.wait_for_approval_card(false).await;
+    client
+        .send(ClientFrame::Command {
+            request_id: "select-wire-cancelled".to_owned(),
+            command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: sid.clone(),
+                approval_id: pending.approval_id.clone(),
+                decision: PermissionDecisionInput::Selected {
+                    option_id: "allow".to_owned(),
+                },
+            }),
+        })
+        .await;
+    assert!(matches!(
+        client.recv_cmd_outcome("select-wire-cancelled").await,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::InvalidRequest,
+            ..
+        }
+    ));
+    let cancelled = client.wait_for_approval_card(true).await;
+    assert_eq!(cancelled.approval_id, pending.approval_id);
+    assert_eq!(cancelled.status, ApprovalCardStatus::Cancelled);
+    assert!(cancelled.selected_option_id.is_none());
+    let audits = env
+        .store
+        .list_approval_audits(&sid)
+        .expect("approval audit");
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].approval_id, pending.approval_id);
+    assert_eq!(audits[0].decision, ApprovalAuditDecision::Cancelled);
+    assert!(audits[0].selected_option_id.is_none());
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+#[tokio::test]
 async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leakage() {
     let prompt_secret = "AURIGA_APPR_PROMPT_SECRET_991122";
     let tool_secret = "AURIGA_APPR_TOOL_ARG_SECRET_334455";
@@ -1849,6 +1972,7 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
                 raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
             }],
             finish_after_decision: true,
+            commit_decision: true,
         },
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
@@ -1920,35 +2044,120 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
 
     // 2. 关闭故障开关后，由 RemoteClient (dev-audit-1) 重新审批通过并记录最小来源审计。
     env.store.fail_approval_audit.store(false, Ordering::SeqCst);
-    rem.send(ClientFrame::Command {
+    env.store
+        .fail_approval_finalization_once
+        .store(true, Ordering::SeqCst);
+    env.store
+        .fail_idempotency_write_once
+        .store(true, Ordering::SeqCst);
+    assert_applied_approval_replays_after_store_write_failure(&env, &mut rem, &sid).await;
+    let approved = local.wait_for_approval_card(true).await;
+    assert_eq!(approved.status, ApprovalCardStatus::Approved);
+    wait_for_audit_finalization(&env).await;
+    assert_final_approval_audit(&env, &sid, prompt_secret, tool_secret);
+
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+async fn assert_applied_approval_replays_after_store_write_failure(
+    env: &TestEnv,
+    rem: &mut TestClient,
+    sid: &str,
+) {
+    let request = ClientFrame::Command {
         request_id: "dec-ok".to_owned(),
         command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
-            session_id: sid.clone(),
+            session_id: sid.to_owned(),
             approval_id: "appr-audit-1".to_owned(),
             decision: PermissionDecisionInput::Selected {
                 option_id: "allow_once".to_owned(),
             },
         }),
+    };
+    rem.send(request.clone()).await;
+    let applied = rem.recv_cmd_outcome("dec-ok").await;
+    assert!(matches!(&applied, CommandOutcome::Ok {
+        response: CommandResponse::ApprovalDecide(result)
+    } if result.applied));
+    assert!(!env.store.fail_idempotency_write_once.load(Ordering::SeqCst));
+
+    env.store
+        .fail_idempotency_check
+        .store(true, Ordering::SeqCst);
+    rem.send(request.clone()).await;
+    assert_eq!(rem.recv_cmd_outcome("dec-ok").await, applied);
+    rem.send(ClientFrame::Command {
+        request_id: "dec-ok".to_owned(),
+        command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+            session_id: sid.to_owned(),
+            approval_id: "appr-audit-1".to_owned(),
+            decision: PermissionDecisionInput::Cancelled,
+        }),
     })
     .await;
     assert!(matches!(
         rem.recv_cmd_outcome("dec-ok").await,
-        CommandOutcome::Ok { .. }
+        CommandOutcome::Err {
+            category: ContractErrorCategory::InvalidRequest,
+            ..
+        }
     ));
+    env.store
+        .fail_idempotency_check
+        .store(false, Ordering::SeqCst);
 
+    let write_count = env.store.persistent_record_calls.load(Ordering::SeqCst);
+    rem.send(request.clone()).await;
+    assert_eq!(rem.recv_cmd_outcome("dec-ok").await, applied);
+    assert_eq!(
+        env.store.persistent_record_calls.load(Ordering::SeqCst),
+        write_count + 1
+    );
+    rem.send(request).await;
+    assert_eq!(rem.recv_cmd_outcome("dec-ok").await, applied);
+    assert_eq!(
+        env.store.persistent_record_calls.load(Ordering::SeqCst),
+        write_count + 1
+    );
+}
+
+async fn wait_for_audit_finalization(env: &TestEnv) {
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        env.store.approval_finalized.notified(),
+    )
+    .await
+    .expect("retry temporary audit finalization failure");
+    assert!(
+        !env.store
+            .fail_approval_finalization_once
+            .load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        env.harness_probe
+            .recorded_decisions
+            .lock()
+            .unwrap()
+            .as_slice(),
+        &[HarnessPermissionDecision::Selected {
+            option_id_raw_json: "\"allow_once\"".to_owned()
+        }]
+    );
+}
+
+fn assert_final_approval_audit(env: &TestEnv, sid: &str, prompt_secret: &str, tool_secret: &str) {
     let audits = env
         .store
-        .list_approval_audits(&sid)
+        .list_approval_audits(sid)
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(audits.len(), 1);
     assert_eq!(audits[0].source_channel, ApprovalSourceChannel::RemoteWss);
     assert_eq!(audits[0].source_actor, "device:dev-audit-1");
+    assert_eq!(audits[0].decision, ApprovalAuditDecision::Selected);
     assert_eq!(audits[0].selected_option_id.as_deref(), Some("allow_once"));
     let audit_dbg = format!("{audits:?}");
     assert!(!audit_dbg.contains(prompt_secret) && !audit_dbg.contains(tool_secret));
-
-    env.shutdown.cancel();
-    env.app.shutdown_sessions().await;
 }
 
 // ============================================================================
@@ -2568,6 +2777,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
         ("appr-alpha", Some("sub-alpha".to_owned()), tx_alpha),
         ("appr-beta", Some("sub-beta".to_owned()), tx_beta),
     ] {
+        let (_committed, receipt) = oneshot::channel();
         let _ = ev_tx
             .send(HarnessStreamEvent::PermissionRequested(
                 HarnessPermissionRequest {
@@ -2577,6 +2787,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
                     tool_name: "shell".to_owned(),
                     options: opts.clone(),
                     responder: tx,
+                    response_committed: receipt,
                 },
             ))
             .await;
@@ -2967,6 +3178,12 @@ async fn appr_004_subagent_approval_0ms_serial_decision_and_audit() {
 
     let ev_tx = env.harness.sender();
     let (resp_tx, resp_rx) = oneshot::channel();
+    let (committed, receipt) = oneshot::channel();
+    let decision = tokio::spawn(async move {
+        let decision = resp_rx.await;
+        let _ = committed.send(true);
+        decision
+    });
     let _ = ev_tx
         .send(HarnessStreamEvent::PermissionRequested(
             HarnessPermissionRequest {
@@ -2982,6 +3199,7 @@ async fn appr_004_subagent_approval_0ms_serial_decision_and_audit() {
                     raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
                 }],
                 responder: resp_tx,
+                response_committed: receipt,
             },
         ))
         .await;
@@ -3011,9 +3229,10 @@ async fn appr_004_subagent_approval_0ms_serial_decision_and_audit() {
     ));
 
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), resp_rx)
+        tokio::time::timeout(Duration::from_secs(1), decision)
             .await
-            .unwrap_or_else(|_| panic!("harness responder timeout")),
+            .expect("harness responder timeout")
+            .expect("harness responder task"),
         Ok(HarnessPermissionDecision::Selected {
             option_id_raw_json: "\"allow_once\"".to_owned(),
         })
