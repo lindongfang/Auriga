@@ -2,7 +2,7 @@
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
 - Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -19,7 +19,7 @@
 | openspec/specs/host-daemon/spec.md | `auri` 管理与应急命令行及环境诊断 | 通过 `auri` 启停查询无头宿主并输出脱敏诊断 | DAEM-002 |
 | openspec/specs/host-daemon/spec.md | 结构化轮转脱敏日志与全链路敏感信息零泄漏 | 轮转日志与诊断输出的敏感样本零泄漏断言 | DAEM-003 |
 | openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 进程内单会话闭环、强杀脏恢复与真实基线实测 | DAEM-004、DAEM-005、DAEM-006 |
-| openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 真实 Codex ACP 可配置适配器 L6 验证 | DAEM-007 |
+| openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 真实 Codex ACP 可配置适配器 L6 验证 | DAEM-007、ACP-020 |
 | openspec/specs/host-daemon/spec.md | 宿主多端协同、持久化跨重启幂等与严格审批端到端闭环 | 宿主装配下的多客户端协同、跨重启持久幂等与严格审批闭环 | DAEM-008、DAEM-009 |
 
 ## Cases
@@ -63,8 +63,8 @@
 ### DAEM-007 真实 Codex ACP 可配置适配器 L6 端到端闭环
 
 - 用例级别：L6
-- 操作步骤：验收执行前先核查环境前提：① 环境变量 `AURIGA_CODEX_ACP_CMD` 是否已设置且指向存在的真实标准 ACP 适配器可执行文件；② 本地 Codex 认证凭据（如 `~/.codex/auth.json` 或等价认证）是否就绪。若任一前置条件缺失，验收阶段**禁止执行**该用例并严格在结果表中记为 **`not-run`**（记录具体缺失项，严禁以模拟桩代替通过）；同时验证 `daem_007_real_codex_acp_e2e` 测试函数体在缺失 `AURIGA_CODEX_ACP_CMD` 或认证文件时必须显式 `panic!`（禁止静默 `return` 报 `ok` 假阳性）。当环境完全就绪时，使用隔离临时 `--data-dir`、`--log-dir` 与隔离临时工作区执行 `cargo test -p auriga-host -- --ignored daem_007_real_codex_acp_e2e --locked`：装配 `HeadlessHost` 将目标 Harness 配置指向 `AURIGA_CODEX_ACP_CMD`，通过 `InProcessProtocolClient` 完成握手、`SessionCreate`、`Subscribe(CursorStream)` 与简短确定性只读 `SessionPrompt`，等待真实模型流式响应与回合终态，随后执行五步停机并核查操作系统进程表与 `log_dir` 日志内容，最后清理临时目录。
-- 预期结果：环境就绪执行时，真实 Codex ACP 适配器完成协议握手并返回非空流式 `StreamDelta`（事件序号严格单调递增）及回合终态，停机后真实 Codex 适配进程及全部子孙进程彻底退出归零（无孤儿进程），且日志与错误输出零泄露提示词或 `~/.codex/auth.json` 凭据内容；当本地缺少 `AURIGA_CODEX_ACP_CMD` 或认证凭据时，测试代码若被强行触发必显式 `panic!` 阻断假阳性，且验收结论严格记为 `not-run`。
+- 操作步骤：沿用 ACP-020 配置真实适配器与已认证的 Codex CLI，执行 `daem_007_real_codex_acp_e2e` 的独立验收。
+- 预期结果：同一次探针满足 ACP-020 的实际协商、文本、终态、进程回收和脱敏断言。缺少外部前提时记录 `not-run` 及具体原因。
 
 ### DAEM-008 真实无头宿主多端协同排队、严格审批闭环与跨重启持久幂等重放
 

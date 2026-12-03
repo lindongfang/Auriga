@@ -23,7 +23,9 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::control_store::{ControlStore, StoreReadiness};
 use auriga_control_plane::ports::snapshot::SnapshotReadSource;
-use auriga_harness_driver::{AcpLaunchConfig, SessionPromptParams as AcpPromptParams, connect_acp};
+use auriga_harness_driver::{
+    AcpLaunchConfig, AcpPromptResponse, SessionPromptParams as AcpPromptParams, connect_acp,
+};
 use auriga_host::HostSnapshotReadAdapter;
 use auriga_host::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, SqliteControlStore,
@@ -840,7 +842,10 @@ async fn acp_007_008_pi_compat_versionless_and_method_not_found_isolation() {
         })
         .await
         .expect("prompt must succeed");
-    assert_eq!(prompt_out.stop_reason, "end_turn");
+    let AcpPromptResponse::Finished(finished) = prompt_out else {
+        panic!("expected a completed ACP v1 prompt");
+    };
+    assert_eq!(finished.stop_reason, "end_turn");
     conn.shutdown().await.expect("shutdown pi-mock conn");
 }
 

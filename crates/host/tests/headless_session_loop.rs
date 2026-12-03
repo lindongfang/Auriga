@@ -14,11 +14,14 @@ use std::time::{Duration, Instant};
 use auriga_contract::{
     AccessScope, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DisconnectReason, HelloFrame, ServerFrame, SessionCancelParams,
-    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget, WatchTopic,
+    SessionCreateParams, SessionPromptParams, StreamResumeCursor, SubscriptionTarget,
+    TimelineItemKind, WatchTopic,
     codec::{read_frame, write_frame},
 };
 use auriga_control_plane::ports::control_store::ControlStore;
-use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, init_host_logging};
+use auriga_host::logging::{
+    RotatingLogConfig, RotatingLogWriter, init_host_logging, redact_sensitive_text,
+};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
@@ -29,7 +32,7 @@ use tracing_subscriber::fmt::MakeWriter as _;
 
 use support::{
     InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
-    mock_harness_registry,
+    mock_harness_registry, observe_acp_and_shutdown,
 };
 
 fn auri_bin_path() -> PathBuf {
@@ -1137,80 +1140,284 @@ async fn daem_006_release_performance_and_resource_baseline() {
     );
 }
 
+const ACP_PROBE_SUBSCRIPTION: &str = "acp-acceptance";
+const ACP_PROBE_PROMPT_REQUEST: &str = "acp-acceptance-prompt";
+
+async fn start_acp_probe(
+    host: &HeadlessHost,
+    workspace: &Path,
+    harness_id: &str,
+    prompt: &str,
+) -> Result<InProcessProtocolClient, String> {
+    let mut client = InProcessProtocolClient::try_connect_local_owner(host).await?;
+    client
+        .try_send_raw(ClientFrame::Command {
+            request_id: "acp-acceptance-create".to_owned(),
+            command: CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: workspace.to_string_lossy().into_owned(),
+                harness_id: harness_id.to_owned(),
+                title: None,
+            }),
+        })
+        .await?;
+    let session_id = match client.recv_frame().await {
+        Some(ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        }) if request_id == "acp-acceptance-create" => match outcome {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(created),
+            } => created.session_id,
+            CommandOutcome::Err { category, .. } => {
+                return Err(format!("ACP 会话创建失败：{category:?}"));
+            }
+            CommandOutcome::Ok { .. } => return Err("未收到 SessionCreate 响应".to_owned()),
+        },
+        _ => return Err("未收到 ACP 会话创建命令结果".to_owned()),
+    };
+    client
+        .try_send_raw(ClientFrame::Subscribe {
+            subscription_id: ACP_PROBE_SUBSCRIPTION.to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: session_id.clone(),
+                resume_cursor: None,
+            },
+        })
+        .await?;
+    client
+        .try_send_raw(ClientFrame::Command {
+            request_id: ACP_PROBE_PROMPT_REQUEST.to_owned(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id,
+                text: prompt.to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }),
+        })
+        .await?;
+    Ok(client)
+}
+
+#[derive(Default)]
+struct AcpProbeTurn {
+    last_seq: u64,
+    assistant_text: String,
+    prompt_accepted: bool,
+    terminal: bool,
+}
+
+impl AcpProbeTurn {
+    async fn receive(&mut self, client: &mut InProcessProtocolClient) -> Result<(), String> {
+        match client.recv_frame().await {
+            Some(ServerFrame::CommandResult {
+                request_id,
+                outcome,
+            }) if request_id == ACP_PROBE_PROMPT_REQUEST => match outcome {
+                CommandOutcome::Ok {
+                    response: CommandResponse::SessionPrompt(_),
+                } => {
+                    self.prompt_accepted = true;
+                }
+                CommandOutcome::Err { category, .. } => {
+                    return Err(format!("ACP 提示词提交失败：{category:?}"));
+                }
+                CommandOutcome::Ok { .. } => return Err("未收到 SessionPrompt 响应".to_owned()),
+            },
+            Some(ServerFrame::StreamDelta {
+                subscription_id,
+                frame,
+            }) if subscription_id == ACP_PROBE_SUBSCRIPTION => {
+                let seq = frame.stamp.event_seq().get();
+                if seq <= self.last_seq {
+                    return Err("ACP 会话事件序号未严格递增".to_owned());
+                }
+                self.last_seq = seq;
+
+                let delta = frame.delta;
+                if self.terminal || delta.item_key.ends_with(":error") {
+                    return Err("ACP 回合失败或终态后仍有时间线增量".to_owned());
+                }
+                if matches!(
+                    delta.kind,
+                    TimelineItemKind::ToolCall | TimelineItemKind::ApprovalCard
+                ) {
+                    return Err("ACP 探针回合触发了工具调用或审批".to_owned());
+                }
+                if delta.item_key.ends_with(":turn_end") {
+                    if !delta.is_complete
+                        || delta.kind != TimelineItemKind::AssistantMessage
+                        || !delta.text_delta.as_deref().unwrap_or_default().is_empty()
+                    {
+                        return Err("ACP 回合终态格式异常".to_owned());
+                    }
+                    self.terminal = true;
+                } else if delta.kind == TimelineItemKind::AssistantMessage
+                    && let Some(text) = delta.text_delta
+                {
+                    self.assistant_text.push_str(&text);
+                }
+            }
+            _ => return Err("ACP 探针收到意外帧或连接已关闭".to_owned()),
+        }
+        Ok(())
+    }
+
+    async fn wait_for_terminal(
+        &mut self,
+        client: &mut InProcessProtocolClient,
+    ) -> Result<(), String> {
+        while !self.prompt_accepted || !self.terminal {
+            self.receive(client).await?;
+        }
+        Ok(())
+    }
+
+    async fn observe(&mut self, client: &mut InProcessProtocolClient) -> Result<(), String> {
+        self.wait_for_terminal(client).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        while let Ok(result) = tokio::time::timeout_at(deadline, self.receive(client)).await {
+            result?;
+        }
+        Ok(())
+    }
+}
+
+fn check_real_acp_logs(log_dir: &Path, prompt: &str) -> Result<(), String> {
+    let mut logs = String::new();
+    for entry in fs::read_dir(log_dir).map_err(|_| "无法枚举 ACP 宿主日志")? {
+        let path = entry.map_err(|_| "无法读取 ACP 宿主日志目录条目")?.path();
+        logs.push_str(&fs::read_to_string(path).map_err(|_| "无法读取 ACP 宿主日志")?);
+    }
+    if logs.contains(prompt)
+        || [
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "OPENAI_API_KEY",
+        ]
+        .iter()
+        .any(|marker| logs.contains(marker))
+        || redact_sensitive_text(&logs) != logs
+    {
+        return Err("ACP 宿主日志包含提示词或认证内容".to_owned());
+    }
+
+    let event_lines = |event: &'static str| {
+        logs.lines()
+            .filter(move |line| line.split_ascii_whitespace().any(|word| word == event))
+    };
+    for event in ["acp_shutdown_failed", "acp_tool_update"] {
+        if event_lines(event).next().is_some() {
+            return Err(format!("发现非预期 ACP 诊断：{event}"));
+        }
+    }
+    let required: [(&str, &[&str]); 3] = [
+        (
+            "acp_negotiated",
+            &["requested_version=2", "selected_version=2"],
+        ),
+        ("acp_prompt_inserted", &[]),
+        ("acp_turn_finished", &["stop_reason=\"end_turn\""]),
+    ];
+    for (event, fields) in required {
+        let mut lines = event_lines(event);
+        let line = lines
+            .next()
+            .ok_or_else(|| format!("缺少 ACP 诊断 {event}"))?;
+        if lines.next().is_some()
+            || !fields
+                .iter()
+                .all(|field| line.split_ascii_whitespace().any(|word| word == *field))
+        {
+            return Err(format!("ACP 诊断次数或字段不符合预期：{event}"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn daem_007_observation_timeout_reaps_acp_process_tree() {
+    let tmp = TempTestDir::new("daem007-timeout");
+    let workspace = tmp.sub("ws");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
+
+    let (observation, cleanup) = observe_acp_and_shutdown(&host, async {
+        let mut turn = AcpProbeTurn::default();
+        let mut client = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut client =
+                start_acp_probe(&host, &workspace, "mock", "[HANG_GRANDCHILD]").await?;
+            while !turn.prompt_accepted || turn.assistant_text.is_empty() {
+                turn.receive(&mut client).await?;
+            }
+            Ok::<_, String>(client)
+        })
+        .await
+        .map_err(|_| "未能在启动期限内观测到模拟 ACP 孙进程")??;
+        if turn.assistant_text != "grandchild-spawned" || turn.terminal {
+            return Err("模拟 ACP 回合未报告孙进程启动并保持挂起".to_owned());
+        }
+        match tokio::time::timeout(
+            Duration::from_millis(150),
+            turn.wait_for_terminal(&mut client),
+        )
+        .await
+        {
+            Err(_) => Ok(()),
+            Ok(result) => Err(format!("模拟 ACP 回合应达到观测超时，实际：{result:?}")),
+        }
+    })
+    .await;
+    assert!(
+        observation.is_ok() && cleanup.is_ok(),
+        "观测超时验证：{observation:?}，进程树回收：{cleanup:?}"
+    );
+}
+
 #[tokio::test]
 #[ignore = "DAEM-007: real Codex ACP E2E"]
 async fn daem_007_real_codex_acp_e2e() {
-    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD")
-        .expect("缺少真实 Codex ACP 适配器环境变量 AURIGA_CODEX_ACP_CMD，禁止假绿跳过");
-    let cmd_path = PathBuf::from(&cmd);
+    const PROMPT: &str = "Do not use any tools. Reply with exactly OK and no other text.";
+    let cmd = std::env::var("AURIGA_CODEX_ACP_CMD").expect("需要配置 AURIGA_CODEX_ACP_CMD");
+    let adapter_path = Path::new(cmd.trim());
     assert!(
-        cmd_path.is_file(),
-        "AURIGA_CODEX_ACP_CMD 指向路径不存在: {}",
-        cmd_path.display()
+        adapter_path.is_absolute() && adapter_path.is_file(),
+        "AURIGA_CODEX_ACP_CMD 必须指向真实 ACP 适配器的绝对可执行路径"
     );
-    let home_dir = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .expect("缺少 USERPROFILE/HOME，无法核验本地 ~/.codex/auth.json 凭据");
-    let auth_path = home_dir.join(".codex").join("auth.json");
-    assert!(
-        auth_path.is_file(),
-        "缺少本地 Codex 认证凭据文件 {}，禁止假绿跳过",
-        auth_path.display()
-    );
+    let codex = std::env::var_os("CODEX_PATH").unwrap_or_else(|| "codex".into());
+    let login_status = Command::new(codex)
+        .args(["login", "status"])
+        .output()
+        .expect("无法启动 Codex CLI 检查登录状态");
+    assert!(login_status.status.success(), "Codex CLI 尚未登录");
 
     let tmp = TempTestDir::new("daem007-codex");
-    let data_dir = tmp.sub("data");
     let log_dir = tmp.sub("logs");
-    let ws = tmp.sub("ws");
-    fs::create_dir_all(&ws).expect("ws");
+    let workspace = tmp.sub("ws");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let _writer = init_host_logging(
+        RotatingLogConfig::for_dir(&log_dir),
+        false,
+        Some("info,auriga_host::harness_adapter=debug"),
+    );
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), &log_dir).expect("paths");
+    let host = HeadlessHost::start(HeadlessHostConfig::for_paths(paths)).expect("start host");
 
-    let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("paths");
-    let cfg = HeadlessHostConfig::for_paths(paths);
-    let host = HeadlessHost::start(cfg).expect("start host");
-    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
-
-    let sid = match client
-        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-            workspace_path: ws.to_string_lossy().into_owned(),
-            harness_id: "codex".to_owned(),
-            title: Some("codex-e2e".to_owned()),
-        }))
-        .await
-    {
-        Ok(CommandResponse::SessionCreate(r)) => r.session_id,
-        other => panic!("create codex session failed: {other:?}"),
-    };
-    let _ = client.subscribe_cursor("sub-codex", &sid, None).await;
-    let _ = client
-        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-            session_id: sid,
-            text: "Reply with the single word OK".to_owned(),
-            attachment_blob_ids: Vec::new(),
-        }))
-        .await
-        .expect("codex prompt");
-
-    let mut received_text = false;
-    loop {
-        if let Some(ServerFrame::StreamDelta { frame: df, .. }) =
-            client.next_frame(Duration::from_secs(30)).await
-        {
-            if df
-                .delta
-                .text_delta
-                .as_deref()
-                .is_some_and(|t| !t.is_empty())
-                && !df.delta.item_key.starts_with("user_")
-            {
-                received_text = true;
+    let (observation, cleanup) = observe_acp_and_shutdown(
+        &host,
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let mut client = start_acp_probe(&host, &workspace, "codex", PROMPT).await?;
+            let mut turn = AcpProbeTurn::default();
+            turn.observe(&mut client).await?;
+            if turn.assistant_text != "OK" {
+                return Err("真实 Codex 助手增量拼接后应恰为 OK".to_owned());
             }
-            if df.delta.item_key.ends_with(":turn_end") {
-                break;
-            }
-        }
-    }
-    assert!(received_text, "真实 Codex ACP 会话必须返回文本流式增量");
-    drop(client);
-    host.shutdown().await;
+            Ok(())
+        }),
+    )
+    .await;
+    let diagnostics = check_real_acp_logs(&log_dir, PROMPT);
+    assert!(
+        matches!(observation, Ok(Ok(()))) && cleanup.is_ok() && diagnostics.is_ok(),
+        "真实 Codex 回合观测：{observation:?}，进程树回收：{cleanup:?}，日志诊断：{diagnostics:?}"
+    );
 }
