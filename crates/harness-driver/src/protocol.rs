@@ -133,6 +133,12 @@ macro_rules! impl_extensible_json_struct {
                     $opt_field:ident : Option<$opt_ty:ty> = $opt_wire:literal ;
                 )*
             }
+            $(local {
+                $(
+                    $(#[$local_meta:meta])*
+                    $local_field:ident : $local_ty:ty ;
+                )*
+            })?
         }
     ) => {
         $(#[$struct_meta])*
@@ -145,6 +151,10 @@ macro_rules! impl_extensible_json_struct {
                 $(#[$opt_meta])*
                 pub $opt_field: Option<$opt_ty>,
             )*
+            $($(
+                $(#[$local_meta])*
+                pub $local_field: $local_ty,
+            )*)?
             /// 未知扩展字段原样透传映射（保留原始 JSON 字面量与大数词法）。
             pub extra: BTreeMap<String, Box<RawValue>>,
         }
@@ -154,6 +164,7 @@ macro_rules! impl_extensible_json_struct {
                 Self {
                     $($req_field: self.$req_field.clone(),)*
                     $($opt_field: self.$opt_field.clone(),)*
+                    $($($local_field: self.$local_field,)*)?
                     extra: clone_extra_map(&self.extra),
                 }
             }
@@ -164,6 +175,7 @@ macro_rules! impl_extensible_json_struct {
                 true
                     $(&& JsonFieldEq::field_eq(&self.$req_field, &other.$req_field))*
                     $(&& JsonFieldEq::field_eq(&self.$opt_field, &other.$opt_field))*
+                    $($(&& self.$local_field == other.$local_field)*)?
                     && JsonFieldEq::field_eq(&self.extra, &other.extra)
             }
         }
@@ -234,6 +246,7 @@ macro_rules! impl_extensible_json_struct {
                                 $req_field: $req_field.ok_or_else(|| de::Error::missing_field($req_wire))?,
                             )*
                             $($opt_field,)*
+                            $($($local_field: <$local_ty>::default(),)*)?
                             extra,
                         })
                     }
@@ -527,6 +540,10 @@ impl_extensible_json_struct! {
             update: Box<RawValue> = "update";
         }
         optional {}
+        local {
+            /// 此通知是否在首个有效的会话建立响应之后到达（仅本地元数据）。
+            after_session_established: bool;
+        }
     }
 }
 

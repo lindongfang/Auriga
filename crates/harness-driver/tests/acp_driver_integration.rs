@@ -448,10 +448,15 @@ fn mock_handle_resume_or_load(
         .get("x_resume_tag")
         .cloned()
         .unwrap_or(Value::Null);
+    let result = if mode == "v1_fallback" && method == "session/resume" {
+        serde_json::json!({ "x_resume_tag": extra_echo })
+    } else {
+        serde_json::json!({ "sessionId": active_session, "x_resume_tag": extra_echo })
+    };
     let resp = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
-        "result": { "sessionId": active_session, "x_resume_tag": extra_echo }
+        "result": result
     });
     let _ = writeln!(stdout, "{resp}");
     let _ = stdout.flush();
@@ -1207,31 +1212,49 @@ fn test_acp_004_session_lifecycle_and_permission() {
 
     rt.block_on(conn.shutdown()).expect("v2 shutdown");
 
+    verify_v1_session_observer(&rt, &registry, &cwd_str);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_v1_session_observer(
+    rt: &tokio::runtime::Runtime,
+    registry: &Arc<ManagedProcessRegistry>,
+    cwd_str: &str,
+) {
     for mode in ["v1_fallback", "v1_load_only"] {
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let mut config = AcpLaunchConfig::new(mock_spec(mode, None));
+        let captured = Arc::clone(&observed);
+        config.session_established_observer = Some(Arc::new(move |session_id, generation| {
+            captured
+                .lock()
+                .expect("session observer lock")
+                .push((session_id.to_owned(), generation));
+        }));
         let (conn, _) = rt
-            .block_on(connect_acp(
-                Arc::clone(&registry),
-                AcpLaunchConfig::new(mock_spec(mode, None)),
-            ))
+            .block_on(connect_acp(Arc::clone(registry), config))
             .expect("v1 connect");
         let created = rt
             .block_on(conn.session_new(&SessionNewParams {
-                cwd: cwd_str.clone(),
+                cwd: cwd_str.to_owned(),
                 mcp_servers: None,
                 extra: BTreeMap::new(),
             }))
             .expect("v1 session/new");
         verify_resume_load_and_cancel(
-            &rt,
+            rt,
             &conn,
             &created.session_id,
-            &cwd_str,
+            cwd_str,
             mode == "v1_fallback",
+        );
+        let expected_count = if mode == "v1_fallback" { 3 } else { 2 };
+        assert_eq!(
+            *observed.lock().expect("session observer lock"),
+            vec![(created.session_id, AcpProtocolGeneration::V1); expected_count],
         );
         rt.block_on(conn.shutdown()).expect("v1 shutdown");
     }
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 fn assert_permission_payload(request: &AcpPermissionRequest) {
@@ -1268,6 +1291,7 @@ fn verify_resume_load_and_cancel(
     }));
     if has_resume {
         let resumed = resumed.expect("v1 native resume");
+        assert_eq!(resumed.session_id, None);
         assert_eq!(
             resumed.extra.get("x_resume_tag").map(|value| value.get()),
             Some(r#""resumed-ok""#)

@@ -33,6 +33,10 @@ struct Fixture {
 
 impl Fixture {
     async fn open(mode: &str, request_timeout: Duration) -> Self {
+        Self::open_harness(mode, request_timeout, "mock").await
+    }
+
+    async fn open_harness(mode: &str, request_timeout: Duration, harness_id: &str) -> Self {
         let tmp = TempTestDir::new("acp-interop");
         let workspace = tmp.sub("workspace");
         std::fs::create_dir_all(&workspace).expect("create workspace");
@@ -60,13 +64,21 @@ impl Fixture {
         ]);
         let mut config = HeadlessHostConfig::for_paths(paths);
         config.harness_registry = mock_harness_registry(env);
+        if harness_id != "mock" {
+            let mock = config
+                .harness_registry
+                .get("mock")
+                .expect("mock command")
+                .clone();
+            config.harness_registry.register(harness_id, mock);
+        }
         config.harness_request_timeout = request_timeout;
         let host = HeadlessHost::start(config).expect("start host");
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
         let CommandResponse::SessionCreate(created) = client
             .send_command(CommandPayload::SessionCreate(SessionCreateParams {
                 workspace_path: workspace.to_string_lossy().into_owned(),
-                harness_id: "mock".to_owned(),
+                harness_id: harness_id.to_owned(),
                 title: None,
             }))
             .await
@@ -130,6 +142,57 @@ impl Fixture {
         }
     }
 
+    async fn expect_adjacent_child_activity(&mut self) {
+        let deadline = Instant::now() + WAIT;
+        let mut delegation_seq = None;
+        let mut approved = false;
+        let mut saw_child_text = false;
+        loop {
+            let frame = self.delta(deadline).await;
+            let seq = frame.stamp.event_seq().get();
+            let delta = frame.delta;
+            assert!(!terminal(&delta), "unexpected startup terminal: {delta:?}");
+            if let Some(delegation) = &delta.delegation {
+                assert_eq!(delegation.delegation_id, "startup-delegation");
+                assert_eq!(delegation.subagent_session_id, "startup-child");
+                assert_eq!(delegation.parent_session_id, self.session_id);
+                assert!(delta.subagent_session_id.is_none());
+                assert!(
+                    delegation_seq.replace(seq).is_none(),
+                    "duplicate delegation"
+                );
+            }
+            if let Some(card) = &delta.approval_card {
+                assert!(
+                    delegation_seq.is_some_and(|delegated| delegated < seq),
+                    "child approval at {seq} must follow delegation, got {delegation_seq:?}"
+                );
+                assert_eq!(card.tool_call_id, "startup-child-tool");
+                assert_eq!(card.subagent_session_id.as_deref(), Some("startup-child"));
+                assert_eq!(delta.subagent_session_id.as_deref(), Some("startup-child"));
+                if card.status == ApprovalCardStatus::Pending {
+                    assert!(!approved);
+                    self.approve(&card.approval_id).await;
+                    approved = true;
+                }
+            }
+            if delta.kind == TimelineItemKind::AssistantMessage {
+                match delta.text_delta.as_deref() {
+                    Some("child-selected-on-wire") => {
+                        assert_eq!(delta.subagent_session_id.as_deref(), Some("startup-child"));
+                        saw_child_text = true;
+                    }
+                    Some("root-after-child-selection") => {
+                        assert!(delta.subagent_session_id.is_none());
+                        break;
+                    }
+                    _ => panic!("unexpected startup message: {delta:?}"),
+                }
+            }
+        }
+        assert!(approved && saw_child_text, "missing startup child activity");
+    }
+
     async fn approve(&mut self, approval_id: &str) {
         let decision = self
             .client
@@ -190,19 +253,29 @@ impl Fixture {
     async fn expect_text(&mut self, expected: &[&str]) -> u32 {
         let deadline = Instant::now() + WAIT;
         let mut turn = None;
-        for text in expected {
-            loop {
-                let delta = self.delta(deadline).await.delta;
-                assert!(!terminal(&delta), "terminal before text {text}: {delta:?}");
-                if delta.kind == TimelineItemKind::AssistantMessage {
-                    assert_eq!(delta.text_delta.as_deref(), Some(*text));
-                    assert!(
-                        delta.item_key.ends_with(":mock-assistant-message"),
-                        "agent source was lost: {delta:?}"
-                    );
-                    assert_eq!(delta.turn_index, *turn.get_or_insert(delta.turn_index));
-                    break;
-                }
+        // 订阅端可以合并同一消息的相邻增量，文本顺序与归属须保持。
+        let expected = expected.concat();
+        let mut remaining = expected.as_str();
+        while !remaining.is_empty() {
+            let delta = self.delta(deadline).await.delta;
+            assert!(
+                !terminal(&delta),
+                "terminal before text {remaining}: {delta:?}"
+            );
+            if delta.kind == TimelineItemKind::AssistantMessage {
+                let text = delta
+                    .text_delta
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                    .expect("expected a nonempty assistant text delta");
+                remaining = remaining.strip_prefix(text).unwrap_or_else(|| {
+                    panic!("unexpected assistant text {text:?}; remaining {remaining:?}")
+                });
+                assert!(
+                    delta.item_key.ends_with(":mock-assistant-message"),
+                    "agent source was lost: {delta:?}"
+                );
+                assert_eq!(delta.turn_index, *turn.get_or_insert(delta.turn_index));
             }
         }
         turn.expect("nonempty expected assistant text")
@@ -528,39 +601,59 @@ async fn acp_int_03_routes_root_permission_adjacent_to_session_new_reply() {
 }
 
 #[tokio::test]
+async fn acp_int_03_routes_delegated_permission_in_the_session_new_batch() {
+    for mode in [
+        "AURIGA_MOCK_ACP_V1_ADJACENT_CHILD",
+        "AURIGA_MOCK_ACP_V2_ADJACENT_CHILD",
+    ] {
+        let mut f = Fixture::open(mode, Duration::from_secs(4)).await;
+        f.prompt("delegated-child-activity").await;
+        f.expect_adjacent_child_activity().await;
+        if mode == "AURIGA_MOCK_ACP_V2_ADJACENT_CHILD" {
+            let turn = f
+                .expect_text(&["assistant-part-1", "assistant-part-2"])
+                .await;
+            assert_eq!(f.expect_terminal(None).await.delta.turn_index, turn);
+            f.expect_stop_reason("end_turn");
+        } else {
+            f.expect_terminal(None).await;
+        }
+        f.quiet().await;
+        f.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn acp_int_03_cancels_unowned_permissions_on_wire_without_a_root_card() {
-    let mut f = Fixture::v2().await;
+    let mut f = Fixture::open_harness("AURIGA_MOCK_ACP_V2", Duration::from_secs(4), "codex").await;
     f.prompt("foreign-permission").await;
     let deadline = Instant::now() + WAIT;
-    for expected in [
-        "child-cancelled-on-wire",
-        "assistant-part-1",
-        "assistant-part-2",
-    ] {
-        loop {
-            let delta = f.delta(deadline).await.delta;
+    let mut text = String::new();
+    loop {
+        let delta = f.delta(deadline).await.delta;
+        assert!(
+            delta.approval_card.is_none(),
+            "unowned approval reached the root: {delta:?}"
+        );
+        assert!(
+            delta.delegation.is_none(),
+            "foreign delegation reached the root: {delta:?}"
+        );
+        if terminal(&delta) {
             assert!(
-                !terminal(&delta),
-                "terminal before text {expected}: {delta:?}"
+                delta.item_key.ends_with(":turn_end"),
+                "expected root terminal: {delta:?}"
             );
-            assert!(
-                delta.approval_card.is_none(),
-                "unowned approval reached the root: {delta:?}"
-            );
-            assert!(
-                delta.delegation.is_none(),
-                "foreign delegation reached the root: {delta:?}"
-            );
-            if delta.kind == TimelineItemKind::AssistantMessage {
-                assert_eq!(delta.text_delta.as_deref(), Some(expected));
-                break;
-            }
+            break;
+        }
+        if delta.kind == TimelineItemKind::AssistantMessage {
+            assert!(delta.subagent_session_id.is_none());
+            text.push_str(delta.text_delta.as_deref().expect("assistant text"));
         }
     }
-    let end = f.delta(deadline).await.delta;
-    assert!(
-        end.item_key.ends_with(":turn_end"),
-        "expected root terminal: {end:?}"
+    assert_eq!(
+        text,
+        "child-cancelled-on-wireassistant-part-1assistant-part-2"
     );
     f.expect_stop_reason("end_turn");
     f.quiet().await;
@@ -876,11 +969,13 @@ async fn acp_016_017_fatal_turns_are_isolated_from_recovery() {
 }
 
 async fn recover_after_fatal_turn(mut f: Fixture, scenario: &str) {
+    let native_id = f.native_id();
     f.prompt("recovered").await;
     f.expect_text(&["assistant-part-1", "assistant-part-2"])
         .await;
     f.expect_terminal(None).await;
     f.expect_stop_reason("end_turn");
+    assert_eq!(f.native_id(), native_id);
     f.quiet().await;
     assert_eq!(
         read_mock_counters(&f.tmp.sub("counters"))
@@ -894,7 +989,7 @@ async fn recover_after_fatal_turn(mut f: Fixture, scenario: &str) {
 }
 
 #[tokio::test]
-async fn acp_011_v1_fallback_drains_large_replay_before_a_fresh_turn() {
+async fn acp_011_v1_fallback_drains_replay_and_delivers_live_child_activity() {
     let mut f = Fixture::open("AURIGA_MOCK_ACP_REPLAY", Duration::from_secs(4)).await;
     f.prompt("[BURST:2]").await;
     let first_end = expect_v1_turn(&mut f, &["b0|", "b1|"]).await;
@@ -909,6 +1004,7 @@ async fn acp_011_v1_fallback_drains_large_replay_before_a_fresh_turn() {
     );
     f.client = client;
     f.prompt("[BURST:3]").await;
+    f.expect_adjacent_child_activity().await;
     let second_end = expect_v1_turn(&mut f, &["b0|", "b1|", "b2|"]).await;
     assert_eq!(second_end.stamp.generation(), first_end.stamp.generation());
     assert_eq!(f.native_id(), native_id);

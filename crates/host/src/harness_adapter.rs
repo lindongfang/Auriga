@@ -4,11 +4,11 @@
 //! 通过 `auriga-harness-driver::connect_acp` 完成 ACP v1/v2 协商与 `session/new` / `session/resume` / `session/load`，
 //! 并以确定性泵任务保证全部 `session/update` 增量先于 `TurnFinished` 抵达 `SessionActor`。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use auriga_contract::{ContractErrorCategory, DeltaMergeMode, SubagentStatus, TimelineItemKind};
@@ -186,7 +186,7 @@ impl HostHarnessAdapter {
         &self,
         spec: &HarnessLaunchSpec,
         events_tx: mpsc::Sender<HarnessStreamEvent>,
-        native_root: watch::Receiver<Option<NativeSessionRoute>>,
+        native_root: Arc<OnceLock<NativeSessionRoute>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let cmd_spec = {
             let guard = self
@@ -208,36 +208,42 @@ impl HostHarnessAdapter {
 
         let mut cfg = AcpLaunchConfig::new(proc_spec);
         cfg.request_timeout = self.request_timeout;
+        let allow_subagents = spec.harness_id != "codex";
+        let established_root = Arc::clone(&native_root);
+        cfg.session_established_observer = Some(Arc::new(move |id, _generation| {
+            established_root
+                .get_or_init(|| NativeSessionRoute::new(id.to_owned(), allow_subagents));
+        }));
         let update_root = native_root.clone();
         cfg.update_observer = Some(Arc::new(move |event| {
-            if let Some(root) = update_root.borrow().as_ref() {
+            if let Some(root) = update_root.get() {
                 root.observe_delegation(event);
             }
         }));
         let root_events = events_tx.clone();
-        let pending_root = native_root.clone();
         let root_callback: PermissionCallback = Arc::new(move |req| {
-            let mut pending_root = pending_root.clone();
             let events_tx = root_events.clone();
-            Box::pin(async move {
-                // The reader can dispatch the request before setup picks up the RPC reply.
-                let matches_root = pending_root
-                    .wait_for(Option::is_some)
-                    .await
-                    .is_ok_and(|root| {
-                        root.as_ref()
-                            .is_some_and(|root| root.id == req.params.session_id)
-                    });
-                if matches_root {
-                    forward_permission_request(req, events_tx, None).await
-                } else {
-                    cancelled_permission()
-                }
-            })
+            Box::pin(async move { forward_permission_request(req, events_tx, None).await })
         });
+        let child_root = Arc::clone(&native_root);
+        let publication_timeout = self.request_timeout;
         let child_callback: PermissionCallback = Arc::new(move |req| {
             let events_tx = events_tx.clone();
+            let child_root = Arc::clone(&child_root);
             Box::pin(async move {
+                let Some(mut published) = child_root
+                    .get()
+                    .and_then(|root| root.subagent_publication(&req.params.session_id))
+                else {
+                    return cancelled_permission();
+                };
+                // The driver also cancels this wait on peer cancellation or connection shutdown.
+                if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+                    .await
+                    .is_ok_and(|result| result.is_ok())
+                {
+                    return cancelled_permission();
+                }
                 let subagent_session_id = req.params.session_id.clone();
                 forward_permission_request(req, events_tx, Some(subagent_session_id)).await
             })
@@ -247,36 +253,42 @@ impl HostHarnessAdapter {
             if session_id.trim().is_empty() {
                 return None;
             }
-            // Capture ownership in reader order, including the route for a request during setup.
-            match native_root.borrow().as_ref() {
-                None => Some(Arc::clone(&root_callback)),
-                Some(root) if root.id == *session_id => Some(Arc::clone(&root_callback)),
-                Some(root) if root.owns_subagent(session_id) => Some(Arc::clone(&child_callback)),
-                Some(_) => None,
+            let root = native_root.get()?;
+            if root.id == *session_id {
+                Some(Arc::clone(&root_callback))
+            } else if root.owns_subagent(session_id) {
+                Some(Arc::clone(&child_callback))
+            } else {
+                None
             }
         }));
         Ok(cfg)
     }
 }
 
+type SubagentPublications = Arc<RwLock<BTreeMap<String, watch::Sender<bool>>>>;
+
 #[derive(Clone)]
 struct NativeSessionRoute {
     id: String,
-    subagents: Option<Arc<RwLock<BTreeSet<String>>>>,
+    subagents: Option<SubagentPublications>,
 }
 
 impl NativeSessionRoute {
-    fn new(id: String, allow_subagents: bool, generation: AcpProtocolGeneration) -> Self {
-        // M2-2's delegation extension runs on the legacy Pi-compatible wire format.
-        let subagents = (allow_subagents && generation == AcpProtocolGeneration::V1)
-            .then(|| Arc::new(RwLock::new(BTreeSet::new())));
+    fn new(id: String, allow_subagents: bool) -> Self {
+        let subagents = allow_subagents.then(|| Arc::new(RwLock::new(BTreeMap::new())));
         Self { id, subagents }
     }
 
     fn owns_subagent(&self, id: &str) -> bool {
         self.subagents
             .as_ref()
-            .is_some_and(|ids| ids.read().is_ok_and(|ids| ids.contains(id)))
+            .is_some_and(|ids| ids.read().is_ok_and(|ids| ids.contains_key(id)))
+    }
+
+    fn subagent_publication(&self, id: &str) -> Option<watch::Receiver<bool>> {
+        let ids = self.subagents.as_ref()?.read().ok()?;
+        ids.get(id).map(watch::Sender::subscribe)
     }
 
     fn accepts_delegation(&self, source: &str, parent: &str) -> bool {
@@ -284,44 +296,27 @@ impl NativeSessionRoute {
     }
 
     fn observe_delegation(&self, event: &AcpUpdateEvent) {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Delegation<'a> {
-            #[serde(borrow)]
-            session_update: std::borrow::Cow<'a, str>,
-            #[serde(borrow)]
-            subagent_session_id: Option<std::borrow::Cow<'a, str>>,
-            #[serde(borrow)]
-            child_session_id: Option<std::borrow::Cow<'a, str>>,
-            #[serde(borrow)]
-            parent_session_id: Option<std::borrow::Cow<'a, str>>,
-        }
-
         let Some(ids) = &self.subagents else { return };
-        let Ok(update) = serde_json::from_str::<Delegation<'_>>(event.update.get()) else {
+        let Ok(update) = serde_json::from_str::<Value>(event.update.get()) else {
             return;
         };
-        if update.session_update != "subagent_delegated" {
+        if update.get("sessionUpdate").and_then(Value::as_str) != Some("subagent_delegated") {
             return;
         }
-        let Some(child) = update.subagent_session_id.or(update.child_session_id) else {
+        let Some(child) = subagent_id(&update) else {
             return;
         };
-        let child = child.trim();
-        let parent = update
-            .parent_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .unwrap_or(&event.session_id);
-        if !child.is_empty()
-            && child != self.id
-            && child != parent
-            && self.accepts_delegation(&event.session_id, parent)
+        let parent = delegation_parent(&update, &event.session_id);
+        if self.accepts_child(&event.session_id, parent, child)
             && let Ok(mut ids) = ids.write()
         {
-            ids.insert(child.to_owned());
+            ids.entry(child.to_owned())
+                .or_insert_with(|| watch::Sender::new(false));
         }
+    }
+
+    fn accepts_child(&self, source: &str, parent: &str, child: &str) -> bool {
+        child != self.id && child != parent && self.accepts_delegation(source, parent)
     }
 }
 
@@ -339,9 +334,8 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let (native_root, root_rx) = watch::channel(None);
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), root_rx);
-        let allow_subagents = spec.harness_id != "codex";
+        let native_root = Arc::new(OnceLock::new());
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
             let cfg = cfg_res?;
             let request_timeout = cfg.request_timeout;
@@ -349,7 +343,7 @@ impl HarnessPort for HostHarnessAdapter {
                 .await
                 .map_err(|err| map_driver_error(&err))?;
             let conn = Arc::new(conn);
-            let created = match conn
+            if let Err(err) = conn
                 .session_new(&SessionNewParams {
                     cwd: spec.workspace_path,
                     mcp_servers: None,
@@ -357,19 +351,10 @@ impl HarnessPort for HostHarnessAdapter {
                 })
                 .await
             {
-                Ok(created) => created,
-                Err(err) => {
-                    drop(native_root);
-                    close_connection(&conn).await;
-                    return Err(map_driver_error(&err));
-                }
-            };
-            let route = NativeSessionRoute::new(
-                created.session_id,
-                allow_subagents,
-                conn.protocol_generation(),
-            );
-            native_root.send_replace(Some(route.clone()));
+                close_connection(&conn).await;
+                return Err(map_driver_error(&err));
+            }
+            let route = established_route(&conn, &native_root).await?;
             Ok(wrap_opened_session(
                 conn,
                 route,
@@ -377,7 +362,7 @@ impl HarnessPort for HostHarnessAdapter {
                 events_tx,
                 events_rx,
                 request_timeout,
-                false,
+                InitialActivity::default(),
             ))
         })
     }
@@ -389,9 +374,8 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let (native_root, root_rx) = watch::channel(None);
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), root_rx);
-        let allow_subagents = spec.harness_id != "codex";
+        let native_root = Arc::new(OnceLock::new());
+        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
             let cfg = cfg_res?;
             let request_timeout = cfg.request_timeout;
@@ -421,17 +405,15 @@ impl HarnessPort for HostHarnessAdapter {
             };
             let restored =
                 drain_restore_updates(&conn, &native_session_id, &mut update_rx, restore).await;
-            let (resolved_id, foreground_active) = match restored {
-                Ok((resumed, active)) => (resumed.session_id.unwrap_or(native_session_id), active),
+            let mut activity = match restored {
+                Ok(activity) => activity,
                 Err(err) => {
-                    drop(native_root);
                     close_connection(&conn).await;
                     return Err(map_driver_error(&err));
                 }
             };
-            let route =
-                NativeSessionRoute::new(resolved_id, allow_subagents, conn.protocol_generation());
-            native_root.send_replace(Some(route.clone()));
+            let route = established_route(&conn, &native_root).await?;
+            activity.foreground_active &= route.id == native_session_id;
             Ok(wrap_opened_session(
                 conn,
                 route,
@@ -439,10 +421,27 @@ impl HarnessPort for HostHarnessAdapter {
                 events_tx,
                 events_rx,
                 request_timeout,
-                foreground_active,
+                activity,
             ))
         })
     }
+}
+
+async fn established_route(
+    conn: &AcpConnection,
+    native_root: &OnceLock<NativeSessionRoute>,
+) -> Result<NativeSessionRoute, ContractErrorCategory> {
+    if let Some(route) = native_root.get() {
+        return Ok(route.clone());
+    }
+    close_connection(conn).await;
+    Err(ContractErrorCategory::InternalUnavailable)
+}
+
+#[derive(Default)]
+struct InitialActivity {
+    foreground_active: bool,
+    first_live_update: Option<AcpUpdateEvent>,
 }
 
 // 原生重放用于恢复 Harness 上下文，界面历史已由 Auriga 展示快照承接。
@@ -451,38 +450,50 @@ async fn drain_restore_updates<T>(
     native_session_id: &str,
     updates: &mut mpsc::Receiver<AcpUpdateEvent>,
     restore: impl Future<Output = Result<T, AcpDriverError>>,
-) -> Result<(T, bool), AcpDriverError> {
+) -> Result<InitialActivity, AcpDriverError> {
     tokio::pin!(restore);
     let is_v2 = conn.protocol_generation() == AcpProtocolGeneration::V2;
-    let mut foreground_active = false;
+    let mut activity = InitialActivity::default();
+    let mut drain_replay = |event: AcpUpdateEvent| {
+        if event.after_session_established {
+            activity.first_live_update = Some(event);
+            return false;
+        }
+        if is_v2
+            && event.session_id == native_session_id
+            && let Ok(update) = serde_json::from_str::<Value>(event.update.get())
+            && update.get("sessionUpdate").and_then(Value::as_str) == Some("state_update")
+        {
+            match update.get("state").and_then(Value::as_str) {
+                Some("running" | "requires_action") => activity.foreground_active = true,
+                Some("idle") => activity.foreground_active = false,
+                _ => {}
+            }
+        }
+        true
+    };
     loop {
         tokio::select! {
             biased;
             result = &mut restore => {
-                if !is_v2 {
-                    for _ in 0..updates.len() {
-                        let _ = updates.try_recv();
+                result?;
+                while let Ok(event) = updates.try_recv() {
+                    if !drain_replay(event) {
+                        break;
                     }
                 }
-                return result.map(|restored| (restored, foreground_active));
+                break;
             }
             event = updates.recv() => {
-                let Some(event) = event else {
-                    return Err(conn.transport_error());
-                };
-                if is_v2 && event.session_id == native_session_id
-                    && let Ok(update) = serde_json::from_str::<Value>(event.update.get())
-                    && update.get("sessionUpdate").and_then(Value::as_str) == Some("state_update")
-                {
-                    match update.get("state").and_then(Value::as_str) {
-                        Some("running" | "requires_action") => foreground_active = true,
-                        Some("idle") => foreground_active = false,
-                        _ => {}
-                    }
+                let event = event.ok_or_else(|| conn.transport_error())?;
+                if !drain_replay(event) {
+                    (&mut restore).await?;
+                    break;
                 }
             }
         }
     }
+    Ok(activity)
 }
 
 async fn close_connection(conn: &AcpConnection) -> bool {
@@ -500,7 +511,7 @@ fn wrap_opened_session(
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
     request_timeout: Duration,
-    foreground_active: bool,
+    activity: InitialActivity,
 ) -> OpenedHarnessSession {
     let requested_version = AcpProtocolGeneration::preferred_highest().as_u32();
     let selected_version = conn.protocol_generation().as_u32();
@@ -516,7 +527,7 @@ fn wrap_opened_session(
         request_timeout,
         submission: Arc::clone(&submission),
         seq_counter: 0,
-        foreground_active,
+        foreground_active: activity.foreground_active,
     };
     let stop = CancellationToken::new();
     let pump_stop = stop.clone();
@@ -524,7 +535,7 @@ fn wrap_opened_session(
     let pump_task = tokio::spawn(async move {
         let result = tokio::select! {
             () = pump_stop.cancelled() => Ok(()),
-            result = pump.run(prompt_rx) => result,
+            result = pump.run(prompt_rx, activity.first_live_update) => result,
         };
         let closed = close_connection(&pump_conn).await;
         if let Err(failure) = result {
@@ -719,9 +730,16 @@ impl V2Turn {
 }
 
 impl AcpSessionPump {
-    async fn run(mut self, mut prompts: mpsc::Receiver<PromptRequest>) -> Result<(), PumpFailure> {
+    async fn run(
+        mut self,
+        mut prompts: mpsc::Receiver<PromptRequest>,
+        first_live_update: Option<AcpUpdateEvent>,
+    ) -> Result<(), PumpFailure> {
         let events_tx = self.events_tx.clone();
-        let mut pending = None;
+        let mut pending = match first_live_update {
+            Some(update) => self.map_update(&update, None)?,
+            None => None,
+        };
         loop {
             tokio::select! {
                 update = self.update_rx.recv(), if pending.is_none() => {
@@ -731,7 +749,7 @@ impl AcpSessionPump {
                 permit = events_tx.reserve(), if pending.is_some() => {
                     let Ok(permit) = permit else { return Ok(()); };
                     if let Some(event) = pending.take() {
-                        permit.send(event);
+                        self.publish_event(permit, event);
                     }
                 }
                 prompt = prompts.recv() => match prompt {
@@ -808,8 +826,7 @@ impl AcpSessionPump {
             });
         }
         let _ = self
-            .events_tx
-            .send(HarnessStreamEvent::TurnFinished { stop_reason })
+            .send_event(HarnessStreamEvent::TurnFinished { stop_reason })
             .await;
         Ok(())
     }
@@ -848,11 +865,41 @@ impl AcpSessionPump {
 
     async fn forward_preceding(&self, preceding: Vec<HarnessStreamEvent>) -> bool {
         for event in preceding {
-            if self.events_tx.send(event).await.is_err() {
+            if !self.send_event(event).await {
                 return false;
             }
         }
         true
+    }
+
+    async fn send_event(&self, event: HarnessStreamEvent) -> bool {
+        let Ok(permit) = self.events_tx.reserve().await else {
+            return false;
+        };
+        self.publish_event(permit, event);
+        true
+    }
+
+    fn publish_event(
+        &self,
+        permit: mpsc::Permit<'_, HarnessStreamEvent>,
+        event: HarnessStreamEvent,
+    ) {
+        let publication = match &event {
+            HarnessStreamEvent::SubagentDelegated {
+                subagent_session_id,
+                ..
+            } => self
+                .route
+                .subagents
+                .as_ref()
+                .and_then(|ids| ids.read().ok()?.get(subagent_session_id).cloned()),
+            _ => None,
+        };
+        permit.send(event);
+        if let Some(published) = publication {
+            published.send_replace(true);
+        }
     }
 
     async fn drain_foreground(
@@ -870,7 +917,7 @@ impl AcpSessionPump {
                 .await
                 .ok_or_else(|| self.conn.transport_error())?;
             if let Some(event) = self.map_update(&update, None)?
-                && self.events_tx.send(event).await.is_err()
+                && !self.send_event(event).await
             {
                 return Ok(false);
             }
@@ -935,7 +982,7 @@ impl AcpSessionPump {
         turn: Option<&mut V2Turn>,
     ) -> Result<(), AcpDriverError> {
         if let Some(event) = self.map_update(event, turn)? {
-            let _ = self.events_tx.send(event).await;
+            let _ = self.send_event(event).await;
         }
         Ok(())
     }
@@ -963,12 +1010,9 @@ impl AcpSessionPump {
         match kind {
             Some("subagent_delegated") if self.route.subagents.is_some() => {
                 let child = subagent_id(&update);
-                let parent =
-                    non_empty_trimmed(update.get("parentSessionId")).unwrap_or(&event.session_id);
+                let parent = delegation_parent(&update, &event.session_id);
                 if child.is_some_and(|child| {
-                    child == self.route.id
-                        || child == parent
-                        || !self.route.accepts_delegation(&event.session_id, parent)
+                    !self.route.accepts_child(&event.session_id, parent, child)
                 }) {
                     return Ok(None);
                 }
@@ -996,7 +1040,7 @@ impl AcpSessionPump {
             }
             Some("subagent_delegated" | "subagent_turn_finished") => return Ok(None),
             Some("state_update")
-                if self.conn.protocol_generation() == AcpProtocolGeneration::V2 =>
+                if is_root && self.conn.protocol_generation() == AcpProtocolGeneration::V2 =>
             {
                 match update.get("state").and_then(Value::as_str) {
                     Some("running" | "requires_action") => self.foreground_active = true,
@@ -1025,7 +1069,7 @@ impl AcpSessionPump {
                 return Ok(None);
             }
             Some("user_message" | "user_message_chunk") => {
-                if let Some(turn) = turn {
+                if is_root && let Some(turn) = turn {
                     turn.record_message(&update)?;
                 }
                 return Ok(None);
@@ -1063,10 +1107,12 @@ fn non_empty_trimmed(val: Option<&Value>) -> Option<&str> {
 }
 
 fn subagent_id(val: &Value) -> Option<&str> {
-    non_empty_trimmed(
-        val.get("subagentSessionId")
-            .or_else(|| val.get("childSessionId")),
-    )
+    non_empty_trimmed(val.get("subagentSessionId"))
+        .or_else(|| non_empty_trimmed(val.get("childSessionId")))
+}
+
+fn delegation_parent<'a>(val: &'a Value, source: &'a str) -> &'a str {
+    non_empty_trimmed(val.get("parentSessionId")).unwrap_or(source)
 }
 
 fn translate_subagent_delegated(

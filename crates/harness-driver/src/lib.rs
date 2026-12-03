@@ -11,8 +11,8 @@ pub mod protocol;
 mod spawner;
 
 pub use connection::{
-    AcpConnection, AcpLaunchConfig, PermissionCallback, PermissionRouter, UpdateObserver,
-    connect_acp,
+    AcpConnection, AcpLaunchConfig, PermissionCallback, PermissionRouter,
+    SessionEstablishedObserver, UpdateObserver, connect_acp,
 };
 pub use error::AcpDriverError;
 pub use protocol::{

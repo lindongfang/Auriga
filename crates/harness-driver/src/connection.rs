@@ -46,6 +46,9 @@ pub type PermissionCallback = Arc<
 /// 在读取线程上按接收顺序观察已解析的会话更新。
 pub type UpdateObserver = Arc<dyn Fn(&AcpUpdateEvent) + Send + Sync>;
 
+/// 在读取线程上观察已建立的原生会话，参数为会话标识和协商的协议版本。
+pub type SessionEstablishedObserver = Arc<dyn Fn(&str, AcpProtocolGeneration) + Send + Sync>;
+
 /// 在读取线程上为反向权限请求选择审批回调。
 pub type PermissionRouter =
     Arc<dyn Fn(&AcpPermissionParams) -> Option<PermissionCallback> + Send + Sync>;
@@ -67,6 +70,8 @@ pub struct AcpLaunchConfig {
     pub permission_handler: Option<PermissionCallback>,
     /// 将更新放入异步通道前调用的同步观察器，必须迅速返回。
     pub update_observer: Option<UpdateObserver>,
+    /// 在返回会话建立结果及处理后续帧前调用的同步观察器，必须迅速返回。
+    pub session_established_observer: Option<SessionEstablishedObserver>,
     /// 在读取线程上选择审批回调，返回 `None` 时回复取消，必须迅速返回。
     /// 未配置路由器时使用 `permission_handler`。
     pub permission_router: Option<PermissionRouter>,
@@ -87,6 +92,7 @@ impl AcpLaunchConfig {
             event_channel_capacity: 256,
             permission_handler: None,
             update_observer: None,
+            session_established_observer: None,
             permission_router: None,
         }
     }
@@ -160,41 +166,72 @@ impl StdinWriterQueue {
     }
 }
 
-type RpcResult = Result<Box<RawValue>, AcpDriverError>;
+type RpcResult<T> = Result<T, AcpDriverError>;
 type PendingRpcMap = Mutex<HashMap<u64, PendingRpcSender>>;
 type PendingPermissions = Arc<Mutex<HashMap<JsonRpcId, CancellationToken>>>;
 
 struct PendingRpcSender {
     method: &'static str,
-    tx: oneshot::Sender<RpcResult>,
+    response: PendingRpcResponse,
 }
 
-struct PendingRpc<'a> {
+enum PendingRpcResponse {
+    Raw(oneshot::Sender<RpcResult<Box<RawValue>>>),
+    SessionCreated(oneshot::Sender<RpcResult<SessionCreated>>),
+    SessionRestored(oneshot::Sender<RpcResult<SessionResumed>>, String),
+}
+
+impl PendingRpcResponse {
+    fn complete(self, outcome: RpcResult<Box<RawValue>>, ctx: Option<&mut StdoutReaderContext>) {
+        match self {
+            Self::Raw(tx) => {
+                let _ = tx.send(outcome);
+            }
+            Self::SessionCreated(tx) => {
+                let result = outcome.and_then(|raw| decode_rpc_result::<SessionCreated>(&raw));
+                if let (Some(ctx), Ok(created)) = (ctx, &result) {
+                    ctx.observe_session(&created.session_id);
+                }
+                let _ = tx.send(result);
+            }
+            Self::SessionRestored(tx, requested_id) => {
+                let result = outcome.and_then(|raw| decode_rpc_result::<SessionResumed>(&raw));
+                if let (Some(ctx), Ok(restored)) = (ctx, &result) {
+                    ctx.observe_session(restored.session_id.as_deref().unwrap_or(&requested_id));
+                }
+                let _ = tx.send(result);
+            }
+        }
+    }
+}
+
+fn decode_rpc_result<R: serde::de::DeserializeOwned>(raw: &RawValue) -> RpcResult<R> {
+    serde_json::from_str(raw.get()).map_err(|_| AcpDriverError::InvalidPayload {
+        context: "反序列化 ACP 响应结果失败",
+    })
+}
+
+struct PendingRpc<'a, R> {
     id: u64,
     connection: &'a ConnectionIo,
-    rx: oneshot::Receiver<RpcResult>,
+    rx: oneshot::Receiver<RpcResult<R>>,
     deadline: tokio::time::Instant,
     method: &'static str,
 }
 
-impl PendingRpc<'_> {
-    async fn wait<R: serde::de::DeserializeOwned>(mut self) -> Result<R, AcpDriverError> {
-        let result = match tokio::time::timeout_at(self.deadline, &mut self.rx).await {
-            Ok(Ok(outcome)) => outcome?,
-            Ok(Err(_)) => return Err(self.connection.transport.error()),
-            Err(_) => {
-                return Err(AcpDriverError::Timeout {
-                    operation: self.method,
-                });
-            }
-        };
-        serde_json::from_str(result.get()).map_err(|_| AcpDriverError::InvalidPayload {
-            context: "反序列化 ACP 响应结果失败",
-        })
+impl<R> PendingRpc<'_, R> {
+    async fn wait(mut self) -> RpcResult<R> {
+        match tokio::time::timeout_at(self.deadline, &mut self.rx).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => Err(self.connection.transport.error()),
+            Err(_) => Err(AcpDriverError::Timeout {
+                operation: self.method,
+            }),
+        }
     }
 }
 
-impl Drop for PendingRpc<'_> {
+impl<R> Drop for PendingRpc<'_, R> {
     fn drop(&mut self) {
         if let Ok(mut map) = self.connection.transport.pending.lock() {
             map.remove(&self.id);
@@ -205,6 +242,7 @@ impl Drop for PendingRpc<'_> {
 #[derive(Default)]
 struct Transport {
     pending: PendingRpcMap,
+    session_established_observer: Option<SessionEstablishedObserver>,
     fatal_error: OnceLock<AcpDriverError>,
     stderr_seen: AtomicBool,
 }
@@ -229,7 +267,7 @@ impl Transport {
         if !pending.is_empty() {
             let error = self.error();
             for (_, sender) in pending.drain() {
-                let _ = sender.tx.send(Err(error.clone()));
+                sender.response.complete(Err(error.clone()), None);
             }
         }
     }
@@ -320,7 +358,10 @@ pub async fn connect_acp(
     let runtime_handle = Handle::current();
     let cancel = CancellationToken::new();
     let stdin_queue = StdinWriterQueue::new(STDIN_QUEUE_CAPACITY);
-    let transport = Arc::new(Transport::default());
+    let transport = Arc::new(Transport {
+        session_established_observer: config.session_established_observer,
+        ..Transport::default()
+    });
     let negotiated_generation = Arc::new(OnceLock::new());
     let (update_tx, update_rx) = mpsc::channel(config.event_channel_capacity.max(16));
 
@@ -334,6 +375,7 @@ pub async fn connect_acp(
         stdin_queue: stdin_queue.clone(),
         transport: Arc::clone(&transport),
         negotiated_generation: Arc::clone(&negotiated_generation),
+        after_session_established: false,
         pending_permissions: PendingPermissions::default(),
         update_tx,
         permission_handler: config.permission_handler,
@@ -434,8 +476,13 @@ impl AcpConnection {
     ) -> Result<SessionCreated, AcpDriverError> {
         let mcp_servers_missing =
             params.mcp_servers.is_none() && !params.extra.contains_key("mcpServers");
-        self.call_session_rpc("session/new", params, mcp_servers_missing)
-            .await
+        self.call_session_rpc(
+            "session/new",
+            params,
+            mcp_servers_missing,
+            PendingRpcResponse::SessionCreated,
+        )
+        .await
     }
 
     /// 恢复既有原生 ACP 会话（`session/resume`）。
@@ -456,6 +503,7 @@ impl AcpConnection {
             "session/resume",
             params,
             !params.extra.contains_key("mcpServers"),
+            |tx| PendingRpcResponse::SessionRestored(tx, params.session_id.clone()),
         )
         .await
     }
@@ -478,6 +526,7 @@ impl AcpConnection {
             "session/load",
             params,
             !params.extra.contains_key("mcpServers"),
+            |tx| PendingRpcResponse::SessionRestored(tx, params.session_id.clone()),
         )
         .await
     }
@@ -506,12 +555,19 @@ impl AcpConnection {
         impl Future<Output = Result<AcpPromptResponse, AcpDriverError>> + Send + use<'a>,
         AcpDriverError,
     > {
-        let pending = self.io.enqueue_rpc("session/prompt", params)?;
+        let pending = self
+            .io
+            .enqueue_rpc("session/prompt", params, PendingRpcResponse::Raw)?;
         let generation = self.protocol_generation();
         Ok(async move {
+            let result = pending.wait().await?;
             match generation {
-                AcpProtocolGeneration::V1 => pending.wait().await.map(AcpPromptResponse::Finished),
-                AcpProtocolGeneration::V2 => pending.wait().await.map(AcpPromptResponse::Inserted),
+                AcpProtocolGeneration::V1 => {
+                    decode_rpc_result(&result).map(AcpPromptResponse::Finished)
+                }
+                AcpProtocolGeneration::V2 => {
+                    decode_rpc_result(&result).map(AcpPromptResponse::Inserted)
+                }
             }
         })
     }
@@ -536,24 +592,27 @@ impl AcpConnection {
             .map_err(|_| self.transport_error())
     }
 
-    async fn call_session_rpc<P: Serialize, R: serde::de::DeserializeOwned>(
+    async fn call_session_rpc<P: Serialize, R>(
         &self,
         method: &'static str,
         params: &P,
         mcp_servers_missing: bool,
+        response: impl FnOnce(oneshot::Sender<RpcResult<R>>) -> PendingRpcResponse,
     ) -> Result<R, AcpDriverError> {
         if self.protocol_generation() == AcpProtocolGeneration::V1 && mcp_servers_missing {
             self.io
-                .call_rpc(
+                .enqueue_rpc(
                     method,
                     &WithEmptyMcpServers {
                         params,
                         mcp_servers: [],
                     },
-                )
+                    response,
+                )?
+                .wait()
                 .await
         } else {
-            self.io.call_rpc(method, params).await
+            self.io.enqueue_rpc(method, params, response)?.wait().await
         }
     }
 
@@ -608,14 +667,19 @@ impl ConnectionIo {
         method: &'static str,
         params: &P,
     ) -> Result<R, AcpDriverError> {
-        self.enqueue_rpc(method, params)?.wait().await
+        let result = self
+            .enqueue_rpc(method, params, PendingRpcResponse::Raw)?
+            .wait()
+            .await?;
+        decode_rpc_result(&result)
     }
 
-    fn enqueue_rpc<P: Serialize>(
+    fn enqueue_rpc<P: Serialize, R>(
         &self,
         method: &'static str,
         params: &P,
-    ) -> Result<PendingRpc<'_>, AcpDriverError> {
+        response: impl FnOnce(oneshot::Sender<RpcResult<R>>) -> PendingRpcResponse,
+    ) -> Result<PendingRpc<'_, R>, AcpDriverError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = OutgoingRpcRequest {
             jsonrpc: "2.0",
@@ -639,7 +703,13 @@ impl ConnectionIo {
         self.stdin_queue
             .push_line(bytes)
             .map_err(|_| self.transport.error())?;
-        pending.insert(id, PendingRpcSender { method, tx });
+        pending.insert(
+            id,
+            PendingRpcSender {
+                method,
+                response: response(tx),
+            },
+        );
         Ok(PendingRpc {
             id,
             connection: self,
@@ -807,11 +877,26 @@ struct StdoutReaderContext {
     stdin_queue: StdinWriterQueue,
     transport: Arc<Transport>,
     negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
+    after_session_established: bool,
     pending_permissions: PendingPermissions,
     update_tx: mpsc::Sender<AcpUpdateEvent>,
     permission_handler: Option<PermissionCallback>,
     update_observer: Option<UpdateObserver>,
     permission_router: Option<PermissionRouter>,
+}
+
+impl StdoutReaderContext {
+    fn observe_session(&mut self, session_id: &str) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        self.after_session_established = true;
+        if let Some(observer) = &self.transport.session_established_observer
+            && let Some(&generation) = self.negotiated_generation.get()
+        {
+            observer(session_id, generation);
+        }
+    }
 }
 
 fn spawn_stdout_reader_thread(
@@ -857,7 +942,7 @@ fn spawn_stdout_reader_thread(
                         if line_buf.last() == Some(&b'\r') {
                             line_buf.pop();
                         }
-                        if let Err(err) = handle_incoming_line(&ctx, &line_buf) {
+                        if let Err(err) = handle_incoming_line(&mut ctx, &line_buf) {
                             fatal_err = Some(err);
                             break 'read_loop;
                         }
@@ -891,7 +976,7 @@ fn spawn_stdout_reader_thread(
         })
 }
 
-fn handle_incoming_line(ctx: &StdoutReaderContext, line: &[u8]) -> Result<(), AcpDriverError> {
+fn handle_incoming_line(ctx: &mut StdoutReaderContext, line: &[u8]) -> Result<(), AcpDriverError> {
     let msg = parse_incoming_rpc_line(line)?;
     match msg {
         IncomingRpcMessage::Response { id, outcome } => {
@@ -906,17 +991,18 @@ fn handle_incoming_line(ctx: &StdoutReaderContext, line: &[u8]) -> Result<(), Ac
             };
             if let Some(sender) = sender {
                 let mapped = outcome.map_err(|error| map_rpc_error(error.code, sender.method));
-                let _ = sender.tx.send(mapped);
+                sender.response.complete(mapped, Some(ctx));
             }
         }
         IncomingRpcMessage::Notification { method, params } => {
             if method == "session/update" {
-                let event = params
+                let mut event: AcpUpdateEvent = params
                     .as_deref()
                     .and_then(|raw| serde_json::from_str(raw.get()).ok())
                     .ok_or(AcpDriverError::InvalidPayload {
                         context: "无效的 session/update 载荷",
                     })?;
+                event.after_session_established = ctx.after_session_established;
                 if let Some(observer) = &ctx.update_observer {
                     observer(&event);
                 }
