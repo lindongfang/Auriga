@@ -1,8 +1,8 @@
 # host-daemon 长期验收套件
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
-- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md
+- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -16,20 +16,22 @@
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
 | openspec/specs/host-daemon/spec.md | 无头守护启动、选主锁与确定性五步停机 | 守护启停选主互斥与停机后受管进程组归零 | DAEM-001 |
+| openspec/specs/host-daemon/spec.md | 无头守护启动、选主锁与确定性五步停机 | 冷启动优先绑定监听并异步预热登录环境 | DAEM-013 |
 | openspec/specs/host-daemon/spec.md | `auri` 管理与应急命令行及环境诊断 | 通过 `auri` 启停查询无头宿主并输出脱敏诊断 | DAEM-002 |
 | openspec/specs/host-daemon/spec.md | 结构化轮转脱敏日志与全链路敏感信息零泄漏 | 轮转日志与诊断输出的敏感样本零泄漏断言 | DAEM-003 |
 | openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 进程内单会话闭环、强杀脏恢复与真实基线实测 | DAEM-004、DAEM-005、DAEM-006 |
 | openspec/specs/host-daemon/spec.md | 进程内单会话闭环、强杀脏恢复与 Milestone 1 基线达成 | 真实 Codex ACP 可配置适配器 L6 验证 | DAEM-007、ACP-020 |
 | openspec/specs/host-daemon/spec.md | 宿主多端协同、持久化跨重启幂等与严格审批端到端闭环 | 宿主装配下的多客户端协同、跨重启持久幂等与严格审批闭环 | DAEM-008、DAEM-009 |
 | openspec/specs/host-daemon/spec.md | `auri backup` 一致性备份校验与终端强交互隔离恢复 | 在线/离线一致性备份创建、完整性校验、非交互拒恢复及同机与跨机恢复语义 | DAEM-010、DAEM-011 |
+| openspec/specs/host-daemon/spec.md | 本机 Owner 通道桌面程序核验准入与备选通道保留 | 本机通道按桌面路径核验区分 `LocalOwner` 与 `LocalAdmin` 并拒绝受管进程 | DAEM-014 |
 
 ## Cases
 
 ### DAEM-001 无头守护选主互斥与确定性五步停机后受管进程组归零
 
 - 用例级别：L5（Windows/macOS/Linux）
-- 操作步骤：在隔离临时 `--data-dir` 与 `--log-dir` 下开展两组互斥与停机验收：① **选主互斥**：以 `--foreground`（及默认后台模式）启动首宿主 A 守护进程并确认 `host.lock`（含元数据）与本机通道就绪，在 A 存活期间对同一 `--data-dir` 启动第二个宿主进程 B（同时由独立线程尝试直接打开同一 `control.db` 写入）；② **五步确定性停机与进程树归零**：在宿主 A 上通过 `InProcessProtocolClient`（或本机管理端连接保持一条活跃订阅以观察 `Goodbye`）拉起模拟 ACP 子进程验证两轮停机——轮次 1 使用可优雅响应 `stdin` EOF 退出的 `v2_full` 模拟 ACP 子进程，轮次 2 使用派生至少 1 个常驻孙进程且忽略 `stdin` EOF 挂起的 `hang_with_grandchild` 模拟 ACP 子进程（子进程将主进程 PID 与孙进程 PID 写入隔离临时文件）；分别向宿主发送停机命令（轮次 1 测 `auri stop`，轮次 2 测 `HostShutdown` 或中断信号），停机完成后核查进程表（宿主进程、受管 ACP 主进程及全部孙进程 PID）、`active_dirty_sessions` 表、`host.lock` 释放状态以及新宿主 C 对同一 `--data-dir` 的重启抢锁结果，最后清理临时目录。
-- 预期结果：第二个守护进程 B 与外部并发写 `control.db` 连接均立即因独占锁争用失败退出（非零退出码，宿主 A 元数据与库内容零损坏）；宿主收到停机请求后严格按五步完成退出：① 停止受理新连接；② 活跃连接收到 `ServerFrame::Goodbye { reason: DisconnectReason::HostShutdown }` 后关闭；③ 全部 `SessionActor` 收敛且轮次 1 优雅退出、轮次 2 在强杀后主进程与孙进程 PID 在操作系统进程表中彻底退出归零（无孤儿进程）；④ `SnapshotWriteSink` FIFO 队列排空、`transcript.db` `active_dirty_sessions` 脏表清空、双轨 SQLite 写线程完整退出释放 `control.db` 锁；⑤ `host.lock` 释放且新宿主 C 可立即抢锁正常启动。
+- 操作步骤：在隔离临时 `--data-dir` 与 `--log-dir` 下开展互斥与停机回归：① 启动首宿主 A 守护进程并确认 `host.lock` 与本机通道就绪，在 A 存活期间对同一 `--data-dir` 启动第二个宿主 B（同时由独立线程尝试直接打开同一 `control.db` 写入）；② 在宿主 A 上保持一条活跃订阅并拉起模拟 ACP 子进程验证两轮停机（可优雅退出子进程与派生常驻孙进程且忽略 `stdin` EOF 挂起的子进程），分别发送 `auri stop` 与 `HostShutdown` 停机信号，停机后核查进程表（宿主、主子进程及孙进程 PID）、`active_dirty_sessions`、`host.lock` 与新宿主 C 重启抢锁，最后清理临时目录。
+- 预期结果：第二个宿主 B 与并发写 `control.db` 均立即因锁争用失败退出；宿主 A 严格按五步完成停机：停止受理新连接、活跃连接收到 `ServerFrame::Goodbye { reason: DisconnectReason::HostShutdown }` 后关闭、`SessionActor` 收敛且受管主子进程与孙进程 PID 在 OS 进程表全部退出归零、双轨写线程排空并清空脏表、释放 `host.lock` 且宿主 C 正常重启抢锁。
 
 ### DAEM-002 `auri` 管理命令闭环、`LocalAdmin` 通道权限边界与非管理入口拒斥
 
@@ -90,3 +92,15 @@
 - 用例级别：L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时 `--data-dir`、`--log-dir` 准备已包含基准 `control.db`（记录恢复前字节级 SHA-256）、`node_key.anchor`、既有 `transcript.db` 及两份合法备份包（包含非空 `paired_devices` 记录的 `bak_v4`、不含 `paired_devices` 的旧版 `bak_v3`）开展恢复验证：① **真实 CLI 非交互拒绝与防绕过参数检查**：尝试向真实 `auri backup restore` 传递 `--yes` / `--force` 参数；随后在非交互重定向管道（包括 `stdin` 为空及通过管道喂入 `"RESTORE\n"` 的非 TTY 进程）运行 `auri backup restore --data-dir <dir> --input <bak_v4>`，核对退出码及恢复前后 `control.db`、`-wal`、`-shm`、`node_key.anchor` 的 SHA-256；② **运行期锁冲突与错误口令拒绝**：保持无头宿主运行占用 `DirectoryLock`，以模拟交互终端入口 `restore_backup_with_terminal` 输入 `"RESTORE"` 执行恢复；停机宿主后通过 `restore_backup_with_terminal` 输入错误确认词（`"yes"` 与空行）；③ **同机保留恢复**：离线删除原库一条非身份会话记录并保留同指纹 `node_key.anchor`，对 `bak_v4` 经 `restore_backup_with_terminal` 精确输入 `"RESTORE"` 恢复，核查 `control.db.pre-restore.<ts>` 备份留存、陈旧 `-wal`/`-shm` 清理、`node_id` 与全部 `paired_devices` 记录保留及既有 `transcript.db` 物理完整留存；④ **跨机/丢锚点与 v3 迁移恢复**：移除或更换 `node_key.anchor` 后，**分别**对包含非空 `paired_devices` 的 `bak_v4` 以及旧版 `bak_v3` 经 `restore_backup_with_terminal` 精确输入 `"RESTORE"` 执行跨机恢复，检查各自生成的全新 `node_id` 与新指纹、`node_key.anchor` 同步更新、`paired_devices` 从非零真实清零为 `0` 行、`v3 -> v4` 自动迁移、重启后 `WelcomeFrame.nodeId` 对齐权威新 `node_id` 及临时目录清理；⑤ **全链路脱敏与架构门禁**：在备份与错误路径注入预设敏感样本检查日志/CLI 错误零泄漏，并运行 `workspace_dependency_rules` 与四层单向门禁，最后清理临时目录。
 - 预期结果：① `--yes`/`--force` 不存在并被 CLI 解析以退出码 `2` 拒绝；非交互终端（即使管道喂入 `"RESTORE\n"`）一律立即报错拒绝，原 `control.db`、`-wal`、`-shm` 与 `node_key.anchor` 字节级 SHA-256 严格零改写；② 宿主运行中及错误口令均拒绝恢复且零损坏原库；③ 同机恢复留存 `.pre-restore.<ts>`、清除陈旧 `-wal`/`-shm`、完整还原原 `nodeId` 与全部 `paired_devices` 记录且保持外部 `transcript.db` 物理未删；④ 跨机/丢锚点恢复对 `bak_v4` 与 `bak_v3` 均完成隔离区校验与按需 `v3 -> v4` 迁移、生成全新 `nodeId` 与 `identity_fingerprint`、同步更新 `node_key.anchor` 并在重启后反映于 `Welcome.nodeId`、且将原非空 `paired_devices` 彻底清空至 `0` 行，无临时目录残留；⑤ 预设敏感样本在 CLI 错误与日志中零出现，工作区与控制面依赖门禁全部通过。
+
+### DAEM-013 冷启动优先绑定本机监听与异步登录环境按需收敛
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时 `--data-dir` 与 `--log-dir` 中配置受控测试入口（`HeadlessHost` 装配可控延迟 `LoginEnvProvider` 并在 Unix 真实路径同时测试慢速/挂起采集脚本，记录详细时序到 `testing/runs/m3-desktop-shell-and-foundation/`）：① **慢速采集不阻塞握手**：注入模拟耗时 `1.2 s` 才返回完整 `PATH` 与测试标记的登录环境采集任务，拉起无头宿主并立即测量从启动开始经本机 Owner 通道完成建连、`Hello`/`Welcome` 握手与 `HostStatus` 查询的挂钟耗时；② **首发 Harness 与 `HostDoctor` 按需收敛**：在后台预热尚未返回或刚完成临界窗口内，立即发起 `SessionCreate` + `SessionPrompt` 拉起仓库内输出自身继承环境变量的模拟 ACP 探针，并经本机通道发送 `CommandPayload::HostDoctor` 查询 `HostDoctorSummary.path_entries_count`，核查后台采集调用总次数与 Harness 实得环境；③ **采集挂起超时兜底与停机回收**：分别验证两组边界——（a）将模拟登录环境采集设为挂起 `> 10 s` 触发内部 `Duration::from_secs(3)` 有界超时，随后发起 `SessionCreate` + `SessionPrompt` 与 `CommandPayload::HostDoctor` 验证回退至过滤后的当前进程环境且非零 `path_entries_count` 在有界窗口收敛返回（无 Tokio runtime 阻塞或 panic）；（b）在后台采集挂起期间立即触发宿主五步停机，核查采样进程组退出归零，停机后清理全部受管进程与临时目录。
+- 预期结果：① 即使登录环境采集持续 `1.2 s` 以上，本机 Owner 通道仍在采集完成前（如 `≤ 500 ms`）完成监听绑定并正常响应握手与 `HostStatus`（不阻塞桌面冷启动附着）；② 后台登录环境采集全程仅执行 `1` 次（`OnceCell` 单次预热），首次拉起 Harness 按需等待该采集收敛后将完整登录 `PATH` 注入受管子进程，且 `CommandPayload::HostDoctor` 非阻塞返回更新后的 `HostDoctorSummary.path_entries_count`；③ 当登录 Shell 挂起时，宿主在约 `3 s` 有界超时后平稳回退至过滤后的当前进程环境继续拉起 Harness 与返回 `HostDoctorSummary` 摘要（不无限挂起、不崩溃、零泄漏敏感环境变量值），且采集期间触发停机时后台采样进程组彻底退出归零。
+
+### DAEM-014 本机 Owner 通道桌面路径核验准入矩阵、受管进程树拒绝与 `InProcessHost` 保留
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时 `--data-dir`、`--log-dir` 与临时工作区启动 `HeadlessHost`（测试配置中将 `trusted_desktop_executables` 指向经编译的测试桌面客户端桩路径 A，另起一组不配置受托路径即白名单为空的对照组）：① **受托桌面 + `LocalWorkbench`**：由可执行文件 A 连接本机 Owner 通道发送 `Hello(ClientKind::LocalWorkbench)`，记录 `Welcome.grantedScope` 并执行 `SessionCreate`、`SessionPrompt` 与 `Subscribe(CursorStream)`；② **非受托同用户程序伪报 `LocalWorkbench`**：由另一不同路径的同用户可执行文件 B（以及向空白名单对照组连接）连接同一本机通道故意发送 `Hello(ClientKind::LocalWorkbench)`，记录 `Welcome.grantedScope` 并依次发送 `SessionCreate`、`SessionPrompt`、`ApprovalDecide` 与 `Subscribe(SessionsSummary)` / `Subscribe(CursorStream)`，同时尝试设置环境变量测试是否存在后门绕过；③ **受托路径但非桌面形态**：由可执行文件 A 发送 `Hello(ClientKind::LocalAdminCli)` 验证权限降级；④ **受管子进程树拦截**：由宿主通过 `ManagedProcessRegistry` 拉起受管模拟子进程（即使复制自路径 A 或其孙进程）尝试连接本机 Owner 通道；⑤ **`InProcessHost` 备选保留验证**：通过 `ControlPlaneApp::open_in_process_channel()`（`InProcessProtocolClient`）在同一宿主逻辑下验证进程内 `LocalOwner` 会话闭环并检查 `TrustGate` 已移除 `S1VerifiedDesktop`，最后停机清理进程树与临时目录。
+- 预期结果：① 仅可执行文件 A 且自报 `ClientKind::LocalWorkbench` 精确获授 `AccessScope::LocalOwner`，可执行全部会话创建、输入与流式订阅；② 非受托程序 B（及空白名单下任意外连）即便伪报 `LocalWorkbench` 也严格最多获授 `AccessScope::LocalAdmin`（环境变量无法覆盖白名单），其全部会话读写与订阅请求均返回 `Unauthorized`；③ 可执行文件 A 自报 `LocalAdminCli` 同样仅获授 `AccessScope::LocalAdmin`；④ 受管子进程树连接在完成握手前即被 `LocalOwnerListener` 识别拒绝断开；⑤ `InProcessHost` 进程内通道仍完整可用且无 `S1VerifiedDesktop` 残留。

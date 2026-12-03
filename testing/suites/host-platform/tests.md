@@ -1,8 +1,8 @@
 # host-platform 长期验收套件
 
 - 对应长期规格：openspec/specs/host-platform/spec.md
-- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
+- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014, PLAT-015, PLAT-016
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md
 
 ## 需求关联
 
@@ -21,7 +21,8 @@
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 深层数据目录下仍生成合法短路径本机通道 | PLAT-010 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 拒绝受管子进程接入本机 Owner 通道 | PLAT-011 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 本机通道带超时读取与停机唤醒退出 | PLAT-014 |
-| openspec/specs/host-platform/spec.md | Rust 依赖许可证与供应链自动化门禁 | 自动化供应链合规校验通过 | PLAT-012 |
+| openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 三平台对端可执行文件路径查询与文件共享删除读取 | PLAT-015 |
+| openspec/specs/host-platform/spec.md | Rust 依赖许可证与供应链自动化门禁 | 自动化供应链合规校验通过 | PLAT-012、PLAT-016 |
 
 ## Cases
 
@@ -94,8 +95,8 @@
 ### PLAT-012 自动化供应链合规与 7-Crate 依赖方向门禁校验
 
 - 用例级别：L1/L3
-- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-host --test workspace_dependency_rules`（验证 `workspace_dependency_rules.rs` 去掉 `--no-deps`、保持 `--offline` 解析全工作区传递依赖图）、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与 `cargo deny check`（覆盖 `advisories`、`licenses`、`bans`、`sources` 全部维度），并核查 `deny.toml`、`commitlint.config.mjs` 与 `.github/workflows/ci.yml` 配置。
-- 预期结果：`workspace_dependency_rules` 全绿通过，确认 `auriga-platform` 零工作区依赖、`auriga-remote-gateway` 传递闭包仍严格只含 `auriga-contract`、`auriga-platform` 与 `auriga-contract` 零 `tokio`/`rusqlite`/`tracing` 传递依赖，且除 `auriga-platform` 外其余工作区成员均未直接依赖 `windows-sys` 或 `libc`；`clippy` 零警告通过；`cargo deny check` 退出码为 `0`（全部直接与传递依赖满足宽松许可证白名单、无未处理漏洞且来源仅限官方 crates.io 索引）；`.github/workflows/ci.yml` 包含完整的 `cargo-deny` 门禁步骤。
+- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-host --test workspace_dependency_rules --locked`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与 `cargo deny check --locked`（覆盖 `advisories`、`licenses`、`bans`、`sources` 全部维度），并核查 `deny.toml`、`commitlint.config.mjs` 与 `.github/workflows/ci.yml` 配置。
+- 预期结果：`workspace_dependency_rules` 全绿通过，确认 `auriga-platform` 零工作区依赖、`auriga-remote-gateway` 传递闭包仍严格只含 `auriga-contract`、`auriga-platform` 与 `auriga-contract` 零 `tokio`/`rusqlite`/`tracing` 传递依赖，且除 `auriga-platform` 外其余工作区成员均未直接依赖 `windows-sys` 或 `libc`；`clippy` 零警告通过；`cargo deny check --locked` 退出码为 `0`。
 
 ### PLAT-013 标准输入管道双向通信与写端关闭投递 EOF
 
@@ -106,5 +107,17 @@
 ### PLAT-014 本机通道带超时读取、停机唤醒、分离启动与资源采样
 
 - 用例级别：L4/L5（Windows/macOS/Linux）
-- 操作步骤：在 `crates/platform` 与 `crates/host` IPC 桥接集成测试中执行四项验证：① **带超时探测读取与写通道无阻塞**：绑定 `LocalOwnerListener`，非受管客户端建连后静默不发送字节，服务端以 `Duration::from_millis(50)` 调用 `LocalOwnerStream::read_with_timeout` 记录返回时间与值并立即向同一流写出下行测试帧；随后客户端发包并断开验证 `Ok(Some(n))` 与 `Ok(Some(0))`（EOF）；同时在 `auriga-host` IPC 帧桥接侧验证经 `LocalOwnerStream` 发送 `262145`（`MAX_CONTROL_FRAME_BYTES + 1`）长度头字节流时在载荷内存分配前即拦截拒绝；② **可中断停机唤醒退出**：后台线程阻塞于 `LocalOwnerListener::accept_interruptible(&stop)` 后由控制线程调用 `wake_for_shutdown(&endpoint, &stop)` 并测量监听线程退出耗时；③ **纯分离后台守护启动（`spawn_detached_daemon`）**：由测试通过 `Command::output()` 启动中间父进程，中间父进程内部调用 `spawn_detached_daemon`（`Stdio::null()`、不进入 `ManagedProcessRegistry` 且不绑定 `KILL_ON_JOB_CLOSE`）拉起长驻测试子进程将 PID 写入临时文件后立刻退出，观测中间父进程 `Command::output()` 是否无挂起立即返回且后台子进程在父进程退出后仍存活（随后清理后台子进程）；④ **跨平台进程资源采样（`sample_process_metrics`）**：对当前运行进程调用 `sample_process_metrics(pid)`，执行确定性 CPU 计算后再采样一次并比对字段。
-- 预期结果：① 静默连接下 `read_with_timeout` 在 `40 ms ~ 500 ms` 超时窗口内返回 `Ok(None)` 且不阻塞同连接下行写出；有数据返回 `Ok(Some(n))`、对端断开返回 `Ok(Some(0))`；IPC 桥接对 `262145` 长度头在分配前拒绝关闭；② `wake_for_shutdown` 触发后监听线程在 `< 500 ms` 内返回 `Ok(None)` 且无额外挂起连接或 `O_NONBLOCK` 继承损坏；③ `Command::output()` 立即返回（绝不被后台子进程继承流句柄卡死），中间父进程退出后后台子进程保持存活且 `ManagedProcessRegistry::is_pid_managed` 返回 `false`；④ 两次 `sample_process_metrics` 均返回 `Ok`，`rss_bytes > 0` 且 `cpu_time` 单调非降。
+- 操作步骤：在 `crates/platform` 与 `crates/host` IPC 桥接集成测试中执行四项验证：① 绑定 `LocalOwnerListener`，非受管客户端建连后静默不发送字节，服务端以 `Duration::from_millis(50)` 调用 `LocalOwnerStream::read_with_timeout` 记录返回时间与值并立即向同一流写出下行测试帧，随后客户端发包并断开验证 `Ok(Some(n))` 与 `Ok(Some(0))`，并在帧桥接侧验证 `262145` 长度头拒绝；② 后台线程阻塞于 `LocalOwnerListener::accept_interruptible(&stop)` 后调用 `wake_for_shutdown(&endpoint, &stop)` 并测量退出耗时；③ 启动中间父进程内部调用 `spawn_detached_daemon` 拉起长驻测试子进程将 PID 写入临时文件后立刻退出，观测中间父进程 `Command::output()` 返回时机与后台子进程存活状态（随后清理）；④ 对当前进程两次调用 `sample_process_metrics(pid)` 比对字段。
+- 预期结果：① 静默连接下 `read_with_timeout` 在 `40 ms ~ 500 ms` 内返回 `Ok(None)` 且不阻塞下行写出，有数据返回 `Ok(Some(n))`，对端断开返回 `Ok(Some(0))`，`262145` 长度头在分配前拒绝；② `wake_for_shutdown` 触发后监听线程在 `< 500 ms` 内退出；③ `Command::output()` 立即返回且后台子进程保持存活、`is_pid_managed` 返回 `false`；④ `sample_process_metrics` 返回 `Ok`、`rss_bytes > 0` 且 `cpu_time` 单调非降。
+
+### PLAT-015 三平台对端可执行文件路径查询、无效 PID 报错与文件共享删除读取
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/platform` 集成测试（`cargo test -p auriga-platform --locked`）的隔离临时目录下执行两组验证：① **对端可执行文件路径查询正负向**：绑定 `LocalOwnerListener` 并由独立的非受管子进程通过 `LocalOwnerStream::connect` 建立连接，服务端获取 `peer.pid` 后调用 `resolve_peer_executable_path(peer.pid)`，与该子进程自身的 `canonicalize_workspace_path(&std::env::current_exe()?)` 逐字比对；待该子进程退出并回收后，再次使用该已退出 `pid` 以及确定无效/不存在的 PID（如 `0` 与 `u32::MAX - 1`）调用 `resolve_peer_executable_path`；② **文件只读共享删除打开与删后续读**：在隔离临时目录写入大于 `128 KiB` 的已知伪随机字节样本文件，调用 `open_readonly_share_delete(&file_path)` 打开只读句柄，读取前 `32 KiB` 分片并校验内容，**在保持文件句柄打开期间执行 `std::fs::remove_file(&file_path)` 删除磁盘路径**，随后通过同一原句柄读取剩余全部字节至 EOF，并与原始字节样本比对，同时测试对不存在路径调用 `open_readonly_share_delete`，最后清理临时目录。
+- 预期结果：① Windows、Linux 与 macOS 上对存活对端均精确返回规范化物理可执行文件路径（与对端自身规范化路径完全一致，Windows 不含 `\\?\` 前缀且盘符大写一致，Unix 消除符号链接差异）；已退出 PID 与无效 PID 均明确返回错误而非空路径或 panic；② `open_readonly_share_delete` 打开的句柄允许原磁盘路径在读取中途被成功删除（Windows 下无共享违例报错），且原句柄无阻塞继续读完剩余全部区间直至 EOF，拼接字节与原始样本 `100%` 一致；不存在路径明确返回 `io::ErrorKind::NotFound`。
+
+### PLAT-016 六大桌面目标运行时零 `option-ext` / `MPL-2.0` 隔离门禁与 S1 实验清理检查
+
+- 用例级别：L1/L3（Windows/macOS/Linux）
+- 操作步骤：在仓库根目录执行供应链隔离与清理验收：① 核查根目录 `Cargo.toml`、`Cargo.lock`、`deny.toml` 与受控补丁目录（如 `patches/dirs-sys/`，若最小 Tauri 特性仍传递引入 `dirs-sys`）：验证 `deny.toml` 仅对构建期专用包（`cssparser`、`cssparser-macros`、`dtoa-short`、`selectors`）存在 `"MPL-2.0"` 例外且保留原宽松许可证声明；② 运行 `cargo deny check --locked` 与 `cargo test -p auriga-host --test workspace_dependency_rules --locked`（同时在启用 `--features desktop-shell` 条件下检验新增的多目标依赖闭包断言），验证对 `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`x86_64-apple-darwin`、`aarch64-apple-darwin`、`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu` 全部 6 个桌面目标三元组执行 `cargo tree --locked --offline --target <triple> --edges normal,no-proc-macro`（启用 `--features desktop-shell`）的结果；③ 扫描仓库文件树与全部 `Cargo.toml` / `.rs` 源码及执行 `npm run check:spec`，检查 `spikes/s1-tauri-prototype/`、`.github/workflows/s1-tauri-probe.yml`、`crates/platform/src/s1_topology*`、`s1-topology-probe`、`S1VerifiedDesktop` 与 `--s1-desktop-exe` 是否已完全清除且无断链。
+- 预期结果：① `cargo deny check --locked` 退出码为 `0` 且无任何运行时 `MPL-2.0` 例外；② 全部 6 个桌面目标的运行时正常非宏依赖闭包中均**零出现 `option-ext` 及任何构建期 `MPL-2.0` 例外包**，若存在 `patches/dirs-sys/` 则保持原有 `MIT / Apache-2.0` 版权声明且无 `option-ext` 依赖；③ S1 实验原型目录、临时 CI 工作流、`s1-topology-probe` 特性门、S1 模块源码与 CLI 探针选项在全仓均彻底归零，`npm run check:spec` 全绿无断链。
