@@ -1,8 +1,8 @@
 # acp-driver 长期验收套件
 
 - 对应长期规格：openspec/specs/acp-driver/spec.md
-- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
+- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009, ACP-010, ACP-011, ACP-012, ACP-013, ACP-014, ACP-015, ACP-016, ACP-017, ACP-018, ACP-019, ACP-020, ACP-021
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
 
 ## 需求关联
 
@@ -16,6 +16,7 @@
 | openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | ACP v2 插入确认与前台回合终态顺序独立 | ACP-013、ACP-014、ACP-015、ACP-017、ACP-020 |
 | openspec/specs/acp-driver/spec.md | 外部标准 ACP 服务端无版本绑定兼容边界 | Pi 外部标准 ACP 接入与非 ACP 拒绝回收 | ACP-008、ACP-009 |
 | openspec/specs/acp-driver/spec.md | 原始扩展保真、大数不失真与诊断脱敏 | 未知扩展字段与大整数原样透传及错误脱敏 | ACP-006、ACP-019 |
+| openspec/specs/acp-driver/spec.md | 标准 ACP 原生会话列举与原生删除方法 | 标准 `session/list`、`session/delete` 扩展保真与 `-32601` 能力不支持透传 | ACP-021 |
 
 ## Cases
 
@@ -150,3 +151,9 @@
 - 协议交叉证据：从本次实际 L6 连接的结构化脱敏诊断确认请求首选 v2、对端选择 v2、收到有效插入确认、根会话按 `end_turn` 到达 `idle`，以及工具更新计数为零。并将这些断言与上行文本、序号、终态个数和进程回收一起检查。
 - 观测超时后等待已有所有者完成停机并核对操作系统进程身份，再移除临时目录。回收失败产生独立失败结果。
 - 使用同一观测清理逻辑连接确定性挂起子进程，强制触发观测超时。验证整树退出后才允许清理，且观测超时与回收失败可以分别报告。
+
+### ACP-021 标准 `session/list`、`session/delete` 扩展保真与 `-32601` 能力不支持透传
+
+- 用例级别：L3/L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/harness-driver` 测试（`cargo test -p auriga-harness-driver --locked`）中拉起跨进程模拟 ACP stdio 子进程桩验证新方法与错误边界：① **标准 `session/list` 与扩展保真**：发送带 `cwd` 与分页 `cursor` 的 `AcpConnection::session_list`，令模拟桩返回多条 `AcpListedSession`（含 `sessionId`、`cwd`、`title`、`updatedAt`）与 `nextCursor`，并在载荷中附带未知嵌套扩展字段（如 `"x_vendor_list": {"tag": 7}`）与超 IEEE 754 `2^53 - 1` 精度的大整数字面量（`900719925474099312345`）；② **标准 `session/delete`**：发送 `AcpConnection::session_delete`（含扩展字段），测试返回 `deleted: Some(true)` 与无 `deleted` 字段的合法响应；③ **`-32601` 能力不支持透传与超时收口**：切换至返回 JSON-RPC `-32601`（Method not found）的模拟桩以及挂起超时的模拟桩，分别调用 `session_list` 与 `session_delete`；④ 每段调用完成后均确定性执行 `conn.shutdown()` 并核验 OS 进程表与 `crates/harness-driver/Cargo.toml` 依赖约束，清理临时文件。
+- 预期结果：① `session_list` 与 `session_delete` 成功响应无损保留所有标准字段、未知扩展键值与 `900719925474099312345` 原始大整数词法；② 对端返回 `-32601` 时均精确返回 `AcpDriverError::CapabilityUnsupported`（绝不静默返回空列表或成功），超时场景及时返回超时错误并清理待决槽位；③ `conn.shutdown()` 后模拟子进程及关联 I/O 线程全部回收归零；④ `auriga-harness-driver` 保持零 `auriga-contract` 依赖与零新增第三方依赖。

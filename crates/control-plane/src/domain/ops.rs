@@ -40,13 +40,20 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         CommandPayload::SessionCreate(_)
         | CommandPayload::SessionPrompt(_)
         | CommandPayload::SessionCancel(_)
-        | CommandPayload::ApprovalDecide(_) => CommandDurability::Persistent,
+        | CommandPayload::ApprovalDecide(_)
+        | CommandPayload::SessionArchive(_)
+        | CommandPayload::SessionDeleteHard(_)
+        | CommandPayload::ExternalSessionPrompt(_) => CommandDurability::Persistent,
         CommandPayload::HostStatus(_)
         | CommandPayload::HostShutdown(_)
         | CommandPayload::HostDoctor(_)
         | CommandPayload::BlobLeaseRelease(_)
         | CommandPayload::SessionHistoryPage(_)
-        | CommandPayload::SessionSubagentsList(_) => CommandDurability::Ephemeral,
+        | CommandPayload::SessionSubagentsList(_)
+        | CommandPayload::SessionList(_)
+        | CommandPayload::ExternalSessionsList(_)
+        | CommandPayload::ExternalSessionPreview(_)
+        | CommandPayload::HostBackupCreate(_) => CommandDurability::Ephemeral,
     }
 }
 

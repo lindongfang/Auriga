@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
 
 ## 需求关联
 
@@ -17,6 +17,7 @@
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 未知客户端形态与未知权限范围失败关闭 | PROT-005 |
 | openspec/specs/client-protocol/spec.md | 线上协议样本回归与跨端 TypeScript 契约同步 | v1 线上消息样本全量解析与 TypeScript 契约漂移检测 | PROT-006、PROT-007 |
 | openspec/specs/client-protocol/spec.md | 严格权限审批与临时 Blob 租约强类型指令契约 | 新增指令、审批卡载荷序列化及 TypeScript 契约同步验证 | PROT-009、PROT-010 |
+| openspec/specs/client-protocol/spec.md | 会话管理、外部原生会话与宿主在线备份强类型指令契约 | 新增七类强类型指令往返序列化、旧版兼容与 TypeScript 同步 | PROT-013 |
 
 ## Cases
 
@@ -92,3 +93,9 @@
 - 用例级别：L1/L3
 - 操作步骤：在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`，验证 Rust 真源与 `clients/packages/contract-client/src/generated/contract.ts` 一致性；随后在 `clients/tests/contract-types.test.ts` 中覆盖 `SessionTransportPort.sendCommand` 调用 `session_history_page` 与 `session_subagents_list` 的正向强类型参数与返回类型推导、`TimelineDelta` / `ApprovalCardPayload` 可选 `subagentSessionId` / `delegation`、以及 `SubagentStatus` / `TurnPageDirectionWire` / `SubagentIndexEntry` / `TimelineHistoryItem` 类型断言，并至少添加一组带有 `// @ts-expect-error` 的负向不匹配调用（如 `session_history_page` 传入错误参数键或断言错误的响应字段类型）；最后在仓库根目录执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`clients/tests/workspace-boundaries.test.mjs` 与 `clients/tests/security-boundaries.test.mjs`）。
 - 预期结果：① `ts_bindings` 漂移检测测试退出码为 `0`，`contract.ts` 与 Rust 契约真源逐字一致并完整导出 `session_history_page`、`session_subagents_list`、`SubagentStatus`、`TurnPageDirectionWire`、`SubagentDelegationPayload`、`SubagentIndexEntry` 与 `TimelineHistoryItem`；② `npm run check:web` 全量退出码为 `0`；③ `clients/tests/contract-types.test.ts` 中全部 `// @ts-expect-error` 负向断言均被 TypeScript 严格捕获（未出现 TS2578 未使用指令错误），且生产构建目录 `clients/packages/contract-client/dist/` 不包含任何测试文件。
+
+### PROT-013 新增七类强类型指令往返序列化、旧版兼容与 TypeScript 同步
+
+- 用例级别：L1/L2/L3
+- 操作步骤：在 `crates/contract` 与前端测试目录执行协议契约与同步检验：① 运行 `cargo test -p auriga-contract --locked`，构造并编解码 `session_list`（`includeArchived`）、`session_archive`（`sessionId`、`archived`）、`session_delete_hard`（`sessionId`）、`external_sessions_list`（`workspacePath`、`harnessId`、`cursor` 省略与显式传入）、`external_session_preview`（`workspacePath`、`harnessId`、`nativeSessionId`）、`external_session_prompt`（覆盖 `text: None`、`text: Some(...)`、`title`、`attachmentBlobIds`）与 `host_backup_create`（`outputPath`）全部 `CommandPayload` 与对应 `CommandResponse` 模型，验证 `serde_json` 与 `codec` 长度前缀帧往返，并核对 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量回归；② 构造缺失 `archived` 字段的旧版 `SessionSummary` JSON、含未知 `action`（如 `"session_unknown_lifecycle"`）及缺失必填参数的非法 JSON 执行反序列化，并核查 `crates/contract/Cargo.toml` 无新增外部依赖；③ 在未设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`；④ 在 `clients/tests/contract-types.test.ts` 中覆盖上述 7 类指令及 `SessionSummary.archived` 的 `SessionTransportPort.sendCommand` 正向类型推导，并补充至少一组带 `// @ts-expect-error` 的负向不匹配参数/响应断言，随后在仓库根目录执行 `npm run check:web`。
+- 预期结果：① 全部 7 类新指令与响应精确按 `snake_case` `action` 判别字段与 `camelCase` 属性键无损往返一致（不含客户端声明的 `durability`、`controlEpoch` 字段），省略 `archived` 的旧版 `SessionSummary` 默认解析为 `archived == false`，未知 `action` 或字段缺失在反序列化阶段立即报错拒绝；② `crates/contract/Cargo.toml` 保持零新增第三方依赖；③ `ts_bindings` 漂移检测与 `npm run check:web` 全部退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源逐字同步，全部 `// @ts-expect-error` 负向断言被 TypeScript 严格捕获（未出现 TS2578 未使用指令报错），且 `dist/` 不含测试文件。

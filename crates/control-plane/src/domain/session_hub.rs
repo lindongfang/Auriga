@@ -1,10 +1,10 @@
 //! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、运行期监督中枢与有界回放环。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use auriga_contract::{
@@ -50,6 +50,41 @@ const SESSION_ACTOR_MAILBOX_CAPACITY: usize = 64;
 const STORE_BRIDGE_TIMEOUT: Duration = Duration::from_secs(5);
 const APPROVAL_AUDIT_RETRY_DELAY: Duration = Duration::from_secs(1);
 
+/// 单个 `SessionActor` 向空闲卸载协调器汇报到期事件的有界通道容量。
+const IDLE_NOTICE_CHANNEL_CAPACITY: usize = 256;
+
+/// 工作区路径规范化回调（由宿主注入跨平台真实路径规范化实现，内存单测采用轻量词法归一）。
+pub type WorkspaceCanonicalizer =
+    Arc<dyn Fn(&str) -> Result<String, ContractErrorCategory> + Send + Sync>;
+
+/// 默认轻量工作区路径词法规范化（校验非空并将反斜杠转为正斜杠、去除非根目录尾斜杠）。
+///
+/// # Errors
+///
+/// 路径为空或仅含空白字符时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn lexical_canonicalize_workspace_path(raw: &str) -> Result<String, ContractErrorCategory> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let stripped = if normalized.len() > 1 && !normalized.ends_with(":/") {
+        normalized.trim_end_matches('/').to_owned()
+    } else {
+        normalized
+    };
+    if stripped.is_empty() {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(stripped)
+}
+
+/// 返回默认的词法路径规范化回调。
+#[must_use]
+pub fn default_workspace_canonicalizer() -> WorkspaceCanonicalizer {
+    Arc::new(lexical_canonicalize_workspace_path)
+}
+
 /// 由宿主配置文件解析并注入控制面监督者的会话运行期策略（见 ADR-0017）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionResourcePolicy {
@@ -79,6 +114,18 @@ impl SessionResourcePolicy {
             } else {
                 self.max_queued_inputs_per_session
             },
+        }
+    }
+
+    /// 计算有效空闲自动卸载超时时长（优先采用测试覆写，`0` 表示关闭自动卸载）。
+    #[must_use]
+    pub fn effective_idle_timeout(self, override_dur: Option<Duration>) -> Option<Duration> {
+        if let Some(dur) = override_dur {
+            if dur.is_zero() { None } else { Some(dur) }
+        } else if self.idle_reclaim_seconds == 0 {
+            None
+        } else {
+            Some(Duration::from_secs(self.idle_reclaim_seconds))
         }
     }
 }
@@ -284,6 +331,8 @@ pub enum SessionStreamEvent {
     Delta(Box<CursorStreamFrame<TimelineDelta>>),
     /// 订阅游标落后或下游接收阻塞，触发流滞后降级。
     Lagged(StreamLaggedNotice),
+    /// 目标会话已被彻底硬删除，订阅流须立即清理缓冲并向下游发送 `SessionDeleted` 终止。
+    Deleted,
 }
 
 /// 已成功挂接单根会话增量流的订阅消费端句柄。
@@ -307,6 +356,21 @@ pub struct SessionLiveSummary {
     pub queued_inputs: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActorCallError {
+    ActorClosed,
+    Command(ContractErrorCategory),
+}
+
+impl ActorCallError {
+    const fn into_contract_error(self) -> ContractErrorCategory {
+        match self {
+            Self::ActorClosed => ContractErrorCategory::InternalUnavailable,
+            Self::Command(cat) => cat,
+        }
+    }
+}
+
 enum ActorCommand {
     Prompt {
         text: String,
@@ -328,6 +392,15 @@ enum ActorCommand {
         resume_cursor: Option<StreamResumeCursor>,
         reply: oneshot::Sender<Result<CursorSubscription, ContractErrorCategory>>,
     },
+    ResumeOnly {
+        reply: oneshot::Sender<Result<TimelineGeneration, ContractErrorCategory>>,
+    },
+    TryIdleShutdown {
+        reply: oneshot::Sender<bool>,
+    },
+    DeleteShutdown {
+        reply: oneshot::Sender<()>,
+    },
     Shutdown {
         reply: oneshot::Sender<()>,
     },
@@ -335,7 +408,9 @@ enum ActorCommand {
 
 #[derive(Clone)]
 struct SessionActorHandle {
+    actor_instance_id: u64,
     tx: mpsc::Sender<ActorCommand>,
+    exit_done: watch::Receiver<bool>,
     join: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
@@ -345,7 +420,7 @@ impl SessionActorHandle {
         text: String,
         attachment_blob_ids: Vec<String>,
         submitted_by: String,
-    ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+    ) -> Result<SessionPromptAcceptedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Prompt {
@@ -355,10 +430,12 @@ impl SessionActorHandle {
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        reply_rx
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
     }
 
     async fn approval_decide(
@@ -367,7 +444,7 @@ impl SessionActorHandle {
         decision: PermissionDecisionInput,
         source_channel: ApprovalSourceChannel,
         source_actor: String,
-    ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
+    ) -> Result<ApprovalDecidedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::ApprovalDecide {
@@ -378,27 +455,31 @@ impl SessionActorHandle {
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        reply_rx
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
     }
 
-    async fn cancel(&self) -> Result<(), ContractErrorCategory> {
+    async fn cancel(&self) -> Result<(), ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Cancel { reply: reply_tx })
             .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        reply_rx
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
     }
 
     async fn subscribe(
         &self,
         resume_cursor: Option<StreamResumeCursor>,
-    ) -> Result<CursorSubscription, ContractErrorCategory> {
+    ) -> Result<CursorSubscription, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Subscribe {
@@ -406,10 +487,51 @@ impl SessionActorHandle {
                 reply: reply_tx,
             })
             .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        reply_rx
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(sub)) => Ok(sub),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn resume_only(&self) -> Result<TimelineGeneration, ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::ResumeOnly { reply: reply_tx })
             .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(generation)) => Ok(generation),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn try_idle_shutdown(&self) -> Option<bool> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorCommand::TryIdleShutdown { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        reply_rx.await.ok()
+    }
+
+    async fn delete_shutdown(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorCommand::DeleteShutdown { reply: reply_tx })
+            .await
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(10), reply_rx).await;
+        }
+        self.wait_exit().await;
     }
 
     async fn shutdown(&self) {
@@ -421,6 +543,16 @@ impl SessionActorHandle {
             .is_ok()
         {
             let _ = tokio::time::timeout(Duration::from_secs(10), reply_rx).await;
+        }
+        self.wait_exit().await;
+    }
+
+    async fn wait_exit(&self) {
+        let mut rx = self.exit_done.clone();
+        while !*rx.borrow() {
+            if rx.changed().await.is_err() {
+                break;
+            }
         }
         let handle = self.join.lock().ok().and_then(|mut g| g.take());
         if let Some(h) = handle {
@@ -514,6 +646,7 @@ struct QueuedPrompt {
 }
 
 struct ActorContext {
+    actor_instance_id: u64,
     session_id: String,
     workspace_path: String,
     harness_id: String,
@@ -535,14 +668,78 @@ struct ActorContext {
     turn_index: u32,
     prompt_seq: u64,
     is_dirty: bool,
+    last_activity: tokio::time::Instant,
+    idle_timeout: Option<Duration>,
+    idle_notice_pending: bool,
+    idle_backoff_until: Option<tokio::time::Instant>,
+    idle_tx: mpsc::Sender<(String, u64)>,
     control_store: Arc<dyn ControlStore>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     harness_port: Arc<dyn HarnessPort>,
-    live_summaries: Arc<Mutex<HashMap<String, SessionLiveSummary>>>,
+    live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     watch_tx: Arc<watch::Sender<u64>>,
 }
 
 impl ActorContext {
+    fn touch_activity(&mut self) {
+        self.last_activity = tokio::time::Instant::now();
+        self.idle_notice_pending = false;
+        self.idle_backoff_until = None;
+    }
+
+    fn is_idle_for_reclaim(&self) -> bool {
+        self.active_run_id.is_none()
+            && self.pending_approvals.is_empty()
+            && self.queued_prompts.is_empty()
+    }
+
+    fn idle_sleep_deadline(&self) -> Option<tokio::time::Instant> {
+        let timeout = self.idle_timeout?;
+        if self.idle_notice_pending || !self.is_idle_for_reclaim() {
+            return None;
+        }
+        let target = self.last_activity + timeout;
+        Some(match self.idle_backoff_until {
+            Some(backoff) if backoff > target => backoff,
+            _ => target,
+        })
+    }
+
+    fn can_idle_shutdown_now(&self) -> bool {
+        self.is_idle_for_reclaim()
+            && self
+                .idle_timeout
+                .is_some_and(|dur| self.last_activity.elapsed() >= dur)
+    }
+
+    fn notify_idle_reclaim_due(&mut self) {
+        if self.idle_notice_pending || !self.is_idle_for_reclaim() {
+            return;
+        }
+        let Some(dur) = self.idle_timeout else {
+            return;
+        };
+        let elapsed = self.last_activity.elapsed();
+        if elapsed < dur {
+            let remaining = dur.saturating_sub(elapsed).max(Duration::from_millis(2));
+            self.idle_backoff_until = Some(tokio::time::Instant::now() + remaining);
+            return;
+        }
+        match self
+            .idle_tx
+            .try_send((self.session_id.clone(), self.actor_instance_id))
+        {
+            Ok(()) => {
+                self.idle_notice_pending = true;
+                self.idle_backoff_until = None;
+            }
+            Err(_) => {
+                self.idle_backoff_until =
+                    Some(tokio::time::Instant::now() + Duration::from_millis(50));
+            }
+        }
+    }
+
     fn emit_delta(
         &mut self,
         item_key: Option<&str>,
@@ -645,6 +842,7 @@ impl ActorContext {
             self.next_sub_id = self.next_sub_id.wrapping_add(1);
             self.subscribers.insert(self.next_sub_id, tx);
         }
+        self.touch_activity();
 
         CursorSubscription {
             generation: current_gen,
@@ -703,7 +901,13 @@ impl ActorContext {
             queued_inputs: u32::try_from(self.queued_prompts.len()).unwrap_or(u32::MAX),
         };
         if let Ok(mut guard) = self.live_summaries.lock() {
-            guard.insert(self.session_id.clone(), summary);
+            let can_write = match guard.get(&self.session_id) {
+                Some((inst, _)) => *inst == self.actor_instance_id,
+                None => true,
+            };
+            if can_write {
+                guard.insert(self.session_id.clone(), (self.actor_instance_id, summary));
+            }
         }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
@@ -714,6 +918,7 @@ impl ActorContext {
         attachment_blob_ids: Vec<String>,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+        self.touch_activity();
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -753,12 +958,12 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
     ) -> Result<(), ContractErrorCategory> {
+        // 先确保驱动与原生会话就绪，防止握手失败回滚时向 transcript.db 写入孤儿脏标。
+        let handle = self.ensure_harness_ready().await?;
         if !self.is_dirty {
             self.snapshot_sink.mark_session_active(&self.session_id);
             self.is_dirty = true;
         }
-
-        let handle = self.ensure_harness_ready().await?;
 
         self.prompt_seq = self.prompt_seq.wrapping_add(1);
         let user_item_key = format!("user_{}", self.prompt_seq);
@@ -890,6 +1095,7 @@ impl ActorContext {
             DeltaMergeMode::Replace,
         );
         self.sync_live_state_and_bump_watch();
+        self.touch_activity();
         if !delivered {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -1013,6 +1219,7 @@ impl ActorContext {
     }
 
     async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
+        self.touch_activity();
         self.queued_prompts.clear();
         self.fail_close_pending_approvals();
         self.sync_live_state_and_bump_watch();
@@ -1120,6 +1327,7 @@ impl ActorContext {
                 self.turn_index = self.turn_index.saturating_add(1);
             }
         }
+        self.touch_activity();
     }
 
     fn handle_stream_delta(
@@ -1312,6 +1520,47 @@ impl ActorContext {
         self.active_run_id = None;
     }
 
+    async fn handle_resume_only(&mut self) -> Result<TimelineGeneration, ContractErrorCategory> {
+        self.touch_activity();
+        let _ = self.ensure_harness_ready().await?;
+        Ok(self.sequencer.generation())
+    }
+
+    async fn handle_delete_shutdown(&mut self) {
+        let subscribers = std::mem::take(&mut self.subscribers);
+        for (_, tx) in subscribers {
+            match tx.try_send(SessionStreamEvent::Deleted) {
+                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(250),
+                        tx.send(SessionStreamEvent::Deleted),
+                    )
+                    .await;
+                }
+            }
+        }
+        self.queued_prompts.clear();
+        let drained = std::mem::take(&mut self.pending_approvals);
+        for (_, pending) in drained {
+            let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
+        }
+        if let Some(handle) = self.harness.take() {
+            let _ = handle.shutdown().await;
+        }
+        self.harness_events = None;
+        self.active_run_id = None;
+        self.is_dirty = false;
+        if let Ok(mut guard) = self.live_summaries.lock()
+            && guard
+                .get(&self.session_id)
+                .is_some_and(|(inst, _)| *inst == self.actor_instance_id)
+        {
+            guard.remove(&self.session_id);
+        }
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
     async fn handle_shutdown(&mut self) {
         self.queued_prompts.clear();
         self.fail_close_pending_approvals();
@@ -1346,13 +1595,84 @@ fn to_wire_options(options: &[HarnessPermissionOption]) -> Vec<PermissionOptionW
         .collect()
 }
 
+async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bool {
+    match cmd {
+        ActorCommand::Prompt {
+            text,
+            attachment_blob_ids,
+            submitted_by,
+            reply,
+        } => {
+            let res = ctx
+                .handle_prompt(text, attachment_blob_ids, submitted_by)
+                .await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::ApprovalDecide {
+            approval_id,
+            decision,
+            source_channel,
+            source_actor,
+            reply,
+        } => {
+            let res = ctx
+                .handle_approval_decide(approval_id, decision, source_channel, source_actor)
+                .await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::Cancel { reply } => {
+            let res = ctx.handle_cancel().await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::Subscribe {
+            resume_cursor,
+            reply,
+        } => {
+            let sub = ctx.handle_subscribe(resume_cursor);
+            let _ = reply.send(Ok(sub));
+            true
+        }
+        ActorCommand::ResumeOnly { reply } => {
+            let res = ctx.handle_resume_only().await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::TryIdleShutdown { reply } => {
+            if ctx.can_idle_shutdown_now() {
+                ctx.handle_shutdown().await;
+                let _ = reply.send(true);
+                return false;
+            }
+            ctx.idle_notice_pending = false;
+            ctx.idle_backoff_until = None;
+            let _ = reply.send(false);
+            true
+        }
+        ActorCommand::DeleteShutdown { reply } => {
+            ctx.handle_delete_shutdown().await;
+            let _ = reply.send(());
+            false
+        }
+        ActorCommand::Shutdown { reply } => {
+            ctx.handle_shutdown().await;
+            let _ = reply.send(());
+            false
+        }
+    }
+}
+
 async fn run_session_actor(
     mut ctx: ActorContext,
     mut rx: mpsc::Receiver<ActorCommand>,
     cancel: CancellationToken,
+    exit_tx: watch::Sender<bool>,
 ) {
     loop {
         let has_events = ctx.harness_events.is_some();
+        let idle_deadline = ctx.idle_sleep_deadline();
         tokio::select! {
             biased;
             () = cancel.cancelled() => {
@@ -1364,46 +1684,8 @@ async fn run_session_actor(
                     ctx.handle_shutdown().await;
                     break;
                 };
-                match cmd {
-                    ActorCommand::Prompt {
-                        text,
-                        attachment_blob_ids,
-                        submitted_by,
-                        reply,
-                    } => {
-                        let res = ctx.handle_prompt(text, attachment_blob_ids, submitted_by).await;
-                        let _ = reply.send(res);
-                    }
-                    ActorCommand::ApprovalDecide {
-                        approval_id,
-                        decision,
-                        source_channel,
-                        source_actor,
-                        reply,
-                    } => {
-                        let res = ctx
-                            .handle_approval_decide(
-                                approval_id,
-                                decision,
-                                source_channel,
-                                source_actor,
-                            )
-                            .await;
-                        let _ = reply.send(res);
-                    }
-                    ActorCommand::Cancel { reply } => {
-                        let res = ctx.handle_cancel().await;
-                        let _ = reply.send(res);
-                    }
-                    ActorCommand::Subscribe { resume_cursor, reply } => {
-                        let sub = ctx.handle_subscribe(resume_cursor);
-                        let _ = reply.send(Ok(sub));
-                    }
-                    ActorCommand::Shutdown { reply } => {
-                        ctx.handle_shutdown().await;
-                        let _ = reply.send(());
-                        break;
-                    }
+                if !dispatch_actor_command(&mut ctx, cmd).await {
+                    break;
                 }
             }
             ev = async {
@@ -1426,14 +1708,127 @@ async fn run_session_actor(
                     }
                 }
             }
+            () = async {
+                match idle_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if idle_deadline.is_some() => {
+                ctx.notify_idle_reclaim_due();
+            }
         }
     }
+    let _ = exit_tx.send(true);
+}
+
+/// 会话级硬删除进行中 RAII 守卫，释放时自动从 `deleting_sessions` 集合撤回。
+pub struct DeletingSessionGuard {
+    session_id: String,
+    deleting_sessions: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Drop for DeletingSessionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.deleting_sessions.lock() {
+            guard.remove(&self.session_id);
+        }
+    }
+}
+
+/// 外部原生会话自动登记或复用的结果。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExternalRegistration {
+    /// 控制面持久化会话记录。
+    pub session: SessionRecord,
+    /// 经规范化后的工作区路径。
+    pub workspace_path: String,
+    /// 是否由本次调用首次自动写入控制面登记。
+    pub newly_registered: bool,
+}
+
+async fn run_idle_coordinator_step(
+    idle_rx: &mut mpsc::Receiver<(String, u64)>,
+    actors_weak: &Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
+    summaries_weak: &Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    watch_weak: &Weak<watch::Sender<u64>>,
+    cancel: &CancellationToken,
+) -> bool {
+    let notice = tokio::select! {
+        () = cancel.cancelled() => return false,
+        msg = idle_rx.recv() => match msg {
+            Some(m) => m,
+            None => return false,
+        }
+    };
+    let (session_id, expected_actor_id) = notice;
+    let Some(actors) = actors_weak.upgrade() else {
+        return false;
+    };
+    let candidate = {
+        let guard = actors.lock().await;
+        guard
+            .get(&session_id)
+            .filter(|h| h.actor_instance_id == expected_actor_id)
+            .cloned()
+    };
+    let Some(handle) = candidate else {
+        return true;
+    };
+    // 严格保持在 actors 锁外 await Actor 确认，避免与重恢复形成锁序死锁。
+    if handle.try_idle_shutdown().await == Some(true) {
+        let removed = {
+            let mut guard = actors.lock().await;
+            if guard
+                .get(&session_id)
+                .is_some_and(|h| h.actor_instance_id == expected_actor_id)
+            {
+                guard.remove(&session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(old_handle) = removed {
+            let old_inst = old_handle.actor_instance_id;
+            old_handle.wait_exit().await;
+            if let Some(summaries) = summaries_weak.upgrade()
+                && let Ok(mut g) = summaries.lock()
+                && g.get(&session_id)
+                    .is_some_and(|(inst, _)| *inst == old_inst)
+            {
+                g.remove(&session_id);
+            }
+            if let Some(watch_tx) = watch_weak.upgrade() {
+                watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+            }
+        }
+    }
+    true
+}
+
+async fn run_idle_coordinator(
+    mut idle_rx: mpsc::Receiver<(String, u64)>,
+    actors_weak: Weak<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
+    summaries_weak: Weak<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    watch_weak: Weak<watch::Sender<u64>>,
+    cancel: CancellationToken,
+) {
+    while run_idle_coordinator_step(
+        &mut idle_rx,
+        &actors_weak,
+        &summaries_weak,
+        &watch_weak,
+        &cancel,
+    )
+    .await
+    {}
 }
 
 /// 监督并按需恢复全部单根活跃会话 `SessionActor` 的控制面运行时中枢。
 pub struct SessionHub {
     allocator: Arc<TimelineGenerationAllocator>,
     policy: SessionResourcePolicy,
+    idle_reclaim_override: Option<Duration>,
+    workspace_canonicalizer: WorkspaceCanonicalizer,
     replay_ring_capacity: usize,
     replay_ring_max_bytes: usize,
     control_store: Arc<dyn ControlStore>,
@@ -1441,9 +1836,13 @@ pub struct SessionHub {
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     harness_port: Arc<dyn HarnessPort>,
     next_session_seq: AtomicU64,
-    actors: tokio::sync::Mutex<HashMap<String, SessionActorHandle>>,
-    live_summaries: Arc<Mutex<HashMap<String, SessionLiveSummary>>>,
+    next_actor_instance_id: AtomicU64,
+    actors: Arc<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
+    deleting_sessions: Arc<Mutex<HashSet<String>>>,
+    live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     watch_tx: Arc<watch::Sender<u64>>,
+    idle_tx: mpsc::Sender<(String, u64)>,
+    idle_rx: Mutex<Option<mpsc::Receiver<(String, u64)>>>,
     shutdown_token: CancellationToken,
 }
 
@@ -1460,9 +1859,17 @@ impl SessionHub {
         harness_port: Arc<dyn HarnessPort>,
     ) -> Self {
         let (watch_tx, _) = watch::channel(1_u64);
-        Self {
+        let (idle_tx, idle_rx) = mpsc::channel(IDLE_NOTICE_CHANNEL_CAPACITY);
+        let actors = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let live_summaries = Arc::new(Mutex::new(HashMap::new()));
+        let watch_tx = Arc::new(watch_tx);
+        let shutdown_token = CancellationToken::new();
+
+        let hub = Self {
             allocator: Arc::new(TimelineGenerationAllocator::new(host_boot_id)),
             policy: policy.sanitized(),
+            idle_reclaim_override: None,
+            workspace_canonicalizer: default_workspace_canonicalizer(),
             replay_ring_capacity: replay_ring_capacity.max(1),
             replay_ring_max_bytes: DEFAULT_REPLAY_RING_MAX_BYTES,
             control_store,
@@ -1470,10 +1877,79 @@ impl SessionHub {
             snapshot_sink,
             harness_port,
             next_session_seq: AtomicU64::new(1),
-            actors: tokio::sync::Mutex::new(HashMap::new()),
-            live_summaries: Arc::new(Mutex::new(HashMap::new())),
-            watch_tx: Arc::new(watch_tx),
-            shutdown_token: CancellationToken::new(),
+            next_actor_instance_id: AtomicU64::new(1),
+            actors,
+            deleting_sessions: Arc::new(Mutex::new(HashSet::new())),
+            live_summaries,
+            watch_tx,
+            idle_tx,
+            idle_rx: Mutex::new(Some(idle_rx)),
+            shutdown_token,
+        };
+        hub.ensure_idle_coordinator_started();
+        hub
+    }
+
+    /// 配置空闲自动卸载时间覆写（主要供测试加速验证）。
+    #[must_use]
+    pub fn with_idle_reclaim_override(mut self, override_dur: Option<Duration>) -> Self {
+        self.idle_reclaim_override = override_dur;
+        self
+    }
+
+    /// 注入工作区路径规范化回调（由宿主装配跨平台物理路径规范化逻辑）。
+    #[must_use]
+    pub fn with_workspace_canonicalizer(mut self, canonicalizer: WorkspaceCanonicalizer) -> Self {
+        self.workspace_canonicalizer = canonicalizer;
+        self
+    }
+
+    /// 触发全局状态观察通道修订号递增。
+    pub fn notify_watch_updated(&self) {
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    /// 读取指定活跃会话当前在内存中的时间线代际（若活跃）。
+    #[must_use]
+    pub fn session_generation(&self, session_id: &str) -> Option<TimelineGeneration> {
+        self.live_summaries
+            .lock()
+            .ok()
+            .and_then(|g| g.get(session_id).map(|(_, s)| s.generation))
+    }
+
+    /// 由已规范化的工作区路径计算确定性控制面 `workspace_id`。
+    #[must_use]
+    pub fn workspace_id_for_canonical(canonical_workspace_path: &str) -> String {
+        format!("ws_{:016x}", fnv1a_64(canonical_workspace_path.as_bytes()))
+    }
+
+    /// 规范化目标工作区路径。
+    ///
+    /// # Errors
+    ///
+    /// 路径空白或物理目录不存在（由注入的规范化器决定）时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub fn canonicalize_workspace(&self, raw_path: &str) -> Result<String, ContractErrorCategory> {
+        (self.workspace_canonicalizer)(raw_path)
+    }
+
+    fn ensure_idle_coordinator_started(&self) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let rx = self.idle_rx.lock().ok().and_then(|mut g| g.take());
+        if let Some(idle_rx) = rx {
+            let actors_weak = Arc::downgrade(&self.actors);
+            let summaries_weak = Arc::downgrade(&self.live_summaries);
+            let watch_weak = Arc::downgrade(&self.watch_tx);
+            let child_cancel = self.shutdown_token.child_token();
+            rt.spawn(run_idle_coordinator(
+                idle_rx,
+                actors_weak,
+                summaries_weak,
+                watch_weak,
+                child_cancel,
+            ));
         }
     }
 
@@ -1494,7 +1970,11 @@ impl SessionHub {
     pub fn live_summaries(&self) -> HashMap<String, SessionLiveSummary> {
         self.live_summaries
             .lock()
-            .map(|g| g.clone())
+            .map(|g| {
+                g.iter()
+                    .map(|(k, (_, summary))| (k.clone(), *summary))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1502,6 +1982,61 @@ impl SessionHub {
     pub async fn active_session_count(&self) -> u32 {
         let guard = self.actors.lock().await;
         u32::try_from(guard.len()).unwrap_or(u32::MAX)
+    }
+
+    /// 注册正在进行的硬删除会话守卫，阻断删除窗口内并发恢复或创建幽灵 Actor。
+    ///
+    /// # Errors
+    ///
+    /// 会话标识空白或该会话已存在并发硬删除流程时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub fn begin_deleting_session(
+        &self,
+        session_id: &str,
+    ) -> Result<DeletingSessionGuard, ContractErrorCategory> {
+        if session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let mut guard = self
+            .deleting_sessions
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if !guard.insert(session_id.to_owned()) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        Ok(DeletingSessionGuard {
+            session_id: session_id.to_owned(),
+            deleting_sessions: Arc::clone(&self.deleting_sessions),
+        })
+    }
+
+    fn is_deleting_session(&self, session_id: &str) -> Result<bool, ContractErrorCategory> {
+        let guard = self
+            .deleting_sessions
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        Ok(guard.contains(session_id))
+    }
+
+    /// 停用并销毁正在运行的会话 Actor（先推送 `Deleted` 关闭全部在线订阅，再停进程组）。
+    pub async fn delete_active_session(&self, session_id: &str) {
+        let removed = {
+            let mut guard = self.actors.lock().await;
+            guard.remove(session_id)
+        };
+        if let Some(handle) = removed {
+            let old_inst = handle.actor_instance_id;
+            handle.delete_shutdown().await;
+            if let Ok(mut summaries) = self.live_summaries.lock()
+                && summaries
+                    .get(session_id)
+                    .is_some_and(|(inst, _)| *inst == old_inst)
+            {
+                summaries.remove(session_id);
+            }
+        } else if let Ok(mut summaries) = self.live_summaries.lock() {
+            summaries.remove(session_id);
+        }
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
     /// 确认目标会话存在并已就绪（供认领临时附件前前置验证，避免无效会话误转正）。
@@ -1528,17 +2063,18 @@ impl SessionHub {
         harness_id: String,
         title: Option<String>,
     ) -> Result<SessionCreatedResult, ContractErrorCategory> {
-        if workspace_path.trim().is_empty() || harness_id.trim().is_empty() {
+        if harness_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        let canonical_ws = self.canonicalize_workspace(&workspace_path)?;
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
         let now_ms = current_unix_ms();
-        let workspace_id = format!("ws_{:016x}", fnv1a_64(workspace_path.as_bytes()));
+        let workspace_id = format!("ws_{:016x}", fnv1a_64(canonical_ws.as_bytes()));
         let session_id = format!("sess_{}_{seq}", self.allocator.host_boot_id);
         let ws_record = WorkspaceRecord {
             workspace_id: workspace_id.clone(),
-            canonical_path: workspace_path.clone(),
-            display_name: workspace_path.clone(),
+            canonical_path: canonical_ws.clone(),
+            display_name: canonical_ws.clone(),
             created_at_ms: now_ms,
         };
         let sess_record = SessionRecord {
@@ -1563,13 +2099,137 @@ impl SessionHub {
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))?;
 
-        let handle = self.ensure_actor_for_record(stored, workspace_path).await?;
-        let sub = handle.subscribe(None).await?;
+        let handle = self.ensure_actor_for_record(stored, canonical_ws).await?;
+        let sub = handle
+            .subscribe(None)
+            .await
+            .map_err(ActorCallError::into_contract_error)?;
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
         Ok(SessionCreatedResult {
             session_id,
             generation: sub.generation,
         })
+    }
+
+    /// 查找或首次自动登记与原生会话 `(workspace_path, harness_id, native_session_id)` 关联的逻辑主会话。
+    ///
+    /// # Errors
+    ///
+    /// 参数空白、工作区规范化失败或存储不可用时返回对应 [`ContractErrorCategory`]。
+    pub async fn find_or_register_external_session(
+        &self,
+        workspace_path: &str,
+        harness_id: &str,
+        native_session_id: &str,
+        title: Option<String>,
+    ) -> Result<ExternalRegistration, ContractErrorCategory> {
+        if harness_id.trim().is_empty() || native_session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let canonical_ws = self.canonicalize_workspace(workspace_path)?;
+        let workspace_id = format!("ws_{:016x}", fnv1a_64(canonical_ws.as_bytes()));
+        let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
+        let candidate_session_id = format!("sess_{}_{seq}", self.allocator.host_boot_id);
+        let now_ms = current_unix_ms();
+        let harness_owned = harness_id.to_owned();
+        let native_owned = native_session_id.to_owned();
+        let canonical_clone = canonical_ws.clone();
+
+        let store = Arc::clone(&self.control_store);
+        let bridge = tokio::task::spawn_blocking(
+            move || -> Result<(SessionRecord, bool), crate::ports::control_store::ControlStoreError> {
+                if let Some(existing) =
+                    store.find_session_by_native_id(&workspace_id, &harness_owned, &native_owned)?
+                {
+                    return Ok((existing, false));
+                }
+                let ws_record = WorkspaceRecord {
+                    workspace_id: workspace_id.clone(),
+                    canonical_path: canonical_clone.clone(),
+                    display_name: canonical_clone,
+                    created_at_ms: now_ms,
+                };
+                store.register_workspace(ws_record)?;
+                let sess_record = SessionRecord {
+                    session_id: candidate_session_id,
+                    workspace_id: workspace_id.clone(),
+                    harness_id: harness_owned.clone(),
+                    native_session_id: Some(native_owned.clone()),
+                    title,
+                    archived: false,
+                    created_at_ms: now_ms,
+                    updated_at_ms: now_ms,
+                };
+                match store.create_session(sess_record) {
+                    Ok(created) => Ok((created, true)),
+                    Err(err @ crate::ports::control_store::ControlStoreError::AlreadyExists(_)) => {
+                        if let Some(existing) = store.find_session_by_native_id(
+                            &workspace_id,
+                            &harness_owned,
+                            &native_owned,
+                        )? {
+                            Ok((existing, false))
+                        } else {
+                            Err(err)
+                        }
+                    }
+                    Err(other) => Err(other),
+                }
+            },
+        );
+        let (session, newly_registered) = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        if newly_registered {
+            self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        }
+
+        Ok(ExternalRegistration {
+            session,
+            workspace_path: canonical_ws,
+            newly_registered,
+        })
+    }
+
+    /// 首次自动登记外部会话后若后续校验或唤醒失败，回滚刚创建的孤儿会话记录及内存状态。
+    pub async fn rollback_new_session(&self, session_id: &str) {
+        let _delete_guard = self.begin_deleting_session(session_id).ok();
+        self.delete_active_session(session_id).await;
+        let sink = Arc::clone(&self.snapshot_sink);
+        let sid_snap = session_id.to_owned();
+        let snap_bridge = tokio::task::spawn_blocking(move || sink.delete_session_hard(&sid_snap));
+        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, snap_bridge).await;
+        let store = Arc::clone(&self.control_store);
+        let sid = session_id.to_owned();
+        let bridge = tokio::task::spawn_blocking(move || store.delete_session_hard(&sid));
+        let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge).await;
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    /// 仅唤醒/确认已绑定原生会话的恢复能力（不发送新提示词）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在或底层 `session/resume` 失败/不支持时返回对应 [`ContractErrorCategory`]。
+    pub async fn resume_session_only(
+        &self,
+        session_id: &str,
+    ) -> Result<TimelineGeneration, ContractErrorCategory> {
+        let handle = self.get_or_recover_actor(session_id).await?;
+        match handle.resume_only().await {
+            Ok(generation) => Ok(generation),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .resume_only()
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
     }
 
     /// 向指定主会话派发用户输入提示词及已认领附件列表。
@@ -1585,7 +2245,24 @@ impl SessionHub {
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
-        handle.prompt(text, attachment_blob_ids, submitted_by).await
+        match handle
+            .prompt(
+                text.clone(),
+                attachment_blob_ids.clone(),
+                submitted_by.clone(),
+            )
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .prompt(text, attachment_blob_ids, submitted_by)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
     }
 
     /// 在目标主会话 `SessionActor` 内串行执行严格权限审批裁决。
@@ -1602,9 +2279,25 @@ impl SessionHub {
         source_actor: String,
     ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
-        handle
-            .approval_decide(approval_id, decision, source_channel, source_actor)
+        match handle
+            .approval_decide(
+                approval_id.clone(),
+                decision.clone(),
+                source_channel,
+                source_actor.clone(),
+            )
             .await
+        {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .approval_decide(approval_id, decision, source_channel, source_actor)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
     }
 
     /// 请求取消指定主会话当前运行中任务。
@@ -1614,7 +2307,17 @@ impl SessionHub {
     /// 会话不存在或内部通信故障时返回 [`ContractErrorCategory`]。
     pub async fn cancel_session(&self, session_id: &str) -> Result<(), ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
-        handle.cancel().await
+        match handle.cancel().await {
+            Ok(()) => Ok(()),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .cancel()
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
     }
 
     /// 订阅指定主会话的时间线 `CursorStream`。
@@ -1628,7 +2331,17 @@ impl SessionHub {
         resume_cursor: Option<StreamResumeCursor>,
     ) -> Result<CursorSubscription, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
-        handle.subscribe(resume_cursor).await
+        match handle.subscribe(resume_cursor).await {
+            Ok(sub) => Ok(sub),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .subscribe(resume_cursor)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
     }
 
     /// 显式卸载指定空闲会话（从内存监督表移除，停机或测试构造干净冷会话恢复场景）。
@@ -1638,10 +2351,15 @@ impl SessionHub {
             guard.remove(session_id)
         };
         if let Some(handle) = removed {
+            let old_inst = handle.actor_instance_id;
             handle.shutdown().await;
-        }
-        if let Ok(mut summaries) = self.live_summaries.lock() {
-            summaries.remove(session_id);
+            if let Ok(mut summaries) = self.live_summaries.lock()
+                && summaries
+                    .get(session_id)
+                    .is_some_and(|(inst, _)| *inst == old_inst)
+            {
+                summaries.remove(session_id);
+            }
         }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
@@ -1666,14 +2384,22 @@ impl SessionHub {
         &self,
         session_id: &str,
     ) -> Result<SessionActorHandle, ContractErrorCategory> {
-        if session_id.trim().is_empty() {
+        if session_id.trim().is_empty() || self.is_deleting_session(session_id)? {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        {
-            let guard = self.actors.lock().await;
+        let stale_handle = {
+            let mut guard = self.actors.lock().await;
             if let Some(handle) = guard.get(session_id) {
-                return Ok(handle.clone());
+                if !handle.tx.is_closed() {
+                    return Ok(handle.clone());
+                }
+                guard.remove(session_id)
+            } else {
+                None
             }
+        };
+        if let Some(dead) = stale_handle {
+            dead.wait_exit().await;
         }
 
         let store = Arc::clone(&self.control_store);
@@ -1704,18 +2430,12 @@ impl SessionHub {
         self.ensure_actor_for_record(record, workspace_path).await
     }
 
-    async fn ensure_actor_for_record(
+    async fn load_recovery_for_record(
         &self,
-        record: SessionRecord,
-        workspace_path: String,
-    ) -> Result<SessionActorHandle, ContractErrorCategory> {
-        let mut guard = self.actors.lock().await;
-        if let Some(existing) = guard.get(&record.session_id) {
-            return Ok(existing.clone());
-        }
-
+        session_id: &str,
+    ) -> Result<(SessionEventSequencer, TimelineGeneration, u32), ContractErrorCategory> {
         let recovery_src = Arc::clone(&self.snapshot_recovery);
-        let sid_for_recovery = record.session_id.clone();
+        let sid_for_recovery = session_id.to_owned();
         let recovery_state =
             tokio::task::spawn_blocking(move || recovery_src.recovery_state(&sid_for_recovery))
                 .await
@@ -1724,14 +2444,58 @@ impl SessionHub {
         let recovered = SessionEventSequencer::recover(recovery_state, &self.allocator)
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
         let initial_gen = recovered.sequencer.generation();
+        let resumed_next_turn = if recovered.resumed {
+            recovery_state
+                .watermark
+                .map_or(0, |wm| wm.next_turn_index())
+        } else {
+            0
+        };
+        Ok((recovered.sequencer, initial_gen, resumed_next_turn))
+    }
 
+    async fn ensure_actor_for_record(
+        &self,
+        record: SessionRecord,
+        workspace_path: String,
+    ) -> Result<SessionActorHandle, ContractErrorCategory> {
+        self.ensure_idle_coordinator_started();
+        let mut guard = loop {
+            let mut g = self.actors.lock().await;
+            if self.is_deleting_session(&record.session_id)? {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            if let Some(existing) = g.get(&record.session_id) {
+                if !existing.tx.is_closed() {
+                    return Ok(existing.clone());
+                }
+                let stale = g.remove(&record.session_id);
+                drop(g);
+                if let Some(dead) = stale {
+                    dead.wait_exit().await;
+                }
+                continue;
+            }
+            break g;
+        };
+
+        let (sequencer, initial_gen, resumed_next_turn) =
+            self.load_recovery_for_record(&record.session_id).await?;
+
+        if self.is_deleting_session(&record.session_id)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        let actor_instance_id = self.next_actor_instance_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(SESSION_ACTOR_MAILBOX_CAPACITY);
+        let (exit_tx, exit_done) = watch::channel(false);
         let ctx = ActorContext {
+            actor_instance_id,
             session_id: record.session_id.clone(),
             workspace_path,
             harness_id: record.harness_id,
             native_session_id: record.native_session_id,
-            sequencer: recovered.sequencer,
+            sequencer,
             replay_ring: ReplayRing::new(self.replay_ring_capacity, self.replay_ring_max_bytes),
             next_sub_id: 0,
             subscribers: HashMap::new(),
@@ -1744,10 +2508,17 @@ impl SessionHub {
             subagent_turns: HashMap::new(),
             approval_audit_finalizer: None,
             stop_approval_audit: CancellationToken::new(),
-            next_run_seq: 0,
-            turn_index: 0,
-            prompt_seq: 0,
+            next_run_seq: u64::from(resumed_next_turn),
+            turn_index: resumed_next_turn,
+            prompt_seq: u64::from(resumed_next_turn),
             is_dirty: false,
+            last_activity: tokio::time::Instant::now(),
+            idle_timeout: self
+                .policy
+                .effective_idle_timeout(self.idle_reclaim_override),
+            idle_notice_pending: false,
+            idle_backoff_until: None,
+            idle_tx: self.idle_tx.clone(),
             control_store: Arc::clone(&self.control_store),
             snapshot_sink: Arc::clone(&self.snapshot_sink),
             harness_port: Arc::clone(&self.harness_port),
@@ -1757,18 +2528,23 @@ impl SessionHub {
         if let Ok(mut summaries) = self.live_summaries.lock() {
             summaries.insert(
                 record.session_id.clone(),
-                SessionLiveSummary {
-                    generation: initial_gen,
-                    is_running: false,
-                    pending_approvals: 0,
-                    queued_inputs: 0,
-                },
+                (
+                    actor_instance_id,
+                    SessionLiveSummary {
+                        generation: initial_gen,
+                        is_running: false,
+                        pending_approvals: 0,
+                        queued_inputs: 0,
+                    },
+                ),
             );
         }
         let child_cancel = self.shutdown_token.child_token();
-        let join = tokio::spawn(run_session_actor(ctx, rx, child_cancel));
+        let join = tokio::spawn(run_session_actor(ctx, rx, child_cancel, exit_tx));
         let handle = SessionActorHandle {
+            actor_instance_id,
             tx,
+            exit_done,
             join: Arc::new(Mutex::new(Some(join))),
         };
         guard.insert(record.session_id, handle.clone());

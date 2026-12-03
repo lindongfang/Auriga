@@ -13,15 +13,17 @@ use std::time::Duration;
 
 use auriga_contract::{ContractErrorCategory, DeltaMergeMode, SubagentStatus, TimelineItemKind};
 use auriga_control_plane::ports::harness::{
-    BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
-    HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
-    HarnessStreamEvent, OpenedHarnessSession,
+    BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
+    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession,
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
     AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, MAX_ACP_LINE_BYTES,
-    PermissionCallback, PermissionDecisionOutcome, SessionCancelParams, SessionLoadParams,
-    SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
+    PermissionCallback, PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams,
+    SessionListParams, SessionLoadParams, SessionNewParams, SessionPromptParams,
+    SessionResumeParams, connect_acp,
 };
 use auriga_platform::env::{LoginEnvSnapshot, capture_login_shell_env};
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
@@ -182,11 +184,9 @@ impl HostHarnessAdapter {
         }
     }
 
-    fn build_launch_config(
+    fn build_base_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
-        events_tx: mpsc::Sender<HarnessStreamEvent>,
-        native_root: Arc<OnceLock<NativeSessionRoute>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let cmd_spec = {
             let guard = self
@@ -208,6 +208,16 @@ impl HostHarnessAdapter {
 
         let mut cfg = AcpLaunchConfig::new(proc_spec);
         cfg.request_timeout = self.request_timeout;
+        Ok(cfg)
+    }
+
+    fn build_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+        native_root: Arc<OnceLock<NativeSessionRoute>>,
+    ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
+        let mut cfg = self.build_base_launch_config(spec)?;
         let allow_subagents = spec.harness_id != "codex";
         let established_root = Arc::clone(&native_root);
         cfg.session_established_observer = Some(Arc::new(move |id, _generation| {
@@ -261,6 +271,22 @@ impl HostHarnessAdapter {
             } else {
                 None
             }
+        }));
+        Ok(cfg)
+    }
+
+    fn build_short_lived_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+    ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
+        let mut cfg = self.build_base_launch_config(spec)?;
+        cfg.permission_handler = Some(Arc::new(|_req: AcpPermissionRequest| {
+            Box::pin(async {
+                AcpPermissionDecision {
+                    outcome: PermissionDecisionOutcome::Cancelled,
+                    extra: BTreeMap::new(),
+                }
+            })
         }));
         Ok(cfg)
     }
@@ -423,6 +449,118 @@ impl HarnessPort for HostHarnessAdapter {
                 request_timeout,
                 activity,
             ))
+        })
+    }
+
+    fn list_external_sessions(
+        &self,
+        spec: HarnessLaunchSpec,
+        cursor: Option<String>,
+    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        let registry = Arc::clone(&self.registry);
+        let cfg_res = self.build_short_lived_launch_config(&spec);
+        Box::pin(async move {
+            let cfg = cfg_res?;
+            let (conn, _update_rx) = connect_acp(registry, cfg)
+                .await
+                .map_err(|err| map_driver_error(&err))?;
+            let rpc_res = conn
+                .session_list(&SessionListParams {
+                    cwd: spec.workspace_path.clone(),
+                    cursor,
+                    extra: BTreeMap::new(),
+                })
+                .await;
+            close_connection(&conn).await;
+            let listed = rpc_res.map_err(|err| map_driver_error(&err))?;
+            let sessions = listed
+                .sessions
+                .into_iter()
+                .map(|s| ExternalSessionEntry {
+                    native_session_id: s.session_id,
+                    workspace_path: s.cwd.unwrap_or_else(|| spec.workspace_path.clone()),
+                    title: s.title,
+                    updated_at: s.updated_at,
+                })
+                .collect();
+            Ok(ExternalSessionPage {
+                sessions,
+                next_cursor: listed.next_cursor,
+            })
+        })
+    }
+
+    fn preview_external_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+        let registry = Arc::clone(&self.registry);
+        let cfg_res = self.build_short_lived_launch_config(&spec);
+        Box::pin(async move {
+            let cfg = cfg_res?;
+            let (conn, mut update_rx) = connect_acp(registry, cfg)
+                .await
+                .map_err(|err| map_driver_error(&err))?;
+            let mut seq_counter = 0_u64;
+            let mut entries = Vec::new();
+            let mut rx_open = true;
+            let load_params = SessionLoadParams {
+                session_id: native_session_id.clone(),
+                cwd: spec.workspace_path,
+                extra: BTreeMap::new(),
+            };
+            let mut load_fut = std::pin::pin!(conn.session_load(&load_params));
+            // 防死锁关键：connect_acp 内部 update_tx 为有界 256 槽同步通道，
+            // 必须在 session_load 执行期间并发读取 update_rx 并于返回后排空尾部通知。
+            let load_res = loop {
+                tokio::select! {
+                    res = &mut load_fut => break res,
+                    maybe_u = update_rx.recv(), if rx_open => {
+                        if let Some(u) = maybe_u {
+                            if let Some(entry) = translate_update_to_preview(&u, &native_session_id, &mut seq_counter) {
+                                entries.push(entry);
+                            }
+                        } else {
+                            rx_open = false;
+                        }
+                    }
+                }
+            };
+            while let Ok(u) = update_rx.try_recv() {
+                if let Some(entry) =
+                    translate_update_to_preview(&u, &native_session_id, &mut seq_counter)
+                {
+                    entries.push(entry);
+                }
+            }
+            close_connection(&conn).await;
+            let _ = load_res.map_err(|err| map_driver_error(&err))?;
+            Ok(entries)
+        })
+    }
+
+    fn delete_native_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        let registry = Arc::clone(&self.registry);
+        let cfg_res = self.build_short_lived_launch_config(&spec);
+        Box::pin(async move {
+            let cfg = cfg_res?;
+            let (conn, _update_rx) = connect_acp(registry, cfg)
+                .await
+                .map_err(|err| map_driver_error(&err))?;
+            let rpc_res = conn
+                .session_delete(&SessionDeleteParams {
+                    session_id: native_session_id,
+                    extra: BTreeMap::new(),
+                })
+                .await;
+            close_connection(&conn).await;
+            let deleted = rpc_res.map_err(|err| map_driver_error(&err))?;
+            Ok(deleted.deleted.unwrap_or(true))
         })
     }
 }
@@ -1193,6 +1331,7 @@ fn translate_acp_update(
         Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
             TimelineItemKind::ToolCall
         }
+        Some("user_message" | "user_message_chunk") => TimelineItemKind::UserPrompt,
         _ => TimelineItemKind::AssistantMessage,
     };
 
@@ -1259,6 +1398,55 @@ fn translate_acp_update(
         merge_mode,
         text_delta: text,
     })
+}
+
+fn translate_update_to_preview(
+    event: &AcpUpdateEvent,
+    root_native_id: &str,
+    seq_counter: &mut u64,
+) -> Option<ExternalPreviewEntry> {
+    let Ok(val) = serde_json::from_str::<Value>(event.update.get()) else {
+        return None;
+    };
+    let update_kind = val.get("sessionUpdate").and_then(Value::as_str);
+    if matches!(update_kind, Some("state_update" | "subagent_turn_finished")) {
+        return None;
+    }
+    let scope_sub = (!event.session_id.trim().is_empty() && event.session_id != root_native_id)
+        .then_some(event.session_id.as_str());
+    let mapped = if update_kind == Some("subagent_delegated") {
+        let child = subagent_id(&val);
+        let parent = delegation_parent(&val, &event.session_id);
+        translate_subagent_delegated(&val, child, parent, scope_sub, seq_counter)
+    } else {
+        translate_acp_update(&val, update_kind, scope_sub, seq_counter)?
+    };
+    match mapped {
+        HarnessStreamEvent::Delta {
+            kind,
+            is_complete,
+            text_delta,
+            subagent_session_id,
+            ..
+        } => Some(ExternalPreviewEntry {
+            kind,
+            text: redact_sensitive_text(&text_delta.unwrap_or_default()),
+            is_complete,
+            subagent_session_id,
+        }),
+        HarnessStreamEvent::SubagentDelegated {
+            subagent_session_id,
+            title,
+            status,
+            ..
+        } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::SubagentDelegation,
+            text: title,
+            is_complete: !matches!(status, SubagentStatus::Running),
+            subagent_session_id: Some(subagent_session_id),
+        }),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]

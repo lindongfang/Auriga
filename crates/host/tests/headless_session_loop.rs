@@ -90,13 +90,18 @@ fn daem_001_cli_daemon_lifecycle_and_doctor() {
         serde_json::from_slice(&out_offline_doc.stdout).expect("offline doctor JSON");
     assert_eq!(off_doc["lockActive"], Value::Bool(false));
 
-    for unimpl_cmd in ["device", "remote", "backup"] {
+    for unimpl_cmd in ["device", "remote"] {
         let out_unimpl = Command::new(&auri)
             .arg(unimpl_cmd)
             .output()
             .expect("unimpl");
         assert_eq!(out_unimpl.status.code(), Some(2));
     }
+    let out_backup_missing_sub = Command::new(&auri)
+        .arg("backup")
+        .output()
+        .expect("backup missing subcommand");
+    assert_eq!(out_backup_missing_sub.status.code(), Some(2));
 
     // 1. 后台脱离式启动无头守护
     let out_start = Command::new(&auri)

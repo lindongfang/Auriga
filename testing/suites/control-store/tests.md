@@ -1,8 +1,8 @@
 # control-store 长期验收套件
 
 - 对应长期规格：openspec/specs/control-store/spec.md
-- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
+- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md
 
 ## 需求关联
 
@@ -13,6 +13,7 @@
 | openspec/specs/control-store/spec.md | 只前进版本化迁移与高版本降级保护 | 高版本控制面数据库零触碰拒启 | CSTR-003 |
 | openspec/specs/control-store/spec.md | 工作区与会话记录类型化端口及双轨存储装配 | 内存替身与真实 SQLite 实现语义一致及恢复降级适配 | CSTR-004 |
 | openspec/specs/control-store/spec.md | 控制面数据库 v2 在线迁移、持久幂等表与审批审计端口 | v1 控制面库升级 v2 及持久幂等与审批审计存储一致性 | CSTR-005、CSTR-006 |
+| openspec/specs/control-store/spec.md | 控制面数据库 v4 在线迁移、会话治理、节点身份与在线备份端口 | v3 控制面库升级 v4 及归档硬删除、原生检索、身份重置与在线备份端口一致性 | CSTR-007 |
 
 ## Cases
 
@@ -51,3 +52,9 @@
 - 用例级别：L3/L4/L5
 - 操作步骤：在隔离临时目录同时实例化 `InMemoryControlStore` 与 `SqliteControlStore`（v2），以相同操作序列与受控逻辑时钟 `now_ms` 驱动两者：① 写入一条 `(client_id, request_id, fingerprint_a, outcome_a, t0)` 持久幂等记录，依次在窗口内校验同键同参重放、同键不同 `fingerprint_b` 冲突，以及将时钟推进超过 24 小时窗口（及构造单 `client_id` 写入超过 512 条记录）后校验窗口静默淘汰行为；② 调用 `record_approval_audit` 写入带 `(session_id, approval_id, decision, selected_option_id, source_channel, source_actor, decided_at_ms)` 的最小审计记录并查询核对字段，随后以相同 `(session_id, approval_id)` 再次调用 `record_approval_audit` 触发唯一约束碰撞，最后停机清理临时目录。
 - 预期结果：`InMemoryControlStore` 与 `SqliteControlStore` 的 `readiness().schema_version` 均等于 `2`，在同键同参重放一致返回 `outcome_a`、同键异参返回冲突错、超 24 小时或超 512 条旧记录被静默淘汰允许重新执行，以及首次审批审计落盘后同 `(session_id, approval_id)` 重复写入确定性拒绝冲突等方面语义完全一致。
+
+### CSTR-007 `control.db` v3→v4 在线迁移、治理端口双轨一致性与在线一致性备份导出
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录同时覆盖 SQLite v4 迁移安全与双轨存储语义一致性：① **v3→v4 迁移、回滚与高版本拒启**：用显式 SQLite DDL 构造带真实 `workspaces`、`sessions`、`command_idempotency` 与 `approval_audit` 数据的 `v3`（`PRAGMA user_version = 3`）`control.db`，调用 `SqliteControlStore::open` 升级至 `v4`，核对同目录 `backups/` 生成的在线备份独立可读性、主库 `user_version == 4`、原有业务行与审计记录零丢失，以及 `node_identity`、`paired_devices` 表和部分唯一索引 `idx_sessions_ws_harness_native` 完整性；另取 `v3` 副本通过 `open_with_migrations` 注入含部分 DDL 后失败的迁移验证原子回滚保 `v3`，再将 `user_version` 设为 `99` 计算打开前后字节级 SHA-256 验证零改写拒启；② **双轨一致性对照**：使用完全相同的调用序列同时驱动 `InMemoryControlStore` 与 `SqliteControlStore`（v4），覆盖 `set_session_archived` 切换与 `list_sessions(false/true)` 筛选、对不存在会话归档返回 `NotFound`、按 `(workspace_id, harness_id, native_session_id)` 检索及同工作区同原生标识重复插入冲突、调用 `delete_session_hard` 删除 `sessions` 记录后核对 `approval_audit` 保留及重复硬删除一致语义、以及 `node_identity` 初始化与跨机旋转生成新 `node_id` 并清空 `paired_devices`；③ **在线一致性备份导出**：在 `SqliteControlStore` 独占运行写锁期间调用 `backup_online_to_path`，以独立只读连接打开导出文件运行 `PRAGMA integrity_check` 与 `PRAGMA user_version` 并核对 `ControlBackupMetadata` 的 SHA-256 及内容不含 `transcript.db` 数据，最后关闭写线程并清理临时目录。
+- 预期结果：① `v3` 库自动先备份后单事务无损升至 `v4`，失败迁移完整回滚保 `v3`，`user_version = 99` 高版本库返回 `IncompatibleNewerSchema` 且字节级 SHA-256 零变动；② `InMemoryControlStore` 与 `SqliteControlStore` 在归档过滤、原生会话部分唯一索引碰撞、硬删除清除 `sessions` 同时完整保留 `approval_audit`、以及跨机重设 `node_id` 清空 `paired_devices` 等行为上 100% 语义一致；③ `backup_online_to_path` 在运行期独占锁下安全导出完整一致的 `control.db` 副本（`PRAGMA integrity_check == "ok"`、`user_version == 4`、SHA-256 精确匹配且不含展示快照数据），原库读写与锁状态零损坏。

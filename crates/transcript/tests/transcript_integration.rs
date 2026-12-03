@@ -1537,3 +1537,106 @@ fn make_scoped_entry(
         },
     }
 }
+
+#[test]
+fn trns_010_next_turn_index_prevents_resume_turn_collision() {
+    let root = unique_temp_dir("trns010");
+    let db_path = root.join("transcript.db");
+    let blobs_dir = root.join("blobs");
+    let g1 = TimelineGeneration::new(0xA10, 1);
+    let g2 = TimelineGeneration::new(0xA10, 2);
+
+    {
+        let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        store
+            .mark_session_active("sess-resume")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let _ = store.append_delta(make_scoped_entry(
+            "sess-resume",
+            g1,
+            1,
+            1,
+            0,
+            None,
+            TimelineItemKind::UserPrompt,
+            "turn 0",
+            None,
+        ));
+        let _ = store.append_delta(make_scoped_entry(
+            "sess-resume",
+            g1,
+            2,
+            2,
+            1,
+            None,
+            TimelineItemKind::AssistantMessage,
+            "turn 1",
+            None,
+        ));
+        // 子会话写入更高 turn_index=9，绝不得污染根会话 next_turn_index。
+        let _ = store.append_delta(make_scoped_entry(
+            "sess-resume",
+            g1,
+            3,
+            3,
+            9,
+            Some("sub-1"),
+            TimelineItemKind::AssistantMessage,
+            "sub turn 9",
+            None,
+        ));
+        store
+            .flush_session_clean("sess-resume")
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        // 仅含子会话条目的无根条目会话应返回 next_turn_index == 0。
+        store
+            .mark_session_active("sess-sub-only")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let _ = store.append_delta(make_scoped_entry(
+            "sess-sub-only",
+            g2,
+            1,
+            1,
+            5,
+            Some("sub-only"),
+            TimelineItemKind::AssistantMessage,
+            "only sub",
+            None,
+        ));
+        store
+            .flush_session_clean("sess-sub-only")
+            .unwrap_or_else(|e| panic!("{e}"));
+        store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    let reopened = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rec_resume = reopened
+        .recovery_snapshot("sess-resume")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!rec_resume.is_dirty);
+    let wm_resume = rec_resume
+        .watermark
+        .unwrap_or_else(|| panic!("应存在 sess-resume 水位"));
+    assert_eq!(wm_resume.generation, g1);
+    assert_eq!(wm_resume.next_turn_index, 2);
+
+    let rec_sub_only = reopened
+        .recovery_snapshot("sess-sub-only")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let wm_sub_only = rec_sub_only
+        .watermark
+        .unwrap_or_else(|| panic!("应存在 sess-sub-only 水位"));
+    assert_eq!(wm_sub_only.next_turn_index, 0);
+
+    let rec_empty = reopened
+        .recovery_snapshot("sess-empty")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!rec_empty.is_dirty);
+    assert!(rec_empty.watermark.is_none());
+
+    reopened.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    let _ = fs::remove_dir_all(&root);
+}

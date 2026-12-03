@@ -1,0 +1,10 @@
+schema: spec-driven
+created: 2026-12-03
+affected_areas:
+  - crates/contract
+  - crates/harness-driver
+  - crates/transcript
+  - crates/control-plane
+  - crates/host
+  - clients/packages/contract-client
+initiative: milestone-2

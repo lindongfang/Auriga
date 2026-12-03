@@ -240,6 +240,7 @@ pub struct InProcessProtocolClient {
     tx: mpsc::Sender<ClientFrame>,
     rx: mpsc::Receiver<ServerFrame>,
     buffered: VecDeque<ServerFrame>,
+    pub welcome_node_id: String,
 }
 
 impl InProcessProtocolClient {
@@ -283,6 +284,7 @@ impl InProcessProtocolClient {
             tx,
             rx,
             buffered: VecDeque::new(),
+            welcome_node_id: String::new(),
         };
         client
             .try_send_raw(ClientFrame::Hello {
@@ -292,6 +294,7 @@ impl InProcessProtocolClient {
             .await?;
         match client.recv_frame().await {
             Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == expected_scope => {
+                client.welcome_node_id = welcome.node_id;
                 Ok(client)
             }
             _ => Err("握手未返回具有预期权限的 Welcome 帧"),

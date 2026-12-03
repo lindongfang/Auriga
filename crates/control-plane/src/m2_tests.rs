@@ -4,6 +4,7 @@
 #![allow(clippy::too_many_lines)]
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,11 +14,10 @@ use auriga_contract::{
     ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome,
     CommandPayload, CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
     DisconnectReason, EmptyCommandParams, HelloFrame, PermissionDecisionInput, ServerFrame,
-    SessionCancelParams, SessionCreateParams, SessionHistoryPageParams, SessionHistoryPageResult,
-    SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    SubagentIndexEntry, SubagentStatus, SubscriptionTarget, TimelineDelta, TimelineEventStamp,
-    TimelineGeneration, TimelineHistoryItem, TimelineItemKind, TurnPageDirectionWire, WatchState,
-    WatchTopic,
+    SessionCreateParams, SessionHistoryPageParams, SessionHistoryPageResult, SessionPromptParams,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary, SubagentIndexEntry,
+    SubagentStatus, SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration,
+    TimelineHistoryItem, TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -36,9 +36,10 @@ use crate::ingress::{
 };
 use crate::ports::blob::{BlobLeasePort, InMemoryBlobLeasePort};
 use crate::ports::control_store::{
-    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
-    ControlStoreError, InMemoryControlStore, PersistentIdempotencyEntry,
-    PersistentIdempotencyLookup, SessionRecord, StoreReadiness, WorkspaceRecord,
+    ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlBackupMetadata,
+    ControlStore, ControlStoreError, InMemoryControlStore, NodeIdentityRecord, PairedDeviceRecord,
+    PersistentIdempotencyEntry, PersistentIdempotencyLookup, SessionRecord, StoreReadiness,
+    WorkspaceRecord,
 };
 use crate::ports::harness::{
     BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
@@ -223,6 +224,71 @@ impl ControlStore for FaultyControlStore {
         session_id: &str,
     ) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError> {
         self.inner.list_approval_audits(session_id)
+    }
+
+    fn set_session_archived(
+        &self,
+        session_id: &str,
+        archived: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        self.inner
+            .set_session_archived(session_id, archived, updated_at_ms)
+    }
+
+    fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
+        self.inner.delete_session_hard(session_id)
+    }
+
+    fn find_session_by_native_id(
+        &self,
+        workspace_id: &str,
+        harness_id: &str,
+        native_session_id: &str,
+    ) -> Result<Option<SessionRecord>, ControlStoreError> {
+        self.inner
+            .find_session_by_native_id(workspace_id, harness_id, native_session_id)
+    }
+
+    fn get_or_init_node_identity(
+        &self,
+        default_node_id: &str,
+        default_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError> {
+        self.inner
+            .get_or_init_node_identity(default_node_id, default_fingerprint, now_ms)
+    }
+
+    fn rotate_node_identity_and_clear_paired_devices(
+        &self,
+        new_node_id: &str,
+        new_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError> {
+        self.inner.rotate_node_identity_and_clear_paired_devices(
+            new_node_id,
+            new_fingerprint,
+            now_ms,
+        )
+    }
+
+    fn upsert_paired_device_record(
+        &self,
+        record: PairedDeviceRecord,
+    ) -> Result<(), ControlStoreError> {
+        self.inner.upsert_paired_device_record(record)
+    }
+
+    fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
+        self.inner.list_paired_device_records()
+    }
+
+    fn backup_online_to_path(
+        &self,
+        dest_sqlite_path: &Path,
+    ) -> Result<ControlBackupMetadata, ControlStoreError> {
+        self.inner.backup_online_to_path(dest_sqlite_path)
     }
 }
 
@@ -877,7 +943,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 3 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -1821,9 +1887,11 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                 client
                     .send(ClientFrame::Command {
                         request_id: "do-cancel".to_owned(),
-                        command: CommandPayload::SessionCancel(SessionCancelParams {
-                            session_id: sid.clone(),
-                        }),
+                        command: CommandPayload::SessionCancel(
+                            auriga_contract::SessionCancelParams {
+                                session_id: sid.clone(),
+                            },
+                        ),
                     })
                     .await;
                 let _ = client.recv_cmd_outcome("do-cancel").await;
@@ -2816,7 +2884,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
     client
         .send(ClientFrame::Command {
             request_id: "cancel-all".to_owned(),
-            command: CommandPayload::SessionCancel(SessionCancelParams {
+            command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
                 session_id: sid.clone(),
             }),
         })
@@ -3253,4 +3321,2111 @@ async fn appr_004_subagent_approval_0ms_serial_decision_and_audit() {
 
     env.shutdown.cancel();
     env.app.shutdown_sessions().await;
+}
+
+mod m2_3_tests {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    use auriga_contract::{
+        AccessScope, ApprovalDecideParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
+        CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
+        ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
+        ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame,
+        HostBackupCreateParams, HostBackupCreatedResult, PermissionDecisionInput, ServerFrame,
+        SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams, SessionListParams,
+        SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget,
+        TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind, WatchState,
+        WatchTopic,
+    };
+    use tokio::sync::{Notify, mpsc, oneshot};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::ops::{
+        DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY, DEFAULT_MAX_PERSISTENT_IDEMPOTENCY_PER_CLIENT,
+        DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS, TwoTierIdempotencyService,
+    };
+    use crate::domain::session_hub::{DEFAULT_IDLE_RECLAIM_SECONDS, SessionResourcePolicy};
+    use crate::domain::trust::{
+        LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind, TrustGate,
+    };
+    use crate::ingress::{
+        ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
+    };
+    use crate::ports::blob::{BlobLeasePort, InMemoryBlobLeasePort};
+    use crate::ports::control_store::{
+        ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
+        ControlStoreError, HostBackupPort, InMemoryControlStore, PairedDeviceRecord, SessionRecord,
+        StoreReadiness, WorkspaceRecord,
+    };
+    use crate::ports::harness::{
+        BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
+        HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
+        HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
+        HarnessStreamEvent, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWatermark,
+        SnapshotWriteSink,
+    };
+
+    use super::{AlwaysValidVerifier, recv_cmd_outcome};
+
+    #[derive(Clone)]
+    struct StoredDeltaEntry {
+        stamp: TimelineEventStamp,
+        delta: TimelineDelta,
+    }
+
+    type SyncGate = Arc<(Mutex<bool>, Condvar)>;
+
+    #[derive(Default)]
+    struct MemorySnapshotState {
+        dirty: HashSet<String>,
+        events: HashMap<String, Vec<StoredDeltaEntry>>,
+        deleted_calls: Vec<String>,
+        delete_started: Option<Arc<Notify>>,
+        delete_gate: Option<SyncGate>,
+    }
+
+    #[derive(Default)]
+    struct M23MemorySnapshot {
+        state: Mutex<MemorySnapshotState>,
+    }
+
+    impl M23MemorySnapshot {
+        fn set_delete_barrier(&self, started: Arc<Notify>, gate: SyncGate) {
+            if let Ok(mut g) = self.state.lock() {
+                g.delete_started = Some(started);
+                g.delete_gate = Some(gate);
+            }
+        }
+
+        fn is_dirty(&self, sid: &str) -> bool {
+            self.state.lock().is_ok_and(|g| g.dirty.contains(sid))
+        }
+
+        fn deleted_calls(&self) -> Vec<String> {
+            self.state
+                .lock()
+                .map_or_else(|_| Vec::new(), |g| g.deleted_calls.clone())
+        }
+    }
+
+    impl SnapshotRecoverySource for M23MemorySnapshot {
+        fn recovery_state(&self, root_session_id: &str) -> SnapshotRecoveryState {
+            let Ok(g) = self.state.lock() else {
+                return SnapshotRecoveryState::unavailable();
+            };
+            let dirty = if g.dirty.contains(root_session_id) {
+                SessionDirtyState::DirtyUnclosed
+            } else {
+                SessionDirtyState::Clean
+            };
+            let watermark = g.events.get(root_session_id).and_then(|list| {
+                let last = list.last()?;
+                let generation = last.stamp.generation();
+                let max_seq = list
+                    .iter()
+                    .filter(|e| e.stamp.generation() == generation)
+                    .map(|e| e.stamp.event_seq().get())
+                    .max()
+                    .unwrap_or(0);
+                let next_turn = list
+                    .iter()
+                    .filter(|e| {
+                        e.stamp.generation() == generation && e.delta.subagent_session_id.is_none()
+                    })
+                    .map(|e| e.delta.turn_index.saturating_add(1))
+                    .max()
+                    .unwrap_or(0);
+                Some(SnapshotWatermark::continuous_with_next_turn(
+                    generation, max_seq, next_turn,
+                ))
+            });
+            SnapshotRecoveryState { watermark, dirty }
+        }
+    }
+
+    impl SnapshotWriteSink for M23MemorySnapshot {
+        fn mark_session_active(&self, root_session_id: &str) {
+            if let Ok(mut g) = self.state.lock() {
+                g.dirty.insert(root_session_id.to_owned());
+            }
+        }
+
+        fn append_delta(
+            &self,
+            root_session_id: &str,
+            stamp: TimelineEventStamp,
+            _merge_mode: DeltaMergeMode,
+            delta: TimelineDelta,
+        ) {
+            if let Ok(mut g) = self.state.lock() {
+                g.events
+                    .entry(root_session_id.to_owned())
+                    .or_default()
+                    .push(StoredDeltaEntry { stamp, delta });
+            }
+        }
+
+        fn flush_session_clean(&self, root_session_id: &str) {
+            if let Ok(mut g) = self.state.lock() {
+                g.dirty.remove(root_session_id);
+            }
+        }
+
+        fn flush_pending_keep_dirty(&self, _root_session_id: &str) {}
+
+        fn delete_session_hard(&self, root_session_id: &str) -> Result<(), ContractErrorCategory> {
+            let (started, gate) = {
+                let mut g = self
+                    .state
+                    .lock()
+                    .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+                g.deleted_calls.push(root_session_id.to_owned());
+                g.dirty.remove(root_session_id);
+                g.events.remove(root_session_id);
+                (g.delete_started.take(), g.delete_gate.take())
+            };
+            if let Some(s) = started {
+                s.notify_one();
+            }
+            if let Some(pair) = gate {
+                let (lock, cvar) = &*pair;
+                if let Ok(mut ready) = lock.lock() {
+                    while !*ready {
+                        ready = cvar
+                            .wait(ready)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum M23PromptBehavior {
+        Immediate,
+        FailPrompt,
+        HoldUntilRelease,
+        RequestPermission,
+    }
+
+    struct M23HarnessState {
+        behavior: Mutex<M23PromptBehavior>,
+        hold_gate: Arc<Notify>,
+        start_calls: AtomicUsize,
+        resume_calls: AtomicUsize,
+        shutdown_calls: AtomicUsize,
+        prompt_calls: AtomicUsize,
+        native_seq: AtomicUsize,
+        external_unsupported: AtomicBool,
+        native_delete_unsupported: AtomicBool,
+        external_pages: Mutex<HashMap<Option<String>, ExternalSessionPage>>,
+        external_previews: Mutex<HashMap<String, Vec<ExternalPreviewEntry>>>,
+        native_deleted: Mutex<Vec<String>>,
+        pending_approval_rx: Mutex<Option<oneshot::Receiver<HarnessPermissionDecision>>>,
+        pending_events_tx: Mutex<Vec<mpsc::Sender<HarnessStreamEvent>>>,
+    }
+
+    impl M23HarnessState {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                behavior: Mutex::new(M23PromptBehavior::Immediate),
+                hold_gate: Arc::new(Notify::new()),
+                start_calls: AtomicUsize::new(0),
+                resume_calls: AtomicUsize::new(0),
+                shutdown_calls: AtomicUsize::new(0),
+                prompt_calls: AtomicUsize::new(0),
+                native_seq: AtomicUsize::new(1),
+                external_unsupported: AtomicBool::new(false),
+                native_delete_unsupported: AtomicBool::new(false),
+                external_pages: Mutex::new(HashMap::new()),
+                external_previews: Mutex::new(HashMap::new()),
+                native_deleted: Mutex::new(Vec::new()),
+                pending_approval_rx: Mutex::new(None),
+                pending_events_tx: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn set_behavior(&self, b: M23PromptBehavior) {
+            if let Ok(mut g) = self.behavior.lock() {
+                *g = b;
+            }
+        }
+    }
+
+    struct M23HarnessPort {
+        state: Arc<M23HarnessState>,
+    }
+
+    impl M23HarnessPort {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: M23HarnessState::new(),
+            })
+        }
+    }
+
+    struct M23SessionHandle {
+        state: Arc<M23HarnessState>,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+    }
+
+    impl HarnessSessionHandle for M23SessionHandle {
+        fn prompt(
+            &self,
+            text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.state.prompt_calls.fetch_add(1, Ordering::SeqCst);
+            let behavior = self
+                .state
+                .behavior
+                .lock()
+                .map_or(M23PromptBehavior::Immediate, |g| *g);
+            let tx = self.events_tx.clone();
+            let state = Arc::clone(&self.state);
+            let text_owned = text.to_owned();
+            Box::pin(async move {
+                match behavior {
+                    M23PromptBehavior::FailPrompt => {
+                        Err(ContractErrorCategory::InternalUnavailable)
+                    }
+                    M23PromptBehavior::Immediate => {
+                        tokio::spawn(async move {
+                            let _ = tx
+                                .send(HarnessStreamEvent::Delta {
+                                    item_key: format!("msg_{text_owned}"),
+                                    subagent_session_id: None,
+                                    kind: TimelineItemKind::AssistantMessage,
+                                    is_complete: true,
+                                    merge_mode: DeltaMergeMode::Append,
+                                    text_delta: Some(format!("reply:{text_owned}")),
+                                })
+                                .await;
+                            let _ = tx
+                                .send(HarnessStreamEvent::TurnFinished {
+                                    stop_reason: "end_turn".to_owned(),
+                                })
+                                .await;
+                        });
+                        Ok(())
+                    }
+                    M23PromptBehavior::HoldUntilRelease => {
+                        let gate = Arc::clone(&state.hold_gate);
+                        tokio::spawn(async move {
+                            gate.notified().await;
+                            let _ = tx
+                                .send(HarnessStreamEvent::Delta {
+                                    item_key: "held".to_owned(),
+                                    subagent_session_id: None,
+                                    kind: TimelineItemKind::AssistantMessage,
+                                    is_complete: true,
+                                    merge_mode: DeltaMergeMode::Append,
+                                    text_delta: Some(text_owned),
+                                })
+                                .await;
+                            let _ = tx
+                                .send(HarnessStreamEvent::TurnFinished {
+                                    stop_reason: "end_turn".to_owned(),
+                                })
+                                .await;
+                        });
+                        Ok(())
+                    }
+                    M23PromptBehavior::RequestPermission => {
+                        let (resp_tx, resp_rx) = oneshot::channel();
+                        let (committed_tx, committed_rx) = oneshot::channel();
+                        let _ = committed_tx.send(true);
+                        if let Ok(mut g) = state.pending_approval_rx.lock() {
+                            *g = Some(resp_rx);
+                        }
+                        tokio::spawn(async move {
+                            let _ = tx
+                                .send(HarnessStreamEvent::PermissionRequested(
+                                    HarnessPermissionRequest {
+                                        approval_id: "appr-m23-1".to_owned(),
+                                        subagent_session_id: None,
+                                        tool_call_id: "tc-m23-1".to_owned(),
+                                        tool_name: "run_cmd".to_owned(),
+                                        options: vec![HarnessPermissionOption {
+                                            option_id: "allow".to_owned(),
+                                            option_id_raw_json: "\"allow\"".to_owned(),
+                                            label: Some("Allow".to_owned()),
+                                            kind: Some("allow_once".to_owned()),
+                                            raw_json: r#"{"optionId":"allow"}"#.to_owned(),
+                                        }],
+                                        responder: resp_tx,
+                                        response_committed: committed_rx,
+                                    },
+                                ))
+                                .await;
+                        });
+                        Ok(())
+                    }
+                }
+            })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.state.shutdown_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl HarnessPort for M23HarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.state.start_calls.fetch_add(1, Ordering::SeqCst);
+            let native_id = format!(
+                "native-{}",
+                self.state.native_seq.fetch_add(1, Ordering::SeqCst)
+            );
+            let (tx, rx) = mpsc::channel(64);
+            if let Ok(mut g) = self.state.pending_events_tx.lock() {
+                g.push(tx.clone());
+            }
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_id),
+                    handle: Arc::new(M23SessionHandle {
+                        state,
+                        events_tx: tx,
+                    }),
+                    events: rx,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.state.resume_calls.fetch_add(1, Ordering::SeqCst);
+            let (tx, rx) = mpsc::channel(64);
+            if let Ok(mut g) = self.state.pending_events_tx.lock() {
+                g.push(tx.clone());
+            }
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_session_id),
+                    handle: Arc::new(M23SessionHandle {
+                        state,
+                        events_tx: tx,
+                    }),
+                    events: rx,
+                })
+            })
+        }
+
+        fn list_external_sessions(
+            &self,
+            _spec: HarnessLaunchSpec,
+            cursor: Option<String>,
+        ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+            if self.state.external_unsupported.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+            }
+            let page = self
+                .state
+                .external_pages
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&cursor).cloned())
+                .unwrap_or_else(|| ExternalSessionPage {
+                    sessions: Vec::new(),
+                    next_cursor: None,
+                });
+            Box::pin(async move { Ok(page) })
+        }
+
+        fn preview_external_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+            if self.state.external_unsupported.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+            }
+            let items = self
+                .state
+                .external_previews
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&native_session_id).cloned())
+                .unwrap_or_default();
+            Box::pin(async move { Ok(items) })
+        }
+
+        fn delete_native_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+            if self.state.native_delete_unsupported.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+            }
+            if let Ok(mut g) = self.state.native_deleted.lock() {
+                g.push(native_session_id);
+            }
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    struct M23MockBackupPort {
+        calls: AtomicUsize,
+    }
+
+    impl M23MockBackupPort {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    impl HostBackupPort for M23MockBackupPort {
+        fn create_consistent_backup(
+            &self,
+            output_path: &str,
+        ) -> Result<HostBackupCreatedResult, ContractErrorCategory> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(HostBackupCreatedResult {
+                output_path: output_path.to_owned(),
+                node_id: "node-m23".to_owned(),
+                identity_fingerprint: "fp-m23".to_owned(),
+                control_schema_version: 4,
+                control_db_sha256: "abc123".to_owned(),
+                byte_len: 1024,
+            })
+        }
+    }
+
+    struct M23Env {
+        app: Arc<ControlPlaneApp>,
+        registry: Arc<ConnectionRegistry>,
+        store: Arc<InMemoryControlStore>,
+        snapshot: Arc<M23MemorySnapshot>,
+        harness_state: Arc<M23HarnessState>,
+        backup_port: Arc<M23MockBackupPort>,
+        shutdown: CancellationToken,
+    }
+
+    fn build_m23_env(policy: SessionResourcePolicy, idle_override: Option<Duration>) -> M23Env {
+        let owner_id = OsUserId::new("owner-test").unwrap_or_else(|| unreachable!());
+        let trust = Arc::new(TrustGate::new(
+            0xBEEF,
+            owner_id,
+            Box::new(AlwaysValidVerifier),
+        ));
+        let store = Arc::new(InMemoryControlStore::new());
+        let snapshot = Arc::new(M23MemorySnapshot::default());
+        let harness = M23HarnessPort::new();
+        let harness_state = Arc::clone(&harness.state);
+        let blob_lease = Arc::new(InMemoryBlobLeasePort::new());
+        let backup_port = M23MockBackupPort::new();
+        let idempotency = Arc::new(TwoTierIdempotencyService::with_limits(
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+            DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS,
+            DEFAULT_MAX_PERSISTENT_IDEMPOTENCY_PER_CLIENT,
+        ));
+        let mut cfg = AppConfig::new("node-m23");
+        cfg.policy = policy;
+        cfg.idle_reclaim_override = idle_override;
+        cfg.host_backup_port = Arc::clone(&backup_port) as Arc<dyn HostBackupPort>;
+        let app = Arc::new(ControlPlaneApp::with_services(
+            cfg,
+            trust,
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::clone(&snapshot) as Arc<dyn SnapshotRecoverySource>,
+            Arc::clone(&snapshot) as Arc<dyn SnapshotWriteSink>,
+            harness as Arc<dyn HarnessPort>,
+            blob_lease as Arc<dyn BlobLeasePort>,
+            idempotency,
+        ));
+        M23Env {
+            app,
+            registry: ConnectionRegistry::new(),
+            store,
+            snapshot,
+            harness_state,
+            backup_port,
+            shutdown: CancellationToken::new(),
+        }
+    }
+
+    async fn open_owner(env: &M23Env) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
+        let (tx, mut rx) = open_in_process_channel(
+            Arc::clone(&env.app),
+            Arc::clone(&env.registry),
+            env.shutdown.child_token(),
+        );
+        let _ = tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalWorkbench),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == AccessScope::LocalOwner
+        ));
+        (tx, rx)
+    }
+
+    async fn open_admin(env: &M23Env) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
+        let (in_tx, in_rx) = mpsc::channel(64);
+        let (out_tx, mut out_rx) = mpsc::channel(64);
+        let owner_id = OsUserId::new("owner-test").unwrap_or_else(|| unreachable!());
+        tokio::spawn(serve_connection(
+            Arc::clone(&env.app),
+            Arc::clone(&env.registry),
+            IngressPeerAuth::Local(LocalPeerEvidence::OsPeerCredential(owner_id)),
+            in_rx,
+            out_tx,
+            env.shutdown.child_token(),
+        ));
+        let _ = in_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalAdminCli),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            out_rx.recv().await,
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == AccessScope::LocalAdmin
+        ));
+        (in_tx, out_rx)
+    }
+
+    async fn open_remote(
+        env: &M23Env,
+        device_id: &str,
+        kind: PairedDeviceKind,
+    ) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
+        let local = env
+            .app
+            .trust()
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let admin = local.admin_token().unwrap_or_else(|| unreachable!());
+        env.app
+            .trust()
+            .approve_pairing(
+                admin,
+                PairedDevice {
+                    device_id: device_id.to_owned(),
+                    kind,
+                    public_key: vec![7, 8, 9],
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let hello_kind = match kind {
+            PairedDeviceKind::Client => ClientKind::RemoteSessionClient,
+            PairedDeviceKind::Notifier { .. } => ClientKind::RemoteNotifierRelay,
+        };
+        let grant = env
+            .app
+            .trust()
+            .admit_remote(
+                &HelloFrame::current(hello_kind),
+                &DeviceAssertion {
+                    device_id: device_id.to_owned(),
+                    compact_jws: "jws".to_owned(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let (in_tx, in_rx) = mpsc::channel(64);
+        let (out_tx, mut out_rx) = mpsc::channel(64);
+        tokio::spawn(serve_connection(
+            Arc::clone(&env.app),
+            Arc::clone(&env.registry),
+            IngressPeerAuth::PreAuthorized(grant),
+            in_rx,
+            out_tx,
+            env.shutdown.child_token(),
+        ));
+        let _ = in_tx
+            .send(ClientFrame::Hello {
+                hello: HelloFrame::current(hello_kind),
+                device_assertion: None,
+            })
+            .await;
+        assert!(matches!(
+            out_rx.recv().await,
+            Some(ServerFrame::Welcome { .. })
+        ));
+        (in_tx, out_rx)
+    }
+
+    struct M23Client {
+        tx: mpsc::Sender<ClientFrame>,
+        rx: mpsc::Receiver<ServerFrame>,
+        buffered: VecDeque<ServerFrame>,
+    }
+
+    impl M23Client {
+        fn new(pair: (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>)) -> Self {
+            Self {
+                tx: pair.0,
+                rx: pair.1,
+                buffered: VecDeque::new(),
+            }
+        }
+
+        async fn send(&self, frame: ClientFrame) {
+            let _ = self.tx.send(frame).await;
+        }
+
+        async fn recv_cmd_outcome(&mut self, req_id: &str) -> CommandOutcome {
+            if let Some(pos) = self.buffered.iter().position(
+                |f| matches!(f, ServerFrame::CommandResult { request_id, .. } if request_id == req_id),
+            ) {
+                let Some(ServerFrame::CommandResult { outcome, .. }) = self.buffered.remove(pos)
+                else {
+                    unreachable!();
+                };
+                return outcome;
+            }
+            while let Ok(Some(frame)) =
+                tokio::time::timeout(Duration::from_secs(2), self.rx.recv()).await
+            {
+                if let ServerFrame::CommandResult {
+                    request_id,
+                    outcome,
+                } = frame
+                {
+                    if request_id == req_id {
+                        return outcome;
+                    }
+                    self.buffered.push_back(ServerFrame::CommandResult {
+                        request_id,
+                        outcome,
+                    });
+                } else {
+                    self.buffered.push_back(frame);
+                }
+            }
+            panic!("timeout waiting for CommandResult for {req_id}");
+        }
+
+        async fn next_non_command_frame(&mut self, timeout: Duration) -> Option<ServerFrame> {
+            if let Some(pos) = self
+                .buffered
+                .iter()
+                .position(|f| !matches!(f, ServerFrame::CommandResult { .. }))
+            {
+                return self.buffered.remove(pos);
+            }
+            let deadline = tokio::time::Instant::now() + timeout;
+            while tokio::time::Instant::now() < deadline {
+                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match tokio::time::timeout(rem, self.rx.recv()).await {
+                    Ok(Some(frame @ ServerFrame::CommandResult { .. })) => {
+                        self.buffered.push_back(frame);
+                    }
+                    Ok(Some(other)) => return Some(other),
+                    Ok(None) | Err(_) => return None,
+                }
+            }
+            None
+        }
+
+        fn drain_buffered_non_commands(&mut self) -> Vec<ServerFrame> {
+            let mut out = Vec::new();
+            let mut keep = VecDeque::new();
+            while let Some(f) = self.buffered.pop_front() {
+                if matches!(f, ServerFrame::CommandResult { .. }) {
+                    keep.push_back(f);
+                } else {
+                    out.push(f);
+                }
+            }
+            self.buffered = keep;
+            while let Ok(f) = self.rx.try_recv() {
+                if matches!(f, ServerFrame::CommandResult { .. }) {
+                    self.buffered.push_back(f);
+                } else {
+                    out.push(f);
+                }
+            }
+            out
+        }
+
+        async fn query_active_sessions(&mut self, req_id: &str) -> u32 {
+            self.send(ClientFrame::Command {
+                request_id: req_id.to_owned(),
+                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams::default()),
+            })
+            .await;
+            match self.recv_cmd_outcome(req_id).await {
+                CommandOutcome::Ok {
+                    response: CommandResponse::HostStatus(st),
+                } => st.active_sessions,
+                other => panic!("expected HostStatus Ok, got {other:?}"),
+            }
+        }
+
+        async fn create_session(
+            &mut self,
+            req_id: &str,
+            ws_path: &str,
+        ) -> (String, TimelineGeneration) {
+            self.send(ClientFrame::Command {
+                request_id: req_id.to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: ws_path.to_owned(),
+                    harness_id: "mock".to_owned(),
+                    title: Some(format!("title-{req_id}")),
+                }),
+            })
+            .await;
+            match self.recv_cmd_outcome(req_id).await {
+                CommandOutcome::Ok {
+                    response: CommandResponse::SessionCreate(res),
+                } => (res.session_id, res.generation),
+                other => panic!("expected SessionCreate Ok, got {other:?}"),
+            }
+        }
+    }
+
+    async fn query_active_sessions(
+        tx: &mpsc::Sender<ClientFrame>,
+        rx: &mut mpsc::Receiver<ServerFrame>,
+        req_id: &str,
+    ) -> u32 {
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: req_id.to_owned(),
+                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams::default()),
+            })
+            .await;
+        match recv_cmd_outcome(rx, req_id).await {
+            CommandOutcome::Ok {
+                response: CommandResponse::HostStatus(st),
+            } => st.active_sessions,
+            other => panic!("expected HostStatus Ok, got {other:?}"),
+        }
+    }
+
+    async fn query_pending_approvals_count(env: &M23Env, session_id: &str) -> u32 {
+        let grant = env
+            .app
+            .trust()
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        match env
+            .app
+            .read_watch_snapshot(&grant, WatchTopic::SessionsSummary)
+            .await
+            .unwrap_or_else(|e| panic!("{e:?}"))
+        {
+            WatchState::SessionsSummary(list) => list
+                .into_iter()
+                .find(|s| s.session_id == session_id)
+                .map_or(0, |s| s.pending_approvals),
+            other => panic!("unexpected watch state: {other:?}"),
+        }
+    }
+
+    async fn create_m23_session(
+        tx: &mpsc::Sender<ClientFrame>,
+        rx: &mut mpsc::Receiver<ServerFrame>,
+        req_id: &str,
+        ws_path: &str,
+    ) -> (String, TimelineGeneration) {
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: req_id.to_owned(),
+                command: CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: ws_path.to_owned(),
+                    harness_id: "mock".to_owned(),
+                    title: Some(format!("title-{req_id}")),
+                }),
+            })
+            .await;
+        match recv_cmd_outcome(rx, req_id).await {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => (res.session_id, res.generation),
+            other => panic!("expected SessionCreate Ok, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
+        let store = InMemoryControlStore::new();
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
+
+        store
+            .register_workspace(WorkspaceRecord {
+                workspace_id: "ws-v4".to_owned(),
+                canonical_path: "D:/work/v4".to_owned(),
+                display_name: "v4".to_owned(),
+                created_at_ms: 100,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s1 = store
+            .create_session(SessionRecord {
+                session_id: "sess-1".to_owned(),
+                workspace_id: "ws-v4".to_owned(),
+                harness_id: "mock".to_owned(),
+                native_session_id: Some("nat-1".to_owned()),
+                title: Some("First".to_owned()),
+                archived: false,
+                created_at_ms: 100,
+                updated_at_ms: 100,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!s1.archived);
+
+        let dup_err = store.create_session(SessionRecord {
+            session_id: "sess-dup".to_owned(),
+            workspace_id: "ws-v4".to_owned(),
+            harness_id: "mock".to_owned(),
+            native_session_id: Some("nat-1".to_owned()),
+            title: None,
+            archived: false,
+            created_at_ms: 101,
+            updated_at_ms: 101,
+        });
+        assert!(matches!(dup_err, Err(ControlStoreError::AlreadyExists(_))));
+
+        assert_eq!(
+            store.find_session_by_native_id("ws-v4", "mock", "nat-1"),
+            Ok(Some(s1))
+        );
+        assert_eq!(
+            store.find_session_by_native_id("ws-v4", "mock", "missing"),
+            Ok(None)
+        );
+
+        let archived = store
+            .set_session_archived("sess-1", true, 200)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(archived.archived);
+        assert!(matches!(
+            store.set_session_archived("missing-sess-v4", true, 200),
+            Err(ControlStoreError::NotFound(_))
+        ));
+        assert!(store.list_sessions(false).unwrap_or_default().is_empty());
+        assert_eq!(store.list_sessions(true).unwrap_or_default().len(), 1);
+
+        store
+            .record_approval_audit(ApprovalAuditRecord {
+                session_id: "sess-1".to_owned(),
+                subagent_session_id: None,
+                approval_id: "appr-keep".to_owned(),
+                decision: ApprovalAuditDecision::Selected,
+                selected_option_id: Some("allow".to_owned()),
+                source_channel: ApprovalSourceChannel::LocalOwnerIpc,
+                source_actor: "local:owner".to_owned(),
+                decided_at_ms: 210,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        assert_eq!(store.delete_session_hard("sess-1"), Ok(true));
+        assert_eq!(store.delete_session_hard("sess-1"), Ok(false));
+        assert_eq!(store.get_session("sess-1"), Ok(None));
+        assert_eq!(
+            store
+                .list_approval_audits("sess-1")
+                .unwrap_or_default()
+                .len(),
+            1
+        );
+
+        let id1 = store
+            .get_or_init_node_identity("node-alpha", "fp-alpha", 300)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(id1.node_id, "node-alpha");
+        let id1_repeat = store
+            .get_or_init_node_identity("node-other", "fp-other", 305)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(id1_repeat.node_id, "node-alpha");
+
+        store
+            .upsert_paired_device_record(PairedDeviceRecord {
+                device_id: "dev-1".to_owned(),
+                role: "client".to_owned(),
+                public_key_b64: "cGs=".to_owned(),
+                push_target_id: None,
+                auth_generation: 1,
+                revoked: false,
+                updated_at_ms: 310,
+                record_signature: Some("sig-1".to_owned()),
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            store.list_paired_device_records().unwrap_or_default().len(),
+            1
+        );
+
+        let id2 = store
+            .rotate_node_identity_and_clear_paired_devices("node-beta", "fp-beta", 400)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(id2.node_id, "node-beta");
+        assert!(
+            store
+                .list_paired_device_records()
+                .unwrap_or_default()
+                .is_empty()
+        );
+
+        assert!(matches!(
+            store.backup_online_to_path(Path::new("")),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.backup_online_to_path(Path::new("backup.sqlite")),
+            Err(ControlStoreError::Unavailable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn sess_014_default_idle_policy_disabled_and_active_protection() {
+        let standard = SessionResourcePolicy::standard();
+        assert_eq!(standard.idle_reclaim_seconds, DEFAULT_IDLE_RECLAIM_SECONDS);
+        assert_eq!(DEFAULT_IDLE_RECLAIM_SECONDS, 3600);
+        assert_eq!(
+            standard.effective_idle_timeout(None),
+            Some(Duration::from_secs(3600))
+        );
+        let disabled = SessionResourcePolicy {
+            idle_reclaim_seconds: 0,
+            max_queued_inputs_per_session: 3,
+        };
+        assert_eq!(disabled.effective_idle_timeout(None), None);
+
+        let env = build_m23_env(standard, Some(Duration::from_millis(60)));
+        env.harness_state
+            .set_behavior(M23PromptBehavior::HoldUntilRelease);
+        let (tx, mut rx) = open_owner(&env).await;
+        let (sid, _) = create_m23_session(&tx, &mut rx, "c-14", "D:/ws/s14").await;
+
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "p1".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid.clone(),
+                    text: "hold".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut rx, "p1").await,
+            CommandOutcome::Ok { .. }
+        ));
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "p2".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid.clone(),
+                    text: "queued".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut rx, "p2").await,
+            CommandOutcome::Ok { .. }
+        ));
+
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        assert_eq!(query_active_sessions(&tx, &mut rx, "hs-1").await, 1);
+        assert_eq!(env.harness_state.shutdown_calls.load(Ordering::SeqCst), 0);
+
+        // 放行第 1 轮，接着第 2 轮进入待决审批保护期：
+        env.harness_state
+            .set_behavior(M23PromptBehavior::RequestPermission);
+        env.harness_state.hold_gate.notify_waiters();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while query_pending_approvals_count(&env, &sid).await == 0
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(query_pending_approvals_count(&env, &sid).await, 1);
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(query_active_sessions(&tx, &mut rx, "hs-2").await, 1);
+        assert_eq!(env.harness_state.shutdown_calls.load(Ordering::SeqCst), 0);
+
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "dec-14".to_owned(),
+                command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                    session_id: sid.clone(),
+                    approval_id: "appr-m23-1".to_owned(),
+                    decision: PermissionDecisionInput::Selected {
+                        option_id: "allow".to_owned(),
+                    },
+                }),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut rx, "dec-14").await,
+            CommandOutcome::Ok { .. }
+        ));
+        if let Some(ev_tx) = env
+            .harness_state
+            .pending_events_tx
+            .lock()
+            .ok()
+            .and_then(|g| g.last().cloned())
+        {
+            let _ = ev_tx
+                .send(HarnessStreamEvent::TurnFinished {
+                    stop_reason: "end_turn".to_owned(),
+                })
+                .await;
+        }
+
+        let wait_reclaim = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut active = 1;
+        let mut probe_idx = 0_u32;
+        while active > 0 && tokio::time::Instant::now() < wait_reclaim {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            probe_idx += 1;
+            active = query_active_sessions(&tx, &mut rx, &format!("hs-poll-{probe_idx}")).await;
+        }
+        assert_eq!(active, 0);
+        assert_eq!(env.harness_state.shutdown_calls.load(Ordering::SeqCst), 1);
+        assert!(!env.snapshot.is_dirty(&sid));
+
+        env.shutdown.cancel();
+        env.app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_015_idle_reclaim_concurrent_toctou_and_actor_closed_retry_boundary() {
+        let env = build_m23_env(
+            SessionResourcePolicy::standard(),
+            Some(Duration::from_millis(70)),
+        );
+        let mut client = M23Client::new(open_owner(&env).await);
+        let (sid1, gen1) = client.create_session("c-15-a", "D:/ws/s15a").await;
+        client
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s15a".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid1.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        client
+            .send(ClientFrame::Command {
+                request_id: "p15-a1".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid1.clone(),
+                    text: "turn-zero".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            client.recv_cmd_outcome("p15-a1").await,
+            CommandOutcome::Ok { .. }
+        ));
+
+        let mut last_seq_a = 0_u64;
+        let wait_idle = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut idx = 0_u32;
+        loop {
+            for frame in client.drain_buffered_non_commands() {
+                if let ServerFrame::StreamDelta {
+                    subscription_id,
+                    frame,
+                } = frame
+                    && subscription_id == "s15a"
+                {
+                    assert_eq!(frame.stamp.generation(), gen1);
+                    last_seq_a = last_seq_a.max(frame.stamp.event_seq().get());
+                }
+            }
+            idx += 1;
+            if client.query_active_sessions(&format!("p15-hs-{idx}")).await == 0 {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < wait_idle,
+                "idle reclaim timeout"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(last_seq_a > 0);
+        assert_eq!(env.harness_state.start_calls.load(Ordering::SeqCst), 1);
+
+        // 唤醒路径 1：先发第二轮 Prompt，再新 Subscribe(resume_cursor)。
+        client
+            .send(ClientFrame::Command {
+                request_id: "p15-a2".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid1.clone(),
+                    text: "turn-one".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            client.recv_cmd_outcome("p15-a2").await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(env.harness_state.start_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(env.harness_state.resume_calls.load(Ordering::SeqCst), 1);
+
+        client
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s15a-resume".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid1.clone(),
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: gen1,
+                        last_event_seq: last_seq_a,
+                    }),
+                },
+            })
+            .await;
+        let mut saw_turn_1 = false;
+        let wait_delta = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !saw_turn_1 && tokio::time::Instant::now() < wait_delta {
+            if let Some(frame) = client
+                .next_non_command_frame(Duration::from_millis(50))
+                .await
+            {
+                match frame {
+                    ServerFrame::StreamReset {
+                        subscription_id, ..
+                    }
+                    | ServerFrame::StreamLagged {
+                        subscription_id, ..
+                    } if subscription_id == "s15a-resume" => {
+                        panic!("unexpected reset or lagged on clean resume");
+                    }
+                    ServerFrame::StreamDelta {
+                        subscription_id,
+                        frame,
+                    } if subscription_id == "s15a-resume" => {
+                        assert_eq!(frame.stamp.generation(), gen1);
+                        if frame.delta.turn_index == 1 {
+                            saw_turn_1 = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            saw_turn_1,
+            "clean resumed session must continue at turn_index = 1"
+        );
+
+        // 唤醒路径 2：先 Subscribe(resume_cursor)，再 Prompt，同样保原代际与 turn_index = 1。
+        let (sid2, gen2) = client.create_session("c-15-b", "D:/ws/s15b").await;
+        client
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s15b".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid2.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        client
+            .send(ClientFrame::Command {
+                request_id: "p15-b1".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid2.clone(),
+                    text: "b-turn-0".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            client.recv_cmd_outcome("p15-b1").await,
+            CommandOutcome::Ok { .. }
+        ));
+        let mut last_seq_b = 0_u64;
+        let wait_idle_b = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            for frame in client.drain_buffered_non_commands() {
+                if let ServerFrame::StreamDelta {
+                    subscription_id,
+                    frame,
+                } = frame
+                    && subscription_id == "s15b"
+                {
+                    last_seq_b = last_seq_b.max(frame.stamp.event_seq().get());
+                }
+            }
+            idx += 1;
+            if client
+                .query_active_sessions(&format!("p15-hsb-{idx}"))
+                .await
+                == 0
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < wait_idle_b,
+                "idle reclaim B timeout"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(last_seq_b > 0);
+        client
+            .send(ClientFrame::Subscribe {
+                subscription_id: "s15b-resume".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid2.clone(),
+                    resume_cursor: Some(StreamResumeCursor {
+                        generation: gen2,
+                        last_event_seq: last_seq_b,
+                    }),
+                },
+            })
+            .await;
+        client
+            .send(ClientFrame::Command {
+                request_id: "p15-b2".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid2.clone(),
+                    text: "b-turn-1".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            client.recv_cmd_outcome("p15-b2").await,
+            CommandOutcome::Ok { .. }
+        ));
+        let mut saw_b_turn_1 = false;
+        let wait_b = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !saw_b_turn_1 && tokio::time::Instant::now() < wait_b {
+            if let Some(frame) = client
+                .next_non_command_frame(Duration::from_millis(50))
+                .await
+            {
+                match frame {
+                    ServerFrame::StreamReset {
+                        subscription_id, ..
+                    }
+                    | ServerFrame::StreamLagged {
+                        subscription_id, ..
+                    } if subscription_id == "s15b-resume" => {
+                        panic!("unexpected reset or lagged on path 2 resume");
+                    }
+                    ServerFrame::StreamDelta {
+                        subscription_id,
+                        frame,
+                    } if subscription_id == "s15b-resume" => {
+                        assert_eq!(frame.stamp.generation(), gen2);
+                        if frame.delta.turn_index == 1 {
+                            saw_b_turn_1 = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_b_turn_1);
+
+        // 业务错误不重试边界：HarnessSessionHandle::prompt 失败时只调用 1 次 prompt。
+        let before_prompt_calls = env.harness_state.prompt_calls.load(Ordering::SeqCst);
+        env.harness_state
+            .set_behavior(M23PromptBehavior::FailPrompt);
+        client
+            .send(ClientFrame::Command {
+                request_id: "p15-fail".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid1.clone(),
+                    text: "should-not-retry".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            client.recv_cmd_outcome("p15-fail").await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                ..
+            }
+        ));
+        assert_eq!(
+            env.harness_state.prompt_calls.load(Ordering::SeqCst),
+            before_prompt_calls + 1
+        );
+
+        // 验证 SessionCancel 与 ApprovalDecide 均刷新 last_activity 推迟空闲卸载，并通过 tokio::join! 在临界窗口并发压测。
+        let fast_env = build_m23_env(
+            SessionResourcePolicy::standard(),
+            Some(Duration::from_millis(30)),
+        );
+        let mut fclient = M23Client::new(open_owner(&fast_env).await);
+        let (fsid, _) = fclient.create_session("c-fast", "D:/ws/fast").await;
+
+        // 每间隔 20ms 发送 SessionCancel，持续超过 30ms 空闲阈值仍应刷新活跃度而不被卸载。
+        for k in 0..3_u32 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let cancel_req = format!("keepalive-cancel-{k}");
+            fclient
+                .send(ClientFrame::Command {
+                    request_id: cancel_req.clone(),
+                    command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
+                        session_id: fsid.clone(),
+                    }),
+                })
+                .await;
+            assert!(matches!(
+                fclient.recv_cmd_outcome(&cancel_req).await,
+                CommandOutcome::Ok { .. }
+            ));
+        }
+        assert_eq!(fclient.query_active_sessions("q-keepalive-cancel").await, 1);
+
+        // 也验证临界窗口双客户并发 tokio::join!（Prompt + ApprovalDecide/Cancel 交错）全数成功：
+        let mut fclient2 = M23Client::new(open_owner(&fast_env).await);
+        for i in 0..8_u32 {
+            let delay_ms = if i % 2 == 0 { 28 } else { 31 };
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let req_p = format!("toctou-p-{i}");
+            let req_c = format!("toctou-c-{i}");
+            let fsid_p = fsid.clone();
+            let fsid_c = fsid.clone();
+            let send_p = async {
+                fclient
+                    .send(ClientFrame::Command {
+                        request_id: req_p.clone(),
+                        command: CommandPayload::SessionPrompt(SessionPromptParams {
+                            session_id: fsid_p,
+                            text: format!("msg-{i}"),
+                            attachment_blob_ids: vec![],
+                        }),
+                    })
+                    .await;
+                fclient.recv_cmd_outcome(&req_p).await
+            };
+            let send_c = async {
+                fclient2
+                    .send(ClientFrame::Command {
+                        request_id: req_c.clone(),
+                        command: CommandPayload::SessionCancel(
+                            auriga_contract::SessionCancelParams { session_id: fsid_c },
+                        ),
+                    })
+                    .await;
+                fclient2.recv_cmd_outcome(&req_c).await
+            };
+            let (out_p, out_c) = tokio::join!(send_p, send_c);
+            assert!(matches!(out_p, CommandOutcome::Ok { .. }));
+            assert!(matches!(out_c, CommandOutcome::Ok { .. }));
+        }
+
+        fast_env.shutdown.cancel();
+        fast_env.app.shutdown_sessions().await;
+        env.shutdown.cancel();
+        env.app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_016_external_sessions_zero_side_effect_preview_and_rbac() {
+        let env = build_m23_env(SessionResourcePolicy::standard(), None);
+        {
+            let mut pages = env
+                .harness_state
+                .external_pages
+                .lock()
+                .unwrap_or_else(|e| panic!("{e}"));
+            pages.insert(
+                None,
+                ExternalSessionPage {
+                    sessions: vec![ExternalSessionEntry {
+                        native_session_id: "nat-p1".to_owned(),
+                        workspace_path: "D:/ext/p16".to_owned(),
+                        title: Some("Ext 1".to_owned()),
+                        updated_at: Some("2026-12-03T00:00:00Z".to_owned()),
+                    }],
+                    next_cursor: Some("cur-2".to_owned()),
+                },
+            );
+        }
+        {
+            let mut previews = env
+                .harness_state
+                .external_previews
+                .lock()
+                .unwrap_or_else(|e| panic!("{e}"));
+            previews.insert(
+                "nat-p1".to_owned(),
+                vec![ExternalPreviewEntry {
+                    kind: TimelineItemKind::UserPrompt,
+                    text: "hello external".to_owned(),
+                    is_complete: true,
+                    subagent_session_id: None,
+                }],
+            );
+        }
+
+        let (admin_tx, mut admin_rx) = open_admin(&env).await;
+        let (notif_tx, mut notif_rx) = open_remote(
+            &env,
+            "notif-16",
+            PairedDeviceKind::Notifier {
+                notifier_scope_id: 1,
+            },
+        )
+        .await;
+        let (owner_tx, mut owner_rx) = open_owner(&env).await;
+
+        for (tx, rx, tag) in [
+            (&admin_tx, &mut admin_rx, "admin"),
+            (&notif_tx, &mut notif_rx, "notif"),
+        ] {
+            let r1 = format!("{tag}-list");
+            let _ = tx
+                .send(ClientFrame::Command {
+                    request_id: r1.clone(),
+                    command: CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+                        workspace_path: "D:/ext/p16".to_owned(),
+                        harness_id: "mock".to_owned(),
+                        cursor: None,
+                    }),
+                })
+                .await;
+            assert!(matches!(
+                recv_cmd_outcome(rx, &r1).await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+            let r2 = format!("{tag}-prev");
+            let _ = tx
+                .send(ClientFrame::Command {
+                    request_id: r2.clone(),
+                    command: CommandPayload::ExternalSessionPreview(ExternalSessionPreviewParams {
+                        workspace_path: "D:/ext/p16".to_owned(),
+                        harness_id: "mock".to_owned(),
+                        native_session_id: "nat-p1".to_owned(),
+                    }),
+                })
+                .await;
+            assert!(matches!(
+                recv_cmd_outcome(rx, &r2).await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "own-list-1".to_owned(),
+                command: CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+                    workspace_path: "D:/ext/p16".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    cursor: None,
+                }),
+            })
+            .await;
+        match recv_cmd_outcome(&mut owner_rx, "own-list-1").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionsList(res),
+            } => {
+                assert_eq!(res.sessions.len(), 1);
+                assert_eq!(
+                    res.sessions[0],
+                    ExternalNativeSessionSummary {
+                        native_session_id: "nat-p1".to_owned(),
+                        workspace_path: "D:/ext/p16".to_owned(),
+                        harness_id: "mock".to_owned(),
+                        title: Some("Ext 1".to_owned()),
+                        updated_at: Some("2026-12-03T00:00:00Z".to_owned()),
+                        registered_session_id: None,
+                    }
+                );
+                assert_eq!(res.next_cursor.as_deref(), Some("cur-2"));
+            }
+            other => panic!("unexpected list outcome: {other:?}"),
+        }
+
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "own-prev-1".to_owned(),
+                command: CommandPayload::ExternalSessionPreview(ExternalSessionPreviewParams {
+                    workspace_path: "D:/ext/p16".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    native_session_id: "nat-p1".to_owned(),
+                }),
+            })
+            .await;
+        match recv_cmd_outcome(&mut owner_rx, "own-prev-1").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPreview(res),
+            } => {
+                assert_eq!(res.items.len(), 1);
+                assert_eq!(
+                    res.items[0],
+                    ExternalPreviewItem {
+                        kind: TimelineItemKind::UserPrompt,
+                        text: "hello external".to_owned(),
+                        is_complete: true,
+                        subagent_session_id: None,
+                    }
+                );
+            }
+            other => panic!("unexpected preview outcome: {other:?}"),
+        }
+
+        assert!(env.store.list_workspaces().unwrap_or_default().is_empty());
+        assert!(env.store.list_sessions(true).unwrap_or_default().is_empty());
+        assert_eq!(
+            query_active_sessions(&owner_tx, &mut owner_rx, "hs-zero").await,
+            0
+        );
+
+        env.harness_state
+            .external_unsupported
+            .store(true, Ordering::SeqCst);
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "own-unsup".to_owned(),
+                command: CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+                    workspace_path: "D:/ext/p16".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    cursor: None,
+                }),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut owner_rx, "own-unsup").await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+
+        env.shutdown.cancel();
+        env.app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup() {
+        let env = build_m23_env(SessionResourcePolicy::standard(), None);
+        let (admin_tx, mut admin_rx) = open_admin(&env).await;
+        let (notif_tx, mut notif_rx) = open_remote(
+            &env,
+            "notif-17",
+            PairedDeviceKind::Notifier {
+                notifier_scope_id: 1,
+            },
+        )
+        .await;
+        let (owner_tx, mut owner_rx) = open_owner(&env).await;
+
+        for (tx, rx, tag) in [
+            (&admin_tx, &mut admin_rx, "admin"),
+            (&notif_tx, &mut notif_rx, "notif"),
+        ] {
+            let r = format!("{tag}-ext-p");
+            let _ = tx
+                .send(ClientFrame::Command {
+                    request_id: r.clone(),
+                    command: CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                        workspace_path: "D:/ext/p17".to_owned(),
+                        harness_id: "mock".to_owned(),
+                        native_session_id: "nat-ext-1".to_owned(),
+                        title: None,
+                        text: None,
+                        attachment_blob_ids: vec![],
+                    }),
+                })
+                .await;
+            assert!(matches!(
+                recv_cmd_outcome(rx, &r).await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+
+        for (req, text, blobs) in [
+            ("empty-str", Some(String::new()), vec![]),
+            ("blank-str", Some("   ".to_owned()), vec![]),
+            ("none-with-blob", None, vec!["blob-1".to_owned()]),
+        ] {
+            let _ = owner_tx
+                .send(ClientFrame::Command {
+                    request_id: req.to_owned(),
+                    command: CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                        workspace_path: "D:/ext/p17".to_owned(),
+                        harness_id: "mock".to_owned(),
+                        native_session_id: "nat-ext-1".to_owned(),
+                        title: None,
+                        text,
+                        attachment_blob_ids: blobs,
+                    }),
+                })
+                .await;
+            assert!(matches!(
+                recv_cmd_outcome(&mut owner_rx, req).await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+        assert!(env.store.list_sessions(true).unwrap_or_default().is_empty());
+
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "resume-only".to_owned(),
+                command: CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                    workspace_path: "D:/ext/p17".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    native_session_id: "nat-ext-1".to_owned(),
+                    title: Some("Resumed Ext".to_owned()),
+                    text: None,
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        match recv_cmd_outcome(&mut owner_rx, "resume-only").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPrompt(res),
+            } => {
+                assert!(res.newly_registered);
+                assert_eq!(res.run_id, None);
+            }
+            other => panic!("unexpected resume-only result: {other:?}"),
+        }
+        assert_eq!(env.harness_state.resume_calls.load(Ordering::SeqCst), 1);
+
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "bad-blob".to_owned(),
+                command: CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                    workspace_path: "D:/ext/p17-b".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    native_session_id: "nat-ext-2".to_owned(),
+                    title: None,
+                    text: Some("fail blob".to_owned()),
+                    attachment_blob_ids: vec!["missing-blob".to_owned()],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut owner_rx, "bad-blob").await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        assert!(
+            env.store
+                .list_sessions(true)
+                .unwrap_or_default()
+                .iter()
+                .all(|s| s.native_session_id.as_deref() != Some("nat-ext-2"))
+        );
+
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "first-prompt".to_owned(),
+                command: CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                    workspace_path: "D:/ext/p17-b".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    native_session_id: "nat-ext-2".to_owned(),
+                    title: None,
+                    text: Some("hello 1".to_owned()),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        let first_sid = match recv_cmd_outcome(&mut owner_rx, "first-prompt").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPrompt(res),
+            } => {
+                assert!(res.newly_registered);
+                assert!(res.run_id.is_some());
+                res.session_id
+            }
+            other => panic!("unexpected first prompt outcome: {other:?}"),
+        };
+
+        let _ = owner_tx
+            .send(ClientFrame::Command {
+                request_id: "second-prompt".to_owned(),
+                command: CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                    workspace_path: r"D:\ext\p17-b\".to_owned(),
+                    harness_id: "mock".to_owned(),
+                    native_session_id: "nat-ext-2".to_owned(),
+                    title: None,
+                    text: Some("hello 2".to_owned()),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        match recv_cmd_outcome(&mut owner_rx, "second-prompt").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPrompt(res),
+            } => {
+                assert!(!res.newly_registered);
+                assert_eq!(res.session_id, first_sid);
+                assert!(res.run_id.is_some());
+            }
+            other => panic!("unexpected second prompt outcome: {other:?}"),
+        }
+
+        env.shutdown.cancel();
+        env.app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_018_archive_hard_delete_stream_isolation_reentry_guard_and_backup_rbac() {
+        let env = build_m23_env(SessionResourcePolicy::standard(), None);
+        let (admin_tx, mut admin_rx) = open_admin(&env).await;
+        let (remote_client_tx, mut remote_client_rx) =
+            open_remote(&env, "rem-cli-18", PairedDeviceKind::Client).await;
+        let (notif_tx, mut notif_rx) = open_remote(
+            &env,
+            "notif-18",
+            PairedDeviceKind::Notifier {
+                notifier_scope_id: 1,
+            },
+        )
+        .await;
+        let mut owner = M23Client::new(open_owner(&env).await);
+
+        let (sid_a, _) = owner.create_session("c-a", "D:/ws/18a").await;
+        let (sid_b, _) = owner.create_session("c-b", "D:/ws/18b").await;
+
+        for (tx, rx, tag) in [
+            (&admin_tx, &mut admin_rx, "admin"),
+            (&notif_tx, &mut notif_rx, "notif"),
+        ] {
+            for (suffix, cmd) in [
+                (
+                    "slist",
+                    CommandPayload::SessionList(SessionListParams {
+                        include_archived: false,
+                    }),
+                ),
+                (
+                    "sarch",
+                    CommandPayload::SessionArchive(SessionArchiveParams {
+                        session_id: sid_a.clone(),
+                        archived: true,
+                    }),
+                ),
+                (
+                    "sdel",
+                    CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                        session_id: sid_a.clone(),
+                    }),
+                ),
+            ] {
+                let r = format!("{tag}-{suffix}");
+                let _ = tx
+                    .send(ClientFrame::Command {
+                        request_id: r.clone(),
+                        command: cmd,
+                    })
+                    .await;
+                assert!(matches!(
+                    recv_cmd_outcome(rx, &r).await,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ));
+            }
+        }
+
+        for (tx, rx, tag) in [
+            (&remote_client_tx, &mut remote_client_rx, "rem-cli"),
+            (&notif_tx, &mut notif_rx, "notif"),
+        ] {
+            let r = format!("{tag}-bak");
+            let _ = tx
+                .send(ClientFrame::Command {
+                    request_id: r.clone(),
+                    command: CommandPayload::HostBackupCreate(HostBackupCreateParams {
+                        output_path: "out.bak".to_owned(),
+                    }),
+                })
+                .await;
+            assert!(matches!(
+                recv_cmd_outcome(rx, &r).await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+
+        owner
+            .send(ClientFrame::Command {
+                request_id: "own-bak".to_owned(),
+                command: CommandPayload::HostBackupCreate(HostBackupCreateParams {
+                    output_path: "own-bak.bak".to_owned(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("own-bak").await,
+            CommandOutcome::Ok {
+                response: CommandResponse::HostBackupCreate(_),
+            }
+        ));
+        let _ = admin_tx
+            .send(ClientFrame::Command {
+                request_id: "adm-bak".to_owned(),
+                command: CommandPayload::HostBackupCreate(HostBackupCreateParams {
+                    output_path: "adm-bak.bak".to_owned(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut admin_rx, "adm-bak").await,
+            CommandOutcome::Ok {
+                response: CommandResponse::HostBackupCreate(_),
+            }
+        ));
+        assert_eq!(env.backup_port.calls.load(Ordering::SeqCst), 2);
+
+        owner
+            .send(ClientFrame::Command {
+                request_id: "arch-a".to_owned(),
+                command: CommandPayload::SessionArchive(SessionArchiveParams {
+                    session_id: sid_a.clone(),
+                    archived: true,
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("arch-a").await,
+            CommandOutcome::Ok { .. }
+        ));
+        owner
+            .send(ClientFrame::Command {
+                request_id: "list-false".to_owned(),
+                command: CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            })
+            .await;
+        if let CommandOutcome::Ok {
+            response: CommandResponse::SessionList(res),
+        } = owner.recv_cmd_outcome("list-false").await
+        {
+            assert_eq!(res.sessions.len(), 1);
+            assert_eq!(res.sessions[0].session_id, sid_b);
+        } else {
+            panic!("expected SessionList Ok");
+        }
+
+        owner
+            .send(ClientFrame::Subscribe {
+                subscription_id: "sub-a".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid_a.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+        owner
+            .send(ClientFrame::Subscribe {
+                subscription_id: "sub-b".to_owned(),
+                target: SubscriptionTarget::CursorStream {
+                    stream_id: sid_b.clone(),
+                    resume_cursor: None,
+                },
+            })
+            .await;
+
+        owner
+            .send(ClientFrame::Command {
+                request_id: "p-a-1".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_a.clone(),
+                    text: "make-native".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("p-a-1").await,
+            CommandOutcome::Ok { .. }
+        ));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let del_started = Arc::new(Notify::new());
+        let del_gate = Arc::new((Mutex::new(false), Condvar::new()));
+        env.snapshot
+            .set_delete_barrier(Arc::clone(&del_started), Arc::clone(&del_gate));
+        env.harness_state
+            .native_delete_unsupported
+            .store(true, Ordering::SeqCst);
+
+        owner
+            .send(ClientFrame::Command {
+                request_id: "del-a".to_owned(),
+                command: CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: sid_a.clone(),
+                }),
+            })
+            .await;
+
+        del_started.notified().await;
+        owner
+            .send(ClientFrame::Command {
+                request_id: "reenter-a".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_a.clone(),
+                    text: "ghost".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("reenter-a").await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        {
+            let (lock, cvar) = &*del_gate;
+            if let Ok(mut ready) = lock.lock() {
+                *ready = true;
+                cvar.notify_all();
+            }
+        }
+
+        match owner.recv_cmd_outcome("del-a").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionDeleteHard(res),
+            } => {
+                assert!(res.deleted);
+                assert!(res.native_delete_attempted);
+                assert!(!res.native_delete_succeeded);
+            }
+            other => panic!("unexpected SessionDeleteHard outcome: {other:?}"),
+        }
+
+        let mut saw_sub_a_deleted = false;
+        owner
+            .send(ClientFrame::Command {
+                request_id: "p-b-after".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_b.clone(),
+                    text: "still-alive".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("p-b-after").await,
+            CommandOutcome::Ok { .. }
+        ));
+        let mut saw_sub_b_delta = false;
+        let wait_both = tokio::time::Instant::now() + Duration::from_secs(2);
+        while (!saw_sub_a_deleted || !saw_sub_b_delta) && tokio::time::Instant::now() < wait_both {
+            if let Some(frame) = owner
+                .next_non_command_frame(Duration::from_millis(50))
+                .await
+            {
+                match frame {
+                    ServerFrame::SubscriptionClosed {
+                        subscription_id,
+                        reason: SubscriptionCloseReason::SessionDeleted,
+                    } if subscription_id == "sub-a" => {
+                        saw_sub_a_deleted = true;
+                    }
+                    ServerFrame::SubscriptionClosed {
+                        subscription_id, ..
+                    } if subscription_id == "sub-b" => {
+                        panic!("session B subscription must NOT be closed when deleting session A");
+                    }
+                    ServerFrame::StreamDelta {
+                        subscription_id, ..
+                    } if subscription_id == "sub-b" => {
+                        saw_sub_b_delta = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_sub_a_deleted);
+        assert!(saw_sub_b_delta);
+        assert_eq!(env.snapshot.deleted_calls(), vec![sid_a.clone()]);
+
+        owner
+            .send(ClientFrame::Command {
+                request_id: "del-a-2".to_owned(),
+                command: CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: sid_a.clone(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("del-a-2").await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        owner
+            .send(ClientFrame::Command {
+                request_id: "del-a".to_owned(),
+                command: CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: sid_a,
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("del-a").await,
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionDeleteHard(_),
+            }
+        ));
+
+        env.shutdown.cancel();
+        env.app.shutdown_sessions().await;
+    }
 }

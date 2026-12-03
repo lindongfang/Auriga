@@ -69,3 +69,12 @@ v2 插入确认与会话前台状态 MUST 分开处理。v1 保持以提示词 R
 
 - **WHEN** ACP 消息携带未知扩展属性与超过 `2^53 - 1` 的精确大整数字面量，且随后触发协议错误或 stderr 异常输出时
 - **THEN** 下行驱动向上层交付的载荷 MUST 原样保留未知扩展键值与大整数原始词法，且错误显示字符串与诊断输出长度受控且不含提示词正文或敏感凭据
+
+### Requirement: 标准 ACP 原生会话列举与原生删除方法
+
+下行 ACP 驱动 MUST 支持标准 `session/list`（含分页游标 `cursor` 与 `nextCursor` 及每项原生会话的 `sessionId`、`cwd`、`title`、`updatedAt`）与 `session/delete` 方法的发送与无损扩展编解码；反序列化时 MUST 无损保留未知扩展字段与大整数原始词法，并在对端 Harness 返回方法不存在（`-32601`）时精确映射并返回能力不支持错误而不静默忽略。
+
+#### Scenario: 标准 `session/list`、`session/delete` 扩展保真与 `-32601` 能力不支持透传
+
+- **WHEN** 向下行标准 ACP 子进程发送 `session/list` 分页请求与 `session/delete` 请求，并在“对端返回带未知扩展字段成功结果”和“对端返回 JSON-RPC `-32601` 方法未找到”两种情况下校验响应时
+- **THEN** 成功响应 MUST 无损保留所有会话字段与未知扩展键值；当对端返回 `-32601` 时，驱动 MUST 明确返回 `CapabilityUnsupported` 错误而不得伪造成功结果

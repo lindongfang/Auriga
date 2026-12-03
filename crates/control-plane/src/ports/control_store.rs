@@ -6,15 +6,65 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 use std::sync::Mutex;
 
-use auriga_contract::ContractErrorCategory;
+use auriga_contract::{ContractErrorCategory, HostBackupCreatedResult};
 
 /// 控制面持久存储健康与迁移就绪状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StoreReadiness {
     /// 当前已应用的 `control.db` 结构版本号（`PRAGMA user_version`）。
     pub schema_version: u32,
+}
+
+/// 宿主持久化节点权威身份记录（`control.db` `node_identity` 单例表）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NodeIdentityRecord {
+    /// 宿主权威节点标识。
+    pub node_id: String,
+    /// 节点身份密钥指纹（与本机 `node_key.anchor` 对齐）。
+    pub identity_fingerprint: String,
+    /// 首次创建时间（Unix 毫秒）。
+    pub created_at_ms: i64,
+    /// 最近跨机或重置轮转时间戳（Unix 毫秒）。
+    pub rotated_at_ms: Option<i64>,
+}
+
+/// 信任账本中持久化的已配对设备记录（`control.db` `paired_devices` 表）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairedDeviceRecord {
+    /// 设备标识。
+    pub device_id: String,
+    /// 登记角色（`"client"` / `"notifier"`）。
+    pub role: String,
+    /// 设备公钥 Base64 编码。
+    pub public_key_b64: String,
+    /// 当前认证代际。
+    pub auth_generation: u64,
+    /// 是否已撤销。
+    pub revoked: bool,
+    /// 可选推送目标标识。
+    pub push_target_id: Option<String>,
+    /// 可选节点密钥签名。
+    pub record_signature: Option<String>,
+    /// 最近更新时间戳（Unix 毫秒）。
+    pub updated_at_ms: i64,
+}
+
+/// `ControlStore::backup_online_to_path` 返回的在线导出数据库元信息。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ControlBackupMetadata {
+    /// 源节点权威标识。
+    pub node_id: String,
+    /// 源节点身份密钥指纹。
+    pub identity_fingerprint: String,
+    /// 导出的 `control.db` 结构版本号。
+    pub control_schema_version: u32,
+    /// 导出的 SQLite 副本 SHA-256 十六进制摘要。
+    pub control_db_sha256: String,
+    /// 导出的 SQLite 副本字节长度。
+    pub byte_len: u64,
 }
 
 /// 已登记的工作区实体记录。
@@ -514,6 +564,114 @@ pub trait ControlStore: Send + Sync {
         &self,
         session_id: &str,
     ) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError>;
+
+    /// 切换指定主会话归档状态并更新时间戳。
+    ///
+    /// # Errors
+    ///
+    /// `session_id` 空白返回 [`ControlStoreError::InvalidInput`]，会话不存在返回 [`ControlStoreError::NotFound`]。
+    fn set_session_archived(
+        &self,
+        session_id: &str,
+        archived: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError>;
+
+    /// 从 `sessions` 表硬删除指定主会话记录（保留脱敏 `approval_audit` 最小审计）；存在并删除返回 `true`，不存在返回 `false`。
+    ///
+    /// # Errors
+    ///
+    /// `session_id` 空白返回 [`ControlStoreError::InvalidInput`]，存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError>;
+
+    /// 按 `(workspace_id, harness_id, native_session_id)` 检索已绑定的逻辑主会话记录。
+    ///
+    /// # Errors
+    ///
+    /// 参数空白返回 [`ControlStoreError::InvalidInput`]，存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn find_session_by_native_id(
+        &self,
+        workspace_id: &str,
+        harness_id: &str,
+        native_session_id: &str,
+    ) -> Result<Option<SessionRecord>, ControlStoreError>;
+
+    /// 读取或首次初始化持久化节点身份记录（单例 `singleton = 1`）。
+    ///
+    /// # Errors
+    ///
+    /// 默认标识或指纹空白返回 [`ControlStoreError::InvalidInput`]，存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn get_or_init_node_identity(
+        &self,
+        default_node_id: &str,
+        default_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError>;
+
+    /// 在单事务内旋转节点权威身份并彻底清空旧 `paired_devices` 记录（见 ADR-0016）。
+    ///
+    /// # Errors
+    ///
+    /// 新标识或指纹空白返回 [`ControlStoreError::InvalidInput`]，存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn rotate_node_identity_and_clear_paired_devices(
+        &self,
+        new_node_id: &str,
+        new_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError>;
+
+    /// 写入或更新一条已配对设备记录（供双轨一致性验证与恢复测试）。
+    ///
+    /// # Errors
+    ///
+    /// 设备标识或角色空白返回 [`ControlStoreError::InvalidInput`]，存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn upsert_paired_device_record(
+        &self,
+        record: PairedDeviceRecord,
+    ) -> Result<(), ControlStoreError>;
+
+    /// 列出全部已配对设备记录（按 `device_id` 升序）。
+    ///
+    /// # Errors
+    ///
+    /// 存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError>;
+
+    /// 在运行期单写线程通过在线备份导出一致 `control.db` 副本至目标隔离文件并返回元数据。
+    ///
+    /// # Errors
+    ///
+    /// 目标路径非法/碰撞返回 [`ControlStoreError::InvalidInput`]，无磁盘能力或备份失败返回 [`ControlStoreError::Unavailable`]。
+    fn backup_online_to_path(
+        &self,
+        dest_sqlite_path: &Path,
+    ) -> Result<ControlBackupMetadata, ControlStoreError>;
+}
+
+/// 控制面向宿主注入的“在线一致性备份封包”窄端口（确保 `HostBackupCreate` IPC 产出完整 `AURIGABK\x00\x01` 封包）。
+pub trait HostBackupPort: Send + Sync {
+    /// 将当前宿主运行期 `control.db` 在线导出并打包为完整自包含封包写至 `output_path`。
+    ///
+    /// # Errors
+    ///
+    /// 目标路径为空、碰撞或越界返回 `InvalidRequest`；底层导出或写盘失败返回 `InternalUnavailable`。
+    fn create_consistent_backup(
+        &self,
+        output_path: &str,
+    ) -> Result<HostBackupCreatedResult, ContractErrorCategory>;
+}
+
+/// 空宿主备份端口（纯内存控制面单测默认使用）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopHostBackupPort;
+
+impl HostBackupPort for NoopHostBackupPort {
+    fn create_consistent_backup(
+        &self,
+        _output_path: &str,
+    ) -> Result<HostBackupCreatedResult, ContractErrorCategory> {
+        Err(ContractErrorCategory::InternalUnavailable)
+    }
 }
 
 #[derive(Debug)]
@@ -525,6 +683,8 @@ struct MemoryState {
     idempotency: BTreeMap<(String, String), PersistentIdempotencyEntry>,
     approval_audits: Vec<(u64, ApprovalAuditRecord)>,
     next_audit_id: u64,
+    node_identity: Option<NodeIdentityRecord>,
+    paired_devices: BTreeMap<String, PairedDeviceRecord>,
 }
 
 /// 线程安全、零磁盘 I/O 的纯内存 [`ControlStore`] 参考实现。
@@ -540,10 +700,10 @@ impl Default for InMemoryControlStore {
 }
 
 impl InMemoryControlStore {
-    /// 构造默认结构版本为 `3` 的纯内存控制面存储（与 `control.db` v3 契约对齐）。
+    /// 构造默认结构版本为 `4` 的纯内存控制面存储（与 `control.db` v4 契约对齐）。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(3)
+        Self::with_schema_version(4)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。
@@ -558,6 +718,8 @@ impl InMemoryControlStore {
                 idempotency: BTreeMap::new(),
                 approval_audits: Vec::new(),
                 next_audit_id: 1,
+                node_identity: None,
+                paired_devices: BTreeMap::new(),
             }),
         }
     }
@@ -653,6 +815,19 @@ impl ControlStore for InMemoryControlStore {
                 record.session_id
             )));
         }
+        if let Some(ref native_id) = record.native_session_id
+            && !native_id.trim().is_empty()
+            && guard.sessions_by_id.values().any(|existing| {
+                existing.workspace_id == record.workspace_id
+                    && existing.harness_id == record.harness_id
+                    && existing.native_session_id.as_deref() == Some(native_id.as_str())
+            })
+        {
+            return Err(ControlStoreError::AlreadyExists(format!(
+                "原生会话 ({}, {}, {}) 已绑定其他逻辑会话",
+                record.workspace_id, record.harness_id, native_id
+            )));
+        }
 
         guard
             .sessions_by_id
@@ -733,6 +908,23 @@ impl ControlStore for InMemoryControlStore {
             .state
             .lock()
             .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let Some(existing_target) = guard.sessions_by_id.get(session_id) else {
+            return Err(ControlStoreError::NotFound(format!(
+                "session_id={session_id} 不存在"
+            )));
+        };
+        let target_ws = existing_target.workspace_id.clone();
+        let target_harness = existing_target.harness_id.clone();
+        if guard.sessions_by_id.values().any(|other| {
+            other.session_id != session_id
+                && other.workspace_id == target_ws
+                && other.harness_id == target_harness
+                && other.native_session_id.as_deref() == Some(native_session_id)
+        }) {
+            return Err(ControlStoreError::AlreadyExists(format!(
+                "原生会话 ({target_ws}, {target_harness}, {native_session_id}) 已绑定其他逻辑会话"
+            )));
+        }
         let row = guard.sessions_by_id.get_mut(session_id).ok_or_else(|| {
             ControlStoreError::NotFound(format!("session_id={session_id} 不存在"))
         })?;
@@ -911,5 +1103,172 @@ impl ControlStore for InMemoryControlStore {
                 .then_with(|| a.0.cmp(&b.0))
         });
         Ok(rows.into_iter().map(|(_, r)| r).collect())
+    }
+
+    fn set_session_archived(
+        &self,
+        session_id: &str,
+        archived: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let row = guard.sessions_by_id.get_mut(session_id).ok_or_else(|| {
+            ControlStoreError::NotFound(format!("session_id={session_id} 不存在"))
+        })?;
+        row.archived = archived;
+        row.updated_at_ms = updated_at_ms;
+        Ok(row.clone())
+    }
+
+    fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        Ok(guard.sessions_by_id.remove(session_id).is_some())
+    }
+
+    fn find_session_by_native_id(
+        &self,
+        workspace_id: &str,
+        harness_id: &str,
+        native_session_id: &str,
+    ) -> Result<Option<SessionRecord>, ControlStoreError> {
+        if workspace_id.trim().is_empty()
+            || harness_id.trim().is_empty()
+            || native_session_id.trim().is_empty()
+        {
+            return Err(ControlStoreError::InvalidInput(
+                "workspace_id / harness_id / native_session_id 不能为空".to_owned(),
+            ));
+        }
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        Ok(guard
+            .sessions_by_id
+            .values()
+            .find(|s| {
+                s.workspace_id == workspace_id
+                    && s.harness_id == harness_id
+                    && s.native_session_id.as_deref() == Some(native_session_id)
+            })
+            .cloned())
+    }
+
+    fn get_or_init_node_identity(
+        &self,
+        default_node_id: &str,
+        default_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError> {
+        if default_node_id.trim().is_empty() || default_fingerprint.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "node_id 与 identity_fingerprint 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        if let Some(existing) = &guard.node_identity {
+            return Ok(existing.clone());
+        }
+        let created = NodeIdentityRecord {
+            node_id: default_node_id.to_owned(),
+            identity_fingerprint: default_fingerprint.to_owned(),
+            created_at_ms: now_ms,
+            rotated_at_ms: None,
+        };
+        guard.node_identity = Some(created.clone());
+        Ok(created)
+    }
+
+    fn rotate_node_identity_and_clear_paired_devices(
+        &self,
+        new_node_id: &str,
+        new_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<NodeIdentityRecord, ControlStoreError> {
+        if new_node_id.trim().is_empty() || new_fingerprint.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "新 node_id 与 identity_fingerprint 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let created_at = guard
+            .node_identity
+            .as_ref()
+            .map_or(now_ms, |prev| prev.created_at_ms);
+        let updated = NodeIdentityRecord {
+            node_id: new_node_id.to_owned(),
+            identity_fingerprint: new_fingerprint.to_owned(),
+            created_at_ms: created_at,
+            rotated_at_ms: Some(now_ms),
+        };
+        guard.node_identity = Some(updated.clone());
+        guard.paired_devices.clear();
+        Ok(updated)
+    }
+
+    fn upsert_paired_device_record(
+        &self,
+        record: PairedDeviceRecord,
+    ) -> Result<(), ControlStoreError> {
+        if record.device_id.trim().is_empty()
+            || record.role.trim().is_empty()
+            || record.public_key_b64.trim().is_empty()
+        {
+            return Err(ControlStoreError::InvalidInput(
+                "paired_devices 必填字段不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        guard
+            .paired_devices
+            .insert(record.device_id.clone(), record);
+        Ok(())
+    }
+
+    fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        Ok(guard.paired_devices.values().cloned().collect())
+    }
+
+    fn backup_online_to_path(
+        &self,
+        dest_sqlite_path: &Path,
+    ) -> Result<ControlBackupMetadata, ControlStoreError> {
+        if dest_sqlite_path.as_os_str().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "备份输出路径不能为空".to_owned(),
+            ));
+        }
+        Err(ControlStoreError::Unavailable(
+            "纯内存 ControlStore 不支持 SQLite 文件在线导出".to_owned(),
+        ))
     }
 }

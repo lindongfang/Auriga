@@ -317,7 +317,45 @@ fn mock_stdin() -> mpsc::Receiver<String> {
     line_rx
 }
 
+fn record_mock_pid_log() {
+    if let Some(pid_log) = env::var_os("AURIGA_MOCK_PID_LOG")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(pid_log)
+    {
+        let _ = writeln!(f, "{}", std::process::id());
+    }
+}
+
+fn dispatch_mock_session_restore(
+    method: &str,
+    msg: &Value,
+    id: Option<&Value>,
+    active_session: &mut String,
+    stdout: &mut impl Write,
+    v2: bool,
+    replay: bool,
+) -> bool {
+    match method {
+        "session/resume"
+            if env::var("AURIGA_MOCK_UNSUPPORTED_RESUME").as_deref() == Ok("1")
+                || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1") =>
+        {
+            handle_mock_session_resume(msg, id, active_session, stdout);
+            false
+        }
+        "session/load"
+            if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1")
+                || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
+                || env::var_os("AURIGA_MOCK_LOAD_UPDATE_COUNT").is_some() =>
+        {
+            handle_mock_session_load(msg, id, active_session, stdout);
+            false
+        }
+        _ => mock_restore(stdout, method, msg, active_session, v2, replay),
+    }
+}
+
 fn run_mock_acp_stdio(pi_compat_mode: bool) {
+    record_mock_pid_log();
     let line_rx = mock_stdin();
 
     let mut stdout = std::io::stdout();
@@ -379,8 +417,15 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
                 );
             }
             "session/resume" | "session/load" => {
-                restored_child_pending =
-                    mock_restore(&mut stdout, method, &msg, &mut active_session, v2, replay);
+                restored_child_pending = dispatch_mock_session_restore(
+                    method,
+                    &msg,
+                    id,
+                    &mut active_session,
+                    &mut stdout,
+                    v2,
+                    replay,
+                );
             }
             "session/close" if v2 => {
                 mock_result(&mut stdout, id, &serde_json::json!({}));
@@ -391,35 +436,102 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
                 mock_cancel_autonomous(&mut stdout, &line_rx, &active_session);
                 autonomous_active = false;
             }
+            "session/list" => handle_mock_session_list(&msg, id, &mut stdout),
+            "session/delete" => handle_mock_session_delete(&msg, id, &mut stdout),
             "session/prompt" => {
-                record_counter_event("session_prompt");
-                let text = mock_prompt_text(&msg);
-                let sid = msg["params"]["sessionId"]
-                    .as_str()
-                    .unwrap_or(&active_session);
-                assert_eq!(sid, active_session);
-                if std::mem::take(&mut restored_child_pending) {
-                    mock_expect_adjacent_child_reply(&mut stdout, &line_rx, sid);
-                }
-                if text == "delegated-child-activity"
-                    && mock_finish_adjacent_child(&mut stdout, &line_rx, sid, id, v2)
-                {
-                    continue;
-                }
-                if v2 {
-                    prompt_seq += 1;
-                    let message_id = format!("user-{prompt_seq}");
-                    if !handle_v2_prompt(sid, &message_id, text, id, &line_rx, &mut stdout) {
-                        return;
-                    }
-                    mock_after_v2_prompt(&mut stdout, &line_rx, sid, text, &mut autonomous_active);
-                } else {
-                    handle_mock_prompt(sid, text, id, &line_rx, &mut stdout);
+                if !dispatch_mock_session_prompt(
+                    &msg,
+                    id,
+                    &active_session,
+                    &line_rx,
+                    &mut stdout,
+                    v2,
+                    &mut prompt_seq,
+                    &mut autonomous_active,
+                    &mut restored_child_pending,
+                ) {
+                    return;
                 }
             }
             _ => mock_unknown_rpc(&mut stdout, id, method),
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_mock_session_prompt(
+    msg: &Value,
+    id: Option<&Value>,
+    active_session: &str,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+    v2: bool,
+    prompt_seq: &mut u64,
+    autonomous_active: &mut bool,
+    restored_child_pending: &mut bool,
+) -> bool {
+    record_counter_event("session_prompt");
+    let text = mock_prompt_text(msg);
+    let sid = msg["params"]["sessionId"]
+        .as_str()
+        .unwrap_or(active_session);
+    assert_eq!(sid, active_session);
+    if std::mem::take(restored_child_pending) {
+        mock_expect_adjacent_child_reply(stdout, line_rx, sid);
+    }
+    if text == "delegated-child-activity"
+        && mock_finish_adjacent_child(stdout, line_rx, sid, id, v2)
+    {
+        return true;
+    }
+    if v2 {
+        *prompt_seq += 1;
+        let message_id = format!("user-{}", *prompt_seq);
+        if !handle_v2_prompt(sid, &message_id, text, id, line_rx, stdout) {
+            return false;
+        }
+        mock_after_v2_prompt(stdout, line_rx, sid, text, autonomous_active);
+    } else {
+        handle_mock_prompt(sid, text, id, line_rx, stdout);
+    }
+    true
+}
+
+fn handle_mock_session_resume(
+    msg: &Value,
+    id: Option<&Value>,
+    active_session: &mut String,
+    stdout: &mut impl Write,
+) {
+    if env::var("AURIGA_MOCK_UNSUPPORTED_RESUME").as_deref() == Ok("1")
+        || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
+    {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found: session/resume" }
+            }),
+        );
+        return;
+    }
+    record_counter_event("session_resume");
+    let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
+    req_sid.clone_into(active_session);
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
+    {
+        let _ = writeln!(f, "resume:{req_sid}");
+    }
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "sessionId": active_session }
+        }),
+    );
 }
 
 fn mock_unknown_rpc(stdout: &mut impl Write, id: Option<&Value>, method: &str) {
@@ -1109,6 +1221,159 @@ fn v2_cancelled_reply(id: &Value) -> Value {
     serde_json::json!({
         "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } }
     })
+}
+
+fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl Write) {
+    if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1") {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found: session/list" }
+            }),
+        );
+        return;
+    }
+    record_counter_event("session_list");
+    let cwd = msg["params"]["cwd"].as_str().unwrap_or("");
+    let cursor = msg["params"]["cursor"].as_str();
+    let (sessions, next_cursor) = match cursor {
+        None => (
+            vec![
+                serde_json::json!({
+                    "sessionId": "ext-nat-1",
+                    "cwd": cwd,
+                    "title": "External One",
+                    "updatedAt": "2026-12-03T10:00:00Z"
+                }),
+                serde_json::json!({
+                    "sessionId": "ext-nat-2",
+                    "cwd": cwd,
+                    "title": "External Two",
+                    "updatedAt": "2026-12-03T10:05:00Z"
+                }),
+            ],
+            Value::String("ext-page-2".to_owned()),
+        ),
+        Some("ext-page-2") => (
+            vec![serde_json::json!({
+                "sessionId": "ext-nat-3",
+                "cwd": cwd,
+                "title": "External Three",
+                "updatedAt": "2026-12-03T10:10:00Z"
+            })],
+            Value::Null,
+        ),
+        Some(_) => (Vec::new(), Value::Null),
+    };
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "sessions": sessions,
+                "nextCursor": next_cursor
+            }
+        }),
+    );
+}
+
+fn handle_mock_session_load(
+    msg: &Value,
+    id: Option<&Value>,
+    active_session: &mut String,
+    stdout: &mut impl Write,
+) {
+    if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1")
+        || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
+    {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found: session/load" }
+            }),
+        );
+        return;
+    }
+    record_counter_event("session_load");
+    let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
+    req_sid.clone_into(active_session);
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
+    {
+        let _ = writeln!(f, "load:{req_sid}");
+    }
+    let update_count: usize = env::var("AURIGA_MOCK_LOAD_UPDATE_COUNT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
+    for idx in 0..update_count {
+        let update_kind = if idx == 0 {
+            "user_message_chunk"
+        } else {
+            "agent_message_chunk"
+        };
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": active_session,
+                    "update": {
+                        "sessionUpdate": update_kind,
+                        "itemKey": format!("hist_{idx}"),
+                        "isComplete": true,
+                        "content": {
+                            "type": "text",
+                            "text": format!("hist-msg-{idx}")
+                        }
+                    }
+                }
+            }),
+        );
+    }
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "sessionId": active_session }
+        }),
+    );
+}
+
+fn handle_mock_session_delete(msg: &Value, id: Option<&Value>, stdout: &mut impl Write) {
+    if env::var("AURIGA_MOCK_UNSUPPORTED_DELETE").as_deref() == Ok("1") {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found: session/delete" }
+            }),
+        );
+        return;
+    }
+    record_counter_event("session_delete");
+    let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_DELETE_LOG")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
+    {
+        let _ = writeln!(f, "delete:{req_sid}");
+    }
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "deleted": true }
+        }),
+    );
 }
 
 fn handle_mock_prompt(

@@ -1053,6 +1053,16 @@ async fn run_cursor_subscription_task(
                         let _ = sub_done_tx.try_send(subscription_id);
                         return;
                     }
+                    Some(SessionStreamEvent::Deleted) => {
+                        // 立即放弃未下发合帧并随函数退出释放 coalescer，仅推送 SessionDeleted 终止该订阅。
+                        meta_by_anchor.clear();
+                        let _ = tx_frames.send(ServerFrame::SubscriptionClosed {
+                            subscription_id: subscription_id.clone(),
+                            reason: SubscriptionCloseReason::SessionDeleted,
+                        }).await;
+                        let _ = sub_done_tx.try_send(subscription_id);
+                        return;
+                    }
                     None => {
                         stream_closed = true;
                     }
