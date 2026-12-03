@@ -174,3 +174,19 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-secret-tok-99887766$''']
 paths = ['''^crates/host/tests/headless_session_loop\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；DAEM-008 日志与审计零泄漏回归测试使用的占位字符串，2026-12-03 修复者核对，来源 956a7f0da8e5；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_E2E_SECRET_778899$''']
+paths = ['''^crates/host/tests/m2_collab_approvals\.rs$''', '''^openspec/changes/m2-collab-idempotency-approvals/tests\.md$''', '''^openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；APPR-003 审批最小审计与日志零泄漏回归测试使用的占位字符串，2026-12-03 修复者核对，来源 956a7f0da8e5；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_APPR_PROMPT_SECRET_991122$''']
+paths = ['''^crates/control-plane/src/m2_tests\.rs$''', '''^openspec/changes/m2-collab-idempotency-approvals/tests\.md$''', '''^openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests\.md$''', '''^testing/suites/permission-approvals/tests\.md$''']
