@@ -8,8 +8,9 @@
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{AccessScope, ClientKind, HelloFrame};
@@ -102,21 +103,24 @@ impl From<StagedBlobInfo> for StagedBlobPayload {
 }
 
 /// 在已核验的旁路连接上处理单次 `Blob` 暂存请求。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_blob_ingress_accept_thread(
     endpoint: &LocalOwnerEndpoint,
     process_registry: &Arc<ManagedProcessRegistry>,
     app: &Arc<ControlPlaneApp>,
     stop_flag: &Arc<AtomicBool>,
+    conn_threads: &Arc<Mutex<Vec<JoinHandle<()>>>>,
     rt_handle: Handle,
-) -> Result<std::thread::JoinHandle<()>, String> {
+) -> Result<JoinHandle<()>, String> {
     let listener = LocalOwnerListener::bind(endpoint.clone(), Arc::clone(process_registry))
         .map_err(|err| format!("绑定 LocalBlobIngressEndpoint 失败：{err}"))?;
     let app = Arc::clone(app);
     let stop_flag = Arc::clone(stop_flag);
+    let conn_threads = Arc::clone(conn_threads);
     std::thread::Builder::new()
         .name("auriga-blob-ingress-accept".to_owned())
         .spawn(move || {
-            run_blob_ingress_accept_loop(listener, &app, &stop_flag, &rt_handle);
+            run_blob_ingress_accept_loop(listener, &app, &stop_flag, &conn_threads, &rt_handle);
         })
         .map_err(|err| format!("启动 Blob 旁路监听线程失败：{err}"))
 }
@@ -125,6 +129,7 @@ fn run_blob_ingress_accept_loop(
     mut listener: LocalOwnerListener,
     app: &Arc<ControlPlaneApp>,
     stop_flag: &Arc<AtomicBool>,
+    conn_threads: &Arc<Mutex<Vec<JoinHandle<()>>>>,
     rt_handle: &Handle,
 ) {
     while !stop_flag.load(Ordering::Acquire) {
@@ -132,9 +137,15 @@ fn run_blob_ingress_accept_loop(
             Ok(Some((stream, peer))) => {
                 let app = Arc::clone(app);
                 let rt = rt_handle.clone();
-                let _ = std::thread::Builder::new()
+                let stop = Arc::clone(stop_flag);
+                if let Ok(handle) = std::thread::Builder::new()
                     .name("auriga-blob-ingress-conn".to_owned())
-                    .spawn(move || handle_blob_ingress_connection(stream, peer, &app, &rt));
+                    .spawn(move || handle_blob_ingress_connection(stream, peer, &app, &stop, &rt))
+                    && let Ok(mut guard) = conn_threads.lock()
+                {
+                    guard.retain(|h| !h.is_finished());
+                    guard.push(handle);
+                }
             }
             Ok(None) => break,
             Err(err) => {
@@ -155,9 +166,12 @@ fn run_blob_ingress_accept_loop(
     }
 }
 
-fn read_validated_ingress_meta(stream: &mut LocalOwnerStream) -> Option<BlobIngressRequestMeta> {
+fn read_validated_ingress_meta(
+    stream: &mut LocalOwnerStream,
+    stop_flag: &AtomicBool,
+) -> Option<BlobIngressRequestMeta> {
     let mut len_buf = [0_u8; 4];
-    read_exact_with_timeout(stream, &mut len_buf, DEFAULT_INGRESS_IO_TIMEOUT).ok()?;
+    read_exact_with_timeout(stream, &mut len_buf, DEFAULT_INGRESS_IO_TIMEOUT, stop_flag).ok()?;
     let meta_len = usize::try_from(u32::from_be_bytes(len_buf)).unwrap_or(usize::MAX);
     if meta_len == 0 || meta_len > MAX_INGRESS_METADATA_BYTES {
         let _ = write_ingress_response(
@@ -172,7 +186,13 @@ fn read_validated_ingress_meta(stream: &mut LocalOwnerStream) -> Option<BlobIngr
     }
 
     let mut meta_bytes = vec![0_u8; meta_len];
-    read_exact_with_timeout(stream, &mut meta_bytes, DEFAULT_INGRESS_IO_TIMEOUT).ok()?;
+    read_exact_with_timeout(
+        stream,
+        &mut meta_bytes,
+        DEFAULT_INGRESS_IO_TIMEOUT,
+        stop_flag,
+    )
+    .ok()?;
     let Ok(meta) = serde_json::from_slice::<BlobIngressRequestMeta>(&meta_bytes) else {
         let _ = write_ingress_response(
             stream,
@@ -214,8 +234,12 @@ fn handle_blob_ingress_connection(
     mut stream: LocalOwnerStream,
     peer: LocalPeerIdentity,
     app: &Arc<ControlPlaneApp>,
+    stop_flag: &AtomicBool,
     rt_handle: &Handle,
 ) {
+    if stop_flag.load(Ordering::Acquire) {
+        return;
+    }
     // 第一步：强制通过 TrustGate 核验对端是否具备 LocalOwner 与 SessionWriteToken；
     // 未通过核验或无写令牌时在读取任意载荷前立即断开！
     let Some(peer_uid) = OsUserId::new(peer.os_user_id) else {
@@ -242,12 +266,20 @@ fn handle_blob_ingress_connection(
     };
 
     // 第二步：带超时校验并解析请求元数据及大小上限（先校验再分配）。
-    let Some(meta) = read_validated_ingress_meta(&mut stream) else {
+    let Some(meta) = read_validated_ingress_meta(&mut stream, stop_flag) else {
         return;
     };
 
     let mut body = vec![0_u8; meta.byte_len];
-    if read_exact_with_timeout(&mut stream, &mut body, DEFAULT_INGRESS_IO_TIMEOUT).is_err() {
+    if read_exact_with_timeout(
+        &mut stream,
+        &mut body,
+        DEFAULT_INGRESS_IO_TIMEOUT,
+        stop_flag,
+    )
+    .is_err()
+        || stop_flag.load(Ordering::Acquire)
+    {
         return;
     }
 
@@ -320,14 +352,15 @@ pub fn upload_ephemeral_blob_via_ingress(
         .map_err(|err| format!("刷新旁路流失败：{err}"))?;
 
     let mut hdr = [0_u8; 4];
-    read_exact_with_timeout(&mut stream, &mut hdr, timeout)
+    let never_stop = AtomicBool::new(false);
+    read_exact_with_timeout(&mut stream, &mut hdr, timeout, &never_stop)
         .map_err(|err| format!("读取旁路响应头失败：{err}"))?;
     let resp_len = usize::try_from(u32::from_be_bytes(hdr)).unwrap_or(usize::MAX);
     if resp_len == 0 || resp_len > 64 * 1024 {
         return Err(format!("旁路响应长度非法：{resp_len}"));
     }
     let mut resp_buf = vec![0_u8; resp_len];
-    read_exact_with_timeout(&mut stream, &mut resp_buf, timeout)
+    read_exact_with_timeout(&mut stream, &mut resp_buf, timeout, &never_stop)
         .map_err(|err| format!("读取旁路响应体失败：{err}"))?;
     let resp: BlobIngressResponse = serde_json::from_slice(&resp_buf)
         .map_err(|err| format!("解析旁路响应 JSON 失败：{err}"))?;
@@ -364,9 +397,16 @@ fn read_exact_with_timeout(
     stream: &mut LocalOwnerStream,
     mut buf: &mut [u8],
     timeout: Duration,
+    stop_flag: &AtomicBool,
 ) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     while !buf.is_empty() {
+        if stop_flag.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "宿主停机取消旁路读取",
+            ));
+        }
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "旁路读取超时"));

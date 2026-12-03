@@ -35,6 +35,7 @@ jobs:
         run: |
           . ./testing/ci/windows-owner.ps1
           npm run check:web
+          cargo build -p auriga-host --bin auri --locked
           npm run check:rust
   rust-unix:
     name: Rust 工作区检查（${{ matrix.os }}）

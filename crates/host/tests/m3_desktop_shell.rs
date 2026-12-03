@@ -13,10 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use auriga_contract::codec::{encode_frame_bytes, read_frame};
 use auriga_contract::{
-    CommandPayload, CommandResponse, EmptyCommandParams, SessionCreateParams, SessionPromptParams,
+    ApprovalDecideParams, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandPayload,
+    CommandResponse, EmptyCommandParams, HelloFrame, PermissionDecisionInput, ServerFrame,
+    SessionCancelParams, SessionCreateParams, SessionListParams, SessionPromptParams,
+    SubscriptionTarget, TimelineItemKind,
 };
-use auriga_control_plane::ports::blob::BlobLeasePort as _;
 use auriga_host::blob_ingress::blob_ingress_endpoint_for_data_dir;
 use auriga_host::desktop::attached_pipe::{AttachedClientConfig, AttachedOwnerClient};
 use auriga_host::desktop::blob_protocol::{
@@ -29,11 +32,12 @@ use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
+use auriga_platform::process::{ManagedProcessSpec, ProcessStdio};
 use auriga_platform::{HostPaths, open_readonly_share_delete};
 use auriga_transcript::blob_file_path;
 use serde_json::Value;
 
-use support::{TempTestDir, mock_harness_registry};
+use support::{TempTestDir, find_mock_acp_exe, live_os_process_ids, mock_harness_registry};
 
 fn build_test_paths(root: &TempTestDir) -> (HostPaths, PathBuf) {
     let data_dir = root.sub("data");
@@ -70,41 +74,33 @@ fn shutdown_daemon_and_wait(data_dir: &Path, log_dir: &Path) {
 async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect() {
     let tmp = TempTestDir::new("desk002-pipe");
     let (paths, workspace) = build_test_paths(&tmp);
+    let acp_pid_log = tmp.path.join("desk002-acp.pid");
 
-    // 1. 启动受控 HeadlessHost 并将当前测试可执行文件加入受托桌面路径白名单，校验热附着全契约。
+    // 1. 启动受控 HeadlessHost 并将当前测试可执行文件加入受托桌面路径白名单，校验热附着全契约与重启连续性。
     let self_exe = std::env::current_exe().expect("current test exe");
+    let mut env_overrides = BTreeMap::new();
+    env_overrides.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        acp_pid_log.display().to_string(),
+    );
     let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
-    cfg.harness_registry = mock_harness_registry(BTreeMap::new());
+    cfg.harness_registry = mock_harness_registry(env_overrides);
     cfg.trusted_desktop_executables = Some(vec![
         canonicalize_workspace_path(&self_exe).unwrap_or(self_exe),
     ]);
 
     let host = HeadlessHost::start(cfg).expect("start host");
-
-    let disconnected = Arc::new(AtomicBool::new(false));
-    let disconnect_reason = Arc::new(Mutex::new(None::<String>));
-    let disc_flag = Arc::clone(&disconnected);
-    let disc_msg = Arc::clone(&disconnect_reason);
-
     let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
-    let client = AttachedOwnerClient::connect_or_spawn(
-        &attach_cfg,
-        Some(Arc::new(move |reason| {
-            disc_flag.store(true, Ordering::Release);
-            if let Ok(mut g) = disc_msg.lock() {
-                *g = Some(reason);
-            }
-        })),
-    )
-    .expect("热附着必须成功授予 LocalOwner");
+    let client_1 = AttachedOwnerClient::connect_or_spawn(&attach_cfg, None)
+        .expect("第一轮热附着必须成功授予 LocalOwner");
 
-    let boot = client.bootstrap_state();
+    let boot = client_1.bootstrap_state();
     assert!(boot.connected);
     assert_eq!(boot.backing, "attached_owner_pipe");
     assert_eq!(boot.granted_scope, "local_owner");
 
     // HostStatus 指令往返。
-    let status = client
+    let status = client_1
         .send_command(
             CommandPayload::HostStatus(EmptyCommandParams {}),
             Duration::from_secs(5),
@@ -113,14 +109,15 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     assert!(matches!(status, CommandResponse::HostStatus(_)));
 
     // 初始关窗守卫为空闲。
-    let idle_guard = client
+    let idle_guard = client_1
         .query_close_guard(Duration::from_secs(5))
         .expect("idle close guard");
     assert!(!idle_guard.should_warn);
     assert_eq!(idle_guard.active_runs, 0);
+    assert_eq!(idle_guard.pending_approvals, 0);
 
-    // 创建一个运行中任务（[SLOW_CANCEL]），校验 query_close_guard 返回 active_runs >= 1 && should_warn。
-    let created = client
+    // 1.1 创建长运行 [SLOW_CANCEL] 会话，订阅 CursorStream 并校验活跃 ACP PID 与代际。
+    let created = client_1
         .send_command(
             CommandPayload::SessionCreate(SessionCreateParams {
                 workspace_path: workspace.display().to_string(),
@@ -130,14 +127,23 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
             Duration::from_secs(5),
         )
         .expect("SessionCreate");
-    let session_id = match created {
-        CommandResponse::SessionCreate(res) => res.session_id,
+    let (session_id, generation_1) = match created {
+        CommandResponse::SessionCreate(res) => (res.session_id, res.generation),
         other => panic!("unexpected create response: {other:?}"),
     };
-    let _prompt = client
+    client_1
+        .send_frame(ClientFrame::Subscribe {
+            subscription_id: "desk2-sub-1".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: session_id.clone(),
+                resume_cursor: None,
+            },
+        })
+        .expect("subscribe run1");
+    let _prompt = client_1
         .send_command(
             CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id,
+                session_id: session_id.clone(),
                 text: "[SLOW_CANCEL] guard active check".to_owned(),
                 attachment_blob_ids: Vec::new(),
             }),
@@ -145,24 +151,237 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         )
         .expect("SessionPrompt accepted");
 
-    let active_deadline = Instant::now() + Duration::from_secs(3);
+    let acp_pid: u32 = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(txt) = fs::read_to_string(&acp_pid_log)
+                && let Some(first) = txt.lines().next()
+                && let Ok(pid) = first.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "等待受管 mock ACP 写出 PID 超时");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    };
+    assert!(host.process_registry().is_pid_managed(acp_pid));
+
+    // 等待收到首条活跃 Run 流式增量与 query_close_guard 活跃计数。
+    let active_deadline = Instant::now() + Duration::from_secs(4);
+    let mut saw_started_work = false;
     loop {
-        let guard = client
+        for frame in client_1.drain_inbound_frames() {
+            if let ServerFrame::StreamDelta { frame, .. } = frame
+                && frame
+                    .delta
+                    .text_delta
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("started-work")
+            {
+                saw_started_work = true;
+            }
+        }
+        let guard = client_1
             .query_close_guard(Duration::from_secs(3))
             .expect("active close guard");
-        if guard.active_runs >= 1 && guard.should_warn {
+        if saw_started_work && guard.active_runs >= 1 && guard.should_warn {
             break;
         }
         assert!(
             Instant::now() < active_deadline,
-            "运行中任务期间 query_close_guard 应触发提醒: {guard:?}"
+            "运行中任务期间应收到 started-work 增量且 query_close_guard 触发提醒 (saw={saw_started_work}, guard={guard:?})"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // 校验通过 LocalBlobIngressEndpoint 暂存大附件并经 BlobLeasePort 归属 local:owner。
+    // 1.2 仅关闭第一轮桌面客户端（绝不发送 HostShutdown），校验后台活跃 ACP PID 与 generation 零中断、零重启。
+    client_1.close_client();
+    drop(client_1);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let pid_lines_mid: Vec<String> = fs::read_to_string(&acp_pid_log)
+        .expect("read pid log mid")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        pid_lines_mid.len(),
+        1,
+        "桌面退出期间绝不能重新拉起 ACP 适配器: {pid_lines_mid:?}"
+    );
+    let live_mid = live_os_process_ids().expect("live pids mid");
+    assert!(
+        live_mid.contains(&acp_pid),
+        "桌面退出后受管 ACP 进程 PID={acp_pid} 必须继续存活"
+    );
+
+    // 1.3 重启第二轮桌面端热附着同一数据目录，校验同 generation / 同 ACP PID 并续接观测直到完结。
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let disconnect_reason = Arc::new(Mutex::new(None::<String>));
+    let disc_flag = Arc::clone(&disconnected);
+    let disc_msg = Arc::clone(&disconnect_reason);
+    let client_2 = AttachedOwnerClient::connect_or_spawn(
+        &attach_cfg,
+        Some(Arc::new(move |reason| {
+            disc_flag.store(true, Ordering::Release);
+            if let Ok(mut g) = disc_msg.lock() {
+                *g = Some(reason);
+            }
+        })),
+    )
+    .expect("第二轮热附着必须成功授予 LocalOwner");
+
+    let list_after_reattach = client_2
+        .send_command(
+            CommandPayload::SessionList(SessionListParams {
+                include_archived: false,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("SessionList on client_2");
+    let CommandResponse::SessionList(list_after_reattach) = list_after_reattach else {
+        panic!("unexpected SessionList response");
+    };
+    let resumed_summary = list_after_reattach
+        .sessions
+        .iter()
+        .find(|s| s.session_id == session_id)
+        .expect("session must still exist");
+    assert_eq!(resumed_summary.generation, generation_1);
+    assert!(
+        resumed_summary.is_running,
+        "热附着后活跃 Run 仍应处于运行中"
+    );
+
+    client_2
+        .send_frame(ClientFrame::Subscribe {
+            subscription_id: "desk2-sub-2".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: session_id.clone(),
+                resume_cursor: None,
+            },
+        })
+        .expect("resubscribe CursorStream on client_2");
+
+    // 确认重新订阅回放到活跃流式片段后再发 SessionCancel 收敛。
+    let replay_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if client_2.drain_inbound_frames().iter().any(|f| {
+            matches!(f, ServerFrame::StreamDelta { frame, .. } if frame.delta.text_delta.as_deref().unwrap_or_default().contains("started-work"))
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < replay_deadline,
+            "重启重连后未观测到活跃会话流回放"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client_2
+        .send_command(
+            CommandPayload::SessionCancel(SessionCancelParams {
+                session_id: session_id.clone(),
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("SessionCancel via client_2");
+
+    let idle_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let g = client_2
+            .query_close_guard(Duration::from_secs(3))
+            .expect("query idle after cancel");
+        if g.active_runs == 0 && !g.should_warn {
+            break;
+        }
+        assert!(
+            Instant::now() < idle_deadline,
+            "取消完成后关窗守卫应归零: {g:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 1.4 触发交互权限审批（[PERM_ASK]），校验 pending_approvals >= 1 提醒，批复后完结再归零。
+    client_2
+        .send_command(
+            CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: session_id.clone(),
+                text: "[PERM_ASK] approval-guard".to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("SessionPrompt [PERM_ASK]");
+
+    let perm_deadline = Instant::now() + Duration::from_secs(5);
+    let mut approval_id_found: Option<String> = None;
+    loop {
+        for f in client_2.drain_inbound_frames() {
+            if let ServerFrame::StreamDelta { frame, .. } = f
+                && frame.delta.kind == TimelineItemKind::ApprovalCard
+                && let Some(stripped) = frame.delta.item_key.strip_prefix("approval:")
+            {
+                approval_id_found = Some(stripped.to_owned());
+            }
+        }
+        let g = client_2
+            .query_close_guard(Duration::from_secs(3))
+            .expect("query pending approval guard");
+        if g.pending_approvals >= 1 && g.should_warn && approval_id_found.is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < perm_deadline,
+            "待决权限审批期间 query_close_guard 应报 pending_approvals >= 1: {g:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let approval_id = approval_id_found.expect("approval_id");
+    client_2
+        .send_command(
+            CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: session_id.clone(),
+                approval_id,
+                decision: PermissionDecisionInput::Selected {
+                    option_id: "allow_once".to_owned(),
+                },
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("ApprovalDecide ok");
+
+    let settled_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let g = client_2
+            .query_close_guard(Duration::from_secs(3))
+            .expect("query close guard after approval settled");
+        if g.active_runs == 0 && g.pending_approvals == 0 && !g.should_warn {
+            break;
+        }
+        assert!(
+            Instant::now() < settled_deadline,
+            "审批与回合完结后关窗守卫必须彻底归零: {g:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let pid_lines_end: Vec<String> = fs::read_to_string(&acp_pid_log)
+        .expect("read pid log end")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        pid_lines_end.len(),
+        1,
+        "全过程同一会话绝不重新拉起 ACP 子进程: {pid_lines_end:?}"
+    );
+
+    // 1.5 校验通过 LocalBlobIngressEndpoint 暂存大附件并经 BlobLeaseRelease 协议指令释放删盘与拒用。
     let big_payload = vec![0x42_u8; 512 * 1024];
-    let staged = client
+    let staged = client_2
         .stage_ephemeral_blob(
             "desk002-blob-000001",
             "application/octet-stream",
@@ -173,15 +392,35 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         .expect("stage_ephemeral_blob via ingress");
     assert_eq!(staged.owner_client_id, "local:owner");
     assert_eq!(staged.byte_len, big_payload.len() as u64);
+    let staged_disk_path =
+        blob_file_path(&host.paths().blobs_dir, "desk002-blob-000001").expect("blob path");
+    assert!(staged_disk_path.is_file());
+
+    let release_res = client_2
+        .send_command(
+            CommandPayload::BlobLeaseRelease(BlobLeaseReleaseParams {
+                blob_id: "desk002-blob-000001".to_owned(),
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("BlobLeaseRelease via client_2");
+    assert!(matches!(release_res, CommandResponse::BlobLeaseRelease(_)));
     assert!(
-        blob_file_path(&host.paths().blobs_dir, "desk002-blob-000001")
-            .expect("blob path")
-            .is_file()
+        !staged_disk_path.exists(),
+        "BlobLeaseRelease 后磁盘分片文件必须被彻底清除: {}",
+        staged_disk_path.display()
+    );
+    let ref_after_release = client_2.send_command(
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id,
+            text: "attach released blob".to_owned(),
+            attachment_blob_ids: vec!["desk002-blob-000001".to_owned()],
+        }),
+        Duration::from_secs(5),
     );
     assert!(
-        host.blob_lease_adapter()
-            .release_ephemeral("desk002-blob-000001", "local:owner")
-            .is_ok()
+        ref_after_release.is_err(),
+        "已释放临时 Blob 被再次引用提交必须被拒绝"
     );
 
     // 停机宿主并确认触发断线回调与断开提示（绝不静默假装正常）。
@@ -194,8 +433,8 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         );
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    assert!(client.disconnect_notice().is_some());
-    drop(client);
+    assert!(client_2.disconnect_notice().is_some());
+    drop(client_2);
 
     // 2. 独占锁存在但通道不可达时，绝不私自删除或覆写 host.lock。
     let tmp_lock = TempTestDir::new("desk002-lock-safety");
@@ -220,7 +459,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     );
     drop(held_lock);
 
-    // 3. 真实跨进程 auri-desktop --smoke-exit-after-ready 冷启动自动拉起 auri daemon + 关窗不杀 + 热附着。
+    // 3. 真实跨进程 auri-desktop --smoke-exit-after-ready 冷启动自动拉起 auri daemon + 关窗不杀 + 热附着 + 强杀失联 EOF。
     let debug_desktop = PathBuf::from(env!("CARGO_BIN_EXE_auri-desktop"));
     let debug_auri = PathBuf::from(env!("CARGO_BIN_EXE_auri"));
     assert_eq!(
@@ -250,12 +489,22 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         String::from_utf8_lossy(&cold_out.stderr)
     );
 
-    // 确认关闭桌面窗口后，后台 auri daemon 仍保持运行（不随窗口退出而死）。
+    // 确认关闭桌面窗口后，后台 auri daemon 仍保持运行并响应 status。
     let smoke_endpoint = LocalOwnerEndpoint::for_data_dir(&smoke_data).expect("smoke endpoint");
     assert!(
         LocalOwnerStream::try_connect(&smoke_endpoint).is_ok(),
         "桌面壳关窗退出后，后台守护进程应继续存活"
     );
+    let status_before_hot = Command::new(&debug_auri)
+        .args([
+            "status",
+            "--json",
+            "--data-dir",
+            &smoke_data.display().to_string(),
+        ])
+        .output()
+        .expect("auri status before hot attach");
+    assert!(status_before_hot.status.success());
 
     let hot_out = Command::new(&debug_desktop)
         .args([
@@ -273,8 +522,58 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         hot_out.status,
         String::from_utf8_lossy(&hot_out.stderr)
     );
-
     shutdown_daemon_and_wait(&smoke_data, &smoke_logs);
+
+    // 3.3 后台真实 auri daemon 被 OS 强杀时，对端通道立即观测到 EOF 断连且绝不删改 host.lock。
+    let tmp_kill = TempTestDir::new("desk002-daemon-kill");
+    let kill_data = tmp_kill.sub("data");
+    let kill_logs = tmp_kill.sub("logs");
+    let mut daemon_child = Command::new(&debug_auri)
+        .args([
+            "daemon",
+            "start",
+            "--foreground",
+            "--data-dir",
+            &kill_data.display().to_string(),
+            "--log-dir",
+            &kill_logs.display().to_string(),
+        ])
+        .spawn()
+        .expect("spawn foreground auri daemon for kill test");
+    let kill_ep = LocalOwnerEndpoint::for_data_dir(&kill_data).expect("kill endpoint");
+    let mut watch_stream = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(s) = LocalOwnerStream::try_connect(&kill_ep) {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "等待测试守护进程就绪超时");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let hello_bytes = encode_frame_bytes(&ClientFrame::Hello {
+        hello: HelloFrame::current(ClientKind::LocalAdminCli),
+        device_assertion: None,
+    })
+    .expect("encode hello");
+    watch_stream.write_all(&hello_bytes).expect("write hello");
+    watch_stream.flush().expect("flush hello");
+    let welcome = read_frame::<_, ServerFrame>(&mut watch_stream).expect("read welcome");
+    assert!(matches!(welcome, ServerFrame::Welcome { .. }));
+
+    daemon_child.kill().expect("OS kill background daemon");
+    let _ = daemon_child.wait();
+
+    // 强杀后读取通道必须明确报 EOF / 断开错误，同时 host.lock 依然存在不被私自删除。
+    let eof_res = read_frame::<_, ServerFrame>(&mut watch_stream);
+    assert!(
+        eof_res.is_err(),
+        "强杀后台守护后连接读取必须返回 EOF 断连错误"
+    );
+    assert!(
+        kill_data.join("host.lock").exists(),
+        "后台守护意外强杀后客户端不得私自删除 host.lock"
+    );
 }
 
 fn median_ms(samples: &mut [f64]) -> f64 {
@@ -478,11 +777,18 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
         Some("../../clients/apps/desktop-workbench/dist/web")
     );
 
-    // 2. 真实加载并校验 crates/host/capabilities/main.json 最小权限白名单。
+    // 2. 真实加载并校验 crates/host/capabilities/main.json 与 Cargo.toml 最小权限/无宽泛插件白名单。
     let caps_raw = fs::read_to_string(manifest_dir.join("capabilities").join("main.json"))
         .expect("read capabilities/main.json");
     validate_capabilities_json(&caps_raw)
         .expect("生产 capabilities/main.json 必须通过最小权限检验");
+    let host_cargo_raw =
+        fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read crates/host/Cargo.toml");
+    assert!(
+        !host_cargo_raw.contains("tauri-plugin-shell")
+            && !host_cargo_raw.contains("tauri-plugin-fs"),
+        "auriga-host 严禁引入宽泛 Shell 或全盘文件系统 Tauri 插件"
+    );
 
     // 3. 验证反例均被守卫拒绝。
     assert!(validate_csp_policy("default-src 'self'; script-src 'self' 'unsafe-inline'").is_err());
@@ -594,6 +900,16 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
             resp.headers
                 .iter()
                 .any(|(k, v)| *k == "Cache-Control" && v == "no-store")
+        );
+        assert!(
+            resp.headers
+                .iter()
+                .any(|(k, v)| *k == "Access-Control-Allow-Origin" && v == MAIN_ORIGIN)
+        );
+        assert!(
+            resp.headers
+                .iter()
+                .any(|(k, v)| *k == "Vary" && v == "Origin")
         );
     }
 
@@ -751,6 +1067,11 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
     .expect("Range 206");
     assert_eq!(r206.status, 206);
     assert_eq!(r206.body, b"\x89PNG\r\n\x1a\n");
+    assert!(
+        r206.headers.iter().any(|(k, v)| {
+            *k == "Content-Range" && *v == format!("bytes 0-7/{}", png_bytes.len())
+        })
+    );
 
     let r416 = handle_blob_request(
         &blobs_dir,
@@ -763,6 +1084,11 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
     )
     .expect("Range 416");
     assert_eq!(r416.status, 416);
+    assert!(
+        r416.headers.iter().any(|(k, v)| {
+            *k == "Content-Range" && *v == format!("bytes */{}", png_bytes.len())
+        })
+    );
 
     let oversize_bytes = vec![0xAA_u8; usize::try_from(MAX_BLOB_RESPONSE_BYTES).unwrap() + 64];
     write_sample("oversize-00000001", &oversize_bytes);
@@ -849,5 +1175,98 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
         assert_eq!(resp["ok"].as_bool(), Some(false));
     }
 
+    // 6.3 非受托可执行文件连接 LocalBlobIngressEndpoint 必须在读取正文前直接断开拒绝。
+    let mock_exe = find_mock_acp_exe();
+    let untrusted_name = if cfg!(windows) {
+        "untrusted-blob-probe.exe"
+    } else {
+        "untrusted-blob-probe"
+    };
+    let untrusted_exe = tmp_ing.path.join(untrusted_name);
+    fs::copy(&mock_exe, &untrusted_exe).expect("copy untrusted probe");
+    let untrusted_out = Command::new(&untrusted_exe)
+        .arg("--role=ipc-workbench-probe")
+        .env("AURIGA_PROBE_DATA_DIR", &ing_paths.data_dir)
+        .env("AURIGA_PROBE_MODE", "blob_ingress_spoof")
+        .output()
+        .expect("run untrusted blob probe");
+    assert!(
+        !untrusted_out.status.success(),
+        "未受托进程连接 LocalBlobIngressEndpoint 必须被 TrustGate 拒绝断开"
+    );
+
+    // 6.4 受管子进程树连接 LocalBlobIngressEndpoint 同样被 LocalOwnerListener 物理拒绝。
+    let mut managed_ing = ManagedProcessSpec::new(&mock_exe);
+    managed_ing.args.push("--role=ipc-workbench-probe".into());
+    managed_ing.stdout = ProcessStdio::Piped;
+    managed_ing.stderr = ProcessStdio::Piped;
+    managed_ing.env_overrides.insert(
+        "AURIGA_PROBE_DATA_DIR".to_owned(),
+        ing_paths.data_dir.display().to_string(),
+    );
+    managed_ing.env_overrides.insert(
+        "AURIGA_PROBE_MODE".to_owned(),
+        "blob_ingress_spoof".to_owned(),
+    );
+    let mut spawned_ing = host
+        .process_registry()
+        .spawn_captured(&managed_ing)
+        .expect("spawn managed blob probe");
+    let exit_ing = spawned_ing
+        .group
+        .wait_timeout(Duration::from_secs(5))
+        .expect("wait managed blob probe")
+        .expect("managed blob probe must exit");
+    assert_ne!(exit_ing, 0, "受管子进程连 Blob 旁路必须被拒绝");
+
+    // 6.5 慢速半开连接触发 5s 读超时被服务端断开。
+    {
+        let mut slow_s = LocalOwnerStream::connect(&ingress_ep).expect("connect slow ingress");
+        // 仅发送 4 字节长度头不发送后续元数据，等待服务端 5s 超时断开。
+        slow_s
+            .write_all(&64_u32.to_be_bytes())
+            .expect("write partial hdr");
+        slow_s.flush().expect("flush partial hdr");
+        let slow_deadline = Instant::now() + Duration::from_secs(8);
+        let mut probe_buf = [0_u8; 1];
+        loop {
+            assert!(
+                Instant::now() < slow_deadline,
+                "慢速半开旁路连接未在读超时后断开"
+            );
+            match slow_s.read_with_timeout(&mut probe_buf, Duration::from_millis(250)) {
+                Ok(Some(0)) | Err(_) => break,
+                Ok(Some(_) | None) => {}
+            }
+        }
+    }
+
+    // 6.6 另一半开旁路连接在宿主五步停机时应立即被取消（远小于 5s 超时），且停机后旁路监听彻底退出并清理 UDS。
+    let mut active_half_open =
+        LocalOwnerStream::connect(&ingress_ep).expect("connect half-open before shutdown");
+    active_half_open
+        .write_all(&64_u32.to_be_bytes())
+        .expect("write half-open hdr");
+    active_half_open.flush().expect("flush half-open hdr");
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let shutdown_t0 = Instant::now();
     host.shutdown().await;
+    let shutdown_elapsed = shutdown_t0.elapsed();
+    assert!(
+        shutdown_elapsed < Duration::from_secs(2),
+        "宿主停机必须立即中断半开旁路连接线程而非阻塞等待 5s 超时，实测 {shutdown_elapsed:?}"
+    );
+    drop(active_half_open);
+    assert!(
+        LocalOwnerStream::try_connect(&ingress_ep).is_err(),
+        "宿主停机后 LocalBlobIngressEndpoint 必须关闭"
+    );
+    #[cfg(unix)]
+    if let Some(sock_path) = ingress_ep.unix_socket_path() {
+        assert!(
+            !sock_path.exists(),
+            "Unix 短路径旁路 UDS 文件必须在停机后清理"
+        );
+    }
 }

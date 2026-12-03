@@ -71,6 +71,31 @@ test.describe("DESK-006: SolidJS 桌面壳五道样式防线与双内核回归",
     expect(winMetrics.safeRight).toBe("138px");
     expect(winMetrics.paddingRight).toBeGreaterThanOrEqual(154);
 
+    await trigger.click();
+    await page.getByRole("option", { name: "Linux" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-platform", "tauri-linux");
+
+    const linuxMetrics = await page.evaluate(() => {
+      const rootStyle = getComputedStyle(document.documentElement);
+      const topbar = document.querySelector('[data-testid="topbar"]');
+      if (!topbar) throw new Error("missing topbar");
+      const topbarStyle = getComputedStyle(topbar);
+      return {
+        safeTop: rootStyle.getPropertyValue("--safe-top").trim(),
+        safeRight: rootStyle.getPropertyValue("--safe-right").trim(),
+        safeBottom: rootStyle.getPropertyValue("--safe-bottom").trim(),
+        safeLeft: rootStyle.getPropertyValue("--safe-left").trim(),
+        paddingLeft: Number.parseFloat(topbarStyle.paddingLeft),
+        paddingRight: Number.parseFloat(topbarStyle.paddingRight),
+      };
+    });
+    expect(linuxMetrics.safeTop).toBe("0px");
+    expect(linuxMetrics.safeRight).toBe("0px");
+    expect(linuxMetrics.safeBottom).toBe("0px");
+    expect(linuxMetrics.safeLeft).toBe("0px");
+    expect(linuxMetrics.paddingLeft).toBeLessThan(30);
+    expect(linuxMetrics.paddingRight).toBeLessThan(30);
+
     // c) 向 .scroll-region 注入超宽不可换行长字符串，验证窄视口下根节点与外壳容器零溢出。
     await page.getByTestId("inject-wide-btn").click();
     await page.getByTestId("inject-wide-btn").click();

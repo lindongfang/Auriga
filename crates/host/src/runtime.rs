@@ -161,6 +161,7 @@ pub struct HeadlessHost {
     registry: Arc<ConnectionRegistry>,
     shutdown_token: CancellationToken,
     stop_flag: Arc<AtomicBool>,
+    env_cancel_flag: Arc<AtomicBool>,
     dir_lock: Mutex<Option<DirectoryLock>>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
     blob_ingress_thread: Mutex<Option<JoinHandle<()>>>,
@@ -200,10 +201,11 @@ impl HeadlessHost {
         let trust = init_trust_gate(verifier, trusted_desktop_executables)?;
         let process_registry = ManagedProcessRegistry::new();
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let env_cancel_flag = Arc::new(AtomicBool::new(false));
         let login_env_provider = config.login_env_provider.unwrap_or_else(|| {
             Arc::new(LoginEnvProvider::managed(
                 Arc::clone(&process_registry),
-                Arc::clone(&stop_flag),
+                Arc::clone(&env_cancel_flag),
                 Duration::from_secs(3),
             ))
         });
@@ -226,37 +228,34 @@ impl HeadlessHost {
             Arc::clone(&trust),
             Arc::clone(&login_env_provider),
             (
-                persist.recovery_adapter,
-                persist.snapshot_read_adapter,
-                persist.snapshot_write_adapter.clone(),
+                Arc::clone(&persist.recovery_adapter),
+                Arc::clone(&persist.snapshot_read_adapter),
+                Arc::clone(&persist.snapshot_write_adapter),
             ),
             (
                 Arc::clone(&harness_adapter),
                 Arc::clone(&persist.blob_lease_adapter),
             ),
         );
-        let app = assembled.app;
-        let registry = assembled.registry;
-        let shutdown_token = assembled.shutdown_token;
-        let conn_threads = assembled.conn_threads;
-        let bg_tasks = assembled.bg_tasks;
-
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
-        let listeners = bind_local_ipc_listeners(
+        let listeners = bind_listeners_or_cleanup(
             config.bind_local_ipc,
             &endpoint,
             &blob_ingress_endpoint,
             &process_registry,
-            &app,
-            &registry,
-            &shutdown_token,
+            &assembled.app,
+            &assembled.registry,
+            &assembled.shutdown_token,
             &stop_flag,
-            &conn_threads,
+            &env_cancel_flag,
+            &assembled.conn_threads,
+            &assembled.bg_tasks,
             rt_handle,
+            persist,
         )?;
 
-        let prewarm_task = login_env_provider.spawn_prewarm(shutdown_token.child_token());
-        if let Ok(mut guard) = bg_tasks.lock() {
+        let prewarm_task = login_env_provider.spawn_prewarm(assembled.shutdown_token.child_token());
+        if let Ok(mut guard) = assembled.bg_tasks.lock() {
             guard.push(prewarm_task);
         }
 
@@ -271,22 +270,23 @@ impl HeadlessHost {
             paths: config.paths,
             endpoint,
             blob_ingress_endpoint,
-            control_store: persist.control_store,
-            transcript_store: persist.transcript_store,
-            snapshot_write_adapter: persist.snapshot_write_adapter,
-            blob_lease_adapter: persist.blob_lease_adapter,
+            control_store: listeners.control_store,
+            transcript_store: listeners.transcript_store,
+            snapshot_write_adapter: listeners.snapshot_write_adapter,
+            blob_lease_adapter: listeners.blob_lease_adapter,
             process_registry,
             harness_adapter,
             trust,
-            app,
-            registry,
-            shutdown_token,
+            app: assembled.app,
+            registry: assembled.registry,
+            shutdown_token: assembled.shutdown_token,
             stop_flag,
-            dir_lock: Mutex::new(Some(persist.dir_lock)),
+            env_cancel_flag,
+            dir_lock: Mutex::new(Some(listeners.dir_lock)),
             accept_thread: Mutex::new(listeners.accept_thread),
             blob_ingress_thread: Mutex::new(listeners.blob_ingress_thread),
-            conn_threads,
-            bg_tasks,
+            conn_threads: assembled.conn_threads,
+            bg_tasks: assembled.bg_tasks,
             shutdown_completed: AtomicBool::new(false),
         })
     }
@@ -447,6 +447,7 @@ impl HeadlessHost {
 
         // Step 1: 停止受理新连接并立即唤醒主本机监听与 Blob 上行旁路监听线程。
         self.stop_flag.store(true, Ordering::Release);
+        self.env_cancel_flag.store(true, Ordering::Release);
         LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
         LocalOwnerListener::wake_for_shutdown(&self.blob_ingress_endpoint, &self.stop_flag);
         let accept_join = self.accept_thread.lock().ok().and_then(|mut g| g.take());
@@ -520,6 +521,7 @@ impl Drop for HeadlessHost {
     fn drop(&mut self) {
         if !self.shutdown_completed.swap(true, Ordering::AcqRel) {
             self.stop_flag.store(true, Ordering::Release);
+            self.env_cancel_flag.store(true, Ordering::Release);
             LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
             LocalOwnerListener::wake_for_shutdown(&self.blob_ingress_endpoint, &self.stop_flag);
             self.shutdown_token.cancel();
@@ -740,10 +742,38 @@ fn init_host_persistence(
 struct BoundIpcListeners {
     accept_thread: Option<JoinHandle<()>>,
     blob_ingress_thread: Option<JoinHandle<()>>,
+    dir_lock: DirectoryLock,
+    control_store: Arc<SqliteControlStore>,
+    transcript_store: Option<Arc<TranscriptStore>>,
+    snapshot_write_adapter: Arc<HostSnapshotWriteAdapter>,
+    blob_lease_adapter: Arc<HostBlobLeaseAdapter>,
+}
+
+fn cleanup_failed_start(
+    stop_flag: &AtomicBool,
+    env_cancel_flag: &AtomicBool,
+    shutdown_token: &CancellationToken,
+    bg_tasks: &Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    persist: HostPersistenceState,
+) {
+    stop_flag.store(true, Ordering::Release);
+    env_cancel_flag.store(true, Ordering::Release);
+    shutdown_token.cancel();
+    if let Ok(mut guard) = bg_tasks.lock() {
+        for task in std::mem::take(&mut *guard) {
+            task.abort();
+        }
+    }
+    persist.snapshot_write_adapter.drain_and_shutdown();
+    if let Some(store) = persist.transcript_store {
+        let _ = store.shutdown();
+    }
+    let _ = persist.control_store.shutdown();
+    drop(persist.dir_lock);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bind_local_ipc_listeners(
+fn bind_listeners_or_cleanup(
     bind_local_ipc: bool,
     endpoint: &LocalOwnerEndpoint,
     blob_ingress_endpoint: &LocalOwnerEndpoint,
@@ -752,16 +782,24 @@ fn bind_local_ipc_listeners(
     registry: &Arc<ConnectionRegistry>,
     shutdown_token: &CancellationToken,
     stop_flag: &Arc<AtomicBool>,
+    env_cancel_flag: &AtomicBool,
     conn_threads: &Arc<Mutex<Vec<JoinHandle<()>>>>,
+    bg_tasks: &Mutex<Vec<tokio::task::JoinHandle<()>>>,
     rt_handle: Handle,
+    persist: HostPersistenceState,
 ) -> Result<BoundIpcListeners, HostStartError> {
     if !bind_local_ipc {
         return Ok(BoundIpcListeners {
             accept_thread: None,
             blob_ingress_thread: None,
+            dir_lock: persist.dir_lock,
+            control_store: persist.control_store,
+            transcript_store: persist.transcript_store,
+            snapshot_write_adapter: persist.snapshot_write_adapter,
+            blob_lease_adapter: persist.blob_lease_adapter,
         });
     }
-    let main_thread = spawn_ipc_accept_thread(
+    let main_thread = match spawn_ipc_accept_thread(
         endpoint,
         process_registry,
         app,
@@ -770,18 +808,50 @@ fn bind_local_ipc_listeners(
         stop_flag,
         rt_handle.clone(),
         conn_threads,
-    )?;
-    let blob_thread = spawn_blob_ingress_accept_thread(
+    ) {
+        Ok(thread) => thread,
+        Err(err) => {
+            cleanup_failed_start(
+                stop_flag,
+                env_cancel_flag,
+                shutdown_token,
+                bg_tasks,
+                persist,
+            );
+            return Err(err);
+        }
+    };
+    let blob_thread = match spawn_blob_ingress_accept_thread(
         blob_ingress_endpoint,
         process_registry,
         app,
         stop_flag,
+        conn_threads,
         rt_handle,
-    )
-    .map_err(HostStartError::Runtime)?;
+    ) {
+        Ok(thread) => thread,
+        Err(err) => {
+            stop_flag.store(true, Ordering::Release);
+            LocalOwnerListener::wake_for_shutdown(endpoint, stop_flag);
+            let _ = main_thread.join();
+            cleanup_failed_start(
+                stop_flag,
+                env_cancel_flag,
+                shutdown_token,
+                bg_tasks,
+                persist,
+            );
+            return Err(HostStartError::Runtime(err));
+        }
+    };
     Ok(BoundIpcListeners {
         accept_thread: Some(main_thread),
         blob_ingress_thread: Some(blob_thread),
+        dir_lock: persist.dir_lock,
+        control_store: persist.control_store,
+        transcript_store: persist.transcript_store,
+        snapshot_write_adapter: persist.snapshot_write_adapter,
+        blob_lease_adapter: persist.blob_lease_adapter,
     })
 }
 
@@ -1244,4 +1314,62 @@ fn read_frame_bounded(
         .map_err(|err| format!("读取响应载荷失败：{err}"))?;
     serde_json::from_slice::<ServerFrame>(&payload)
         .map_err(|err| format!("解析服务端响应帧失败：{err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use auriga_platform::HostPaths;
+    use auriga_platform::ipc::LocalOwnerStream;
+    use auriga_platform::lock::DirectoryLock;
+
+    use super::{HeadlessHost, HeadlessHostConfig, cleanup_failed_start, init_host_persistence};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn env_cancel_flag_is_isolated_from_listener_stop_flag_and_failed_start_rolls_back() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "auriga-runtime-flag-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let paths =
+            HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("create paths");
+        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        cfg.trusted_desktop_executables = Some(Vec::new());
+
+        let host = HeadlessHost::start(cfg).expect("start default HeadlessHost");
+        assert!(
+            !std::sync::Arc::ptr_eq(&host.stop_flag, &host.env_cancel_flag),
+            "LoginEnvProvider 取消标志绝不能与监听退出 stop_flag 复用"
+        );
+        // 即使环境采样因超时/失败置位 env_cancel_flag，本机监听依然保持在线。
+        host.env_cancel_flag.store(true, Ordering::Release);
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        assert!(!host.stop_flag.load(Ordering::Acquire));
+        assert!(LocalOwnerStream::try_connect(host.endpoint()).is_ok());
+        host.shutdown().await;
+
+        // 校验 cleanup_failed_start 能完整取消后台令牌、置位退出标志并释放目录锁。
+        let paths2 = HostPaths::from_data_dir(root.join("data2"), root.join("logs2"))
+            .expect("create paths2");
+        let cfg2 = HeadlessHostConfig::for_paths(paths2.clone());
+        let ep2 =
+            auriga_platform::ipc::LocalOwnerEndpoint::for_data_dir(&paths2.data_dir).expect("ep2");
+        let persist = init_host_persistence(&cfg2, &ep2).expect("persist");
+        let stop2 = std::sync::atomic::AtomicBool::new(false);
+        let env2 = std::sync::atomic::AtomicBool::new(false);
+        let token2 = tokio_util::sync::CancellationToken::new();
+        let bg2 = std::sync::Mutex::new(Vec::new());
+        cleanup_failed_start(&stop2, &env2, &token2, &bg2, persist);
+        assert!(stop2.load(Ordering::Acquire));
+        assert!(env2.load(Ordering::Acquire));
+        assert!(token2.is_cancelled());
+        let lock_again = DirectoryLock::try_acquire(&paths2.lock_file, None)
+            .expect("回滚清理后目录锁必须已释放");
+        drop(lock_again);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

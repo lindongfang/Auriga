@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::codec::encode_frame_bytes;
 use auriga_contract::{
@@ -24,6 +24,8 @@ use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, upload_ephemeral_b
 
 /// 附着重连退避序列（毫秒）：`50ms..1000ms` 有界指数退避。
 const ATTACH_BACKOFF_MS: &[u64] = &[50, 100, 200, 400, 800, 1000];
+
+static ATTACHED_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// `AttachedOwnerPipe` 桌面附着客户端配置。
 #[derive(Clone, Debug)]
@@ -87,6 +89,7 @@ pub struct AttachedOwnerClient {
     outbound_tx: mpsc::Sender<ClientFrame>,
     pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>>,
     inbound_frames: Arc<Mutex<Vec<ServerFrame>>>,
+    req_prefix: String,
     req_seq: AtomicU64,
     disconnected: Arc<AtomicBool>,
     disconnect_reason: Arc<Mutex<Option<String>>>,
@@ -164,6 +167,12 @@ impl AttachedOwnerClient {
             })
             .map_err(|err| format!("启动桌面管道 I/O 线程失败：{err}"))?;
 
+        let inst_seq = ATTACHED_INSTANCE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        let req_prefix = format!("desk-{}-{inst_seq}-{stamp:x}", std::process::id());
+
         Ok(Self {
             paths: config.paths.clone(),
             node_id: welcome.node_id,
@@ -171,6 +180,7 @@ impl AttachedOwnerClient {
             outbound_tx,
             pending_commands,
             inbound_frames,
+            req_prefix,
             req_seq: AtomicU64::new(1),
             disconnected,
             disconnect_reason,
@@ -255,7 +265,7 @@ impl AttachedOwnerClient {
                 .unwrap_or_else(|| "宿主连接已断开".to_owned()));
         }
         let seq = self.req_seq.fetch_add(1, Ordering::Relaxed);
-        let request_id = format!("desk-{seq}");
+        let request_id = format!("{}-{seq}", self.req_prefix);
         let (tx, rx) = mpsc::channel();
         if let Ok(mut guard) = self.pending_commands.lock() {
             guard.insert(request_id.clone(), tx);

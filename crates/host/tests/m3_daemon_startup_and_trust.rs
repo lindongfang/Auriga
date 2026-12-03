@@ -303,6 +303,17 @@ async fn daem_013_bounded_timeout_fallback_and_shutdown_reclaims_hung_capture_tr
         !doc_dbg.contains(secret_marker),
         "HostDoctor 脱敏摘要不得泄漏环境变量值"
     );
+    // 校验登录采集超时置位其 cancel_flag 后，宿主真实本机通道仍健在可连（R1-TS-01 回归）。
+    let status_after_env_timeout = auriga_host::execute_local_admin_rpc(
+        host_a.endpoint(),
+        CommandPayload::HostStatus(EmptyCommandParams {}),
+        Duration::from_secs(3),
+    )
+    .expect("登录采集超时后本机通道仍应保持正常响应");
+    assert!(matches!(
+        status_after_env_timeout,
+        CommandResponse::HostStatus(_)
+    ));
     host_a.shutdown().await;
 
     // 子场景 B：预热正在跑受管采集子进程时直接停机，停机应迅速取消并回收受管进程组。

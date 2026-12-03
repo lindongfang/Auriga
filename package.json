@@ -10,7 +10,7 @@
     "build:rust": "npm run build:web && cargo build --workspace --locked",
     "build:web": "npm --prefix clients run build",
     "check": "npm run check:spec && npm run check:web && npm run check:rust",
-    "check:rust": "npm run build:web && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo test --workspace --all-targets --locked && cargo test --workspace --doc --locked",
+    "check:rust": "npm run build:web && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo test --workspace --all-targets --all-features --locked && cargo test --workspace --doc --locked",
     "check:spec": "openspec validate --all --strict && openspec validate --archived --strict && openspec schema validate spec-driven && node testing/suites/verify-suite.mjs",
     "check:web": "npm --prefix clients run check",
     "lint:commits": "commitlint",
