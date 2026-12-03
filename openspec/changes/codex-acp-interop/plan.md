@@ -79,6 +79,7 @@ mode: required
 | ACP-R1-09 | R1 Tech/Sec | major | planning | 提示确认后丢失致命帧错误 | planning | closed | 原审查者复核通过，保留关闭原因 |
 | ACP-R1-10 | R1 Tech/Sec | major | planning | 探针超时与强制回收失败可能弃置清理 | planning | closed | 原审查者复核通过，确定性测超时后完成停机 |
 | ACP-R2-01 | R2 | minor | planning | 需在已关联根回合中观察另一会话的终态 | planning | closed | R2 同会话复核 ACP-017① 通过 |
+| ACP-GATE-01 | 独立集成 tester | major | `cb29c8daac` | ACP-015 一个确认前取消分支偶发未收到撤销响应。测试曾并行提交两个独立上行命令 | 修正待复验 | open | 测试先等待宿主入队确认，再检查下行取消仍先于 ACP 插入确认 |
 
 ## Verification Results
 

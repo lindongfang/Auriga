@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    ApprovalCardPayload, ApprovalCardStatus, ClientFrame, CommandPayload, CommandResponse,
-    CursorStreamFrame, PermissionDecisionInput, ServerFrame, SessionCancelParams,
-    SessionCreateParams, SessionPromptParams, TimelineDelta, TimelineItemKind,
+    ApprovalCardPayload, ApprovalCardStatus, CommandPayload, CommandResponse, CursorStreamFrame,
+    PermissionDecisionInput, ServerFrame, SessionCancelParams, SessionCreateParams,
+    SessionPromptParams, TimelineDelta, TimelineItemKind,
 };
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
@@ -96,16 +96,12 @@ impl Fixture {
         Self::open("AURIGA_MOCK_ACP_V2", Duration::from_secs(4)).await
     }
 
-    fn prompt_command(&self, text: &str) -> CommandPayload {
-        CommandPayload::SessionPrompt(SessionPromptParams {
+    async fn prompt(&mut self, text: &str) {
+        let command = CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: self.session_id.clone(),
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
-        })
-    }
-
-    async fn prompt(&mut self, text: &str) {
-        let command = self.prompt_command(text);
+        });
         self.client
             .send_command(command)
             .await
@@ -398,18 +394,12 @@ async fn acp_015_cancels_only_the_requested_approval() {
 async fn acp_015_cancels_before_and_after_ack_and_preserves_request_order() {
     for scenario in ["cancel-before", "cancel-after", "cancel-early"] {
         let mut f = Fixture::v2().await;
+        f.prompt(scenario).await;
         if scenario == "cancel-early" {
-            let command = f.prompt_command(scenario);
-            f.client
-                .send_raw(ClientFrame::Command {
-                    request_id: "early-prompt".to_owned(),
-                    command,
-                })
-                .await;
+            // 等宿主入队确认，立刻取消。此时 ACP 桩仍扣住插入确认。
             f.cancel().await;
             f.expect_text(&["cancel-ready"]).await;
         } else {
-            f.prompt(scenario).await;
             f.expect_text(&["cancel-ready"]).await;
             f.cancel().await;
         }
