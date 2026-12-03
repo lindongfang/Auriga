@@ -497,19 +497,69 @@ pub struct LocalOwnerStream {
 }
 
 impl LocalOwnerStream {
+    /// Returns the kernel-reported server PID for the S1 reattachment probe.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the peer PID cannot be read from the connection.
+    #[cfg(feature = "s1-topology-probe")]
+    pub fn s1_server_pid(&self) -> Result<u32, PlatformError> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+
+            let WindowsPipeStream::Client(client) = &self.inner else {
+                return Err(PlatformError::PeerRejected {
+                    reason: "expected a client pipe handle",
+                });
+            };
+            let mut pid = 0;
+            // SAFETY: the live client handle and the output PID are valid for this call.
+            if unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &raw mut pid) } == 0 {
+                return Err(PlatformError::io(
+                    "read named pipe server PID",
+                    io::Error::last_os_error(),
+                ));
+            }
+            Ok(pid)
+        }
+        #[cfg(unix)]
+        {
+            Ok(read_unix_peer_identity(&self.stream)?.pid)
+        }
+    }
+
     /// 从客户端连接到指定本机 Owner 通道端点。
     ///
     /// # Errors
     ///
     /// 目标通道不存在、无权限或连接失败时返回 [`PlatformError::Io`]。
     pub fn connect(endpoint: &LocalOwnerEndpoint) -> Result<Self, PlatformError> {
+        Self::connect_with_busy_retry(endpoint, Duration::from_millis(200))
+    }
+
+    /// Attempts one connection for the S1 probe, leaving retry timing to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the endpoint is missing or unavailable.
+    #[cfg(feature = "s1-topology-probe")]
+    pub fn s1_try_connect(endpoint: &LocalOwnerEndpoint) -> Result<Self, PlatformError> {
+        Self::connect_with_busy_retry(endpoint, Duration::ZERO)
+    }
+
+    fn connect_with_busy_retry(
+        endpoint: &LocalOwnerEndpoint,
+        #[cfg_attr(unix, allow(unused_variables))] busy_retry: Duration,
+    ) -> Result<Self, PlatformError> {
         #[cfg(windows)]
         {
             use std::time::Instant;
             use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 
             let busy_code = i32::try_from(ERROR_PIPE_BUSY).unwrap_or(231);
-            let deadline = Instant::now() + Duration::from_millis(200);
+            let deadline = Instant::now() + busy_retry;
             loop {
                 match std::fs::OpenOptions::new()
                     .read(true)
@@ -524,7 +574,11 @@ impl LocalOwnerStream {
                     Err(err)
                         if err.raw_os_error() == Some(busy_code) && Instant::now() < deadline =>
                     {
-                        std::thread::sleep(Duration::from_millis(5));
+                        std::thread::sleep(
+                            deadline
+                                .saturating_duration_since(Instant::now())
+                                .min(Duration::from_millis(5)),
+                        );
                     }
                     Err(err) => {
                         return Err(PlatformError::io("连接 Windows 本机 Owner 管道", err));

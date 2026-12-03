@@ -1,0 +1,119 @@
+name: S1 desktop topology probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [spike/s1-tauri-topology-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  native-probe:
+    if: github.ref == 'refs/heads/spike/s1-tauri-topology-validation'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Probe Windows Owner channel and process image
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          . ./testing/ci/windows-owner.ps1
+          python spikes/s1-tauri-prototype/run-probe.py --report target/s1-report/windows.json
+      - name: Probe Unix Owner channel and process image
+        if: runner.os != 'Windows'
+        run: python3 spikes/s1-tauri-prototype/run-probe.py --report target/s1-report/${{ runner.os }}.json
+      - name: Upload topology evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s1-topology-${{ matrix.os }}
+          path: target/s1-report/*.json
+          if-no-files-found: error
+
+  gui-probe:
+    if: github.ref == 'refs/heads/spike/s1-tauri-topology-validation'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install WebKitGTK and Xvfb
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev xvfb xauth
+      - name: Build Tauri release binary
+        run: cargo build --release --locked --manifest-path spikes/s1-tauri-prototype/gui/Cargo.toml --target-dir target/s1-headless
+      - name: Probe WebView2
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          . ./testing/ci/windows-owner.ps1
+          python spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-windows.json
+          $probeExit = $LASTEXITCODE
+          if ($probeExit -ne 0) {
+            python spikes/s1-tauri-prototype/run-probe.py --gui --prestart-daemon --report target/s1-report/gui-windows-prestarted.json
+            exit $probeExit
+          }
+      - name: Probe WebKitGTK under Xvfb
+        if: runner.os == 'Linux'
+        run: |
+          if xvfb-run -a python3 spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-linux.json; then
+            exit 0
+          else
+            primary=$?
+            xvfb-run -a python3 spikes/s1-tauri-prototype/run-probe.py --gui --prestart-daemon --report target/s1-report/gui-linux-prestarted.json || true
+            exit "$primary"
+          fi
+      - name: Probe WKWebView
+        if: runner.os == 'macOS'
+        run: |
+          if python3 spikes/s1-tauri-prototype/run-probe.py --gui --report target/s1-report/gui-macos.json; then
+            exit 0
+          else
+            primary=$?
+            python3 spikes/s1-tauri-prototype/run-probe.py --gui --prestart-daemon --report target/s1-report/gui-macos-prestarted.json || true
+            exit "$primary"
+          fi
+      - name: Upload WebView evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s1-webview-${{ matrix.os }}
+          path: target/s1-report/gui-*.json
+          if-no-files-found: error
+
+  audit:
+    if: github.ref == 'refs/heads/spike/s1-tauri-topology-validation'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read pinned Rust version
+        id: toolchain
+        run: |
+          channel=$(awk -F'"' '/^channel = /{print $2; exit}' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
+          command: check
+          arguments: --all-features --locked --config deny.toml
+          manifest-path: spikes/s1-tauri-prototype/Cargo.toml
+      - name: Verify Tauri MPL packages are build dependencies only
+        run: python3 spikes/s1-tauri-prototype/gui/audit-config.py --output target/s1-report/gui-deny.toml
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: ${{ steps.toolchain.outputs.channel }}
+          command: check
+          arguments: --all-features --locked --config target/s1-report/gui-deny.toml
+          manifest-path: spikes/s1-tauri-prototype/gui/Cargo.toml

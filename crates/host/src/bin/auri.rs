@@ -35,6 +35,8 @@ struct CliOptions {
     foreground: bool,
     json: bool,
     harness_bins: Vec<String>,
+    #[cfg(feature = "s1-topology-probe")]
+    s1_desktop_exe: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,6 +78,14 @@ where
             "-h" | "--help" => return CliAction::PrintHelp,
             "--foreground" => opts.foreground = true,
             "--json" => opts.json = true,
+            #[cfg(feature = "s1-topology-probe")]
+            "--s1-desktop-exe" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--s1-desktop-exe requires a path".to_owned());
+                };
+                opts.s1_desktop_exe = Some(PathBuf::from(val));
+            }
             "--data-dir" => {
                 i += 1;
                 let Some(val) = raw.get(i) else {
@@ -190,6 +200,27 @@ fn resolve_paths(opts: &CliOptions) -> Result<HostPaths, String> {
 }
 
 fn run_daemon_start(opts: &CliOptions) -> ExitCode {
+    #[cfg(feature = "s1-topology-probe")]
+    let s1_desktop_exe = match opts.s1_desktop_exe.as_deref() {
+        None => None,
+        Some(exe) => match (opts.foreground, opts.data_dir.as_deref()) {
+            (true, Some(data)) if env::var("AURIGA_S1_PROBE").as_deref() == Ok("1") => {
+                match auriga_platform::s1_topology::probe_desktop_executable(data, exe) {
+                    Ok(canonical) => Some(canonical),
+                    Err(err) => {
+                        eprintln!("{CLI_NAME}: S1 desktop allowlist: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            _ => {
+                eprintln!(
+                    "{CLI_NAME}: S1 desktop identity requires foreground probe mode and an isolated data directory"
+                );
+                return ExitCode::FAILURE;
+            }
+        },
+    };
     let paths = match resolve_paths(opts) {
         Ok(p) => p,
         Err(msg) => {
@@ -199,13 +230,26 @@ fn run_daemon_start(opts: &CliOptions) -> ExitCode {
     };
 
     if opts.foreground {
-        return run_daemon_foreground(paths);
+        return run_daemon_foreground(
+            paths,
+            #[cfg(feature = "s1-topology-probe")]
+            s1_desktop_exe,
+        );
     }
     run_daemon_detached(&paths)
 }
 
-fn run_daemon_foreground(paths: HostPaths) -> ExitCode {
+fn run_daemon_foreground(
+    paths: HostPaths,
+    #[cfg(feature = "s1-topology-probe")] s1_desktop_exe: Option<PathBuf>,
+) -> ExitCode {
+    #[cfg(feature = "s1-topology-probe")]
+    let s1_started = s1_desktop_exe.as_ref().map(|_| Instant::now());
     let _log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
+    #[cfg(feature = "s1-topology-probe")]
+    if let Some(started) = s1_started {
+        tracing::info!(target: "s1_startup", phase = "logging_ready", elapsed_us = %started.elapsed().as_micros());
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -216,9 +260,18 @@ fn run_daemon_foreground(paths: HostPaths) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    #[cfg(feature = "s1-topology-probe")]
+    if let Some(started) = s1_started {
+        tracing::info!(target: "s1_startup", phase = "tokio_ready", elapsed_us = %started.elapsed().as_micros());
+    }
 
     rt.block_on(async move {
         let cfg = HeadlessHostConfig::for_paths(paths);
+        #[cfg(feature = "s1-topology-probe")]
+        let cfg = HeadlessHostConfig {
+            s1_desktop_exe,
+            ..cfg
+        };
         let host = match HeadlessHost::start(cfg) {
             Ok(h) => h,
             Err(err) => {

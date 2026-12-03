@@ -20,7 +20,8 @@ use auriga_contract::{
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::domain::trust::{
-    ConnectionGrant, DeviceSignatureVerifier, OsUserId, RejectAllDeviceSignatures, TrustGate,
+    ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, OsUserId,
+    RejectAllDeviceSignatures, TrustGate,
 };
 use auriga_control_plane::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
@@ -73,6 +74,9 @@ pub struct HeadlessHostConfig {
     pub ephemeral_blob_purge_interval: Duration,
     /// 测试可控的空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
     pub idle_reclaim_override: Option<Duration>,
+    /// Canonical executable allowlist entry for the isolated S1 daemon.
+    #[cfg(feature = "s1-topology-probe")]
+    pub s1_desktop_exe: Option<std::path::PathBuf>,
 }
 
 impl HeadlessHostConfig {
@@ -88,6 +92,8 @@ impl HeadlessHostConfig {
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
             idle_reclaim_override: None,
+            #[cfg(feature = "s1-topology-probe")]
+            s1_desktop_exe: None,
         }
     }
 }
@@ -172,6 +178,10 @@ impl HeadlessHost {
     /// # Errors
     ///
     /// 当数据目录被其他存活宿主独占、系统环境不合法或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
+    #[cfg_attr(
+        feature = "s1-topology-probe",
+        allow(clippy::too_many_lines, reason = "S1 startup phase markers are inline")
+    )]
     pub fn start_with_device_verifier(
         config: HeadlessHostConfig,
         verifier: Box<dyn DeviceSignatureVerifier>,
@@ -179,10 +189,24 @@ impl HeadlessHost {
         let rt_handle = Handle::try_current()
             .map_err(|err| HostStartError::Runtime(format!("缺少活跃 Tokio 运行时：{err}")))?;
 
+        #[cfg(feature = "s1-topology-probe")]
+        let s1_phase = {
+            let started = config.s1_desktop_exe.as_ref().map(|_| Instant::now());
+            move |phase: &str| {
+                if let Some(started) = started {
+                    info!(target: "s1_startup", phase, elapsed_us = %started.elapsed().as_micros());
+                }
+            }
+        };
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("host_start");
+
         config.paths.prepare_storage_dirs()?;
         let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)?;
         let meta = endpoint.as_display_path();
         let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("storage_locked");
 
         let control_store = Arc::new(SqliteControlStore::open(
             &config.paths.control_db,
@@ -196,6 +220,8 @@ impl HeadlessHost {
         let identity = control_store
             .get_or_init_node_identity(&config.node_id, &anchor.fingerprint, now_ms)
             .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("control_db_ready");
 
         let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
             open_transcript_adapters(&config.paths);
@@ -203,14 +229,20 @@ impl HeadlessHost {
             || Arc::new(HostBlobLeaseAdapter::unavailable()),
             |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
         );
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("transcript_ready");
 
         let trust = init_trust_gate(verifier)?;
         let process_registry = ManagedProcessRegistry::new();
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("capture_login_env");
         let (harness_adapter, env_path_count) = build_harness_adapter(
             &process_registry,
             config.harness_registry,
             config.harness_request_timeout,
         );
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("harness_ready");
 
         let assembled = assemble_control_plane_runtime(
             HostRuntimeAssemblyInputs {
@@ -239,6 +271,8 @@ impl HeadlessHost {
         let stop_flag = assembled.stop_flag;
         let conn_threads = assembled.conn_threads;
         let bg_tasks = assembled.bg_tasks;
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("control_plane_ready");
 
         let accept_thread = if config.bind_local_ipc {
             Some(spawn_ipc_accept_thread(
@@ -250,10 +284,14 @@ impl HeadlessHost {
                 &stop_flag,
                 rt_handle,
                 &conn_threads,
+                #[cfg(feature = "s1-topology-probe")]
+                config.s1_desktop_exe,
             )?)
         } else {
             None
         };
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("owner_listener_started");
 
         info!(
             endpoint = %endpoint.as_display_path(),
@@ -532,6 +570,8 @@ struct AcceptLoopContext {
     stop_flag: Arc<AtomicBool>,
     rt_handle: Handle,
     conn_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    #[cfg(feature = "s1-topology-probe")]
+    s1_desktop_exe: Option<std::path::PathBuf>,
 }
 
 fn run_ipc_accept_loop(mut ctx: AcceptLoopContext) {
@@ -568,6 +608,17 @@ fn spawn_ipc_connection(
     let Some(peer_uid) = OsUserId::new(peer.os_user_id) else {
         return;
     };
+    #[cfg(feature = "s1-topology-probe")]
+    let evidence = if ctx.s1_desktop_exe.as_ref().is_some_and(|expected| {
+        auriga_platform::s1_topology::executable_path(peer.pid)
+            .is_ok_and(|actual| actual == *expected)
+    }) {
+        LocalPeerEvidence::S1VerifiedDesktop(peer_uid)
+    } else {
+        LocalPeerEvidence::OsPeerCredential(peer_uid)
+    };
+    #[cfg(not(feature = "s1-topology-probe"))]
+    let evidence = LocalPeerEvidence::OsPeerCredential(peer_uid);
     let (in_tx, in_rx) = mpsc::channel::<ClientFrame>(64);
     let (out_tx, out_rx) = mpsc::channel::<ServerFrame>(256);
     let conn_cancel = ctx.shutdown_token.child_token();
@@ -575,9 +626,7 @@ fn spawn_ipc_connection(
     ctx.rt_handle.spawn(serve_connection(
         Arc::clone(&ctx.app),
         Arc::clone(&ctx.registry),
-        IngressPeerAuth::Local(
-            auriga_control_plane::domain::trust::LocalPeerEvidence::OsPeerCredential(peer_uid),
-        ),
+        IngressPeerAuth::Local(evidence),
         in_rx,
         out_tx,
         conn_cancel.clone(),
@@ -743,6 +792,7 @@ fn spawn_ipc_accept_thread(
     stop_flag: &Arc<AtomicBool>,
     rt_handle: Handle,
     conn_threads: &Arc<Mutex<Vec<JoinHandle<()>>>>,
+    #[cfg(feature = "s1-topology-probe")] s1_desktop_exe: Option<std::path::PathBuf>,
 ) -> Result<JoinHandle<()>, HostStartError> {
     let listener = LocalOwnerListener::bind(endpoint.clone(), Arc::clone(process_registry))?;
     let ctx = AcceptLoopContext {
@@ -753,6 +803,8 @@ fn spawn_ipc_accept_thread(
         stop_flag: Arc::clone(stop_flag),
         rt_handle,
         conn_threads: Arc::clone(conn_threads),
+        #[cfg(feature = "s1-topology-probe")]
+        s1_desktop_exe,
     };
     std::thread::Builder::new()
         .name("auriga-local-ipc-accept".to_owned())

@@ -518,6 +518,9 @@ pub enum LocalPeerEvidence {
     /// 本机 Owner 通道由 `auriga-platform` 读取的对端操作系统用户凭据
     /// （Windows Named Pipe 客户端 SID / Linux `SO_PEERCRED` / macOS `getpeereid`）。
     OsPeerCredential(OsUserId),
+    /// Same-user peer whose executable was verified by the S1 host adapter.
+    #[cfg(feature = "s1-topology-probe")]
+    S1VerifiedDesktop(OsUserId),
 }
 
 /// 已配对远程设备在信任账本中登记的类型（由本机 Owner 配对审批时确定，而非连接时自报）。
@@ -660,18 +663,34 @@ impl TrustGate {
                 if hello.client_kind != ClientKind::LocalWorkbench {
                     return Err(ContractErrorCategory::Unauthorized);
                 }
-                Ok(ConnectionGrant::local_owner(
-                    ClientReadToken::mint(LOCAL_OWNER_AUTH_GENERATION),
-                    SessionWriteToken::mint(LOCAL_OWNER_AUTH_GENERATION),
-                    LocalOwnerToken::mint_verified(),
-                    LocalAdminToken::mint_verified(),
-                ))
+                Ok(Self::local_owner_grant())
             }
+            #[cfg(feature = "s1-topology-probe")]
+            LocalPeerEvidence::S1VerifiedDesktop(user)
+                if *user == self.owner && hello.client_kind == ClientKind::LocalWorkbench =>
+            {
+                Ok(Self::local_owner_grant())
+            }
+            #[cfg(feature = "s1-topology-probe")]
+            LocalPeerEvidence::S1VerifiedDesktop(user) if *user == self.owner => Ok(
+                ConnectionGrant::local_admin(LocalAdminToken::mint_verified()),
+            ),
+            #[cfg(feature = "s1-topology-probe")]
+            LocalPeerEvidence::S1VerifiedDesktop(_) => Err(ContractErrorCategory::Unauthorized),
             LocalPeerEvidence::OsPeerCredential(user) if *user == self.owner => Ok(
                 ConnectionGrant::local_admin(LocalAdminToken::mint_verified()),
             ),
             LocalPeerEvidence::OsPeerCredential(_) => Err(ContractErrorCategory::Unauthorized),
         }
+    }
+
+    fn local_owner_grant() -> ConnectionGrant {
+        ConnectionGrant::local_owner(
+            ClientReadToken::mint(LOCAL_OWNER_AUTH_GENERATION),
+            SessionWriteToken::mint(LOCAL_OWNER_AUTH_GENERATION),
+            LocalOwnerToken::mint_verified(),
+            LocalAdminToken::mint_verified(),
+        )
     }
 
     /// 受理远程连接：权限范围由信任账本中的配对登记决定，`Hello` 自报形态只做交叉校验。

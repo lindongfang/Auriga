@@ -2,7 +2,7 @@
 
 ## M3 拓扑裁决
 
-**继续以单一独立 `auri daemon`、桌面自动拉起并经 `AttachedOwnerPipe` 附着为 M3 首选，暂缓移除 `InProcessHost` 备选。** 三平台验证了就绪后附着、桌面重启期间的任务连续性、可执行文件路径核验和严格内容安全策略（CSP）下的附件旁路读取。自动拉起与窗口冷启动仍有未达标样本，macOS 的 WebKit 辅助进程内存也未覆盖。S1 实验代码留在 `spike/s1-tauri-topology-validation`，主线沉淀本报告和路线图索引。 [M3 路线图](roadmap.md#milestone-3tauri-v2-桌面工作台) · [S1 草稿 PR #257](https://github.com/lindongfang/Auriga/pull/257)
+**继续以单一独立 `auri daemon`、桌面自动拉起并经 `AttachedOwnerPipe` 附着为 M3 首选，暂缓移除 `InProcessHost` 备选。** 三平台验证了就绪后附着、桌面重启期间的任务连续性、可执行文件路径核验和严格内容安全策略（CSP）下的附件旁路读取。自动拉起与窗口冷启动仍有未达标样本，macOS 的 WebKit 辅助进程内存也未覆盖。S1 实验原型作为 M3 的验证参考，产品验收条件见路线图。 [M3 路线图](roadmap.md#milestone-3tauri-v2-桌面工作台) · [S1 原型 PR #257](https://github.com/lindongfang/Auriga/pull/257)
 
 ## 测量口径
 
