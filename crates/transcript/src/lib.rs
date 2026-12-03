@@ -15,7 +15,7 @@ pub mod schema;
 pub mod store;
 
 pub use auriga_contract::TimelineEventStamp;
-pub use blob::validate_blob_id;
+pub use blob::{blob_file_path, validate_blob_id};
 pub use error::TranscriptError;
 pub use schema::CURRENT_TRANSCRIPT_SCHEMA_VERSION;
 pub use store::{
@@ -47,5 +47,25 @@ mod tests {
             TurnPageDirection::BackwardFromLatest,
             TurnPageDirection::ForwardFromFirst
         );
+    }
+
+    #[test]
+    fn blob_file_path_validates_id_and_derives_two_level_shard() {
+        let root = std::path::Path::new("blobs");
+        let ok = blob_file_path(root, "ab1234567890cdef");
+        assert!(matches!(ok, Ok(ref p) if *p == root.join("ab").join("ab1234567890cdef")));
+
+        for bad in [
+            "../secret1234567890",
+            "ab1234567890cd.svg",
+            "ab/1234567890cdef",
+            "ab\\1234567890cdef",
+            "too-short",
+        ] {
+            assert!(matches!(
+                blob_file_path(root, bad),
+                Err(TranscriptError::InvalidBlobId)
+            ));
+        }
     }
 }

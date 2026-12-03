@@ -77,9 +77,27 @@
   }
 }
 
+/* 三平台桌面宿主安全区避让契约 */
+:root[data-platform="tauri-windows"] {
+  --safe-top: 0px;
+  --safe-right: 138px;
+  --safe-bottom: 0px;
+  --safe-left: 0px;
+}
+
 /* macOS 左上角红绿灯窗口控制按钮安全区避让 */
 :root[data-platform="tauri-macos"] {
+  --safe-top: 28px;
+  --safe-right: 0px;
+  --safe-bottom: 0px;
   --safe-left: 72px;
+}
+
+:root[data-platform="tauri-linux"] {
+  --safe-top: 0px;
+  --safe-right: 0px;
+  --safe-bottom: 0px;
+  --safe-left: 0px;
 }
 
 /* 跨内核归一化与去网页违和感防线 */
@@ -93,7 +111,8 @@ html,
 body {
   margin: 0;
   min-width: 320px;
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
@@ -124,6 +143,189 @@ textarea {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   scrollbar-width: thin;
   scrollbar-color: var(--border-default) transparent;
+}
+
+/* 桌面工作台实色分层壳与受限主布局 */
+.desktop-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.desktop-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding-top: calc(10px + var(--safe-top));
+  padding-right: calc(16px + var(--safe-right));
+  padding-bottom: 10px;
+  padding-left: calc(16px + var(--safe-left));
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.desktop-brand {
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.desktop-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.desktop-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.desktop-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.desktop-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 600;
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+}
+
+.desktop-status-badge[data-state="disconnected"] {
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+}
+
+.desktop-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.desktop-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 12px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+}
+
+.desktop-button {
+  height: var(--control-height);
+  padding: 0 12px;
+  background: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.desktop-button:hover {
+  border-color: var(--accent-primary);
+}
+
+.desktop-timeline {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-panel);
+}
+
+.desktop-timeline-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-default);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* Kobalte 无头选择器跨内核一致外观 */
+.kobalte-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 150px;
+  height: var(--control-height);
+  padding: 0 10px;
+  background: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.kobalte-select-content {
+  z-index: 50;
+  min-width: 160px;
+  padding: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+.kobalte-select-listbox {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kobalte-select-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+}
+
+.kobalte-select-item[data-highlighted] {
+  background: var(--accent-primary);
+  color: #ffffff;
 }

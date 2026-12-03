@@ -33,7 +33,12 @@ pub fn validate_blob_id(blob_id: &str) -> Result<(), TranscriptError> {
     Ok(())
 }
 
-pub(crate) fn blob_file_path(blobs_dir: &Path, blob_id: &str) -> Result<PathBuf, TranscriptError> {
+/// 校验并计算合法 `blob_id` 在 `blobs_dir` 下的两级分片物理文件路径（`blobs_dir/<prefix>/<blob_id>`）。
+///
+/// # Errors
+///
+/// `blob_id` 不满足 `16..=64` 位 ASCII 小写字母、数字或连字符规则时返回 [`TranscriptError::InvalidBlobId`]。
+pub fn blob_file_path(blobs_dir: &Path, blob_id: &str) -> Result<PathBuf, TranscriptError> {
     validate_blob_id(blob_id)?;
     let prefix = &blob_id[..2];
     Ok(blobs_dir.join(prefix).join(blob_id))

@@ -19,6 +19,9 @@ ignore = []
 
 [licenses]
 # 仅允许 docs/dependencies.md 第 3 节规定的宽松开源许可证；其余未列出许可证默认拒绝。
+# `Zlib`（foldhash）与 `Apache-2.0 WITH LLVM-exception`（target-lexicon）均为宽松构建/哈希工具链许可；
+# 仅有的 4 个 `MPL-2.0` 包通过下方 `[[licenses.exceptions]]` 严格锁定为 Tauri 构建期 proc-macro/codegen 依赖，
+# 并由 `workspace_dependency_rules.rs` 断言零进入全部 6 目标的运行时正常依赖闭包。
 allow = [
   "MIT",
   "Apache-2.0",
@@ -26,8 +29,26 @@ allow = [
   "BSD-3-Clause",
   "ISC",
   "Unicode-3.0",
+  "Zlib",
+  "Apache-2.0 WITH LLVM-exception",
 ]
 confidence-threshold = 0.8
+
+[[licenses.exceptions]]
+crate = "cssparser@0.38.0"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "cssparser-macros@0.7.1"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "dtoa-short@0.3.5"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "selectors@0.41.0"
+allow = ["MPL-2.0"]
 
 [bans]
 multiple-versions = "deny"
@@ -38,6 +59,16 @@ deny = []
 skip = [
   # 仅用于 dev-dependency `ts-rs-macros 12.0.1`（上游尚未迁移至 syn 3）；生产依赖闭包已移除未使用的 tracing attributes 特性确保零 syn 2。
   { crate = "syn@2.0.119", reason = "dev-only ts-rs-macros 12.0.1 still depends on syn 2 while serde/thiserror/tokio use syn 3" },
+  # 以下多版本条目来自 Tauri v2 构建工具链与平台图形栈在六目标依赖图中的不兼容代次范围：
+  { crate = "base64@0.21.7", reason = "swift-rs 1.0.9 (tauri-utils 2.11.0) depends on base64 0.21 while plist 1.10.5 / tauri-codegen use base64 0.23" },
+  { crate = "block-buffer@0.10.4", reason = "workspace sha2 0.10.9 uses digest 0.10 / block-buffer 0.10 while tauri-utils uses sha2 0.11 / block-buffer 0.12" },
+  { crate = "cpufeatures@0.2.17", reason = "workspace sha2 0.10.9 uses cpufeatures 0.2 while sha2 0.11 uses cpufeatures 0.3" },
+  { crate = "crypto-common@0.1.7", reason = "workspace sha2 0.10.9 uses crypto-common 0.1 while sha2 0.11 uses crypto-common 0.2" },
+  { crate = "digest@0.10.7", reason = "workspace sha2 0.10.9 uses digest 0.10 while tauri-utils uses sha2 0.11 / digest 0.11" },
+  { crate = "getrandom@0.3.4", reason = "tauri / wry transitive deps depend on getrandom 0.3 while workspace uses getrandom 0.4" },
+  { crate = "miniz_oxide@0.8.9", reason = "tauri image/png toolchain uses miniz_oxide 0.8 alongside flate2 miniz_oxide 0.9" },
+  { crate = "sha2@0.10.9", reason = "workspace uses sha2 0.10.9 while tauri-utils 2.11.0 depends on sha2 0.11" },
+  { crate = "system-deps@7.0.8", reason = "Linux WebKitGTK / GTK 3 build-time bindings use system-deps 7 alongside newer build deps" },
 ]
 
 [sources]

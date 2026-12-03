@@ -68,7 +68,7 @@ flowchart TD
   - **质量基线首次验收**：命中有效快照会话首屏 ≤ 200 ms（零进程拉起）、每活跃主会话额外宿主内存 ≤ 5 MB、3600 s 空闲自动卸载与无感恢复（见 [运行与质量基线](architecture/operations.md)）。
 
 ### Milestone 3：Tauri v2 桌面工作台
-- **交付范围**：在前端工作区引入 SolidJS、`@kobalte/core` 与 `eslint-plugin-solid`，完整实现 `@auriga/desktop-workbench` 多栏工作台；在 `auriga-host` 按并行验证结论落地三平台 Tauri v2 桌面壳（自动拉起/附着守护进程并经桌面可执行程序核验授予 `LocalOwner`、附着模式 `auriga-blob` 旁路分流、后台宿主异常退出提示与停机活跃任务提醒）。
+- **交付范围**：在前端工作区引入 SolidJS、`@kobalte/core` 与 `eslint-plugin-solid`，构建 `@auriga/desktop-workbench` 跨 WebView 样式防线与多栏工作台；在 `auriga-host` 落地三平台 Tauri v2 桌面壳（`AttachedOwnerPipe` 自动拉起/附着守护进程并经桌面可执行程序路径白名单核验授予 `LocalOwner`、`LocalBlobIngressEndpoint` 上行旁路与 `auriga-blob` 安全下行、后台宿主异常退出提示与停机活跃任务提醒）；其中 Tauri v2 桌面壳安全基座、`AttachedOwnerPipe`、双内核样式防线与三平台 CI 门禁已随 M3-1 落地，完整多栏会话/审批业务工作台界面将在后续 M3 变更交付。
 - **验收判据**：
   - **功能与安全**：通过 Playwright `chromium`（Blink）+ `webkit`（WebKit）双内核门禁；桌面重启不中断后台运行中 `Run`；非桌面程序经本机通道无法获取 `LocalOwner`；严格 CSP、`innerHTML` 零注入与 `auriga-blob` 主窗口 `Origin` 强校验通过；真实 Codex / Pi 联合验收通过。
   - **质量基线首次验收**：桌面冷启动到可交互 ≤ 1.5 s、宿主已就绪时桌面附着握手 ≤ 300 ms（见 [运行与质量基线](architecture/operations.md)）。

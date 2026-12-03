@@ -7,14 +7,16 @@ use std::fmt;
 #[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
 
 use crate::error::PlatformError;
-use crate::process::is_local_ipc_env_key;
+use crate::process::{ManagedProcessRegistry, is_local_ipc_env_key};
 #[cfg(unix)]
-use crate::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
+use crate::process::{ManagedProcessSpec, ProcessStdio};
 
 /// 哨兵标记：位于非拼接登录 Shell 输出最前端，用于过滤 `.zshrc`/`.bashrc` 额外问候文本。
 #[cfg(any(unix, test))]
@@ -102,15 +104,40 @@ pub struct PathProbeSummary {
 /// - 登录 Shell 采集超出 `timeout` 时返回 [`PlatformError::EnvCaptureTimeout`]；
 /// - 采样进程失败或输出缺少有效哨兵格式时返回 [`PlatformError::EnvCaptureFailed`]。
 pub fn capture_login_shell_env(timeout: Duration) -> Result<LoginEnvSnapshot, PlatformError> {
+    let registry = ManagedProcessRegistry::new();
+    let cancel = AtomicBool::new(false);
+    capture_login_shell_env_managed(timeout, &registry, &cancel)
+}
+
+/// 在外部 [`ManagedProcessRegistry`] 与取消信号托管下采集当前用户基础环境快照。
+///
+/// 当宿主停机置位 `cancel` 时，会立即终止并回收尚未退出且可能阻塞的登录 Shell 子进程树。
+///
+/// # Errors
+///
+/// - `cancel` 已置位或采集期间收到取消信号时返回 [`PlatformError::EnvCaptureFailed`]；
+/// - 登录 Shell 采集超出 `timeout` 时返回 [`PlatformError::EnvCaptureTimeout`]；
+/// - 采样进程失败或输出缺少有效哨兵格式时返回 [`PlatformError::EnvCaptureFailed`]。
+pub fn capture_login_shell_env_managed(
+    timeout: Duration,
+    registry: &Arc<ManagedProcessRegistry>,
+    cancel: &AtomicBool,
+) -> Result<LoginEnvSnapshot, PlatformError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(PlatformError::EnvCaptureFailed {
+            reason: "登录环境采样已被取消".to_owned(),
+        });
+    }
+
     #[cfg(unix)]
     {
         let shell = resolve_unix_login_shell();
-        capture_login_shell_env_with_shell(&shell, timeout)
+        capture_login_shell_env_with_shell_managed(&shell, timeout, registry, cancel)
     }
 
     #[cfg(windows)]
     {
-        let _ = timeout;
+        let _ = (timeout, registry);
         let map: BTreeMap<String, String> = std::env::vars()
             .filter(|(k, _)| !is_local_ipc_env_key(k))
             .collect();
@@ -128,6 +155,29 @@ pub fn capture_login_shell_env_with_shell(
     shell: &Path,
     timeout: Duration,
 ) -> Result<LoginEnvSnapshot, PlatformError> {
+    let registry = ManagedProcessRegistry::new();
+    let cancel = AtomicBool::new(false);
+    capture_login_shell_env_with_shell_managed(shell, timeout, &registry, &cancel)
+}
+
+/// 使用显式 Shell、外部 [`ManagedProcessRegistry`] 与取消信号执行登录环境采样。
+///
+/// # Errors
+///
+/// 同 [`capture_login_shell_env_managed`]。
+#[cfg(unix)]
+pub fn capture_login_shell_env_with_shell_managed(
+    shell: &Path,
+    timeout: Duration,
+    registry: &Arc<ManagedProcessRegistry>,
+    cancel: &AtomicBool,
+) -> Result<LoginEnvSnapshot, PlatformError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(PlatformError::EnvCaptureFailed {
+            reason: "登录环境采样已被取消".to_owned(),
+        });
+    }
+
     let resolved_shell = if is_valid_executable_file(shell) {
         shell.to_path_buf()
     } else {
@@ -147,7 +197,6 @@ pub fn capture_login_shell_env_with_shell(
     spec.stdout = ProcessStdio::Piped;
     spec.stderr = ProcessStdio::Null;
 
-    let registry = ManagedProcessRegistry::new();
     let mut spawned = registry.spawn_captured(&spec)?;
     let Some(mut stdout) = spawned.stdout.take() else {
         let _ = spawned.group.terminate_and_wait(Duration::from_millis(500));
@@ -165,6 +214,13 @@ pub fn capture_login_shell_env_with_shell(
 
     let deadline = Instant::now() + timeout;
     let raw_bytes = loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = spawned.group.terminate_and_wait(Duration::from_millis(500));
+            let _ = reader.join();
+            return Err(PlatformError::EnvCaptureFailed {
+                reason: "登录环境采样已被取消".to_owned(),
+            });
+        }
         match rx.try_recv() {
             Ok(Ok(bytes)) => break bytes,
             Ok(Err(err)) => {
@@ -374,6 +430,15 @@ mod tests {
         // 真实采样入口在全平台有界返回。
         let captured = capture_login_shell_env(Duration::from_secs(5));
         assert!(captured.is_ok(), "真实登录环境采样应当成功：{captured:?}");
+
+        // 取消信号置位后应立即返回失败而不阻塞。
+        let registry = ManagedProcessRegistry::new();
+        let cancel = AtomicBool::new(true);
+        let cancelled = capture_login_shell_env_managed(Duration::from_secs(5), &registry, &cancel);
+        assert!(matches!(
+            cancelled,
+            Err(PlatformError::EnvCaptureFailed { .. })
+        ));
     }
 
     #[cfg(unix)]

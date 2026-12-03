@@ -25,7 +25,7 @@ use auriga_harness_driver::{
     SessionListParams, SessionLoadParams, SessionNewParams, SessionPromptParams,
     SessionResumeParams, connect_acp,
 };
-use auriga_platform::env::{LoginEnvSnapshot, capture_login_shell_env};
+use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde::Deserialize;
 use serde_json::Value;
@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::logging::redact_sensitive_text;
+use crate::login_env::LoginEnvProvider;
 
 static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -137,16 +138,20 @@ fn parse_env_args(raw: Option<&str>) -> Vec<OsString> {
 pub struct HostHarnessAdapter {
     registry: Arc<ManagedProcessRegistry>,
     commands: RwLock<HarnessRegistryConfig>,
-    login_env: LoginEnvSnapshot,
+    login_env: Arc<LoginEnvProvider>,
     request_timeout: Duration,
 }
 
 impl HostHarnessAdapter {
-    /// 构造默认宿主下行适配器（捕获脱敏登录环境变量，默认请求超时 30 秒）。
+    /// 构造默认宿主下行适配器（托管异步登录环境变量提供器，默认请求超时 30 秒）。
     #[must_use]
     pub fn new(registry: Arc<ManagedProcessRegistry>, commands: HarnessRegistryConfig) -> Self {
-        let login_env = capture_login_shell_env(Duration::from_secs(3))
-            .unwrap_or_else(|_| LoginEnvSnapshot::from_filtered_map(std::env::vars().collect()));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let login_env = Arc::new(LoginEnvProvider::managed(
+            Arc::clone(&registry),
+            cancel,
+            Duration::from_secs(3),
+        ));
         Self {
             registry,
             commands: RwLock::new(commands),
@@ -161,6 +166,22 @@ impl HostHarnessAdapter {
         registry: Arc<ManagedProcessRegistry>,
         commands: HarnessRegistryConfig,
         login_env: LoginEnvSnapshot,
+        request_timeout: Duration,
+    ) -> Self {
+        Self::with_env_provider_and_timeout(
+            registry,
+            commands,
+            Arc::new(LoginEnvProvider::ready(login_env)),
+            request_timeout,
+        )
+    }
+
+    /// 以共享异步 [`LoginEnvProvider`] 与请求超时构造适配器（供冷启动后台预热使用）。
+    #[must_use]
+    pub fn with_env_provider_and_timeout(
+        registry: Arc<ManagedProcessRegistry>,
+        commands: HarnessRegistryConfig,
+        login_env: Arc<LoginEnvProvider>,
         request_timeout: Duration,
     ) -> Self {
         Self {
@@ -184,7 +205,7 @@ impl HostHarnessAdapter {
         }
     }
 
-    fn build_base_launch_config(
+    async fn build_base_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
@@ -199,10 +220,11 @@ impl HostHarnessAdapter {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         };
 
+        let env_snap = self.login_env.get_or_capture().await;
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
         proc_spec.args.clone_from(&cmd.args);
         proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
-        proc_spec.base_env = self.login_env.as_env_map().clone();
+        proc_spec.base_env = env_snap.as_env_map().clone();
         proc_spec.env_overrides.clone_from(&cmd.env_overrides);
         proc_spec.inherit_parent_env = false;
 
@@ -211,13 +233,13 @@ impl HostHarnessAdapter {
         Ok(cfg)
     }
 
-    fn build_launch_config(
+    async fn build_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
         events_tx: mpsc::Sender<HarnessStreamEvent>,
         native_root: Arc<OnceLock<NativeSessionRoute>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
-        let mut cfg = self.build_base_launch_config(spec)?;
+        let mut cfg = self.build_base_launch_config(spec).await?;
         let allow_legacy_subagents = spec.harness_id != "codex";
         let established_root = Arc::clone(&native_root);
         cfg.session_established_observer = Some(Arc::new(move |id, generation| {
@@ -276,11 +298,11 @@ impl HostHarnessAdapter {
         Ok(cfg)
     }
 
-    fn build_short_lived_launch_config(
+    async fn build_short_lived_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
-        let mut cfg = self.build_base_launch_config(spec)?;
+        let mut cfg = self.build_base_launch_config(spec).await?;
         cfg.permission_handler = Some(Arc::new(|_req: AcpPermissionRequest| {
             Box::pin(async {
                 AcpPermissionDecision {
@@ -393,9 +415,10 @@ impl HarnessPort for HostHarnessAdapter {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
-            let cfg = cfg_res?;
+            let cfg = self
+                .build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root))
+                .await?;
             let request_timeout = cfg.request_timeout;
             let (conn, update_rx) = connect_acp(registry, cfg)
                 .await
@@ -433,9 +456,10 @@ impl HarnessPort for HostHarnessAdapter {
         let registry = Arc::clone(&self.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
-        let cfg_res = self.build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root));
         Box::pin(async move {
-            let cfg = cfg_res?;
+            let cfg = self
+                .build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root))
+                .await?;
             let request_timeout = cfg.request_timeout;
             let (conn, mut update_rx) = connect_acp(registry, cfg)
                 .await
@@ -490,9 +514,8 @@ impl HarnessPort for HostHarnessAdapter {
         cursor: Option<String>,
     ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
-        let cfg_res = self.build_short_lived_launch_config(&spec);
         Box::pin(async move {
-            let cfg = cfg_res?;
+            let cfg = self.build_short_lived_launch_config(&spec).await?;
             let (conn, _update_rx) = connect_acp(registry, cfg)
                 .await
                 .map_err(|err| map_driver_error(&err))?;
@@ -528,9 +551,8 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
-        let cfg_res = self.build_short_lived_launch_config(&spec);
         Box::pin(async move {
-            let cfg = cfg_res?;
+            let cfg = self.build_short_lived_launch_config(&spec).await?;
             let (conn, mut update_rx) = connect_acp(registry, cfg)
                 .await
                 .map_err(|err| map_driver_error(&err))?;
@@ -578,9 +600,8 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
         let registry = Arc::clone(&self.registry);
-        let cfg_res = self.build_short_lived_launch_config(&spec);
         Box::pin(async move {
-            let cfg = cfg_res?;
+            let cfg = self.build_short_lived_launch_config(&spec).await?;
             let (conn, _update_rx) = connect_acp(registry, cfg)
                 .await
                 .map_err(|err| map_driver_error(&err))?;
