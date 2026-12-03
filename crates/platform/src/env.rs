@@ -7,6 +7,7 @@ use std::fmt;
 #[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 #[cfg(unix)]
@@ -119,7 +120,7 @@ pub fn capture_login_shell_env(timeout: Duration) -> Result<LoginEnvSnapshot, Pl
 /// - 采样进程失败或输出缺少有效哨兵格式时返回 [`PlatformError::EnvCaptureFailed`]。
 pub fn capture_login_shell_env_managed(
     timeout: Duration,
-    registry: &ManagedProcessRegistry,
+    registry: &Arc<ManagedProcessRegistry>,
     cancel: &AtomicBool,
 ) -> Result<LoginEnvSnapshot, PlatformError> {
     if cancel.load(Ordering::Acquire) {
@@ -168,7 +169,7 @@ pub fn capture_login_shell_env_with_shell(
 pub fn capture_login_shell_env_with_shell_managed(
     shell: &Path,
     timeout: Duration,
-    registry: &ManagedProcessRegistry,
+    registry: &Arc<ManagedProcessRegistry>,
     cancel: &AtomicBool,
 ) -> Result<LoginEnvSnapshot, PlatformError> {
     if cancel.load(Ordering::Acquire) {

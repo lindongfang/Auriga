@@ -67,14 +67,21 @@ async fn daem_013_async_prewarm_never_blocks_local_ipc_and_deduplicates_capture(
 
     let registry = ManagedProcessRegistry::new();
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let capture_finished = Arc::new(AtomicBool::new(false));
+    let capture_finished_ref = Arc::clone(&capture_finished);
     let provider = Arc::new(LoginEnvProvider::with_custom_capture(
         registry,
         cancel_flag,
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         Arc::new(move |_reg, _cancel| {
             capture_calls_ref.fetch_add(1, Ordering::SeqCst);
-            // 模拟较慢的登录 Shell 采集耗时，校验其绝不阻塞冷启动监听与本机控制握手。
-            std::thread::sleep(Duration::from_millis(900));
+            // 在门控放行前阻塞模拟慢速登录 Shell 采集，严格验证冷启动本机监听与握手绝不等待其返回。
+            if let Ok(rx) = release_rx.lock() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+            capture_finished_ref.store(true, Ordering::SeqCst);
             let mut vars = BTreeMap::new();
             vars.insert("PATH".to_owned(), joined_path_clone.clone());
             vars.insert(
@@ -142,10 +149,17 @@ async fn daem_013_async_prewarm_never_blocks_local_ipc_and_deduplicates_capture(
     .expect("IPC blocking task");
 
     assert!(
-        startup_elapsed < Duration::from_millis(500),
-        "宿主冷启动与本机 Hello/HostStatus 必须在慢速环境采集收敛前（<500ms）就绪，实测 {startup_elapsed:?}"
+        !capture_finished.load(Ordering::SeqCst),
+        "本机 Hello/HostStatus 必须在慢速登录环境采集完成前就绪，严禁阻塞冷启动（耗时 {startup_elapsed:?}）"
+    );
+    assert!(
+        startup_elapsed < Duration::from_secs(5),
+        "宿主冷启动与本机 Hello/HostStatus 耗时异常过长：{startup_elapsed:?}"
     );
     assert!(!status_snap.node_id.is_empty());
+
+    // 放行后台登录环境预热，供后续异步 HostDoctor 与首个 SessionCreate/Harness 按需收敛。
+    let _ = release_tx.send(());
 
     // 发起异步 HostDoctor 与依赖该登录环境的 SessionCreate（触发 mock_acp_harness 转储环境快照）。
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;

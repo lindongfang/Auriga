@@ -21,7 +21,7 @@ pub const DEFAULT_LOGIN_ENV_CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 脱敏登录环境采集回调类型（支持测试注入可控延迟或挂起采集器）。
 pub type LoginEnvCaptureFn = Arc<
-    dyn Fn(&ManagedProcessRegistry, &AtomicBool) -> Result<LoginEnvSnapshot, PlatformError>
+    dyn Fn(&Arc<ManagedProcessRegistry>, &AtomicBool) -> Result<LoginEnvSnapshot, PlatformError>
         + Send
         + Sync,
 >;
