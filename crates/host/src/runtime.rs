@@ -185,10 +185,24 @@ impl HeadlessHost {
         let rt_handle = Handle::try_current()
             .map_err(|err| HostStartError::Runtime(format!("缺少活跃 Tokio 运行时：{err}")))?;
 
+        #[cfg(feature = "s1-topology-probe")]
+        let s1_phase = {
+            let started = config.s1_desktop_exe.as_ref().map(|_| Instant::now());
+            move |phase: &str| {
+                if let Some(started) = started {
+                    info!(target: "s1_startup", phase, elapsed_us = %started.elapsed().as_micros());
+                }
+            }
+        };
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("host_start");
+
         config.paths.prepare_storage_dirs()?;
         let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)?;
         let meta = endpoint.as_display_path();
         let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("storage_locked");
 
         let control_store = Arc::new(SqliteControlStore::open(
             &config.paths.control_db,
@@ -202,6 +216,8 @@ impl HeadlessHost {
         let identity = control_store
             .get_or_init_node_identity(&config.node_id, &anchor.fingerprint, now_ms)
             .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("control_db_ready");
 
         let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
             open_transcript_adapters(&config.paths);
@@ -209,14 +225,20 @@ impl HeadlessHost {
             || Arc::new(HostBlobLeaseAdapter::unavailable()),
             |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
         );
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("transcript_ready");
 
         let trust = init_trust_gate(verifier)?;
         let process_registry = ManagedProcessRegistry::new();
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("capture_login_env");
         let (harness_adapter, env_path_count) = build_harness_adapter(
             &process_registry,
             config.harness_registry,
             config.harness_request_timeout,
         );
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("harness_ready");
 
         let assembled = assemble_control_plane_runtime(
             HostRuntimeAssemblyInputs {
@@ -245,6 +267,8 @@ impl HeadlessHost {
         let stop_flag = assembled.stop_flag;
         let conn_threads = assembled.conn_threads;
         let bg_tasks = assembled.bg_tasks;
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("control_plane_ready");
 
         let accept_thread = if config.bind_local_ipc {
             Some(spawn_ipc_accept_thread(
@@ -262,6 +286,8 @@ impl HeadlessHost {
         } else {
             None
         };
+        #[cfg(feature = "s1-topology-probe")]
+        s1_phase("owner_listener_started");
 
         info!(
             endpoint = %endpoint.as_display_path(),

@@ -243,7 +243,13 @@ fn run_daemon_foreground(
     paths: HostPaths,
     #[cfg(feature = "s1-topology-probe")] s1_desktop_exe: Option<PathBuf>,
 ) -> ExitCode {
+    #[cfg(feature = "s1-topology-probe")]
+    let s1_started = s1_desktop_exe.as_ref().map(|_| Instant::now());
     let _log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
+    #[cfg(feature = "s1-topology-probe")]
+    if let Some(started) = s1_started {
+        tracing::info!(target: "s1_startup", phase = "logging_ready", elapsed_us = %started.elapsed().as_micros());
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -254,6 +260,10 @@ fn run_daemon_foreground(
             return ExitCode::from(1);
         }
     };
+    #[cfg(feature = "s1-topology-probe")]
+    if let Some(started) = s1_started {
+        tracing::info!(target: "s1_startup", phase = "tokio_ready", elapsed_us = %started.elapsed().as_micros());
+    }
 
     rt.block_on(async move {
         let cfg = HeadlessHostConfig::for_paths(paths);

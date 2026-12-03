@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
 import subprocess
@@ -118,7 +119,7 @@ def exercise(binaries, report, gui, prestart):
     data.mkdir(mode=0o700)
     env = dict(os.environ, AURIGA_S1_PROBE='1', AURIGA_S1_DATA=str(data), AURIGA_S1_AURI=str(auri),
                AURIGA_S1_MOCK_ACP=str(mock), AURIGA_CODEX_ACP_CMD=str(other),
-               AURIGA_MOCK_PID_LOG=str(data / 'mock-pids.txt'))
+               AURIGA_MOCK_PID_LOG=str(data / 'mock-pids.txt'), RUST_LOG='info')
     # The existing ACP fixture chooses versions and scenarios through these inherited switches.
     for key in tuple(env):
         if key.startswith('AURIGA_MOCK_') and key != 'AURIGA_MOCK_PID_LOG':
@@ -142,7 +143,10 @@ def exercise(binaries, report, gui, prestart):
         if prestart:
             prestarted = start_probe_daemon(auri, peer, data, env)
             report['prestart_ready_ms'] = wait_for_daemon(prestarted, auri, data, env)
-        cold = report['cold_peer'] = run_json([peer, 'cold'], env)
+        try:
+            cold = report['cold_peer'] = run_json([peer, 'cold'], env)
+        finally:
+            report['daemon_startup_stages'] = read_startup_stages(log)
         old_pids = pid_log.read_text(encoding='utf-8').splitlines()
         require(len(old_pids) == 1, 'expected one ACP fixture process before reattachment')
         disconnected = time.perf_counter()
@@ -184,6 +188,14 @@ def exercise(binaries, report, gui, prestart):
                         prestarted.wait()
         if not attempted or report.get('daemon_lock_released'):
             cleanup_fixture(data, report)
+
+
+def read_startup_stages(log):
+    if not log.exists():
+        return []
+    return [{'phase': phase, 'elapsed_us': int(elapsed)} for phase, elapsed in re.findall(
+        r'\bs1_startup:\s+phase="([a-z_]+)"\s+elapsed_us=(\d+)', log.read_text(encoding='utf-8'),
+    )]
 
 
 def finish_daemon(auri, other, data, env, report):

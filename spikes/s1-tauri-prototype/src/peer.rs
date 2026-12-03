@@ -73,9 +73,10 @@ fn attach(
     started: Instant,
 ) -> ProbeResult<(LocalOwnerStream, Option<u32>, u32)> {
     let endpoint = LocalOwnerEndpoint::for_data_dir(data)?;
-    if let Ok(stream) = LocalOwnerStream::s1_try_connect(&endpoint) {
-        return Ok((stream, None, 1));
-    }
+    let mut last_connect_error = match LocalOwnerStream::s1_try_connect(&endpoint) {
+        Ok(stream) => return Ok((stream, None, 1)),
+        Err(error) => error,
+    };
 
     let mut spawned = match DirectoryLock::try_acquire(&data.join("host.lock"), None) {
         Ok(lock) => {
@@ -96,12 +97,20 @@ fn attach(
         Err(PlatformError::LockContention { .. }) => None,
         Err(err) => return Err(err.into()),
     };
+    let after_spawn_ms = ms(started.elapsed());
     let deadline = started + START_BUDGET;
     let mut delay = Duration::from_millis(5);
     let mut attempts = 1;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
+            let last_os_error = match last_connect_error {
+                PlatformError::Io { source, .. } => source.raw_os_error(),
+                _ => None,
+            };
+            eprintln!(
+                "S1 Owner: attempts={attempts} after_spawn_ms={after_spawn_ms:.3} last_os_error={last_os_error:?}"
+            );
             if let Some(mut child) = spawned {
                 child.kill()?;
                 child.wait()?;
@@ -113,9 +122,12 @@ fn attach(
             continue;
         }
         attempts += 1;
-        if let Ok(stream) = LocalOwnerStream::s1_try_connect(&endpoint) {
-            let pid = spawned.as_ref().map(std::process::Child::id);
-            return Ok((stream, pid, attempts));
+        match LocalOwnerStream::s1_try_connect(&endpoint) {
+            Ok(stream) => {
+                let pid = spawned.as_ref().map(std::process::Child::id);
+                return Ok((stream, pid, attempts));
+            }
+            Err(error) => last_connect_error = error,
         }
         if let Some(child) = spawned.as_mut()
             && let Some(status) = child.try_wait()?
