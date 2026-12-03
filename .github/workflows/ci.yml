@@ -77,7 +77,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Rust 全特性单元测试与文档测试
         run: |
-          cargo test --workspace --all-targets --all-features --locked
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            xvfb-run -a cargo test --workspace --all-targets --all-features --locked
+          else
+            cargo test --workspace --all-targets --all-features --locked
+          fi
           cargo test --workspace --doc --locked
       - name: Ubuntu xvfb-run 桌面壳冷启动与附着探针
         if: matrix.os == 'ubuntu-latest'
