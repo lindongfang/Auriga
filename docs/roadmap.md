@@ -8,10 +8,10 @@
 ## 1. 当前基线与待收口差距
 
 - **存量参考基线（`v2` 分支）**：封存了上一代 Windows 单平台单包节点与同源网页伴侣端的源码及验收记录（涵盖设备信任、Codex 与 Pi 会话闭环、空闲回收、持久化展示快照库、轮次分页、子 Agent 父步骤内展开、外部原生会话接入及分组件备份恢复）。
-- **当前工程基线（Stage 0 + Milestone 1：M1-1 / M1-2 / M1-3 已完成并归档至 `openspec/specs/`）**：
-  1. **完整 7-Crate 工作区与单向门禁**：已落地 `auriga-platform`（三平台原语、无 Shell 进程组、带超时探测与唤醒停机的短路径本机 Owner 通道、后台分离启动与资源采样）、`auriga-contract`（含 `SubscriptionRejected` 与 `ts-rs` 契约同步）、`auriga-harness-driver`（零 `auriga-contract` 过渡依赖）、`auriga-transcript`（物理分置 `transcript.db` + `blobs/`）、`auriga-control-plane`（`ingress → app → domain → ports` 四层单向依赖守护、`TrustGate` 唯一准入与防伪造能力令牌 `compile_fail` 边界、`SessionActor` 串行定序与有界内存回放环）、`auriga-remote-gateway`（传递闭包仅依赖 `auriga-contract`）及 `auriga-host`（`HeadlessHost` 五步停机、`tracing` 轮转脱敏日志、独占单写 `SqliteControlStore`、有序快照写入与恢复适配器、`auri daemon | status | stop | doctor` 管理 CLI），配 2-Package 前端工作区（`@auriga/contract-client`、`@auriga/desktop-workbench`）及全仓供应链依赖门禁；
-  2. **无头单会话闭环与基线验收**：已在 Windows 11 上通过模拟 ACP 子进程与 `InProcessProtocolClient` 完成 `Hello/Welcome` → `session_create` → `Subscribe(CursorStream)` → `session_prompt` → 实时 `StreamDelta` → `session_cancel`、强杀脏恢复换代与冷会话保代、`auri` 管理闭环、敏感样本零泄漏及 Milestone 1 Release 性能与资源基线首次实测；真实 Codex ACP 适配器 L6 联调通过 `AURIGA_CODEX_ACP_CMD` 探测独立保留（本机缺失外部适配器时记 `not-run`）；
-  3. **待后续里程碑推进项**：远端 Linux/macOS CI 验证 `#[cfg(unix)]` 原生路径及配置 `@agentclientprotocol/codex-acp` 后的 L6 实测；后续按 Milestone 2（多子 Agent 派生与 `0ms` 子审批、`3600s` 空闲卸载、`auri backup`）、Milestone 3（Tauri v2 SolidJS 桌面工作台）与 Milestone 4（系统密钥环/TPM、`p256` 签名校验、WSS/TLS 远程接入与桌面多节点）逐步交付。
+- **当前工程基线（Stage 0 + Milestone 1 + Milestone 2 M2-1 已完成并归档至 `openspec/specs/`）**：
+  1. **完整 7-Crate 工作区与单向门禁**：已落地 `auriga-platform`（三平台原语、无 Shell 进程组、带超时探测与唤醒停机的短路径本机 Owner 通道、后台分离启动与资源采样）、`auriga-contract`（含 `SubscriptionRejected`、`ApprovalDecide`、`BlobLeaseRelease`、`PermissionOptionWire` 与 `ts-rs` 契约同步）、`auriga-harness-driver`（零 `auriga-contract` 过渡依赖）、`auriga-transcript`（物理分置 `transcript.db` + `blobs/`，含临时 `Blob` 单附件 `16 MiB` 上限、防覆写冲突、单事务转正与归零/TTL 清理）、`auriga-control-plane`（`ingress → app → domain → ports` 四层单向依赖守护、`ports::blob::BlobLeasePort`、`TrustGate` 唯一准入/撤销广播踢出与 `compile_fail` 边界、`TwoTierIdempotencyService`、多连接免顶号队列、先到唯一严格权限审批裁决与失败关闭）、`auriga-remote-gateway`（传递闭包仅依赖 `auriga-contract`）及 `auriga-host`（`HeadlessHost` 五步停机、`tracing` 轮转脱敏日志、`SqliteControlStore` v2 在线备份迁移与 `command_idempotency`/`approval_audit` 最小审计、`HostHarnessAdapter` 反向审批桥接、`HostBlobLeaseAdapter`、`auri daemon | status | stop | doctor` 管理 CLI），配 2-Package 前端工作区（`@auriga/contract-client`、`@auriga/desktop-workbench`）及全仓供应链依赖门禁；
+  2. **无头单会话、多端协同、幂等与审批闭环验收**：已在 Windows 11 上完成 M1 闭环及基线实测、M2-1 多客户端并发入队、交互式模拟 ACP 抢批与伪造选项拒斥、跨重启持久幂等重放、`approval_audit` 最小审计零泄漏及临时 `Blob` 转正清理闭环；真实 Codex ACP 适配器 L6 联调保留 `AURIGA_CODEX_ACP_CMD` 探测；
+  3. **待后续里程碑推进项**：Milestone 2 剩余切片 M2-2（多子 Agent 派生与 `0ms` 子审批、`session_subagents` 侧表、轮次分页、Pi Harness 兼容）与 M2-3（`3600s` 空闲卸载、外部原生会话接入、归档硬删除、`auri backup`），及后续 Milestone 3（Tauri v2 SolidJS 桌面工作台）与 Milestone 4（系统密钥环/TPM、`p256` 签名校验、WSS/TLS 远程接入与桌面多节点）。
 
 ## 2. 能力域 → 架构模块承接索引
 
@@ -57,7 +57,7 @@ flowchart TD
 - **范围**：在独立验证分支搭建三平台最小 Tauri v2 原型（验证代码不直接合入 `main`），实测关窗 `destroy()`、严格 CSP 下平台差异化 `auriga-blob` 流式读取（含附着模式只读直读/专用旁路分流），以及**“单一独立守护进程 + 桌面自动拉起并始终附着”**目标模式（核验对端桌面程序身份获取 `LocalOwner` 的三平台可行性与桌面重启零中断表现）。
 - **判据**：输出三平台关窗内存释放、附着耗时与 `auriga-blob` 跨源拦截实测结论，敲定 Milestone 3 是否可移除备选 `InProcessHost` 分支。
 
-### Milestone 2：完整本机控制面
+### Milestone 2：完整本机控制面（M2-1 已完成并归档；M2-2 / M2-3 待推进）
 - **交付范围**：
   1. `auriga-control-plane`：整棵主子会话树共驻唯一 `SessionActor`（`0ms` 无竞态子会话审批）、连接注册表、默认 1 小时空闲进程静默卸载与发消息透明唤醒、共享输入队列与上行临时 `Blob` 租约旁路、多连接免顶号串行排队与严格权限审批（先到唯一裁决，原样透传 ACP `PermissionOption` / `optionId`）、`(clientId, requestId)` 两级有界幂等、外部原生会话只读浏览与发消息自动登记恢复、会话归档与彻底硬删除、审批来源最小审计，以及 `auri backup` 一致性备份与隔离恢复（跨机或丢硬件密钥自动换新节点身份并清空旧配对表，见 [ADR-0016](architecture/decisions.md)）；
   2. `auriga-transcript`：`session_subagents` 侧表、轮次分页与硬删除级联空间回收；

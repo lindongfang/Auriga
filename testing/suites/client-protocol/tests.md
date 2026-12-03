@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
 
 ## 需求关联
 
@@ -15,6 +15,7 @@
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 含未知扩展字段与未知非安全枚举值的前向兼容解析 | PROT-004 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 未知客户端形态与未知权限范围失败关闭 | PROT-005 |
 | openspec/specs/client-protocol/spec.md | 线上协议样本回归与跨端 TypeScript 契约同步 | v1 线上消息样本全量解析与 TypeScript 契约漂移检测 | PROT-006、PROT-007 |
+| openspec/specs/client-protocol/spec.md | 严格权限审批与临时 Blob 租约强类型指令契约 | 新增指令、审批卡载荷序列化及 TypeScript 契约同步验证 | PROT-009、PROT-010 |
 
 ## Cases
 
@@ -65,3 +66,15 @@
 - 用例级别：L2/L3
 - 操作步骤：在 `crates/contract` 中构造包含 `subscription_id`、`category`（分别覆盖 `ContractErrorCategory::Unauthorized` 与 `ContractErrorCategory::InvalidRequest`）及脱敏 `message` 的 `ServerFrame::SubscriptionRejected` 变体执行 JSON 与 `codec` 长度前缀帧往返测试；检查 `crates/contract/tests/fixtures/v1/wire_samples.json` 中新增的 `"subscription_rejected"` 样本解析回归；随后在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract --locked` 与 `npm run check:web`，核对 `clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源的一致性。
 - 预期结果：`ServerFrame::SubscriptionRejected` 序列化结果精确携带 `type: "subscription_rejected"` 与 `camelCase` 属性键（`subscriptionId`、`category`、`message`），反序列化与 `wire_samples.json` 回归完全还原无损；`ts_bindings` 漂移检测与 `npm run check:web` 全绿退出码为 `0`，证实 TypeScript 联合类型 `ServerFrame` 已同步包含 `subscription_rejected` 分支。
+
+### PROT-009 新增审批与临时 Blob 指令、载荷往返及 v1 样本兼容性
+
+- 用例级别：L2/L3
+- 操作步骤：在 `crates/contract` 执行单元测试与样本回归（`cargo test -p auriga-contract --locked`）：① 构造并序列化/反序列化 `CommandPayload::ApprovalDecide`（分别覆盖选定自定义 `optionId` 与取消裁决）、`CommandPayload::BlobLeaseRelease` 及对应 `CommandResponse` 变体，核对 `action` 判别字段与属性命名风格；② 构造含多个自定义 `optionId`（含原始 JSON 字面量 `option_id_raw_json` 与完整 `raw_json` 扩展字段）的 `PermissionOptionWire` 与 `TimelineItemKind::ApprovalCard`（分别覆盖 `is_complete: false` 待决与 `is_complete: true` 终态），以及缺失 `queuedInputs` 与 `approvalCard` 字段的既有 v1 `SessionSummary` / `TimelineDelta` JSON 样本执行编解码往返与向后兼容反序列化；③ 读取 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量样本执行往返校验，同时核查 `crates/contract/Cargo.toml` 中未引入任何新增外部运行时依赖（仅保留既有 `serde` 与 `serde_json` 用于 `codec` 同步编解码，公开 DTO 字段不含 `serde_json::value::RawValue`）。
+- 预期结果：所有新增指令与响应均精确按 `snake_case` `action` 判别字段与 `camelCase` 属性键无损往返编解码，`PermissionOptionWire` 完整保留原始 `option_id_raw_json` 词法与 `raw_json` 扩展载荷；缺少新字段的旧版 v1 样本零破坏解码并回填默认值；`wire_samples.json` 全部样本解析通过，`auriga-contract` 保持零新增外部运行时依赖且公开 DTO 零 `RawValue` 暴露。
+
+### PROT-010 TypeScript 契约同步漂移检测与强类型端口正反校验
+
+- 用例级别：L1/L3
+- 操作步骤：在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked` 验证 `clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源一致性；随后在 `clients/tests/contract-types.test.ts` 中补充覆盖 `approval_decide` 与 `blob_lease_release` 的 `SessionTransportPort.sendCommand` 正向强类型调用、带审批卡 `TimelineDelta` 与 `SessionSummary.queuedInputs` 类型推导，以及至少一组带有 `// @ts-expect-error` 的负向不匹配参数/响应断言，最后执行 `npm run check:web`。
+- 预期结果：`ts_bindings` 漂移检测测试通过退出码为 `0`；`contract.ts` 精确包含 `approval_decide`、`blob_lease_release`、`PermissionOptionWire`、`ApprovalCardPayload` 与 `queuedInputs` 定义；`npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json` 与边界测试）全绿通过，负向 `// @ts-expect-error` 未触发 TS2578 未使用指令报错。

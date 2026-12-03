@@ -1,8 +1,8 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
 
 ## 需求关联
 
@@ -11,6 +11,8 @@
 | openspec/specs/session-execution/spec.md | 控制面四层单向分层与能力令牌鉴权 | 四层单向依赖守护与越权指令拦截 | SESS-001、SESS-002 |
 | openspec/specs/session-execution/spec.md | 协议入口连接生命周期、握手超时与资源限流 | 首帧握手超时、协议不兼容与在途并发限流 | SESS-003、SESS-004 |
 | openspec/specs/session-execution/spec.md | 单根会话 `SessionActor` 串行定序、无阻塞落库与回放环续传 | 单会话流式执行、回放环无缝续传、取消与慢连接隔离 | SESS-005、SESS-006 |
+| openspec/specs/session-execution/spec.md | `(clientId, requestId)` 两级有界幂等、在途防重与设备撤销主动断连 | 两级有界幂等在途合并、同键异参冲突与设备撤销主动断开 | SESS-007、SESS-008 |
+| openspec/specs/session-execution/spec.md | 多连接免顶号共享输入队列、动态状态推送与 Blob 租约旁路接入 | 多连接免顶号排队执行、动态 Watch 推送与非法附件拦截 | SESS-009、SESS-010 |
 
 ## Cases
 
@@ -49,3 +51,27 @@
 - 用例级别：L4/L5
 - 操作步骤：在 `ControlPlaneApp` 上创建会话并同时挂接两条 `LocalOwner` 订阅连接：健康订阅端 A 持续读取全部帧；慢连接订阅端 B 建立后停止从接收通道读取帧直至触及积压硬上限。通过 `FakeHarnessPort` 持续产生带不同 `anchor_seq` 的高吞吐增量事件直至慢连接 B 触顶降级；随后通过健康连接 A 发送 `CommandPayload::SessionCancel` 中断仍在进行的模拟运行，检查健康端 A 收到的终态帧与 `SnapshotWriteSink` 的最终 `flush_session_clean` 调用；最后向 `ControlPlaneApp` 触发宿主停机广播并检查全部剩余活跃连接收到的帧，结束后清理任务。
 - 预期结果：慢连接 B 触及积压硬上限时精确收到 `ServerFrame::StreamLagged` 并紧跟 `ServerFrame::SubscriptionClosed { subscription_id, reason: SubscriptionCloseReason::Lagged }`，而健康订阅端 A 全程零丢帧（同类锚点按 `Append`/`Replace` 合法合并且 `event_seq` 严格递增）、接收延迟不受慢连接 B 拖累；`SessionCancel` 成功受理并调用底层 `HarnessSessionHandle::cancel()`，当前回合在超时前中断并将 `is_complete: true` 终态事件交付至健康订阅端 A 且顺序触发 `SnapshotWriteSink::flush_session_clean`；宿主停机广播触发后，所有活跃连接通过 `ConnectionRegistry` 收到 `ServerFrame::Goodbye { reason: DisconnectReason::HostShutdown }` 并有序关闭。
+
+### SESS-007 两级有界幂等、权威 clientId 隔离与在途并发防重合并
+
+- 用例级别：L3/L5
+- 操作步骤：在 `crates/control-plane` 测试中构造挂载 `FakeHarnessPort`（支持手动挂起/放行 `create_session` / `prompt`）与可注入故障的 `ControlStore` 的 `ControlPlaneApp`，经 `ingress::serve_connection` 与 `TrustGate` 建立 `LocalOwner` 与已配对 `RemoteClient` 连接：① 配置 `FakeHarnessPort` 挂起 `SessionCreate`，在同一 `LocalOwner` 连接上并发发送两条携带完全相同 `(request_id, params)` 的 `SessionCreate` 请求（同时覆盖高并发 `join!` 竞争同步占位路径），随后放行 Harness 并比对两条返回结果；② 使用同一 `request_id` 但不同工作区/标题参数再发送一次 `SessionCreate`；③ 由另一次配对的 `RemoteClient`（不同权威 `client_id`）使用相同 `request_id` 发送 `SessionCreate`；④ 发送超过内存有界 LRU 容量（128 条）的 `Ephemeral` 指令（`HostStatus`、`BlobLeaseRelease`），校验最旧键被淘汰且 `ControlStore` 持久幂等表未写入任何 `Ephemeral` 记录；⑤ 注入 `ControlStore` 瞬态 `InternalUnavailable` 错误测试失败后，关闭故障开关再用同一 `request_id` 与参数重试，完成后关闭任务。
+- 预期结果：① 并发同键同参 `SessionCreate` 仅向 `FakeHarnessPort` 派发 `1` 次实际执行，两条在途请求合并等待并收到字节语义完全一致的 `CommandOutcome::Ok`；② 同 `clientId` 同 `requestId` 异参请求立即返回 `CommandOutcome::Err { category: ContractErrorCategory::InvalidRequest, .. }`；③ 不同权威 `clientId` 连接复用相同 `requestId` 各自独立执行互不串扰；④ `Ephemeral` 指令仅走容量 128 的内存 LRU 去重而不落持久表；⑤ 瞬态 `InternalUnavailable` 失败不写持久幂等与内存 LRU 缓存，后续同键合法重试正常成功。
+
+### SESS-008 设备撤销与重配对推进代际时连接注册表主动 Goodbye 断连
+
+- 用例级别：L4/L5
+- 操作步骤：装配绑定 `TrustGate` 与 `ConnectionRegistry` 的 `ControlPlaneApp`：① 配对设备 `dev-1` 并由 `TrustGate::admit_remote` 建立持有旧认证代际 `gen_1` 的在线 `RemoteClient` 连接（同时挂接一条长期 `Subscribe(WatchTopic::SessionsSummary)` 与一条 `LocalOwner` 对照连接），随后通过 `TrustGate::revoke_device("dev-1")` 撤销该设备；② 为另一已配对设备 `dev-2` 建立基于旧代际的在线连接并再次执行 `TrustGate::approve_pairing` 推进至新代际 `gen_2`；③ 在模拟高频广播导致 `broadcast` 接收通道触发 `RecvError::Lagged` 的极端条件下撤销第 3 个在线设备 `dev-3`，并在断连窗口内尝试通过旧句柄提交指令，最后关闭测试任务。
+- 预期结果：① `revoke_device("dev-1")` 后，对应在线连接立即收到 `ServerFrame::Goodbye`（携带撤销原因）并终止活跃订阅与连接任务，而 `LocalOwner` 对照连接不受影响；② 重配对推进代际 `gen_2` 时，`dev-2` 旧代际连接同样立即收到 `Goodbye` 主动踢出；③ 即使发生 `broadcast` `Lagged`，`ConnectionRegistry` 兜底遍历扫描与 `dispatch_command` 的 `TrustGate::is_grant_current` 二道防线仍能彻底踢出并拦截 `dev-3` 旧连接。
+
+### SESS-009 多连接免顶号共享输入队列与动态 Watch 修订增量推送
+
+- 用例级别：L4/L5
+- 操作步骤：在 `ControlPlaneApp` 中配置 `SessionResourcePolicy { max_queued_inputs_per_session: 2, .. }`，通过 `LocalOwner` 创建会话并建立另一条持有 `SessionWriteToken` 的已授权 `RemoteClient` 连接及一条订阅 `WatchTopic::SessionsSummary` 与 `WatchTopic::HostStatus` 的观察连接：① 配置 `FakeHarnessPort` 挂起首轮 `SessionPrompt` 执行；② 先由 `LocalOwner` 提交 Prompt A 使会话处于运行中，随后在无显式锁抢占下交替由 `RemoteClient` 与 `LocalOwner` 连续向同一会话提交 Prompt B、Prompt C（填满容量 2 的队列），再提交第 3 个排队请求 Prompt D 验证超限拦截；③ 逐轮放行 `FakeHarnessPort` 完成各轮执行，全程记录执行顺序、各次 `WatchUpdate` 的 `revision` 与 `SessionsSummary` 中的运行态、`queuedInputs` 和 `pendingApprovals` 字段值，结束后关闭连接。
+- 预期结果：两个连接无需顶号抢锁即可向同一会话入队；Prompt B、C 进入唯一 `SessionActor` 有界共享输入队列并在 Prompt A 完成后严格按 FIFO 顺序依次唤醒执行，超出队列容量 `2` 的 Prompt D 被明确拒绝返回 `InvalidRequest`；观察连接持续收到 `revision` 严格单调递增的 `WatchUpdate`，准确反映运行中、`queuedInputs` 增减与最终归零状态。
+
+### SESS-010 控制面 BlobLeasePort 租约接入、非法附件拦截与断连自动清理
+
+- 用例级别：L3/L5
+- 操作步骤：在 `crates/control-plane` 测试中构建带探针记录的 `FakeBlobLeasePort` 与 `ControlPlaneApp`（同时核查 `auriga-control-plane/Cargo.toml` 不含 `auriga-transcript`）：① 为 `LocalOwner` 暂存合法临时 `blob-valid-1`，由另一客户端 `RemoteClient` 暂存归属于 `RemoteClient` 的 `blob-other-1`，另预设已过期 `blob-expired-1`；② 由 `LocalOwner` 分别提交携带 `blob-other-1`（越权）、`blob-expired-1`（过期）、`"../bad"`（格式非法）与未注册 `blob-missing-1` 的 `SessionPrompt`，记录是否调用 `FakeHarnessPort::prompt`；③ `LocalOwner` 提交携带 `blob-valid-1` 的合法 `SessionPrompt` 验证转正并执行；④ 对同一个 `client_id`（`RemoteClient`）建立两条并发连接，暂存 `blob-orphan-1` 后先断开第 1 条连接确认未误清，再断开第 2 条连接使该 `client_id` 活跃连接数归零（同时测试 `BlobLeaseRelease` 幂等释放与同连接内释放），结束后清理任务。
+- 预期结果：① 所有携带非法、不存在、过期或越权 `blobId` 的 `SessionPrompt` 均在送入 `SessionActor` 与 `FakeHarnessPort` 前被立即拒绝返回 `CommandOutcome::Err { category: ContractErrorCategory::InvalidRequest, .. }`；② 合法 `blob-valid-1` 经 `BlobLeasePort::claim_for_session` 转正后正常派发提示词执行；③ 当 `RemoteClient` 首条连接断开而尚有同 `client_id` 连接在线时不误删 `blob-orphan-1`，待该 `client_id` 活跃连接数归零时自动触发 `BlobLeasePort::release_owner_leases` 清理未转正 `blob-orphan-1` 而不影响已转正 `blob-valid-1`。

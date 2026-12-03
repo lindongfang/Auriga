@@ -11,7 +11,7 @@
 
 ## 2. 独立集成验收与交付检视
 
-- [ ] 2.1 WP5 在 `1.1`~`1.6` 提交为干净本地分支集成 `commit SHA` 后（本条目在受测 `commit SHA` 中保持 `- [ ]`），交不继承开发对话的独立 `tester` 与独立双视角 `reviewer` 并行验收、靶向检视全量 `git diff` 并闭环全部问题；完成判据：全部适用用例通过、阻断问题闭环、`## Code Review` 标为 `passed` 且 `Verification Results` 回填至 `plan.md`。
+- [x] 2.1 WP5 在 `1.1`~`1.6` 提交为干净本地分支集成 `commit SHA` 后（本条目在受测 `commit SHA` 中保持 `- [ ]`），交不继承开发对话的独立 `tester` 与独立双视角 `reviewer` 并行验收、靶向检视全量 `git diff` 并闭环全部问题；完成判据：全部适用用例通过、阻断问题闭环、`## Code Review` 标为 `passed` 且 `Verification Results` 回填至 `plan.md`。
 
 ## Workflow follow-up
 

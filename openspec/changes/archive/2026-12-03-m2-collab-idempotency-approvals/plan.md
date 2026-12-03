@@ -45,7 +45,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立双视角 reviewer（R1 Tech/Sec `a3b1077e` + R1 Spec/QA `567deaed` + R2 冷启动 `1f9cb5cd`） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` `[Lens-Governance]` `auriga-contract` 保持已有同步编解码依赖且公开 DTO 零 `RawValue` 暴露、ACP `optionId` 词法保真、`control-plane` 与 `transcript` 零依赖隔离及四层单向门禁、`TrustGate` 防伪造与设备撤销主动踢出、两级幂等同步原子占位防 TOCTOU 与持久重放、先审计落库后回送 Harness、`control.db` 空库建齐 v2 与 `Write Scope` 无死锁 | `verify-suite.mjs --change m2-collab-idempotency-approvals` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 -> R2 (clean-pass)`: R1 双视角(`a3b1077e`, `567deaed`) 12 项均已修复并核验关闭；冷启动 R2(`1f9cb5cd`) 给出出口 ① `0 findings / clean-pass` 放行编码 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` `[Lens-Governance]` 全量 `git diff` 依赖方向与防伪造令牌守卫、并发抢批与取消/停机失败关闭、SQLite v1→v2 迁移原子回滚、临时 `Blob` 越权防删与全链路敏感样本零泄漏、验收断言真实性 | 全部有效高危问题达成两步收敛闭环 | pending | 待受测集成 commit SHA 交接 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（R1 Tech/Sec `995c1e15` + R1 Spec/QA `d0f30eb8` + R2 冷启动 `df785732`） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` `[Lens-Governance]` 全量 `git diff` 依赖方向与防伪造令牌守卫、并发抢批与取消/停机失败关闭、SQLite v1→v2 迁移原子回滚、临时 `Blob` 越权防删与全链路敏感样本零泄漏、验收断言真实性 | 全部有效高危问题达成两步收敛闭环 | passed | `R1 -> R2 (clean-pass)`: 受测 SHA `690c9be3ee368f764dac2bf9b84aae63c62ec6df`；独立 `tester`（`1a860989`）15/15 全绿；R1 Tech/Sec（`995c1e15`）`0 blocker, 0 major`；R1 Spec/QA（`d0f30eb8`）2 项均在 `690c9be3` 核销关闭；冷启动 R2（`df785732`）裁定 `0 findings / clean-pass` |
 
 ## Main E2E
 
@@ -84,32 +84,36 @@ mode: required
 | R1-TS-M03 | R1 Tech/Sec (`a3b1077e`) | minor | pre-code | 同 `client_id` 并发重连断连清理误删、`ControlPlaneApp` 直接收 `&ConnectionGrant` 与 `trust.rs` `compile_fail` doctest 同步 | pre-code（已更新 `design.md` D2 & D6 及 `plan.md` `WP2`：按 `client_id` 连接归零清理、直接收 `&ConnectionGrant`、同步 doctest） | closed | 原 R1 Tech/Sec (`a3b1077e`) 核验关闭 |
 | R1-QA-03 | R1 Spec/QA (`567deaed`) | minor | pre-code | `tests.md` `SESS-009` 默认容量 `3` 与“第 3 个排队即超限”不对齐 | pre-code（已在 `tests.md` `SESS-009` 显式配置 `max_queued_inputs_per_session: 2`） | closed | 原 R1 Spec/QA (`567deaed`) 核验关闭 |
 | R1-QA-04 | R1 Spec/QA (`567deaed`) | minor | pre-code | `DAEM-008` 补充 `Ephemeral` 不写 `control.db` 持久表断言，且 `WP3` 暴露受控 `open_pre_authorized_channel` 测试入口 | pre-code（已补充至 `tests.md` `DAEM-008`、`design.md` D7 与 `plan.md` `WP3`） | closed | 原 R1 Spec/QA (`567deaed`) 核验关闭 |
-| R1-QA-M2-01 | R1 Spec/QA (`d0f30eb8`) | major | 956a7f0d | `m2_tests.rs` `sess_008` 循环配对新 `dev-flood-{i}` 未触发重复配对广播，未真实溢出 64 槽位触发 `RecvError::Lagged` 与 `sweep_revoked_connections`（测试假阳性） | pending | open | 待修复后交原 R1 Spec/QA (`d0f30eb8`) 核验关闭并转 R2 冷启动收敛审 |
-| R1-QA-M2-02 | R1 Spec/QA (`d0f30eb8`) | minor | 956a7f0d | `m2_tests.rs` `appr_002` 订阅了 `watch-fc` 但未消费校验 `SessionsSummary` 中 `pending_approvals` 最终归零 | pending | open | 待修复后交原 R1 Spec/QA (`d0f30eb8`) 核验关闭 |
+| R1-QA-M2-01 | R1 Spec/QA (`d0f30eb8`) | major | 956a7f0d | `m2_tests.rs` `sess_008` 循环配对新 `dev-flood-{i}` 未触发重复配对广播，未真实溢出 64 槽位触发 `RecvError::Lagged` 与 `sweep_revoked_connections`（测试假阳性） | `690c9be3`（增加 `#[cfg(test)] lagged_sweeps` 计数，在无 `.await` 同步块内先撤销 `dev-3` 再 80 次重配对已有 `dev-flood` 真实溢出 64 槽位触发 `Lagged` 扫除） | closed | 原 R1 Spec/QA (`d0f30eb8`) 核验关闭；冷启动 R2 (`df785732`) `clean-pass` |
+| R1-QA-M2-02 | R1 Spec/QA (`d0f30eb8`) | minor | 956a7f0d | `m2_tests.rs` `appr_002` 订阅了 `watch-fc` 但未消费校验 `SessionsSummary` 中 `pending_approvals` 最终归零 | `690c9be3`（新增 `wait_for_session_summary`，验证 `cancel`/`driver_drop` 两条路径 `pending_approvals` 由 `1` 随 `revision` 递增归 `0`） | closed | 原 R1 Spec/QA (`d0f30eb8`) 核验关闭；冷启动 R2 (`df785732`) `clean-pass` |
 
 ## Verification Results
 
-- 受测版本：待受测集成 commit SHA 锁定
-- 执行者与环境：待独立 tester 执行
-- 验证命令及退出码：待回填
+- 受测版本：`690c9be3ee368f764dac2bf9b84aae63c62ec6df`（分支 `feat/m2-collab-idempotency-approvals`）
+- 执行者与环境：独立 `openspec-tester`（`1a860989-90a3-49cf-9420-6baa42d23812`），Windows 11 本地实测；详细日志位于 `testing/runs/m2-collab-idempotency-approvals/`
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change m2-collab-idempotency-approvals`（`0`，15 cases）
+  - `npm run check`（`0`）：`check:spec`（8 active + 3 archived + 7 durable suites 50 cases, 44/44 scenarios）、`check:web`（`tsc --build` + `tsc --noEmit` + 8/8 测试）、`check:rust`（`rustfmt`、`clippy -D warnings`、工作区 110 passed / 0 failed / 2 ignored [`daem_006`, `daem_007`]、doctest 14/14 含 13 个 `compile_fail`）
+  - `cargo test -p auriga-control-plane --locked -- --nocapture`（`0`）：26/26 单测 + 14/14 doctest（验证 `compile_fail` 真实编译报错与 `SESS-008`/`APPR-002`）
+  - `npm run build:rust`（`0`）：前端与 Rust 全工作区构建通过
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PROT-009 | pending | pending | not-run | 待集成门禁执行 |
-| PROT-010 | pending | pending | not-run | 待集成门禁执行 |
-| CSTR-005 | pending | pending | not-run | 待集成门禁执行 |
-| CSTR-006 | pending | pending | not-run | 待集成门禁执行 |
-| SESS-007 | pending | pending | not-run | 待集成门禁执行 |
-| SESS-008 | pending | pending | not-run | 待集成门禁执行 |
-| SESS-009 | pending | pending | not-run | 待集成门禁执行 |
-| SESS-010 | pending | pending | not-run | 待集成门禁执行 |
-| TRNS-006 | pending | pending | not-run | 待集成门禁执行 |
-| TRNS-007 | pending | pending | not-run | 待集成门禁执行 |
-| APPR-001 | pending | pending | not-run | 待集成门禁执行 |
-| APPR-002 | pending | pending | not-run | 待集成门禁执行 |
-| APPR-003 | pending | pending | not-run | 待集成门禁执行 |
-| DAEM-008 | pending | pending | not-run | 待集成门禁执行 |
-| DAEM-009 | pending | pending | not-run | 待集成门禁执行 |
+| PROT-009 | openspec-tester (`1a860989`) | 690c9be3 | passed | `auriga-contract` 15/15 通过；新增指令/审批卡往返、v1 兼容、零新增依赖且公开 DTO 零 `RawValue` |
+| PROT-010 | openspec-tester (`1a860989`) | 690c9be3 | passed | `ts_bindings` 零漂移，`clients/tests/contract-types.test.ts` 5 组 `// @ts-expect-error` 与 `check:web` 全绿 |
+| CSTR-005 | openspec-tester (`1a860989`) | 690c9be3 | passed | Windows 实测 v1→v2 在线备份升级、失败事务回滚、空库直建 v2 无多余备份与高版本零字节拒启（Unix 待 CI） |
+| CSTR-006 | openspec-tester (`1a860989`) | 690c9be3 | passed | `InMemoryControlStore` 与 `SqliteControlStore` 在 24h/512 条幂等裁剪与 `approval_audit` 唯一约束语义一致 |
+| SESS-007 | openspec-tester (`1a860989`) | 690c9be3 | passed | 同步占位并发合并、同键异参冲突、跨 `clientId` 隔离、`Ephemeral` LRU 与 `InternalUnavailable` 不锁死全绿 |
+| SESS-008 | openspec-tester (`1a860989`) | 690c9be3 | passed | 撤销/重配对 `Goodbye` 及 `80` 次同步重配对真实溢出 `Lagged`（`lagged_sweep_count() >= 1`）全绿 |
+| SESS-009 | openspec-tester (`1a860989`) | 690c9be3 | passed | 多连接无锁共享 FIFO 排队（`max_queued_inputs_per_session: 2` 超限拒斥）与 `WatchUpdate` 递增 `revision` 全绿 |
+| SESS-010 | openspec-tester (`1a860989`) | 690c9be3 | passed | `BlobLeasePort` 维持控制面零依赖，非法/越权/过期附件拦截及同 `clientId` 连接归零自动清理全绿 |
+| TRNS-006 | openspec-tester (`1a860989`) | 690c9be3 | passed | Windows 实测 16 MiB 上限、先查防覆写（`BlobConflict`）、非法组合整批回滚与原子转正（Unix 待 CI） |
+| TRNS-007 | openspec-tester (`1a860989`) | 690c9be3 | passed | Windows 实测越权保护、幂等释放、持久附件防误删、按归属/TTL 清理全绿（Unix 待 CI） |
+| APPR-001 | openspec-tester (`1a860989`) | 690c9be3 | passed | `option_id_raw_json` 原样透传、`LocalAdmin`/`RemoteNotifier` 拒斥、伪造选项不消费与并发抢批先到唯一生效全绿 |
+| APPR-002 | openspec-tester (`1a860989`) | 690c9be3 | passed | 取消/驱动断开/宿主停机失败关闭均回送 `Cancelled`，`cancel`/`driver_drop` 实测 `WatchUpdate` 归零 |
+| APPR-003 | openspec-tester (`1a860989`) | 690c9be3 | passed | 控制面写失败阻断 Harness 响应与真实 `control.db` 最小审计/全日志敏感样本零泄漏全绿 |
+| DAEM-008 | openspec-tester (`1a860989`) | 690c9be3 | passed | Windows 实测真实宿主 + 模拟交互式 ACP 多端排队/抢批/`Ephemeral` 不落盘/跨重启零重派发/零泄漏（Unix 待 CI） |
+| DAEM-009 | openspec-tester (`1a860989`) | 690c9be3 | passed | Windows 实测临时 `Blob` 转正保留/断连清盘/周期 TTL 清理、7-Crate/四层门禁与 13 `compile_fail` 全绿（Unix 待 CI） |
 
-- 未执行项与已知限制：待集成验收后如实汇总
-- 问题关闭依据：none
+- 未执行项与已知限制：macOS / Linux 三平台实测待远端 GitHub Actions CI 覆盖；真实 Codex / Pi 适配联调不属 M2-1 范围（`DAEM-006`/`DAEM-007` 为既有 M1 `#[ignore]` 项）。
+- 问题关闭依据：`R1-QA-M2-01`、`R1-QA-M2-02` 经 `690c9be3` 修复并由原 R1 Spec/QA（`d0f30eb8`）及独立 `tester`（`1a860989`）核验关闭；冷启动 R2（`df785732`）给出 `0 findings / clean-pass`。

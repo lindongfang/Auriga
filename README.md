@@ -6,16 +6,16 @@ Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client
 
 ## 当前状态
 
-工作区已完成 **Milestone 1（M1-1、M1-2、M1-3）7-Crate 底层底座与无头宿主单会话端到端闭环**（真实 Codex ACP L6 联调通过可配置外部适配器 `AURIGA_CODEX_ACP_CMD` 验证，本机缺失时如实记 `not-run`）：
+工作区已完成 **Milestone 1（M1-1、M1-2、M1-3）** 与 **Milestone 2 第一切片 M2-1（多端协同、两级有界幂等、严格权限审批与临时 `Blob` 租约旁路）** 7-Crate 底座与端到端闭环（真实 Codex ACP L6 联调通过可配置外部适配器 `AURIGA_CODEX_ACP_CMD` 验证，本机缺失时如实记 `not-run`）：
 
 - **Rust 工作区（7 Crates；目录 `crates/<短名>`，包名 `auriga-*`）**：
   - `auriga-platform`：Windows / macOS / Linux 三平台目录与云同步排除、非特权校验、非阻塞目录锁、无 Shell 受管进程组拉起与回收（含 `ProcessStdio::Piped` 受管 `stdin` 双向管道与写端关闭 EOF 投递）、分离启动 `spawn_detached_daemon`、跨平台资源采样 `sample_process_metrics`、登录环境有界采样、短路径本机 Owner 通道（含超时探测读取、停机唤醒与受管进程树拦截）；
-  - `auriga-contract`：`ClientFrame`/`ServerFrame` 顶层判别联合（含 `SubscriptionRejected`）、256 KiB 硬上限长度前缀同步编解码、首批 6 类强类型指令、安全枚举 `Unknown` 失败关闭与 v1 线上样本回归；
+  - `auriga-contract`：`ClientFrame`/`ServerFrame` 顶层判别联合（含 `SubscriptionRejected`）、256 KiB 硬上限长度前缀同步编解码、8 类强类型指令（含 `ApprovalDecide` 与 `BlobLeaseRelease`）、`PermissionOptionWire` 双轨词法透传与审批卡载荷、`SessionSummary.queuedInputs`、安全枚举 `Unknown` 失败关闭与 v1 线上样本回归；
   - `auriga-harness-driver`（零 `auriga-contract` 依赖，已收紧 7-Crate 依赖门禁）：常驻拉起监督线程、三线程管道桥接、单行 `4 MiB` 防 OOM、ACP v2/v1 协商、会话调度与反向权限审批透传、`Box<RawValue>` 大数与扩展保真及诊断脱敏；
-  - `auriga-transcript`：物理分置本地 `transcript.db`（`auto_vacuum = INCREMENTAL`、WAL、高版本只读拒启、专用单写线程时间窗合并、过载零阻塞 `has_write_gap`、会话级 `active_dirty_sessions` 脏表、只读双向分页）与 `blobs/` 原子大载荷存储、路径防穿越及硬删除增量回收；
-  - `auriga-control-plane` 与 `auriga-host`：`auriga-control-plane` 按 `ingress → app → domain → ports` 四层单向门禁落地 `ControlPlaneApp`、`SessionActor` 串行定序及有界内存回放环；`auriga-host` 落地 `HeadlessHost` 五步停机、`tracing` 轮转脱敏日志、独占单写 `SqliteControlStore` 与在线备份/单事务迁移、展示快照恢复与有序写入适配器、`TrustGate` 唯一准入与 `compile_fail` 能力令牌边界，以及 `auri daemon | status | stop | doctor` 真实管理 CLI；
+  - `auriga-transcript`：物理分置本地 `transcript.db`（`auto_vacuum = INCREMENTAL`、WAL、高版本只读拒启、专用单写线程时间窗合并、过载零阻塞 `has_write_gap`、会话级 `active_dirty_sessions` 脏表、只读双向分页、审批卡持久化与旧库补列兼容）与 `blobs/` 原子大载荷存储（含临时 `Blob` 默认 `16 MiB` 硬上限、防覆写冲突拦截、单事务归属校验转正、幂等释放与按连接归零/TTL 清理）、路径防穿越及硬删除增量回收；
+  - `auriga-control-plane` 与 `auriga-host`：`auriga-control-plane` 按 `ingress → app → domain → ports` 四层单向门禁（零依赖 `auriga-transcript`，通过 `ports::blob::BlobLeasePort` 窄端口协作）落地 `ControlPlaneApp`、`TwoTierIdempotencyService`（权威 `clientId` + `requestId` 同步原子占位防 TOCTOU、`Ephemeral` LRU 与 `Persistent` 24h/512 条窗口）、`SessionActor` 串行定序/多连接免顶号队列/先到唯一严格权限审批裁决与取消停机失败关闭、连接注册表撤销/重配对主动 `Goodbye` 踢出与动态 `WatchUpdate`；`auriga-host` 落地 `HeadlessHost` 五步停机、`tracing` 轮转脱敏日志、独占单写 `SqliteControlStore`（v2 在线备份只前进迁移、`command_idempotency` 与 `approval_audit` 最小审计）、`HostHarnessAdapter` 反向审批桥接、`HostBlobLeaseAdapter`、`TrustGate` 唯一准入与 `compile_fail` 能力令牌边界，以及 `auri daemon | status | stop | doctor` 真实管理 CLI；
   - `auriga-remote-gateway`：免配证书纯协议远程网关骨架（传递闭包仅依赖 `auriga-contract`）；
-  - 仓库全量启用 `cargo metadata` 单向依赖与传递依赖禁令门禁、根目录 [deny.toml](deny.toml) 与 CI `cargo-deny` 合规门禁以及 `ts-rs` 契约漂移门禁；多子 Agent、空闲进程卸载、Tauri v2 SolidJS 桌面界面与远程网络接入按 Milestone 2~4 演进。
+  - 仓库全量启用 `cargo metadata` 单向依赖与传递依赖禁令门禁、根目录 [deny.toml](deny.toml) 与 CI `cargo-deny` 合规门禁以及 `ts-rs` 契约漂移门禁；多子 Agent 派生与 `session_subagents` 侧表、轮次分页、Pi 兼容、空闲进程卸载、`auri backup`、Tauri v2 SolidJS 桌面界面与远程网络接入按 Milestone 2 后续切片及 Milestone 3~4 演进。
 - **前端工作区（精简 2 Packages，包名 `@auriga/*`）**：已建立纯协议内核 `@auriga/contract-client`（[clients/packages/contract-client](clients/packages/contract-client/package.json)，`ES2023` 零 DOM / Tauri 绑定，含强类型 `SessionTransportPort` 与 `tests/tsconfig.json` 双向类型断言校验）与桌面工作台 `@auriga/desktop-workbench`（[clients/apps/desktop-workbench](clients/apps/desktop-workbench/package.json)，内部单向分层门禁）类型骨架；SolidJS 视图与 Tauri 窗口集成随 Milestone 3 落地。
 - **演进排期**：上一代单平台实现封存于 `v2` 分支；后续按 [演进路线图](docs/roadmap.md) 的纵向切片里程碑（Milestone 1 为三平台无头宿主单会话端到端闭环），经标准 OpenSpec 流程逐步实现并独立验收归档至 `openspec/specs/`。
 

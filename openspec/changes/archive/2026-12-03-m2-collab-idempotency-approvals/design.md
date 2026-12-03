@@ -2,7 +2,7 @@
 
 ## Context
 
-`main` 分支已完成 Milestone 1 7-Crate 工作区与单会话无头闭环（见 `proposal.md`）。本设计在不触犯 `workspace_dependency_rules.rs` 依赖方向、`auriga-control-plane` 四层单向目录门禁（`ingress → app → domain → ports`）及 `auriga-contract` 已有编码边界（按 [技术选型与依赖合规](../../../docs/dependencies.md) 保留 `serde` 与 `serde_json` 用于 `codec` 同步帧编解码，零新增外部依赖，且公开协议 DTO 不暴露 `serde_json::value::RawValue`）的前提下，落地多客户端协同、两级幂等、严格权限审批与临时 `Blob` 租约。
+`main` 分支已完成 Milestone 1 7-Crate 工作区与单会话无头闭环（见 `proposal.md`）。本设计在不触犯 `workspace_dependency_rules.rs` 依赖方向、`auriga-control-plane` 四层单向目录门禁（`ingress → app → domain → ports`）及 `auriga-contract` 已有编码边界（按 [技术选型与依赖合规](../../../../docs/dependencies.md) 保留 `serde` 与 `serde_json` 用于 `codec` 同步帧编解码，零新增外部依赖，且公开协议 DTO 不暴露 `serde_json::value::RawValue`）的前提下，落地多客户端协同、两级幂等、严格权限审批与临时 `Blob` 租约。
 
 ## Goals / Non-Goals
 
@@ -19,7 +19,7 @@
 ## Decisions
 
 ### D1. `auriga-contract` 契约编码边界与 ACP `PermissionOption` 原样透传
-- **决策**：`auriga-contract` 按 [技术选型与依赖合规](../../../docs/dependencies.md) 保留现有 `[dependencies]` 中的 `serde` 与 `serde_json`（仅用于 `codec.rs` 帧同步编解码），**零新增外部运行时依赖**；全部公开协议 DTO 不引入 `serde_json::value::RawValue` 公共字段，与 ACP 透传相关的原始 JSON 片段以 `String` 承载以便 `ts-rs` 导出跨语言 TypeScript 契约：
+- **决策**：`auriga-contract` 按 [技术选型与依赖合规](../../../../docs/dependencies.md) 保留现有 `[dependencies]` 中的 `serde` 与 `serde_json`（仅用于 `codec.rs` 帧同步编解码），**零新增外部运行时依赖**；全部公开协议 DTO 不引入 `serde_json::value::RawValue` 公共字段，与 ACP 透传相关的原始 JSON 片段以 `String` 承载以便 `ts-rs` 导出跨语言 TypeScript 契约：
   - `PermissionOptionWire { option_id: String, option_id_raw_json: String, label: Option<String>, kind: Option<String>, raw_json: String }`：
     - `option_id_raw_json` 保存 ACP 原始 `optionId` 字段的精确 JSON 字面量文本（如 `"\"allow_once\""` 或 `"42"`）；
     - `option_id` 为供展示与匹配用的规范标识串（若 ACP 原始 `optionId` 为 JSON 字符串则取解析后原串如 `"allow_once"`，否则取 `option_id_raw_json` 原始字面量如 `"42"`）；
@@ -42,7 +42,7 @@
   - 静态持久分级 `domain::ops::command_durability(&CommandPayload)`：
     - `CommandDurability::Persistent`：`SessionCreate`、`SessionPrompt`、`SessionCancel`、`ApprovalDecide`；
     - `CommandDurability::Ephemeral`：`HostStatus`、`HostDoctor`、`HostShutdown`、`BlobLeaseRelease`。
-  - 载荷指纹：`command_payload_sha256(&CommandPayload)` 使用 `serde_json::to_vec` 序列化强类型 `CommandPayload` 后计算 `sha2::Sha256` 十六进制摘要（根 `Cargo.toml` 已锁定 `sha2 = 0.10.9` 与 `serde_json = 1.0.154`，在 `crates/control-plane/Cargo.toml` 复用 `[workspace.dependencies]`，零多版本重复，并随 WP2 同步更新 [技术选型与依赖合规](../../../docs/dependencies.md) 允许模块列表）。
+  - 载荷指纹：`command_payload_sha256(&CommandPayload)` 使用 `serde_json::to_vec` 序列化强类型 `CommandPayload` 后计算 `sha2::Sha256` 十六进制摘要（根 `Cargo.toml` 已锁定 `sha2 = 0.10.9` 与 `serde_json = 1.0.154`，在 `crates/control-plane/Cargo.toml` 复用 `[workspace.dependencies]`，零多版本重复，并随 WP2 同步更新 [技术选型与依赖合规](../../../../docs/dependencies.md) 允许模块列表）。
   - **零 TOCTOU 并发在途防重状态机（同一同步锁内原子查+占位）**：
     - `TwoTierIdempotencyService` 内部维护受 `std::sync::Mutex` 保护的 `InFlight` 表（键为 `(client_id, request_id)`，值为 `{ fingerprint: String, notify: Arc<tokio::sync::watch::Sender<Option<CommandOutcome>>> }`）：
       1. **同步临界区原子判定（绝不跨 `.await` 持锁）**：收到指令在同步锁内一次查表——若键已存在且指纹不同，立即返回 `Conflict`（`InvalidRequest`）；若已存在且指纹相同，克隆 `watch::Receiver` 并在释放锁后等待首个占位者广播结果；若不存在，**立即在锁内插入占位槽位并创建 RAII `InFlightGuard`** 后释放锁；

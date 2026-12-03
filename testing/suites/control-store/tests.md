@@ -1,8 +1,8 @@
 # control-store 长期验收套件
 
 - 对应长期规格：openspec/specs/control-store/spec.md
-- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md
+- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
 
 ## 需求关联
 
@@ -12,6 +12,7 @@
 | openspec/specs/control-store/spec.md | 只前进版本化迁移与高版本降级保护 | 迁移前在线备份成功升级与失败原子回滚 | CSTR-002 |
 | openspec/specs/control-store/spec.md | 只前进版本化迁移与高版本降级保护 | 高版本控制面数据库零触碰拒启 | CSTR-003 |
 | openspec/specs/control-store/spec.md | 工作区与会话记录类型化端口及双轨存储装配 | 内存替身与真实 SQLite 实现语义一致及恢复降级适配 | CSTR-004 |
+| openspec/specs/control-store/spec.md | 控制面数据库 v2 在线迁移、持久幂等表与审批审计端口 | v1 控制面库升级 v2 及持久幂等与审批审计存储一致性 | CSTR-005、CSTR-006 |
 
 ## Cases
 
@@ -38,3 +39,15 @@
 - 用例级别：L3/L4/L5
 - 操作步骤：在隔离临时目录执行两项对照与适配验证：① 使用完全相同的一组领域调用序列同时驱动 `InMemoryControlStore` 与 `SqliteControlStore`（覆盖 `readiness()`、`register_workspace` 同一规范化物理路径幂等重注册、同 `workspace_id` 不同路径冲突校验以及传入空 `workspace_id` 或空 `canonical_path` 触发 `InvalidInput`、`get_workspace`、`list_workspaces`、`create_session`（含引用不存在工作区时的外键/引用校验失败）、`get_session`、`list_sessions(false/true)` 含归档过滤、`update_session_title` 更新及对不存在会话更新返回 `NotFound`），逐项比对返回值与 `ControlStoreError` 映射结果；② 构建 `HostSnapshotRecoveryAdapter` 分别绑定：正常排空干净的 `TranscriptStore`、存在 `has_write_gap` 或残留在 `active_dirty_sessions` 的 `TranscriptStore`、以及文件损坏/不可读/底层故障的快照库，调用 `SnapshotRecoverySource::recovery_state`，完成后停机并清理临时目录。
 - 预期结果：`InMemoryControlStore` 与 `SqliteControlStore` 在所有正向持久结果、幂等行为、冲突拒绝与 `NotFound`/`InvalidInput`/`AlreadyExists` 错误类型上语义完全一致；`HostSnapshotRecoveryAdapter` 对健康库精确映射对应 `SnapshotWatermark` 与 `SessionDirtyState`，而在 `transcript.db` 损坏或读取故障时无阻塞、不 panic，保守降级返回 `SnapshotRecoveryState::unavailable()`（`watermark: None` 与 `SessionDirtyState::DirtyUnclosed`）。
+
+### CSTR-005 控制面库 v1 在线备份升级 v2、失败回滚与高版本拒启
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录使用显式 SQLite DDL 准备带有真实 `workspaces` 与 `sessions` 数据的真实 `v1`（`PRAGMA user_version = 1`）`control.db`：① 调用 `SqliteControlStore::open` 触发内置迁移升级至 `v2`，检查同目录 `backups/` 生成的在线备份副本是否可用独立只读 SQLite 打开且保留迁移前 `v1` 表结构与数据，核对升级后主库 `PRAGMA user_version`、`workspaces`/`sessions` 既有记录及新建 `command_idempotency`、`approval_audit` 表与唯一/复合索引；② 另取真实 `v1` 副本通过 `open_with_migrations` 注入含部分 DDL 副作用后失败的 `v2` 迁移步骤，验证回滚结果；③ 对空目录全新创建 `control.db` 调用 `SqliteControlStore::open` 核验初始 `user_version == 2`、4 张表均存在且 `backups/` 未生成多余初始备份；④ 将一个 `control.db` 的 `PRAGMA user_version` 设为 `99` 并关闭连接计算字节级 SHA-256，调用 `SqliteControlStore::open` 后再次计算 SHA-256 并检查目录辅助文件，最后关闭所有存储并清理临时目录。
+- 预期结果：① 在线备份文件完整可独立读取，主库在单事务内原子升级至 `user_version == 2`，原有工作区与会话记录零丢失且 `command_idempotency`、`approval_audit` 结构与索引完整；② 失败迁移整体回滚，主库 `user_version` 维持 `1`、无半成品表残留且保留备份文件，明确返回 `ControlStoreInitError::MigrationFailed`；③ 全新空库直接初始化至 `v2` 全部 4 张表且无多余备份；④ 高版本库返回 `ControlStoreInitError::IncompatibleNewerSchema` 且文件字节级 SHA-256 零改写、无残留 `-wal`/`-shm` 或多余备份。
+
+### CSTR-006 持久幂等窗口裁剪与审批最小审计在内存替身与 SQLite 间的一致性
+
+- 用例级别：L3/L4/L5
+- 操作步骤：在隔离临时目录同时实例化 `InMemoryControlStore` 与 `SqliteControlStore`（v2），以相同操作序列与受控逻辑时钟 `now_ms` 驱动两者：① 写入一条 `(client_id, request_id, fingerprint_a, outcome_a, t0)` 持久幂等记录，依次在窗口内校验同键同参重放、同键不同 `fingerprint_b` 冲突，以及将时钟推进超过 24 小时窗口（及构造单 `client_id` 写入超过 512 条记录）后校验窗口静默淘汰行为；② 调用 `record_approval_audit` 写入带 `(session_id, approval_id, decision, selected_option_id, source_channel, source_actor, decided_at_ms)` 的最小审计记录并查询核对字段，随后以相同 `(session_id, approval_id)` 再次调用 `record_approval_audit` 触发唯一约束碰撞，最后停机清理临时目录。
+- 预期结果：`InMemoryControlStore` 与 `SqliteControlStore` 的 `readiness().schema_version` 均等于 `2`，在同键同参重放一致返回 `outcome_a`、同键异参返回冲突错、超 24 小时或超 512 条旧记录被静默淘汰允许重新执行，以及首次审批审计落盘后同 `(session_id, approval_id)` 重复写入确定性拒绝冲突等方面语义完全一致。
