@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
 
 ## 需求关联
 
@@ -11,7 +11,8 @@
 | openspec/specs/client-protocol/spec.md | 统一顶层协议帧联合与长度前缀硬上限编解码 | 统一帧联合往返序列化与判别字段对齐 | PROT-001 |
 | openspec/specs/client-protocol/spec.md | 统一顶层协议帧联合与长度前缀硬上限编解码 | 长度头超过 256 KiB 硬上限或为零时拒绝分配内存 | PROT-002 |
 | openspec/specs/client-protocol/spec.md | 统一顶层协议帧联合与长度前缀硬上限编解码 | 单订阅拒绝帧携带分类错误与消息往返对齐 | PROT-008 |
-| openspec/specs/client-protocol/spec.md | 首批强类型宿主管控与单会话指令契约 | 强类型指令与对应结果响应序列化校验 | PROT-003 |
+| openspec/specs/client-protocol/spec.md | 首批强类型宿主管控与单会话指令契约 | 强类型指令与对应结果响应序列化校验 | PROT-003、PROT-011、PROT-012 |
+| openspec/specs/client-protocol/spec.md | 主子会话树结构化模型与只读分页契约 | 子 Agent 状态、分页方向枚举前向兼容与往返序列化 | PROT-011、PROT-012 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 含未知扩展字段与未知非安全枚举值的前向兼容解析 | PROT-004 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 未知客户端形态与未知权限范围失败关闭 | PROT-005 |
 | openspec/specs/client-protocol/spec.md | 线上协议样本回归与跨端 TypeScript 契约同步 | v1 线上消息样本全量解析与 TypeScript 契约漂移检测 | PROT-006、PROT-007 |
@@ -78,3 +79,16 @@
 - 用例级别：L1/L3
 - 操作步骤：在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked` 验证 `clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源一致性；随后在 `clients/tests/contract-types.test.ts` 中补充覆盖 `approval_decide` 与 `blob_lease_release` 的 `SessionTransportPort.sendCommand` 正向强类型调用、带审批卡 `TimelineDelta` 与 `SessionSummary.queuedInputs` 类型推导，以及至少一组带有 `// @ts-expect-error` 的负向不匹配参数/响应断言，最后执行 `npm run check:web`。
 - 预期结果：`ts_bindings` 漂移检测测试通过退出码为 `0`；`contract.ts` 精确包含 `approval_decide`、`blob_lease_release`、`PermissionOptionWire`、`ApprovalCardPayload` 与 `queuedInputs` 定义；`npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json` 与边界测试）全绿通过，负向 `// @ts-expect-error` 未触发 TS2578 未使用指令报错。
+
+
+### PROT-011 新增主子会话树与只读分页指令往返、旧版省略字段兼容及 Unknown 枚举兜底
+
+- 用例级别：L2/L3
+- 操作步骤：在 `crates/contract` 执行单元测试与样本回归（`cargo test -p auriga-contract --locked`）：① 构造并编解码 `CommandPayload::SessionHistoryPage`（`session_history_page`，覆盖 `generation`、`subagentSessionId`、`direction`、`cursorTurn`、`turnsPerPage` 省略与显式传入）与 `CommandPayload::SessionSubagentsList`（`session_subagents_list`，覆盖 `parentSessionId` 省略与嵌套父子传参）及对应 `CommandResponse::SessionHistoryPage` / `CommandResponse::SessionSubagentsList`；② 构造 `SubagentDelegationPayload`、`SubagentIndexEntry`、`TimelineHistoryItem` 以及携带/省略 `subagentSessionId` 和 `delegation` 的 `TimelineDelta` 与 `ApprovalCardPayload` 进行 `serde_json` 与 `codec` 长度前缀帧往返校验；③ 反序列化包含未来未知枚举字符串（`"future_subagent_status"`、`"future_page_dir"`）的 JSON 样本，以及缺失 `subagentSessionId`/`delegation` 字段的既有 `crates/contract/tests/fixtures/v1/wire_samples.json` 样本和未识别 `action`（如 `"session_unknown_op"`）的非法指令样本；④ 核查 `crates/contract/Cargo.toml` 未引入新增外部运行时依赖。
+- 预期结果：① 全部新增指令与响应精确携带 `snake_case` `action` 判别字段与 `camelCase` 属性键（不含 `durability`/`controlEpoch` 等禁用字段）并无损往返一致；② `TimelineDelta` 与 `ApprovalCardPayload` 省略可选子会话字段时序列化省略对应键，旧版 `wire_samples.json` 样本 100% 零破坏解码；③ 未知 `SubagentStatus` 与 `TurnPageDirectionWire` 字符串安全退化为 `Unknown` 分支且不破坏同帧其他合法字段；④ 未知或格式不匹配的 `action` 在反序列化阶段立即返回错误拒绝；⑤ `crates/contract/Cargo.toml` 保持零新增外部运行时依赖。
+
+### PROT-012 跨端 TypeScript 契约零漂移与正反类型断言校验
+
+- 用例级别：L1/L3
+- 操作步骤：在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`，验证 Rust 真源与 `clients/packages/contract-client/src/generated/contract.ts` 一致性；随后在 `clients/tests/contract-types.test.ts` 中覆盖 `SessionTransportPort.sendCommand` 调用 `session_history_page` 与 `session_subagents_list` 的正向强类型参数与返回类型推导、`TimelineDelta` / `ApprovalCardPayload` 可选 `subagentSessionId` / `delegation`、以及 `SubagentStatus` / `TurnPageDirectionWire` / `SubagentIndexEntry` / `TimelineHistoryItem` 类型断言，并至少添加一组带有 `// @ts-expect-error` 的负向不匹配调用（如 `session_history_page` 传入错误参数键或断言错误的响应字段类型）；最后在仓库根目录执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`clients/tests/workspace-boundaries.test.mjs` 与 `clients/tests/security-boundaries.test.mjs`）。
+- 预期结果：① `ts_bindings` 漂移检测测试退出码为 `0`，`contract.ts` 与 Rust 契约真源逐字一致并完整导出 `session_history_page`、`session_subagents_list`、`SubagentStatus`、`TurnPageDirectionWire`、`SubagentDelegationPayload`、`SubagentIndexEntry` 与 `TimelineHistoryItem`；② `npm run check:web` 全量退出码为 `0`；③ `clients/tests/contract-types.test.ts` 中全部 `// @ts-expect-error` 负向断言均被 TypeScript 严格捕获（未出现 TS2578 未使用指令错误），且生产构建目录 `clients/packages/contract-client/dist/` 不包含任何测试文件。

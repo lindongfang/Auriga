@@ -1,19 +1,20 @@
 # acp-driver 长期验收套件
 
 - 对应长期规格：openspec/specs/acp-driver/spec.md
-- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md
+- Stable IDs: ACP-001, ACP-002, ACP-003, ACP-004, ACP-005, ACP-006, ACP-007, ACP-008, ACP-009
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
 
 ## 需求关联
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
 | openspec/specs/acp-driver/spec.md | 受管 Harness 进程组拉起与确定性回收 | 正常关闭与异常挂起进程树回收 | ACP-001 |
-| openspec/specs/acp-driver/spec.md | ACP 版本协商与有界换行 JSON-RPC 分帧 | 最高共同协议版本协商与不兼容拒连 | ACP-002 |
-| openspec/specs/acp-driver/spec.md | ACP 版本协商与有界换行 JSON-RPC 分帧 | 单行超上限报文拦截防 OOM | ACP-003 |
-| openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | 完整会话生命周期与反向权限审批透传 | ACP-004 |
-| openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | 未知或不支持能力的明确报错与超时收口 | ACP-005 |
+| openspec/specs/acp-driver/spec.md | ACP 版本协商与有界换行 JSON-RPC 分帧 | 最高共同协议版本协商与不兼容拒连 | ACP-002、ACP-007、ACP-009 |
+| openspec/specs/acp-driver/spec.md | ACP 版本协商与有界换行 JSON-RPC 分帧 | 单行超上限报文拦截防 OOM | ACP-003、ACP-007 |
+| openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | 完整会话生命周期与反向权限审批透传 | ACP-004、ACP-007、ACP-009 |
+| openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | 未知或不支持能力的明确报错与超时收口 | ACP-005、ACP-008 |
 | openspec/specs/acp-driver/spec.md | 原始扩展保真、大数不失真与诊断脱敏 | 未知扩展字段与大整数原样透传及错误脱敏 | ACP-006 |
+| openspec/specs/acp-driver/spec.md | 外部标准 ACP 服务端无版本绑定兼容边界 | Pi 外部标准 ACP 接入与非 ACP 拒绝回收 | ACP-008、ACP-009 |
 
 ## Cases
 
@@ -52,3 +53,22 @@
 - 用例级别：L1/L3/L5
 - 操作步骤：执行两项核验：① 拉起 `v2_full` 模拟桩发送与回显同时携带未知嵌套扩展属性（如 `"x_vendor_meta": {"nested": true}`）以及超出 IEEE 754 `2^53 - 1` 精度的大整数字面量（如 `900719925474099312345`）的 ACP 请求/更新/权限载荷；随后向模拟桩注入包含敏感正文（如 `"PROMPT_SECRET_DO_NOT_LEAK"`、凭据 token）的提示词并诱导其向 `stderr` 输出超长含控制字符错误日志及返回协议错误，检查返回 `AcpDriverError` 的 `Display`/`Debug` 字符串与脱敏摘要；② 执行 `cargo test -p auriga-host --test workspace_dependency_rules` 与 `cargo deny check`。
 - 预期结果：返回载荷原样保留所有未知扩展键值与 `900719925474099312345` 原始大整数词法（未失真舍入为 `900719925474099300000`）；`AcpDriverError` 的 `Display`、`Debug` 与 `stderr` 摘要长度严格有界、无控制字符注入且绝不包含提示词正文、工具参数或环境变量凭据；`workspace_dependency_rules` 与 `cargo deny check` 全部通过，证实 `auriga-harness-driver` 传递闭包零 `auriga-contract`（完整 7-Crate 依赖图生效）且新增依赖全量合规。
+
+
+### ACP-007 `AgentInfo`/能力保留、单行超上限防御与多 `sessionId` 事件及审批无损透传
+
+- 用例级别：L3/L4/L5
+- 操作步骤：在 `crates/harness-driver` 集成测试（`cargo test -p auriga-harness-driver --locked`）中执行三组验证：① **版本协商与元数据观测**：分别拉起响应“支持 v2 且附带可扩展 `AgentInfo`（含 `name`/`title`/`version` 及 `extra` 自定义字段）”、“支持 v2 且 `AgentInfo` 缺失可选 `version` 字段”、“回退 v1 且附带原始 `agentCapabilities`”以及“返回不兼容协议版本（如 `0` 或 `99`）”的模拟 ACP 桩，检查 `AcpConnection::initialize_result()` 与 `negotiated_info()` 返回摘要并在不兼容场景检查子进程状态；② **单行 4 MiB 硬上限回归**：向模拟桩验证 `< 4 MiB` 合法换行 JSON-RPC 正常解析，以及持续发送 `> 4 MiB` 且无 `\n` 数据流时读取侧立即截断报错并回收进程；③ **多 `sessionId` 流式更新与反向审批透传**：在同一条 `AcpConnection` 上执行 `session/new` → `session/prompt`，令模拟桩交替发送主会话 `sessionId` 与派生子会话 `sessionId` 的 `session/update` 通知及两条带不同 `sessionId`、自定义 `options` 和原始扩展字段的 `session/request_permission` 请求，依次验证回调收到的来源 `sessionId`/选项保真与精确按 JSON-RPC `id` 回送裁决（另测在途 `session/cancel`）；④ 运行 `cargo test -p auriga-host --test workspace_dependency_rules --locked` 核验依赖门禁。
+- 预期结果：① 驱动正确定版 v2/v1 并完整保留专用可扩展 `AgentInfo`（含 `name`/`title`/`version` 及 `extra`，且缺失 `version` 时不误拒连）与原始 `agentCapabilities`，协议不兼容时返回 `AcpDriverError::ProtocolIncompatible` 并立即终止回收子进程；② 超 `4 MiB` 单行流在无界缓冲前返回 `AcpDriverError::LineTooLarge` 并关闭连接回收进程树；③ 同一连接上主/子不同 `sessionId` 的全部通知与反向审批请求按序无损交付，原始 `options` 与扩展字段零丢失且选定裁决精确回写对应 `id`，`session/cancel` 在超时内中断返回；④ `auriga-harness-driver` 保持零 `auriga-contract` 依赖，工作区依赖门禁通过。
+
+### ACP-008 Pi 外部标准 ACP 无版本绑定兼容、未知委托 `-32601` 隔离与非 ACP 进程树回收
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/harness-driver` 与 `crates/host` 中验证外部标准 ACP 兼容边界：① **无版本绑定 Pi ACP 接入与 `-32601` 隔离**：拉起使用任意非硬编码版本与 `AgentInfo`（如 `name: "pi-acp"`, `version: "0.99.0-custom"`）的合规 v1 ACP 模拟服务端，在 `session/prompt` 执行期间由服务端反向调用未在客户端能力中声明的委托方法（如 `fs/read_text_file`、`terminal/create`），随后继续输出流式文本并结束回合；② **非 ACP / Pi RPC 拒绝与孙进程回收**：分别拉起输出纯终端文本、返回 Pi RPC JSON 格式以及派生存活孙进程且不响应 ACP `initialize` 的异常子进程调用 `connect_acp`，记录建连返回值并在失败后核验 OS 进程表（主进程与孙进程 PID）；③ **不支持能力与超时收口**：验证未声明/返回 `-32601` 的 `session/resume` / `session/load` 返回 `CapabilityUnsupported`，短超时窗口返回超时错并清理待决槽位；④ **宿主 `AURIGA_PI_ACP_CMD` 注册与子身份事件映射**：在 `crates/host` 单元测试中设置隔离环境变量 `AURIGA_PI_ACP_CMD` 与 `AURIGA_PI_ACP_ARGS`（同时验证 JSON 数组与空白切分格式）确认 `HarnessRegistryConfig::from_env` 注册 `"pi"` 入口（禁止 Shell 拼接），并向 `HostHarnessAdapter` 分别输入带非空 `subagentSessionId`/`childSessionId` 的 `subagent_delegated`、异于 `root_native_session_id` 的 `sessionId`，以及 `sessionUpdate: "subagent_delegated"` 但 `subagentSessionId`/`childSessionId` 缺失、为空串 `""` 或纯空白 `"   "` 的异常通知。
+- 预期结果：① 合规模拟 Pi ACP 接入不要求任何版本号白名单即正常完成 `initialize` 与多轮流式输出，未声明委托调用严格收到标准 JSON-RPC `-32601`（Method not found）错误响应且不中断同一连接上的流式会话；② 非 ACP 或 Pi RPC 输出进程在建连阶段立即拒连失败，且 `conn.shutdown()` 确定性回收全部受管主进程及孙进程（进程表零残留）；③ 不支持能力返回明确 `CapabilityUnsupported`，超时请求报错收口且不默认放行任何权限；④ `AURIGA_PI_ACP_CMD` 无 Shell 直接装配生效；仅当载荷携带可靠非空非空白子 ID 时方映射子会话与子审批来源，收到 `sessionUpdate: "subagent_delegated"` 但 `subagentSessionId`/`childSessionId` 为空或纯空白时绝不伪造子会话或发射委派事件（保持 `TimelineItemKind::ToolCall` + `subagent_session_id: None`）。
+
+### ACP-009 真实 Codex / Pi ACP 可配置适配器 L6 端到端探针
+
+- 用例级别：L6
+- 操作步骤：按侧独立核查环境前提后再决定是否执行：① **Codex 侧**：检查 `AURIGA_CODEX_ACP_CMD` 是否指向存在的真实可执行文件及本地 `~/.codex/auth.json` 等认证凭据是否就绪；② **Pi 侧**：检查 `AURIGA_PI_ACP_CMD`（及可选 `AURIGA_PI_ACP_ARGS`）是否指向存在的真实标准 ACP 可执行文件。任意一侧前置条件缺失时，验收阶段**禁止执行**该侧用例并按侧独立记为 **`not-run`**（记录具体缺失项，严禁以一侧替代另一侧、以模拟桩代签或降级为 `LX`）。同时核查 `crates/host/tests/` 中拆分为两个独立 `#[ignore]` 函数的探针实现——`acp_009_real_codex_acp_probe`（缺失 `AURIGA_CODEX_ACP_CMD` 或 `~/.codex/auth.json` 必须显式 `panic!`）与 `acp_009_real_pi_acp_probe`（缺失 `AURIGA_PI_ACP_CMD` 必须显式 `panic!`），均严禁静默 `return` 造成假阳性。对应侧环境就绪时，使用隔离临时 `--data-dir`、`--log-dir` 与工作区分别执行 `cargo test -p auriga-host -- --ignored acp_009_real_codex_acp_probe --locked` 或 `cargo test -p auriga-host -- --ignored acp_009_real_pi_acp_probe --locked`：拉起 `HeadlessHost` 创建会话并提交简短确定性只读提示词（若真实适配器发出子会话事件或未声明客户端委托请求则核验其归属与 `-32601` 隔离），等待回合终态后执行五步停机，检查 OS 进程表与 `log_dir` 日志内容并清理临时目录。
+- 预期结果：① 环境就绪执行的一侧中，驱动观测到真实 `AgentInfo` 与协议版本，正常接收有序非空 `StreamDelta` 与回合终态（若有未声明委托则标准 `-32601` 隔离且不中断主流程），停机后真实适配器进程及全部子孙进程彻底退出归零，日志与错误输出零泄漏凭据或提示词正文；② 当本机缺失 `AURIGA_CODEX_ACP_CMD`（或 `~/.codex/auth.json`）或缺失 `AURIGA_PI_ACP_CMD` 时，若强行触发对应探针函数必各自显式 `panic!` 阻断假阳性，正式验收按 Codex 侧与 Pi 侧各自独立记为 `not-run`。

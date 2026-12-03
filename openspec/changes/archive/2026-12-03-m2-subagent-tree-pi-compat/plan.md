@@ -50,7 +50,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立双视角 reviewer（Tech/Sec `f920882e` + Spec/QA `c33d92e2` + R2 冷启动 `a3e8f766`） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 主子定序与可靠身份红线、`0ms` 子审批内存同步路由、`AnchorMeta` 合并保真、`transcript.db` v2 & `control.db` v3 只前进迁移与高版本零字节拒启、零进程快照读取边界、`auriga-harness-driver` 零 `auriga-contract` 依赖与 Pi 外部 ACP `-32601` 隔离、`tests.md` 覆盖与防假阳性 | `node testing/suites/verify-suite.mjs --change m2-subagent-tree-pi-compat` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 (f920882e, c33d92e2) -> R2 (a3e8f766, clean-pass)`: R1 全部 10 项发现均已修复并经原审阅者核销关闭，冷启动 R2 裁定出口 ① `0 findings / clean-pass` 放行编码 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 受测集成 `commit SHA` 全量 `git diff`、依赖方向与 `compile_fail` 边界、`0ms` 子审批与 `StreamLagged` 闭环断言真实性、敏感正文脱敏、Release 200ms 基准与 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | pending | 待锁定受测 `commit SHA` 后交独立门禁审阅 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（R1 Tech/Sec `314a23e0` + R1 Spec/QA `7047b1bb` + R2 冷启动 `67f71b98`） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 受测集成 `commit SHA` 全量 `git diff`、依赖方向与 `compile_fail` 边界、`0ms` 子审批与 `StreamLagged` 闭环断言真实性、敏感正文脱敏、Release 200ms 基准与 `Verification Results` 真实性 | 全部有效高危问题在新 commit 达成两步收敛闭环 | passed | `R1 (314a23e0 clean-pass; 7047b1bb 8 findings closed) -> R2 (67f71b98, clean-pass)`: 在提交 `699604895d8778e030f62238ed700de4b98a3263` 上完成 R1 全量核销闭环及冷启动 R2 `0 blocker / 0 major / 0 minor` Clean-Pass |
 
 ## Main E2E
 
@@ -87,15 +87,42 @@ mode: required
 | R1-SQA-04 | R1 Spec/QA（`c33d92e2`） | major | pre-code | 根 `parent_session_id` 归一化、`HarnessStreamEvent` 签名与 `validate_approval_audit_record` 空串语义未冻结 | pre-code（在 `design.md` §2.2/§3.2 全部冻结） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
 | R1-SQA-05 | R1 Spec/QA（`c33d92e2`） | major | pre-code | `SESS-011` 合并断言、`SESS-013` `resume_calls`/冷首屏界定与 `APPR-004` 按子裁剪审批缺失防假阳性条款 | pre-code（在 `design.md` §3.2 与 `tests.md` 补齐） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
 | R1-SQA-06 | R1 Spec/QA（`c33d92e2`） | minor | pre-code | `CommandDurability::Ephemeral` 对齐、`AURIGA_PI_ACP_ARGS` 切分、`Unavailable` 降级与 `PendingAnchor` 粘滞保留 | pre-code（在 `proposal.md`、`design.md` 与 `tests.md` 补齐） | closed | 原 R1 Spec/QA（`c33d92e2`）核销关闭 |
+| RV-WP6-A-01 | R1 Tech/Sec（`314a23e0`） | minor | `38ae5e6` | `control-plane` `session_history_page` 的 `turns_per_page` 上限未按 `design.md` 钳位至 `50` | `6996048`（在 `control-plane/src/app/mod.rs` 与 `snapshot_adapter.rs` 统一 `clamp(1, 50)`） | closed | 原 R1 Tech/Sec（`314a23e0`）核销关闭 |
+| RV-WP6-A-02 | R1 Tech/Sec（`314a23e0`） | minor | `38ae5e6` | `handle_cursor_stream_delta` 中先插 `meta_by_anchor` 再 `GenerationReset` 或先插入可能引发旧代际元数据微扰 | `6996048`（调整顺序为先 `coalescer.push` 命中重置即清空 `meta_by_anchor` 后插入，并过滤空白 `subagent_session_id`） | closed | 原 R1 Tech/Sec（`314a23e0`）核销关闭 |
+| R1-SQA-DEL-01 | R1 Spec/QA（`7047b1bb`） | major | `38ae5e6` | `turns_per_page` 上限未在控制面 `app/mod.rs` 按 `[1, 50]` 钳位并缺少边界单测 | `6996048`（统一 `.clamp(1, 50)` 并于 `m2_tests.rs` 断言 `None -> 10`、`Some(999) -> 50`） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
+| R1-SQA-DEL-02 | R1 Spec/QA（`7047b1bb`） | major | `38ae5e6` | `session_history_page` 与 `session_subagents_list` 对不存在 `session_id` 未检 `control_store.get_session` 返回 `InvalidRequest` | `6996048`（在 `app/mod.rs` 补齐 `get_session` 存在性校验与 `m2_tests.rs` 断言） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
+| R1-SQA-DEL-03 | R1 Spec/QA（`7047b1bb`） | major | `38ae5e6` | `sess_013_mid_turn` 缺 `StreamLagged -> SessionHistoryPage -> Subscribe(persistedWatermarkSeq)` 完结回合验证及 `HostSnapshotReadAdapter::unavailable()` 单测 | `6996048`（补齐完整 mid-turn 重续链路校验及 `trns_host_read_adapter_unavailable_fails_closed`） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
+| R1-SQA-DEL-04 | R1 Spec/QA（`7047b1bb`） | minor | `38ae5e6` | `sess_011` 合并断言缺少 `SubagentDelegation` 载体与 `Replace` 粘滞验证 | `6996048`（在 `m2_tests.rs` `sess_011` 补入 `SubagentDelegation` 交错合并验证） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
+| R1-SQA-DEL-05 | R1 Spec/QA（`7047b1bb`） | minor | `38ae5e6` | `PV6` 基准用例缺少子委派/子历史种子及 `HostStatus.active_sessions == 0` 断言 | `6996048`（补入 `del-pv6`/`sub-pv6` 种子及 `HostStatus` 断言） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
+| R1-SQA-DEL-06 | R1 Spec/QA（`7047b1bb`） | minor | `38ae5e6` | `acp_009_real_codex_acp_probe` 缺少 `~/.codex/auth.json`、`HeadlessHost` 短回合与日志脱敏断言 | `6996048`（补齐 `~/.codex/auth.json` 校验、`HeadlessHost` 回合及日志脱敏） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
+| R1-SQA-DEL-07 | R1 Spec/QA（`7047b1bb`） | minor | `38ae5e6` | `ACP-008` PID 文件断言存在缺失文件或不足两 PID 时的跳过退路 | `6996048`（改为读取失败立即 `panic!` 且强制 `nums.len() == 2`） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
+| R1-SQA-DEL-08 | R1 Spec/QA（`7047b1bb`） | minor | `38ae5e6` | 顶部文档注释、`proposal.md`/`design.md` 适配器命名与 `contract-types.test.ts` 字段引用未同步 | `6996048`（全量对齐并同步修正 `ACP-007` 并发序 flakiness） | closed | 原 R1 Spec/QA（`7047b1bb`）核销关闭 |
 
 ## Verification Results
 
-- 受测版本：待集成提交锁定
-- 执行者与环境：待独立 `tester` 执行
-- 验证命令及退出码：待补充
+- 受测版本：`699604895d8778e030f62238ed700de4b98a3263`（分支 `feat/m2-subagent-tree-pi-compat`）
+- 执行者与环境：独立 `openspec-tester`（`e138fa42-8244-45de-9f34-2b1a0da5f1cc`），Windows 11（本机未设置 `AURIGA_CODEX_ACP_CMD` 与 `AURIGA_PI_ACP_CMD`）；原始日志文件位于被 `.gitignore` 忽略的 `testing/runs/m2-subagent-tree-pi-compat/` 目录。
+- 验证命令及退出码：
+  - `npm run check`：退出码 `0`（含 `check:spec` 通过、`check:web` 8/8 通过、`rustfmt`、`clippy -D warnings`、Rust 全工作区单元与集成测试 125 passed / 0 failed / 5 ignored、doctests 14 passed）
+  - `npm run build:rust`：退出码 `0`
+  - `cargo build --release -p auriga-host --locked` 与 `cargo test --release -p auriga-host --no-run --locked`：退出码 `0`
+  - `cargo test --release -p auriga-host -- --ignored sess_013_ --test-threads=1 --nocapture`：退出码 `0`（`PV6_COLD_FIRST_SCREEN_MS=2` ms，满足 `<= 200 ms` 红线）
+  - `cargo test -p auriga-harness-driver --test acp_driver_integration --locked -- ACP-007` 连续 3 次复测均以退出码 `0` 通过
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| PROT-011 | e138fa42 | `6996048` | pass | `auriga-contract` 16 passed（含 `prot_011`、v1 `wire_samples.json` 回归与 `Unknown` 兜底） |
+| PROT-012 | e138fa42 | `6996048` | pass | `ts_bindings` 零漂移通过，`npm run check:web` 8 passed（含 `contract-types.test.ts` 正反类型断言） |
+| ACP-007 | e138fa42 | `6996048` | pass | `acp_driver_integration` `ACP-007` 全通过且连续 3 次复测稳定（`auriga-harness-driver` 零 `auriga-contract` 依赖） |
+| ACP-008 | e138fa42 | `6996048` | pass | `acp_driver_integration` `ACP-008` 与 `m2_subagent_pi_e2e` `acp_007_008_*` 通过（Windows 11 实测；`#[cfg(unix)]` 分支待 Linux/macOS CI 验证） |
+| ACP-009 | e138fa42 | `6996048` | not-run | 本机未配置 `AURIGA_CODEX_ACP_CMD` 与 `AURIGA_PI_ACP_CMD`，两独立 `#[ignore]` 探针内置缺失显式 `panic!` 防假阳性 |
+| TRNS-008 | e138fa42 | `6996048` | pass | `transcript_integration` `TRNS-008` 通过（v2 建库、v1→v2 单事务迁移、`user_version=99` 零字节 SHA-256 拒启） |
+| TRNS-009 | e138fa42 | `6996048` | pass | `transcript_integration` `TRNS-009` 通过（`session_subagents` 同事务多次委派、主倒/子正分页、`has_history`、硬删除与零子进程） |
+| SESS-011 | e138fa42 | `6996048` | pass | `control-plane::m2_tests` `sess_011`（2 帧 `coalesced == true`、粘滞 `Replace`）与 `m2_subagent_pi_e2e::sess_011` 全通 |
+| SESS-012 | e138fa42 | `6996048` | pass | `control-plane::m2_tests` `sess_012` 与 `m2_subagent_pi_e2e::sess_013_mid_turn_*` 通过（保留脏标刷盘、`StreamLagged` 连续重续） |
+| SESS-013 | e138fa42 | `6996048` | pass | `control-plane::m2_tests` `sess_013`、不可用 fail-closed 与 Release `PV6`（实测 `PV6_COLD_FIRST_SCREEN_MS=2` ms，`active_sessions=0`，零子进程）全通 |
+| APPR-004 | e138fa42 | `6996048` | pass | `control-plane::m2_tests` `appr_004` 与 `m2_subagent_pi_e2e::sess_011/sess_012` 通过（`0ms` 子审批登记、先到唯一裁决、按子/父隔离关闭） |
+| APPR-005 | e138fa42 | `6996048` | pass | `storage_integration` v2→v3 迁移 + `m2_subagent_pi_e2e::appr_004_005_*` 通过（双实现空串拒绝、先审计后回送与零秘文泄漏） |
 
-- 未执行项与已知限制：待执行后如实记录
-- 问题关闭依据：none
+- 未执行项与已知限制：`ACP-009`（Codex 侧与 Pi 侧真实外部 L6 探针）因本机未配置 `AURIGA_CODEX_ACP_CMD`/`~/.codex/auth.json` 与 `AURIGA_PI_ACP_CMD` 按规则如实记为 `not-run`；`#[cfg(unix)]` 原生路径未在 Windows 11 本机运行，继续由远端 Linux/macOS CI 核验。
+- 问题关闭依据：R1 审查（`314a23e0`、`7047b1bb`）全部发现（`RV-WP6-A-01..02`、`R1-SQA-DEL-01..08`）已在提交 `6996048` 关闭并经原审阅者逐项核销；独立 `tester`（`e138fa42`）在 `6996048` 全量复测 `pass`；冷启动 R2 审查员（`67f71b98`）在 `6996048` 裁定 **Clean-Pass（0 blocker / 0 major / 0 minor）**。

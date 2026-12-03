@@ -174,4 +174,4 @@
 
 ## Migration Plan
 
-- **发布前可演进规则**：按 [ADR-0014](../../../docs/architecture/decisions.md) 与 [operations.md](../../../docs/architecture/operations.md)，当前处于首版发布前，仍提供完整的 `control.db` v2→v3（含迁移前在线备份与单事务回滚）与 `transcript.db` v1→v2 单事务迁移测试，守护高版本只读零字节拒启红线。
+- **发布前可演进规则**：按 [ADR-0014](../../../../docs/architecture/decisions.md) 与 [operations.md](../../../../docs/architecture/operations.md)，当前处于首版发布前，仍提供完整的 `control.db` v2→v3（含迁移前在线备份与单事务回滚）与 `transcript.db` v1→v2 单事务迁移测试，守护高版本只读零字节拒启红线。

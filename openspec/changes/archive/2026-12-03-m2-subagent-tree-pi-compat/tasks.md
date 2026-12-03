@@ -27,7 +27,7 @@
 
 ## 6. WP6：集成验收与交付检视
 
-- [ ] 6.1 WP6 固定本地工作分支干净受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成集成验收（`tests.md` 全量执行、Release `PV6` 实测、L6/Unix 如实记录边界）与双视角收敛检视；完成判据：全部必需用例通过、全部有效 `blocker`/`major` 问题闭环，并将摘要与结果回填 `plan.md`。
+- [x] 6.1 WP6 固定本地工作分支干净受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成集成验收（`tests.md` 全量执行、Release `PV6` 实测、L6/Unix 如实记录边界）与双视角收敛检视；完成判据：全部必需用例通过、全部有效 `blocker`/`major` 问题闭环，并将摘要与结果回填 `plan.md`。
 
 ## Workflow follow-up
 
