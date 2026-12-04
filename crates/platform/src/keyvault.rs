@@ -1782,37 +1782,24 @@ mod macos_impl {
             return Ok(key);
         }
 
-        // 生产路径：优先 Secure Enclave，否则回退标准登录钥匙串。
-        let account = slot_account(purpose, policy)?;
-        if keychain_load_pkcs8(&account)?.is_none() {
-            let tag = read_se_slot_tag(purpose, policy)?;
-            if let Ok(Some(se_key)) = find_se_key(&tag) {
-                let spki_der = export_sec_key_spki(se_key.0)?;
-                let metadata =
-                    build_metadata(purpose, spki_der, KeyProtectionLevel::HardwareNonExportable);
-                return Ok(PlatformSigningKey {
-                    metadata,
-                    backend: SigningBackend::MacOsSecureEnclave { tag },
-                });
-            }
-            if let Ok(se_key) = create_se_key(&tag) {
-                let spki_der = export_sec_key_spki(se_key.0)?;
-                let metadata =
-                    build_metadata(purpose, spki_der, KeyProtectionLevel::HardwareNonExportable);
-                return Ok(PlatformSigningKey {
-                    metadata,
-                    backend: SigningBackend::MacOsSecureEnclave { tag },
-                });
-            }
+        // 生产路径：优先复读既有密钥（SE -> 登录钥匙串 -> 已有受保护隔离文件），避免重复创建或污染钥匙串。
+        if let Some(existing) = load_key_if_exists(purpose, policy)? {
+            return Ok(existing);
         }
 
-        if let Some(pkcs8_der) = keychain_load_pkcs8(&account)? {
-            return PlatformSigningKey::from_software_pkcs8(
-                purpose,
-                pkcs8_der,
-                KeyProtectionLevel::OsProtectedUserStore,
-            );
+        // 全新初始化：优先 Secure Enclave，否则回退标准登录钥匙串（绝不隐式创建裸文件）。
+        let tag = read_se_slot_tag(purpose, policy)?;
+        if let Ok(se_key) = create_se_key(&tag) {
+            let spki_der = export_sec_key_spki(se_key.0)?;
+            let metadata =
+                build_metadata(purpose, spki_der, KeyProtectionLevel::HardwareNonExportable);
+            return Ok(PlatformSigningKey {
+                metadata,
+                backend: SigningBackend::MacOsSecureEnclave { tag },
+            });
         }
+
+        let account = slot_account(purpose, policy)?;
         let pkcs8_der = generate_software_p256_pkcs8()?;
         let key = PlatformSigningKey::from_software_pkcs8(
             purpose,
