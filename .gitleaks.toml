@@ -225,3 +225,11 @@ regexes = [
     '''^-----BEGIN (?:EC |ENCRYPTED )?PRIVATE KEY-----",\r?\n\s*"-----END (?:EC |ENCRYPTED )?PRIVATE KEY-----"?$''',
 ]
 paths = ['''^crates/host/src/logging\.rs$''']
+
+[[allowlists]]
+description = "RFC 6455 §1.3 公开规范示例 Sec-WebSocket-Key（Base64('the sample nonce')），仅用于 server.rs 原始 WS 握手升级测试；2026-12-05 核对，来源 3b70a172；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']
+paths = ['''^crates/remote-gateway/src/server\.rs$''']

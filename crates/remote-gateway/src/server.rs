@@ -1560,27 +1560,41 @@ mod tests {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let domain = ServerName::try_from("localhost".to_owned()).unwrap_or_else(|e| panic!("{e}"));
-        let mut tls_chunked = tls13_connector(&spki)
+        let tls_chunked = tls13_connector(&spki)
             .connect(domain, tcp_chunked)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
-        tls_chunked
-            .write_all(
-                b"POST /api/access/v1/blobs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer jws-blob\r\nX-Auriga-Device-Id: dev-ok\r\nX-Auriga-Blob-Id: deadbeef01234568\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-            )
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        // 写入 16 MiB 块 + 1 字节块
-        let big_chunk = vec![b'x'; 16 * 1024 * 1024];
-        let _ = tls_chunked.write_all(b"1000000\r\n").await;
-        let _ = tls_chunked.write_all(&big_chunk).await;
-        let _ = tls_chunked.write_all(b"\r\n1\r\nZ\r\n0\r\n\r\n").await;
-        let mut chunk_resp = Vec::new();
-        let _ = tokio::time::timeout(
-            Duration::from_secs(2),
-            tls_chunked.read_to_end(&mut chunk_resp),
-        )
-        .await;
+        let (mut rd_chunked, mut wr_chunked) = tokio::io::split(tls_chunked);
+        let write_chunked = async move {
+            let _ = wr_chunked
+                .write_all(
+                    b"POST /api/access/v1/blobs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer jws-blob\r\nX-Auriga-Device-Id: dev-ok\r\nX-Auriga-Blob-Id: deadbeef01234568\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let big_chunk = vec![b'x'; 16 * 1024 * 1024];
+            let _ = wr_chunked.write_all(b"1000000\r\n").await;
+            let _ = wr_chunked.write_all(&big_chunk).await;
+            let _ = wr_chunked.write_all(b"\r\n1\r\nZ").await;
+            let _ = wr_chunked.flush().await;
+        };
+        let read_chunked = async {
+            let mut chunk_resp = Vec::new();
+            let mut buf = [0_u8; 1024];
+            let _ = tokio::time::timeout(Duration::from_secs(10), async {
+                while let Ok(n) = rd_chunked.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    chunk_resp.extend_from_slice(&buf[..n]);
+                    if chunk_resp.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            })
+            .await;
+            chunk_resp
+        };
+        let ((), chunk_resp) = tokio::join!(write_chunked, read_chunked);
         let chunk_hdr = String::from_utf8_lossy(&chunk_resp);
         assert!(
             chunk_hdr.starts_with("HTTP/1.1 413"),

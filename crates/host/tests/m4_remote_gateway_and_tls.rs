@@ -1163,24 +1163,37 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
         "jti-blob-up-big-0001",
         "blob",
     );
-    let mut tls_stream = connect_tls13_pinned(addr, &spki).await.expect("tls stream");
+    let tls_stream = connect_tls13_pinned(addr, &spki).await.expect("tls stream");
     let req_hdr = format!(
         "POST /api/access/v1/blobs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {jws_up_big}\r\nX-Auriga-Device-Id: blob-cli\r\nX-Auriga-Blob-Id: dead0123456789ef0123456789abcdef\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
     );
-    tls_stream
-        .write_all(req_hdr.as_bytes())
-        .await
-        .expect("write hdr");
-    let sixteen_mib = vec![0x55_u8; 16 * 1024 * 1024];
-    let _ = tls_stream.write_all(b"1000000\r\n").await;
-    let _ = tls_stream.write_all(&sixteen_mib).await;
-    let _ = tls_stream.write_all(b"\r\n1\r\nZ\r\n0\r\n\r\n").await;
-    let mut resp_all = Vec::new();
-    let _ = tokio::time::timeout(
-        Duration::from_secs(3),
-        tls_stream.read_to_end(&mut resp_all),
-    )
-    .await;
+    let (mut rd, mut wr) = tokio::io::split(tls_stream);
+    let write_fut = async move {
+        let _ = wr.write_all(req_hdr.as_bytes()).await;
+        let sixteen_mib = vec![0x55_u8; 16 * 1024 * 1024];
+        let _ = wr.write_all(b"1000000\r\n").await;
+        let _ = wr.write_all(&sixteen_mib).await;
+        let _ = wr.write_all(b"\r\n1\r\nZ").await;
+        let _ = wr.flush().await;
+    };
+    let read_fut = async {
+        let mut resp_all = Vec::new();
+        let mut buf = [0_u8; 1024];
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Ok(n) = rd.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                resp_all.extend_from_slice(&buf[..n]);
+                if resp_all.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        })
+        .await;
+        resp_all
+    };
+    let ((), resp_all) = tokio::join!(write_fut, read_fut);
     assert!(
         String::from_utf8_lossy(&resp_all).starts_with("HTTP/1.1 413 "),
         "oversized chunked upload must return 413: {}",
