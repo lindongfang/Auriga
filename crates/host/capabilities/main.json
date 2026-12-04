@@ -9,6 +9,8 @@
     "allow-desktop-send-frame",
     "allow-desktop-stage-ephemeral-blob",
     "allow-desktop-query-close-guard",
-    "allow-desktop-pick-directory"
+    "allow-desktop-pick-directory",
+    "allow-desktop-confirm-close-window",
+    "allow-desktop-reconnect-host"
   ]
 }

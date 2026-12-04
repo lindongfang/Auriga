@@ -8,6 +8,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "desktop_stage_ephemeral_blob",
                 "desktop_query_close_guard",
                 "desktop_pick_directory",
+                "desktop_confirm_close_window",
+                "desktop_reconnect_host",
             ]),
         ))?;
     }

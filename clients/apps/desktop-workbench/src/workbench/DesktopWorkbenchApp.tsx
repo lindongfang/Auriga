@@ -14,11 +14,13 @@ import {
   makeSessionKey,
   type ManagedStreamSubscription,
   type PermissionDecisionInput,
+  type ProjectedTimelineItem,
   type SessionTransportPort,
   type TimelineGenerationToken,
 } from "@auriga/contract-client";
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { PlatformSelect } from "../components/PlatformSelect.js";
+import { RawInspectorDrawer } from "../components/RawInspectorDrawer.js";
 import { SelectField, type SelectFieldOption } from "../components/SelectField.js";
 import { TimelineView } from "../components/timeline/TimelineView.js";
 import {
@@ -26,14 +28,30 @@ import {
   type DesktopPlatformTag,
   type ThemeScheme,
 } from "../styles/theme.js";
+import { ExternalSessionsPanel } from "./ExternalSessionsPanel.js";
+import { HostOpsPanel } from "./HostOpsPanel.js";
+import {
+  loadWorkspacePresets,
+  saveWorkspacePresets,
+  type WorkspacePreset,
+} from "./ops-helpers.js";
 import {
   MAX_EPHEMERAL_BLOB_BYTES,
   createDesktopBridgePort,
   detectBrowserDefaultPlatform,
+  isDesktopTauriRuntime,
+  type CloseGuardSummary,
 } from "./platform-port.js";
 import { createMockWorkbenchTransport, parseMockScopeFromSearch } from "./mock-transport.js";
 import { createTauriFrameTransport } from "./tauri-transport.js";
-import { canWriteSessions, createWorkbenchStore } from "./workbench-store.js";
+import {
+  canManageHost,
+  canReadSessions,
+  canWriteSessions,
+  createWorkbenchStore,
+} from "./workbench-store.js";
+
+type WorkbenchView = "chat" | "external" | "ops";
 
 const PRESET_HARNESS_OPTIONS: readonly SelectFieldOption[] = [
   { value: "codex", label: "Codex (内置预设)" },
@@ -60,9 +78,31 @@ export function DesktopWorkbenchApp() {
   const [deleteTargetId, setDeleteTargetId] = createSignal<string | null>(null);
   const [deletingSession, setDeletingSession] = createSignal(false);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
+  const [activeView, setActiveView] = createSignal<WorkbenchView>("chat");
+  const [viewTouchedByUser, setViewTouchedByUser] = createSignal(false);
+  const [inspectedItem, setInspectedItem] = createSignal<ProjectedTimelineItem | null>(null);
+  const [closeGuardSummary, setCloseGuardSummary] = createSignal<CloseGuardSummary | null>(null);
+  const [confirmingClose, setConfirmingClose] = createSignal(false);
+  const [reconnecting, setReconnecting] = createSignal(false);
+  const [externalWorkspacePath, setExternalWorkspacePath] = createSignal("D:/Workspace/Auriga");
+  const [externalHarnessId, setExternalHarnessId] = createSignal("codex");
+
+  const storagePort = typeof window !== "undefined" ? window.localStorage : null;
+  const [presets, setPresets] = createSignal<readonly WorkspacePreset[]>(
+    loadWorkspacePresets(storagePort),
+  );
 
   const store = createWorkbenchStore();
-  const bridge = createDesktopBridgePort(platform);
+  const tauriEnv = isDesktopTauriRuntime();
+  const mockScope =
+    !tauriEnv && typeof window !== "undefined"
+      ? parseMockScopeFromSearch(window.location.search)
+      : "local_owner";
+  const mockSession = !tauriEnv ? createMockWorkbenchTransport(mockScope) : null;
+  const bridge = createDesktopBridgePort(
+    platform,
+    mockSession ? mockSession.host.createBridgeTestControl() : undefined,
+  );
 
   let reqCounter = 0;
   let blobCounter = 0;
@@ -72,6 +112,7 @@ export function DesktopWorkbenchApp() {
   let transport: SessionTransportPort | null = null;
   let unsubSessionsWatch: (() => void) | null = null;
   let unsubHostWatch: (() => void) | null = null;
+  let unsubCloseGuard: (() => void) | null = null;
   let activeStream: ManagedStreamSubscription | null = null;
   let disposeTransportHandle: (() => void) | null = null;
 
@@ -93,7 +134,9 @@ export function DesktopWorkbenchApp() {
     }
   });
 
+  const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
   const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
+  const canManage = createMemo(() => canManageHost(store.state.grantedScope));
   const hasSelectedSession = createMemo(() => store.state.selectedSessionId !== null);
 
   const selectedSummary = createMemo(
@@ -217,61 +260,103 @@ export function DesktopWorkbenchApp() {
     void loadSessionFirstScreenAndSubscribe(sessionId);
   };
 
+  const connectAndBootstrap = async (
+    activeTransport: SessionTransportPort,
+    isReconnect: boolean,
+  ) => {
+    transport = activeTransport;
+    const welcome = await activeTransport.handshake({
+      protocolVersion: 1,
+      productVersion: "0.1.0",
+      clientKind: "local_workbench",
+      features: ["cursor_stream", "sessions_summary"],
+    });
+    if (!mounted) return;
+
+    store.setConnected(welcome.nodeId, welcome.grantedScope);
+    const scope = welcome.grantedScope;
+
+    if (!isReconnect && scope === "local_admin" && !viewTouchedByUser()) {
+      setActiveView("ops");
+    }
+
+    if (canReadSessions(scope) || canManageHost(scope)) {
+      unsubHostWatch = activeTransport.subscribeWatch("host_status", (frame) => {
+        store.setHostStatus(frame.state);
+      });
+    }
+    if (canManageHost(scope)) {
+      try {
+        const snap = await activeTransport.sendCommand(nextRequestId(), "host_status", {});
+        if (mounted) {
+          store.setHostStatus(snap);
+        }
+      } catch (err) {
+        if (mounted) {
+          store.setStatusBanner(err instanceof Error ? err.message : String(err));
+        }
+      }
+    }
+
+    if (canReadSessions(scope)) {
+      unsubSessionsWatch = activeTransport.subscribeWatch("sessions_summary", (frame) => {
+        store.setSessions(frame.state);
+      });
+      const initialList = await activeTransport.sendCommand(
+        nextRequestId(),
+        "session_list",
+        { includeArchived: store.state.includeArchived },
+      );
+      if (!mounted) return;
+      store.setSessions(initialList.sessions);
+      const preserved =
+        store.state.selectedSessionId &&
+        initialList.sessions.some((s) => s.sessionId === store.state.selectedSessionId)
+          ? store.state.selectedSessionId
+          : (initialList.sessions.find((s) => !s.archived) ?? initialList.sessions[0])?.sessionId ??
+            null;
+      if (preserved) {
+        store.selectSession(preserved);
+        await loadSessionFirstScreenAndSubscribe(preserved);
+      }
+    }
+  };
+
+  const buildTransportFromRuntime = () => {
+    if (bridge.isTauriRuntime) {
+      const handle = createTauriFrameTransport(bridge);
+      disposeTransportHandle = () => handle.dispose();
+      handle.transport.onDisconnected((reason) => {
+        store.setDisconnected(reason);
+      });
+      return handle.transport;
+    }
+    const rebuilt = mockSession
+      ? mockSession.host.createTransport()
+      : createMockWorkbenchTransport(mockScope).transport;
+    disposeTransportHandle = () => rebuilt.dispose();
+    rebuilt.onDisconnected((reason) => {
+      store.setDisconnected(reason);
+    });
+    return rebuilt;
+  };
+
   onMount(() => {
     let alive = true;
     const init = async () => {
       try {
-        let activeTransport: SessionTransportPort;
-        if (bridge.isTauriRuntime) {
-          const handle = createTauriFrameTransport(bridge);
-          activeTransport = handle.transport;
-          disposeTransportHandle = () => handle.dispose();
-          handle.transport.onDisconnected((reason) => {
-            store.setDisconnected(reason);
-          });
-        } else {
-          const mockScope =
-            typeof window !== "undefined"
-              ? parseMockScopeFromSearch(window.location.search)
-              : "local_owner";
-          const mock = createMockWorkbenchTransport(mockScope);
-          activeTransport = mock.transport;
-          disposeTransportHandle = () => mock.transport.dispose();
-          mock.transport.onDisconnected((reason) => {
-            store.setDisconnected(reason);
-          });
+        unsubCloseGuard = await bridge.onCloseGuardActive((summary) => {
+          if (alive) {
+            setCloseGuardSummary(summary);
+          }
+        });
+        if (!alive) {
+          unsubCloseGuard?.();
+          unsubCloseGuard = null;
+          return;
         }
-        transport = activeTransport;
-
-        const welcome = await activeTransport.handshake({
-          protocolVersion: 1,
-          productVersion: "0.1.0",
-          clientKind: "local_workbench",
-          features: ["cursor_stream", "sessions_summary"],
-        });
-        if (!alive) return;
-
-        store.setConnected(welcome.nodeId, welcome.grantedScope);
-
-        unsubHostWatch = activeTransport.subscribeWatch("host_status", (frame) => {
-          store.setHostStatus(frame.state);
-        });
-        unsubSessionsWatch = activeTransport.subscribeWatch("sessions_summary", (frame) => {
-          store.setSessions(frame.state);
-        });
-
-        const initialList = await activeTransport.sendCommand(
-          nextRequestId(),
-          "session_list",
-          { includeArchived: store.state.includeArchived },
-        );
-        if (!alive) return;
-        store.setSessions(initialList.sessions);
-        const firstSession = initialList.sessions.find((s) => !s.archived) ?? initialList.sessions[0];
-        if (firstSession) {
-          store.selectSession(firstSession.sessionId);
-          await loadSessionFirstScreenAndSubscribe(firstSession.sessionId);
-        }
+        const activeTransport = buildTransportFromRuntime();
+        await connectAndBootstrap(activeTransport, false);
       } catch (err) {
         if (!alive) return;
         store.setDisconnected(err instanceof Error ? err.message : String(err));
@@ -286,9 +371,82 @@ export function DesktopWorkbenchApp() {
       activeStream = null;
       unsubSessionsWatch?.();
       unsubHostWatch?.();
+      unsubCloseGuard?.();
       disposeTransportHandle?.();
     });
   });
+
+  const handleReconnectHost = async () => {
+    if (reconnecting()) return;
+    setReconnecting(true);
+    try {
+      stopActiveStream();
+      unsubSessionsWatch?.();
+      unsubSessionsWatch = null;
+      unsubHostWatch?.();
+      unsubHostWatch = null;
+      disposeTransportHandle?.();
+      disposeTransportHandle = null;
+      transport = null;
+      store.resetForReconnect();
+
+      const boot = await bridge.reconnectHost();
+      if (!boot.connected) {
+        throw new Error("重连后宿主仍处于未就绪状态");
+      }
+      const rebuilt = buildTransportFromRuntime();
+      await connectAndBootstrap(rebuilt, true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.setDisconnected(msg);
+      store.setStatusBanner(`宿主重连失败：${msg}`);
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
+  const handleConfirmCloseWindow = async () => {
+    if (confirmingClose()) return;
+    setConfirmingClose(true);
+    try {
+      await bridge.confirmCloseWindow();
+      setCloseGuardSummary(null);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConfirmingClose(false);
+    }
+  };
+
+  const handleUpdatePresets = (next: readonly WorkspacePreset[]) => {
+    setPresets(next);
+    saveWorkspacePresets(storagePort, next);
+  };
+
+  const handleApplyPreset = (preset: WorkspacePreset) => {
+    setNewWorkspacePath(preset.workspacePath);
+    setExternalWorkspacePath(preset.workspacePath);
+    if (preset.harnessId === "codex" || preset.harnessId === "pi") {
+      setNewHarnessSelect(preset.harnessId);
+    } else {
+      setNewHarnessSelect("__custom__");
+      setCustomHarnessId(preset.harnessId);
+    }
+    setExternalHarnessId(preset.harnessId);
+  };
+
+  const handleRegisteredExternalOpen = async (sessionId: string) => {
+    const t = transport;
+    if (!t) return;
+    const list = await t.sendCommand(nextRequestId(), "session_list", {
+      includeArchived: store.state.includeArchived,
+    });
+    store.setSessions(list.sessions);
+    store.selectSession(sessionId);
+    setViewTouchedByUser(true);
+    setActiveView("chat");
+    await loadSessionFirstScreenAndSubscribe(sessionId);
+  };
 
   const handleToggleArchivedFilter = async () => {
     const t = transport;
@@ -544,6 +702,57 @@ export function DesktopWorkbenchApp() {
           </span>
         </div>
         <div class="desktop-toolbar">
+          <nav class="wb-nav-tabs" aria-label="工作台视图切换" data-testid="workbench-nav">
+            <button
+              type="button"
+              class={
+                activeView() === "chat"
+                  ? "desktop-button desktop-button-primary tl-btn-compact"
+                  : "desktop-button tl-btn-compact"
+              }
+              data-testid="nav-tab-chat"
+              onClick={() => {
+                setViewTouchedByUser(true);
+                setActiveView("chat");
+              }}
+            >
+              对话工作台
+            </button>
+            <Show when={canRead()}>
+              <button
+                type="button"
+                class={
+                  activeView() === "external"
+                    ? "desktop-button desktop-button-primary tl-btn-compact"
+                    : "desktop-button tl-btn-compact"
+                }
+                data-testid="nav-tab-external"
+                onClick={() => {
+                  setViewTouchedByUser(true);
+                  setActiveView("external");
+                }}
+              >
+                外部原生会话
+              </button>
+            </Show>
+            <Show when={canManage()}>
+              <button
+                type="button"
+                class={
+                  activeView() === "ops"
+                    ? "desktop-button desktop-button-primary tl-btn-compact"
+                    : "desktop-button tl-btn-compact"
+                }
+                data-testid="nav-tab-ops"
+                onClick={() => {
+                  setViewTouchedByUser(true);
+                  setActiveView("ops");
+                }}
+              >
+                宿主运维
+              </button>
+            </Show>
+          </nav>
           <PlatformSelect value={platform()} onChange={setPlatform} />
           <button
             type="button"
@@ -556,37 +765,87 @@ export function DesktopWorkbenchApp() {
         </div>
       </header>
 
-      <div class="wb-workspace">
-        <aside class="wb-sidebar" data-testid="session-sidebar">
-          <div class="wb-sidebar-header">
-            <span class="wb-sidebar-title">会话列表</span>
-            <div class="wb-sidebar-actions">
-              <button
-                type="button"
-                class="desktop-button tl-btn-compact"
-                data-testid="toggle-archived-filter-btn"
-                onClick={() => void handleToggleArchivedFilter()}
-              >
-                {store.state.includeArchived ? "隐藏已归档" : "显示已归档"}
-              </button>
-              <Show when={canWrite()}>
-                <button
-                  type="button"
-                  class="desktop-button desktop-button-primary tl-btn-compact"
-                  data-testid="open-create-session-btn"
-                  onClick={() => setShowCreateForm((v) => !v)}
-                >
-                  {showCreateForm() ? "收起" : "+ 新建会话"}
-                </button>
-              </Show>
-            </div>
-          </div>
+      <Show when={!store.state.connected && store.state.disconnectReason !== null}>
+        <div class="wb-error-banner wb-disconnect-banner" data-testid="host-disconnect-banner">
+          <span>
+            后台宿主连接已断开：{store.state.disconnectReason}
+          </span>
+          <button
+            type="button"
+            class="desktop-button desktop-button-primary tl-btn-compact"
+            data-testid="reconnect-host-btn"
+            disabled={reconnecting()}
+            onClick={() => void handleReconnectHost()}
+          >
+            {reconnecting() ? "正在重新连接…" : "重新连接宿主"}
+          </button>
+        </div>
+      </Show>
 
-          <Show when={!canWrite()}>
-            <div class="wb-readonly-banner" data-testid="readonly-scope-notice">
-              当前授权范围（{store.state.grantedScope}）为只读视图，已禁用新建会话、输入提示与审批交互。
+      <Show when={!canWrite()}>
+        <div class="wb-readonly-banner wb-global-readonly" data-testid="readonly-scope-notice">
+          当前授权范围（{store.state.grantedScope}）已禁用会话写入与审批交互
+          {canManage() ? "（仅开放宿主运维管理）" : "（只读/受限模式）"}。
+        </div>
+      </Show>
+
+      <Show when={activeView() === "external" && canRead()}>
+        <ExternalSessionsPanel
+          transport={transport}
+          canWrite={canWrite()}
+          presets={presets()}
+          workspacePath={externalWorkspacePath()}
+          harnessId={externalHarnessId()}
+          nextRequestId={nextRequestId}
+          onWorkspacePathChange={setExternalWorkspacePath}
+          onHarnessIdChange={setExternalHarnessId}
+          onRegisteredOpen={handleRegisteredExternalOpen}
+          onReportBanner={(msg) => store.setStatusBanner(msg)}
+        />
+      </Show>
+
+      <Show when={activeView() === "ops" && canManage()}>
+        <HostOpsPanel
+          transport={transport}
+          hostStatus={store.state.hostStatus}
+          presets={presets()}
+          nextRequestId={nextRequestId}
+          queryCloseGuard={() => bridge.queryCloseGuard()}
+          onUpdatePresets={handleUpdatePresets}
+          onApplyPreset={handleApplyPreset}
+          onHostStatusUpdated={(snap) => store.setHostStatus(snap)}
+          onReportBanner={(msg) => store.setStatusBanner(msg)}
+        />
+      </Show>
+
+      <Show when={activeView() === "chat"}>
+        <div class="wb-workspace">
+          <aside class="wb-sidebar" data-testid="session-sidebar">
+            <div class="wb-sidebar-header">
+              <span class="wb-sidebar-title">会话列表</span>
+              <div class="wb-sidebar-actions">
+                <Show when={canRead()}>
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact"
+                    data-testid="toggle-archived-filter-btn"
+                    onClick={() => void handleToggleArchivedFilter()}
+                  >
+                    {store.state.includeArchived ? "隐藏已归档" : "显示已归档"}
+                  </button>
+                </Show>
+                <Show when={canWrite()}>
+                  <button
+                    type="button"
+                    class="desktop-button desktop-button-primary tl-btn-compact"
+                    data-testid="open-create-session-btn"
+                    onClick={() => setShowCreateForm((v) => !v)}
+                  >
+                    {showCreateForm() ? "收起" : "+ 新建会话"}
+                  </button>
+                </Show>
+              </div>
             </div>
-          </Show>
 
           <Show when={canWrite() && showCreateForm()}>
             <div class="wb-create-form" data-testid="create-session-form">
@@ -780,6 +1039,7 @@ export function DesktopWorkbenchApp() {
                   onDecideApproval={handleDecideApproval}
                   onExpandSubagent={handleExpandSubagent}
                   onLoadMoreSubagent={handleLoadMoreSubagent}
+                  onInspectRaw={(item) => setInspectedItem(item)}
                 />
               )}
             </Show>
@@ -866,6 +1126,7 @@ export function DesktopWorkbenchApp() {
           </Show>
         </main>
       </div>
+      </Show>
 
       <ConfirmDialog
         open={deleteTargetId() !== null}
@@ -878,6 +1139,25 @@ export function DesktopWorkbenchApp() {
         busy={deletingSession()}
         onCancel={() => setDeleteTargetId(null)}
         onConfirm={() => void handleConfirmHardDelete()}
+      />
+
+      <ConfirmDialog
+        open={closeGuardSummary() !== null}
+        testId="close-guard-confirm-dialog"
+        title="后台仍有活跃任务或待决审批"
+        description={`当前存在 ${closeGuardSummary()?.activeRuns ?? 0} 个运行中任务、${closeGuardSummary()?.pendingApprovals ?? 0} 项待决审批。确认关闭窗口后，后台宿主与活跃任务将继续在后台运行。`}
+        confirmLabel={confirmingClose() ? "正在关闭…" : "仍要关闭窗口"}
+        cancelLabel="取消"
+        danger={false}
+        busy={confirmingClose()}
+        onCancel={() => setCloseGuardSummary(null)}
+        onConfirm={() => void handleConfirmCloseWindow()}
+      />
+
+      <RawInspectorDrawer
+        open={inspectedItem() !== null}
+        item={inspectedItem()}
+        onClose={() => setInspectedItem(null)}
       />
     </div>
   );

@@ -44,6 +44,22 @@ function createTestBridge(options: {
     async queryCloseGuard() {
       return { activeRuns: 0, pendingApprovals: 0, shouldWarn: false };
     },
+    async onCloseGuardActive() {
+      return () => {};
+    },
+    async confirmCloseWindow() {},
+    async reconnectHost(): Promise<DesktopBootstrapState> {
+      return {
+        connected: options.connected,
+        backing: "attached_owner_pipe",
+        nodeId: "node-tauri-1",
+        grantedScope: "local_owner",
+        platform: "tauri-windows",
+        protocolVersion: PROTOCOL_VERSION,
+        productVersion: "0.1.0",
+        acceptedFeatures: ["cursor_stream"],
+      };
+    },
     async sendFrame(frame) {
       options.sentFrames.push(frame);
     },

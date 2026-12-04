@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 use auriga_contract::{ClientFrame, ServerFrame};
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_host::desktop::attached_pipe::{
-    AttachedClientConfig, AttachedOwnerClient, CloseGuardSummary, DesktopBootstrapState,
-    DesktopEventEmitter, DisconnectCallback, MAIN_WINDOW_LABEL, STAGE_BLOB_ID_HEADER,
-    STAGE_BLOB_MEDIA_TYPE_HEADER, STAGE_BLOB_TTL_HEADER, forward_server_frame_to_main,
-    parse_and_validate_stage_blob_request,
+    AttachedClientConfig, AttachedOwnerClient, CLOSE_GUARD_EVENT, CloseGuardSummary,
+    CloseRequestDecision, DesktopBootstrapState, DesktopClientSlot, DesktopCloseController,
+    DesktopEventEmitter, DisconnectCallback, HOST_DISCONNECTED_EVENT, MAIN_WINDOW_LABEL,
+    STAGE_BLOB_ID_HEADER, STAGE_BLOB_MEDIA_TYPE_HEADER, STAGE_BLOB_TTL_HEADER,
+    forward_server_frame_to_main, parse_and_validate_stage_blob_request,
 };
 use auriga_host::desktop::blob_protocol::{MAIN_ORIGIN, handle_blob_request};
 use auriga_host::desktop::security::is_allowed_navigation_url;
@@ -92,12 +93,12 @@ fn resolve_paths(opts: &DesktopCliOptions) -> Result<HostPaths, String> {
 }
 
 struct DesktopShellState {
-    client: Arc<AttachedOwnerClient>,
+    client_slot: Arc<DesktopClientSlot>,
+    close_ctrl: Arc<DesktopCloseController>,
     boot_t0: Instant,
     attach_handshake_ms: f64,
     smoke_exit_after_ready: bool,
     smoke_exit_triggered: AtomicBool,
-    frame_bridge_attached: AtomicBool,
 }
 
 struct TauriMainEmitter {
@@ -127,15 +128,13 @@ fn desktop_bootstrap_state(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许访问 desktop_bootstrap_state".to_owned());
     }
-    if !state.frame_bridge_attached.swap(true, Ordering::AcqRel) {
-        let emitter = TauriMainEmitter { app: app.clone() };
-        state
-            .client
-            .set_server_frame_callback(Arc::new(move |frame| {
-                let _ = forward_server_frame_to_main(&emitter, &frame);
-            }));
-    }
-    let snapshot = state.client.bootstrap_state();
+    let emitter = TauriMainEmitter { app: app.clone() };
+    state
+        .client_slot
+        .attach_frame_callback_once(Arc::new(move |frame| {
+            let _ = forward_server_frame_to_main(&emitter, &frame);
+        }));
+    let snapshot = state.client_slot.current().bootstrap_state();
     if state.smoke_exit_after_ready && !state.smoke_exit_triggered.swap(true, Ordering::AcqRel) {
         let first_ready_ms = state.boot_t0.elapsed().as_secs_f64() * 1000.0;
         let metrics = serde_json::json!({
@@ -163,7 +162,7 @@ fn desktop_send_frame(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许发送控制帧".to_owned());
     }
-    state.client.send_frame(frame)
+    state.client_slot.current().send_frame(frame)
 }
 
 #[derive(Debug, Serialize)]
@@ -222,7 +221,8 @@ fn desktop_stage_ephemeral_blob(
     let parsed =
         parse_and_validate_stage_blob_request(blob_id_hdr, media_type_hdr, ttl_hdr, bytes.len())?;
     state
-        .client
+        .client_slot
+        .current()
         .stage_ephemeral_blob(
             &parsed.blob_id,
             &parsed.media_type,
@@ -242,7 +242,10 @@ fn desktop_query_close_guard(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许查询关窗守卫状态".to_owned());
     }
-    state.client.query_close_guard(Duration::from_secs(3))
+    state
+        .client_slot
+        .current()
+        .query_close_guard(Duration::from_secs(3))
 }
 
 #[tauri::command]
@@ -251,8 +254,44 @@ fn desktop_pick_directory(window: WebviewWindow) -> Result<Option<String>, Strin
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许调用目录选择接口".to_owned());
     }
-    // M3-1 保持最小零宽泛文件系统插件依赖，原生系统目录选择对话框将在 M3-3 工作区配置向导接入。
+    // 保持最小零宽泛对话框/文件系统插件依赖。
     Ok(None)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn desktop_confirm_close_window(
+    window: WebviewWindow,
+    state: State<'_, DesktopShellState>,
+) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("仅主窗口允许确认关窗".to_owned());
+    }
+    state.close_ctrl.arm_allow_close_once();
+    if let Err(err) = window.close() {
+        state.close_ctrl.disarm_allow_close_once();
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn desktop_reconnect_host(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopShellState>,
+) -> Result<DesktopBootstrapState, String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("仅主窗口允许触发宿主重连".to_owned());
+    }
+    let emitter = TauriMainEmitter { app };
+    state
+        .client_slot
+        .attach_frame_callback_once(Arc::new(move |frame| {
+            let _ = forward_server_frame_to_main(&emitter, &frame);
+        }));
+    state.client_slot.reconnect()
 }
 
 fn respond_blob_protocol(
@@ -335,14 +374,17 @@ fn main() -> ExitCode {
         {
             let _ = app_handle.emit_to(
                 MAIN_WINDOW_LABEL,
-                "auriga://host-disconnected",
+                HOST_DISCONNECTED_EVENT,
                 serde_json::json!({ "reason": reason }),
             );
         }
     });
 
     let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
-    let client = match AttachedOwnerClient::connect_or_spawn(&attach_cfg, Some(on_disconnect)) {
+    let initial_client = match AttachedOwnerClient::connect_or_spawn(
+        &attach_cfg,
+        Some(Arc::clone(&on_disconnect)),
+    ) {
         Ok(c) => Arc::new(c),
         Err(err) => {
             eprintln!("auri-desktop: 附着本机宿主失败：{err}");
@@ -350,10 +392,17 @@ fn main() -> ExitCode {
         }
     };
     let attach_handshake_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
+    let client_slot = Arc::new(DesktopClientSlot::new(
+        attach_cfg,
+        initial_client,
+        Some(on_disconnect),
+    ));
+    let close_ctrl = Arc::new(DesktopCloseController::default());
 
     let Ok(app) = build_desktop_tauri_app(
         &paths,
-        &client,
+        &client_slot,
+        &close_ctrl,
         boot_t0,
         attach_handshake_ms,
         opts.smoke_exit_after_ready,
@@ -362,21 +411,26 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     };
 
-    let client_for_exit = Arc::clone(&client);
+    let client_slot_for_run = Arc::clone(&client_slot);
+    let close_ctrl_for_run = Arc::clone(&close_ctrl);
     let code = app.run_return(move |app_handle, event| {
         if let RunEvent::WindowEvent {
             label,
-            event: tauri::WindowEvent::CloseRequested { .. },
+            event: tauri::WindowEvent::CloseRequested { api, .. },
             ..
         } = &event
             && label == MAIN_WINDOW_LABEL
-            && let Ok(guard) = client_for_exit.query_close_guard(Duration::from_millis(300))
-            && guard.should_warn
         {
-            let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, "auriga://close-guard-active", guard);
+            let current_client = client_slot_for_run.current();
+            if let CloseRequestDecision::PreventAndWarn(guard) = close_ctrl_for_run
+                .evaluate_close_request(&current_client, Duration::from_millis(300))
+            {
+                api.prevent_close();
+                let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, CLOSE_GUARD_EVENT, guard);
+            }
         }
         if let RunEvent::Exit = event {
-            client_for_exit.close_client();
+            client_slot_for_run.close_current();
         }
     });
 
@@ -389,7 +443,8 @@ fn main() -> ExitCode {
 
 fn build_desktop_tauri_app(
     paths: &HostPaths,
-    client: &Arc<AttachedOwnerClient>,
+    client_slot: &Arc<DesktopClientSlot>,
+    close_ctrl: &Arc<DesktopCloseController>,
     boot_t0: Instant,
     attach_handshake_ms: f64,
     smoke_exit_after_ready: bool,
@@ -399,12 +454,12 @@ fn build_desktop_tauri_app(
     let profile_dir = paths.data_dir.join("webview-profile");
     tauri::Builder::default()
         .manage(DesktopShellState {
-            client: Arc::clone(client),
+            client_slot: Arc::clone(client_slot),
+            close_ctrl: Arc::clone(close_ctrl),
             boot_t0,
             attach_handshake_ms,
             smoke_exit_after_ready,
             smoke_exit_triggered: AtomicBool::new(false),
-            frame_bridge_attached: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             desktop_bootstrap_state,
@@ -412,6 +467,8 @@ fn build_desktop_tauri_app(
             desktop_stage_ephemeral_blob,
             desktop_query_close_guard,
             desktop_pick_directory,
+            desktop_confirm_close_window,
+            desktop_reconnect_host,
         ])
         .register_asynchronous_uri_scheme_protocol("auriga-blob", move |context, req, responder| {
             let is_main = context.webview_label() == MAIN_WINDOW_LABEL;

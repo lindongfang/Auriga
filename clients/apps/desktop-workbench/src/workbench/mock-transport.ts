@@ -14,6 +14,8 @@ import {
   type CommandAction,
   type CommandPayload,
   type CommandResponse,
+  type ExternalNativeSessionSummary,
+  type ExternalPreviewItem,
   type RawFrameChannel,
   type ServerFrame,
   type SessionSummary,
@@ -23,12 +25,17 @@ import {
   type TimelineHistoryItem,
   type WelcomeFrame,
 } from "@auriga/contract-client";
+import type { CloseGuardSummary, NonTauriBridgeTestControl } from "./platform-port.js";
 
 export interface RecordedCommandCall {
   readonly requestId: string;
   readonly action: CommandAction;
   readonly payload: unknown;
 }
+
+export type MockReconnectOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string };
 
 export interface MockHostTestHandle {
   getCommandCalls(): readonly RecordedCommandCall[];
@@ -52,6 +59,14 @@ export interface MockHostTestHandle {
     selectedOptionId?: string | null,
   ): void;
   setSessionsSummary(nextSessions: readonly SessionSummary[]): void;
+  triggerCloseGuardWarning(summary: CloseGuardSummary): void;
+  triggerHostDisconnect(reason: string): void;
+  setNextReconnectOutcome(outcome: MockReconnectOutcome): void;
+  getConfirmCloseWindowCalls(): number;
+  getReconnectHostCalls(): number;
+  setExternalListUnsupported(flag: boolean): void;
+  createBridgeTestControl(): NonTauriBridgeTestControl;
+  createTransport(): FrameSessionTransport;
 }
 
 declare global {
@@ -172,6 +187,9 @@ export function createMockWorkbenchTransport(
 ): { readonly transport: FrameSessionTransport; readonly host: MockHostTestHandle } {
   const nodeId = "auriga-preview";
   const frameListeners = new Set<(frame: ServerFrame) => void>();
+  const disconnectListeners = new Set<(reason: string) => void>();
+  const closeGuardListeners = new Set<(summary: CloseGuardSummary) => void>();
+  const bridgeDisconnectListeners = new Set<(reason: string) => void>();
   const commandCalls: RecordedCommandCall[] = [];
   const releasedBlobIds: string[] = [];
   let approvalDelayMs = 0;
@@ -181,9 +199,93 @@ export function createMockWorkbenchTransport(
   let sessionSeq = 1;
   let spawnedProcessCount = 0;
   let burstTimer: ReturnType<typeof setInterval> | null = null;
+  let confirmCloseWindowCalls = 0;
+  let reconnectHostCalls = 0;
+  let externalListUnsupported = false;
+  let nextReconnectOutcome: MockReconnectOutcome = { ok: true };
 
   const watchSubscriptions = new Map<string, string>();
   const streamSubscriptions = new Map<string, string>();
+
+  const hasReadScope = () => grantedScope === "local_owner" || grantedScope === "remote_client";
+  const hasWriteScope = () => grantedScope === "local_owner" || grantedScope === "remote_client";
+  const hasAdminScope = () => grantedScope === "local_owner" || grantedScope === "local_admin";
+  const hasNotifierScope = () => grantedScope === "remote_notifier";
+
+  let externalSessions: ExternalNativeSessionSummary[] = [
+    {
+      nativeSessionId: "ext-nat-alpha",
+      workspacePath: "D:/Workspace/Auriga",
+      harnessId: "codex",
+      title: "已登记外部 Codex 会话",
+      updatedAt: "2026-12-03T10:00:00Z",
+      registeredSessionId: "sess-alpha",
+    },
+    {
+      nativeSessionId: "ext-nat-xss",
+      workspacePath: "D:/Workspace/Auriga",
+      harnessId: "codex",
+      title: '<script>window.__aurigaXss=10</script>外部 XSS 原生标题',
+      updatedAt: "2026-12-03T11:00:00Z",
+      registeredSessionId: null,
+    },
+    {
+      nativeSessionId: "ext-nat-page2",
+      workspacePath: "D:/Workspace/Auriga",
+      harnessId: "codex",
+      title: "第二页外部原生历史会话",
+      updatedAt: "2026-12-03T12:00:00Z",
+      registeredSessionId: null,
+    },
+  ];
+
+  const externalPreviewsByNativeId = new Map<string, readonly ExternalPreviewItem[]>([
+    [
+      "ext-nat-alpha",
+      [
+        {
+          kind: "user_prompt",
+          text: "请帮我核查桌面工作台安全基线",
+          isComplete: true,
+          subagentSessionId: null,
+        },
+        {
+          kind: "assistant_message",
+          text: "已完成 CSP 与权限白名单只读检查。",
+          isComplete: true,
+          subagentSessionId: null,
+        },
+      ],
+    ],
+    [
+      "ext-nat-xss",
+      [
+        {
+          kind: "user_prompt",
+          text: '<script>window.__aurigaXss=11</script>\n<img src=x onerror="window.__aurigaXss=12">',
+          isComplete: true,
+          subagentSessionId: null,
+        },
+        {
+          kind: "assistant_message",
+          text: '恶意载荷回放 [evil](javascript:window.__aurigaXss=13) 仅应以纯文本渲染。',
+          isComplete: true,
+          subagentSessionId: "sub-ext-preview",
+        },
+      ],
+    ],
+    [
+      "ext-nat-page2",
+      [
+        {
+          kind: "assistant_message",
+          text: "第 2 页只读外部预览内容（零落库）。",
+          isComplete: true,
+          subagentSessionId: null,
+        },
+      ],
+    ],
+  ]);
 
   let sessions: SessionSummary[] = [
     {
@@ -570,17 +672,37 @@ export function createMockWorkbenchTransport(
       payload: command.payload,
     });
 
-    const requireOwner = () => {
-      if (grantedScope !== "local_owner" && grantedScope !== "remote_client") {
-        emitFrame({
-          type: "command_result",
-          requestId,
-          outcome: {
-            status: "err",
-            category: "unauthorized",
-            message: "当前作用域无会话写权限",
-          },
-        });
+    const rejectUnauthorized = (message: string) => {
+      emitFrame({
+        type: "command_result",
+        requestId,
+        outcome: {
+          status: "err",
+          category: "unauthorized",
+          message,
+        },
+      });
+    };
+
+    const requireRead = () => {
+      if (!hasReadScope()) {
+        rejectUnauthorized("当前连接范围无会话读取权限");
+        return false;
+      }
+      return true;
+    };
+
+    const requireWrite = () => {
+      if (!hasWriteScope()) {
+        rejectUnauthorized("当前连接范围无会话写入权限");
+        return false;
+      }
+      return true;
+    };
+
+    const requireAdmin = () => {
+      if (!hasAdminScope()) {
+        rejectUnauthorized("缺少本机管理令牌");
         return false;
       }
       return true;
@@ -588,6 +710,7 @@ export function createMockWorkbenchTransport(
 
     switch (command.action) {
       case "host_status":
+        if (!requireAdmin()) return;
         respondOk(requestId, {
           action: "host_status",
           data: {
@@ -600,7 +723,59 @@ export function createMockWorkbenchTransport(
         });
         return;
 
+      case "host_doctor":
+        if (!requireAdmin()) return;
+        respondOk(requestId, {
+          action: "host_doctor",
+          data: {
+            os: "windows",
+            arch: "x86_64",
+            dataDirOk: true,
+            pathEntriesCount: 12,
+            keyringAvailable: true,
+          },
+        });
+        return;
+
+      case "host_backup_create": {
+        if (!requireAdmin()) return;
+        const cleanOutput = command.payload.outputPath.trim();
+        if (!cleanOutput) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: "备份输出路径不能为空",
+            },
+          });
+          return;
+        }
+        respondOk(requestId, {
+          action: "host_backup_create",
+          data: {
+            outputPath: cleanOutput,
+            nodeId,
+            identityFingerprint: "fp-mock-auriga-node-0123456789abcdef",
+            controlSchemaVersion: 4,
+            controlDbSha256: "a".repeat(64),
+            byteLen: 16384,
+          },
+        });
+        return;
+      }
+
+      case "host_shutdown":
+        if (!requireAdmin()) return;
+        respondOk(requestId, {
+          action: "host_shutdown",
+          data: { accepted: true },
+        });
+        return;
+
       case "session_list": {
+        if (!requireRead()) return;
         const list = command.payload.includeArchived
           ? sessions
           : sessions.filter((s) => !s.archived);
@@ -612,7 +787,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "session_create": {
-        if (!requireOwner()) return;
+        if (!requireWrite()) return;
         sessionSeq += 1;
         spawnedProcessCount += 1;
         const newId = `sess-created-${sessionSeq}`;
@@ -639,6 +814,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "session_history_page": {
+        if (!requireRead()) return;
         const p = command.payload;
         if (p.subagentSessionId === "sub-sec-1") {
           const turn = p.cursorTurn ?? 0;
@@ -696,6 +872,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "session_subagents_list": {
+        if (!requireRead()) return;
         const p = command.payload;
         const sess = sessions.find((s) => s.sessionId === p.sessionId);
         respondOk(requestId, {
@@ -709,8 +886,171 @@ export function createMockWorkbenchTransport(
         return;
       }
 
+      case "external_sessions_list": {
+        if (!requireRead()) return;
+        const p = command.payload;
+        if (externalListUnsupported || p.harnessId === "pi") {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "capability_unsupported",
+              message: `Harness "${p.harnessId}" 不支持 session/list 外部原生会话列举`,
+            },
+          });
+          return;
+        }
+        const filtered = externalSessions.filter((s) => s.harnessId === p.harnessId);
+        const pageItems =
+          p.cursor === "ext-page-2" ? filtered.slice(2) : filtered.slice(0, 2);
+        const nextCursor =
+          p.cursor !== "ext-page-2" && filtered.length > 2 ? "ext-page-2" : null;
+        respondOk(requestId, {
+          action: "external_sessions_list",
+          data: {
+            sessions: pageItems.map((item) => ({
+              ...item,
+              workspacePath: p.workspacePath || item.workspacePath,
+            })),
+            nextCursor,
+          },
+        });
+        return;
+      }
+
+      case "external_session_preview": {
+        if (!requireRead()) return;
+        const p = command.payload;
+        if (externalListUnsupported || p.harnessId === "pi") {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "capability_unsupported",
+              message: `Harness "${p.harnessId}" 不支持 session/load 只读预览`,
+            },
+          });
+          return;
+        }
+        const previewItems = externalPreviewsByNativeId.get(p.nativeSessionId) ?? [
+          {
+            kind: "assistant_message",
+            text: `外部原生会话 ${p.nativeSessionId} 只读预览`,
+            isComplete: true,
+            subagentSessionId: null,
+          },
+        ];
+        respondOk(requestId, {
+          action: "external_session_preview",
+          data: {
+            nativeSessionId: p.nativeSessionId,
+            items: [...previewItems],
+          },
+        });
+        return;
+      }
+
+      case "external_session_prompt": {
+        if (!requireWrite()) return;
+        const p = command.payload;
+        const existingExt = externalSessions.find(
+          (s) => s.nativeSessionId === p.nativeSessionId && s.harnessId === p.harnessId,
+        );
+        let boundSessionId = existingExt?.registeredSessionId ?? null;
+        let newlyRegistered = false;
+        let generation = GEN_ALPHA;
+
+        if (!boundSessionId) {
+          sessionSeq += 1;
+          spawnedProcessCount += 1;
+          newlyRegistered = true;
+          boundSessionId = `sess-ext-${sessionSeq}`;
+          generation = `gen-ext-${sessionSeq}` as TimelineGenerationToken;
+          const previewHistory: TimelineHistoryItem[] = (
+            externalPreviewsByNativeId.get(p.nativeSessionId) ?? []
+          ).map((item, idx) => ({
+            stamp: { generation, eventSeq: idx + 1, anchorSeq: idx + 1 },
+            turnIndex: 0,
+            itemKey: `ext-hist-${boundSessionId}-${idx}`,
+            kind: item.kind,
+            mergeMode: "replace",
+            isComplete: item.isComplete,
+            text: item.text,
+            subagentSessionId: item.subagentSessionId ?? null,
+          }));
+          const newSummary: SessionSummary = {
+            sessionId: boundSessionId,
+            workspacePath: p.workspacePath,
+            harnessId: p.harnessId,
+            title: p.title ?? existingExt?.title ?? p.nativeSessionId,
+            generation,
+            isRunning: Boolean(p.text && p.text.trim().length > 0),
+            pendingApprovals: 0,
+            queuedInputs: 0,
+            archived: false,
+          };
+          sessions = [newSummary, ...sessions];
+          mainHistoryBySession.set(boundSessionId, [previewHistory]);
+          externalSessions = externalSessions.map((entry) =>
+            entry.nativeSessionId === p.nativeSessionId
+              ? { ...entry, registeredSessionId: boundSessionId }
+              : entry,
+          );
+          broadcastSessionsSummary();
+        } else {
+          const existingSess = sessions.find((s) => s.sessionId === boundSessionId);
+          generation = existingSess?.generation ?? GEN_ALPHA;
+        }
+
+        const promptText = p.text?.trim() ?? "";
+        const runId = promptText.length > 0 ? `run-ext-${++eventSeqCounter}` : null;
+        respondOk(requestId, {
+          action: "external_session_prompt",
+          data: {
+            sessionId: boundSessionId,
+            generation,
+            runId,
+            newlyRegistered,
+          },
+        });
+        if (promptText.length > 0) {
+          const anchor = ++nextAnchorSeq;
+          const newUserItem: TimelineHistoryItem = {
+            stamp: { generation, eventSeq: ++eventSeqCounter, anchorSeq: anchor },
+            turnIndex: 1,
+            itemKey: `ext-user-${anchor}`,
+            kind: "user_prompt",
+            mergeMode: "replace",
+            isComplete: true,
+            text: promptText,
+            subagentSessionId: null,
+          };
+          const pages = mainHistoryBySession.get(boundSessionId) ?? [[]];
+          const lastIdx = Math.max(0, pages.length - 1);
+          const updatedLast = [...(pages[lastIdx] ?? []), newUserItem];
+          pages[lastIdx] = updatedLast;
+          mainHistoryBySession.set(boundSessionId, pages);
+          emitStreamDelta(
+            boundSessionId,
+            {
+              itemKey: newUserItem.itemKey,
+              kind: "user_prompt",
+              turnIndex: 1,
+              isComplete: true,
+              textDelta: promptText,
+              subagentSessionId: null,
+            },
+            "replace",
+            anchor,
+          );
+        }
+        return;
+      }
+
       case "session_prompt": {
-        if (!requireOwner()) return;
+        if (!requireWrite()) return;
         const p = command.payload;
         spawnedProcessCount += 1;
         const existing = sessions.find((s) => s.sessionId === p.sessionId);
@@ -747,7 +1087,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "session_cancel": {
-        if (!requireOwner()) return;
+        if (!requireWrite()) return;
         const p = command.payload;
         sessions = sessions.map((s) =>
           s.sessionId === p.sessionId
@@ -763,7 +1103,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "approval_decide": {
-        if (!requireOwner()) return;
+        if (!requireWrite()) return;
         const p = command.payload;
         const finishDecide = () => {
           const isSelected = p.decision.outcome === "selected";
@@ -846,7 +1186,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "blob_lease_release": {
-        if (!requireOwner()) return;
+        if (!requireWrite()) return;
         releasedBlobIds.push(command.payload.blobId);
         respondOk(requestId, {
           action: "blob_lease_release",
@@ -856,7 +1196,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "session_archive": {
-        if (!requireOwner()) return;
+        if (!requireWrite()) return;
         const p = command.payload;
         sessions = sessions.map((s) =>
           s.sessionId === p.sessionId ? { ...s, archived: p.archived } : s,
@@ -870,7 +1210,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "session_delete_hard": {
-        if (!requireOwner()) return;
+        if (!requireWrite()) return;
         const p = command.payload;
         sessions = sessions.filter((s) => s.sessionId !== p.sessionId);
         mainHistoryBySession.delete(p.sessionId);
@@ -887,16 +1227,18 @@ export function createMockWorkbenchTransport(
         return;
       }
 
-      default:
+      default: {
+        const fallbackAction = (command as { readonly action: string }).action;
         emitFrame({
           type: "command_result",
           requestId,
           outcome: {
             status: "err",
             category: "capability_unsupported",
-            message: `Mock 宿主暂未实现指令：${command.action}`,
+            message: `Mock 宿主暂未实现指令：${fallbackAction}`,
           },
         });
+      }
     }
   };
 
@@ -908,44 +1250,81 @@ export function createMockWorkbenchTransport(
     acceptedFeatures: ["cursor_stream", "sessions_summary"],
   };
 
-  const channel: RawFrameChannel = {
-    preAuthorizedWelcome: async () => welcomeFrame,
-    async send(frame: ClientFrame): Promise<void> {
-      if (frame.type === "subscribe") {
-        if (frame.target.kind === "watch") {
-          watchSubscriptions.set(frame.subscriptionId, frame.target.topic);
-          queueMicrotask(() => {
-            if (frame.target.kind === "watch" && frame.target.topic === "sessions_summary") {
-              broadcastSessionsSummary();
-            } else if (frame.target.kind === "watch" && frame.target.topic === "host_status") {
-              broadcastHostStatus();
+  const createChannelTransport = (): FrameSessionTransport => {
+    const channel: RawFrameChannel = {
+      preAuthorizedWelcome: async () => welcomeFrame,
+      async send(frame: ClientFrame): Promise<void> {
+        if (frame.type === "subscribe") {
+          if (frame.target.kind === "watch") {
+            const topic = frame.target.topic;
+            const authorized =
+              (topic === "host_status" && (hasReadScope() || hasAdminScope())) ||
+              (topic === "paired_devices" && hasAdminScope()) ||
+              (topic === "sessions_summary" && hasReadScope()) ||
+              (topic === "attention_digest" && hasNotifierScope());
+            if (!authorized) {
+              queueMicrotask(() => {
+                emitFrame({
+                  type: "subscription_rejected",
+                  subscriptionId: frame.subscriptionId,
+                  category: "unauthorized",
+                  message: `当前连接范围无权订阅主题 ${topic}`,
+                });
+              });
+              return;
             }
-          });
-        } else {
-          streamSubscriptions.set(frame.subscriptionId, frame.target.streamId);
+            watchSubscriptions.set(frame.subscriptionId, topic);
+            queueMicrotask(() => {
+              if (topic === "sessions_summary") {
+                broadcastSessionsSummary();
+              } else if (topic === "host_status") {
+                broadcastHostStatus();
+              }
+            });
+          } else {
+            if (!hasReadScope()) {
+              queueMicrotask(() => {
+                emitFrame({
+                  type: "subscription_rejected",
+                  subscriptionId: frame.subscriptionId,
+                  category: "unauthorized",
+                  message: "当前连接范围无会话流读取权限",
+                });
+              });
+              return;
+            }
+            streamSubscriptions.set(frame.subscriptionId, frame.target.streamId);
+          }
+          return;
         }
-        return;
-      }
-      if (frame.type === "unsubscribe") {
-        watchSubscriptions.delete(frame.subscriptionId);
-        streamSubscriptions.delete(frame.subscriptionId);
-        return;
-      }
-      if (frame.type === "command") {
-        queueMicrotask(() => {
-          handleCommand(frame.requestId, frame.command);
-        });
-      }
-    },
-    onFrame(handler) {
-      frameListeners.add(handler);
-      return () => {
-        frameListeners.delete(handler);
-      };
-    },
+        if (frame.type === "unsubscribe") {
+          watchSubscriptions.delete(frame.subscriptionId);
+          streamSubscriptions.delete(frame.subscriptionId);
+          return;
+        }
+        if (frame.type === "command") {
+          queueMicrotask(() => {
+            handleCommand(frame.requestId, frame.command);
+          });
+        }
+      },
+      onFrame(handler) {
+        frameListeners.add(handler);
+        return () => {
+          frameListeners.delete(handler);
+        };
+      },
+      onDisconnect(handler) {
+        disconnectListeners.add(handler);
+        return () => {
+          disconnectListeners.delete(handler);
+        };
+      },
+    };
+    return new FrameSessionTransport(channel);
   };
 
-  const transport = new FrameSessionTransport(channel);
+  const transport = createChannelTransport();
 
   const host: MockHostTestHandle = {
     getCommandCalls: () => [...commandCalls],
@@ -1161,6 +1540,63 @@ export function createMockWorkbenchTransport(
       sessions = [...nextSessions];
       broadcastSessionsSummary();
     },
+    triggerCloseGuardWarning: (summary) => {
+      for (const listener of closeGuardListeners) {
+        listener(summary);
+      }
+    },
+    triggerHostDisconnect: (reason) => {
+      for (const listener of disconnectListeners) {
+        listener(reason);
+      }
+      for (const listener of bridgeDisconnectListeners) {
+        listener(reason);
+      }
+    },
+    setNextReconnectOutcome: (outcome) => {
+      nextReconnectOutcome = outcome;
+    },
+    getConfirmCloseWindowCalls: () => confirmCloseWindowCalls,
+    getReconnectHostCalls: () => reconnectHostCalls,
+    setExternalListUnsupported: (flag) => {
+      externalListUnsupported = flag;
+    },
+    createBridgeTestControl: () => ({
+      subscribeCloseGuard: (handler) => {
+        closeGuardListeners.add(handler);
+        return () => {
+          closeGuardListeners.delete(handler);
+        };
+      },
+      subscribeHostDisconnected: (handler) => {
+        bridgeDisconnectListeners.add(handler);
+        return () => {
+          bridgeDisconnectListeners.delete(handler);
+        };
+      },
+      onConfirmCloseWindow: () => {
+        confirmCloseWindowCalls += 1;
+      },
+      onReconnectHost: async () => {
+        reconnectHostCalls += 1;
+        if (!nextReconnectOutcome.ok) {
+          throw new Error(nextReconnectOutcome.message);
+        }
+        watchSubscriptions.clear();
+        streamSubscriptions.clear();
+        return {
+          connected: true,
+          backing: "standalone_preview",
+          nodeId,
+          grantedScope,
+          platform: "tauri-windows",
+          protocolVersion: PROTOCOL_VERSION,
+          productVersion: "0.1.0-preview",
+          acceptedFeatures: ["cursor_stream", "sessions_summary"],
+        };
+      },
+    }),
+    createTransport: () => createChannelTransport(),
   };
 
   if (typeof window !== "undefined") {
