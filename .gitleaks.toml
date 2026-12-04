@@ -214,3 +214,14 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sk-secret1234567890$''']
 paths = ['''^clients/tests/unit/workbench-ops-inspector\.test\.ts$''']
+
+[[allowlists]]
+description = "日志脱敏器 redact_pem_private_keys 内置 PEM 起止标记字面量（不含任何真实私钥材料）；2026-12-04 核对，来源 fe3a88b8"
+condition = "AND"
+targetRules = ["private-key"]
+regexTarget = "secret"
+regexes = [
+    '''^-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"\),\r?\n\s*\(\r?\n\s*"-----BEGIN EC PRIVATE KEY-----"?$''',
+    '''^-----BEGIN (?:EC |ENCRYPTED )?PRIVATE KEY-----",\r?\n\s*"-----END (?:EC |ENCRYPTED )?PRIVATE KEY-----"?$''',
+]
+paths = ['''^crates/host/src/logging\.rs$''']

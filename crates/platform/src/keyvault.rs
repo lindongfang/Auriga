@@ -20,13 +20,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use p256::SecretKey;
-use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
+use p256::ecdsa::signature::hazmat::PrehashSigner;
+#[cfg(any(windows, test))]
+use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use p256::pkcs8::{
     DecodePrivateKey as _, DecodePublicKey as _, EncodePrivateKey as _, EncodePublicKey as _,
 };
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+#[cfg(any(windows, test))]
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::error::PlatformError;
 
@@ -1923,9 +1927,10 @@ mod macos_impl {
         policy: &KeyVaultPolicy,
     ) -> Result<PlatformSigningKey, PlatformError> {
         let tag = read_se_slot_tag(purpose, policy)?;
-        let se_key = match find_se_key(&tag)? {
-            Some(k) => k,
-            None => create_se_key(&tag)?,
+        let se_key = if let Some(k) = find_se_key(&tag)? {
+            k
+        } else {
+            create_se_key(&tag)?
         };
         let spki_der = export_sec_key_spki(se_key.0)?;
         let metadata = build_metadata(purpose, spki_der, KeyProtectionLevel::HardwareNonExportable);
@@ -2000,14 +2005,11 @@ mod linux_impl {
         spec.stderr = ProcessStdio::Piped;
 
         let mut spawned = registry.spawn_captured(&spec)?;
-        let code = match spawned.group.wait_timeout(SECRET_TOOL_TIMEOUT)? {
-            Some(c) => c,
-            None => {
-                let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
-                return Err(PlatformError::KeyVaultUnavailable {
-                    reason: "调用 secret-tool lookup 超时（3 秒）并已回收受管子进程".to_owned(),
-                });
-            }
+        let Some(code) = spawned.group.wait_timeout(SECRET_TOOL_TIMEOUT)? else {
+            let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
+            return Err(PlatformError::KeyVaultUnavailable {
+                reason: "调用 secret-tool lookup 超时（3 秒）并已回收受管子进程".to_owned(),
+            });
         };
         let mut raw_stdout = Zeroizing::new(Vec::new());
         if let Some(mut out) = spawned.stdout.take() {
@@ -2069,14 +2071,11 @@ mod linux_impl {
             // 立即释放 stdin 句柄以投递 EOF，防止对端等待读完而永久阻塞。
             drop(stdin);
         }
-        let code = match spawned.group.wait_timeout(SECRET_TOOL_TIMEOUT)? {
-            Some(c) => c,
-            None => {
-                let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
-                return Err(PlatformError::KeyVaultUnavailable {
-                    reason: "调用 secret-tool store 超时（3 秒）并已回收受管子进程".to_owned(),
-                });
-            }
+        let Some(code) = spawned.group.wait_timeout(SECRET_TOOL_TIMEOUT)? else {
+            let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
+            return Err(PlatformError::KeyVaultUnavailable {
+                reason: "调用 secret-tool store 超时（3 秒）并已回收受管子进程".to_owned(),
+            });
         };
         if code != 0 {
             return Err(PlatformError::KeyVaultUnavailable {
@@ -2447,7 +2446,7 @@ mod tests {
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn plat_018_linux_default_denies_without_keyring_and_enforces_0600_no_symlink() {
-        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
         // 1. 无可用 Secret Service 且未显式授权降级时默认拒绝启动。
         let dir_deny = TempTestDir::new("linux-deny");
@@ -2522,7 +2521,6 @@ mod tests {
         );
         let meta = fs::metadata(dir_ok.path().join("keys").join("node_identity.pkcs8.key"))
             .unwrap_or_else(|e| panic!("{e}"));
-        use std::os::unix::fs::MetadataExt as _;
         assert_eq!(meta.mode() & 0o777, 0o600);
         let k2 = load_or_init_node_key(&pol_ok).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
