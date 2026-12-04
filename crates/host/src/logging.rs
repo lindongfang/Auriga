@@ -56,8 +56,18 @@ pub fn redact_sensitive_text(input: &str) -> String {
     let mut out = redact_pem_private_keys(input);
     out = redact_bearer_tokens(&out);
     for prefix in [
-        "sk-ant-", "sk-proj-", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "xoxb-", "xoxp-", "AIza",
+        "sk-ant-",
+        "sk-proj-",
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "xoxb-",
+        "xoxp-",
+        "AIza",
         "eyJ",
+        "auriga-pair:v1:",
     ] {
         out = redact_prefixed_token(&out, prefix);
     }
@@ -79,6 +89,16 @@ pub fn redact_sensitive_text(input: &str) -> String {
         "compactJws=",
         "assertion=",
         "jws=",
+        "pairing_token=",
+        "pairingToken=",
+        "pairing_code=",
+        "pairingCode=",
+        "poll_token=",
+        "pollToken=",
+        "X-Auriga-Poll-Token=",
+        "X-Auriga-Poll-Token:",
+        "x-auriga-poll-token=",
+        "x-auriga-poll-token:",
     ] {
         out = redact_kv_secret(&out, key_eq);
     }
@@ -92,6 +112,10 @@ fn redact_pem_private_keys(input: &str) -> String {
         (
             "-----BEGIN EC PRIVATE KEY-----",
             "-----END EC PRIVATE KEY-----",
+        ),
+        (
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----END RSA PRIVATE KEY-----",
         ),
         (
             "-----BEGIN ENCRYPTED PRIVATE KEY-----",
@@ -166,11 +190,25 @@ fn redact_kv_secret(input: &str, key_eq: &str) -> String {
     let mut result = String::with_capacity(input.len());
     let mut pos = 0usize;
     while let Some(rel) = input[pos..].find(key_eq) {
-        let start = pos + rel + key_eq.len();
+        let mut start = pos + rel + key_eq.len();
+        if key_eq.ends_with(':') {
+            while let Some(ch) = input[start..].chars().next() {
+                if ch == ' ' || ch == '\t' {
+                    start += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        }
+        if input[start..].starts_with('"') {
+            start += 1;
+        }
         result.push_str(&input[pos..start]);
         let rest = &input[start..];
         let val_len = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '&' | '"' | '\'' | ')'))
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '&' | '"' | '\'' | ')' | '}')
+            })
             .unwrap_or(rest.len());
         if val_len > 0 {
             result.push_str("[REDACTED]");
@@ -425,6 +463,9 @@ mod tests {
         let raw = "Authorization: Bearer mysecrettoken1234 sk-abc123456789 \
                    token=topsecret999 eyJhbGciOiJIUzI1NiJ9.payload123.sig456 \
                    compact_jws=raw.jws.payload pkcs8=MIGHAgEAMBMGByqGSM49 \
+                   auriga-pair:v1:pair_payload_secret_0001 pairingToken=ptok_secret_99 \
+                   poll_token=poll_secret_88 X-Auriga-Poll-Token: header_poll_77 \
+                   -----BEGIN RSA PRIVATE KEY-----RSASECRETKEYBODY-----END RSA PRIVATE KEY----- \
                    -----BEGIN PRIVATE KEY-----SECRETKEYBODY-----END PRIVATE KEY-----";
         let redacted = redact_sensitive_text(raw);
         assert!(!redacted.contains("mysecrettoken1234"));
@@ -433,6 +474,11 @@ mod tests {
         assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(!redacted.contains("raw.jws.payload"));
         assert!(!redacted.contains("MIGHAgEAMBMGByqGSM49"));
+        assert!(!redacted.contains("pair_payload_secret_0001"));
+        assert!(!redacted.contains("ptok_secret_99"));
+        assert!(!redacted.contains("poll_secret_88"));
+        assert!(!redacted.contains("header_poll_77"));
+        assert!(!redacted.contains("RSASECRETKEYBODY"));
         assert!(!redacted.contains("SECRETKEYBODY"));
     }
 

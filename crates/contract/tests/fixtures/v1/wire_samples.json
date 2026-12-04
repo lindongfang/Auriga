@@ -249,6 +249,72 @@
       }
     },
     {
+      "type": "command",
+      "requestId": "req-remote-status",
+      "command": {
+        "action": "remote_status",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-enable-default",
+      "command": {
+        "action": "remote_enable",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-enable-custom",
+      "command": {
+        "action": "remote_enable",
+        "payload": {
+          "listenAddr": "127.0.0.1:8443",
+          "tlsCertPemPath": "/etc/auriga/cert.pem",
+          "tlsKeyPemPath": "/etc/auriga/key.pem"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-disable",
+      "command": {
+        "action": "remote_disable",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-remote-pairing-code",
+      "command": {
+        "action": "remote_pairing_code",
+        "payload": {
+          "advertiseUrl": "https://127.0.0.1:8443",
+          "ttlSeconds": 300
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-pairing-requests-list",
+      "command": {
+        "action": "pairing_requests_list",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-pairing-request-decide",
+      "command": {
+        "action": "pairing_request_decide",
+        "payload": {
+          "requestId": "preq_01",
+          "approve": true
+        }
+      }
+    },
+    {
       "type": "subscribe",
       "subscriptionId": "sub-1",
       "target": {
@@ -646,6 +712,119 @@
             "deviceId": "dev-phone-1",
             "revoked": true,
             "authGeneration": 3
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-status",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_status",
+          "data": {
+            "enabled": true,
+            "listenAddr": "127.0.0.1:8443",
+            "tlsMode": "self_signed_spki_pinned",
+            "tlsSpkiFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "activeRemoteConnections": 1,
+            "activePairingWindows": 1
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-enable-custom",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_enable",
+          "data": {
+            "enabled": true,
+            "listenAddr": "127.0.0.1:8443",
+            "tlsMode": "future_tls_mode",
+            "tlsSpkiFingerprint": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+            "activeRemoteConnections": 0,
+            "activePairingWindows": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-disable",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_disable",
+          "data": {
+            "enabled": false,
+            "activeRemoteConnections": 0,
+            "activePairingWindows": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-remote-pairing-code",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "remote_pairing_code",
+          "data": {
+            "pairingCode": "auriga-pair:v1:sample",
+            "pairingToken": "sample_token",
+            "advertiseUrl": "https://127.0.0.1:8443",
+            "nodeId": "node_01",
+            "tlsSpkiFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "expiresAtMs": 1796400300000
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-pairing-requests-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "pairing_requests_list",
+          "data": {
+            "requests": [
+              {
+                "requestId": "preq_01",
+                "deviceId": "dev-phone-2",
+                "role": "client",
+                "publicKeyFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                "status": "future_pairing_status",
+                "createdAtMs": 1796400000000,
+                "expiresAtMs": 1796400300000
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-pairing-request-decide",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "pairing_request_decide",
+          "data": {
+            "requestId": "preq_01",
+            "status": "approved",
+            "approvedDevice": {
+              "deviceId": "dev-phone-2",
+              "role": "client",
+              "revoked": false,
+              "authGeneration": 1,
+              "publicKeyFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+            }
           }
         }
       }

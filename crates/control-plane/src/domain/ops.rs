@@ -45,7 +45,8 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::SessionDeleteHard(_)
         | CommandPayload::ExternalSessionPrompt(_)
         | CommandPayload::DeviceApprove(_)
-        | CommandPayload::DeviceRevoke(_) => CommandDurability::Persistent,
+        | CommandPayload::DeviceRevoke(_)
+        | CommandPayload::PairingRequestDecide(_) => CommandDurability::Persistent,
         CommandPayload::HostStatus(_)
         | CommandPayload::HostShutdown(_)
         | CommandPayload::HostDoctor(_)
@@ -56,7 +57,12 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::ExternalSessionsList(_)
         | CommandPayload::ExternalSessionPreview(_)
         | CommandPayload::HostBackupCreate(_)
-        | CommandPayload::DeviceList(_) => CommandDurability::Ephemeral,
+        | CommandPayload::DeviceList(_)
+        | CommandPayload::RemoteStatus(_)
+        | CommandPayload::RemoteEnable(_)
+        | CommandPayload::RemoteDisable(_)
+        | CommandPayload::RemotePairingCode(_)
+        | CommandPayload::PairingRequestsList(_) => CommandDurability::Ephemeral,
     }
 }
 
@@ -413,8 +419,8 @@ impl TwoTierIdempotencyService {
                 )
                 .await
             {
-                Ok(()) => outcome,
-                Err(_)
+                None => outcome,
+                Some(_)
                     if matches!(&outcome, CommandOutcome::Ok {
                     response: CommandResponse::ApprovalDecide(result)
                 } if result.applied) =>
@@ -427,7 +433,7 @@ impl TwoTierIdempotencyService {
                     });
                     outcome
                 }
-                Err(failure) => failure,
+                Some(failure) => failure,
             },
         }
     }
@@ -476,7 +482,7 @@ impl TwoTierIdempotencyService {
                     now_ms,
                 )
                 .await
-                .is_ok(),
+                .is_none(),
             Some(recorded) => recorded == approval.outcome,
         };
         if persisted && let Ok(mut pending) = self.unpersisted_approvals.lock() {
@@ -561,9 +567,9 @@ impl TwoTierIdempotencyService {
         outcome: &CommandOutcome,
         created_at_ms: i64,
         now_ms: i64,
-    ) -> Result<(), CommandOutcome> {
+    ) -> Option<CommandOutcome> {
         let Ok(outcome_json) = serde_json::to_string(outcome) else {
-            return Err(unavailable_outcome("序列化命令幂等结果失败"));
+            return Some(unavailable_outcome("序列化命令幂等结果失败"));
         };
         let entry = PersistentIdempotencyEntry {
             client_id: client_id.to_owned(),
@@ -579,15 +585,15 @@ impl TwoTierIdempotencyService {
             store.record_persistent_idempotency(entry, max_per_client, prune_before_ms)
         });
         match tokio::time::timeout(IDEMPOTENCY_STORE_TIMEOUT, fut).await {
-            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Ok(()))) => None,
             Ok(Ok(Err(ControlStoreError::AlreadyExists(_)))) => {
-                Err(ConnectionIdempotencyWindow::conflict_outcome())
+                Some(ConnectionIdempotencyWindow::conflict_outcome())
             }
-            Ok(Ok(Err(err))) => Err(CommandOutcome::Err {
+            Ok(Ok(Err(err))) => Some(CommandOutcome::Err {
                 category: ContractErrorCategory::from(&err),
                 message: "写入持久幂等记录失败".to_owned(),
             }),
-            Ok(Err(_)) | Err(_) => Err(unavailable_outcome("写入持久幂等记录超时或中断")),
+            Ok(Err(_)) | Err(_) => Some(unavailable_outcome("写入持久幂等记录超时或中断")),
         }
     }
 }

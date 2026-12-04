@@ -170,7 +170,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     AccessScope, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
-    KeyProtectionLevel, PairedDeviceSummary, RemotePeerRole,
+    KeyProtectionLevel, PairedDeviceSummary, PairingRequestStatusWire,
+    PendingPairingRequestSummary, RemotePairingCodeResult, RemotePeerRole,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -602,6 +603,18 @@ pub struct PairedDevice {
 pub trait DeviceSignatureVerifier: Send + Sync {
     /// 核验设备断言签名、时效与防重放约束。
     fn verify(&self, public_key: &[u8], assertion: &DeviceAssertion) -> bool;
+
+    /// 按运行期动态活跃 TLS 证书 SPKI 指纹与指定接入作用域（如 `"ws"` / `"blob"`）核验设备断言。
+    fn verify_with_context(
+        &self,
+        public_key: &[u8],
+        assertion: &DeviceAssertion,
+        expected_spki_hex: Option<&str>,
+        expected_scope: Option<&str>,
+    ) -> bool {
+        let _ = (expected_spki_hex, expected_scope);
+        self.verify(public_key, assertion)
+    }
 }
 
 /// 设备签名密码学实现落地前使用的失败关闭核验器：拒绝一切远程设备断言。
@@ -1003,6 +1016,16 @@ impl P256DeviceSignatureVerifier {
 
 impl DeviceSignatureVerifier for P256DeviceSignatureVerifier {
     fn verify(&self, public_key: &[u8], assertion: &DeviceAssertion) -> bool {
+        self.verify_with_context(public_key, assertion, None, None)
+    }
+
+    fn verify_with_context(
+        &self,
+        public_key: &[u8],
+        assertion: &DeviceAssertion,
+        expected_spki_hex: Option<&str>,
+        expected_scope: Option<&str>,
+    ) -> bool {
         if assertion.device_id.trim().is_empty()
             || assertion.compact_jws.len() > MAX_DEVICE_JWS_BYTES
         {
@@ -1040,13 +1063,19 @@ impl DeviceSignatureVerifier for P256DeviceSignatureVerifier {
             return false;
         };
 
+        let target_spki = expected_spki_hex
+            .map_or_else(|| self.expected_spki_hex.clone(), str::to_ascii_lowercase);
         if claims.iss != assertion.device_id
             || claims.aud != self.expected_node_id
-            || claims.spki != self.expected_spki_hex
+            || claims.spki != target_spki
         {
             return false;
         }
-        if claims.scope != "ws" && claims.scope != "blob" {
+        let scope_ok = match expected_scope {
+            Some(required) => claims.scope == required,
+            None => claims.scope == "ws" || claims.scope == "blob",
+        };
+        if !scope_ok {
             return false;
         }
         if !(16..=64).contains(&claims.jti.len())
@@ -1096,7 +1125,7 @@ impl DeviceSignatureVerifier for P256DeviceSignatureVerifier {
             return false;
         }
 
-        // 仅在全部字段检查与 ES256 验签通过后，才写入防重放滑窗表。
+        // 仅在全部字段检查（含 scope 与活跃 SPKI）及 ES256 验签通过后，才写入防重放滑窗表。
         let Ok(mut cache) = self.replay_cache.lock() else {
             return false;
         };
@@ -1343,6 +1372,76 @@ impl TrustGate {
         hello: &HelloFrame,
         assertion: &DeviceAssertion,
     ) -> Result<ConnectionGrant, ContractErrorCategory> {
+        self.admit_remote_internal(hello, assertion, None, None)
+    }
+
+    /// 按运行期活跃 TLS SPKI 指纹与接入作用域（如 `"ws"`）受理远程连接。
+    ///
+    /// # Errors
+    ///
+    /// - 协议主版本不兼容时返回 [`ContractErrorCategory::ProtocolIncompatible`]；
+    /// - 设备未配对、已撤销、作用域/SPKI 不匹配、签名无效或自报形态不符时返回 [`ContractErrorCategory::Unauthorized`]；
+    /// - 信任账本不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn admit_remote_with_context(
+        &self,
+        hello: &HelloFrame,
+        assertion: &DeviceAssertion,
+        active_tls_spki_hex: &str,
+        expected_scope: &str,
+    ) -> Result<ConnectionGrant, ContractErrorCategory> {
+        self.admit_remote_internal(
+            hello,
+            assertion,
+            Some(active_tls_spki_hex),
+            Some(expected_scope),
+        )
+    }
+
+    /// 核验远程设备对 `/api/access/v1/blobs` 旁路端点的 `scope == "blob"` JWS 访问断言。
+    ///
+    /// 注意：已配对的 `RemoteNotifier` 若持合法 `blob` 断言仍能通过签名验证，但其返回的
+    /// [`ConnectionGrant`] 不含 `read_token()` / `write_token()`，由调用方据此映射 HTTP `403`。
+    ///
+    /// # Errors
+    ///
+    /// - 设备未配对、已撤销、作用域不为 `"blob"`、SPKI 不匹配或签名无效时返回 [`ContractErrorCategory::Unauthorized`]；
+    /// - 信任账本不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn authorize_remote_blob_access(
+        &self,
+        assertion: &DeviceAssertion,
+        active_tls_spki_hex: &str,
+    ) -> Result<ConnectionGrant, ContractErrorCategory> {
+        let snapshot = self
+            .devices
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .get(assertion.device_id.as_str())
+            .filter(|entry| !entry.revoked)
+            .map(|entry| (entry.kind, entry.public_key.clone(), entry.auth_generation));
+        let (kind, public_key, auth_generation) =
+            snapshot.ok_or(ContractErrorCategory::Unauthorized)?;
+        if !self.verifier.verify_with_context(
+            &public_key,
+            assertion,
+            Some(active_tls_spki_hex),
+            Some("blob"),
+        ) {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        Ok(Self::mint_remote_grant(
+            assertion.device_id.as_str().into(),
+            kind,
+            auth_generation,
+        ))
+    }
+
+    fn admit_remote_internal(
+        &self,
+        hello: &HelloFrame,
+        assertion: &DeviceAssertion,
+        expected_spki_hex: Option<&str>,
+        expected_scope: Option<&str>,
+    ) -> Result<ConnectionGrant, ContractErrorCategory> {
         hello.validate_version()?;
         // 先在读锁内取出登记快照并立即释放锁，避免签名核验期间阻塞配对与撤销写入；
         // 快照与签发之间若发生撤销，授权的认证代际已过期，会被 `is_grant_current` 在首个请求前拒绝。
@@ -1355,7 +1454,12 @@ impl TrustGate {
             .map(|entry| (entry.kind, entry.public_key.clone(), entry.auth_generation));
         let (kind, public_key, auth_generation) =
             snapshot.ok_or(ContractErrorCategory::Unauthorized)?;
-        if !self.verifier.verify(&public_key, assertion) {
+        if !self.verifier.verify_with_context(
+            &public_key,
+            assertion,
+            expected_spki_hex,
+            expected_scope,
+        ) {
             return Err(ContractErrorCategory::Unauthorized);
         }
         let Some(expected_kind) = kind.role().expected_client_kind() else {
@@ -1364,8 +1468,19 @@ impl TrustGate {
         if hello.client_kind != expected_kind {
             return Err(ContractErrorCategory::Unauthorized);
         }
-        let device_id: Box<str> = assertion.device_id.as_str().into();
-        Ok(match kind {
+        Ok(Self::mint_remote_grant(
+            assertion.device_id.as_str().into(),
+            kind,
+            auth_generation,
+        ))
+    }
+
+    fn mint_remote_grant(
+        device_id: Box<str>,
+        kind: PairedDeviceKind,
+        auth_generation: u64,
+    ) -> ConnectionGrant {
+        match kind {
             PairedDeviceKind::Client => ConnectionGrant::remote_client(
                 device_id,
                 ClientReadToken::mint(auth_generation),
@@ -1375,7 +1490,7 @@ impl TrustGate {
                 device_id,
                 NotifierWatchToken::mint(notifier_scope_id, auth_generation),
             ),
-        })
+        }
     }
 
     /// 本机管理端（桌面工作台或 `auri` CLI）批准设备配对（重复配对同一设备会推进认证代际，使旧连接授权失效）。
@@ -1696,4 +1811,556 @@ pub(crate) const fn mint_verified_tokens_for_test(
         ClientReadToken::mint(auth_generation),
         SessionWriteToken::mint(auth_generation),
     )
+}
+
+/// 并发活跃短期配对窗口最大数量。
+pub const MAX_ACTIVE_PAIRING_WINDOWS: usize = 4;
+/// 内存有界待审配对请求队列硬上限（仅计入未过期 `Pending` 条目）。
+pub const MAX_PENDING_PAIRING_REQUESTS: usize = 8;
+/// 独立已裁决轮询缓存容量上限（防止已审批/已拒绝记录挤占 `Pending` 槽位）。
+pub const MAX_DECIDED_PAIRING_POLL_CACHE: usize = 64;
+/// 已裁决结果在轮询缓存中的保留时长（5 分钟）。
+pub const DECIDED_PAIRING_POLL_TTL_MS: i64 = 300_000;
+/// 短期配对提交滑窗限流时间窗（60 秒）。
+pub const PAIRING_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
+/// 短期配对提交单窗口最大尝试次数（含错误令牌尝试）。
+pub const PAIRING_RATE_LIMIT_MAX_ATTEMPTS: usize = 16;
+/// 短期配对窗口允许的最大有效期（600 秒）。
+pub const MAX_PAIRING_TTL_SECONDS: u32 = 600;
+/// 短期配对窗口默认有效期（300 秒）。
+pub const DEFAULT_PAIRING_TTL_SECONDS: u32 = 300;
+/// 短期配对窗口默认最小有效期（30 秒）。
+pub const DEFAULT_MIN_PAIRING_TTL_SECONDS: u32 = 30;
+/// 单个 `Pending` 待审请求在队列中的最长保留时间（10 分钟）。
+const PENDING_REQUEST_TTL_MS: i64 = 600_000;
+
+/// 常量时间字节序列相等比较，防止配对令牌/轮询令牌时序侧信道泄露。
+#[must_use]
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    for idx in 0..max_len {
+        let lhs = a.get(idx).copied().unwrap_or(0);
+        let rhs = b.get(idx).copied().unwrap_or(0);
+        diff |= usize::from(lhs ^ rhs);
+    }
+    diff == 0
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn generate_random_url_token(byte_len: usize) -> Result<String, ContractErrorCategory> {
+    let mut buf = vec![0_u8; byte_len];
+    getrandom::fill(&mut buf).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+    Ok(URL_SAFE_NO_PAD.encode(buf))
+}
+
+fn generate_random_request_id() -> Result<String, ContractErrorCategory> {
+    let mut buf = [0_u8; 16];
+    getrandom::fill(&mut buf).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+    let mut out = String::with_capacity(5 + 32);
+    out.push_str("preq_");
+    for byte in buf {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+#[derive(Clone)]
+struct PairingWindowEntry {
+    pairing_token: String,
+    expires_at_ms: i64,
+}
+
+/// 待本机管理员审批的 2A 配对请求记录。
+#[derive(Clone, Eq, PartialEq)]
+pub struct PendingPairingRecord {
+    /// 请求唯一标识。
+    pub request_id: String,
+    /// 申请设备标识。
+    pub device_id: String,
+    /// 申请授予的远程角色。
+    pub role: RemotePeerRole,
+    /// 规范化标准 Base64 P-256 SPKI DER 公钥。
+    pub public_key_b64: String,
+    /// 64 位小写十六进制 SPKI SHA-256 指纹。
+    pub public_key_fingerprint: String,
+    /// 创建时间（Unix 毫秒）。
+    pub created_at_ms: i64,
+    /// 过期时间（Unix 毫秒）。
+    pub expires_at_ms: i64,
+    poll_token: String,
+}
+
+impl fmt::Debug for PendingPairingRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingPairingRecord")
+            .field("request_id", &self.request_id)
+            .field("device_id", &self.device_id)
+            .field("role", &self.role)
+            .field("public_key_fingerprint", &self.public_key_fingerprint)
+            .field("poll_token", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+struct DecidedPairingEntry {
+    request_id: String,
+    device_id: String,
+    role: RemotePeerRole,
+    status: PairingRequestStatusWire,
+    expires_at_ms: i64,
+    cache_until_ms: i64,
+    poll_token: String,
+}
+
+/// 远程在线提交 2A 配对请求的成功返回结果（仅回传给提交端用于后续轮询）。
+#[derive(Clone, Eq, PartialEq)]
+pub struct PairingSubmitOutcome {
+    /// 分配的待审请求标识。
+    pub request_id: String,
+    /// 仅限该提交端持有的状态轮询令牌。
+    pub poll_token: String,
+    /// 当前状态（`Pending`）。
+    pub status: PairingRequestStatusWire,
+    /// 待审记录过期时间（Unix 毫秒）。
+    pub expires_at_ms: i64,
+}
+
+impl fmt::Debug for PairingSubmitOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairingSubmitOutcome")
+            .field("request_id", &self.request_id)
+            .field("poll_token", &"[REDACTED]")
+            .field("status", &self.status)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+/// 远程轮询 2A 配对请求状态的返回结果。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairingPollOutcome {
+    /// 请求标识。
+    pub request_id: String,
+    /// 当前审核状态。
+    pub status: PairingRequestStatusWire,
+    /// 申请设备标识。
+    pub device_id: String,
+    /// 申请角色。
+    pub role: RemotePeerRole,
+    /// 过期时间戳（Unix 毫秒）。
+    pub expires_at_ms: i64,
+}
+
+/// 远程提交 2A 配对请求时的错误分类（供网关映射 HTTP 404/401/400/429）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PairingSubmitError {
+    /// 当前无活跃配对窗口或所有窗口已过期（映射 HTTP 404）。
+    WindowClosed,
+    /// 配对令牌不匹配（映射 HTTP 401）。
+    InvalidPairingToken,
+    /// 请求参数（设备标识、角色或 P-256 公钥）非法（映射 HTTP 400）。
+    InvalidInput(String),
+    /// 触发提交速率限制或待审队列已达容量上限（映射 HTTP 429）。
+    RateLimitedOrFull,
+    /// 内部状态异常（映射 HTTP 500）。
+    Internal(String),
+}
+
+/// 远程轮询 2A 配对请求时的错误分类（供网关映射 HTTP 404/401）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PairingPollError {
+    /// 未开窗且无对应记录，或记录已清理（映射 HTTP 404）。
+    NotFound,
+    /// 轮询令牌不匹配（映射 HTTP 401）。
+    Unauthorized,
+    /// 内部状态异常（映射 HTTP 500）。
+    Internal(String),
+}
+
+#[derive(Default)]
+struct PairingRegistryState {
+    windows: VecDeque<PairingWindowEntry>,
+    pending: Vec<PendingPairingRecord>,
+    decided: VecDeque<DecidedPairingEntry>,
+    attempt_timestamps_ms: VecDeque<i64>,
+}
+
+impl PairingRegistryState {
+    fn purge_expired(&mut self, now_ms: i64) {
+        while let Some(front) = self.windows.front() {
+            if front.expires_at_ms <= now_ms {
+                self.windows.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.windows.retain(|w| w.expires_at_ms > now_ms);
+        self.pending.retain(|p| p.expires_at_ms > now_ms);
+        self.decided.retain(|d| d.cache_until_ms > now_ms);
+        let cutoff = now_ms.saturating_sub(PAIRING_RATE_LIMIT_WINDOW_MS);
+        while let Some(front) = self.attempt_timestamps_ms.front() {
+            if *front < cutoff {
+                self.attempt_timestamps_ms.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/// 2A 短期配对窗口与有界待审配对请求注册表（线程安全、零持久权）。
+pub struct PendingPairingRegistry {
+    state: Mutex<PairingRegistryState>,
+    clock_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl fmt::Debug for PendingPairingRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingPairingRegistry")
+            .field("active_windows", &self.active_window_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for PendingPairingRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PendingPairingRegistry {
+    /// 创建使用系统时钟的 2A 配对注册表。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(PairingRegistryState::default()),
+            clock_ms: Arc::new(current_unix_ms),
+        }
+    }
+
+    /// 注入自定义毫秒时钟源（供窗口超时与限流滑窗测试使用）。
+    #[must_use]
+    pub fn with_clock(mut self, clock_ms: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.clock_ms = clock_ms;
+        self
+    }
+
+    /// 返回当前未过期短期配对窗口数量。
+    #[must_use]
+    pub fn active_window_count(&self) -> u32 {
+        let now_ms = (self.clock_ms)();
+        let Ok(mut guard) = self.state.lock() else {
+            return 0;
+        };
+        guard.purge_expired(now_ms);
+        u32::try_from(guard.windows.len()).unwrap_or(u32::MAX)
+    }
+
+    /// 签发一个新的短期高熵配对码窗口（受 `min_ttl_seconds..=600` 校验）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、TTL 越界或内部随机数/锁不可用时返回对应 [`ContractErrorCategory`]。
+    pub fn issue_window(
+        &self,
+        node_id: &str,
+        advertise_url: &str,
+        active_spki_hex: &str,
+        ttl_seconds: u32,
+        min_ttl_seconds: u32,
+    ) -> Result<RemotePairingCodeResult, ContractErrorCategory> {
+        let min_bound = min_ttl_seconds.max(1);
+        if ttl_seconds < min_bound || ttl_seconds > MAX_PAIRING_TTL_SECONDS {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if advertise_url.trim().is_empty() || active_spki_hex.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        let now_ms = (self.clock_ms)();
+        let expires_at_ms = now_ms.saturating_add(i64::from(ttl_seconds).saturating_mul(1000));
+        let pairing_token = generate_random_url_token(32)?;
+
+        let payload_json = serde_json::json!({
+            "v": 1,
+            "url": advertise_url,
+            "nodeId": node_id,
+            "spkiSha256": active_spki_hex,
+            "pairingToken": pairing_token,
+            "expiresAtMs": expires_at_ms,
+        });
+        let encoded_payload = serde_json::to_vec(&payload_json)
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let pairing_code = format!("auriga-pair:v1:{}", URL_SAFE_NO_PAD.encode(encoded_payload));
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        guard.purge_expired(now_ms);
+        while guard.windows.len() >= MAX_ACTIVE_PAIRING_WINDOWS {
+            guard.windows.pop_front();
+        }
+        guard.windows.push_back(PairingWindowEntry {
+            pairing_token: pairing_token.clone(),
+            expires_at_ms,
+        });
+
+        Ok(RemotePairingCodeResult {
+            pairing_code,
+            pairing_token,
+            advertise_url: advertise_url.to_owned(),
+            node_id: node_id.to_owned(),
+            tls_spki_fingerprint: active_spki_hex.to_owned(),
+            expires_at_ms,
+        })
+    }
+
+    /// 受理远程端在线提交的 2A 待审配对请求（未开窗/过期返回 `WindowClosed`、常量时间核对令牌、限流与有界队列）。
+    ///
+    /// # Errors
+    ///
+    /// 按校验阶段依次返回 [`PairingSubmitError`]。
+    pub fn submit_request(
+        &self,
+        pairing_token: &str,
+        device_id: &str,
+        role_raw: &str,
+        public_key_b64: &str,
+    ) -> Result<PairingSubmitOutcome, PairingSubmitError> {
+        let now_ms = (self.clock_ms)();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| PairingSubmitError::Internal("配对注册表锁异常".to_owned()))?;
+        guard.purge_expired(now_ms);
+
+        if guard.windows.is_empty() {
+            return Err(PairingSubmitError::WindowClosed);
+        }
+
+        if guard.attempt_timestamps_ms.len() >= PAIRING_RATE_LIMIT_MAX_ATTEMPTS {
+            return Err(PairingSubmitError::RateLimitedOrFull);
+        }
+        guard.attempt_timestamps_ms.push_back(now_ms);
+
+        let token_matched = guard.windows.iter().fold(false, |acc, w| {
+            acc | ct_eq(w.pairing_token.as_bytes(), pairing_token.as_bytes())
+        });
+        if !token_matched {
+            return Err(PairingSubmitError::InvalidPairingToken);
+        }
+
+        let trimmed_dev = device_id.trim();
+        if trimmed_dev.is_empty()
+            || trimmed_dev.len() > 128
+            || trimmed_dev.chars().any(char::is_control)
+        {
+            return Err(PairingSubmitError::InvalidInput(
+                "非法的设备标识".to_owned(),
+            ));
+        }
+        let role = match role_raw.trim() {
+            "client" => RemotePeerRole::Client,
+            "notifier" => RemotePeerRole::Notifier,
+            _ => {
+                return Err(PairingSubmitError::InvalidInput(
+                    "设备角色仅支持 'client' 或 'notifier'".to_owned(),
+                ));
+            }
+        };
+        let spki_der = decode_and_canonicalize_p256_spki_b64(public_key_b64)
+            .map_err(|_| PairingSubmitError::InvalidInput("非法的 P-256 SPKI 公钥".to_owned()))?;
+        let canonical_b64 = STANDARD.encode(&spki_der);
+        let public_key_fingerprint = compute_spki_fingerprint_hex(&spki_der);
+
+        let existing_idx = guard
+            .pending
+            .iter()
+            .position(|item| item.device_id == trimmed_dev);
+        if existing_idx.is_none() && guard.pending.len() >= MAX_PENDING_PAIRING_REQUESTS {
+            return Err(PairingSubmitError::RateLimitedOrFull);
+        }
+
+        let request_id = generate_random_request_id()
+            .map_err(|_| PairingSubmitError::Internal("生成请求标识失败".to_owned()))?;
+        let poll_token = generate_random_url_token(32)
+            .map_err(|_| PairingSubmitError::Internal("生成轮询令牌失败".to_owned()))?;
+        let expires_at_ms = now_ms.saturating_add(PENDING_REQUEST_TTL_MS);
+
+        let record = PendingPairingRecord {
+            request_id: request_id.clone(),
+            device_id: trimmed_dev.to_owned(),
+            role,
+            public_key_b64: canonical_b64,
+            public_key_fingerprint,
+            created_at_ms: now_ms,
+            expires_at_ms,
+            poll_token: poll_token.clone(),
+        };
+        if let Some(idx) = existing_idx {
+            guard.pending[idx] = record;
+        } else {
+            guard.pending.push(record);
+        }
+
+        Ok(PairingSubmitOutcome {
+            request_id,
+            poll_token,
+            status: PairingRequestStatusWire::Pending,
+            expires_at_ms,
+        })
+    }
+
+    /// 供远程端凭 `X-Auriga-Poll-Token` 轮询待审或已裁决结果。
+    ///
+    /// # Errors
+    ///
+    /// 记录不存在时返回 [`PairingPollError::NotFound`]，令牌不匹配时返回 [`PairingPollError::Unauthorized`]。
+    pub fn poll_request(
+        &self,
+        request_id: &str,
+        poll_token: &str,
+    ) -> Result<PairingPollOutcome, PairingPollError> {
+        let now_ms = (self.clock_ms)();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| PairingPollError::Internal("配对注册表锁异常".to_owned()))?;
+        guard.purge_expired(now_ms);
+
+        if let Some(pending) = guard.pending.iter().find(|p| p.request_id == request_id) {
+            if !ct_eq(pending.poll_token.as_bytes(), poll_token.as_bytes()) {
+                return Err(PairingPollError::Unauthorized);
+            }
+            return Ok(PairingPollOutcome {
+                request_id: pending.request_id.clone(),
+                status: PairingRequestStatusWire::Pending,
+                device_id: pending.device_id.clone(),
+                role: pending.role,
+                expires_at_ms: pending.expires_at_ms,
+            });
+        }
+
+        if let Some(decided) = guard.decided.iter().find(|d| d.request_id == request_id) {
+            if !ct_eq(decided.poll_token.as_bytes(), poll_token.as_bytes()) {
+                return Err(PairingPollError::Unauthorized);
+            }
+            return Ok(PairingPollOutcome {
+                request_id: decided.request_id.clone(),
+                status: decided.status,
+                device_id: decided.device_id.clone(),
+                role: decided.role,
+                expires_at_ms: decided.expires_at_ms,
+            });
+        }
+
+        Err(PairingPollError::NotFound)
+    }
+
+    /// 返回当前全部未过期 `Pending` 待审请求摘要（绝不含 `poll_token`）。
+    ///
+    /// # Errors
+    ///
+    /// 内部锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn list_pending_summaries(
+        &self,
+    ) -> Result<Vec<PendingPairingRequestSummary>, ContractErrorCategory> {
+        let now_ms = (self.clock_ms)();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        guard.purge_expired(now_ms);
+        let mut list: Vec<PendingPairingRequestSummary> = guard
+            .pending
+            .iter()
+            .map(|p| PendingPairingRequestSummary {
+                request_id: p.request_id.clone(),
+                device_id: p.device_id.clone(),
+                role: p.role,
+                public_key_fingerprint: p.public_key_fingerprint.clone(),
+                status: PairingRequestStatusWire::Pending,
+                created_at_ms: p.created_at_ms,
+                expires_at_ms: p.expires_at_ms,
+            })
+            .collect();
+        list.sort_by_key(|item| item.created_at_ms);
+        Ok(list)
+    }
+
+    /// 在不移出队列的前提下只读检索指定 `Pending` 请求用于持久化审批。
+    ///
+    /// # Errors
+    ///
+    /// 未找到或已过期时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub fn get_pending_for_decision(
+        &self,
+        request_id: &str,
+    ) -> Result<PendingPairingRecord, ContractErrorCategory> {
+        let now_ms = (self.clock_ms)();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        guard.purge_expired(now_ms);
+        guard
+            .pending
+            .iter()
+            .find(|p| p.request_id == request_id)
+            .cloned()
+            .ok_or(ContractErrorCategory::InvalidRequest)
+    }
+
+    /// 持久化审批或拒绝完成后，将该请求从 `Pending` 队列移出并写入独立有界 64 条轮询缓存。
+    ///
+    /// # Errors
+    ///
+    /// 请求不存在（或并发提前过期）时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub fn mark_decided(
+        &self,
+        request_id: &str,
+        approved: bool,
+    ) -> Result<PairingRequestStatusWire, ContractErrorCategory> {
+        let now_ms = (self.clock_ms)();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        guard.purge_expired(now_ms);
+        let Some(pos) = guard
+            .pending
+            .iter()
+            .position(|p| p.request_id == request_id)
+        else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        let removed = guard.pending.remove(pos);
+        let status = if approved {
+            PairingRequestStatusWire::Approved
+        } else {
+            PairingRequestStatusWire::Rejected
+        };
+        while guard.decided.len() >= MAX_DECIDED_PAIRING_POLL_CACHE {
+            guard.decided.pop_front();
+        }
+        guard.decided.push_back(DecidedPairingEntry {
+            request_id: removed.request_id,
+            device_id: removed.device_id,
+            role: removed.role,
+            status,
+            expires_at_ms: removed.expires_at_ms,
+            cache_until_ms: now_ms.saturating_add(DECIDED_PAIRING_POLL_TTL_MS),
+            poll_token: removed.poll_token,
+        });
+        Ok(status)
+    }
 }

@@ -278,3 +278,17 @@
 - **影响**：
   - 外部网络监听端口仍按策略保持关闭（`LocalOnlyDisabled`），待 Milestone 4 后续切片接入 WSS/TLS 远程网关与桌面多节点 UI；
   - Linux 无桌面密钥环 CI 环境（`.github/workflows/ci.yml` `ubuntu-latest`）需显式通过 `AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK=1` 授权降级密钥文件存储，而默认拒启行为由清除环境变量的独立集成测试专门守卫。
+
+## ADR-0021 单端口 Direct TLS 1.3 纯协议远程网关、`/blobs` 旁路鉴权与 2A 在线配对窗口
+
+- **状态**：已实现（2026-12-05）
+- **背景**：Milestone 4 第二纵向切片（`m4-remote-gateway-and-tls`）需要将远程纯协议接入从关闭占位（ADR-0001 / ADR-0020）升级为可在运行中宿主上按需热开启的真实 Direct TLS 1.3 单端口网络网关：既要在无 CA 依赖的前提下借助 SPKI 公钥固定实现开箱即用抗中间人接入，又必须严守零静态网页、`auriga-remote-gateway` 仅依赖 `auriga-contract` 的传递依赖隔离、以及设备角色严格只取自信任账本的原则。
+- **决策**：
+  1. **Direct TLS 1.3 Only + `TlsIdentitySigner` 节点自签固定与自定义证书**：在 `auriga-remote-gateway` 显式锁定 `rustls`（`ring` 后端、关闭 `tls12` 与 `aws-lc-rs`）与 `rcgen`/`der`；默认 `SelfSignedSpkiPinned` 通过 `TlsIdentitySigner` 桥接宿主不可导出 P-256 节点密钥并覆写 `SubjectPublicKeyInfo`，使服务端叶证书 SPKI 指纹恒等于节点 `identity_fingerprint`；可选 `CustomCertificate` 要求成对规范化加载 PEM 证书链/私钥并严格提取叶证书 SPKI 指纹用于验签绑定。
+  2. **单端口 `hyper` HTTP/1.1 + WSS 控制与双端旁路路由，零静态网页**：默认保持 `LocalOnlyDisabled`，经 `RemoteGatewayPort` 热插拔开关（`remote_status` / `remote_enable` / `remote_disable`）绑定单 TCP 端口提供三条纯协议路径：`/api/access/v1/ws`（5s 握手超时、`256 KiB` 帧硬上限、`open_pre_authenticated_channel` 注册后二次复核防撤销竞态、Ping/Pong 心跳超时 `Goodbye(HeartbeatTimeout)`）、`/api/access/v1/blobs`（先完成设备 `scope == "blob"` JWS 与写权预检 `authorize_blob_write` 再读取体、共享无条件模块 `crates/host/src/blob_read.rs` 执行 `2 MiB` 上限/`Range`/SVG 强降级 `text/plain`、`16 MiB` 分块流式上传中止）、`/api/access/v1/pair`（`8 KiB` 请求上限）；其余任何路径一律返回 `404`/`405` 且零 HTML/JS/CSS 响应。
+  3. **动态上下文验签与内存有界 2A 在线配对窗口**：扩展 `DeviceSignatureVerifier::verify_with_context` 绑定动态活跃 TLS SPKI 指纹与 `"ws"`/`"blob"` 作用域（错域或错指纹不污染防重放滑窗）；在控制面落地有界 `PendingPairingRegistry`（32 字节安全随机 `pairingToken` 常量时间比对、滑窗限流、`Pending <= 8` 与 64 条终态轮询缓存分离、防死锁 `device_approve_holding_lock` 先落签名账本再转态），配对审批后轮询仅暴露 `pollToken` 对应单条终态，`PairingRequestsList` 绝不回传 `pollToken`/`pairingToken`。
+  4. **交互式 CLI 运维确认、五步停机排空与全链路脱敏**：交付 `auri remote status | enable | disable | pairing-code` 与互斥 `auri device pending` / `auri device approve --request-id <ID>`；`remote enable` 强制检验真实 TTY、回显监听地址/TLS 模式/分组指纹并精确输入 `"ENABLE"`（物理禁 `--yes`/`--force`）；宿主五步停机 Step 1 立即 `stop_accepting()`、Step 2 向活跃远程 WSS 下发 `Goodbye(HostShutdown)` 并 `drain_and_close()` 彻底释放监听端口；`logging.rs` 增补对 `auriga-pair:v1:`、`pairingToken`、`pollToken`、`X-Auriga-Poll-Token` 与 RSA PEM 私钥的脱敏截断。
+- **影响**：
+  - `auriga-contract`（及前端 `@auriga/contract-client/contract.ts`）新增 6 组远程网关与 2A 配对命令/响应，`HostStatusSnapshot` 新增可选字段 `remoteListenAddr` 与 `remoteTlsSpkiFingerprint`；
+  - `auriga-remote-gateway` 工作区传递闭包严格保持仅依赖 `auriga-contract`；`deny.toml` `[bans.skip]` 按既有政策精确登记 `ring 0.17.14` 引入的 `getrandom 0.2.17` 与 `windows-sys 0.52.0` 例外；
+  - 为 Milestone 4 后续切片交付桌面多节点客户端与外部移动端对接完成宿主侧协议与网关全部闭环。

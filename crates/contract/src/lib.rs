@@ -135,7 +135,7 @@ pub enum RemotePeerRole {
     Unknown,
 }
 
-/// 宿主或设备密钥的底层保管保护级别（安全枚举：未知值一律收口至 `Unknown`）。
+/// 节点身份私钥保护级别（安全枚举：未知值一律收口至 `Unknown`）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +147,40 @@ pub enum KeyProtectionLevel {
     /// 显式降级或测试隔离的严格 `0600` 本地密钥文件。
     DegradedKeyFile,
     /// 未知或缺失时的前向兼容兜底分支。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 远程网关 TLS 证书供应模式（安全兜底枚举：未知值一律收口至 `Unknown`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteTlsProvisioningModeWire {
+    /// 默认开箱即用模式：使用节点 P-256 身份密钥自动签发自签名 TLS 证书（SPKI 指纹与节点指纹一致）。
+    SelfSignedSpkiPinned,
+    /// 自定义证书模式：加载用户提供的 PEM 证书链与私钥并精确提取叶证书 SPKI 指纹。
+    CustomCertificate,
+    /// 未知供应模式（前向兼容兜底）。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 2A 短期配对窗口在线提交的待审请求状态（安全兜底枚举：未知值一律收口至 `Unknown`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PairingRequestStatusWire {
+    /// 已通过短期配对码验真并等待本机管理端审批。
+    Pending,
+    /// 已由本机管理端核对公钥指纹并批准写入信任账本。
+    Approved,
+    /// 已由本机管理端拒绝（无任何接入权限）。
+    Rejected,
+    /// 已超时失效。
+    Expired,
+    /// 未知配对状态（前向兼容兜底）。
     #[default]
     #[serde(other)]
     Unknown,
@@ -1020,6 +1054,46 @@ pub struct DeviceRevokeParams {
     pub device_id: String,
 }
 
+/// `remote_enable` 热开启免配证书 Direct TLS 1.3 远程网关参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteEnableParams {
+    /// 可选监听地址（`HOST:PORT`，省略时默认使用 `127.0.0.1:0`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_addr: Option<String>,
+    /// 可选自定义 PEM 证书链文件路径（须与 `tlsKeyPemPath` 成对提供）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cert_pem_path: Option<String>,
+    /// 可选自定义 PEM 私钥文件路径（须与 `tlsCertPemPath` 成对提供）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_key_pem_path: Option<String>,
+}
+
+/// `remote_pairing_code` 生成短期 2A 在线配对窗口参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePairingCodeParams {
+    /// 可选对外通告访问地址（如 `https://192.168.1.10:8443`；省略时按当前活跃网关地址派生）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertise_url: Option<String>,
+    /// 可选窗口有效时长秒数（默认 `300` 秒，区间受控制面最小阈值至 `600` 秒约束）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u32>,
+}
+
+/// `pairing_request_decide` 裁决在线提交待审配对请求参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRequestDecideParams {
+    /// 目标待审配对请求标识。
+    pub request_id: String,
+    /// `true` 批准写入持久化信任账本；`false` 拒绝。
+    pub approve: bool,
+}
+
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1065,6 +1139,18 @@ pub enum CommandPayload {
     DeviceApprove(DeviceApproveParams),
     /// 撤销指定已配对设备并广播断连。
     DeviceRevoke(DeviceRevokeParams),
+    /// 查询远程纯协议网关实时运行状态（仅本机管理/所有者授权可用）。
+    RemoteStatus(EmptyCommandParams),
+    /// 热开启 Direct TLS 1.3 纯协议远程网关（仅本机管理/所有者授权可用）。
+    RemoteEnable(RemoteEnableParams),
+    /// 热关闭远程网关并排空释放端口（仅本机管理/所有者授权可用）。
+    RemoteDisable(EmptyCommandParams),
+    /// 签发短期 2A 在线配对窗口码（仅本机管理/所有者授权可用）。
+    RemotePairingCode(RemotePairingCodeParams),
+    /// 查询当前未过期待审在线配对请求列表（仅本机管理/所有者授权可用）。
+    PairingRequestsList(EmptyCommandParams),
+    /// 本机管理端核对指纹后批准或拒绝指定在线待审配对请求（仅本机管理/所有者授权可用）。
+    PairingRequestDecide(PairingRequestDecideParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1091,6 +1177,12 @@ pub struct HostStatusSnapshot {
     /// 启动加载信任账本时检出的离线篡改或损坏记录数（未清除前持续上报）。
     #[serde(default)]
     pub trust_tampered_count: u32,
+    /// 当前远程网关实际监听地址（仅远程网关开启时提供，向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_listen_addr: Option<String>,
+    /// 当前活跃远程 TLS 叶证书 SPKI SHA-256 指纹（仅远程网关开启时提供，向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_tls_spki_fingerprint: Option<String>,
 }
 
 /// 简单受理型指令统一确认载荷。
@@ -1364,6 +1456,104 @@ pub struct DeviceRevokeResult {
     pub auth_generation: Option<u64>,
 }
 
+/// `remote_status` / `remote_enable` / `remote_disable` 共用的远程网关运行状态结果载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGatewayStatusResult {
+    /// 远程网关是否处于开启监听状态。
+    pub enabled: bool,
+    /// 当前监听地址（关闭时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_addr: Option<String>,
+    /// 当前 TLS 证书供应模式（关闭时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_mode: Option<RemoteTlsProvisioningModeWire>,
+    /// 当前活跃 TLS 叶证书 SPKI SHA-256 64 位十六进制指纹（关闭时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_spki_fingerprint: Option<String>,
+    /// 当前活跃远程传输连接数。
+    pub active_remote_connections: u32,
+    /// 当前未过期的短期配对窗口数。
+    pub active_pairing_windows: u32,
+}
+
+/// `remote_pairing_code` 返回的短期 2A 在线配对码结果（`Debug` 强制脱敏隐匿配对码与令牌原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePairingCodeResult {
+    /// 完整 `auriga-pair:v1:...` 配对码字符串（严禁写入日志或调试文本）。
+    pub pairing_code: String,
+    /// 短期高熵配对令牌原文（严禁写入日志或调试文本）。
+    pub pairing_token: String,
+    /// 对外通告的 HTTPS 访问地址。
+    pub advertise_url: String,
+    /// 宿主权威节点标识。
+    pub node_id: String,
+    /// 绑定当前活跃 TLS 证书的 SPKI SHA-256 指纹。
+    pub tls_spki_fingerprint: String,
+    /// 配对窗口到期 Unix 毫秒时间戳。
+    pub expires_at_ms: i64,
+}
+
+impl fmt::Debug for RemotePairingCodeResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemotePairingCodeResult")
+            .field("pairing_code", &"[REDACTED]")
+            .field("pairing_token", &"[REDACTED]")
+            .field("advertise_url", &self.advertise_url)
+            .field("node_id", &self.node_id)
+            .field("tls_spki_fingerprint", &self.tls_spki_fingerprint)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+/// 在线待审配对请求摘要条目（严禁携带任何 `pollToken` 或 `pairingToken`）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPairingRequestSummary {
+    /// 待审请求唯一标识。
+    pub request_id: String,
+    /// 申请配对的设备标识。
+    pub device_id: String,
+    /// 申请授予的远程角色。
+    pub role: RemotePeerRole,
+    /// 设备提交的 P-256 公钥 SHA-256 64 位小写十六进制指纹。
+    pub public_key_fingerprint: String,
+    /// 当前审核状态。
+    pub status: PairingRequestStatusWire,
+    /// 提交请求时的 Unix 毫秒时间戳。
+    pub created_at_ms: i64,
+    /// 请求过期 Unix 毫秒时间戳。
+    pub expires_at_ms: i64,
+}
+
+/// `pairing_requests_list` 查询待审配对请求列表响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRequestsListResult {
+    /// 当前待审配对请求列表。
+    pub requests: Vec<PendingPairingRequestSummary>,
+}
+
+/// `pairing_request_decide` 审批待审配对请求响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRequestDecidedResult {
+    /// 已裁决的请求标识。
+    pub request_id: String,
+    /// 裁决后的请求终态。
+    pub status: PairingRequestStatusWire,
+    /// 当批准生效时返回已落库的信任设备摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_device: Option<PairedDeviceSummary>,
+}
+
 /// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1409,6 +1599,18 @@ pub enum CommandResponse {
     DeviceApprove(PairedDeviceSummary),
     /// `device_revoke` 设备撤销响应。
     DeviceRevoke(DeviceRevokeResult),
+    /// `remote_status` 响应。
+    RemoteStatus(RemoteGatewayStatusResult),
+    /// `remote_enable` 响应。
+    RemoteEnable(RemoteGatewayStatusResult),
+    /// `remote_disable` 响应。
+    RemoteDisable(RemoteGatewayStatusResult),
+    /// `remote_pairing_code` 响应。
+    RemotePairingCode(RemotePairingCodeResult),
+    /// `pairing_requests_list` 响应。
+    PairingRequestsList(PairingRequestsListResult),
+    /// `pairing_request_decide` 响应。
+    PairingRequestDecide(PairingRequestDecidedResult),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -1891,6 +2093,8 @@ mod tests {
             identity_fingerprint: None,
             key_protection: KeyProtectionLevel::Unknown,
             trust_tampered_count: 0,
+            remote_listen_addr: None,
+            remote_tls_spki_fingerprint: None,
         };
         let server_frames = vec![
             ServerFrame::Welcome {
@@ -1983,6 +2187,8 @@ mod tests {
             identity_fingerprint: None,
             key_protection: KeyProtectionLevel::Unknown,
             trust_tampered_count: 0,
+            remote_listen_addr: None,
+            remote_tls_spki_fingerprint: None,
         };
         let watch_frames = vec![
             ServerFrame::WatchUpdate {
@@ -2087,6 +2293,8 @@ mod tests {
                 identity_fingerprint: None,
                 key_protection: KeyProtectionLevel::Unknown,
                 trust_tampered_count: 0,
+                remote_listen_addr: None,
+                remote_tls_spki_fingerprint: None,
             }),
             CommandResponse::HostShutdown(EmptyCommandAck { accepted: true }),
             CommandResponse::HostDoctor(HostDoctorSummary {
@@ -2924,6 +3132,245 @@ mod tests {
         assert!(!cargo_toml.contains("tokio"));
         assert!(!cargo_toml.contains("rusqlite"));
     }
+
+    #[test]
+    fn prot_016_remote_gateway_and_pairing_contracts_roundtrip_compat_and_redaction() {
+        assert_prot_016_commands_and_responses();
+        assert_prot_016_compat_unknown_and_redaction();
+    }
+
+    fn assert_prot_016_commands_and_responses() {
+        assert_prot_016_commands();
+        assert_prot_016_responses();
+    }
+
+    fn assert_prot_016_commands() {
+        let commands = vec![
+            (
+                "remote_status",
+                CommandPayload::RemoteStatus(EmptyCommandParams {}),
+            ),
+            (
+                "remote_enable",
+                CommandPayload::RemoteEnable(RemoteEnableParams::default()),
+            ),
+            (
+                "remote_enable",
+                CommandPayload::RemoteEnable(RemoteEnableParams {
+                    listen_addr: Some("127.0.0.1:8443".to_owned()),
+                    tls_cert_pem_path: Some("/etc/auriga/cert.pem".to_owned()),
+                    tls_key_pem_path: Some("/etc/auriga/key.pem".to_owned()),
+                }),
+            ),
+            (
+                "remote_disable",
+                CommandPayload::RemoteDisable(EmptyCommandParams {}),
+            ),
+            (
+                "remote_pairing_code",
+                CommandPayload::RemotePairingCode(RemotePairingCodeParams::default()),
+            ),
+            (
+                "remote_pairing_code",
+                CommandPayload::RemotePairingCode(RemotePairingCodeParams {
+                    advertise_url: Some("https://127.0.0.1:8443".to_owned()),
+                    ttl_seconds: Some(300),
+                }),
+            ),
+            (
+                "pairing_requests_list",
+                CommandPayload::PairingRequestsList(EmptyCommandParams {}),
+            ),
+            (
+                "pairing_request_decide",
+                CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                    request_id: "preq_01".to_owned(),
+                    approve: true,
+                }),
+            ),
+        ];
+
+        for (expected_action, cmd) in &commands {
+            let frame = ClientFrame::Command {
+                request_id: "req-prot-016".to_owned(),
+                command: cmd.clone(),
+            };
+            let json_val = serde_json::to_value(&frame).unwrap_or_default();
+            assert_eq!(json_val["command"]["action"], *expected_action);
+            assert!(json_val.get("durability").is_none());
+            assert!(json_val.get("controlEpoch").is_none());
+
+            let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded_bytes);
+            let decoded: ClientFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+
+        // 校验全缺省 `{}` payload 反序列化。
+        let min_enable: CommandPayload =
+            serde_json::from_str(r#"{"action":"remote_enable","payload":{}}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            min_enable,
+            CommandPayload::RemoteEnable(RemoteEnableParams::default())
+        );
+        let min_pair: CommandPayload =
+            serde_json::from_str(r#"{"action":"remote_pairing_code","payload":{}}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            min_pair,
+            CommandPayload::RemotePairingCode(RemotePairingCodeParams::default())
+        );
+    }
+
+    fn assert_prot_016_responses() {
+        let status_res = RemoteGatewayStatusResult {
+            enabled: true,
+            listen_addr: Some("127.0.0.1:8443".to_owned()),
+            tls_mode: Some(RemoteTlsProvisioningModeWire::SelfSignedSpkiPinned),
+            tls_spki_fingerprint: Some("ab".repeat(32)),
+            active_remote_connections: 2,
+            active_pairing_windows: 1,
+        };
+        let pending_summary = PendingPairingRequestSummary {
+            request_id: "preq_01".to_owned(),
+            device_id: "dev-phone-2".to_owned(),
+            role: RemotePeerRole::Client,
+            public_key_fingerprint: "cd".repeat(32),
+            status: PairingRequestStatusWire::Pending,
+            created_at_ms: 1_796_400_000_000,
+            expires_at_ms: 1_796_400_300_000,
+        };
+        let summary_json = serde_json::to_value(&pending_summary).unwrap_or_default();
+        assert!(summary_json.get("pollToken").is_none());
+        assert!(summary_json.get("pairingToken").is_none());
+
+        let responses = vec![
+            (
+                "remote_status",
+                CommandResponse::RemoteStatus(status_res.clone()),
+            ),
+            (
+                "remote_enable",
+                CommandResponse::RemoteEnable(status_res.clone()),
+            ),
+            (
+                "remote_disable",
+                CommandResponse::RemoteDisable(RemoteGatewayStatusResult {
+                    enabled: false,
+                    listen_addr: None,
+                    tls_mode: None,
+                    tls_spki_fingerprint: None,
+                    active_remote_connections: 0,
+                    active_pairing_windows: 0,
+                }),
+            ),
+            (
+                "remote_pairing_code",
+                CommandResponse::RemotePairingCode(RemotePairingCodeResult {
+                    pairing_code: "auriga-pair:v1:SECRET_CODE".to_owned(),
+                    pairing_token: "SECRET_TOKEN_1234".to_owned(),
+                    advertise_url: "https://127.0.0.1:8443".to_owned(),
+                    node_id: "node_01".to_owned(),
+                    tls_spki_fingerprint: "ab".repeat(32),
+                    expires_at_ms: 1_796_400_300_000,
+                }),
+            ),
+            (
+                "pairing_requests_list",
+                CommandResponse::PairingRequestsList(PairingRequestsListResult {
+                    requests: vec![pending_summary],
+                }),
+            ),
+            (
+                "pairing_request_decide",
+                CommandResponse::PairingRequestDecide(PairingRequestDecidedResult {
+                    request_id: "preq_01".to_owned(),
+                    status: PairingRequestStatusWire::Approved,
+                    approved_device: Some(PairedDeviceSummary {
+                        device_id: "dev-phone-2".to_owned(),
+                        role: RemotePeerRole::Client,
+                        revoked: false,
+                        auth_generation: 1,
+                        public_key_fingerprint: Some("cd".repeat(32)),
+                    }),
+                }),
+            ),
+            (
+                "pairing_request_decide",
+                CommandResponse::PairingRequestDecide(PairingRequestDecidedResult {
+                    request_id: "preq_02".to_owned(),
+                    status: PairingRequestStatusWire::Rejected,
+                    approved_device: None,
+                }),
+            ),
+        ];
+
+        for (expected_action, resp) in responses {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-prot-016".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let json_val = serde_json::to_value(&frame).unwrap_or_default();
+            assert_eq!(json_val["outcome"]["response"]["action"], expected_action);
+
+            let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded_bytes);
+            let decoded: ServerFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+    }
+
+    fn assert_prot_016_compat_unknown_and_redaction() {
+        // 1. 缺失 remoteListenAddr / remoteTlsSpkiFingerprint 的旧版 HostStatusSnapshot 兼容解析。
+        let legacy_status: HostStatusSnapshot = serde_json::from_str(
+            r#"{"nodeId":"n1","protocolVersion":1,"productVersion":"0.1.0","activeSessions":0,"remoteGatewayEnabled":false}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_status.remote_listen_addr, None);
+        assert_eq!(legacy_status.remote_tls_spki_fingerprint, None);
+
+        // 2. 未知枚举值平滑收口至 Unknown。
+        let future_status: RemoteGatewayStatusResult = serde_json::from_str(
+            r#"{"enabled":true,"tlsMode":"future_tls_mode","activeRemoteConnections":0,"activePairingWindows":0}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            future_status.tls_mode,
+            Some(RemoteTlsProvisioningModeWire::Unknown)
+        );
+
+        let future_req: PendingPairingRequestSummary = serde_json::from_str(
+            r#"{"requestId":"r1","deviceId":"d1","role":"client","publicKeyFingerprint":"aa","status":"future_pairing_status","createdAtMs":1,"expiresAtMs":2}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_req.status, PairingRequestStatusWire::Unknown);
+
+        // 3. RemotePairingCodeResult Debug 强制脱敏。
+        let code_res = RemotePairingCodeResult {
+            pairing_code: "auriga-pair:v1:SECRET_CODE".to_owned(),
+            pairing_token: "SECRET_TOKEN_1234".to_owned(),
+            advertise_url: "https://127.0.0.1:8443".to_owned(),
+            node_id: "node_01".to_owned(),
+            tls_spki_fingerprint: "ab".repeat(32),
+            expires_at_ms: 1_796_400_300_000,
+        };
+        let dbg = format!("{code_res:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("SECRET_CODE"));
+        assert!(!dbg.contains("SECRET_TOKEN_1234"));
+
+        // 4. auriga-contract 零新增外部运行时依赖。
+        let cargo_toml =
+            std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .unwrap_or_default();
+        assert!(cargo_toml.contains("serde.workspace = true"));
+        assert!(cargo_toml.contains("serde_json.workspace = true"));
+        assert!(!cargo_toml.contains("rustls"));
+        assert!(!cargo_toml.contains("tokio"));
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -2999,6 +3446,8 @@ mod ts_bindings {
         push_decl::<ClientKind>(cfg, out);
         push_decl::<RemotePeerRole>(cfg, out);
         push_decl::<KeyProtectionLevel>(cfg, out);
+        push_decl::<RemoteTlsProvisioningModeWire>(cfg, out);
+        push_decl::<PairingRequestStatusWire>(cfg, out);
         push_decl::<DeltaMergeMode>(cfg, out);
         push_decl::<AttentionUrgency>(cfg, out);
         push_decl::<ContractErrorCategory>(cfg, out);
@@ -3043,12 +3492,20 @@ mod ts_bindings {
         push_decl::<HostBackupCreateParams>(cfg, out);
         push_decl::<DeviceApproveParams>(cfg, out);
         push_decl::<DeviceRevokeParams>(cfg, out);
+        push_decl::<RemoteEnableParams>(cfg, out);
+        push_decl::<RemotePairingCodeParams>(cfg, out);
+        push_decl::<PairingRequestDecideParams>(cfg, out);
         push_decl::<CommandPayload>(cfg, out);
         push_decl::<HostStatusSnapshot>(cfg, out);
         push_decl::<EmptyCommandAck>(cfg, out);
         push_decl::<HostDoctorSummary>(cfg, out);
         push_decl::<DeviceListResult>(cfg, out);
         push_decl::<DeviceRevokeResult>(cfg, out);
+        push_decl::<RemoteGatewayStatusResult>(cfg, out);
+        push_decl::<RemotePairingCodeResult>(cfg, out);
+        push_decl::<PendingPairingRequestSummary>(cfg, out);
+        push_decl::<PairingRequestsListResult>(cfg, out);
+        push_decl::<PairingRequestDecidedResult>(cfg, out);
         push_decl::<SessionCreatedResult>(cfg, out);
         push_decl::<SessionPromptAcceptedResult>(cfg, out);
         push_decl::<ApprovalDecidedResult>(cfg, out);

@@ -26,6 +26,7 @@ use auriga_host::{
         resolve_allow_linux_keyfile_fallback,
     },
     logging::{RotatingLogConfig, init_host_logging},
+    remote_cli::{self, format_tls_mode},
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
@@ -42,6 +43,12 @@ struct CliOptions {
     device_id: Option<String>,
     role: Option<String>,
     pubkey: Option<String>,
+    request_id: Option<String>,
+    listen: Option<String>,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+    ttl: Option<u32>,
+    advertise_url: Option<String>,
     foreground: bool,
     json: bool,
     allow_linux_keyfile_fallback: bool,
@@ -61,9 +68,14 @@ enum CliAction {
     BackupVerify(CliOptions),
     BackupRestore(CliOptions),
     DeviceList(CliOptions),
+    DevicePending(CliOptions),
     DeviceApprove(CliOptions),
+    DeviceApprovePending(CliOptions),
     DeviceRevoke(CliOptions),
-    UnimplementedSubcommand(String),
+    RemoteStatus(CliOptions),
+    RemoteEnable(CliOptions),
+    RemoteDisable(CliOptions),
+    RemotePairingCode(CliOptions),
     InvalidUsage(String),
     UnknownCommand(String),
     UnknownFlag(String),
@@ -91,63 +103,13 @@ where
             "--foreground" => opts.foreground = true,
             "--json" => opts.json = true,
             "--allow-linux-keyfile-fallback" => opts.allow_linux_keyfile_fallback = true,
-            "--data-dir" => {
+            "--data-dir" | "--log-dir" | "--output" | "--input" | "--device-id" | "--role"
+            | "--pubkey" | "--pubkey-b64" | "--request-id" | "--listen" | "--tls-cert"
+            | "--tls-key" | "--ttl" | "--advertise-url" | "--harness" => {
                 i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage("--data-dir 缺少路径参数".to_owned());
-                };
-                opts.data_dir = Some(PathBuf::from(val));
-            }
-            "--log-dir" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage("--log-dir 缺少路径参数".to_owned());
-                };
-                opts.log_dir = Some(PathBuf::from(val));
-            }
-            "--output" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage("--output 缺少目标路径参数".to_owned());
-                };
-                opts.output = Some(PathBuf::from(val));
-            }
-            "--input" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage("--input 缺少封包路径参数".to_owned());
-                };
-                opts.input = Some(PathBuf::from(val));
-            }
-            "--device-id" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage("--device-id 缺少设备标识参数".to_owned());
-                };
-                opts.device_id = Some(val.clone());
-            }
-            "--role" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage("--role 缺少角色参数".to_owned());
-                };
-                opts.role = Some(val.clone());
-            }
-            "--pubkey" | "--pubkey-b64" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage(
-                        "--pubkey 缺少 Base64 SPKI 公钥参数".to_owned(),
-                    );
-                };
-                opts.pubkey = Some(val.clone());
-            }
-            "--harness" => {
-                i += 1;
-                let Some(val) = raw.get(i) else {
-                    return CliAction::InvalidUsage("--harness 缺少可执行文件名参数".to_owned());
-                };
-                opts.harness_bins.push(val.clone());
+                if let Err(msg) = parse_value_option(arg, raw.get(i), &mut opts) {
+                    return CliAction::InvalidUsage(msg);
+                }
             }
             s if s.starts_with('-') => return CliAction::UnknownFlag(s.to_owned()),
             s => positionals.push(s.to_owned()),
@@ -156,6 +118,43 @@ where
     }
 
     dispatch_positionals(&positionals, opts)
+}
+
+fn parse_value_option(
+    flag: &str,
+    val: Option<&String>,
+    opts: &mut CliOptions,
+) -> Result<(), String> {
+    let Some(val) = val else {
+        let label = match flag {
+            "--pubkey-b64" => "--pubkey",
+            other => other,
+        };
+        return Err(format!("{label} 缺少参数值"));
+    };
+    match flag {
+        "--data-dir" => opts.data_dir = Some(PathBuf::from(val)),
+        "--log-dir" => opts.log_dir = Some(PathBuf::from(val)),
+        "--output" => opts.output = Some(PathBuf::from(val)),
+        "--input" => opts.input = Some(PathBuf::from(val)),
+        "--device-id" => opts.device_id = Some(val.clone()),
+        "--role" => opts.role = Some(val.clone()),
+        "--pubkey" | "--pubkey-b64" => opts.pubkey = Some(val.clone()),
+        "--request-id" => opts.request_id = Some(val.clone()),
+        "--listen" => opts.listen = Some(val.clone()),
+        "--tls-cert" => opts.tls_cert = Some(PathBuf::from(val)),
+        "--tls-key" => opts.tls_key = Some(PathBuf::from(val)),
+        "--ttl" => {
+            let Ok(parsed) = val.parse::<u32>() else {
+                return Err(format!("--ttl '{val}' 不是有效的非负整数秒数"));
+            };
+            opts.ttl = Some(parsed);
+        }
+        "--advertise-url" => opts.advertise_url = Some(val.clone()),
+        "--harness" => opts.harness_bins.push(val.clone()),
+        _ => {}
+    }
+    Ok(())
 }
 
 fn dispatch_positionals(positionals: &[String], opts: CliOptions) -> CliAction {
@@ -207,32 +206,69 @@ fn dispatch_positionals(positionals: &[String], opts: CliOptions) -> CliAction {
                 "backup 缺少子命令（支持: create | verify | restore）".to_owned(),
             ),
         },
-        "device" => match positionals.get(1).map(String::as_str) {
-            Some("list") => CliAction::DeviceList(opts),
-            Some("approve") => {
-                if opts.device_id.is_none() || opts.role.is_none() || opts.pubkey.is_none() {
+        "device" => dispatch_device_subcommand(positionals.get(1).map(String::as_str), opts),
+        "remote" => dispatch_remote_subcommand(positionals.get(1).map(String::as_str), opts),
+        other => CliAction::UnknownCommand(other.to_owned()),
+    }
+}
+
+fn dispatch_device_subcommand(sub: Option<&str>, opts: CliOptions) -> CliAction {
+    match sub {
+        Some("list") => CliAction::DeviceList(opts),
+        Some("pending") => CliAction::DevicePending(opts),
+        Some("approve") => {
+            let has_manual =
+                opts.device_id.is_some() || opts.role.is_some() || opts.pubkey.is_some();
+            if opts.request_id.is_some() {
+                if has_manual {
                     return CliAction::InvalidUsage(
-                        "device approve 缺少必填参数 --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>"
+                        "device approve 的 --request-id 模式与 --device-id/--role/--pubkey 手动模式互斥，不能混用"
                             .to_owned(),
                     );
                 }
-                CliAction::DeviceApprove(opts)
+                return CliAction::DeviceApprovePending(opts);
             }
-            Some("revoke") => {
-                if opts.device_id.is_none() {
-                    return CliAction::InvalidUsage(
-                        "device revoke 缺少必填参数 --device-id <ID>".to_owned(),
-                    );
-                }
-                CliAction::DeviceRevoke(opts)
+            if opts.device_id.is_none() || opts.role.is_none() || opts.pubkey.is_none() {
+                return CliAction::InvalidUsage(
+                    "device approve 缺少必填参数（二选一：--request-id <ID> 或 --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>）"
+                        .to_owned(),
+                );
             }
-            Some(other) => CliAction::InvalidUsage(format!("未知 device 子命令 '{other}'")),
-            None => CliAction::InvalidUsage(
-                "device 缺少子命令（支持: list | approve | revoke）".to_owned(),
-            ),
-        },
-        "remote" => CliAction::UnimplementedSubcommand(first.clone()),
-        other => CliAction::UnknownCommand(other.to_owned()),
+            CliAction::DeviceApprove(opts)
+        }
+        Some("revoke") => {
+            if opts.device_id.is_none() {
+                return CliAction::InvalidUsage(
+                    "device revoke 缺少必填参数 --device-id <ID>".to_owned(),
+                );
+            }
+            CliAction::DeviceRevoke(opts)
+        }
+        Some(other) => CliAction::InvalidUsage(format!("未知 device 子命令 '{other}'")),
+        None => CliAction::InvalidUsage(
+            "device 缺少子命令（支持: list | pending | approve | revoke）".to_owned(),
+        ),
+    }
+}
+
+fn dispatch_remote_subcommand(sub: Option<&str>, opts: CliOptions) -> CliAction {
+    match sub {
+        Some("status") => CliAction::RemoteStatus(opts),
+        Some("enable") => {
+            if opts.tls_cert.is_some() != opts.tls_key.is_some() {
+                return CliAction::InvalidUsage(
+                    "remote enable 自定义证书模式必须同时成对提供 --tls-cert <PATH> 与 --tls-key <PATH>"
+                        .to_owned(),
+                );
+            }
+            CliAction::RemoteEnable(opts)
+        }
+        Some("disable") => CliAction::RemoteDisable(opts),
+        Some("pairing-code") => CliAction::RemotePairingCode(opts),
+        Some(other) => CliAction::InvalidUsage(format!("未知 remote 子命令 '{other}'")),
+        None => CliAction::InvalidUsage(
+            "remote 缺少子命令（支持: status | enable | disable | pairing-code）".to_owned(),
+        ),
     }
 }
 
@@ -880,6 +916,101 @@ fn run_device_approve(opts: &CliOptions) -> ExitCode {
     }
 }
 
+fn run_device_pending(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    match device_cli::list_pending_pairing_requests(&paths.data_dir) {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                println!("pending_pairing_requests count={}", res.requests.len());
+                for req in res.requests {
+                    println!(
+                        "request_id={} device_id={} role={} expires_at_ms={} fingerprint={}",
+                        req.request_id,
+                        req.device_id,
+                        format_role(req.role),
+                        req.expires_at_ms,
+                        req.public_key_fingerprint
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_device_approve_pending(opts: &CliOptions) -> ExitCode {
+    let Some(request_id) = opts.request_id.as_ref() else {
+        eprintln!("{CLI_NAME}: 缺少 --request-id 参数");
+        return ExitCode::from(2);
+    };
+    let is_tty = std::io::stdin().is_terminal();
+    if !is_tty {
+        eprintln!(
+            "{CLI_NAME}: 安全拒启：auri device approve --request-id 必须在交互式终端（TTY）运行并由本人核对指纹后键入 APPROVE 确认"
+        );
+        return ExitCode::from(1);
+    }
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    match device_cli::approve_pending_with_terminal(
+        &paths.data_dir,
+        request_id,
+        is_tty,
+        &mut reader,
+        &mut writer,
+    ) {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else if let Some(dev) = res.approved_device {
+                println!(
+                    "device_approved request_id={} device_id={} role={} auth_generation={} fingerprint={}",
+                    res.request_id,
+                    dev.device_id,
+                    format_role(dev.role),
+                    dev.auth_generation,
+                    dev.public_key_fingerprint.as_deref().unwrap_or("-")
+                );
+            } else {
+                println!(
+                    "pairing_request_decided request_id={} status={:?}",
+                    res.request_id, res.status
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_device_revoke(opts: &CliOptions) -> ExitCode {
     let Some(device_id) = opts.device_id.as_ref() else {
         eprintln!("{CLI_NAME}: 缺少 --device-id 参数");
@@ -919,6 +1050,151 @@ fn run_device_revoke(opts: &CliOptions) -> ExitCode {
     }
 }
 
+fn run_remote_status(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    match remote_cli::remote_status(&paths.data_dir) {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "remote_gateway enabled={} listen_addr={} tls_mode={} spki={} active_connections={} active_pairing_windows={}",
+                    res.enabled,
+                    res.listen_addr.as_deref().unwrap_or("-"),
+                    format_tls_mode(res.tls_mode),
+                    res.tls_spki_fingerprint.as_deref().unwrap_or("-"),
+                    res.active_remote_connections,
+                    res.active_pairing_windows
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_remote_enable(opts: &CliOptions) -> ExitCode {
+    let is_tty = std::io::stdin().is_terminal();
+    if !is_tty {
+        eprintln!(
+            "{CLI_NAME}: 安全拒启：auri remote enable 必须在交互式终端（TTY）运行并由本人核对指纹后键入 ENABLE 确认"
+        );
+        return ExitCode::from(1);
+    }
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let allow_fallback =
+        resolve_allow_linux_keyfile_fallback(&paths.data_dir, opts.allow_linux_keyfile_fallback);
+    let policy = build_keyvault_policy(&paths.data_dir, true, allow_fallback, None);
+    match remote_cli::enable_remote(
+        &paths.data_dir,
+        &policy,
+        opts.listen.as_deref(),
+        opts.tls_cert.as_deref(),
+        opts.tls_key.as_deref(),
+        is_tty,
+    ) {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "remote_enabled listen_addr={} tls_mode={} spki={}",
+                    res.listen_addr.as_deref().unwrap_or("-"),
+                    format_tls_mode(res.tls_mode),
+                    res.tls_spki_fingerprint.as_deref().unwrap_or("-")
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_remote_disable(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    match remote_cli::disable_remote(&paths.data_dir) {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "remote_disabled enabled={} active_connections={}",
+                    res.enabled, res.active_remote_connections
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_remote_pairing_code(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    match remote_cli::create_pairing_code(&paths.data_dir, opts.ttl, opts.advertise_url.as_deref())
+    {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "pairing_code={}\nadvertise_url={}\nnode_id={}\ntls_spki_fingerprint={}\nexpires_at_ms={}\n安全提醒: 此短期配对码包含敏感一次性令牌，请勿复制粘贴至日志、工单或不可信通道；对端提交后请运行 `auri device pending` 并核对公钥指纹批准。",
+                    res.pairing_code,
+                    res.advertise_url,
+                    res.node_id,
+                    res.tls_spki_fingerprint,
+                    res.expires_at_ms
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn help_text() -> String {
     format!(
         "{version}\n\
@@ -931,8 +1207,8 @@ fn help_text() -> String {
            stop      请求运行中宿主按确定性五步顺序收敛子进程组与双轨存储后退出\n  \
            doctor    离线/在线本机环境、密钥保管与 Harness 可执行探测摘要（支持 --json）\n  \
            backup    control.db 一致性备份与恢复校验：create --output <P> | verify --input <P> | restore --input <P>\n  \
-           device    本机配对设备治理：list | approve --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64> | revoke --device-id <ID>\n  \
-           remote    远程网关启停管理（后续里程碑实现）\n\n\
+           device    本机配对设备治理：list | pending | approve (--request-id <ID> | --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>) | revoke --device-id <ID>\n  \
+           remote    远程 Direct TLS 1.3 网关管理：status | enable [--listen <HOST:PORT>] [--tls-cert <P> --tls-key <P>] | disable | pairing-code [--ttl <SEC>] [--advertise-url <URL>]\n\n\
          选项:\n  \
            --data-dir <PATH>               指定宿主数据目录\n  \
            --log-dir <PATH>                指定宿主轮转日志目录\n  \
@@ -941,6 +1217,12 @@ fn help_text() -> String {
            --device-id <ID>                配合 device approve / revoke 指定设备标识\n  \
            --role <client|notifier>        配合 device approve 指定设备授权角色\n  \
            --pubkey <SPKI_B64>             配合 device approve 指定 Base64 SPKI 公钥\n  \
+           --request-id <ID>               配合 device approve 批准在线 2A 待审配对请求（与 --device-id 等参数互斥）\n  \
+           --listen <HOST:PORT>            配合 remote enable 指定远程网关监听地址（默认 127.0.0.1:0）\n  \
+           --tls-cert <PATH>               配合 remote enable 指定自定义 PEM 证书链路径（须与 --tls-key 成对）\n  \
+           --tls-key <PATH>                配合 remote enable 指定自定义 PEM 私钥路径（须与 --tls-cert 成对）\n  \
+           --ttl <SEC>                     配合 remote pairing-code 指定短期配对窗口有效秒数\n  \
+           --advertise-url <URL>           配合 remote pairing-code 指定对外通告的 HTTPS 地址\n  \
            --harness <BIN>                 配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
            --foreground                    配合 daemon start 在前台阻塞运行\n  \
            --allow-linux-keyfile-fallback  Linux 无可用密钥环时显式允许降级为 0600 本地密钥文件\n  \
@@ -973,8 +1255,14 @@ fn main() -> ExitCode {
         CliAction::BackupVerify(ref opts) => run_backup_verify(opts),
         CliAction::BackupRestore(ref opts) => run_backup_restore(opts),
         CliAction::DeviceList(ref opts) => run_device_list(opts),
+        CliAction::DevicePending(ref opts) => run_device_pending(opts),
         CliAction::DeviceApprove(ref opts) => run_device_approve(opts),
+        CliAction::DeviceApprovePending(ref opts) => run_device_approve_pending(opts),
         CliAction::DeviceRevoke(ref opts) => run_device_revoke(opts),
+        CliAction::RemoteStatus(ref opts) => run_remote_status(opts),
+        CliAction::RemoteEnable(ref opts) => run_remote_enable(opts),
+        CliAction::RemoteDisable(ref opts) => run_remote_disable(opts),
+        CliAction::RemotePairingCode(ref opts) => run_remote_pairing_code(opts),
         CliAction::InvalidUsage(msg) => {
             eprintln!("{CLI_NAME}: {msg}（使用 '{CLI_NAME} --help' 查看用法）");
             ExitCode::from(2)
@@ -987,10 +1275,6 @@ fn main() -> ExitCode {
             eprintln!(
                 "{CLI_NAME}: 未知命令 '{cmd}'。{CLI_NAME} 只提供管理与应急命令，会话交互请使用桌面工作台或已配对远程客户端（使用 '{CLI_NAME} --help' 查看用法）。"
             );
-            ExitCode::from(2)
-        }
-        CliAction::UnimplementedSubcommand(cmd) => {
-            eprintln!("{CLI_NAME}: 子命令 '{cmd}' 将在后续里程碑实现。");
             ExitCode::from(2)
         }
     }
@@ -1108,9 +1392,77 @@ mod tests {
         for cmd in ["session", "prompt", "approve"] {
             assert_eq!(parse_args([cmd]), CliAction::UnknownCommand(cmd.to_owned()));
         }
-        assert_eq!(
-            parse_args(["remote"]),
-            CliAction::UnimplementedSubcommand("remote".to_owned())
+    }
+
+    #[test]
+    fn parses_remote_and_pending_device_commands_with_strict_guards() {
+        assert!(
+            matches!(parse_args(["remote", "status", "--json"]), CliAction::RemoteStatus(o) if o.json)
         );
+        assert!(matches!(
+            parse_args(["remote", "enable", "--listen", "127.0.0.1:0"]),
+            CliAction::RemoteEnable(o) if o.listen.as_deref() == Some("127.0.0.1:0")
+        ));
+        assert!(matches!(
+            parse_args(["remote", "enable", "--tls-cert", "cert.pem", "--tls-key", "key.pem"]),
+            CliAction::RemoteEnable(o)
+                if o.tls_cert == Some(PathBuf::from("cert.pem"))
+                    && o.tls_key == Some(PathBuf::from("key.pem"))
+        ));
+        assert!(matches!(
+            parse_args(["remote", "enable", "--tls-cert", "cert.pem"]),
+            CliAction::InvalidUsage(_)
+        ));
+        assert!(matches!(
+            parse_args(["remote", "enable", "--tls-key", "key.pem"]),
+            CliAction::InvalidUsage(_)
+        ));
+        assert!(matches!(
+            parse_args(["remote", "disable"]),
+            CliAction::RemoteDisable(_)
+        ));
+        assert!(matches!(
+            parse_args([
+                "remote",
+                "pairing-code",
+                "--ttl",
+                "120",
+                "--advertise-url",
+                "https://127.0.0.1:8443"
+            ]),
+            CliAction::RemotePairingCode(o)
+                if o.ttl == Some(120) && o.advertise_url.as_deref() == Some("https://127.0.0.1:8443")
+        ));
+        assert!(matches!(parse_args(["remote"]), CliAction::InvalidUsage(_)));
+        for bad_flag in ["--yes", "-y", "--force", "-f", "--non-interactive"] {
+            assert_eq!(
+                parse_args(["remote", "enable", bad_flag]),
+                CliAction::UnknownFlag(bad_flag.to_owned())
+            );
+        }
+
+        assert!(
+            matches!(parse_args(["device", "pending", "--json"]), CliAction::DevicePending(o) if o.json)
+        );
+        assert!(matches!(
+            parse_args(["device", "approve", "--request-id", "req-123"]),
+            CliAction::DeviceApprovePending(o) if o.request_id.as_deref() == Some("req-123")
+        ));
+        assert!(matches!(
+            parse_args([
+                "device",
+                "approve",
+                "--request-id",
+                "req-123",
+                "--device-id",
+                "dev-1"
+            ]),
+            CliAction::InvalidUsage(_)
+        ));
+        let help = help_text();
+        assert!(help.contains("remote"));
+        assert!(help.contains("pairing-code"));
+        assert!(help.contains("--request-id"));
+        assert!(help.contains("pending"));
     }
 }
