@@ -1,8 +1,8 @@
 # desktop-shell 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-shell/spec.md
-- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006
-- Source definitions: openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md
+- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -17,6 +17,7 @@
 | --- | --- | --- | --- |
 | openspec/specs/desktop-shell/spec.md | Tauri v2 桌面壳分离构建与 `AttachedOwnerPipe` 自动附着 | 无头与桌面二进制特性隔离及自动拉起附着与重启连续性 | DESK-001、DESK-002、DESK-003 |
 | openspec/specs/desktop-shell/spec.md | 严格 CSP、最小 `capabilities` 与 `auriga-blob` 安全协议及上行旁路 | `auriga-blob` 严格 `Origin` 校验、分片读取、非安全格式降级与上行旁路 | DESK-004、DESK-005 |
+| openspec/specs/desktop-shell/spec.md | 严格 CSP、最小 `capabilities` 与 `auriga-blob` 安全协议及上行旁路 | 桌面壳双向控制帧事件推送与预握手复用 | DESK-007 |
 | openspec/specs/desktop-shell/spec.md | 桌面前端 SolidJS 工具链、五道样式防线与双内核自动化门禁 | 静态安全边界、五道样式防线与 Playwright 双内核回归通过 | DESK-006 |
 
 ## Cases
@@ -56,3 +57,9 @@
 - 用例级别：L1/L3/L5（Windows 本地双内核 + 三平台 CI）
 - 操作步骤：在仓库根目录与 `clients/` 执行全量前端静态门禁、单元测试及双内核 Playwright 端到端测试（`npm run check:web`）：① **两包与分层静态检查**：核查 `@auriga/contract-client` `tsconfig.json` 保持 `"lib": ["ES2023"]` 且全源码零 DOM 与零 `@tauri-apps/*` 引用；确认 `clients/package.json` 已切换至兼容 TS 编译器 API 的 `5.x` 稳定版本且 `vite build`（输出 `dist/web/`）与 `tsc --build`（`dist/main.js`）互不覆盖；运行 ESLint（`eslint-plugin-solid` 错误级开启 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml`）与 `clients/tests/security-boundaries.test.mjs`、`workspace-boundaries.test.mjs` 扫描全部源码，验证 `@auriga/desktop-workbench` 严格遵守 `styles → components/timeline → workbench` 单向导入及零原生 `<select>` / 零 `innerHTML` 等危险注入接口（含负向自检用例）；② **Playwright 双内核端到端渲染与交互回归**：同时在 `chromium`（Blink）与 `webkit`（WebKit）两个项目下加载由 Vite 构建至 `dist/web/` 并通过 `HostPlatformPort` 测试桩运行的 SolidJS 桌面冒烟壳页面，依次验证：a) 动态切换 `<html data-platform="tauri-windows">`、`tauri-macos`、`tauri-linux`，读取并断言 `--safe-top`、`--safe-right`、`--safe-bottom`、`--safe-left` 语义变量及顶栏避让计算几何值变化；b) 操作 `@kobalte/core` 弹出控件完成展开、选项切换与关闭（确认无原生 `<select>` DOM 节点）；c) 向 `.scroll-region` 注入超宽不可换行长字符串与长列表项，在窄视口下测量页面根节点与外层容器的 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`；d) 在触发响应式状态高频更新期间向输入框连续键入字符验证 `document.activeElement` 聚焦稳定；e) 全程监听 `pageerror` 与 `console.error`；③ **三平台 CI 流水线检查**：核查 `.github/workflows/ci.yml` 已在 `windows-latest`、`ubuntu-latest`（配置 Node + `npm run build:web` + WebKitGTK 依赖 + `xvfb-run` 桌面探针）与 `macos-latest`（配置 Node + `npm run build:web`）全覆盖 `--all-features` 编译测试以及 Playwright `chromium` + `webkit` 检查（物理屏视觉与商业签名在无设备环境下如实记 `not-run`）。
 - 预期结果：① `@auriga/contract-client` 零 DOM 与零 `@tauri-apps/*` 耦合，`vite build` 与 `tsc --build` 产物互不踩踏，`desktop-workbench` 反向分层导入与任意 `innerHTML` / `solid/no-innerhtml` / 响应式破坏写法均被静态门禁拦截报错，全仓正常源码通过零违规；② Playwright `chromium` 与 `webkit` 双内核全部用例全绿通过：三平台 `data-platform` 安全区变量准确生效、Kobalte 弹出控件可访问交互正常、`.scroll-region` 受限容器无任何水平或垂直外溢、高频更新下输入框焦点零丢失、全程零控制台报错与零未捕获脚本异常；③ `.github/workflows/ci.yml` 三平台干净环境 `--all-features` 与双内核门禁完整就位。
+
+### DESK-007 桌面壳下行异步 `ServerFrame` 定向主窗口推送、原始字节上行与预握手授权复用
+
+- 用例级别：L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时 `--data-dir` 与 `--log-dir` 中运行 `crates/host` 桌面附着集成测试（`cargo test -p auriga-host --features desktop-shell --locked`）及前端 `TauriFrameTransport` 单元测试（`npm --prefix clients run test:unit`）：① **Rust 侧下行异步 `ServerFrame` 回调锁内原子排空与直通**：通过 `AttachedOwnerClient::connect_or_spawn` 附着受控守护进程（启动时保持回调为空），先制造早期到达并滞留于 `inbound_frames` 的异步帧（如 `WatchUpdate`），随后调用 `set_server_frame_callback` 验证在同一把锁内一次性原子排空历史帧再切换为直通转发；紧接发送 `Subscribe` 与前端路径的异步 `Command`（不经过 Rust 内部 `pending_commands` 同步 waiter），依次触发并核对 `CommandResult`、`WatchUpdate`、`StreamDelta`、`StreamLagged`、`SubscriptionClosed` 及守护停机 `Goodbye`；同时核对经 `send_command` 同步 waiter 消费的指令不重复下发给异步回调；② **`DesktopEventEmitter` 定向主窗口发射与非主窗口隔离**：向公共函数 `forward_server_frame_to_main` 注入同时注册了 `"main"` 主窗口与 `"secondary"` 非主窗口记录器的 `DesktopEventEmitter` 测试替身发射多类 `ServerFrame`，核查两窗口收到的事件与载荷，并静态核查 `auri_desktop.rs` 对 `emit_to` 与原始字节请求 `tauri::ipc::Request` 的绑定（含非法/超 `16 MiB` 原始字节上行与缺 `x-auriga-*` 头拒绝测试）；③ **`DesktopBootstrapState` 透传完整 `WelcomeFrame`、断连拒握手与前端严格初始化时序**：校验 `DesktopBootstrapState` 准确透传 `protocolVersion`、`productVersion`、`acceptedFeatures`、`nodeId`、`grantedScope`、`platform` 与 `connected`；驱动 `TauriFrameTransport` 在 `connected: true` 下严格按“先 `onServerFrame`/`onHostDisconnected` → 再 `bootstrap()` → 后 `Subscribe`/`Command`”复用预握手而不重复发送 `ClientFrame::Hello`（同时负向测试若向已握手连接再发 `Hello` 会触发 `DisconnectReason::Unauthorized` 断开），另测 `connected: false` 时 `TauriFrameTransport.handshake()` 立即拒绝进入 `ready`。
+- 预期结果：① `AttachedOwnerClient` 回调注册前后无早期帧丢失或乱序，全部未由内部同步 waiter 消费的 `CommandResult`、`WatchUpdate`、`StreamDelta`、`StreamReset`、`StreamLagged`、`SubscriptionRejected`、`SubscriptionClosed` 与 `Goodbye` 实时送达异步回调；② `forward_server_frame_to_main` 仅向 `"main"` 发射 `"auriga://server-frame"`，非主窗口零接收广播；`desktop_stage_ephemeral_blob` 原始字节 IPC 正确校验 `x-auriga-*` 头与 `16 MiB` 硬限且 `capabilities/main.json` 未扩权；③ `DesktopBootstrapState` 完整透传权威 `WelcomeFrame` 字段，前端 `TauriFrameTransport` 复用预握手零重发 `ClientFrame::Hello`（且 `connected: false` 时拒绝假就绪），通道长连接稳定不断开。
