@@ -8,12 +8,14 @@
 //! - `process`：无 Shell 受管子进程组拉起、环境变量线索自动剥离、受管进程树查询与确定性回收；
 //! - `env`：跨平台登录环境 `PATH` 安全快照采集与脱敏探测摘要；
 //! - `fs`：跨平台只读共享删除打开原语；
-//! - `ipc`：短路径本机 Owner 通道（Windows 命名管道 / Unix 短路径 UDS）与对端用户、进程树及可执行路径核验。
+//! - `ipc`：短路径本机 Owner 通道（Windows 命名管道 / Unix 短路径 UDS）与对端用户、进程树及可执行路径核验；
+//! - `keyvault`：跨三平台节点与设备 P-256 密钥保管、SPKI 指纹与权威 `nodeId` 派生、硬件优先回退及 `zeroize` 内存清零。
 
 pub mod env;
 pub mod error;
 pub mod fs;
 pub mod ipc;
+pub mod keyvault;
 pub mod lock;
 pub mod paths;
 pub mod process;

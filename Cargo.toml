@@ -24,8 +24,10 @@ auriga-transcript = { version = "0.1.0", path = "crates/transcript" }
 auriga-control-plane = { version = "0.1.0", path = "crates/control-plane" }
 auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }
 auriga-host = { version = "0.1.0", path = "crates/host" }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
 libc = { version = "0.2.190", default-features = false, features = ["std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "backup"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value"] }
@@ -43,9 +45,11 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
 ] }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

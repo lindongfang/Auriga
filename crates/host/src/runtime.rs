@@ -16,13 +16,14 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::codec::{FrameCodecError, encode_frame_bytes};
 use auriga_contract::{
-    ClientFrame, ContractErrorCategory, HostDoctorSummary, MAX_CONTROL_FRAME_BYTES, ServerFrame,
+    ClientFrame, ContractErrorCategory, HostDoctorSummary, KeyProtectionLevel,
+    MAX_CONTROL_FRAME_BYTES, ServerFrame,
 };
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::domain::trust::{
-    ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, OsUserId,
-    RejectAllDeviceSignatures, TrustGate,
+    ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, NodeKeySigner, OsUserId,
+    P256DeviceSignatureVerifier, TrustGate,
 };
 use auriga_control_plane::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
@@ -38,6 +39,7 @@ use auriga_platform::ipc::{
     LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream, LocalPeerIdentity,
     current_os_user_id, resolve_peer_executable_path,
 };
+use auriga_platform::keyvault::{PlatformSigningKey, load_or_init_node_key};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
@@ -48,11 +50,15 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::backup::{HostBackupService, load_or_init_node_anchor};
+use crate::backup::HostBackupService;
 use crate::blob_adapter::HostBlobLeaseAdapter;
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, spawn_blob_ingress_accept_thread};
 use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
 use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
+use crate::keyvault_adapter::{
+    PlatformNodeKeySigner, build_keyvault_policy, is_keyring_available, map_key_protection_level,
+    resolve_allow_linux_keyfile_fallback,
+};
 use crate::login_env::LoginEnvProvider;
 use crate::snapshot_adapter::{
     HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
@@ -63,7 +69,7 @@ use crate::snapshot_adapter::{
 pub struct HeadlessHostConfig {
     /// 跨平台目录布局。
     pub paths: HostPaths,
-    /// 宿主权威节点名称。
+    /// 宿主权威节点名称（空字符串表示默认使用平台节点公钥派生 `nodeId`）。
     pub node_id: String,
     /// 会话与输入队列策略。
     pub policy: SessionResourcePolicy,
@@ -81,15 +87,23 @@ pub struct HeadlessHostConfig {
     pub trusted_desktop_executables: Option<Vec<PathBuf>>,
     /// 测试可控登录环境异步预热提供器（默认 `None` 使用宿主托管后台采样）。
     pub login_env_provider: Option<Arc<LoginEnvProvider>>,
+    /// 是否优先尝试硬件密钥保管（生产默认 `true`，无硬件隔离集成测试可设为 `false`）。
+    pub keyvault_prefer_hardware: bool,
+    /// Linux 无可用桌面密钥环时是否显式允许降级为 `0600` 本地密钥文件（默认由策略解析）。
+    pub allow_linux_keyfile_fallback: bool,
+    /// 密钥存储隔离命名空间（供测试隔离操作系统密钥库条目）。
+    pub keyvault_isolated_namespace: Option<String>,
 }
 
 impl HeadlessHostConfig {
-    /// 构建指定路径的默认 M1-3 无头守护启动配置。
+    /// 构建指定路径的默认无头守护启动配置（接入三平台 P-256 密钥保管）。
     #[must_use]
     pub fn for_paths(paths: HostPaths) -> Self {
+        let allow_linux_keyfile_fallback =
+            resolve_allow_linux_keyfile_fallback(&paths.data_dir, false);
         Self {
             paths,
-            node_id: default_node_id(),
+            node_id: String::new(),
             policy: SessionResourcePolicy::standard(),
             harness_registry: HarnessRegistryConfig::from_env(),
             harness_request_timeout: Duration::from_secs(30),
@@ -98,16 +112,11 @@ impl HeadlessHostConfig {
             idle_reclaim_override: None,
             trusted_desktop_executables: None,
             login_env_provider: None,
+            keyvault_prefer_hardware: true,
+            allow_linux_keyfile_fallback,
+            keyvault_isolated_namespace: None,
         }
     }
-}
-
-fn default_node_id() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "auriga-local".to_owned())
 }
 
 /// 宿主启动阶段错误。
@@ -148,6 +157,9 @@ impl From<ControlStoreInitError> for HostStartError {
 /// 跨平台无头守护宿主运行时实例。
 pub struct HeadlessHost {
     paths: HostPaths,
+    node_id: String,
+    identity_fingerprint: String,
+    key_protection_level: KeyProtectionLevel,
     endpoint: LocalOwnerEndpoint,
     blob_ingress_endpoint: LocalOwnerEndpoint,
     control_store: Arc<SqliteControlStore>,
@@ -171,23 +183,31 @@ pub struct HeadlessHost {
 }
 
 impl HeadlessHost {
-    /// 按架构初始化顺序启动无头守护宿主（默认使用失败关闭签名核验器，必须在 Tokio 运行时上下文内调用）。
+    /// 按架构初始化顺序启动无头守护宿主（默认使用真实平台节点密钥与 [`P256DeviceSignatureVerifier`]，必须在 Tokio 运行时上下文内调用）。
     ///
     /// # Errors
     ///
-    /// 当数据目录被其他存活宿主独占、系统环境不合法或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
+    /// 当数据目录被其他存活宿主独占、系统环境不合法、平台密钥保管不可用（如 Linux 无密钥环且未显式允许降级）
+    /// 或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
     pub fn start(config: HeadlessHostConfig) -> Result<Self, HostStartError> {
-        Self::start_with_device_verifier(config, Box::new(RejectAllDeviceSignatures))
+        Self::start_inner(config, None)
     }
 
     /// 按架构初始化顺序并以显式设备签名核验器启动无头守护宿主（必须在 Tokio 运行时上下文内调用）。
     ///
     /// # Errors
     ///
-    /// 当数据目录被其他存活宿主独占、系统环境不合法或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
+    /// 当数据目录被其他存活宿主独占、系统环境不合法、平台密钥保管不可用或 `control.db` 初始化失败时立即拒启并返回 [`HostStartError`]。
     pub fn start_with_device_verifier(
         config: HeadlessHostConfig,
         verifier: Box<dyn DeviceSignatureVerifier>,
+    ) -> Result<Self, HostStartError> {
+        Self::start_inner(config, Some(verifier))
+    }
+
+    fn start_inner(
+        config: HeadlessHostConfig,
+        verifier_override: Option<Box<dyn DeviceSignatureVerifier>>,
     ) -> Result<Self, HostStartError> {
         let rt_handle = Handle::try_current()
             .map_err(|err| HostStartError::Runtime(format!("缺少活跃 Tokio 运行时：{err}")))?;
@@ -196,9 +216,9 @@ impl HeadlessHost {
         let blob_ingress_endpoint = blob_ingress_endpoint_for_data_dir(&config.paths.data_dir)?;
         let persist = init_host_persistence(&config, &endpoint)?;
 
-        let trusted_desktop_executables =
-            resolve_trusted_desktop_executables(config.trusted_desktop_executables.as_deref());
-        let trust = init_trust_gate(verifier, trusted_desktop_executables)?;
+        let (trust, node_id, identity_fingerprint, key_protection_level, node_key_signer) =
+            init_trust_and_signer(&config, &persist, verifier_override)?;
+
         let process_registry = ManagedProcessRegistry::new();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let env_cancel_flag = Arc::new(AtomicBool::new(false));
@@ -219,13 +239,16 @@ impl HeadlessHost {
         let assembled = assemble_control_plane_runtime(
             HostRuntimeAssemblyInputs {
                 data_dir: &config.paths.data_dir,
-                node_id: &persist.node_id,
+                node_id: &node_id,
                 policy: config.policy,
                 idle_reclaim_override: config.idle_reclaim_override,
                 purge_interval: config.ephemeral_blob_purge_interval,
+                key_protection: key_protection_level,
+                identity_fingerprint: &identity_fingerprint,
             },
             Arc::clone(&persist.control_store),
             Arc::clone(&trust),
+            node_key_signer,
             Arc::clone(&login_env_provider),
             (
                 Arc::clone(&persist.recovery_adapter),
@@ -263,11 +286,16 @@ impl HeadlessHost {
             endpoint = %endpoint.as_display_path(),
             blob_ingress_endpoint = %blob_ingress_endpoint.as_display_path(),
             data_dir = %config.paths.data_dir.display(),
+            node_id = %node_id,
+            key_protection = ?key_protection_level,
             "Auriga 无头守护宿主初始化完成"
         );
 
         Ok(Self {
             paths: config.paths,
+            node_id,
+            identity_fingerprint,
+            key_protection_level,
             endpoint,
             blob_ingress_endpoint,
             control_store: listeners.control_store,
@@ -295,6 +323,24 @@ impl HeadlessHost {
     #[must_use]
     pub const fn paths(&self) -> &HostPaths {
         &self.paths
+    }
+
+    /// 返回当前宿主权威节点 `nodeId`。
+    #[must_use]
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    /// 返回当前节点身份 P-256 SPKI 公钥的 64 位小写十六进制 SHA-256 指纹。
+    #[must_use]
+    pub fn identity_fingerprint(&self) -> &str {
+        &self.identity_fingerprint
+    }
+
+    /// 返回当前生效的节点密钥保管保护级别。
+    #[must_use]
+    pub const fn key_protection_level(&self) -> KeyProtectionLevel {
+        self.key_protection_level
     }
 
     /// 返回当前绑定的本机 Owner 通道端点。
@@ -632,6 +678,90 @@ fn spawn_ipc_connection(
     }
 }
 
+type InitializedTrustBundle = (
+    Arc<TrustGate>,
+    String,
+    String,
+    KeyProtectionLevel,
+    Arc<dyn NodeKeySigner>,
+);
+
+fn init_trust_and_signer(
+    config: &HeadlessHostConfig,
+    persist: &HostPersistenceState,
+    verifier_override: Option<Box<dyn DeviceSignatureVerifier>>,
+) -> Result<InitializedTrustBundle, HostStartError> {
+    let verifier = verifier_override.unwrap_or_else(|| {
+        Box::new(P256DeviceSignatureVerifier::new(
+            persist.node_id.clone(),
+            persist.signing_key.metadata().fingerprint_sha256.clone(),
+        ))
+    });
+    let trusted_desktop_executables =
+        resolve_trusted_desktop_executables(config.trusted_desktop_executables.as_deref());
+    let trust = init_trust_gate(verifier, trusted_desktop_executables)?;
+    load_initial_trust_ledger(persist, &trust)?;
+
+    let node_id = persist.node_id.clone();
+    let identity_fingerprint = persist.signing_key.metadata().fingerprint_sha256.clone();
+    let key_protection_level =
+        map_key_protection_level(persist.signing_key.metadata().protection_level);
+    let node_key_signer: Arc<dyn NodeKeySigner> = Arc::new(PlatformNodeKeySigner::new(
+        node_id.clone(),
+        Arc::clone(&persist.signing_key),
+    ));
+    Ok((
+        trust,
+        node_id,
+        identity_fingerprint,
+        key_protection_level,
+        node_key_signer,
+    ))
+}
+
+fn load_initial_trust_ledger(
+    persist: &HostPersistenceState,
+    trust: &TrustGate,
+) -> Result<(), HostStartError> {
+    let cleanup_persist = || {
+        persist.snapshot_write_adapter.drain_and_shutdown();
+        let _ = persist.control_store.shutdown();
+        if let Some(ts) = persist.transcript_store.as_ref() {
+            let _ = ts.shutdown();
+        }
+    };
+    let stored_devices = match persist.control_store.list_paired_device_records() {
+        Ok(records) => records,
+        Err(err) => {
+            cleanup_persist();
+            return Err(HostStartError::Runtime(format!(
+                "读取持久化信任账本失败：{err}"
+            )));
+        }
+    };
+    let load_report = match trust.load_verified_records(
+        &persist.node_id,
+        &persist.signing_key.metadata().spki_der,
+        &stored_devices,
+    ) {
+        Ok(report) => report,
+        Err(err) => {
+            cleanup_persist();
+            return Err(HostStartError::Runtime(format!(
+                "初始化内存信任账本失败：{err:?}"
+            )));
+        }
+    };
+    if !load_report.tampered_notices.is_empty() {
+        warn!(
+            tampered_count = load_report.tampered_notices.len(),
+            notices = ?load_report.tampered_notices,
+            "检测到离线篡改或损坏的信任账本记录，已拒绝加载并保留原行供审计（请核查后重新配对批准）"
+        );
+    }
+    Ok(())
+}
+
 fn init_trust_gate(
     verifier: Box<dyn DeviceSignatureVerifier>,
     trusted_desktop_executables: Vec<PathBuf>,
@@ -690,6 +820,7 @@ fn discover_default_trusted_desktop_executables() -> Vec<PathBuf> {
 
 struct HostPersistenceState {
     dir_lock: DirectoryLock,
+    signing_key: Arc<PlatformSigningKey>,
     control_store: Arc<SqliteControlStore>,
     node_id: String,
     transcript_store: Option<Arc<TranscriptStore>>,
@@ -707,17 +838,33 @@ fn init_host_persistence(
     let meta = endpoint.as_display_path();
     let dir_lock = DirectoryLock::try_acquire(&config.paths.lock_file, Some(&meta))?;
 
+    // 先加载或初始化平台 P-256 节点身份密钥：Linux 无可用密钥环且未显式允许降级时立即拒启，避免在空目录留库。
+    let kv_policy = build_keyvault_policy(
+        &config.paths.data_dir,
+        config.keyvault_prefer_hardware,
+        config.allow_linux_keyfile_fallback,
+        config.keyvault_isolated_namespace.clone(),
+    );
+    let signing_key = Arc::new(load_or_init_node_key(&kv_policy)?);
+
     let control_store = Arc::new(SqliteControlStore::open(
         &config.paths.control_db,
         ControlStoreConfig::default(),
     )?);
-    let anchor =
-        load_or_init_node_anchor(&config.paths.data_dir).map_err(HostStartError::Runtime)?;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0_i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let default_node_id = if config.node_id.trim().is_empty() {
+        signing_key.metadata().derived_node_id.as_str()
+    } else {
+        config.node_id.trim()
+    };
     let identity = control_store
-        .get_or_init_node_identity(&config.node_id, &anchor.fingerprint, now_ms)
+        .get_or_init_node_identity(
+            default_node_id,
+            &signing_key.metadata().fingerprint_sha256,
+            now_ms,
+        )
         .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
 
     let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
@@ -729,6 +876,7 @@ fn init_host_persistence(
 
     Ok(HostPersistenceState {
         dir_lock,
+        signing_key,
         control_store,
         node_id: identity.node_id,
         transcript_store,
@@ -862,6 +1010,8 @@ struct HostRuntimeAssemblyInputs<'a> {
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
     purge_interval: Duration,
+    key_protection: KeyProtectionLevel,
+    identity_fingerprint: &'a str,
 }
 
 struct AssembledControlPlane {
@@ -877,6 +1027,7 @@ fn assemble_control_plane_runtime(
     inputs: HostRuntimeAssemblyInputs<'_>,
     control_store: Arc<SqliteControlStore>,
     trust: Arc<TrustGate>,
+    node_key_signer: Arc<dyn NodeKeySigner>,
     login_env_provider: Arc<LoginEnvProvider>,
     snapshot_adapters: (
         Arc<HostSnapshotRecoveryAdapter>,
@@ -897,6 +1048,10 @@ fn assemble_control_plane_runtime(
         inputs.idle_reclaim_override,
         backup_port,
         login_env_provider,
+        node_key_signer,
+        Arc::clone(&trust),
+        inputs.key_protection,
+        inputs.identity_fingerprint.to_owned(),
     );
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
     let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
@@ -935,17 +1090,23 @@ fn assemble_control_plane_runtime(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_app_config(
     node_id: String,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
     host_backup_port: Arc<dyn HostBackupPort>,
     login_env_provider: Arc<LoginEnvProvider>,
+    node_key_signer: Arc<dyn NodeKeySigner>,
+    trust_for_probe: Arc<TrustGate>,
+    key_protection: KeyProtectionLevel,
+    identity_fingerprint: String,
 ) -> AppConfig {
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
     app_cfg.idle_reclaim_override = idle_reclaim_override;
     app_cfg.host_backup_port = host_backup_port;
+    app_cfg.node_key_signer = Some(node_key_signer);
     app_cfg.workspace_canonicalizer = Arc::new(|raw: &str| {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -955,8 +1116,12 @@ fn build_app_config(
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|_| ContractErrorCategory::InvalidRequest)
     });
+    let keyring_available = is_keyring_available(key_protection);
+    let key_degraded = matches!(key_protection, KeyProtectionLevel::DegradedKeyFile);
     app_cfg.doctor_probe = Arc::new(move || {
         let provider = Arc::clone(&login_env_provider);
+        let trust_gate = Arc::clone(&trust_for_probe);
+        let fp = identity_fingerprint.clone();
         Box::pin(async move {
             let env = provider.get_or_capture().await;
             let path_count_u32 = u32::try_from(env.path_entries().len()).unwrap_or(u32::MAX);
@@ -965,7 +1130,11 @@ fn build_app_config(
                 arch: std::env::consts::ARCH.to_owned(),
                 data_dir_ok: true,
                 path_entries_count: path_count_u32,
-                keyring_available: false,
+                keyring_available,
+                key_protection,
+                key_degraded,
+                identity_fingerprint: Some(fp),
+                trust_tampered_count: trust_gate.tampered_record_count(),
             }
         })
     });
@@ -1339,6 +1508,7 @@ mod tests {
             HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("create paths");
         let mut cfg = HeadlessHostConfig::for_paths(paths);
         cfg.trusted_desktop_executables = Some(Vec::new());
+        cfg.keyvault_prefer_hardware = false;
 
         let host = HeadlessHost::start(cfg).expect("start default HeadlessHost");
         assert!(
@@ -1355,7 +1525,8 @@ mod tests {
         // 校验 cleanup_failed_start 能完整取消后台令牌、置位退出标志并释放目录锁。
         let paths2 = HostPaths::from_data_dir(root.join("data2"), root.join("logs2"))
             .expect("create paths2");
-        let cfg2 = HeadlessHostConfig::for_paths(paths2.clone());
+        let mut cfg2 = HeadlessHostConfig::for_paths(paths2.clone());
+        cfg2.keyvault_prefer_hardware = false;
         let ep2 =
             auriga_platform::ipc::LocalOwnerEndpoint::for_data_dir(&paths2.data_dir).expect("ep2");
         let persist = init_host_persistence(&cfg2, &ep2).expect("persist");

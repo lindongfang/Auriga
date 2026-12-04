@@ -1,8 +1,8 @@
 # host-platform 长期验收套件
 
 - 对应长期规格：openspec/specs/host-platform/spec.md
-- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014, PLAT-015, PLAT-016
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md
+- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014, PLAT-015, PLAT-016, PLAT-017, PLAT-018, PLAT-019
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md
 
 ## 需求关联
 
@@ -22,7 +22,10 @@
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 拒绝受管子进程接入本机 Owner 通道 | PLAT-011 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 本机通道带超时读取与停机唤醒退出 | PLAT-014 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 三平台对端可执行文件路径查询与文件共享删除读取 | PLAT-015 |
-| openspec/specs/host-platform/spec.md | Rust 依赖许可证与供应链自动化门禁 | 自动化供应链合规校验通过 | PLAT-012、PLAT-016 |
+| openspec/specs/host-platform/spec.md | Rust 依赖许可证与供应链自动化门禁 | 自动化供应链合规校验通过 | PLAT-012、PLAT-016、PLAT-019 |
+| openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | Windows 与 macOS 数据目录隔离密钥生成、重载与指纹稳定性 | PLAT-017 |
+| openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | Linux 无桌面密钥环默认拒启与显式 0600 文件安全校验 | PLAT-018 |
+| openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | 密钥保护级别报告与私钥零泄漏包装 | PLAT-017、PLAT-018 |
 
 ## Cases
 
@@ -121,3 +124,21 @@
 - 用例级别：L1/L3（Windows/macOS/Linux）
 - 操作步骤：在仓库根目录执行供应链隔离与清理验收：① 核查根目录 `Cargo.toml`、`Cargo.lock`、`deny.toml` 与受控补丁目录（如 `patches/dirs-sys/`，若最小 Tauri 特性仍传递引入 `dirs-sys`）：验证 `deny.toml` 仅对构建期专用包（`cssparser`、`cssparser-macros`、`dtoa-short`、`selectors`）存在 `"MPL-2.0"` 例外且保留原宽松许可证声明；② 运行 `cargo deny check --locked` 与 `cargo test -p auriga-host --test workspace_dependency_rules --locked`（同时在启用 `--features desktop-shell` 条件下检验新增的多目标依赖闭包断言），验证对 `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`x86_64-apple-darwin`、`aarch64-apple-darwin`、`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu` 全部 6 个桌面目标三元组执行 `cargo tree --locked --offline --target <triple> --edges normal,no-proc-macro`（启用 `--features desktop-shell`）的结果；③ 扫描仓库文件树与全部 `Cargo.toml` / `.rs` 源码及执行 `npm run check:spec`，检查 `spikes/s1-tauri-prototype/`、`.github/workflows/s1-tauri-probe.yml`、`crates/platform/src/s1_topology*`、`s1-topology-probe`、`S1VerifiedDesktop` 与 `--s1-desktop-exe` 是否已完全清除且无断链。
 - 预期结果：① `cargo deny check --locked` 退出码为 `0` 且无任何运行时 `MPL-2.0` 例外；② 全部 6 个桌面目标的运行时正常非宏依赖闭包中均**零出现 `option-ext` 及任何构建期 `MPL-2.0` 例外包**，若存在 `patches/dirs-sys/` 则保持原有 `MIT / Apache-2.0` 版权声明且无 `option-ext` 依赖；③ S1 实验原型目录、临时 CI 工作流、`s1-topology-probe` 特性门、S1 模块源码与 CLI 探针选项在全仓均彻底归零，`npm run check:spec` 全绿无断链。
+
+### PLAT-017 三平台数据目录隔离 P-256 密钥保管、SPKI 派生稳定性、硬件探针边界与内存清零
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/platform` 集成测试中针对隔离临时目录 `dir_a` 与 `dir_b` 配置 `KeyVaultPolicy { prefer_hardware: false, allow_linux_keyfile_fallback: true（仅 Linux 无桌面密钥环隔离测试或搭配 secret_tool_override 桩）, .. }` 执行以下验证：① **跨目录与跨用途隔离**：在 `dir_a` 与 `dir_b` 分别初始化 `KeyPurpose::NodeIdentity` 与 `KeyPurpose::DesktopDevice` 密钥（共 4 个独立槽位），各自签出测试载荷 `b"auriga-keyvault-check"` 的 64 字节 ES256 签名并以 `p256` 验证，随后释放句柄并重新加载 4 个槽位比对 `spki_der`、`spki_b64`、`fingerprint_sha256`（64 位小写 hex）与 `derived_node_id`（`node_<fp[0..32]>`）；② **平台保护语义核查**：在 Windows 上检查 `<dir_a>/keys/node_identity.dpapi` 存在、验证 DPAPI 绑定了 `CRYPTPROTECT_UI_FORBIDDEN` 与目录/用途熵（跨目录移植 `.dpapi` 文件加载必须解密失败）且保护级别上报 `OsProtectedUserStore`；在 macOS 上校验 `isolated_namespace` / `prefer_hardware = false` 隔离文件加载一致与保护级别精确上报（真实 Keychain/Secure Enclave 留待物理探针）；③ **密钥轮转原子性**：对 `dir_a` 调用 `rotate_node_key` 验证生成全新密钥与新 `nodeId`，并对注入失败回调/只读目标的场景验证原槽位密钥完整不受破坏；④ **内存清零与脱敏检查**：对临时 `Zeroizing<Vec<u8>>` 私钥缓冲检查 `Drop` 后零化逻辑，校验 `format!("{signing_key:?}")`、`StoredKeyMetadata` 与错误输出文本；⑤ **物理硬件探针说明**：针对绑定真实 Windows CNG TPM（`MS_PLATFORM_CRYPTO_PROVIDER`）与 macOS Secure Enclave（`kSecAttrTokenIDSecureEnclave`）的 `#[ignore]` 硬件探针，仅在真实物理安全硬件主机上显式按需执行，无硬件时记录 `not-run`；结束后清理所有临时目录与测试密钥串项。
+- 预期结果：① `dir_a`、`dir_b` 与 `NodeIdentity`/`DesktopDevice` 4 个槽位的 SPKI 公钥、指纹与派生 `nodeId` 彼此互不相同；同一槽位重载前后三项指标 100% 一致，且全部签名通过各自 SPKI 公钥 ES256 验签；② Windows 跨目录篡改/移植 DPAPI 密文立即解密失败；`rotate_node_key` 失败时原密钥完好保留；③ `PlatformSigningKey` 的 `Debug`、元数据与错误信息中仅输出脱敏占位符、公开指纹与保护级别枚举，绝不含任何原始私钥字节或 PEM/PKCS#8 密文；④ 软件路径三平台全绿通过（物理硬件探针在有硬件环境时验证 `HardwareNonExportable` 不可导出属性，无硬件记 `not-run`）。
+
+### PLAT-018 Linux 无桌面密钥环默认拒启、模拟 `secret-tool` 无 Shell 管道及显式 `0600` 降级校验
+
+- 用例级别：L4/L5（Linux 实跑；Windows/macOS 核验策略逻辑与条件编译）
+- 操作步骤：在 Linux 隔离临时目录构造模拟环境并执行 5 组白盒与集成测试：① **无桌面密钥环默认拒启**：清空或置无效 `DBUS_SESSION_BUS_ADDRESS` 且禁用标准路径 `secret-tool`，以默认策略 `KeyVaultPolicy { allow_linux_keyfile_fallback: false, .. }`（以及未传入 `AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK=1` 与 `--allow-linux-keyfile-fallback` 的无头启动检查）调用 `load_or_init_node_key`；② **无 Shell 模拟 `secret-tool` 管道与超时回收**：通过 `secret_tool_override` 注入记录命令行参数与 `stdin` 字节的模拟 `secret-tool` 可执行桩，分别验证正常读写（`stdin` 传密、`argv` 中零密钥泄漏、写毕立即闭合 EOF、保护级别上报 `OsProtectedUserStore`）与模拟挂起 `sleep 10` 触发 3 秒有界超时后受管子进程被彻底回收；③ **宽松权限与符号链接拒载**：在 `allow_linux_keyfile_fallback = true` 下，分别预置权限为 `0644` 的密钥文件以及指向合法密钥文件的符号链接，调用 `load_or_init_node_key`；④ **合法显式 `0600` 降级与跨重启一致**：在干净隔离目录启用 `allow_linux_keyfile_fallback = true` 初始化并重载密钥，检查文件权限位 `mode & 0o777 == 0o600`、非符号链接、属主匹配与保护级别，同时校验格式化输出零私钥泄漏；结束后清理所有模拟桩、子进程与临时目录。
+- 预期结果：① 无桌面 Secret Service 且未显式授权降级时，立即拒绝启动并返回明确 `PlatformError`（不隐式创建明文或 `0600` 文件）；② 模拟 `secret-tool` 测试中所有密钥材料仅经 `stdin` 传递、命令行参数零泄漏，挂起场景在有界超时返回错误且进程树退出归零；③ `0644` 宽松权限文件与符号链接文件（`O_NOFOLLOW` + `fstat` 核验）均立即被安全拒绝；④ 显式 `0600` 文件跨重启加载一致、保持相同公钥指纹与 `nodeId` 并持续上报 `KeyProtectionLevel::DegradedKeyFile`，且调试/错误输出零泄漏私钥字节。
+
+### PLAT-019 新增密码学依赖后的供应链合规与工作区依赖隔离门禁
+
+- 用例级别：L1/L3（Windows/macOS/Linux）
+- 操作步骤：在仓库根目录执行完整供应链与工作区边界门禁校验：① 检查根 `Cargo.toml`、`Cargo.lock` 与 `crates/platform/Cargo.toml`、`crates/control-plane/Cargo.toml`、`crates/host/Cargo.toml`、`crates/remote-gateway/Cargo.toml` 的依赖声明（核对 `p256`、`zeroize`、`base64`、`windows-sys` 版本与特征集）；② 执行 `cargo tree --workspace --duplicates --locked`（检查是否引入新增多版本冲突，特别是 `base64` 与 `sha2`/`digest`）；③ 执行 `cargo deny check --locked`（全量校验 `advisories`、`licenses`、`bans`、`sources`）；④ 执行 `cargo test -p auriga-host --test workspace_dependency_rules --locked` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`。
+- 预期结果：① 未新增 `deny.toml` 既有白名单之外的多版本分叉（`base64` 复用 `0.23.1`，`p256 0.14.0` 复用 `deny.toml` 已豁免的 `sha2 0.11`/`digest 0.11` 代次），所有新增依赖均为 `Apache-2.0 OR MIT` 宽松开源许可；② `cargo deny check --locked` 退出码为 `0`；③ `workspace_dependency_rules` 全绿通过，证实 `auriga-platform` 保持零工作区依赖与零 `tokio`/`rusqlite`/`tracing` 传递依赖、`auriga-remote-gateway` 传递闭包仍严格仅含 `auriga-contract`、除 `auriga-platform` 外无其他成员直接依赖 `windows-sys` 或 `libc`；④ `clippy` 零警告通过。

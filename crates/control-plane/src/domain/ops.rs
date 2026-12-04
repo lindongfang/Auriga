@@ -43,7 +43,9 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::ApprovalDecide(_)
         | CommandPayload::SessionArchive(_)
         | CommandPayload::SessionDeleteHard(_)
-        | CommandPayload::ExternalSessionPrompt(_) => CommandDurability::Persistent,
+        | CommandPayload::ExternalSessionPrompt(_)
+        | CommandPayload::DeviceApprove(_)
+        | CommandPayload::DeviceRevoke(_) => CommandDurability::Persistent,
         CommandPayload::HostStatus(_)
         | CommandPayload::HostShutdown(_)
         | CommandPayload::HostDoctor(_)
@@ -53,7 +55,8 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::SessionList(_)
         | CommandPayload::ExternalSessionsList(_)
         | CommandPayload::ExternalSessionPreview(_)
-        | CommandPayload::HostBackupCreate(_) => CommandDurability::Ephemeral,
+        | CommandPayload::HostBackupCreate(_)
+        | CommandPayload::DeviceList(_) => CommandDurability::Ephemeral,
     }
 }
 

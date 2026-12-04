@@ -63,6 +63,7 @@ impl Fixture {
             ),
         ]);
         let mut config = HeadlessHostConfig::for_paths(paths);
+        config.keyvault_prefer_hardware = false;
         config.harness_registry = mock_harness_registry(env);
         if harness_id != "mock" {
             let mock = config

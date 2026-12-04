@@ -51,6 +51,11 @@ export type ClientKind = "local_workbench" | "local_admin_cli" | "remote_session
 export type RemotePeerRole = "client" | "notifier" | "unknown";
 
 /**
+ * 宿主或设备密钥的底层保管保护级别（安全枚举：未知值一律收口至 `Unknown`）。
+ */
+export type KeyProtectionLevel = "hardware_non_exportable" | "os_protected_user_store" | "degraded_key_file" | "unknown";
+
+/**
  * `CursorStream` 在待发缓冲出现积压时对同一 `anchor_seq` 条目的跨交错帧合并语义。
  */
 export type DeltaMergeMode = "append" | "replace" | "unknown";
@@ -127,7 +132,7 @@ grantedScope: AccessScope,
 acceptedFeatures: Array<string>, };
 
 /**
- * 远程连接随首帧提交的设备签名断言（原样交由宿主信任闸门核验）。
+ * 远程连接随首帧提交的设备签名断言（原样交由宿主信任闸门核验；`Debug` 强制脱敏）。
  */
 export type DeviceAssertion = {
 /**
@@ -666,9 +671,35 @@ export type HostBackupCreateParams = {
 outputPath: string, };
 
 /**
+ * `device_approve` 配对或重配对设备审批参数（仅本机管理/所有者授权可用）。
+ */
+export type DeviceApproveParams = {
+/**
+ * 目标设备标识。
+ */
+deviceId: string,
+/**
+ * 授予的远程对端角色（`client` / `notifier`）。
+ */
+role: RemotePeerRole,
+/**
+ * 标准 Base64 编码的 P-256 SPKI DER 公钥。
+ */
+publicKeyB64: string, };
+
+/**
+ * `device_revoke` 撤销已配对设备参数（仅本机管理/所有者授权可用）。
+ */
+export type DeviceRevokeParams = {
+/**
+ * 待撤销的设备标识。
+ */
+deviceId: string, };
+
+/**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -693,7 +724,19 @@ activeSessions: number,
 /**
  * 远程网关热插拔开启状态。
  */
-remoteGatewayEnabled: boolean, };
+remoteGatewayEnabled: boolean,
+/**
+ * 节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。
+ */
+identityFingerprint?: string | null,
+/**
+ * 节点身份私钥保护级别（缺省为 `Unknown`）。
+ */
+keyProtection: KeyProtectionLevel,
+/**
+ * 启动加载信任账本时检出的离线篡改或损坏记录数（未清除前持续上报）。
+ */
+trustTamperedCount: number, };
 
 /**
  * 简单受理型指令统一确认载荷。
@@ -727,7 +770,53 @@ pathEntriesCount: number,
 /**
  * 操作系统密钥环/安全硬件是否可用。
  */
-keyringAvailable: boolean, };
+keyringAvailable: boolean,
+/**
+ * 节点身份私钥保护级别（缺省为 `Unknown`）。
+ */
+keyProtection: KeyProtectionLevel,
+/**
+ * 当前节点密钥是否处于降级文件保护状态。
+ */
+keyDegraded: boolean,
+/**
+ * 节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。
+ */
+identityFingerprint?: string | null,
+/**
+ * 信任账本启动校验发现的篡改或无效签名记录计数。
+ */
+trustTamperedCount: number, };
+
+/**
+ * `device_list` 查询已配对设备列表响应载荷。
+ */
+export type DeviceListResult = {
+/**
+ * 已载入并完成验签（或运行期已批准）的设备摘要列表。
+ */
+devices: Array<PairedDeviceSummary>,
+/**
+ * 启动加载信任账本时检出的篡改或无效签名记录计数。
+ */
+tamperedRecordCount: number, };
+
+/**
+ * `device_revoke` 设备撤销操作响应载荷。
+ */
+export type DeviceRevokeResult = {
+/**
+ * 目标设备标识。
+ */
+deviceId: string,
+/**
+ * 本次调用是否实际撤销了一台此前未撤销的设备。
+ */
+revoked: boolean,
+/**
+ * 撤销生效后的新认证代际（仅当 `revoked == true` 时提供）。
+ */
+authGeneration?: number | null, };
 
 /**
  * `session_create` 成功响应载荷。
@@ -1035,7 +1124,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -1085,7 +1174,7 @@ streamId: string,
 resumeCursor: StreamResumeCursor | null, };
 
 /**
- * 已配对设备摘要条目（用于 `WatchTopic::PairedDevices`）。
+ * 已配对设备摘要条目（用于 `WatchTopic::PairedDevices` 与 `device_list` / `device_approve` 响应）。
  */
 export type PairedDeviceSummary = {
 /**
@@ -1103,7 +1192,11 @@ revoked: boolean,
 /**
  * 当前认证代际。
  */
-authGeneration: number, };
+authGeneration: number,
+/**
+ * 设备 SPKI 公钥 64 位小写十六进制 SHA-256 指纹（可选，向后兼容旧版样本）。
+ */
+publicKeyFingerprint?: string | null, };
 
 /**
  * `WatchUpdate` 帧下发的强类型状态快照联合。

@@ -17,9 +17,10 @@ use std::time::{Duration, SystemTime};
 use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlBackupMetadata,
-    ControlStore, ControlStoreError, NodeIdentityRecord, PairedDeviceRecord,
+    ControlStore, ControlStoreError, NodeIdentityRecord, PairedDeviceRecord, PairedDeviceWrite,
     PersistentIdempotencyEntry, PersistentIdempotencyLookup, SessionRecord, StoreReadiness,
-    WorkspaceRecord, validate_approval_audit_ids, validate_approval_audit_record,
+    TrustRecordSignFn, WorkspaceRecord, validate_approval_audit_ids,
+    validate_approval_audit_record, validate_paired_device_write,
     validate_persistent_idempotency_entry, validate_session_record, validate_workspace_record,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
@@ -286,6 +287,17 @@ enum ControlDbRequest {
     UpsertPairedDeviceRecord {
         record: PairedDeviceRecord,
         reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
+    },
+    ApproveOrRepairDeviceRecord {
+        write: PairedDeviceWrite,
+        sign_fn: TrustRecordSignFn,
+        reply: mpsc::SyncSender<Result<PairedDeviceRecord, ControlStoreError>>,
+    },
+    RevokePairedDeviceRecord {
+        device_id: String,
+        now_ms: i64,
+        sign_fn: TrustRecordSignFn,
+        reply: mpsc::SyncSender<Result<Option<PairedDeviceRecord>, ControlStoreError>>,
     },
     ListPairedDeviceRecords {
         reply: mpsc::SyncSender<Result<Vec<PairedDeviceRecord>, ControlStoreError>>,
@@ -753,6 +765,39 @@ impl ControlStore for SqliteControlStore {
 
     fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
         self.send_req(|reply| ControlDbRequest::ListPairedDeviceRecords { reply })
+    }
+
+    fn approve_or_repair_device_record(
+        &self,
+        write: PairedDeviceWrite,
+        sign_fn: TrustRecordSignFn,
+    ) -> Result<PairedDeviceRecord, ControlStoreError> {
+        validate_paired_device_write(&write)?;
+        self.send_req(|reply| ControlDbRequest::ApproveOrRepairDeviceRecord {
+            write,
+            sign_fn,
+            reply,
+        })
+    }
+
+    fn revoke_paired_device_record(
+        &self,
+        device_id: &str,
+        now_ms: i64,
+        sign_fn: TrustRecordSignFn,
+    ) -> Result<Option<PairedDeviceRecord>, ControlStoreError> {
+        if device_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "device_id 不能为空".to_owned(),
+            ));
+        }
+        let device_id = device_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::RevokePairedDeviceRecord {
+            device_id,
+            now_ms,
+            sign_fn,
+            reply,
+        })
     }
 
     fn backup_online_to_path(
@@ -1274,6 +1319,23 @@ fn handle_m2_3_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool 
         }
         ControlDbRequest::UpsertPairedDeviceRecord { record, reply } => {
             let _ = reply.send(exec_upsert_paired_device_record(conn, &record));
+        }
+        ControlDbRequest::ApproveOrRepairDeviceRecord {
+            write,
+            sign_fn,
+            reply,
+        } => {
+            let _ = reply.send(exec_approve_or_repair_device_record(conn, &write, sign_fn));
+        }
+        ControlDbRequest::RevokePairedDeviceRecord {
+            device_id,
+            now_ms,
+            sign_fn,
+            reply,
+        } => {
+            let _ = reply.send(exec_revoke_paired_device_record(
+                conn, &device_id, now_ms, sign_fn,
+            ));
         }
         ControlDbRequest::ListPairedDeviceRecords { reply } => {
             let _ = reply.send(exec_list_paired_device_records(conn));
@@ -2045,6 +2107,155 @@ fn exec_upsert_paired_device_record(
     Ok(())
 }
 
+fn exec_approve_or_repair_device_record(
+    conn: &mut Connection,
+    write: &PairedDeviceWrite,
+    sign_fn: TrustRecordSignFn,
+) -> Result<PairedDeviceRecord, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let existing_gen: Option<i64> = tx
+        .query_row(
+            "SELECT auth_generation FROM paired_devices WHERE device_id = ?1",
+            params![write.device_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+    let prev_gen = match existing_gen {
+        Some(v) => u64::try_from(v).map_err(|_| {
+            ControlStoreError::InvalidInput("既有 auth_generation 超出无符号范围".to_owned())
+        })?,
+        None => 0,
+    };
+    let next_gen = prev_gen
+        .checked_add(1)
+        .ok_or_else(|| ControlStoreError::InvalidInput("auth_generation 溢出".to_owned()))?;
+    let next_gen_i64 = i64::try_from(next_gen).map_err(|_| {
+        ControlStoreError::InvalidInput(
+            "auth_generation 超出 SQLite 有符号 64 位整数范围".to_owned(),
+        )
+    })?;
+
+    let record_signature = sign_fn(next_gen)?;
+    if record_signature.trim().is_empty() {
+        return Err(ControlStoreError::InvalidInput(
+            "record_signature 不能为空".to_owned(),
+        ));
+    }
+
+    tx.execute(
+        "INSERT INTO paired_devices (
+           device_id, role, public_key_b64, auth_generation,
+           revoked, push_target_id, record_signature, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)
+         ON CONFLICT(device_id) DO UPDATE SET
+           role = excluded.role,
+           public_key_b64 = excluded.public_key_b64,
+           auth_generation = excluded.auth_generation,
+           revoked = 0,
+           push_target_id = excluded.push_target_id,
+           record_signature = excluded.record_signature,
+           updated_at_ms = excluded.updated_at_ms",
+        params![
+            write.device_id,
+            write.role,
+            write.public_key_b64,
+            next_gen_i64,
+            write.push_target_id,
+            record_signature,
+            write.updated_at_ms,
+        ],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+
+    Ok(PairedDeviceRecord {
+        device_id: write.device_id.clone(),
+        role: write.role.clone(),
+        public_key_b64: write.public_key_b64.clone(),
+        auth_generation: next_gen,
+        revoked: false,
+        push_target_id: write.push_target_id.clone(),
+        record_signature: Some(record_signature),
+        updated_at_ms: write.updated_at_ms,
+    })
+}
+
+fn exec_revoke_paired_device_record(
+    conn: &mut Connection,
+    device_id: &str,
+    now_ms: i64,
+    sign_fn: TrustRecordSignFn,
+) -> Result<Option<PairedDeviceRecord>, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let existing: Option<(String, String, i64, i64, Option<String>)> = tx
+        .query_row(
+            "SELECT role, public_key_b64, auth_generation, revoked, push_target_id
+             FROM paired_devices
+             WHERE device_id = ?1",
+            params![device_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+
+    let Some((role, public_key_b64, auth_gen_i64, revoked_i64, push_target_id)) = existing else {
+        return Ok(None);
+    };
+    if revoked_i64 != 0 {
+        return Ok(None);
+    }
+    let prev_gen = u64::try_from(auth_gen_i64).map_err(|_| {
+        ControlStoreError::InvalidInput("既有 auth_generation 超出无符号范围".to_owned())
+    })?;
+    let next_gen = prev_gen
+        .checked_add(1)
+        .ok_or_else(|| ControlStoreError::InvalidInput("auth_generation 溢出".to_owned()))?;
+    let next_gen_i64 = i64::try_from(next_gen).map_err(|_| {
+        ControlStoreError::InvalidInput(
+            "auth_generation 超出 SQLite 有符号 64 位整数范围".to_owned(),
+        )
+    })?;
+
+    let record_signature = sign_fn(next_gen)?;
+    if record_signature.trim().is_empty() {
+        return Err(ControlStoreError::InvalidInput(
+            "record_signature 不能为空".to_owned(),
+        ));
+    }
+
+    tx.execute(
+        "UPDATE paired_devices
+         SET auth_generation = ?1,
+             revoked = 1,
+             record_signature = ?2,
+             updated_at_ms = ?3
+         WHERE device_id = ?4",
+        params![next_gen_i64, record_signature, now_ms, device_id],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+
+    Ok(Some(PairedDeviceRecord {
+        device_id: device_id.to_owned(),
+        role,
+        public_key_b64,
+        auth_generation: next_gen,
+        revoked: true,
+        push_target_id,
+        record_signature: Some(record_signature),
+        updated_at_ms: now_ms,
+    }))
+}
+
 fn exec_list_paired_device_records(
     conn: &Connection,
 ) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
@@ -2437,5 +2648,174 @@ mod tests {
         verify_cstr_007_v3_migration_and_archive_delete(&store, &dir.0);
         verify_cstr_007_identity_backup_and_rotate(&store, &db_path, &dir.0);
         store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn cstr_008_sqlite_signed_trust_ledger_transactions_and_rollback() {
+        let dir = TempTestDir::new("cstr008");
+        let db_path = dir.0.join("control.db");
+        let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        // 1. 首次批准应从代次 1 起步并写入签名
+        let first = store
+            .approve_or_repair_device_record(
+                PairedDeviceWrite {
+                    device_id: "dev-1".to_owned(),
+                    role: "client".to_owned(),
+                    public_key_b64: "pk-1".to_owned(),
+                    push_target_id: None,
+                    updated_at_ms: 100,
+                },
+                Box::new(|auth_gen| Ok(format!("sig:dev-1:client:{auth_gen}:false"))),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(first.auth_generation, 1);
+        assert!(!first.revoked);
+        assert_eq!(
+            first.record_signature.as_deref(),
+            Some("sig:dev-1:client:1:false")
+        );
+
+        // 2. 签名回调失败必须触发事务完整回滚，保留既有代次 1 记录不变
+        let err = store
+            .approve_or_repair_device_record(
+                PairedDeviceWrite {
+                    device_id: "dev-1".to_owned(),
+                    role: "notifier".to_owned(),
+                    public_key_b64: "pk-new".to_owned(),
+                    push_target_id: Some("apns-1".to_owned()),
+                    updated_at_ms: 200,
+                },
+                Box::new(|_auth_gen| {
+                    Err(ControlStoreError::Unavailable("模拟签名失败".to_owned()))
+                }),
+            )
+            .expect_err("签名失败应拒绝落库");
+        assert!(matches!(err, ControlStoreError::Unavailable(_)));
+        let list_after_fail = store
+            .list_paired_device_records()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(list_after_fail, vec![first.clone()]);
+
+        // 3. 吊销递增代次至 2 并标记 revoked = true；再次吊销幂等返回 Ok(None)
+        let revoked = store
+            .revoke_paired_device_record(
+                "dev-1",
+                300,
+                Box::new(|auth_gen| Ok(format!("sig:dev-1:client:{auth_gen}:true"))),
+            )
+            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("首次吊销应返回记录");
+        assert_eq!(revoked.auth_generation, 2);
+        assert!(revoked.revoked);
+        assert_eq!(
+            revoked.record_signature.as_deref(),
+            Some("sig:dev-1:client:2:true")
+        );
+        assert_eq!(
+            store
+                .revoke_paired_device_record(
+                    "dev-1",
+                    400,
+                    Box::new(|auth_gen| Ok(format!("sig:unexpected:{auth_gen}"))),
+                )
+                .unwrap_or_else(|e| panic!("{e}")),
+            None
+        );
+
+        // 4. 重配对在吊销记录上递增至代次 3 并解除吊销
+        let repaired = store
+            .approve_or_repair_device_record(
+                PairedDeviceWrite {
+                    device_id: "dev-1".to_owned(),
+                    role: "notifier".to_owned(),
+                    public_key_b64: "pk-2".to_owned(),
+                    push_target_id: Some("apns-2".to_owned()),
+                    updated_at_ms: 500,
+                },
+                Box::new(|auth_gen| Ok(format!("sig:dev-1:notifier:{auth_gen}:false"))),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(repaired.auth_generation, 3);
+        assert!(!repaired.revoked);
+        assert_eq!(repaired.push_target_id.as_deref(), Some("apns-2"));
+
+        // 5. 空 device_id / 空 public_key_b64 必须被 InvalidInput 拒绝且零污染
+        assert!(matches!(
+            store.approve_or_repair_device_record(
+                PairedDeviceWrite {
+                    device_id: "   ".to_owned(),
+                    role: "client".to_owned(),
+                    public_key_b64: "pk".to_owned(),
+                    push_target_id: None,
+                    updated_at_ms: 600,
+                },
+                Box::new(|auth_gen| Ok(format!("sig:{auth_gen}"))),
+            ),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.revoke_paired_device_record("", 600, Box::new(|g| Ok(format!("sig:{g}")))),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+
+        // 6. 8 线程并发混合审批与撤销同一设备，验证事务内代际严格单调递增且签名绑对代次
+        let store = assert_cstr_008_concurrent_monotonicity(store);
+        store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    fn assert_cstr_008_concurrent_monotonicity(store: SqliteControlStore) -> SqliteControlStore {
+        let store = std::sync::Arc::new(store);
+        let mut handles = Vec::new();
+        for tid in 0..8_usize {
+            let st = std::sync::Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                for step in 0..6_i64 {
+                    let ts = 700 + i64::try_from(tid).unwrap_or(0) * 100 + step;
+                    if step % 3 == 2 {
+                        if let Ok(Some(rec)) = st.revoke_paired_device_record(
+                            "dev-concurrent",
+                            ts,
+                            Box::new(|next_gen| Ok(format!("conc:rev:{next_gen}"))),
+                        ) {
+                            assert_eq!(
+                                rec.record_signature.as_deref(),
+                                Some(format!("conc:rev:{}", rec.auth_generation).as_str())
+                            );
+                        }
+                    } else {
+                        let rec = st
+                            .approve_or_repair_device_record(
+                                PairedDeviceWrite {
+                                    device_id: "dev-concurrent".to_owned(),
+                                    role: "client".to_owned(),
+                                    public_key_b64: format!("pk-{tid}-{step}"),
+                                    push_target_id: None,
+                                    updated_at_ms: ts,
+                                },
+                                Box::new(|next_gen| Ok(format!("conc:app:{next_gen}"))),
+                            )
+                            .unwrap_or_else(|e| panic!("{e}"));
+                        assert_eq!(
+                            rec.record_signature.as_deref(),
+                            Some(format!("conc:app:{}", rec.auth_generation).as_str())
+                        );
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap_or_else(|_| panic!("worker panic"));
+        }
+        let conc_final = store
+            .list_paired_device_records()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into_iter()
+            .find(|r| r.device_id == "dev-concurrent")
+            .expect("concurrent record present");
+        assert!(conc_final.auth_generation >= 32);
+
+        std::sync::Arc::try_unwrap(store).expect("unwrap store")
     }
 }

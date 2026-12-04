@@ -61,16 +61,21 @@ pub struct AttachedClientConfig {
     pub daemon_exe: Option<PathBuf>,
     /// 冷启动自动拉起后等待 `LocalOwner` 握手就绪的总截止时长。
     pub attach_deadline: Duration,
+    /// 后台自动拉起无头守护时是否显式透传 `--allow-linux-keyfile-fallback`。
+    pub allow_linux_keyfile_fallback: bool,
 }
 
 impl AttachedClientConfig {
     /// 基于宿主目录创建默认附着配置（总窗口 5s）。
     #[must_use]
-    pub const fn for_paths(paths: HostPaths) -> Self {
+    pub fn for_paths(paths: HostPaths) -> Self {
+        let allow_linux_keyfile_fallback =
+            crate::keyvault_adapter::resolve_allow_linux_keyfile_fallback(&paths.data_dir, false);
         Self {
             paths,
             daemon_exe: None,
             attach_deadline: Duration::from_secs(5),
+            allow_linux_keyfile_fallback,
         }
     }
 }
@@ -723,7 +728,7 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
                     Ok(probe_lock) => {
                         drop(probe_lock);
                         let daemon_exe = resolve_daemon_executable(config.daemon_exe.as_deref())?;
-                        let args = vec![
+                        let mut args = vec![
                             OsString::from("daemon"),
                             OsString::from("start"),
                             OsString::from("--foreground"),
@@ -732,6 +737,9 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
                             OsString::from("--log-dir"),
                             config.paths.log_dir.as_os_str().to_os_string(),
                         ];
+                        if config.allow_linux_keyfile_fallback {
+                            args.push(OsString::from("--allow-linux-keyfile-fallback"));
+                        }
                         let _child = spawn_detached_daemon(&daemon_exe, &args)
                             .map_err(|err| format!("后台拉起 auri daemon 失败：{err}"))?;
                         spawned_daemon = true;

@@ -698,7 +698,10 @@ async fn subscribe_watch(
                 })
                 .await;
 
-            if matches!(topic, WatchTopic::HostStatus | WatchTopic::SessionsSummary) {
+            if matches!(
+                topic,
+                WatchTopic::HostStatus | WatchTopic::PairedDevices | WatchTopic::SessionsSummary
+            ) {
                 tokio::spawn(run_watch_subscription_task(
                     Arc::clone(app),
                     Arc::clone(grant),

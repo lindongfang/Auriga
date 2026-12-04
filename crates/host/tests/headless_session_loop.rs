@@ -95,6 +95,7 @@ fn start_test_host(
 ) -> HeadlessHost {
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
     let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env_overrides);
     cfg.harness_request_timeout = Duration::from_secs(10);
     HeadlessHost::start(cfg).expect("start HeadlessHost")
@@ -139,13 +140,17 @@ fn daem_001_cli_daemon_lifecycle_and_doctor() {
         serde_json::from_slice(&out_offline_doc.stdout).expect("offline doctor JSON");
     assert_eq!(off_doc["lockActive"], Value::Bool(false));
 
-    for unimpl_cmd in ["device", "remote"] {
-        let out_unimpl = Command::new(&auri)
-            .arg(unimpl_cmd)
-            .output()
-            .expect("unimpl");
-        assert_eq!(out_unimpl.status.code(), Some(2));
-    }
+    let out_remote_unimpl = Command::new(&auri)
+        .arg("remote")
+        .output()
+        .expect("unimpl remote");
+    assert_eq!(out_remote_unimpl.status.code(), Some(2));
+    // device 缺子命令同样返回参数用法错误（退出码 2）
+    let out_device_missing_sub = Command::new(&auri)
+        .arg("device")
+        .output()
+        .expect("device missing subcommand");
+    assert_eq!(out_device_missing_sub.status.code(), Some(2));
     let out_backup_missing_sub = Command::new(&auri)
         .arg("backup")
         .output()
@@ -1523,7 +1528,9 @@ async fn daem_007_real_codex_acp_e2e() {
         Some("info,auriga_host::harness_adapter=debug"),
     );
     let paths = HostPaths::from_data_dir(tmp.sub("data"), &log_dir).expect("paths");
-    let host = HeadlessHost::start(HeadlessHostConfig::for_paths(paths)).expect("start host");
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    let host = HeadlessHost::start(cfg).expect("start host");
 
     let (observation, cleanup) = observe_acp_and_shutdown(
         &host,
@@ -1656,6 +1663,7 @@ async fn acp_009_real_codex_subagent_tree() {
     );
     let paths = HostPaths::from_data_dir(tmp.sub("data"), &logs).expect("paths");
     let mut config = HeadlessHostConfig::for_paths(paths);
+    config.keyvault_prefer_hardware = false;
     config.harness_request_timeout = Duration::from_secs(75);
     let host = HeadlessHost::start(config).expect("start host");
     let (observation, cleanup) = observe_acp_and_shutdown(

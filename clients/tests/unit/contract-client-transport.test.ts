@@ -162,6 +162,8 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
             productVersion: "0.1.0",
             activeSessions: 0,
             remoteGatewayEnabled: false,
+            keyProtection: "os_protected_user_store",
+            trustTamperedCount: 0,
           },
         },
       },
@@ -188,6 +190,8 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
             productVersion: "0.1.0",
             activeSessions: 2,
             remoteGatewayEnabled: false,
+            keyProtection: "os_protected_user_store",
+            trustTamperedCount: 0,
           },
         },
       },
@@ -353,5 +357,121 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
     await expect(c3).rejects.toThrow(ContractCommandError);
     expect(t2.connectionState).toBe("disconnected");
     expect(t2.disconnectReason).toBe("socket eof");
+  });
+
+  it("PROT-015: 支持 device_list / device_approve / device_revoke 与 paired_devices Watch 强类型传输", async () => {
+    const mock = createMockChannel({
+      preAuthorizedWelcome: async () => createWelcome(),
+    });
+    const transport = new FrameSessionTransport(mock.channel);
+    await transport.handshake(createHello());
+
+    const listReq = transport.sendCommand("d-1", "device_list", {});
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "d-1",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "device_list",
+          data: {
+            devices: [
+              {
+                deviceId: "dev-1",
+                role: "client",
+                revoked: false,
+                authGeneration: 1,
+                publicKeyFingerprint: "aa".repeat(32),
+              },
+            ],
+            tamperedRecordCount: 0,
+          },
+        },
+      },
+    });
+    await expect(listReq).resolves.toMatchObject({
+      tamperedRecordCount: 0,
+      devices: [{ deviceId: "dev-1", role: "client" }],
+    });
+
+    const approveReq = transport.sendCommand("d-2", "device_approve", {
+      deviceId: "dev-2",
+      role: "notifier",
+      publicKeyB64: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAA",
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "d-2",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "device_approve",
+          data: {
+            deviceId: "dev-2",
+            role: "notifier",
+            revoked: false,
+            authGeneration: 1,
+          },
+        },
+      },
+    });
+    await expect(approveReq).resolves.toMatchObject({
+      deviceId: "dev-2",
+      role: "notifier",
+      authGeneration: 1,
+    });
+
+    const revokeReq = transport.sendCommand("d-3", "device_revoke", {
+      deviceId: "dev-2",
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "d-3",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "device_revoke",
+          data: {
+            deviceId: "dev-2",
+            revoked: true,
+            authGeneration: 2,
+          },
+        },
+      },
+    });
+    await expect(revokeReq).resolves.toMatchObject({
+      deviceId: "dev-2",
+      revoked: true,
+      authGeneration: 2,
+    });
+
+    const watchPayloads: Array<readonly string[]> = [];
+    const stopDevicesWatch = transport.subscribeWatch("paired_devices", (frame) => {
+      watchPayloads.push(frame.state.map((d) => `${d.deviceId}:${d.authGeneration}`));
+    });
+    const subFrame = mock.sentFrames.find(
+      (f) => f.type === "subscribe" && f.target.kind === "watch" && f.target.topic === "paired_devices",
+    );
+    expect(subFrame?.type).toBe("subscribe");
+    if (subFrame?.type === "subscribe") {
+      mock.emitFrame({
+        type: "watch_update",
+        subscriptionId: subFrame.subscriptionId,
+        revision: 1,
+        state: {
+          topic: "paired_devices",
+          snapshot: [
+            {
+              deviceId: "dev-1",
+              role: "client",
+              revoked: false,
+              authGeneration: 1,
+            },
+          ],
+        },
+      });
+    }
+    expect(watchPayloads).toEqual([["dev-1:1"]]);
+    stopDevicesWatch();
   });
 });

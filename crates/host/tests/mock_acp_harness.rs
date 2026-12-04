@@ -96,6 +96,7 @@ fn run_crash_worker() {
         );
         let paths = HostPaths::from_data_dir(&data_dir, data_dir.join("logs")).expect("paths");
         let mut cfg = HeadlessHostConfig::for_paths(paths);
+        cfg.keyvault_prefer_hardware = false;
         cfg.harness_registry = harness_reg;
         let host = HeadlessHost::start(cfg).expect("start crash-worker host");
 

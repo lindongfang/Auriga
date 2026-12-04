@@ -50,6 +50,21 @@ pub enum PlatformError {
         /// 拒绝原因。
         reason: &'static str,
     },
+    /// 系统密钥保管服务不可用且未授权安全降级。
+    KeyVaultUnavailable {
+        /// 脱敏不可用说明及修复引导。
+        reason: String,
+    },
+    /// 密钥文件权限、属主或符号链接校验未通过。
+    KeyVaultSecurityViolation {
+        /// 脱敏安全违规说明。
+        reason: String,
+    },
+    /// 密钥生成、加解密或签名操作失败（已脱敏，不含密钥材料）。
+    KeyVaultOperationFailed {
+        /// 脱敏操作失败说明。
+        reason: String,
+    },
     /// 底层系统或文件 I/O 错误。
     Io {
         /// 发生错误的操作描述。
@@ -91,6 +106,11 @@ impl fmt::Display for PlatformError {
             Self::EnvCaptureTimeout => write!(f, "采集登录环境快照超时"),
             Self::EnvCaptureFailed { reason } => write!(f, "采集登录环境快照失败：{reason}"),
             Self::PeerRejected { reason } => write!(f, "本机通道拒绝接入：{reason}"),
+            Self::KeyVaultUnavailable { reason } => write!(f, "密钥保管不可用：{reason}"),
+            Self::KeyVaultSecurityViolation { reason } => {
+                write!(f, "密钥文件安全策略拒绝：{reason}")
+            }
+            Self::KeyVaultOperationFailed { reason } => write!(f, "密钥保管操作失败：{reason}"),
             Self::Io { context, source } => write!(f, "{context}失败：{source}"),
         }
     }

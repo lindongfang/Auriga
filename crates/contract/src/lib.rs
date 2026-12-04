@@ -135,6 +135,23 @@ pub enum RemotePeerRole {
     Unknown,
 }
 
+/// 宿主或设备密钥的底层保管保护级别（安全枚举：未知值一律收口至 `Unknown`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum KeyProtectionLevel {
+    /// 硬件安全芯片不可导出保护（Windows CNG TPM / macOS Secure Enclave）。
+    HardwareNonExportable,
+    /// 操作系统用户态密钥保护（Windows DPAPI / macOS 登录钥匙串 / Linux Secret Service）。
+    OsProtectedUserStore,
+    /// 显式降级或测试隔离的严格 `0600` 本地密钥文件。
+    DegradedKeyFile,
+    /// 未知或缺失时的前向兼容兜底分支。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 impl RemotePeerRole {
     /// 返回该远程角色对应的契约权限范围（`Unknown` 返回 `None`，绝不可能映射到本机权限）。
     #[must_use]
@@ -322,8 +339,8 @@ pub struct WelcomeFrame {
     pub accepted_features: Vec<String>,
 }
 
-/// 远程连接随首帧提交的设备签名断言（原样交由宿主信任闸门核验）。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// 远程连接随首帧提交的设备签名断言（原样交由宿主信任闸门核验；`Debug` 强制脱敏）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAssertion {
@@ -331,6 +348,15 @@ pub struct DeviceAssertion {
     pub device_id: String,
     /// 设备私钥签发的 JWS 紧凑序列化断言（严禁写入日志或错误信息）。
     pub compact_jws: String,
+}
+
+impl fmt::Debug for DeviceAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceAssertion")
+            .field("device_id", &self.device_id)
+            .field("compact_jws", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// “宿主启动标识 + 单次运行内全局单调计数”不透明令牌的统一编码（`<前缀>_<16 位十六进制>_<16 位十六进制>`）。
@@ -972,6 +998,28 @@ pub struct HostBackupCreateParams {
     pub output_path: String,
 }
 
+/// `device_approve` 配对或重配对设备审批参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceApproveParams {
+    /// 目标设备标识。
+    pub device_id: String,
+    /// 授予的远程对端角色（`client` / `notifier`）。
+    pub role: RemotePeerRole,
+    /// 标准 Base64 编码的 P-256 SPKI DER 公钥。
+    pub public_key_b64: String,
+}
+
+/// `device_revoke` 撤销已配对设备参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceRevokeParams {
+    /// 待撤销的设备标识。
+    pub device_id: String,
+}
+
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1011,6 +1059,12 @@ pub enum CommandPayload {
     ExternalSessionPrompt(ExternalSessionPromptParams),
     /// 由宿主在线写线程生成 `control.db` 一致性备份封包。
     HostBackupCreate(HostBackupCreateParams),
+    /// 查询可信与已撤销设备列表及离线篡改告警计数。
+    DeviceList(EmptyCommandParams),
+    /// 批准新设备配对或重配对已有设备（推进代际并触发旧连接断连）。
+    DeviceApprove(DeviceApproveParams),
+    /// 撤销指定已配对设备并广播断连。
+    DeviceRevoke(DeviceRevokeParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1028,6 +1082,15 @@ pub struct HostStatusSnapshot {
     pub active_sessions: u32,
     /// 远程网关热插拔开启状态。
     pub remote_gateway_enabled: bool,
+    /// 节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_fingerprint: Option<String>,
+    /// 节点身份私钥保护级别（缺省为 `Unknown`）。
+    #[serde(default)]
+    pub key_protection: KeyProtectionLevel,
+    /// 启动加载信任账本时检出的离线篡改或损坏记录数（未清除前持续上报）。
+    #[serde(default)]
+    pub trust_tampered_count: u32,
 }
 
 /// 简单受理型指令统一确认载荷。
@@ -1054,6 +1117,18 @@ pub struct HostDoctorSummary {
     pub path_entries_count: u32,
     /// 操作系统密钥环/安全硬件是否可用。
     pub keyring_available: bool,
+    /// 节点身份私钥保护级别（缺省为 `Unknown`）。
+    #[serde(default)]
+    pub key_protection: KeyProtectionLevel,
+    /// 当前节点密钥是否处于降级文件保护状态。
+    #[serde(default)]
+    pub key_degraded: bool,
+    /// 节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_fingerprint: Option<String>,
+    /// 信任账本启动校验发现的篡改或无效签名记录计数。
+    #[serde(default)]
+    pub trust_tampered_count: u32,
 }
 
 /// `session_create` 成功响应载荷。
@@ -1264,6 +1339,31 @@ pub struct HostBackupCreatedResult {
     pub byte_len: u64,
 }
 
+/// `device_list` 查询已配对设备列表响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceListResult {
+    /// 已载入并完成验签（或运行期已批准）的设备摘要列表。
+    pub devices: Vec<PairedDeviceSummary>,
+    /// 启动加载信任账本时检出的篡改或无效签名记录计数。
+    pub tampered_record_count: u32,
+}
+
+/// `device_revoke` 设备撤销操作响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceRevokeResult {
+    /// 目标设备标识。
+    pub device_id: String,
+    /// 本次调用是否实际撤销了一台此前未撤销的设备。
+    pub revoked: bool,
+    /// 撤销生效后的新认证代际（仅当 `revoked == true` 时提供）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_generation: Option<u64>,
+}
+
 /// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1303,6 +1403,12 @@ pub enum CommandResponse {
     ExternalSessionPrompt(ExternalSessionPromptResult),
     /// `host_backup_create` 宿主一致性备份创建响应。
     HostBackupCreate(HostBackupCreatedResult),
+    /// `device_list` 设备列表查询响应。
+    DeviceList(DeviceListResult),
+    /// `device_approve` 设备配对/重配对审批响应。
+    DeviceApprove(PairedDeviceSummary),
+    /// `device_revoke` 设备撤销响应。
+    DeviceRevoke(DeviceRevokeResult),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -1363,7 +1469,7 @@ pub enum SubscriptionTarget {
     },
 }
 
-/// 已配对设备摘要条目（用于 `WatchTopic::PairedDevices`）。
+/// 已配对设备摘要条目（用于 `WatchTopic::PairedDevices` 与 `device_list` / `device_approve` 响应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -1376,6 +1482,9 @@ pub struct PairedDeviceSummary {
     pub revoked: bool,
     /// 当前认证代际。
     pub auth_generation: u64,
+    /// 设备 SPKI 公钥 64 位小写十六进制 SHA-256 指纹（可选，向后兼容旧版样本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key_fingerprint: Option<String>,
 }
 
 /// 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
@@ -1779,6 +1888,9 @@ mod tests {
             product_version: PRODUCT_VERSION.to_owned(),
             active_sessions: 2,
             remote_gateway_enabled: false,
+            identity_fingerprint: None,
+            key_protection: KeyProtectionLevel::Unknown,
+            trust_tampered_count: 0,
         };
         let server_frames = vec![
             ServerFrame::Welcome {
@@ -1868,6 +1980,9 @@ mod tests {
             product_version: PRODUCT_VERSION.to_owned(),
             active_sessions: 2,
             remote_gateway_enabled: false,
+            identity_fingerprint: None,
+            key_protection: KeyProtectionLevel::Unknown,
+            trust_tampered_count: 0,
         };
         let watch_frames = vec![
             ServerFrame::WatchUpdate {
@@ -1883,6 +1998,7 @@ mod tests {
                     role: RemotePeerRole::Client,
                     revoked: false,
                     auth_generation: 1,
+                    public_key_fingerprint: None,
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -1968,6 +2084,9 @@ mod tests {
                 product_version: "0.1.0".to_owned(),
                 active_sessions: 0,
                 remote_gateway_enabled: false,
+                identity_fingerprint: None,
+                key_protection: KeyProtectionLevel::Unknown,
+                trust_tampered_count: 0,
             }),
             CommandResponse::HostShutdown(EmptyCommandAck { accepted: true }),
             CommandResponse::HostDoctor(HostDoctorSummary {
@@ -1976,6 +2095,10 @@ mod tests {
                 data_dir_ok: true,
                 path_entries_count: 5,
                 keyring_available: false,
+                key_protection: KeyProtectionLevel::Unknown,
+                key_degraded: false,
+                identity_fingerprint: None,
+                trust_tampered_count: 0,
             }),
             CommandResponse::SessionCreate(SessionCreatedResult {
                 session_id: "s1".to_owned(),
@@ -2669,6 +2792,138 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn prot_014_device_trust_contracts_roundtrip_compat_and_redaction() {
+        assert_prot_014_roundtrip();
+        assert_prot_014_compat_and_redaction();
+    }
+
+    fn assert_prot_014_roundtrip() {
+        let commands = vec![
+            CommandPayload::DeviceList(EmptyCommandParams {}),
+            CommandPayload::DeviceApprove(DeviceApproveParams {
+                device_id: "dev-phone-1".to_owned(),
+                role: RemotePeerRole::Client,
+                public_key_b64: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAA".to_owned(),
+            }),
+            CommandPayload::DeviceRevoke(DeviceRevokeParams {
+                device_id: "dev-phone-1".to_owned(),
+            }),
+        ];
+        for cmd in &commands {
+            let encoded = serde_json::to_string(cmd).unwrap_or_else(|e| panic!("{e}"));
+            let decoded: CommandPayload =
+                serde_json::from_str(&encoded).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(&decoded, cmd);
+        }
+        let approve_val = serde_json::to_value(&commands[1]).unwrap_or_default();
+        assert_eq!(approve_val["action"], "device_approve");
+        assert_eq!(approve_val["payload"]["deviceId"], "dev-phone-1");
+        assert_eq!(approve_val["payload"]["role"], "client");
+        assert!(approve_val["payload"]["publicKeyB64"].is_string());
+
+        let responses = vec![
+            CommandResponse::DeviceList(DeviceListResult {
+                devices: vec![PairedDeviceSummary {
+                    device_id: "dev-phone-1".to_owned(),
+                    role: RemotePeerRole::Client,
+                    revoked: false,
+                    auth_generation: 1,
+                    public_key_fingerprint: Some("ab".repeat(32)),
+                }],
+                tampered_record_count: 2,
+            }),
+            CommandResponse::DeviceApprove(PairedDeviceSummary {
+                device_id: "dev-phone-1".to_owned(),
+                role: RemotePeerRole::Client,
+                revoked: false,
+                auth_generation: 2,
+                public_key_fingerprint: Some("cd".repeat(32)),
+            }),
+            CommandResponse::DeviceRevoke(DeviceRevokeResult {
+                device_id: "dev-phone-1".to_owned(),
+                revoked: true,
+                auth_generation: Some(3),
+            }),
+        ];
+        for resp in &responses {
+            let outcome = CommandOutcome::Ok {
+                response: resp.clone(),
+            };
+            let encoded = serde_json::to_string(&outcome).unwrap_or_else(|e| panic!("{e}"));
+            let decoded: CommandOutcome =
+                serde_json::from_str(&encoded).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, outcome);
+        }
+    }
+
+    fn assert_prot_014_compat_and_redaction() {
+        // 2. 缺失新字段的旧版 v1 HostStatusSnapshot / HostDoctorSummary / PairedDeviceSummary 兼容反序列化。
+        let legacy_status: HostStatusSnapshot = serde_json::from_str(
+            r#"{"nodeId":"n1","protocolVersion":1,"productVersion":"0.1.0","activeSessions":0,"remoteGatewayEnabled":false}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_status.identity_fingerprint, None);
+        assert_eq!(legacy_status.key_protection, KeyProtectionLevel::Unknown);
+        assert_eq!(legacy_status.trust_tampered_count, 0);
+
+        let legacy_doctor: HostDoctorSummary = serde_json::from_str(
+            r#"{"os":"linux","arch":"x86_64","dataDirOk":true,"pathEntriesCount":4,"keyringAvailable":false}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_doctor.key_protection, KeyProtectionLevel::Unknown);
+        assert!(!legacy_doctor.key_degraded);
+        assert_eq!(legacy_doctor.identity_fingerprint, None);
+        assert_eq!(legacy_doctor.trust_tampered_count, 0);
+
+        let future_protection_status: HostStatusSnapshot = serde_json::from_str(
+            r#"{"nodeId":"n1","protocolVersion":1,"productVersion":"0.1.0","activeSessions":0,"remoteGatewayEnabled":false,"keyProtection":"future_enclave_v9","trustTamperedCount":1}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            future_protection_status.key_protection,
+            KeyProtectionLevel::Unknown
+        );
+        assert_eq!(future_protection_status.trust_tampered_count, 1);
+
+        // 3. 非法指令与未知枚举安全校验。
+        assert!(
+            serde_json::from_str::<CommandPayload>(r#"{"action":"device_unknown","payload":{}}"#)
+                .is_err()
+        );
+        let unknown_role_cmd: CommandPayload = serde_json::from_str(
+            r#"{"action":"device_approve","payload":{"deviceId":"d1","role":"unknown_role","publicKeyB64":"AAAA"}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            unknown_role_cmd,
+            CommandPayload::DeviceApprove(DeviceApproveParams {
+                role: RemotePeerRole::Unknown,
+                ..
+            })
+        ));
+
+        // 4. DeviceAssertion Debug 强制脱敏。
+        let assertion = DeviceAssertion {
+            device_id: "dev-1".to_owned(),
+            compact_jws: "eyJhbGciOiJFUzI1NiJ9.SECRET_JWS_TOKEN.sig".to_owned(),
+        };
+        let dbg = format!("{assertion:?}");
+        assert!(dbg.contains("dev-1"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("SECRET_JWS_TOKEN"));
+
+        // 5. 核查 crates/contract/Cargo.toml 保持零新增外部运行时依赖。
+        let cargo_toml =
+            std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .unwrap_or_default();
+        assert!(cargo_toml.contains("serde.workspace = true"));
+        assert!(cargo_toml.contains("serde_json.workspace = true"));
+        assert!(!cargo_toml.contains("p256"));
+        assert!(!cargo_toml.contains("tokio"));
+        assert!(!cargo_toml.contains("rusqlite"));
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -2743,6 +2998,7 @@ mod ts_bindings {
         push_decl::<AccessScope>(cfg, out);
         push_decl::<ClientKind>(cfg, out);
         push_decl::<RemotePeerRole>(cfg, out);
+        push_decl::<KeyProtectionLevel>(cfg, out);
         push_decl::<DeltaMergeMode>(cfg, out);
         push_decl::<AttentionUrgency>(cfg, out);
         push_decl::<ContractErrorCategory>(cfg, out);
@@ -2785,10 +3041,14 @@ mod ts_bindings {
         push_decl::<ExternalSessionPreviewParams>(cfg, out);
         push_decl::<ExternalSessionPromptParams>(cfg, out);
         push_decl::<HostBackupCreateParams>(cfg, out);
+        push_decl::<DeviceApproveParams>(cfg, out);
+        push_decl::<DeviceRevokeParams>(cfg, out);
         push_decl::<CommandPayload>(cfg, out);
         push_decl::<HostStatusSnapshot>(cfg, out);
         push_decl::<EmptyCommandAck>(cfg, out);
         push_decl::<HostDoctorSummary>(cfg, out);
+        push_decl::<DeviceListResult>(cfg, out);
+        push_decl::<DeviceRevokeResult>(cfg, out);
         push_decl::<SessionCreatedResult>(cfg, out);
         push_decl::<SessionPromptAcceptedResult>(cfg, out);
         push_decl::<ApprovalDecidedResult>(cfg, out);

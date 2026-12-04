@@ -107,6 +107,9 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       dataDirOk: true,
       pathEntriesCount: 9,
       keyringAvailable: true,
+      keyProtection: "os_protected_user_store",
+      keyDegraded: false,
+      trustTamperedCount: 0,
     };
     expect(validateDoctorRedaction(cleanDoc)).toEqual([]);
     expect(formatDoctorReportText(cleanDoc)).toContain("PATH Entries: 9");

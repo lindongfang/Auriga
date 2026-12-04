@@ -80,6 +80,8 @@ jobs:
       - name: 全特性 Rust Clippy 门禁
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Rust 全特性单元测试与文档测试
+        env:
+          AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
             xvfb-run -a cargo test --workspace --all-targets --all-features --locked
@@ -89,6 +91,8 @@ jobs:
           cargo test --workspace --doc --locked
       - name: Ubuntu xvfb-run 桌面壳冷启动与附着探针
         if: matrix.os == 'ubuntu-latest'
+        env:
+          AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: "1"
         run: |
           cargo build -p auriga-host --features desktop-shell --bin auri-desktop --bin auri --locked
           mkdir -p "$RUNNER_TEMP/auri-smoke/data" "$RUNNER_TEMP/auri-smoke/logs"
@@ -107,16 +111,22 @@ jobs:
             --test mock_acp_harness --test headless_session_loop \
             --test m2_subagent_pi_e2e --test m2_lifecycle_external_backup
       - name: Release 启动与资源基线（DAEM-006）
+        env:
+          AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: |
           cargo test --release -p auriga-host --locked --test headless_session_loop \
             -- --ignored --exact daem_006_release_performance_and_resource_baseline --test-threads=1 --nocapture
       - name: Release 冷快照首屏（SESS-013）
         if: ${{ !cancelled() && steps.release-build.outcome == 'success' }}
+        env:
+          AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: |
           cargo test --release -p auriga-host --locked --test m2_subagent_pi_e2e \
             -- --ignored --exact sess_013_cold_snapshot_first_screen_under_200ms --test-threads=1 --nocapture
       - name: Release 会话内存与卸载（DAEM-012）
         if: ${{ !cancelled() && steps.release-build.outcome == 'success' }}
+        env:
+          AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: |
           cargo test --release -p auriga-host --locked --test m2_lifecycle_external_backup \
             -- --ignored --exact m2_3_baseline_memory_and_idle_reclaim --test-threads=1 --nocapture

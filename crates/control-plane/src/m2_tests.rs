@@ -284,6 +284,24 @@ impl ControlStore for FaultyControlStore {
         self.inner.list_paired_device_records()
     }
 
+    fn approve_or_repair_device_record(
+        &self,
+        write: crate::ports::control_store::PairedDeviceWrite,
+        sign_fn: crate::ports::control_store::TrustRecordSignFn,
+    ) -> Result<PairedDeviceRecord, ControlStoreError> {
+        self.inner.approve_or_repair_device_record(write, sign_fn)
+    }
+
+    fn revoke_paired_device_record(
+        &self,
+        device_id: &str,
+        updated_at_ms: i64,
+        sign_fn: crate::ports::control_store::TrustRecordSignFn,
+    ) -> Result<Option<PairedDeviceRecord>, ControlStoreError> {
+        self.inner
+            .revoke_paired_device_record(device_id, updated_at_ms, sign_fn)
+    }
+
     fn backup_online_to_path(
         &self,
         dest_sqlite_path: &Path,

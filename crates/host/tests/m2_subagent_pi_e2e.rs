@@ -51,6 +51,7 @@ fn start_e2e_host(
 ) -> HeadlessHost {
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
     let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = registry;
     cfg.harness_request_timeout = Duration::from_secs(15);
     cfg.bind_local_ipc = false;

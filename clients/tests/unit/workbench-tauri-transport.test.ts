@@ -140,6 +140,8 @@ describe("DESK-007 前端 TauriFrameTransport 预握手复用与原始字节附�
             productVersion: "0.1.0",
             activeSessions: 1,
             remoteGatewayEnabled: false,
+            keyProtection: "os_protected_user_store",
+            trustTamperedCount: 0,
           },
         },
       },
@@ -173,6 +175,8 @@ describe("DESK-007 前端 TauriFrameTransport 预握手复用与原始字节附�
               productVersion: "0.1.0",
               activeSessions: 0,
               remoteGatewayEnabled: false,
+              keyProtection: "os_protected_user_store",
+              trustTamperedCount: 0,
             },
           },
         });

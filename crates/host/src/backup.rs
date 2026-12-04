@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{ContractErrorCategory, HostBackupCreatedResult};
 use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
+use auriga_platform::keyvault::{KeyVaultPolicy, load_node_key_if_exists, rotate_node_key};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::random::generate_host_boot_id;
 use rusqlite::{Connection, OpenFlags};
@@ -25,6 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, ControlStoreInitError, SqliteControlStore,
 };
+use crate::keyvault_adapter::{build_keyvault_policy, resolve_allow_linux_keyfile_fallback};
 use crate::logging::redact_sensitive_text;
 
 /// 备份封包固定 10 字节魔数头：`AURIGABK\x00\x01`。
@@ -335,17 +337,19 @@ fn validate_backup_output_path(data_dir: &Path, output_path: &Path) -> Result<()
     {
         return Err("备份输出路径不能覆盖运行期 control.db".to_owned());
     }
-    let canon_blobs =
-        std::fs::canonicalize(data_dir.join("blobs")).unwrap_or_else(|_| canon_data.join("blobs"));
     let canon_out_full = output_path.file_name().map_or_else(
         || canon_out_parent.clone(),
         |name| canon_out_parent.join(name),
     );
-    if canon_out_full == canon_blobs
-        || canon_out_full.starts_with(&canon_blobs)
-        || output_path.starts_with(data_dir.join("blobs"))
-    {
-        return Err("禁止将备份写入 blobs 存储目录".to_owned());
+    for protected_dir in ["blobs", "keys"] {
+        let canon_dir = std::fs::canonicalize(data_dir.join(protected_dir))
+            .unwrap_or_else(|_| canon_data.join(protected_dir));
+        if canon_out_full == canon_dir
+            || canon_out_full.starts_with(&canon_dir)
+            || output_path.starts_with(data_dir.join(protected_dir))
+        {
+            return Err(format!("禁止将备份写入 {protected_dir} 存储目录"));
+        }
     }
     Ok(())
 }
@@ -456,17 +460,31 @@ pub fn create_online_backup(
         .backup_online_to_path(&exported_sqlite)
         .map_err(|err| ContractErrorCategory::from(&err))?;
 
-    let (node_id, identity_fingerprint) =
-        if meta.node_id.trim().is_empty() || meta.identity_fingerprint.trim().is_empty() {
+    let (node_id, identity_fingerprint) = if meta.node_id.trim().is_empty()
+        || meta.identity_fingerprint.trim().is_empty()
+    {
+        let allow_fallback = resolve_allow_linux_keyfile_fallback(data_dir, false);
+        let policy = build_keyvault_policy(data_dir, true, allow_fallback, None);
+        if let Ok(Some(signing_key)) = load_node_key_if_exists(&policy) {
+            let id_rec = control_store
+                .get_or_init_node_identity(
+                    &signing_key.metadata().derived_node_id,
+                    &signing_key.metadata().fingerprint_sha256,
+                    current_unix_ms(),
+                )
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+            (id_rec.node_id, id_rec.identity_fingerprint)
+        } else {
             let anchor = load_or_init_node_anchor(data_dir)
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
             let id_rec = control_store
                 .get_or_init_node_identity("auriga-local", &anchor.fingerprint, current_unix_ms())
                 .map_err(|err| ContractErrorCategory::from(&err))?;
             (id_rec.node_id, id_rec.identity_fingerprint)
-        } else {
-            (meta.node_id, meta.identity_fingerprint)
-        };
+        }
+    } else {
+        (meta.node_id, meta.identity_fingerprint)
+    };
 
     let manifest = BackupManifest {
         format_version: BACKUP_FORMAT_VERSION,
@@ -511,9 +529,19 @@ pub fn create_offline_backup(
     let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
         .map_err(|err| redact_error(&format!("打开离线控制面数据库失败：{err}")))?;
 
-    let anchor_fp = read_node_anchor_if_exists(data_dir)?
-        .map(|a| a.fingerprint)
-        .unwrap_or_default();
+    let allow_fallback = resolve_allow_linux_keyfile_fallback(data_dir, false);
+    let policy = build_keyvault_policy(data_dir, true, allow_fallback, None);
+    let (key_node_id, key_fp) = if let Ok(Some(signing_key)) = load_node_key_if_exists(&policy) {
+        (
+            signing_key.metadata().derived_node_id.clone(),
+            signing_key.metadata().fingerprint_sha256.clone(),
+        )
+    } else {
+        let fp = read_node_anchor_if_exists(data_dir)?
+            .map(|a| a.fingerprint)
+            .unwrap_or_default();
+        ("auriga-offline".to_owned(), fp)
+    };
 
     let work = TempWorkspaceGuard::create(None, "offline")?;
     let exported_sqlite = work.path().join("control_export.sqlite");
@@ -525,12 +553,12 @@ pub fn create_offline_backup(
         .map_err(|err| redact_error(&format!("关闭控制面数据库失败：{err}")))?;
 
     let node_id = if meta.node_id.trim().is_empty() {
-        "auriga-offline".to_owned()
+        key_node_id
     } else {
         meta.node_id
     };
     let identity_fingerprint = if meta.identity_fingerprint.trim().is_empty() {
-        anchor_fp
+        key_fp
     } else {
         meta.identity_fingerprint
     };
@@ -689,21 +717,44 @@ pub fn verify_backup(input_path: &Path) -> Result<VerifiedBackup, String> {
     })
 }
 
-/// 在真实终端上下文下执行交互式备份恢复。
+/// 在真实终端上下文下执行交互式备份恢复（按默认策略启用真实平台密钥保管校验）。
 ///
 /// # Errors
 ///
-/// 非交互终端、输入确认词不匹配 `"RESTORE"`、宿主占用锁或恢复校验失败时返回脱敏错误。
+/// 非交互终端、输入确认词不匹配 `"RESTORE"`、宿主占用锁、密钥保管策略拒绝或恢复校验失败时返回脱敏错误。
 pub fn restore_backup(
     data_dir: &Path,
     input_path: &Path,
     is_terminal: bool,
 ) -> Result<RestoreOutcome, String> {
+    let allow_fallback = resolve_allow_linux_keyfile_fallback(data_dir, false);
+    let policy = build_keyvault_policy(data_dir, true, allow_fallback, None);
+    restore_backup_with_policy(data_dir, input_path, is_terminal, &policy)
+}
+
+/// 使用显式 [`KeyVaultPolicy`] 在真实终端上下文下执行交互式备份恢复。
+///
+/// # Errors
+///
+/// 非交互终端、输入确认词不匹配 `"RESTORE"`、宿主占用锁、密钥保管策略拒绝或恢复校验失败时返回脱敏错误。
+pub fn restore_backup_with_policy(
+    data_dir: &Path,
+    input_path: &Path,
+    is_terminal: bool,
+    keyvault_policy: &KeyVaultPolicy,
+) -> Result<RestoreOutcome, String> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
-    restore_backup_with_terminal(data_dir, input_path, is_terminal, &mut reader, &mut writer)
+    restore_backup_with_policy_and_terminal(
+        data_dir,
+        input_path,
+        is_terminal,
+        keyvault_policy,
+        &mut reader,
+        &mut writer,
+    )
 }
 
 fn prompt_restore_confirmation(
@@ -756,10 +807,9 @@ fn prompt_restore_confirmation(
 fn install_restored_control_db(
     data_dir: &Path,
     clean_export_db: &Path,
-    new_anchor_to_install: Option<&NodeKeyAnchorFile>,
     now_ms: i64,
 ) -> Result<Option<PathBuf>, String> {
-    // 1. 先在目标挂载点就位并刷盘临时恢复库，确保磁盘空间充足后再触碰原有 control.db 与锚点。
+    // 1. 先在目标挂载点就位并刷盘临时恢复库，确保磁盘空间充足后再触碰原有 control.db。
     let tmp_install = data_dir.join(format!("control.db.restore-tmp-{now_ms}"));
     {
         let mut src = File::open(clean_export_db)
@@ -792,25 +842,133 @@ fn install_restored_control_db(
         }
     }
 
-    if let Some(new_anchor) = new_anchor_to_install {
-        let encoded = serde_json::to_vec_pretty(new_anchor)
-            .map_err(|err| redact_error(&format!("序列化新节点锚点失败：{err}")))?;
-        write_restricted_file(&data_dir.join(NODE_ANCHOR_FILE), &encoded)?;
-    }
-
     replace_file_atomically(&tmp_install, &target_ctrl_db)?;
     Ok(pre_restore_backup_path)
 }
 
-/// 可注入模拟交互终端流（供单元测试及端到端 `DAEM-011`）的隔离恢复入口。
+/// 可注入模拟交互终端流（默认禁用硬件密钥污染，供单元测试与隔离校验）的恢复入口。
 ///
 /// # Errors
 ///
-/// 当非交互终端调用、输入封包不存在、目录被运行中宿主锁定、确认口令不匹配、封包校验/迁移失败或原子落盘异常时返回脱敏错误，且原库与锚点保持零改写。
+/// 当非交互终端调用、输入封包不存在、目录被运行中宿主锁定、确认口令不匹配或校验异常时返回脱敏错误。
 pub fn restore_backup_with_terminal(
     data_dir: &Path,
     input_path: &Path,
     is_terminal: bool,
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+) -> Result<RestoreOutcome, String> {
+    let allow_fallback = resolve_allow_linux_keyfile_fallback(data_dir, false);
+    let policy = build_keyvault_policy(data_dir, false, allow_fallback, None);
+    restore_backup_with_policy_and_terminal(
+        data_dir,
+        input_path,
+        is_terminal,
+        &policy,
+        reader,
+        writer,
+    )
+}
+
+struct StagedRestoreIdentity {
+    existing_key: Option<auriga_platform::keyvault::PlatformSigningKey>,
+    existing_anchor: Option<NodeAnchorInfo>,
+    mode: RestoreIdentityMode,
+}
+
+fn detect_restore_identity_mode(
+    data_dir: &Path,
+    keyvault_policy: &KeyVaultPolicy,
+    manifest: &BackupManifest,
+) -> Result<StagedRestoreIdentity, String> {
+    let existing_key = load_node_key_if_exists(keyvault_policy)
+        .map_err(|err| redact_error(&format!("检查本机节点密钥保管失败：{err}")))?;
+    let existing_anchor = if existing_key.is_none() {
+        read_node_anchor_if_exists(data_dir)?
+    } else {
+        None
+    };
+
+    let is_same_machine = if let Some(ref key) = existing_key {
+        !manifest.identity_fingerprint.trim().is_empty()
+            && key.metadata().fingerprint_sha256 == manifest.identity_fingerprint
+    } else {
+        existing_anchor.as_ref().is_some_and(|anchor| {
+            !manifest.identity_fingerprint.trim().is_empty()
+                && anchor.fingerprint == manifest.identity_fingerprint
+        })
+    };
+    let mode = if is_same_machine {
+        RestoreIdentityMode::SameMachinePreserved
+    } else {
+        RestoreIdentityMode::CrossMachineRotated
+    };
+    Ok(StagedRestoreIdentity {
+        existing_key,
+        existing_anchor,
+        mode,
+    })
+}
+
+fn apply_restore_identity(
+    staged_store: &SqliteControlStore,
+    keyvault_policy: &KeyVaultPolicy,
+    manifest: &BackupManifest,
+    detected: &StagedRestoreIdentity,
+    now_ms: i64,
+) -> Result<(String, String), String> {
+    let is_same_machine = detected.mode == RestoreIdentityMode::SameMachinePreserved;
+    if let Some(key) = detected.existing_key.as_ref().filter(|_| is_same_machine) {
+        let node_id = if manifest.node_id.trim().is_empty() {
+            key.metadata().derived_node_id.clone()
+        } else {
+            manifest.node_id.clone()
+        };
+        let id_rec = staged_store
+            .get_or_init_node_identity(&node_id, &key.metadata().fingerprint_sha256, now_ms)
+            .map_err(|err| redact_error(&format!("校验隔离恢复身份失败：{err}")))?;
+        Ok((id_rec.node_id, id_rec.identity_fingerprint))
+    } else if let Some(anchor) = detected
+        .existing_anchor
+        .as_ref()
+        .filter(|_| is_same_machine)
+    {
+        let node_id = if manifest.node_id.trim().is_empty() {
+            "auriga-local".to_owned()
+        } else {
+            manifest.node_id.clone()
+        };
+        let id_rec = staged_store
+            .get_or_init_node_identity(&node_id, &anchor.fingerprint, now_ms)
+            .map_err(|err| redact_error(&format!("校验隔离恢复身份失败：{err}")))?;
+        Ok((id_rec.node_id, id_rec.identity_fingerprint))
+    } else {
+        let rotated_key = rotate_node_key(keyvault_policy)
+            .map_err(|err| redact_error(&format!("跨机恢复轮转平台节点密钥失败：{err}")))?;
+        let new_node_id = rotated_key.metadata().derived_node_id.clone();
+        let new_fp = rotated_key.metadata().fingerprint_sha256.clone();
+        let rotated = staged_store
+            .rotate_node_identity_and_clear_paired_devices(&new_node_id, &new_fp, now_ms)
+            .map_err(|err| {
+                redact_error(&format!("跨机恢复旋转节点身份并清空配对设备失败：{err}"))
+            })?;
+        Ok((rotated.node_id, rotated.identity_fingerprint))
+    }
+}
+
+/// 可同时注入 [`KeyVaultPolicy`] 与模拟交互终端流的备份恢复主入口。
+///
+/// - 同机持有与备份 Manifest 一致的真实节点 P-256 密钥时保留原 `nodeId` 与 `paired_devices`；
+/// - 跨机或本地不存在匹配密钥时，通过 `rotate_node_key` 原子轮转生成全新 P-256 密钥与确定性 `nodeId`，并在事务中彻底清空原 `paired_devices`。
+///
+/// # Errors
+///
+/// 当非交互终端调用、输入封包不存在、目录被运行中宿主锁定、密钥保管策略拒绝、确认口令不匹配或封包校验/迁移失败时返回脱敏错误，且原库与原密钥保持零改写。
+pub fn restore_backup_with_policy_and_terminal(
+    data_dir: &Path,
+    input_path: &Path,
+    is_terminal: bool,
+    keyvault_policy: &KeyVaultPolicy,
     reader: &mut dyn BufRead,
     writer: &mut dyn Write,
 ) -> Result<RestoreOutcome, String> {
@@ -833,7 +991,6 @@ pub fn restore_backup_with_terminal(
                 .to_owned()
         })?;
 
-    // 先在隔离区解包校验并确定同机/跨机身份模式，向终端回显真实摘要后才要求键入 RESTORE。
     let work = TempWorkspaceGuard::create(None, "restore")?;
     let staged_raw_db = work.path().join("staged_control.db");
     let (manifest, _) = read_and_unpack_to_staging(input_path, &staged_raw_db)?;
@@ -847,56 +1004,33 @@ pub fn restore_backup_with_terminal(
     )
     .map_err(|err| map_init_error("在隔离工作区打开并迁移备份库失败", &err))?;
 
-    let existing_anchor = read_node_anchor_if_exists(data_dir)?;
-    let is_same_machine = existing_anchor.as_ref().is_some_and(|anchor| {
-        !manifest.identity_fingerprint.trim().is_empty()
-            && anchor.fingerprint == manifest.identity_fingerprint
-    });
-    let mode = if is_same_machine {
-        RestoreIdentityMode::SameMachinePreserved
-    } else {
-        RestoreIdentityMode::CrossMachineRotated
+    let detected = match detect_restore_identity_mode(data_dir, keyvault_policy, &manifest) {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = staged_store.shutdown();
+            return Err(err);
+        }
     };
 
-    if let Err(err) = prompt_restore_confirmation(&manifest, mode, reader, writer) {
+    if let Err(err) = prompt_restore_confirmation(&manifest, detected.mode, reader, writer) {
         let _ = staged_store.shutdown();
         return Err(err);
     }
 
     let now_ms = current_unix_ms();
-    let (effective_node_id, effective_fingerprint, new_anchor_to_install) =
-        if let Some(anchor) = existing_anchor.filter(|_| is_same_machine) {
-            let node_id = if manifest.node_id.trim().is_empty() {
-                "auriga-local".to_owned()
-            } else {
-                manifest.node_id.clone()
-            };
-            let id_rec = staged_store
-                .get_or_init_node_identity(&node_id, &anchor.fingerprint, now_ms)
-                .map_err(|err| redact_error(&format!("校验隔离恢复身份失败：{err}")))?;
-            (id_rec.node_id, id_rec.identity_fingerprint, None)
-        } else {
-            let suffix = generate_host_boot_id()
-                .map_err(|err| redact_error(&format!("生成新节点随机标识失败：{err}")))?;
-            let new_node_id = format!("node-{suffix:016x}");
-            let (seed, seed_hex) = generate_256bit_seed_hex()?;
-            let new_fp = sha256_hex(&seed);
-            let new_anchor = NodeKeyAnchorFile {
-                format_version: 1,
-                key_seed_hex: seed_hex,
-                fingerprint: new_fp.clone(),
-            };
-            let rotated = staged_store
-                .rotate_node_identity_and_clear_paired_devices(&new_node_id, &new_fp, now_ms)
-                .map_err(|err| {
-                    redact_error(&format!("跨机恢复旋转节点身份并清空配对设备失败：{err}"))
-                })?;
-            (
-                rotated.node_id,
-                rotated.identity_fingerprint,
-                Some(new_anchor),
-            )
-        };
+    let (effective_node_id, effective_fingerprint) = match apply_restore_identity(
+        &staged_store,
+        keyvault_policy,
+        &manifest,
+        &detected,
+        now_ms,
+    ) {
+        Ok(ids) => ids,
+        Err(err) => {
+            let _ = staged_store.shutdown();
+            return Err(err);
+        }
+    };
 
     let paired_devices_count = staged_store
         .list_paired_device_records()
@@ -911,15 +1045,10 @@ pub fn restore_backup_with_terminal(
         .shutdown()
         .map_err(|err| redact_error(&format!("关闭隔离恢复写线程失败：{err}")))?;
 
-    let pre_restore_backup_path = install_restored_control_db(
-        data_dir,
-        &clean_export_db,
-        new_anchor_to_install.as_ref(),
-        now_ms,
-    )?;
+    let pre_restore_backup_path = install_restored_control_db(data_dir, &clean_export_db, now_ms)?;
 
     Ok(RestoreOutcome {
-        mode,
+        mode: detected.mode,
         node_id: effective_node_id,
         identity_fingerprint: effective_fingerprint,
         paired_devices_count,
@@ -959,19 +1088,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn backup_pack_verify_tamper_oom_guard_and_same_vs_cross_machine_restore() {
-        let dir = TestDir::new("all");
-        let data_dir = dir.0.join("data");
-        std::fs::create_dir_all(&data_dir).unwrap_or_else(|e| panic!("{e}"));
+    fn prepare_backup_test_fixture(
+        root: &Path,
+        data_dir: &Path,
+        policy: &KeyVaultPolicy,
+    ) -> (String, String, PathBuf, PathBuf) {
+        let node_key = auriga_platform::keyvault::load_or_init_node_key(policy)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let orig_node_id = node_key.metadata().derived_node_id.clone();
+        let orig_fp = node_key.metadata().fingerprint_sha256.clone();
 
-        // 1. 初始化锚点、control.db、paired_devices、外部无关 transcript.db 标记文件：
-        let anchor = load_or_init_node_anchor(&data_dir).unwrap_or_else(|e| panic!("{e}"));
         let db_path = data_dir.join("control.db");
         let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));
         store
-            .get_or_init_node_identity("node-orig", &anchor.fingerprint, 100)
+            .get_or_init_node_identity(&orig_node_id, &orig_fp, 100)
             .unwrap_or_else(|e| panic!("{e}"));
         store
             .register_workspace(WorkspaceRecord {
@@ -1008,46 +1139,81 @@ mod tests {
         let transcript_marker = data_dir.join("transcript.db");
         std::fs::write(&transcript_marker, b"KEEP-TRANSCRIPT").unwrap_or_else(|e| panic!("{e}"));
 
-        // 在线自覆写保护 & 在线热备：
         assert!(matches!(
-            create_online_backup(&data_dir, &store, &db_path),
+            create_online_backup(data_dir, &store, &db_path),
             Err(ContractErrorCategory::InvalidRequest)
         ));
-        let bak_path = dir.0.join("online.aurigabk");
+        assert!(matches!(
+            create_online_backup(
+                data_dir,
+                &store,
+                &data_dir.join("keys").join("bak.aurigabk")
+            ),
+            Err(ContractErrorCategory::InvalidRequest)
+        ));
+        let bak_path = root.join("online.aurigabk");
         let created =
-            create_online_backup(&data_dir, &store, &bak_path).unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(created.node_id, "node-orig");
+            create_online_backup(data_dir, &store, &bak_path).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(created.node_id, orig_node_id);
+        assert_eq!(created.identity_fingerprint, orig_fp);
         assert_eq!(created.control_schema_version, 4);
         store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+        (orig_node_id, orig_fp, bak_path, transcript_marker)
+    }
+
+    #[test]
+    fn backup_pack_verify_tamper_oom_guard_and_same_vs_cross_machine_restore() {
+        let dir = TestDir::new("all");
+        let data_dir = dir.0.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap_or_else(|e| panic!("{e}"));
+
+        let policy = build_keyvault_policy(&data_dir, false, true, None);
+        let (orig_node_id, orig_fp, bak_path, transcript_marker) =
+            prepare_backup_test_fixture(&dir.0, &data_dir, &policy);
 
         // 2. 合法校验与篡改/超限负向检查：
         let verified = verify_backup(&bak_path).unwrap_or_else(|e| panic!("{e}"));
         assert!(verified.manifest.excludes_transcript_db);
-        assert_eq!(verified.manifest.node_id, "node-orig");
+        assert_eq!(verified.manifest.node_id, orig_node_id);
 
         // 65537 字节长度头防 OOM：
         let oom_path = dir.0.join("oom.aurigabk");
         let mut oom_bytes = std::fs::read(&bak_path).unwrap_or_else(|e| panic!("{e}"));
         oom_bytes[10..14].copy_from_slice(&(65_537_u32).to_be_bytes());
         std::fs::write(&oom_path, &oom_bytes).unwrap_or_else(|e| panic!("{e}"));
-        let err = verify_backup(&oom_path).unwrap_err();
+        let err = verify_backup(&oom_path).expect_err("oom backup must be rejected");
         assert!(err.contains("65537"));
 
         // 非交互拒绝：
         let mut empty_in = Cursor::new(b"RESTORE\n");
         let mut sink_out = Vec::new();
         assert!(
-            restore_backup_with_terminal(&data_dir, &bak_path, false, &mut empty_in, &mut sink_out)
-                .is_err()
+            restore_backup_with_policy_and_terminal(
+                &data_dir,
+                &bak_path,
+                false,
+                &policy,
+                &mut empty_in,
+                &mut sink_out
+            )
+            .is_err()
         );
 
         // 3. 同机保留恢复（保留原 node_id、paired_devices 与外部 transcript.db）：
         let mut ok_in = Cursor::new(b"RESTORE\n");
-        let same_res =
-            restore_backup_with_terminal(&data_dir, &bak_path, true, &mut ok_in, &mut sink_out)
-                .unwrap_or_else(|e| panic!("{e}"));
+        let same_res = restore_backup_with_policy_and_terminal(
+            &data_dir,
+            &bak_path,
+            true,
+            &policy,
+            &mut ok_in,
+            &mut sink_out,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(same_res.mode, RestoreIdentityMode::SameMachinePreserved);
-        assert_eq!(same_res.node_id, "node-orig");
+        assert_eq!(same_res.node_id, orig_node_id);
+        assert_eq!(same_res.identity_fingerprint, orig_fp);
         assert_eq!(same_res.paired_devices_count, 1);
         assert!(same_res.pre_restore_backup_path.is_some());
         assert_eq!(
@@ -1055,17 +1221,31 @@ mod tests {
             b"KEEP-TRANSCRIPT"
         );
 
-        // 4. 跨机/丢锚点恢复（清空旧 paired_devices 并旋转生成全新 nodeId 与锚点）：
+        // 4. 跨机/丢锚点恢复（清空旧 paired_devices 并轮转生成全新 P-256 密钥与派生 nodeId）：
         let cross_dir = dir.0.join("cross_data");
         std::fs::create_dir_all(&cross_dir).unwrap_or_else(|e| panic!("{e}"));
+        let cross_policy = build_keyvault_policy(&cross_dir, false, true, None);
         let mut cross_in = Cursor::new(b"RESTORE\n");
-        let cross_res =
-            restore_backup_with_terminal(&cross_dir, &bak_path, true, &mut cross_in, &mut sink_out)
-                .unwrap_or_else(|e| panic!("{e}"));
+        let cross_res = restore_backup_with_policy_and_terminal(
+            &cross_dir,
+            &bak_path,
+            true,
+            &cross_policy,
+            &mut cross_in,
+            &mut sink_out,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(cross_res.mode, RestoreIdentityMode::CrossMachineRotated);
-        assert_ne!(cross_res.node_id, "node-orig");
-        assert_ne!(cross_res.identity_fingerprint, anchor.fingerprint);
+        assert_ne!(cross_res.node_id, orig_node_id);
+        assert_ne!(cross_res.identity_fingerprint, orig_fp);
         assert_eq!(cross_res.paired_devices_count, 0);
-        assert!(cross_dir.join(NODE_ANCHOR_FILE).exists());
+        let rotated_loaded = load_node_key_if_exists(&cross_policy)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("跨机恢复后目标目录必须落地新节点 P-256 密钥");
+        assert_eq!(rotated_loaded.metadata().derived_node_id, cross_res.node_id);
+        assert_eq!(
+            rotated_loaded.metadata().fingerprint_sha256,
+            cross_res.identity_fingerprint
+        );
     }
 }

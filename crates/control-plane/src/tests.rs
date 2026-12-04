@@ -2483,6 +2483,10 @@ mod runtime_tests {
                     data_dir_ok: true,
                     path_entries_count: 17,
                     keyring_available: false,
+                    key_protection: auriga_contract::KeyProtectionLevel::Unknown,
+                    key_degraded: false,
+                    identity_fingerprint: None,
+                    trust_tampered_count: 0,
                 }
             })
         });
