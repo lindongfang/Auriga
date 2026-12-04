@@ -2227,5 +2227,42 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
         Some(PairingSubmitError::RateLimitedOrFull)
     );
 
+    // 写库提交后若原 Pending 记录在异步窗口期恰好过期，finalize_approved_decision 仍须保持账本与轮询一致。
+    let race_now_ms = Arc::new(AtomicI64::new(10_000));
+    let race_clock = {
+        let race_now_ms = Arc::clone(&race_now_ms);
+        Arc::new(move || race_now_ms.load(Ordering::Acquire))
+    };
+    let race_reg = Arc::new(PendingPairingRegistry::new().with_clock(race_clock));
+    let race_code = race_reg
+        .issue_window(
+            signer.node_id(),
+            "https://127.0.0.1:9443",
+            signer.identity_fingerprint(),
+            30,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let race_sub = race_reg
+        .submit_request(
+            &race_code.pairing_token,
+            "dev-race-ttl",
+            "client",
+            &k1.spki_b64,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let snapshot = race_reg
+        .get_pending_for_decision(&race_sub.request_id)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    race_now_ms.store(snapshot.expires_at_ms.saturating_add(1), Ordering::Release);
+    assert_eq!(
+        race_reg.finalize_approved_decision(snapshot),
+        Ok(PairingRequestStatusWire::Approved)
+    );
+    let race_poll = race_reg
+        .poll_request(&race_sub.request_id, &race_sub.poll_token)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(race_poll.status, PairingRequestStatusWire::Approved);
+
     shutdown.cancel();
 }

@@ -2363,4 +2363,44 @@ impl PendingPairingRegistry {
         });
         Ok(status)
     }
+
+    /// 在 `control.db` 与 [`TrustGate`] 落库提交成功后，使用锁前捕获快照原子登记 `Approved` 轮询回执。
+    ///
+    /// 若在异步写库期间该请求恰逢 TTL 到达或被同设备新请求覆盖，仍必须依据已落库事实返回
+    /// `Approved` 并保留原 `request_id` 的轮询结果，避免控制面与内存队列分叉。
+    ///
+    /// # Errors
+    ///
+    /// 内部锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn finalize_approved_decision(
+        &self,
+        snapshot: PendingPairingRecord,
+    ) -> Result<PairingRequestStatusWire, ContractErrorCategory> {
+        let now_ms = (self.clock_ms)();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if let Some(pos) = guard
+            .pending
+            .iter()
+            .position(|p| p.request_id == snapshot.request_id)
+        {
+            guard.pending.remove(pos);
+        }
+        guard.purge_expired(now_ms);
+        while guard.decided.len() >= MAX_DECIDED_PAIRING_POLL_CACHE {
+            guard.decided.pop_front();
+        }
+        guard.decided.push_back(DecidedPairingEntry {
+            request_id: snapshot.request_id,
+            device_id: snapshot.device_id,
+            role: snapshot.role,
+            status: PairingRequestStatusWire::Approved,
+            expires_at_ms: snapshot.expires_at_ms,
+            cache_until_ms: now_ms.saturating_add(DECIDED_PAIRING_POLL_TTL_MS),
+            poll_token: snapshot.poll_token,
+        });
+        Ok(PairingRequestStatusWire::Approved)
+    }
 }

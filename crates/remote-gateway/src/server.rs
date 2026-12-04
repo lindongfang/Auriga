@@ -182,43 +182,16 @@ where
                         continue;
                     };
                     let _ = tcp.set_nodelay(true);
-                    let tls_acc = acceptor.clone();
-                    let be = Arc::clone(&backend);
-                    let spki = spki_for_loop.clone();
-                    let active = Arc::clone(&active_for_loop);
-                    let c_cancel = conn_cancel_loop.clone();
-                    let handle = tokio::spawn(async move {
-                        let Ok(tls_res) = tokio::time::timeout(config.handshake_timeout, tls_acc.accept(tcp)).await else {
-                            return;
-                        };
-                        let Ok(tls_stream) = tls_res else {
-                            return;
-                        };
-                        let ctx = Arc::new(GatewayConnContext {
-                            backend: be,
-                            spki_hex: spki,
-                            config,
-                            active_connections: active,
-                            conn_cancel: c_cancel.clone(),
-                        });
-                        let io = TokioIo::new(tls_stream);
-                        let svc = service_fn(move |req: Request<Incoming>| {
-                            let ctx = Arc::clone(&ctx);
-                            async move { Ok::<_, Infallible>(route_http_request(ctx, req).await) }
-                        });
-                        let conn = http1::Builder::new()
-                            .keep_alive(true)
-                            .serve_connection(io, svc)
-                            .with_upgrades();
-                        let mut pinned = pin!(conn);
-                        tokio::select! {
-                            _ = &mut pinned => {}
-                            () = c_cancel.cancelled() => {
-                                pinned.as_mut().graceful_shutdown();
-                                let _ = tokio::time::timeout(Duration::from_millis(500), pinned).await;
-                            }
-                        }
-                    });
+                    let handle = tokio::spawn(serve_accepted_tls_connection(
+                        tcp,
+                        acceptor.clone(),
+                        Arc::clone(&backend),
+                        spki_for_loop.clone(),
+                        config,
+                        Arc::clone(&active_for_loop),
+                        conn_cancel_loop.clone(),
+                        conn_tx.clone(),
+                    ));
                     let _ = conn_tx.send(handle);
                 }
             }
@@ -237,6 +210,55 @@ where
         accept_task: Mutex::new(Some(accept_task)),
         supervisor_task: Mutex::new(Some(supervisor_task)),
     })
+}
+
+/// 在单条已受理 TCP 连接上完成 TLS 1.3 握手并伺服 HTTP/1.1 与 WebSocket 升级路由。
+#[allow(clippy::too_many_arguments)]
+async fn serve_accepted_tls_connection<B>(
+    tcp: tokio::net::TcpStream,
+    tls_acc: TlsAcceptor,
+    backend: Arc<B>,
+    spki_hex: String,
+    config: RemoteGatewayConfig,
+    active_connections: Arc<AtomicU32>,
+    c_cancel: CancellationToken,
+    supervisor_tx: mpsc::UnboundedSender<JoinHandle<()>>,
+) where
+    B: RemoteBackend + 'static,
+    B::Session: Into<RemoteWsChannel>,
+{
+    let Ok(tls_res) = tokio::time::timeout(config.handshake_timeout, tls_acc.accept(tcp)).await
+    else {
+        return;
+    };
+    let Ok(tls_stream) = tls_res else {
+        return;
+    };
+    let ctx = Arc::new(GatewayConnContext {
+        backend,
+        spki_hex,
+        config,
+        active_connections,
+        conn_cancel: c_cancel.clone(),
+    });
+    let io = TokioIo::new(tls_stream);
+    let svc = service_fn(move |req: Request<Incoming>| {
+        let ctx = Arc::clone(&ctx);
+        let sup_tx = supervisor_tx.clone();
+        async move { Ok::<_, Infallible>(route_http_request(ctx, sup_tx, req).await) }
+    });
+    let conn = http1::Builder::new()
+        .keep_alive(true)
+        .serve_connection(io, svc)
+        .with_upgrades();
+    let mut pinned = pin!(conn);
+    tokio::select! {
+        _ = &mut pinned => {}
+        () = c_cancel.cancelled() => {
+            pinned.as_mut().graceful_shutdown();
+            let _ = tokio::time::timeout(Duration::from_millis(500), pinned).await;
+        }
+    }
 }
 
 struct GatewayConnContext<B> {
@@ -266,6 +288,7 @@ impl Drop for ActiveConnectionGuard {
 
 async fn route_http_request<B>(
     ctx: Arc<GatewayConnContext<B>>,
+    supervisor_tx: mpsc::UnboundedSender<JoinHandle<()>>,
     req: Request<Incoming>,
 ) -> GatewayResponse
 where
@@ -279,7 +302,7 @@ where
         if method != Method::GET {
             return method_not_allowed("GET");
         }
-        return handle_ws_upgrade(ctx, req);
+        return handle_ws_upgrade(ctx, &supervisor_tx, req);
     }
 
     if path == BLOB_ROUTE_PREFIX {
@@ -313,7 +336,11 @@ where
     text_response(StatusCode::NOT_FOUND, "not found")
 }
 
-fn handle_ws_upgrade<B>(ctx: Arc<GatewayConnContext<B>>, req: Request<Incoming>) -> GatewayResponse
+fn handle_ws_upgrade<B>(
+    ctx: Arc<GatewayConnContext<B>>,
+    supervisor_tx: &mpsc::UnboundedSender<JoinHandle<()>>,
+    req: Request<Incoming>,
+) -> GatewayResponse
 where
     B: RemoteBackend + 'static,
     B::Session: Into<RemoteWsChannel>,
@@ -351,9 +378,15 @@ where
     let accept_key = derive_accept_key(ws_key.as_bytes());
     let upgraded = hyper::upgrade::on(req);
 
-    tokio::spawn(async move {
-        let Ok(upgraded_io) = upgraded.await else {
-            return;
+    // 将升级后的 WS 会话任务注册到监督 JoinSet（ctx 本身不持有 supervisor_tx，避免停机通道关闭形成引用环）。
+    let ws_handle = tokio::spawn(async move {
+        let upgraded_io = tokio::select! {
+            biased;
+            () = ctx.conn_cancel.cancelled() => return,
+            res = upgraded => match res {
+                Ok(io) => io,
+                Err(_) => return,
+            },
         };
         let mut ws_cfg = WebSocketConfig::default();
         ws_cfg.max_frame_size = Some(MAX_CONTROL_FRAME_BYTES);
@@ -363,6 +396,7 @@ where
                 .await;
         run_ws_session(ctx, ws).await;
     });
+    let _ = supervisor_tx.send(ws_handle);
 
     Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
@@ -1604,10 +1638,115 @@ mod tests {
 
         // 4. 热关闭排空释放端口，后续连接被系统拒绝。
         gw.shutdown_and_drain(Duration::from_secs(2)).await;
+        assert_eq!(gw.active_remote_connections(), 0);
         assert!(
             TcpStream::connect(addr).await.is_err(),
             "停机排空后端口必须彻底释放"
         );
+    }
+
+    #[tokio::test]
+    async fn ws_shutdown_and_drain_supervises_upgraded_ws_tasks() {
+        let signer = Arc::new(TestSigner::new());
+        let tls = build_self_signed_tls_config(Arc::clone(&signer) as _, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let backend = Arc::new(StubBackend::new());
+        let cfg = RemoteGatewayConfig {
+            handshake_timeout: Duration::from_secs(5),
+            ping_interval: Duration::from_secs(30),
+            pong_timeout: Duration::from_secs(60),
+            max_blob_upload_bytes: 16 * 1024 * 1024,
+            max_pair_body_bytes: 8 * 1024,
+        };
+        let gw = start_remote_gateway(
+            "127.0.0.1:0".parse().unwrap_or_else(|_| unreachable!()),
+            tls,
+            Arc::clone(&backend),
+            cfg,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        let addr = gw.listen_addr();
+        let spki = gw.spki_fingerprint_hex().to_owned();
+
+        let open_ws = || {
+            let spki = spki.clone();
+            async move {
+                let tcp = TcpStream::connect(addr)
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let domain =
+                    ServerName::try_from("localhost".to_owned()).unwrap_or_else(|e| panic!("{e}"));
+                let tls_stream = tls13_connector(&spki)
+                    .connect(domain, tcp)
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let req = format!("wss://localhost:{}{WS_ROUTE_PATH}", addr.port())
+                    .into_client_request()
+                    .unwrap_or_else(|e| panic!("{e}"));
+                tokio_tungstenite::client_async_with_config(req, tls_stream, None)
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .0
+            }
+        };
+
+        // 连接 1：完成 Hello -> Welcome，处于活跃 WSS 会话泵循环。
+        let mut ws_active = open_ws().await;
+        let hello_json = serde_json::to_string(&ClientFrame::Hello {
+            hello: auriga_contract::HelloFrame::current(ClientKind::RemoteSessionClient),
+            device_assertion: Some(DeviceAssertion {
+                device_id: "dev-ok".to_owned(),
+                compact_jws: "jws-ws".to_owned(),
+            }),
+        })
+        .unwrap_or_default();
+        ws_active
+            .send(Message::Text(hello_json.into()))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let welcome_msg = ws_active
+            .next()
+            .await
+            .unwrap_or_else(|| unreachable!())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(welcome_msg, Message::Text(_)));
+
+        // 连接 2：停留在首帧握手期（未发 Hello），外层 HTTP 101 任务已退出。
+        let mut ws_handshake = open_ws().await;
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while gw.active_remote_connections() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("expected 2 active WS connections"));
+
+        // 停机排空必须等待两条已升级 WS 任务发送 Goodbye(HostShutdown) 并回收后才返回。
+        gw.shutdown_and_drain(Duration::from_secs(2)).await;
+        assert_eq!(
+            gw.active_remote_connections(),
+            0,
+            "shutdown_and_drain 返回时全部已升级 WS 任务必须已完成排空与清理"
+        );
+
+        for ws_conn in [&mut ws_active, &mut ws_handshake] {
+            let msg = tokio::time::timeout(Duration::from_secs(1), ws_conn.next())
+                .await
+                .unwrap_or_else(|_| panic!("expected Goodbye frame after shutdown_and_drain"))
+                .unwrap_or_else(|| unreachable!())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let Message::Text(txt) = msg else {
+                unreachable!("expected JSON Goodbye frame, got {msg:?}");
+            };
+            assert_eq!(
+                serde_json::from_str::<ServerFrame>(txt.as_str()).ok(),
+                Some(ServerFrame::Goodbye {
+                    reason: DisconnectReason::HostShutdown
+                })
+            );
+        }
     }
 
     async fn send_masked_ws_text_frame<S>(stream: &mut S, payload: &[u8])

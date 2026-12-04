@@ -911,15 +911,13 @@ impl ControlPlaneApp {
                 .device_approve_holding_lock(
                     admin,
                     DeviceApproveParams {
-                        device_id: pending.device_id,
+                        device_id: pending.device_id.clone(),
                         role: pending.role,
-                        public_key_b64: pending.public_key_b64,
+                        public_key_b64: pending.public_key_b64.clone(),
                     },
                 )
                 .await?;
-            let status = self
-                .pending_pairings
-                .mark_decided(&params.request_id, true)?;
+            let status = self.pending_pairings.finalize_approved_decision(pending)?;
             Ok(PairingRequestDecidedResult {
                 request_id: params.request_id,
                 status,
