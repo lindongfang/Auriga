@@ -510,7 +510,7 @@ fn probe_doctor_key_status(
             execute_local_admin_rpc(
                 &ep,
                 CommandPayload::HostDoctor(EmptyCommandParams {}),
-                Duration::from_millis(500),
+                Duration::from_secs(3),
             )
             .ok()
         })
