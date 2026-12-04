@@ -2741,6 +2741,81 @@ mod tests {
         assert!(!repaired.revoked);
         assert_eq!(repaired.push_target_id.as_deref(), Some("apns-2"));
 
+        // 5. 空 device_id / 空 public_key_b64 必须被 InvalidInput 拒绝且零污染
+        assert!(matches!(
+            store.approve_or_repair_device_record(
+                PairedDeviceWrite {
+                    device_id: "   ".to_owned(),
+                    role: "client".to_owned(),
+                    public_key_b64: "pk".to_owned(),
+                    push_target_id: None,
+                    updated_at_ms: 600,
+                },
+                Box::new(|auth_gen| Ok(format!("sig:{auth_gen}"))),
+            ),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.revoke_paired_device_record("", 600, Box::new(|g| Ok(format!("sig:{g}")))),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+
+        // 6. 8 线程并发混合审批与撤销同一设备，验证事务内代际严格单调递增且签名绑对代次
+        let store = assert_cstr_008_concurrent_monotonicity(store);
         store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    fn assert_cstr_008_concurrent_monotonicity(store: SqliteControlStore) -> SqliteControlStore {
+        let store = std::sync::Arc::new(store);
+        let mut handles = Vec::new();
+        for tid in 0..8_usize {
+            let st = std::sync::Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                for step in 0..6_i64 {
+                    let ts = 700 + i64::try_from(tid).unwrap_or(0) * 100 + step;
+                    if step % 3 == 2 {
+                        if let Ok(Some(rec)) = st.revoke_paired_device_record(
+                            "dev-concurrent",
+                            ts,
+                            Box::new(|next_gen| Ok(format!("conc:rev:{next_gen}"))),
+                        ) {
+                            assert_eq!(
+                                rec.record_signature.as_deref(),
+                                Some(format!("conc:rev:{}", rec.auth_generation).as_str())
+                            );
+                        }
+                    } else {
+                        let rec = st
+                            .approve_or_repair_device_record(
+                                PairedDeviceWrite {
+                                    device_id: "dev-concurrent".to_owned(),
+                                    role: "client".to_owned(),
+                                    public_key_b64: format!("pk-{tid}-{step}"),
+                                    push_target_id: None,
+                                    updated_at_ms: ts,
+                                },
+                                Box::new(|next_gen| Ok(format!("conc:app:{next_gen}"))),
+                            )
+                            .unwrap_or_else(|e| panic!("{e}"));
+                        assert_eq!(
+                            rec.record_signature.as_deref(),
+                            Some(format!("conc:app:{}", rec.auth_generation).as_str())
+                        );
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap_or_else(|_| panic!("worker panic"));
+        }
+        let conc_final = store
+            .list_paired_device_records()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into_iter()
+            .find(|r| r.device_id == "dev-concurrent")
+            .expect("concurrent record present");
+        assert!(conc_final.auth_generation >= 32);
+
+        std::sync::Arc::try_unwrap(store).expect("unwrap store")
     }
 }

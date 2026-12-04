@@ -1285,7 +1285,7 @@ mod macos_impl {
     const ERR_SEC_SUCCESS: OSStatus = 0;
     const ERR_SEC_ITEM_NOT_FOUND: OSStatus = -25300;
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
-    const K_CF_NUMBER_SINT32_TYPE: i32 = 3;
+    const K_CF_NUMBER_SINT32_TYPE: CFIndex = 3;
     const K_SEC_ACCESS_CONTROL_PRIVATE_KEY_USAGE: CFOptionFlags = 1 << 30;
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -1306,7 +1306,7 @@ mod macos_impl {
         fn CFDataGetBytePtr(the_data: CFDataRef) -> *const u8;
         fn CFNumberCreate(
             allocator: CFAllocatorRef,
-            the_type: i32,
+            the_type: CFIndex,
             value_ptr: *const c_void,
         ) -> CFNumberRef;
         fn CFDictionaryCreate(
@@ -1846,13 +1846,22 @@ mod macos_impl {
             }));
         }
         let account = slot_account(purpose, policy)?;
-        let Some(pkcs8_der) = keychain_load_pkcs8(&account)? else {
+        if let Some(pkcs8_der) = keychain_load_pkcs8(&account)? {
+            return Ok(Some(PlatformSigningKey::from_software_pkcs8(
+                purpose,
+                pkcs8_der,
+                KeyProtectionLevel::OsProtectedUserStore,
+            )?));
+        }
+        // 与 Windows 对齐：当硬件 SE 与登录 Keychain 均无条目时，只读补充检查隔离密钥文件。
+        let path = isolated_keyfile_path(purpose, policy);
+        let Some(pkcs8_der) = read_verified_unix_keyfile(&path)? else {
             return Ok(None);
         };
         Ok(Some(PlatformSigningKey::from_software_pkcs8(
             purpose,
             pkcs8_der,
-            KeyProtectionLevel::OsProtectedUserStore,
+            KeyProtectionLevel::DegradedKeyFile,
         )?))
     }
 

@@ -133,7 +133,7 @@ where
                 };
                 opts.role = Some(val.clone());
             }
-            "--pubkey" => {
+            "--pubkey" | "--pubkey-b64" => {
                 i += 1;
                 let Some(val) = raw.get(i) else {
                     return CliAction::InvalidUsage(
@@ -533,17 +533,19 @@ fn probe_doctor_key_status(
 
     let allow_fallback =
         resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
-    let policy = build_keyvault_policy(&paths.data_dir, false, allow_fallback, None);
+    let policy = build_keyvault_policy(&paths.data_dir, true, allow_fallback, None);
     match load_node_key_if_exists(&policy) {
         Ok(Some(key)) => {
             let level = map_key_protection_level(key.metadata().protection_level);
+            let tampered = device_cli::inspect_offline_trust_tampered_count(&paths.data_dir, &key)
+                .unwrap_or(0);
             (
                 lock_active,
                 is_keyring_available(level),
                 level,
                 matches!(level, KeyProtectionLevel::DegradedKeyFile),
                 Some(key.metadata().fingerprint_sha256.clone()),
-                0,
+                tampered,
             )
         }
         _ => (
@@ -1055,6 +1057,22 @@ mod tests {
                 "--role",
                 "client",
                 "--pubkey",
+                "cGs="
+            ]),
+            CliAction::DeviceApprove(opts)
+                if opts.device_id.as_deref() == Some("dev-1")
+                    && opts.role.as_deref() == Some("client")
+                    && opts.pubkey.as_deref() == Some("cGs=")
+        ));
+        assert!(matches!(
+            parse_args([
+                "device",
+                "approve",
+                "--device-id",
+                "dev-1",
+                "--role",
+                "client",
+                "--pubkey-b64",
                 "cGs="
             ]),
             CliAction::DeviceApprove(opts)

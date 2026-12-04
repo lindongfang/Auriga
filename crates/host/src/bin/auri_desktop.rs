@@ -31,11 +31,12 @@ use tauri::http::{Request, Response, StatusCode};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct DesktopCliOptions {
     data_dir: Option<PathBuf>,
     log_dir: Option<PathBuf>,
     smoke_exit_after_ready: bool,
+    allow_linux_keyfile_fallback: bool,
 }
 
 enum ParseOutcome {
@@ -56,6 +57,7 @@ where
         match raw[i].as_str() {
             "-h" | "--help" => return ParseOutcome::Help,
             "--smoke-exit-after-ready" => opts.smoke_exit_after_ready = true,
+            "--allow-linux-keyfile-fallback" => opts.allow_linux_keyfile_fallback = true,
             "--data-dir" => {
                 i += 1;
                 let Some(val) = raw.get(i) else {
@@ -380,7 +382,12 @@ fn main() -> ExitCode {
         }
     });
 
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    let mut attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    attach_cfg.allow_linux_keyfile_fallback =
+        auriga_host::keyvault_adapter::resolve_allow_linux_keyfile_fallback(
+            &paths.data_dir,
+            opts.allow_linux_keyfile_fallback,
+        );
     let initial_client = match AttachedOwnerClient::connect_or_spawn(
         &attach_cfg,
         Some(Arc::clone(&on_disconnect)),
@@ -494,4 +501,25 @@ fn build_desktop_tauri_app(
         .map_err(|err| {
             eprintln!("auri-desktop: 构建 Tauri 桌面应用失败：{err}");
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ParseOutcome, parse_desktop_args};
+
+    #[test]
+    fn parses_linux_keyfile_fallback_flag() {
+        match parse_desktop_args([
+            "--data-dir",
+            "/tmp/data",
+            "--allow-linux-keyfile-fallback",
+            "--smoke-exit-after-ready",
+        ]) {
+            ParseOutcome::Run(opts) => {
+                assert!(opts.allow_linux_keyfile_fallback);
+                assert!(opts.smoke_exit_after_ready);
+            }
+            _ => panic!("expected ParseOutcome::Run"),
+        }
+    }
 }

@@ -25,8 +25,8 @@ use auriga_control_plane::ports::control_store::{
 };
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_platform::keyvault::{
-    KeyVaultPolicy, format_fingerprint_grouped, load_node_key_if_exists, load_or_init_node_key,
-    parse_p256_spki_b64, spki_fingerprint_sha256,
+    KeyVaultPolicy, PlatformSigningKey, format_fingerprint_grouped, load_node_key_if_exists,
+    load_or_init_node_key, parse_p256_spki_b64, spki_fingerprint_sha256,
 };
 use auriga_platform::lock::DirectoryLock;
 use base64::Engine as _;
@@ -126,6 +126,75 @@ fn parse_role_str(raw: &str) -> Option<RemotePeerRole> {
     }
 }
 
+fn classify_offline_records_with_key(
+    store: &SqliteControlStore,
+    node_key: &PlatformSigningKey,
+) -> Result<DeviceListResult, String> {
+    let records = store
+        .list_paired_device_records()
+        .map_err(|err| redact_sensitive_text(&format!("读取已配对设备列表失败：{err}")))?;
+    let identity = store
+        .get_or_init_node_identity(
+            &node_key.metadata().derived_node_id,
+            &node_key.metadata().fingerprint_sha256,
+            current_unix_ms(),
+        )
+        .map_err(|err| redact_sensitive_text(&format!("读取节点身份记录失败：{err}")))?;
+
+    let mut devices = Vec::new();
+    let mut tampered: u32 = 0;
+    for rec in records {
+        let Some(role) = parse_role_str(&rec.role) else {
+            tampered = tampered.saturating_add(1);
+            continue;
+        };
+        if rec.device_id.trim().is_empty() || rec.auth_generation == 0 {
+            tampered = tampered.saturating_add(1);
+            continue;
+        }
+        let Ok(spki_der) = decode_and_canonicalize_p256_spki_b64(&rec.public_key_b64) else {
+            tampered = tampered.saturating_add(1);
+            continue;
+        };
+        if !verify_trust_record_signature(&identity.node_id, &node_key.metadata().spki_der, &rec) {
+            tampered = tampered.saturating_add(1);
+            continue;
+        }
+        devices.push(PairedDeviceSummary {
+            device_id: rec.device_id,
+            role,
+            revoked: rec.revoked,
+            auth_generation: rec.auth_generation,
+            public_key_fingerprint: Some(compute_spki_fingerprint_hex(&spki_der)),
+        });
+    }
+    devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    Ok(DeviceListResult {
+        devices,
+        tampered_record_count: tampered,
+    })
+}
+
+/// 离线状态下按真实节点密钥验签 `control.db` `paired_devices` 并返回篡改计数；
+/// 若目录正被活跃宿主锁定无法非阻塞取得锁或开库失败，则保守返回 `None`。
+#[must_use]
+pub fn inspect_offline_trust_tampered_count(
+    data_dir: &Path,
+    node_key: &PlatformSigningKey,
+) -> Option<u32> {
+    let db_path = data_dir.join("control.db");
+    let meta = std::fs::metadata(&db_path).ok()?;
+    if meta.len() == 0 {
+        return Some(0);
+    }
+    let lock_path = data_dir.join("host.lock");
+    let _dir_lock = DirectoryLock::try_acquire(&lock_path, Some("auri-doctor-offline")).ok()?;
+    let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default()).ok()?;
+    let classified = classify_offline_records_with_key(&store, node_key);
+    let _ = store.shutdown();
+    classified.ok().map(|res| res.tampered_record_count)
+}
+
 /// 查询当前数据目录已配对设备列表（优先走运行中宿主 IPC，离线持 `host.lock` 读库并按节点公钥验签过滤）。
 ///
 /// # Errors
@@ -172,9 +241,6 @@ pub fn list_devices(
 
     let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
         .map_err(|err| redact_sensitive_text(&format!("打开控制面数据库失败：{err}")))?;
-    let records = store
-        .list_paired_device_records()
-        .map_err(|err| redact_sensitive_text(&format!("读取已配对设备列表失败：{err}")))?;
 
     let node_key_opt = load_node_key_if_exists(keyvault_policy).map_err(|err| {
         let _ = store.shutdown();
@@ -182,6 +248,10 @@ pub fn list_devices(
     })?;
 
     let Some(node_key) = node_key_opt else {
+        let records = store.list_paired_device_records().map_err(|err| {
+            let _ = store.shutdown();
+            redact_sensitive_text(&format!("读取已配对设备列表失败：{err}"))
+        })?;
         let _ = store.shutdown();
         let tampered_record_count = u32::try_from(records.len()).unwrap_or(u32::MAX);
         return Ok(DeviceListResult {
@@ -190,51 +260,9 @@ pub fn list_devices(
         });
     };
 
-    let identity = store
-        .get_or_init_node_identity(
-            &node_key.metadata().derived_node_id,
-            &node_key.metadata().fingerprint_sha256,
-            current_unix_ms(),
-        )
-        .map_err(|err| {
-            let _ = store.shutdown();
-            redact_sensitive_text(&format!("读取节点身份记录失败：{err}"))
-        })?;
+    let result = classify_offline_records_with_key(&store, &node_key);
     let _ = store.shutdown();
-
-    let mut devices = Vec::new();
-    let mut tampered: u32 = 0;
-    for rec in records {
-        let Some(role) = parse_role_str(&rec.role) else {
-            tampered = tampered.saturating_add(1);
-            continue;
-        };
-        if rec.device_id.trim().is_empty() || rec.auth_generation == 0 {
-            tampered = tampered.saturating_add(1);
-            continue;
-        }
-        let Ok(spki_der) = decode_and_canonicalize_p256_spki_b64(&rec.public_key_b64) else {
-            tampered = tampered.saturating_add(1);
-            continue;
-        };
-        if !verify_trust_record_signature(&identity.node_id, &node_key.metadata().spki_der, &rec) {
-            tampered = tampered.saturating_add(1);
-            continue;
-        }
-        devices.push(PairedDeviceSummary {
-            device_id: rec.device_id,
-            role,
-            revoked: rec.revoked,
-            auth_generation: rec.auth_generation,
-            public_key_fingerprint: Some(compute_spki_fingerprint_hex(&spki_der)),
-        });
-    }
-    devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
-
-    Ok(DeviceListResult {
-        devices,
-        tampered_record_count: tampered,
-    })
+    result
 }
 
 fn prompt_approve_confirmation(

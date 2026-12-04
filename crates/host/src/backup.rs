@@ -464,7 +464,7 @@ pub fn create_online_backup(
         || meta.identity_fingerprint.trim().is_empty()
     {
         let allow_fallback = resolve_allow_linux_keyfile_fallback(data_dir, false);
-        let policy = build_keyvault_policy(data_dir, false, allow_fallback, None);
+        let policy = build_keyvault_policy(data_dir, true, allow_fallback, None);
         if let Ok(Some(signing_key)) = load_node_key_if_exists(&policy) {
             let id_rec = control_store
                 .get_or_init_node_identity(
@@ -530,7 +530,7 @@ pub fn create_offline_backup(
         .map_err(|err| redact_error(&format!("打开离线控制面数据库失败：{err}")))?;
 
     let allow_fallback = resolve_allow_linux_keyfile_fallback(data_dir, false);
-    let policy = build_keyvault_policy(data_dir, false, allow_fallback, None);
+    let policy = build_keyvault_policy(data_dir, true, allow_fallback, None);
     let (key_node_id, key_fp) = if let Ok(Some(signing_key)) = load_node_key_if_exists(&policy) {
         (
             signing_key.metadata().derived_node_id.clone(),
