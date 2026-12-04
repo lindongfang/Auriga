@@ -37,6 +37,8 @@
   --status-ok-bg: var(--prim-green-50);
   --status-danger: var(--prim-red-600);
   --status-danger-bg: var(--prim-red-50);
+  --bg-overlay: rgba(15, 23, 42, 0.48);
+  --shadow-elevated: 0 16px 40px rgba(15, 23, 42, 0.24);
 
   /* 3. 宿主窗口与屏幕安全区默认变量 */
   --safe-top: env(safe-area-inset-top, 0px);
@@ -66,6 +68,8 @@
   --status-ok-bg: #14291e;
   --status-danger: #fda4af;
   --status-danger-bg: #321c23;
+  --bg-overlay: rgba(2, 6, 23, 0.68);
+  --shadow-elevated: 0 16px 40px rgba(0, 0, 0, 0.45);
   -webkit-font-smoothing: antialiased;
 }
 

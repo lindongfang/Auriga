@@ -2470,6 +2470,171 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     drop(held_lock);
 }
 
+async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cmd: &str) {
+    let prefix = format!("desk009-{harness_id}");
+    let tmp = TempTestDir::new(&prefix);
+    let (paths, workspace) = build_test_paths(&tmp);
+    let self_exe = std::env::current_exe().expect("current test exe");
+    let trusted_self = canonicalize_workspace_path(&self_exe).unwrap_or(self_exe);
+
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(RotatingLogWriter::new(
+            RotatingLogConfig::for_dir(&paths.log_dir),
+            false,
+        ))
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _log_guard = tracing::subscriber::set_default(subscriber);
+
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| {
+        if k == env_key {
+            Some(cmd.to_owned())
+        } else {
+            None
+        }
+    });
+    cfg.trusted_desktop_executables = Some(vec![trusted_self]);
+    let host = HeadlessHost::start(cfg)
+        .unwrap_or_else(|err| panic!("start HeadlessHost for real {harness_id} failed: {err}"));
+
+    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
+    let client =
+        AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach LocalOwner");
+    let received: Arc<Mutex<Vec<ServerFrame>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&received);
+    client.set_server_frame_callback(Arc::new(move |f| {
+        sink.lock().expect("lock received").push(f);
+    }));
+
+    let created = match client
+        .send_command(
+            CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: workspace.display().to_string(),
+                harness_id: harness_id.to_owned(),
+                title: Some(format!("desk009-real-{harness_id}")),
+            }),
+            Duration::from_secs(10),
+        )
+        .unwrap_or_else(|err| panic!("create {harness_id} session failed: {err}"))
+    {
+        CommandResponse::SessionCreate(res) => res,
+        other => panic!("unexpected response: {other:?}"),
+    };
+    let sub_id = format!("desk9-{harness_id}");
+    client
+        .send_frame(ClientFrame::Subscribe {
+            subscription_id: sub_id.clone(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: None,
+            },
+        })
+        .expect("subscribe real stream");
+    let _prompt = client
+        .send_command(
+            CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: created.session_id,
+                text: "Reply with OK only.".to_owned(),
+                attachment_blob_ids: Vec::new(),
+            }),
+            Duration::from_secs(10),
+        )
+        .unwrap_or_else(|err| panic!("prompt {harness_id} failed: {err}"));
+
+    let mut managed_pids: Vec<u32> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut assistant_text = String::new();
+    let mut scan_idx = 0_usize;
+    loop {
+        if let Ok(all_pids) = live_os_process_ids() {
+            for pid in all_pids {
+                if host.process_registry().is_pid_managed(pid) && !managed_pids.contains(&pid) {
+                    managed_pids.push(pid);
+                }
+            }
+        }
+        let mut saw_turn_end = false;
+        {
+            let frames = received.lock().expect("lock received");
+            while scan_idx < frames.len() {
+                if let ServerFrame::StreamDelta {
+                    subscription_id,
+                    frame,
+                } = &frames[scan_idx]
+                    && subscription_id == &sub_id
+                {
+                    assert!(
+                        !frame.delta.item_key.ends_with(":error"),
+                        "真实 {harness_id} 回合返回错误帧: {frame:?}"
+                    );
+                    if frame.delta.kind == TimelineItemKind::AssistantMessage
+                        && let Some(txt) = frame.delta.text_delta.as_deref()
+                    {
+                        assistant_text.push_str(txt);
+                    }
+                    if frame.delta.item_key.ends_with(":turn_end") {
+                        saw_turn_end = true;
+                    }
+                }
+                scan_idx += 1;
+            }
+        }
+        if saw_turn_end {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "等待真实 {harness_id} 回合结束超时"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        !assistant_text.trim().is_empty(),
+        "真实 {harness_id} 回合结束但未收到任何 AssistantMessage 响应文本"
+    );
+    assert!(
+        !managed_pids.is_empty(),
+        "真实 {harness_id} 运行期未观测到任何受管适配器进程 PID"
+    );
+
+    client.close_client();
+    host.shutdown().await;
+
+    let reap_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let still_alive: Vec<u32> = managed_pids
+            .iter()
+            .copied()
+            .filter(|&pid| is_os_pid_alive(pid))
+            .collect();
+        if still_alive.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "真实 {harness_id} 宿主停机后仍有受管进程存活 PIDs={still_alive:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let has_non_empty_log = fs::read_dir(&paths.log_dir)
+        .expect("read log_dir")
+        .flatten()
+        .any(|entry| {
+            let p = entry.path();
+            p.is_file() && p.metadata().is_ok_and(|m| m.len() > 0)
+        });
+    assert!(
+        has_non_empty_log,
+        "DESK-009 日志目录 {} 不得为空，必须生成真实日志后再执行脱敏扫描",
+        paths.log_dir.display()
+    );
+    assert_dir_zero_secret_occurrences(&paths.log_dir, &["sk-", "Bearer "]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "DESK-009 L6 真实 Codex 桌面附着管道探针：需设置 AURIGA_CODEX_ACP_CMD 后手工执行"]
 async fn desk_009_real_codex_attached_pipe_e2e() {
@@ -2477,6 +2642,10 @@ async fn desk_009_real_codex_attached_pipe_e2e() {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| panic!("未配置 AURIGA_CODEX_ACP_CMD，拒绝假绿通过"));
+    assert!(
+        Path::new(cmd.trim()).is_file(),
+        "AURIGA_CODEX_ACP_CMD 必须指向存在的适配器可执行文件: {cmd}"
+    );
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map_or_else(
@@ -2490,86 +2659,7 @@ async fn desk_009_real_codex_attached_pipe_e2e() {
         auth_path.display()
     );
 
-    let tmp = TempTestDir::new("desk009-codex");
-    let (paths, workspace) = build_test_paths(&tmp);
-    let self_exe = std::env::current_exe().expect("current test exe");
-    let trusted_self = canonicalize_workspace_path(&self_exe).unwrap_or(self_exe);
-
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
-    cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| {
-        if k == "AURIGA_CODEX_ACP_CMD" {
-            Some(cmd.clone())
-        } else {
-            None
-        }
-    });
-    cfg.trusted_desktop_executables = Some(vec![trusted_self]);
-    let host = HeadlessHost::start(cfg).expect("start HeadlessHost for real codex");
-
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
-    let client =
-        AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach LocalOwner");
-    let received: Arc<Mutex<Vec<ServerFrame>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&received);
-    client.set_server_frame_callback(Arc::new(move |f| {
-        sink.lock().expect("lock received").push(f);
-    }));
-
-    let created = match client
-        .send_command(
-            CommandPayload::SessionCreate(SessionCreateParams {
-                workspace_path: workspace.display().to_string(),
-                harness_id: "codex".to_owned(),
-                title: Some("desk009-real-codex".to_owned()),
-            }),
-            Duration::from_secs(10),
-        )
-        .expect("create codex session")
-    {
-        CommandResponse::SessionCreate(res) => res,
-        other => panic!("unexpected response: {other:?}"),
-    };
-    client
-        .send_frame(ClientFrame::Subscribe {
-            subscription_id: "desk9-codex".to_owned(),
-            target: SubscriptionTarget::CursorStream {
-                stream_id: created.session_id.clone(),
-                resume_cursor: None,
-            },
-        })
-        .expect("subscribe codex stream");
-    let _prompt = client
-        .send_command(
-            CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: created.session_id,
-                text: "Reply with OK only.".to_owned(),
-                attachment_blob_ids: Vec::new(),
-            }),
-            Duration::from_secs(10),
-        )
-        .expect("prompt codex");
-
-    let deadline = Instant::now() + Duration::from_secs(45);
-    loop {
-        let has_turn_end = received.lock().expect("lock received").iter().any(|f| {
-            matches!(
-                f,
-                ServerFrame::StreamDelta {
-                    subscription_id,
-                    frame,
-                } if subscription_id == "desk9-codex" && frame.delta.item_key.ends_with(":turn_end")
-            )
-        });
-        if has_turn_end {
-            break;
-        }
-        assert!(Instant::now() < deadline, "等待真实 Codex 回合结束超时");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    client.close_client();
-    host.shutdown().await;
-    assert_dir_zero_secret_occurrences(&paths.log_dir, &["sk-", "Bearer "]);
+    run_desk_009_real_attached_pipe_e2e("codex", "AURIGA_CODEX_ACP_CMD", cmd.trim()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2579,85 +2669,10 @@ async fn desk_009_real_pi_attached_pipe_e2e() {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| panic!("未配置 AURIGA_PI_ACP_CMD，拒绝假绿通过"));
+    assert!(
+        Path::new(cmd.trim()).is_file(),
+        "AURIGA_PI_ACP_CMD 必须指向存在的适配器可执行文件: {cmd}"
+    );
 
-    let tmp = TempTestDir::new("desk009-pi");
-    let (paths, workspace) = build_test_paths(&tmp);
-    let self_exe = std::env::current_exe().expect("current test exe");
-    let trusted_self = canonicalize_workspace_path(&self_exe).unwrap_or(self_exe);
-
-    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
-    cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| {
-        if k == "AURIGA_PI_ACP_CMD" {
-            Some(cmd.clone())
-        } else {
-            None
-        }
-    });
-    cfg.trusted_desktop_executables = Some(vec![trusted_self]);
-    let host = HeadlessHost::start(cfg).expect("start HeadlessHost for real pi");
-
-    let attach_cfg = AttachedClientConfig::for_paths(paths.clone());
-    let client =
-        AttachedOwnerClient::connect_or_spawn(&attach_cfg, None).expect("attach LocalOwner");
-    let received: Arc<Mutex<Vec<ServerFrame>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&received);
-    client.set_server_frame_callback(Arc::new(move |f| {
-        sink.lock().expect("lock received").push(f);
-    }));
-
-    let created = match client
-        .send_command(
-            CommandPayload::SessionCreate(SessionCreateParams {
-                workspace_path: workspace.display().to_string(),
-                harness_id: "pi".to_owned(),
-                title: Some("desk009-real-pi".to_owned()),
-            }),
-            Duration::from_secs(10),
-        )
-        .expect("create pi session")
-    {
-        CommandResponse::SessionCreate(res) => res,
-        other => panic!("unexpected response: {other:?}"),
-    };
-    client
-        .send_frame(ClientFrame::Subscribe {
-            subscription_id: "desk9-pi".to_owned(),
-            target: SubscriptionTarget::CursorStream {
-                stream_id: created.session_id.clone(),
-                resume_cursor: None,
-            },
-        })
-        .expect("subscribe pi stream");
-    let _prompt = client
-        .send_command(
-            CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: created.session_id,
-                text: "Reply with OK only.".to_owned(),
-                attachment_blob_ids: Vec::new(),
-            }),
-            Duration::from_secs(10),
-        )
-        .expect("prompt pi");
-
-    let deadline = Instant::now() + Duration::from_secs(45);
-    loop {
-        let has_turn_end = received.lock().expect("lock received").iter().any(|f| {
-            matches!(
-                f,
-                ServerFrame::StreamDelta {
-                    subscription_id,
-                    frame,
-                } if subscription_id == "desk9-pi" && frame.delta.item_key.ends_with(":turn_end")
-            )
-        });
-        if has_turn_end {
-            break;
-        }
-        assert!(Instant::now() < deadline, "等待真实 Pi 回合结束超时");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    client.close_client();
-    host.shutdown().await;
-    assert_dir_zero_secret_occurrences(&paths.log_dir, &["sk-", "Bearer "]);
+    run_desk_009_real_attached_pipe_e2e("pi", "AURIGA_PI_ACP_CMD", cmd.trim()).await;
 }

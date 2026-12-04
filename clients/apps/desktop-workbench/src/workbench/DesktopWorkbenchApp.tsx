@@ -109,7 +109,7 @@ export function DesktopWorkbenchApp() {
   let sessionLoadSeq = 0;
   let mounted = true;
   let fileInputRef: HTMLInputElement | undefined;
-  let transport: SessionTransportPort | null = null;
+  const [transport, setTransport] = createSignal<SessionTransportPort | null>(null);
   let unsubSessionsWatch: (() => void) | null = null;
   let unsubHostWatch: (() => void) | null = null;
   let unsubCloseGuard: (() => void) | null = null;
@@ -154,7 +154,7 @@ export function DesktopWorkbenchApp() {
   });
 
   const loadSessionFirstScreenAndSubscribe = async (sessionId: string) => {
-    const t = transport;
+    const t = transport();
     const nid = store.state.nodeId;
     if (!t || !nid || !mounted) {
       return;
@@ -264,7 +264,7 @@ export function DesktopWorkbenchApp() {
     activeTransport: SessionTransportPort,
     isReconnect: boolean,
   ) => {
-    transport = activeTransport;
+    setTransport(activeTransport);
     const welcome = await activeTransport.handshake({
       protocolVersion: 1,
       productVersion: "0.1.0",
@@ -387,7 +387,7 @@ export function DesktopWorkbenchApp() {
       unsubHostWatch = null;
       disposeTransportHandle?.();
       disposeTransportHandle = null;
-      transport = null;
+      setTransport(null);
       store.resetForReconnect();
 
       const boot = await bridge.reconnectHost();
@@ -436,7 +436,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleRegisteredExternalOpen = async (sessionId: string) => {
-    const t = transport;
+    const t = transport();
     if (!t) return;
     const list = await t.sendCommand(nextRequestId(), "session_list", {
       includeArchived: store.state.includeArchived,
@@ -449,7 +449,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleToggleArchivedFilter = async () => {
-    const t = transport;
+    const t = transport();
     if (!t) return;
     const next = !store.state.includeArchived;
     store.setIncludeArchived(next);
@@ -464,7 +464,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleCreateSession = async () => {
-    const t = transport;
+    const t = transport();
     if (!t || !canWrite() || creatingSession()) return;
     const workspacePath = newWorkspacePath().trim();
     const chosenHarness =
@@ -500,7 +500,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleToggleArchiveSession = async (sessionId: string, archived: boolean) => {
-    const t = transport;
+    const t = transport();
     if (!t || !canWrite()) return;
     try {
       await t.sendCommand(nextRequestId(), "session_archive", { sessionId, archived });
@@ -514,7 +514,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleConfirmHardDelete = async () => {
-    const t = transport;
+    const t = transport();
     const targetId = deleteTargetId();
     if (!t || !targetId || !canWrite() || deletingSession()) return;
     setDeletingSession(true);
@@ -537,7 +537,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleLoadOlderTurns = async () => {
-    const t = transport;
+    const t = transport();
     const sid = store.state.selectedSessionId;
     const timeline = activeTimeline();
     if (!t || !sid || !timeline || timeline.mainNextCursorTurn === null || loadingOlder()) {
@@ -562,7 +562,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleExpandSubagent = async (subagentSessionId: string) => {
-    const t = transport;
+    const t = transport();
     const sid = store.state.selectedSessionId;
     const timeline = activeTimeline();
     if (!t || !sid || !timeline) return;
@@ -578,7 +578,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleLoadMoreSubagent = async (subagentSessionId: string) => {
-    const t = transport;
+    const t = transport();
     const sid = store.state.selectedSessionId;
     const timeline = activeTimeline();
     const sub = timeline?.subagentTimelines[subagentSessionId];
@@ -598,7 +598,7 @@ export function DesktopWorkbenchApp() {
     approvalId: string,
     decision: PermissionDecisionInput,
   ) => {
-    const t = transport;
+    const t = transport();
     const sid = store.state.selectedSessionId;
     if (!t || !sid || !canWrite()) return;
     await t.sendCommand(nextRequestId(), "approval_decide", {
@@ -644,7 +644,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleRemoveAttachment = async (blobId: string) => {
-    const t = transport;
+    const t = transport();
     store.removePendingAttachment(blobId);
     if (!t || !canWrite()) return;
     try {
@@ -655,7 +655,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleSendPrompt = async () => {
-    const t = transport;
+    const t = transport();
     const sid = store.state.selectedSessionId;
     const text = draftText().trim();
     if (!t || !sid || !canWrite() || (!text && store.state.pendingAttachments.length === 0)) {
@@ -676,7 +676,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleCancelRun = async () => {
-    const t = transport;
+    const t = transport();
     const sid = store.state.selectedSessionId;
     if (!t || !sid || !canWrite()) return;
     try {
@@ -789,9 +789,24 @@ export function DesktopWorkbenchApp() {
         </div>
       </Show>
 
+      <Show when={store.state.statusBanner}>
+        {(banner) => (
+          <div class="wb-error-banner wb-global-readonly" data-testid="workbench-banner">
+            <span>{banner()}</span>
+            <button
+              type="button"
+              class="desktop-button tl-btn-compact"
+              onClick={() => store.setStatusBanner(null)}
+            >
+              关闭
+            </button>
+          </div>
+        )}
+      </Show>
+
       <Show when={activeView() === "external" && canRead()}>
         <ExternalSessionsPanel
-          transport={transport}
+          transport={transport()}
           canWrite={canWrite()}
           presets={presets()}
           workspacePath={externalWorkspacePath()}
@@ -806,7 +821,7 @@ export function DesktopWorkbenchApp() {
 
       <Show when={activeView() === "ops" && canManage()}>
         <HostOpsPanel
-          transport={transport}
+          transport={transport()}
           hostStatus={store.state.hostStatus}
           presets={presets()}
           nextRequestId={nextRequestId}
@@ -967,21 +982,6 @@ export function DesktopWorkbenchApp() {
         </aside>
 
         <main class="wb-main">
-          <Show when={store.state.statusBanner}>
-            {(banner) => (
-              <div class="wb-error-banner" data-testid="workbench-banner">
-                <span>{banner()}</span>
-                <button
-                  type="button"
-                  class="desktop-button tl-btn-compact"
-                  onClick={() => store.setStatusBanner(null)}
-                >
-                  关闭
-                </button>
-              </div>
-            )}
-          </Show>
-
           <div class="wb-session-header" data-testid="active-session-header">
             <div class="wb-session-header-title">
               <strong>

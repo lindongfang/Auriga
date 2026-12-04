@@ -827,6 +827,25 @@ test.describe("WKBN-007~009: 外部原生会话、宿主运维、原始载荷检
     await assertZeroOverflow(page);
 
     await page.getByTestId("nav-tab-ops").click();
+
+    // 2.1 在 ops 视图停留下验证断连重连失败时 workbench-banner 可见，重连成功后 HostOpsPanel 持新 transport 可直接调用 host_doctor。
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.triggerHostDisconnect("ops 视图断连回归");
+      window.__aurigaMockHost?.setNextReconnectOutcome({
+        ok: false,
+        message: "ops-lock-busy",
+      });
+    });
+    await page.getByTestId("reconnect-host-btn").click();
+    await expect(page.getByTestId("workbench-banner")).toContainText("ops-lock-busy");
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setNextReconnectOutcome({ ok: true });
+    });
+    await page.getByTestId("reconnect-host-btn").click();
+    await expect(page.getByTestId("host-status-badge")).toHaveAttribute("data-state", "connected");
+    await page.getByTestId("host-doctor-btn").click();
+    await expect(page.getByTestId("host-doctor-result")).toContainText("OS: windows");
+
     await page.getByTestId("host-backup-path-input").fill(
       `D:/VeryLongBackupDir/${"A".repeat(120)}/backup.auribak`,
     );
