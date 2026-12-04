@@ -1,0 +1,796 @@
+/**
+ * 纯逻辑时间线归并投影引擎与 `(nodeId, sessionId)` 多节点状态容器（`ES2023` 纯标准库）。
+ *
+ * 严格遵循：
+ * 1. `applyHistoryPage` 对所有命中项一律执行整体快照替换（绝不因 `mergeMode === "append"` 误拼接），
+ *    并按 `eventSeq` 单调保护防止旧页覆盖更新的实时增量；
+ * 2. 子会话分页的 `persistedWatermarkSeq` 绝不推进主会话 `CursorStream` 的 `lastEventSeq`；
+ * 3. `applyStreamDelta` 按 `subagentSessionId` 隔离主/子作用域，并按 `anchorSeq` 稳定插入与原位更新；
+ * 4. 所有块聚合、Diff 结构化解析与 `auriga-blob` 识别均产出纯数据模型，零 HTML 拼接。
+ */
+
+import type {
+  ApprovalCardPayload,
+  CursorStreamFrame,
+  SessionHistoryPageResult,
+  SessionSubagentsListResult,
+  SubagentDelegationPayload,
+  SubagentIndexEntry,
+  TimelineDelta,
+  TimelineGenerationToken,
+  TimelineHistoryItem,
+  TimelineItemKind,
+} from "./generated/contract.js";
+
+/** 投影后的单条结构化时间线条目（纯数据模型）。 */
+export interface ProjectedTimelineItem {
+  readonly itemKey: string;
+  readonly anchorSeq: number;
+  readonly lastItemEventSeq: number;
+  readonly turnIndex: number;
+  readonly kind: TimelineItemKind;
+  readonly isComplete: boolean;
+  readonly text: string;
+  readonly subagentSessionId: string | null;
+  readonly delegation: SubagentDelegationPayload | null;
+  readonly approvalCard: ApprovalCardPayload | null;
+}
+
+/** 单个子 Agent 会话的作用域状态。 */
+export interface SubagentTimelineState {
+  readonly subagentSessionId: string;
+  readonly items: readonly ProjectedTimelineItem[];
+  readonly nextCursorTurn: number | null;
+  readonly hasLoadedHistory: boolean;
+  readonly hasWriteGap: boolean;
+}
+
+/** 单个根会话的时间线完整投影状态（严格隔离在 `(nodeId, sessionId)` 下）。 */
+export interface SessionTimelineState {
+  readonly nodeId: string;
+  readonly sessionId: string;
+  readonly generation: TimelineGenerationToken | null;
+  readonly lastEventSeq: number;
+  readonly hasWriteGap: boolean;
+  readonly mainItems: readonly ProjectedTimelineItem[];
+  readonly mainNextCursorTurn: number | null;
+  readonly subagentIndex: readonly SubagentIndexEntry[];
+  readonly subagentTimelines: Readonly<Record<string, SubagentTimelineState>>;
+}
+
+/** 多节点复合键：`${nodeId}::${sessionId}`。 */
+export function makeSessionKey(nodeId: string, sessionId: string): string {
+  return `${nodeId}::${sessionId}`;
+}
+
+/** 创建空会话投影状态。 */
+export function createEmptySessionTimeline(
+  nodeId: string,
+  sessionId: string,
+  generation: TimelineGenerationToken | null = null,
+): SessionTimelineState {
+  return {
+    nodeId,
+    sessionId,
+    generation,
+    lastEventSeq: 0,
+    hasWriteGap: false,
+    mainItems: [],
+    mainNextCursorTurn: null,
+    subagentIndex: [],
+    subagentTimelines: {},
+  };
+}
+
+/** 收到 `StreamReset` 或代际切换时清空过期投影与游标。 */
+export function resetSessionGeneration(
+  state: SessionTimelineState,
+  newGeneration: TimelineGenerationToken,
+): SessionTimelineState {
+  return {
+    nodeId: state.nodeId,
+    sessionId: state.sessionId,
+    generation: newGeneration,
+    lastEventSeq: 0,
+    hasWriteGap: false,
+    mainItems: [],
+    mainNextCursorTurn: null,
+    subagentIndex: [],
+    subagentTimelines: {},
+  };
+}
+
+function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
+  if (a.anchorSeq !== b.anchorSeq) {
+    return a.anchorSeq - b.anchorSeq;
+  }
+  if (a.turnIndex !== b.turnIndex) {
+    return a.turnIndex - b.turnIndex;
+  }
+  return a.itemKey < b.itemKey ? -1 : a.itemKey > b.itemKey ? 1 : 0;
+}
+
+function historyItemToProjected(item: TimelineHistoryItem): ProjectedTimelineItem {
+  return {
+    itemKey: item.itemKey,
+    anchorSeq: item.stamp.anchorSeq,
+    lastItemEventSeq: item.stamp.eventSeq,
+    turnIndex: item.turnIndex,
+    kind: item.kind,
+    isComplete: item.isComplete,
+    text: item.text,
+    subagentSessionId: item.subagentSessionId ?? null,
+    delegation: item.delegation ?? null,
+    approvalCard: item.approvalCard ?? null,
+  };
+}
+
+/** 将一批条目以“条目级单调快照替换（绝不误拼接）”规则合并入目标列表。 */
+function mergeSnapshotItems(
+  existingItems: readonly ProjectedTimelineItem[],
+  incomingItems: readonly TimelineHistoryItem[],
+): ProjectedTimelineItem[] {
+  const byKey = new Map<string, ProjectedTimelineItem>();
+  for (const item of existingItems) {
+    byKey.set(item.itemKey, item);
+  }
+  for (const raw of incomingItems) {
+    const candidate = historyItemToProjected(raw);
+    const current = byKey.get(candidate.itemKey);
+    if (!current || candidate.lastItemEventSeq >= current.lastItemEventSeq) {
+      // 保留首次出现的 anchorSeq，确保锚点稳定不跳跃。
+      byKey.set(
+        candidate.itemKey,
+        current
+          ? {
+              ...candidate,
+              anchorSeq: Math.min(current.anchorSeq, candidate.anchorSeq),
+            }
+          : candidate,
+      );
+    }
+  }
+  return [...byKey.values()].sort(compareProjectedItems);
+}
+
+/**
+ * 将 `session_history_page` 响应归并至会话投影状态。
+ *
+ * - 主会话分页：允许用 `persistedWatermarkSeq` 推进 `lastEventSeq`（当未显式抑制时），并记录 `mainNextCursorTurn`；
+ * - 子会话分页：仅更新 `subagentTimelines[subId]`，**严禁推进主会话 `lastEventSeq`**。
+ */
+export function applyHistoryPage(
+  state: SessionTimelineState,
+  page: SessionHistoryPageResult,
+  options?: { readonly updateCursorTurn?: boolean | undefined },
+): SessionTimelineState {
+  if (page.sessionId !== state.sessionId) {
+    return state;
+  }
+
+  let base = state;
+  const pageGen = page.generation ?? null;
+  if (pageGen !== null && base.generation !== null && pageGen !== base.generation) {
+    base = resetSessionGeneration(base, pageGen);
+  } else if (pageGen !== null && base.generation === null) {
+    base = { ...base, generation: pageGen };
+  }
+
+  const subId = page.subagentSessionId ?? null;
+  const updateCursorTurn = options?.updateCursorTurn ?? true;
+
+  if (subId !== null) {
+    const existingSub: SubagentTimelineState = base.subagentTimelines[subId] ?? {
+      subagentSessionId: subId,
+      items: [],
+      nextCursorTurn: null,
+      hasLoadedHistory: false,
+      hasWriteGap: false,
+    };
+    const mergedSubItems = mergeSnapshotItems(existingSub.items, page.items);
+    const nextSubState: SubagentTimelineState = {
+      subagentSessionId: subId,
+      items: mergedSubItems,
+      nextCursorTurn: updateCursorTurn
+        ? (page.nextCursorTurn ?? null)
+        : existingSub.nextCursorTurn,
+      hasLoadedHistory: true,
+      hasWriteGap: existingSub.hasWriteGap || page.hasWriteGap,
+    };
+    return {
+      ...base,
+      subagentTimelines: {
+        ...base.subagentTimelines,
+        [subId]: nextSubState,
+      },
+    };
+  }
+
+  const mergedMain = mergeSnapshotItems(base.mainItems, page.items);
+  return {
+    ...base,
+    lastEventSeq: Math.max(base.lastEventSeq, page.persistedWatermarkSeq),
+    hasWriteGap: base.hasWriteGap || page.hasWriteGap,
+    mainItems: mergedMain,
+    mainNextCursorTurn: updateCursorTurn
+      ? (page.nextCursorTurn ?? null)
+      : base.mainNextCursorTurn,
+  };
+}
+
+/** 应用 `session_subagents_list` 返回的子 Agent 侧表索引。 */
+export function applySubagentsList(
+  state: SessionTimelineState,
+  result: SessionSubagentsListResult,
+): SessionTimelineState {
+  if (result.sessionId !== state.sessionId) {
+    return state;
+  }
+  let base = state;
+  const resGen = result.generation ?? null;
+  if (resGen !== null && base.generation !== null && resGen !== base.generation) {
+    base = resetSessionGeneration(base, resGen);
+  } else if (resGen !== null && base.generation === null) {
+    base = { ...base, generation: resGen };
+  }
+
+  const byId = new Map<string, SubagentIndexEntry>();
+  for (const entry of base.subagentIndex) {
+    byId.set(entry.delegationId, entry);
+  }
+  for (const entry of result.subagents) {
+    byId.set(entry.delegationId, entry);
+  }
+  const merged = [...byId.values()].sort((a, b) => {
+    if (a.parentAnchorSeq !== b.parentAnchorSeq) {
+      return a.parentAnchorSeq - b.parentAnchorSeq;
+    }
+    return a.delegationId < b.delegationId ? -1 : a.delegationId > b.delegationId ? 1 : 0;
+  });
+
+  return {
+    ...base,
+    subagentIndex: merged,
+  };
+}
+
+function mergeDeltaIntoList(
+  items: readonly ProjectedTimelineItem[],
+  frame: CursorStreamFrame<TimelineDelta>,
+): ProjectedTimelineItem[] {
+  const { delta, stamp, mergeMode } = frame;
+  const idx = items.findIndex((it) => it.itemKey === delta.itemKey);
+  if (idx === -1) {
+    const created: ProjectedTimelineItem = {
+      itemKey: delta.itemKey,
+      anchorSeq: stamp.anchorSeq,
+      lastItemEventSeq: stamp.eventSeq,
+      turnIndex: delta.turnIndex,
+      kind: delta.kind,
+      isComplete: delta.isComplete,
+      text: delta.textDelta ?? "",
+      subagentSessionId: delta.subagentSessionId ?? null,
+      delegation: delta.delegation ?? null,
+      approvalCard: delta.approvalCard ?? null,
+    };
+    return [...items, created].sort(compareProjectedItems);
+  }
+
+  const current = items[idx];
+  if (!current || stamp.eventSeq <= current.lastItemEventSeq) {
+    return [...items];
+  }
+
+  const incomingText = delta.textDelta ?? "";
+  const nextText =
+    mergeMode === "replace"
+      ? (delta.textDelta !== null ? incomingText : current.text)
+      : `${current.text}${incomingText}`;
+
+  const updated: ProjectedTimelineItem = {
+    itemKey: current.itemKey,
+    anchorSeq: current.anchorSeq,
+    lastItemEventSeq: stamp.eventSeq,
+    turnIndex: delta.turnIndex,
+    kind: delta.kind,
+    isComplete: delta.isComplete,
+    text: nextText,
+    subagentSessionId: delta.subagentSessionId ?? current.subagentSessionId,
+    delegation: delta.delegation != null ? delta.delegation : current.delegation,
+    approvalCard:
+      delta.approvalCard != null ? delta.approvalCard : current.approvalCard,
+  };
+
+  const next = [...items];
+  next[idx] = updated;
+  return next;
+}
+
+/**
+ * 将单条 `CursorStreamFrame<TimelineDelta>` 归并至投影状态。
+ *
+ * - 校验 `generation` 一致（忽略旧代际残余帧）；
+ * - 按 `subagentSessionId` 分流到主列表或子会话时间线；
+ * - 按 `anchorSeq` 稳定排序且按条目 `eventSeq` 严格单调去重。
+ */
+export function applyStreamDelta(
+  state: SessionTimelineState,
+  frame: CursorStreamFrame<TimelineDelta>,
+): SessionTimelineState {
+  if (frame.streamId !== state.sessionId) {
+    return state;
+  }
+
+  let base = state;
+  if (base.generation === null) {
+    base = { ...base, generation: frame.stamp.generation };
+  } else if (base.generation !== frame.stamp.generation) {
+    return state;
+  }
+
+  const nextLastEventSeq = Math.max(base.lastEventSeq, frame.stamp.eventSeq);
+  const subId = frame.delta.subagentSessionId ?? null;
+
+  if (subId !== null) {
+    const existingSub: SubagentTimelineState = base.subagentTimelines[subId] ?? {
+      subagentSessionId: subId,
+      items: [],
+      nextCursorTurn: null,
+      hasLoadedHistory: false,
+      hasWriteGap: false,
+    };
+    const nextSubItems = mergeDeltaIntoList(existingSub.items, frame);
+    return {
+      ...base,
+      lastEventSeq: nextLastEventSeq,
+      subagentTimelines: {
+        ...base.subagentTimelines,
+        [subId]: {
+          ...existingSub,
+          items: nextSubItems,
+        },
+      },
+    };
+  }
+
+  return {
+    ...base,
+    lastEventSeq: nextLastEventSeq,
+    mainItems: mergeDeltaIntoList(base.mainItems, frame),
+  };
+}
+
+/** 按 `(nodeId, sessionId)` 复合键隔离的多节点会话时间线状态仓库。 */
+export class MultiNodeSessionStore {
+  private readonly sessions = new Map<string, SessionTimelineState>();
+
+  get(nodeId: string, sessionId: string): SessionTimelineState | null {
+    return this.sessions.get(makeSessionKey(nodeId, sessionId)) ?? null;
+  }
+
+  getOrCreate(
+    nodeId: string,
+    sessionId: string,
+    generation: TimelineGenerationToken | null = null,
+  ): SessionTimelineState {
+    const key = makeSessionKey(nodeId, sessionId);
+    const existing = this.sessions.get(key);
+    if (existing) {
+      return existing;
+    }
+    const created = createEmptySessionTimeline(nodeId, sessionId, generation);
+    this.sessions.set(key, created);
+    return created;
+  }
+
+  set(state: SessionTimelineState): void {
+    this.sessions.set(makeSessionKey(state.nodeId, state.sessionId), state);
+  }
+
+  applyHistoryPage(
+    nodeId: string,
+    page: SessionHistoryPageResult,
+    options?: { readonly updateCursorTurn?: boolean | undefined },
+  ): SessionTimelineState {
+    const current = this.getOrCreate(nodeId, page.sessionId, page.generation ?? null);
+    const next = applyHistoryPage(current, page, options);
+    this.set(next);
+    return next;
+  }
+
+  applySubagentsList(
+    nodeId: string,
+    result: SessionSubagentsListResult,
+  ): SessionTimelineState {
+    const current = this.getOrCreate(nodeId, result.sessionId, result.generation ?? null);
+    const next = applySubagentsList(current, result);
+    this.set(next);
+    return next;
+  }
+
+  applyStreamDelta(
+    nodeId: string,
+    frame: CursorStreamFrame<TimelineDelta>,
+  ): SessionTimelineState {
+    const current = this.getOrCreate(nodeId, frame.streamId, frame.stamp.generation);
+    const next = applyStreamDelta(current, frame);
+    this.set(next);
+    return next;
+  }
+
+  resetGeneration(
+    nodeId: string,
+    sessionId: string,
+    newGeneration: TimelineGenerationToken,
+  ): SessionTimelineState {
+    const current = this.getOrCreate(nodeId, sessionId, newGeneration);
+    const next = resetSessionGeneration(current, newGeneration);
+    this.set(next);
+    return next;
+  }
+
+  deleteSession(nodeId: string, sessionId: string): boolean {
+    return this.sessions.delete(makeSessionKey(nodeId, sessionId));
+  }
+
+  listByNode(nodeId: string): readonly SessionTimelineState[] {
+    const out: SessionTimelineState[] = [];
+    for (const state of this.sessions.values()) {
+      if (state.nodeId === nodeId) {
+        out.push(state);
+      }
+    }
+    return out;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 只读探索工具折叠、Diff 结构化解析、大输出截断与合法 Blob 引用提取
+// ---------------------------------------------------------------------------
+
+const READ_ONLY_TOOL_PREFIXES = [
+  "read_file",
+  "view_file",
+  "grep_search",
+  "grep",
+  "list_dir",
+  "list_files",
+  "find_by_name",
+  "find_files",
+  "glob",
+  "search",
+  "inspect",
+  "cat",
+  "ls",
+] as const;
+
+const NON_READ_ONLY_TOOL_MARKERS = [
+  "write",
+  "edit",
+  "patch",
+  "delete",
+  "remove",
+  "bash",
+  "shell",
+  "exec",
+  "run_command",
+  "terminal",
+  "create",
+  "apply",
+  "approval",
+] as const;
+
+/** 提取工具卡首行规范工具名（支持 `[read_file] ...` 或 `read_file: ...` 或首词）。 */
+export function extractToolName(text: string): string {
+  const firstLine = text.split("\n", 1)[0]?.trim() ?? "";
+  if (firstLine.startsWith("[")) {
+    const endIdx = firstLine.indexOf("]");
+    if (endIdx > 1) {
+      return firstLine.slice(1, endIdx).trim();
+    }
+  }
+  const colonIdx = firstLine.indexOf(":");
+  if (colonIdx > 0 && colonIdx < 48) {
+    return firstLine.slice(0, colonIdx).trim();
+  }
+  const spaceIdx = firstLine.indexOf(" ");
+  return (spaceIdx > 0 ? firstLine.slice(0, spaceIdx) : firstLine).trim() || "tool_call";
+}
+
+/** 判定单个时间线条目是否属于可自动折叠的只读探索工具调用。 */
+export function isReadOnlyToolItem(item: ProjectedTimelineItem): boolean {
+  if (item.kind !== "tool_call" || item.approvalCard !== null) {
+    return false;
+  }
+  const lowerName = extractToolName(item.text).toLowerCase();
+  if (!lowerName) {
+    return false;
+  }
+  for (const forbidden of NON_READ_ONLY_TOOL_MARKERS) {
+    if (lowerName.includes(forbidden)) {
+      return false;
+    }
+  }
+  for (const prefix of READ_ONLY_TOOL_PREFIXES) {
+    if (
+      lowerName === prefix ||
+      lowerName.startsWith(`${prefix}_`) ||
+      lowerName.startsWith(`${prefix} `)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 块级渲染模型：单个条目或连续 `>= 2` 条只读工具聚合组。 */
+export type TimelineRenderBlock =
+  | {
+      readonly kind: "item";
+      readonly key: string;
+      readonly item: ProjectedTimelineItem;
+    }
+  | {
+      readonly kind: "readonly_tool_group";
+      readonly key: string;
+      readonly items: readonly ProjectedTimelineItem[];
+    };
+
+/** 将有序投影条目分组为块级渲染序列：仅连续 `>= 2` 条只读工具折叠为组。 */
+export function buildRenderBlocks(
+  items: readonly ProjectedTimelineItem[],
+): readonly TimelineRenderBlock[] {
+  const blocks: TimelineRenderBlock[] = [];
+  let buffer: ProjectedTimelineItem[] = [];
+
+  const flushBuffer = () => {
+    if (buffer.length === 0) {
+      return;
+    }
+    if (buffer.length >= 2) {
+      const first = buffer[0];
+      blocks.push({
+        kind: "readonly_tool_group",
+        key: `ro-group:${first?.itemKey ?? blocks.length}`,
+        items: buffer,
+      });
+    } else if (buffer[0]) {
+      blocks.push({
+        kind: "item",
+        key: buffer[0].itemKey,
+        item: buffer[0],
+      });
+    }
+    buffer = [];
+  };
+
+  for (const item of items) {
+    if (isReadOnlyToolItem(item)) {
+      buffer.push(item);
+    } else {
+      flushBuffer();
+      blocks.push({
+        kind: "item",
+        key: item.itemKey,
+        item,
+      });
+    }
+  }
+  flushBuffer();
+  return blocks;
+}
+
+/** 结构化 Diff 行。 */
+export interface StructuredDiffLine {
+  readonly type: "hunk" | "add" | "del" | "context" | "meta";
+  readonly oldLineNumber: number | null;
+  readonly newLineNumber: number | null;
+  readonly content: string;
+}
+
+/** 结构化 Diff 区块（按单个文件或独立 diff 段落分组）。 */
+export interface StructuredDiffBlock {
+  readonly header: string;
+  readonly lines: readonly StructuredDiffLine[];
+}
+
+const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@(.*)$/;
+
+function parseDiffSegment(rawLines: readonly string[]): StructuredDiffBlock | null {
+  const parsed: StructuredDiffLine[] = [];
+  let header = "Diff";
+  let oldLine = 0;
+  let newLine = 0;
+  let hasChanges = false;
+
+  for (const raw of rawLines) {
+    if (raw.startsWith("diff --git ") || raw.startsWith("--- ") || raw.startsWith("+++ ")) {
+      if (raw.startsWith("+++ ")) {
+        const candidate = raw.slice(4).replace(/^b\//, "").trim();
+        if (candidate && candidate !== "/dev/null") {
+          header = candidate;
+        }
+      }
+      parsed.push({
+        type: "meta",
+        oldLineNumber: null,
+        newLineNumber: null,
+        content: raw,
+      });
+      continue;
+    }
+
+    const hunkMatch = HUNK_HEADER_RE.exec(raw);
+    if (hunkMatch) {
+      oldLine = Number.parseInt(hunkMatch[1] ?? "1", 10);
+      newLine = Number.parseInt(hunkMatch[2] ?? "1", 10);
+      hasChanges = true;
+      parsed.push({
+        type: "hunk",
+        oldLineNumber: null,
+        newLineNumber: null,
+        content: raw,
+      });
+      continue;
+    }
+
+    if (raw.startsWith("+") && !raw.startsWith("+++")) {
+      hasChanges = true;
+      parsed.push({
+        type: "add",
+        oldLineNumber: null,
+        newLineNumber: newLine,
+        content: raw.slice(1),
+      });
+      newLine += 1;
+      continue;
+    }
+
+    if (raw.startsWith("-") && !raw.startsWith("---")) {
+      hasChanges = true;
+      parsed.push({
+        type: "del",
+        oldLineNumber: oldLine,
+        newLineNumber: null,
+        content: raw.slice(1),
+      });
+      oldLine += 1;
+      continue;
+    }
+
+    if (raw.startsWith(" ")) {
+      parsed.push({
+        type: "context",
+        oldLineNumber: oldLine,
+        newLineNumber: newLine,
+        content: raw.slice(1),
+      });
+      oldLine += 1;
+      newLine += 1;
+    }
+  }
+
+  if (!hasChanges || parsed.length === 0) {
+    return null;
+  }
+  return { header, lines: parsed };
+}
+
+/**
+ * 从文本中提取结构化 Diff 区块（支持 ```diff fenced 块与顶层 unified diff）。
+ * 纯结构化解析，绝不构造 HTML 字符串。
+ */
+export function parseStructuredDiff(text: string): readonly StructuredDiffBlock[] {
+  const blocks: StructuredDiffBlock[] = [];
+  const lines = text.split("\n");
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    if (line.trimStart().startsWith("```diff")) {
+      const inner: string[] = [];
+      i += 1;
+      while (i < lines.length && !(lines[i] ?? "").trimStart().startsWith("```")) {
+        inner.push(lines[i] ?? "");
+        i += 1;
+      }
+      const parsed = parseDiffSegment(inner);
+      if (parsed) {
+        blocks.push(parsed);
+      }
+      i += 1;
+      continue;
+    }
+
+    if (line.startsWith("--- ") && i + 1 < lines.length && (lines[i + 1] ?? "").startsWith("+++ ")) {
+      const inner: string[] = [line];
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i] ?? "";
+        if (
+          cur.startsWith("+++ ") ||
+          cur.startsWith("@@ ") ||
+          cur.startsWith("+") ||
+          cur.startsWith("-") ||
+          cur.startsWith(" ")
+        ) {
+          inner.push(cur);
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      const parsed = parseDiffSegment(inner);
+      if (parsed) {
+        blocks.push(parsed);
+      }
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return blocks;
+}
+
+const VALID_BLOB_URI_RE =
+  /\b(?:auriga-blob:\/\/localhost|http:\/\/auriga-blob\.localhost)\/([a-z0-9-]{16,64})\b/g;
+
+/** 从文本中提取合法 `auriga-blob` 资源标识列表（去重并保持出现顺序）。 */
+export function extractBlobReferences(text: string): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const match of text.matchAll(VALID_BLOB_URI_RE)) {
+    const id = match[1];
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/** 大体积输出摘要模型。 */
+export interface LargeOutputSummary {
+  readonly isTruncated: boolean;
+  readonly previewText: string;
+  readonly fullText: string;
+  readonly totalLines: number;
+  readonly totalChars: number;
+}
+
+export const DEFAULT_PREVIEW_MAX_LINES = 24;
+export const DEFAULT_PREVIEW_MAX_CHARS = 2000;
+
+/** 对长工具输出按行数与字符上限生成受控摘要预览。 */
+export function summarizeLargeOutput(
+  text: string,
+  maxLines = DEFAULT_PREVIEW_MAX_LINES,
+  maxChars = DEFAULT_PREVIEW_MAX_CHARS,
+): LargeOutputSummary {
+  const lines = text.split("\n");
+  const totalLines = lines.length;
+  const totalChars = text.length;
+
+  if (totalLines <= maxLines && totalChars <= maxChars) {
+    return {
+      isTruncated: false,
+      previewText: text,
+      fullText: text,
+      totalLines,
+      totalChars,
+    };
+  }
+
+  let preview = lines.slice(0, maxLines).join("\n");
+  if (preview.length > maxChars) {
+    preview = preview.slice(0, maxChars);
+  }
+  return {
+    isTruncated: true,
+    previewText: preview,
+    fullText: text,
+    totalLines,
+    totalChars,
+  };
+}

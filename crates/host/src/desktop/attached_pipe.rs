@@ -18,9 +18,28 @@ use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::{HostPaths, PlatformError, spawn_detached_daemon};
+use auriga_transcript::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use serde::Serialize;
 
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress};
+
+/// 桌面壳主窗口标签常量。
+pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// 桌面壳主窗口接收异步 `ServerFrame` 的事件名。
+pub const SERVER_FRAME_EVENT: &str = "auriga://server-frame";
+
+/// 原始字节上传请求头：Blob 唯一标识。
+pub const STAGE_BLOB_ID_HEADER: &str = "x-auriga-blob-id";
+
+/// 原始字节上传请求头：媒体类型。
+pub const STAGE_BLOB_MEDIA_TYPE_HEADER: &str = "x-auriga-media-type";
+
+/// 原始字节上传请求头：租约有效期（秒，可选）。
+pub const STAGE_BLOB_TTL_HEADER: &str = "x-auriga-ttl-seconds";
+
+/// 临时附件默认租约有效期（秒）。
+pub const DEFAULT_STAGE_BLOB_TTL_SECONDS: i64 = 600;
 
 /// 附着重连退避序列（毫秒）：`50ms..1000ms` 有界指数退避。
 const ATTACH_BACKOFF_MS: &[u64] = &[50, 100, 200, 400, 800, 1000];
@@ -64,6 +83,109 @@ pub struct DesktopBootstrapState {
     pub granted_scope: String,
     /// 当前桌面宿主平台标识（`tauri-windows` | `tauri-macos` | `tauri-linux`）。
     pub platform: &'static str,
+    /// 宿主实际采用的共享通信协议主版本号。
+    pub protocol_version: u32,
+    /// 宿主产品语义版本号。
+    pub product_version: String,
+    /// 宿主接受的可选协议能力标识。
+    pub accepted_features: Vec<String>,
+}
+
+/// 桌面壳主窗口事件发射器抽象（用于解耦 `tauri::AppHandle::emit_to` 并支持双窗口隔离测试）。
+pub trait DesktopEventEmitter: Send + Sync {
+    /// 向指定标签的窗口发送 `ServerFrame` 事件。
+    ///
+    /// # Errors
+    ///
+    /// 窗口不存在或事件派发失败时返回错误描述。
+    fn emit_to_window(&self, label: &str, event: &str, payload: &ServerFrame)
+    -> Result<(), String>;
+}
+
+/// 仅向桌面主窗口定向转发异步 `ServerFrame`，严禁向其他非主窗口广播。
+///
+/// # Errors
+///
+/// 底层窗口事件派发失败时返回错误描述。
+pub fn forward_server_frame_to_main(
+    emitter: &dyn DesktopEventEmitter,
+    frame: &ServerFrame,
+) -> Result<(), String> {
+    emitter.emit_to_window(MAIN_WINDOW_LABEL, SERVER_FRAME_EVENT, frame)
+}
+
+/// 解析并校验 `desktop_stage_ephemeral_blob` 原始字节 IPC 的请求头与大小上限。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedStageBlobHeaders {
+    /// 目标 `Blob` 标识。
+    pub blob_id: String,
+    /// 声明的媒体类型。
+    pub media_type: String,
+    /// 临时租约有效期（秒）。
+    pub ttl_seconds: i64,
+}
+
+/// 在校验大小上限（`<= 16 MiB`）与合法头字段后返回解析结果。
+///
+/// # Errors
+///
+/// 载荷超限、缺头、`blobId` 非法或 `ttl` 非正整数时返回明确错误说明。
+pub fn parse_and_validate_stage_blob_request(
+    blob_id_hdr: Option<&str>,
+    media_type_hdr: Option<&str>,
+    ttl_hdr: Option<&str>,
+    byte_len: usize,
+) -> Result<ParsedStageBlobHeaders, String> {
+    if byte_len > DEFAULT_MAX_EPHEMERAL_BLOB_BYTES {
+        return Err(format!(
+            "临时附件字节数 {byte_len} 超过硬上限 {DEFAULT_MAX_EPHEMERAL_BLOB_BYTES} 字节"
+        ));
+    }
+    let raw_blob_id = blob_id_hdr
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("缺少请求头 `{STAGE_BLOB_ID_HEADER}`"))?;
+    validate_blob_id(raw_blob_id).map_err(|err| format!("非法 `{STAGE_BLOB_ID_HEADER}`：{err}"))?;
+
+    let media_type = media_type_hdr
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("缺少请求头 `{STAGE_BLOB_MEDIA_TYPE_HEADER}`"))?;
+    if media_type.contains('\r') || media_type.contains('\n') {
+        return Err(format!(
+            "非法 `{STAGE_BLOB_MEDIA_TYPE_HEADER}`：禁止包含换行符"
+        ));
+    }
+
+    let ttl_seconds = match ttl_hdr.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let parsed = raw
+                .parse::<i64>()
+                .map_err(|_| format!("非法 `{STAGE_BLOB_TTL_HEADER}`：{raw}"))?;
+            if parsed <= 0 {
+                return Err(format!(
+                    "非法 `{STAGE_BLOB_TTL_HEADER}`：必须为正整数（实际 {parsed}）"
+                ));
+            }
+            parsed
+        }
+        None => DEFAULT_STAGE_BLOB_TTL_SECONDS,
+    };
+
+    Ok(ParsedStageBlobHeaders {
+        blob_id: raw_blob_id.to_owned(),
+        media_type: media_type.to_owned(),
+        ttl_seconds,
+    })
+}
+
+/// 服务端异步下行 `ServerFrame` 实时回调类型。
+pub type ServerFrameCallback = Arc<dyn Fn(ServerFrame) + Send + Sync>;
+
+#[derive(Default)]
+struct InboundDispatchState {
+    buffered: Vec<ServerFrame>,
+    callback: Option<ServerFrameCallback>,
 }
 
 /// 停机或关闭窗口前活跃任务检查结果。
@@ -86,9 +208,12 @@ pub struct AttachedOwnerClient {
     paths: HostPaths,
     node_id: String,
     granted_scope: AccessScope,
+    protocol_version: u32,
+    product_version: String,
+    accepted_features: Vec<String>,
     outbound_tx: mpsc::Sender<ClientFrame>,
     pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>>,
-    inbound_frames: Arc<Mutex<Vec<ServerFrame>>>,
+    inbound_state: Arc<Mutex<InboundDispatchState>>,
     req_prefix: String,
     req_seq: AtomicU64,
     disconnected: Arc<AtomicBool>,
@@ -141,13 +266,13 @@ impl AttachedOwnerClient {
         let (outbound_tx, outbound_rx) = mpsc::channel::<ClientFrame>();
         let pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
-        let inbound_frames = Arc::new(Mutex::new(Vec::new()));
+        let inbound_state = Arc::new(Mutex::new(InboundDispatchState::default()));
         let disconnected = Arc::new(AtomicBool::new(false));
         let disconnect_reason = Arc::new(Mutex::new(None));
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let io_pending = Arc::clone(&pending_commands);
-        let io_inbound = Arc::clone(&inbound_frames);
+        let io_inbound = Arc::clone(&inbound_state);
         let io_disc = Arc::clone(&disconnected);
         let io_reason = Arc::clone(&disconnect_reason);
         let io_stop = Arc::clone(&stop_flag);
@@ -177,9 +302,12 @@ impl AttachedOwnerClient {
             paths: config.paths.clone(),
             node_id: welcome.node_id,
             granted_scope: welcome.granted_scope,
+            protocol_version: welcome.protocol_version,
+            product_version: welcome.product_version,
+            accepted_features: welcome.accepted_features,
             outbound_tx,
             pending_commands,
-            inbound_frames,
+            inbound_state,
             req_prefix,
             req_seq: AtomicU64::new(1),
             disconnected,
@@ -217,6 +345,9 @@ impl AttachedOwnerClient {
                 AccessScope::Unknown => "unknown".to_owned(),
             },
             platform: Self::current_platform_tag(),
+            protocol_version: self.protocol_version,
+            product_version: self.product_version.clone(),
+            accepted_features: self.accepted_features.clone(),
         }
     }
 
@@ -350,12 +481,31 @@ impl AttachedOwnerClient {
         )
     }
 
+    /// 在同一把锁内原子排空已缓冲的历史帧并切入实时直通回调，确保零丢帧与零乱序。
+    pub fn set_server_frame_callback(&self, cb: ServerFrameCallback) {
+        if let Ok(mut guard) = self.inbound_state.lock() {
+            let buffered = std::mem::take(&mut guard.buffered);
+            for frame in buffered {
+                (cb)(frame);
+            }
+            guard.callback = Some(cb);
+        }
+    }
+
+    /// 返回当前尚在缓冲区待排空的异步服务端帧数量。
+    #[must_use]
+    pub fn buffered_inbound_len(&self) -> usize {
+        self.inbound_state
+            .lock()
+            .map_or(0, |guard| guard.buffered.len())
+    }
+
     /// 排空读取目前已到达的非命令异步服务端帧（事件增量、Watch 快照、Goodbye 等）。
     #[must_use]
     pub fn drain_inbound_frames(&self) -> Vec<ServerFrame> {
-        self.inbound_frames
+        self.inbound_state
             .lock()
-            .map(|mut g| std::mem::take(&mut *g))
+            .map(|mut g| std::mem::take(&mut g.buffered))
             .unwrap_or_default()
     }
 
@@ -457,7 +607,7 @@ fn run_attached_io_loop(
     mut stream: LocalOwnerStream,
     outbound_rx: &mpsc::Receiver<ClientFrame>,
     pending_commands: &Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>,
-    inbound_frames: &Mutex<Vec<ServerFrame>>,
+    inbound_state: &Mutex<InboundDispatchState>,
     disconnected: &AtomicBool,
     disconnect_reason: &Mutex<Option<String>>,
     stop_flag: &AtomicBool,
@@ -497,10 +647,12 @@ fn run_attached_io_loop(
                     let _ = waiter.send(outcome.clone());
                     continue;
                 }
-                if let Ok(mut g) = inbound_frames.lock()
-                    && g.len() < 4096
-                {
-                    g.push(frame.clone());
+                if let Ok(mut g) = inbound_state.lock() {
+                    if let Some(cb) = g.callback.as_ref() {
+                        (cb)(frame);
+                    } else if g.buffered.len() < 4096 {
+                        g.buffered.push(frame);
+                    }
                 }
                 if is_goodbye {
                     notify_disconnect(

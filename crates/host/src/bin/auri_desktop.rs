@@ -13,22 +13,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_contract::ClientFrame;
+use auriga_contract::{ClientFrame, ServerFrame};
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_host::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CloseGuardSummary, DesktopBootstrapState,
-    DisconnectCallback,
+    DesktopEventEmitter, DisconnectCallback, MAIN_WINDOW_LABEL, STAGE_BLOB_ID_HEADER,
+    STAGE_BLOB_MEDIA_TYPE_HEADER, STAGE_BLOB_TTL_HEADER, forward_server_frame_to_main,
+    parse_and_validate_stage_blob_request,
 };
 use auriga_host::desktop::blob_protocol::{MAIN_ORIGIN, handle_blob_request};
 use auriga_host::desktop::security::is_allowed_navigation_url;
 use auriga_host::logging::{RotatingLogConfig, init_host_logging};
 use auriga_platform::HostPaths;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-
-const WINDOW_LABEL: &str = "main";
 
 #[derive(Clone, Debug, Default)]
 struct DesktopCliOptions {
@@ -97,20 +97,24 @@ struct DesktopShellState {
     attach_handshake_ms: f64,
     smoke_exit_after_ready: bool,
     smoke_exit_triggered: AtomicBool,
+    frame_bridge_attached: AtomicBool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StageBlobCommandArgs {
-    blob_id: String,
-    media_type: String,
-    bytes: Vec<u8>,
-    #[serde(default = "default_ttl_seconds")]
-    ttl_seconds: i64,
+struct TauriMainEmitter {
+    app: AppHandle,
 }
 
-const fn default_ttl_seconds() -> i64 {
-    600
+impl DesktopEventEmitter for TauriMainEmitter {
+    fn emit_to_window(
+        &self,
+        label: &str,
+        event: &str,
+        payload: &ServerFrame,
+    ) -> Result<(), String> {
+        self.app
+            .emit_to(label, event, payload)
+            .map_err(|err| err.to_string())
+    }
 }
 
 #[tauri::command]
@@ -120,8 +124,16 @@ fn desktop_bootstrap_state(
     window: WebviewWindow,
     state: State<'_, DesktopShellState>,
 ) -> Result<DesktopBootstrapState, String> {
-    if window.label() != WINDOW_LABEL {
+    if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许访问 desktop_bootstrap_state".to_owned());
+    }
+    if !state.frame_bridge_attached.swap(true, Ordering::AcqRel) {
+        let emitter = TauriMainEmitter { app: app.clone() };
+        state
+            .client
+            .set_server_frame_callback(Arc::new(move |frame| {
+                let _ = forward_server_frame_to_main(&emitter, &frame);
+            }));
     }
     let snapshot = state.client.bootstrap_state();
     if state.smoke_exit_after_ready && !state.smoke_exit_triggered.swap(true, Ordering::AcqRel) {
@@ -148,7 +160,7 @@ fn desktop_send_frame(
     state: State<'_, DesktopShellState>,
     frame: ClientFrame,
 ) -> Result<(), String> {
-    if window.label() != WINDOW_LABEL {
+    if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许发送控制帧".to_owned());
     }
     state.client.send_frame(frame)
@@ -187,18 +199,35 @@ impl From<StagedBlobInfo> for DesktopStagedBlob {
 fn desktop_stage_ephemeral_blob(
     window: WebviewWindow,
     state: State<'_, DesktopShellState>,
-    payload: StageBlobCommandArgs,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<DesktopStagedBlob, String> {
-    if window.label() != WINDOW_LABEL {
+    if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许上行临时附件".to_owned());
     }
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(
+            "desktop_stage_ephemeral_blob 仅接受原始字节 InvokeBody::Raw 请求体".to_owned(),
+        );
+    };
+    let headers = request.headers();
+    let blob_id_hdr = headers
+        .get(STAGE_BLOB_ID_HEADER)
+        .and_then(|v| v.to_str().ok());
+    let media_type_hdr = headers
+        .get(STAGE_BLOB_MEDIA_TYPE_HEADER)
+        .and_then(|v| v.to_str().ok());
+    let ttl_hdr = headers
+        .get(STAGE_BLOB_TTL_HEADER)
+        .and_then(|v| v.to_str().ok());
+    let parsed =
+        parse_and_validate_stage_blob_request(blob_id_hdr, media_type_hdr, ttl_hdr, bytes.len())?;
     state
         .client
         .stage_ephemeral_blob(
-            &payload.blob_id,
-            &payload.media_type,
-            &payload.bytes,
-            payload.ttl_seconds,
+            &parsed.blob_id,
+            &parsed.media_type,
+            bytes,
+            parsed.ttl_seconds,
             Duration::from_secs(10),
         )
         .map(DesktopStagedBlob::from)
@@ -210,7 +239,7 @@ fn desktop_query_close_guard(
     window: WebviewWindow,
     state: State<'_, DesktopShellState>,
 ) -> Result<CloseGuardSummary, String> {
-    if window.label() != WINDOW_LABEL {
+    if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许查询关窗守卫状态".to_owned());
     }
     state.client.query_close_guard(Duration::from_secs(3))
@@ -219,7 +248,7 @@ fn desktop_query_close_guard(
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 fn desktop_pick_directory(window: WebviewWindow) -> Result<Option<String>, String> {
-    if window.label() != WINDOW_LABEL {
+    if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许调用目录选择接口".to_owned());
     }
     // M3-1 保持最小零宽泛文件系统插件依赖，原生系统目录选择对话框将在 M3-3 工作区配置向导接入。
@@ -304,7 +333,8 @@ fn main() -> ExitCode {
         if let Ok(guard) = handle_slot_for_cb.lock()
             && let Some(app_handle) = guard.as_ref()
         {
-            let _ = app_handle.emit(
+            let _ = app_handle.emit_to(
+                MAIN_WINDOW_LABEL,
                 "auriga://host-disconnected",
                 serde_json::json!({ "reason": reason }),
             );
@@ -339,11 +369,11 @@ fn main() -> ExitCode {
             event: tauri::WindowEvent::CloseRequested { .. },
             ..
         } = &event
-            && label == WINDOW_LABEL
+            && label == MAIN_WINDOW_LABEL
             && let Ok(guard) = client_for_exit.query_close_guard(Duration::from_millis(300))
             && guard.should_warn
         {
-            let _ = app_handle.emit("auriga://close-guard-active", guard);
+            let _ = app_handle.emit_to(MAIN_WINDOW_LABEL, "auriga://close-guard-active", guard);
         }
         if let RunEvent::Exit = event {
             client_for_exit.close_client();
@@ -374,6 +404,7 @@ fn build_desktop_tauri_app(
             attach_handshake_ms,
             smoke_exit_after_ready,
             smoke_exit_triggered: AtomicBool::new(false),
+            frame_bridge_attached: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             desktop_bootstrap_state,
@@ -383,7 +414,7 @@ fn build_desktop_tauri_app(
             desktop_pick_directory,
         ])
         .register_asynchronous_uri_scheme_protocol("auriga-blob", move |context, req, responder| {
-            let is_main = context.webview_label() == WINDOW_LABEL;
+            let is_main = context.webview_label() == MAIN_WINDOW_LABEL;
             let blobs_dir = blobs_dir.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 responder.respond(respond_blob_protocol(&blobs_dir, is_main, &req));
@@ -393,7 +424,7 @@ fn build_desktop_tauri_app(
             if let Ok(mut guard) = app_handle_slot.lock() {
                 *guard = Some(app.handle().clone());
             }
-            WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
                 .title("Auriga Workbench")
                 .inner_size(1180.0, 760.0)
                 .data_directory(profile_dir.clone())
