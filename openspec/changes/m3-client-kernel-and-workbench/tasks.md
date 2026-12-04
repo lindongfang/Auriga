@@ -20,7 +20,7 @@
 
 ## 5. 集成验收与交付检视门禁（WP5）
 
-- [ ] 5.1 WP5 锁定本地功能分支干净集成 `commit SHA`（确保 `1.1`~`4.2` 已完成并提交，本项保持未勾选交接），由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成 `tests.md` 全量执行/环境边界记录及双视角受控两步收敛检视；完成判据：全部阻断问题闭环、精简实测摘要写入 `plan.md` `## Verification Results`，门禁全绿后在纯文档收尾 commit 勾选本项。
+- [x] 5.1 WP5 锁定本地功能分支干净集成 `commit SHA`（确保 `1.1`~`4.2` 已完成并提交，本项保持未勾选交接），由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成 `tests.md` 全量执行/环境边界记录及双视角受控两步收敛检视；完成判据：全部阻断问题闭环、精简实测摘要写入 `plan.md` `## Verification Results`，门禁全绿后在纯文档收尾 commit 勾选本项。
 
 ## Workflow follow-up
 
