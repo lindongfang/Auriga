@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md
 
 ## 需求关联
 
@@ -18,6 +18,8 @@
 | openspec/specs/client-protocol/spec.md | 线上协议样本回归与跨端 TypeScript 契约同步 | v1 线上消息样本全量解析与 TypeScript 契约漂移检测 | PROT-006、PROT-007 |
 | openspec/specs/client-protocol/spec.md | 严格权限审批与临时 Blob 租约强类型指令契约 | 新增指令、审批卡载荷序列化及 TypeScript 契约同步验证 | PROT-009、PROT-010 |
 | openspec/specs/client-protocol/spec.md | 会话管理、外部原生会话与宿主在线备份强类型指令契约 | 新增七类强类型指令往返序列化、旧版兼容与 TypeScript 同步 | PROT-013 |
+| openspec/specs/client-protocol/spec.md | 设备信任管理强类型指令、配对状态快照与脱敏断言契约 | 设备管理指令、PairedDevices 快照往返序列化与旧版样本兼容 | PROT-014 |
+| openspec/specs/client-protocol/spec.md | 设备信任管理强类型指令、配对状态快照与脱敏断言契约 | TypeScript 契约生成逐字一致与前端强类型传输映射同步 | PROT-015 |
 
 ## Cases
 
@@ -99,3 +101,15 @@
 - 用例级别：L1/L2/L3
 - 操作步骤：在 `crates/contract` 与前端测试目录执行协议契约与同步检验：① 运行 `cargo test -p auriga-contract --locked`，构造并编解码 `session_list`（`includeArchived`）、`session_archive`（`sessionId`、`archived`）、`session_delete_hard`（`sessionId`）、`external_sessions_list`（`workspacePath`、`harnessId`、`cursor` 省略与显式传入）、`external_session_preview`（`workspacePath`、`harnessId`、`nativeSessionId`）、`external_session_prompt`（覆盖 `text: None`、`text: Some(...)`、`title`、`attachmentBlobIds`）与 `host_backup_create`（`outputPath`）全部 `CommandPayload` 与对应 `CommandResponse` 模型，验证 `serde_json` 与 `codec` 长度前缀帧往返，并核对 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量回归；② 构造缺失 `archived` 字段的旧版 `SessionSummary` JSON、含未知 `action`（如 `"session_unknown_lifecycle"`）及缺失必填参数的非法 JSON 执行反序列化，并核查 `crates/contract/Cargo.toml` 无新增外部依赖；③ 在未设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`；④ 在 `clients/tests/contract-types.test.ts` 中覆盖上述 7 类指令及 `SessionSummary.archived` 的 `SessionTransportPort.sendCommand` 正向类型推导，并补充至少一组带 `// @ts-expect-error` 的负向不匹配参数/响应断言，随后在仓库根目录执行 `npm run check:web`。
 - 预期结果：① 全部 7 类新指令与响应精确按 `snake_case` `action` 判别字段与 `camelCase` 属性键无损往返一致（不含客户端声明的 `durability`、`controlEpoch` 字段），省略 `archived` 的旧版 `SessionSummary` 默认解析为 `archived == false`，未知 `action` 或字段缺失在反序列化阶段立即报错拒绝；② `crates/contract/Cargo.toml` 保持零新增第三方依赖；③ `ts_bindings` 漂移检测与 `npm run check:web` 全部退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源逐字同步，全部 `// @ts-expect-error` 负向断言被 TypeScript 严格捕获（未出现 TS2578 未使用指令报错），且 `dist/` 不含测试文件。
+
+### PROT-014 设备信任指令、`PairedDevices` 快照、状态诊断扩展往返兼容及 `DeviceAssertion` 脱敏
+
+- 用例级别：L2/L3
+- 操作步骤：在 `crates/contract` 运行 `cargo test -p auriga-contract --locked`：① 构造并编解码 `CommandPayload::DeviceList`（`device_list`）、`CommandPayload::DeviceApprove`（`device_approve`，含 `deviceId`、`role`、`publicKeyB64`）与 `CommandPayload::DeviceRevoke`（`device_revoke`，含 `deviceId`），及对应的 `CommandResponse::DeviceList`（含 `devices` 与 `tamperedRecordCount`）、`CommandResponse::DeviceApprove`（含可选 `publicKeyFingerprint` 的 `PairedDeviceSummary`）与 `CommandResponse::DeviceRevoke`（含 `deviceId`、`revoked`、`authGeneration`），以及 `WatchTopic::PairedDevices` / `WatchState::PairedDevices` 进行 `serde_json` 与 `codec` 长度前缀帧往返测试；② 分别反序列化缺失新增字段（`identityFingerprint`、`keyProtection`、`trustTamperedCount`、`keyDegraded`、`publicKeyFingerprint`）的既有 `v1` `HostStatusSnapshot`、`HostDoctorSummary`、`PairedDeviceSummary` JSON 样本，以及包含 `"keyProtection": "future_enclave_v9"` 的未知枚举样本，同步核验 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量回归；③ 构造含未知 `action`（如 `"device_unknown"`）或含 `"role": "unknown_role"` 的非法 `device_approve` 样本测试反序列化/安全拒绝，验证 `DeviceAssertion { device_id: "dev-1", compact_jws: "eyJ...SECRET_JWS_TOKEN" }` 的 `format!("{assertion:?}")` 输出，并检查 `crates/contract/Cargo.toml` 无新增外部运行时依赖。
+- 预期结果：① 全部新增指令、响应与 `WatchState` 均严格按 `snake_case` 判别字段与 `camelCase` 属性键无损往返且不含内部控制字段；② 缺失新字段的旧版 `v1` 样本 100% 无损反序列化为默认值（`KeyProtectionLevel::Unknown`、`trustTamperedCount == 0`、`keyDegraded == false`、`Option::None`），未知 `KeyProtectionLevel` 字符串安全映射至 `Unknown` 分支；③ `wire_samples.json` 全量回归通过；④ `DeviceAssertion` 的 `Debug` 输出精确包含 `device_id` 与 `"[REDACTED]"`，绝不出现 `"SECRET_JWS_TOKEN"` 或原始 JWS 串；⑤ `auriga-contract` 保持零新增外部运行时依赖。
+
+### PROT-015 TypeScript 契约零漂移与 `@auriga/contract-client` 设备管理及 `paired_devices` 强类型映射校验
+
+- 用例级别：L1/L3
+- 操作步骤：在仓库根目录执行跨端契约漂移与前端类型单测：① 在未设置 `AURIGA_UPDATE_TS_BINDINGS` 的严格校验模式下执行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源生成结果与 `clients/packages/contract-client/src/generated/contract.ts`；② 在 `clients/tests/contract-types.test.ts` 中同时添加正向与负向编译期类型断言：正向覆盖 `SessionTransportPort.sendCommand` 调用 `device_list`、`device_approve`、`device_revoke` 及其返回值（`DeviceListResult`、`PairedDeviceSummary`、`DeviceRevokeResult`）、`SessionTransportPort.subscribeWatch("paired_devices", ...)` 推导 `ReadonlyArray<PairedDeviceSummary>`、以及 `KeyProtectionLevel`、`HostStatusSnapshot` 与 `HostDoctorSummary` 新字段；负向添加 `// @ts-expect-error`（如 `device_approve` 缺少 `publicKeyB64`、将 `device_revoke` 响应赋值给 `DeviceListResult`、或 `subscribeWatch("paired_devices", ...)` 赋给错误状态数组类型）；③ 在 `@auriga/contract-client` 单元测试补充 `device_list` / `device_approve` / `device_revoke` 与 `paired_devices` 编解码测试后执行 `npm run check:web`。
+- 预期结果：① `ts_bindings` 漂移检测退出码为 `0`，`contract.ts` 与 Rust 契约真源逐字一致并包含 `KeyProtectionLevel`、`DeviceApproveParams`、`DeviceRevokeParams`、`DeviceListResult`、`DeviceRevokeResult`、`device_list`、`device_approve`、`device_revoke`；② `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、工作区边界与安全边界测试及包单测）全绿退出码为 `0`；③ `clients/tests/contract-types.test.ts` 中的全部 `// @ts-expect-error` 均精确触发类型报错而未出现 TS2578 未使用指令错误，且生产输出 `dist/` 不含测试文件。

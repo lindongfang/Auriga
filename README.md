@@ -6,7 +6,7 @@ Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client
 
 ## 当前状态
 
-工作区已完成 **Milestone 1（M1-1、M1-2、M1-3）**、**Milestone 2（M2-1 多端协同、幂等与审批、M2-2 单根主子会话树与 Pi 兼容、M2-3 空闲静默卸载、外部原生会话、`session_delete_hard` 级联硬删除与 `auri backup`）** 以及 **Milestone 3（M3-1 Tauri v2 桌面壳安全基座、M3-2 `@auriga/contract-client` 传输与时间线投影内核、M3-3 外部原生会话零落库浏览/登记、权限裁剪宿主运维/诊断/一致性备份向导、`RawInspector`、活跃关窗拦截确认与断连受控重连及桌面管道联合验收）**；后续按 [演进路线图](docs/roadmap.md) 推进 Milestone 4（系统密钥环/TPM、`p256` 设备签名、WSS/TLS 远程接入与桌面多节点）。Windows 本地已完成 Rust 桌面壳联合测试与 Playwright `chromium` + `webkit` 双内核全交互回归；Linux/macOS 真机屏显及真实 Codex / Pi 桌面管道 L6 探针（`DESK-009`，需配置 `AURIGA_CODEX_ACP_CMD` / `AURIGA_PI_ACP_CMD`）在无物理硬件或外部凭据时按规范如实记 `not-run`：
+工作区已完成 **Milestone 1（M1-1、M1-2、M1-3）**、**Milestone 2（M2-1 多端协同、幂等与审批、M2-2 单根主子会话树与 Pi 兼容、M2-3 空闲静默卸载、外部原生会话、`session_delete_hard` 级联硬删除与 `auri backup`）**、**Milestone 3（M3-1 Tauri v2 桌面壳安全基座、M3-2 `@auriga/contract-client` 传输与时间线投影内核、M3-3 外部原生会话零落库浏览/登记、权限裁剪宿主运维/诊断/一致性备份向导、`RawInspector`、活跃关窗拦截确认与断连受控重连及桌面管道联合验收）**，以及 **Milestone 4-1（三平台 P-256 密钥保管与 Linux 显式降级校验、持久化带签名信任账本、ES256 JWS 远程设备验签防重放、`device_*`/`PairedDevices` 协议扩展与 `auri device list | approve | revoke` 强交互审批 CLI）**；后续按 [演进路线图](docs/roadmap.md) 推进 Milestone 4 后续切片（WSS/TLS 免配证书远程接入、桌面多节点远程客户端与纯远程视图）。Windows 本地已完成 Rust 全工作区检查、`m4_keyvault_trust_and_pairing` 端到端集成测试及 Playwright `chromium` + `webkit` 双内核全交互回归；Linux/macOS 真机密钥保管/屏显、`cargo deny` 及物理安全硬件探针与真实 Codex / Pi L6 探针在缺失对应环境或凭据时按规范如实记 `not-run`：
 
 - **Rust 工作区（7 Crates；目录 `crates/<短名>`，包名 `auriga-*`）**：
   - `auriga-platform`：Windows / macOS / Linux 三平台目录与云同步排除、非特权校验、非阻塞目录锁、无 Shell 受管进程组拉起与回收（含 `ProcessStdio::Piped` 受管 `stdin` 双向管道与写端关闭 EOF 投递）、分离启动 `spawn_detached_daemon`、跨平台资源采样 `sample_process_metrics`、登录环境有界采样、短路径本机 Owner 通道（含超时探测读取、停机唤醒与受管进程树拦截）；
@@ -57,6 +57,7 @@ cargo run -p auriga-host --bin auri -- doctor --json
 cargo run -p auriga-host --bin auri -- daemon start --data-dir ./tmp-auri/data --log-dir ./tmp-auri/logs
 cargo run -p auriga-host --bin auri -- status --data-dir ./tmp-auri/data --json
 cargo run -p auriga-host --bin auri -- stop --data-dir ./tmp-auri/data
+cargo run -p auriga-host --bin auri -- device --help
 cargo run -p auriga-host --bin auri -- backup --help
 ```
 
