@@ -94,9 +94,19 @@ function toMutableTimeline(src: SessionTimelineState): MutableSessionTimeline {
   };
 }
 
+/** 仅本机所有者（`local_owner`）与已配对远程会话客户端（`remote_client`）具备会话只读权限。 */
+export function canReadSessions(scope: AccessScope): boolean {
+  return scope === "local_owner" || scope === "remote_client";
+}
+
 /** 仅本机所有者（`local_owner`）与已配对远程会话客户端（`remote_client`）具备会话写与审批权限。 */
 export function canWriteSessions(scope: AccessScope): boolean {
   return scope === "local_owner" || scope === "remote_client";
+}
+
+/** 仅本机所有者（`local_owner`）与本机管理终端（`local_admin`）具备宿主运维与诊断权限。 */
+export function canManageHost(scope: AccessScope): boolean {
+  return scope === "local_owner" || scope === "local_admin";
 }
 
 /** 创建基于 SolidJS `createStore` 的路径级工作台状态控制器。 */
@@ -358,6 +368,20 @@ export function createWorkbenchStore() {
     setState("pendingAttachments", []);
   };
 
+  /**
+   * 断连后准备重连时的状态清理：
+   * 复位连接与过期错误提示、清空旧状态快照，但保留 `selectedSessionId` 以便重连后自动恢复当前会话。
+   */
+  const resetForReconnect = () => {
+    setState({
+      connected: false,
+      disconnectReason: null,
+      statusBanner: null,
+      loadingHistory: false,
+      hostStatus: null,
+    });
+  };
+
   return {
     state,
     setConnected,
@@ -376,5 +400,6 @@ export function createWorkbenchStore() {
     addPendingAttachment,
     removePendingAttachment,
     clearPendingAttachments,
+    resetForReconnect,
   };
 }

@@ -55,10 +55,24 @@ export interface StageEphemeralBlobInput {
   readonly ttlSeconds?: number | undefined;
 }
 
+export interface NonTauriBridgeTestControl {
+  readonly subscribeCloseGuard?:
+    | ((handler: (summary: CloseGuardSummary) => void) => () => void)
+    | undefined;
+  readonly subscribeHostDisconnected?:
+    | ((handler: (reason: string) => void) => () => void)
+    | undefined;
+  readonly onConfirmCloseWindow?: (() => void | Promise<void>) | undefined;
+  readonly onReconnectHost?: (() => Promise<DesktopBootstrapState>) | undefined;
+}
+
 export interface DesktopBridgePort extends HostPlatformPort {
   readonly isTauriRuntime: boolean;
   bootstrap(): Promise<DesktopBootstrapState>;
   queryCloseGuard(): Promise<CloseGuardSummary>;
+  onCloseGuardActive(handler: (summary: CloseGuardSummary) => void): Promise<() => void>;
+  confirmCloseWindow(): Promise<void>;
+  reconnectHost(): Promise<DesktopBootstrapState>;
   sendFrame(frame: ClientFrame): Promise<void>;
   onServerFrame(handler: (frame: ServerFrame) => void): Promise<() => void>;
   onHostDisconnected(handler: (reason: string) => void): Promise<() => void>;
@@ -69,6 +83,11 @@ export interface DesktopBridgePort extends HostPlatformPort {
     start: number,
     endInclusive: number,
   ): Promise<BlobRangeChunk>;
+}
+
+/** 暴露当前是否处于 Tauri 原生桌面运行时（仅 `platform-port.ts` 直接调用 `@tauri-apps/api`）。 */
+export function isDesktopTauriRuntime(): boolean {
+  return isTauri();
 }
 
 /** 按目标平台生成与 `auriga-blob` 协议一致的只读资源 URL。 */
@@ -105,6 +124,7 @@ export function assertEphemeralBlobWithinLimit(byteLength: number): void {
 
 export function createDesktopBridgePort(
   getPlatform: () => DesktopPlatformTag,
+  testControl?: NonTauriBridgeTestControl,
 ): DesktopBridgePort {
   const tauriRuntime = isTauri();
 
@@ -144,6 +164,39 @@ export function createDesktopBridgePort(
       }
       return invoke<CloseGuardSummary>("desktop_query_close_guard");
     },
+    async onCloseGuardActive(handler: (summary: CloseGuardSummary) => void): Promise<() => void> {
+      if (!tauriRuntime) {
+        return testControl?.subscribeCloseGuard?.(handler) ?? (() => {});
+      }
+      return listen<CloseGuardSummary>("auriga://close-guard-active", (event) => {
+        handler(event.payload);
+      });
+    },
+    async confirmCloseWindow(): Promise<void> {
+      if (!tauriRuntime) {
+        await testControl?.onConfirmCloseWindow?.();
+        return;
+      }
+      await invoke<void>("desktop_confirm_close_window");
+    },
+    async reconnectHost(): Promise<DesktopBootstrapState> {
+      if (!tauriRuntime) {
+        if (testControl?.onReconnectHost) {
+          return testControl.onReconnectHost();
+        }
+        return {
+          connected: true,
+          backing: "standalone_preview",
+          nodeId: "auriga-preview",
+          grantedScope: "local_owner",
+          platform: getPlatform(),
+          protocolVersion: PROTOCOL_VERSION,
+          productVersion: "0.1.0-preview",
+          acceptedFeatures: [],
+        };
+      }
+      return invoke<DesktopBootstrapState>("desktop_reconnect_host");
+    },
     async sendFrame(frame: ClientFrame): Promise<void> {
       if (!tauriRuntime) {
         throw new Error("非 Tauri 运行时不允许调用 desktop_send_frame");
@@ -160,7 +213,7 @@ export function createDesktopBridgePort(
     },
     async onHostDisconnected(handler: (reason: string) => void): Promise<() => void> {
       if (!tauriRuntime) {
-        return () => {};
+        return testControl?.subscribeHostDisconnected?.(handler) ?? (() => {});
       }
       return listen<{ readonly reason?: string }>("auriga://host-disconnected", (event) => {
         handler(event.payload?.reason ?? "后台守护进程已断开");

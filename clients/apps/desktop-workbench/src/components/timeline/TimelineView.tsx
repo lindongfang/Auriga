@@ -2,7 +2,7 @@
  * 主时间线渲染器（消费 `@auriga/contract-client` 块级投影结果并汇总渲染全部受控安全原语）。
  */
 
-import { For, createMemo, type JSX } from "solid-js";
+import { For, Show, createMemo, type JSX } from "solid-js";
 import {
   buildRenderBlocks,
   type PermissionDecisionInput,
@@ -28,6 +28,7 @@ export interface TimelineViewProps {
     | undefined;
   readonly onExpandSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
   readonly onLoadMoreSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
+  readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
 }
 
 function renderTimelineItem(
@@ -120,7 +121,21 @@ export function TimelineView(props: TimelineViewProps) {
               loadBlobRange={props.loadBlobRange}
             />
           ) : (
-            renderTimelineItem(block.item, props)
+            <div class="tl-item-wrap">
+              {renderTimelineItem(block.item, props)}
+              <Show when={props.onInspectRaw}>
+                <div class="tl-item-inspect-row">
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact"
+                    data-testid={`inspect-raw-${block.item.itemKey}`}
+                    onClick={() => props.onInspectRaw?.(block.item)}
+                  >
+                    原始载荷
+                  </button>
+                </div>
+              </Show>
+            </div>
           )
         }
       </For>

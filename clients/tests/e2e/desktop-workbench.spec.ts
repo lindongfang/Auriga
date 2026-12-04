@@ -504,3 +504,362 @@ test.describe("WKBN-003~006: 多栏桌面工作台双内核端到端回归", () 
     guards.assertZeroErrors();
   });
 });
+
+async function assertZeroOverflow(page: Page) {
+  const metrics = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const shell = document.querySelector('[data-testid="desktop-shell"]');
+    if (!shell) throw new Error("missing desktop-shell");
+    const scrollRegions = [...document.querySelectorAll(".scroll-region")].map((el) => ({
+      testId: el.getAttribute("data-testid") ?? el.className,
+      scrollW: el.scrollWidth,
+      clientW: el.clientWidth,
+    }));
+    return {
+      docScrollW: doc.scrollWidth,
+      docClientW: doc.clientWidth,
+      docScrollH: doc.scrollHeight,
+      docClientH: doc.clientHeight,
+      shellScrollW: shell.scrollWidth,
+      shellClientW: shell.clientWidth,
+      shellScrollH: shell.scrollHeight,
+      shellClientH: shell.clientHeight,
+      scrollRegions,
+    };
+  });
+  expect(metrics.docScrollW).toBeLessThanOrEqual(metrics.docClientW);
+  expect(metrics.docScrollH).toBeLessThanOrEqual(metrics.docClientH);
+  expect(metrics.shellScrollW).toBeLessThanOrEqual(metrics.shellClientW);
+  expect(metrics.shellScrollH).toBeLessThanOrEqual(metrics.shellClientH);
+  for (const region of metrics.scrollRegions) {
+    expect(region.scrollW, `scroll-region ${region.testId} 水平溢出`).toBeLessThanOrEqual(
+      region.clientW,
+    );
+  }
+}
+
+test.describe("WKBN-007~009: 外部原生会话、宿主运维、原始载荷检查器与生命周期闭环", () => {
+  test("WKBN-007: 外部原生会话零落库分页浏览、CapabilityUnsupported 降级、防 XSS 预览与登记切入主会话", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 1. 无会话读权限范围（local_admin / remote_notifier）严禁展示外部原生会话入口。
+    for (const scope of ["local_admin", "remote_notifier"]) {
+      await page.goto(`/?scope=${scope}`);
+      await expect(page.getByTestId("nav-tab-external")).toHaveCount(0);
+    }
+
+    // 2. remote_client 具备会话读写权限但不具备宿主管理权限：可打开外部会话预览与登记，隐藏宿主运维。
+    await page.goto("/?scope=remote_client");
+    await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+    await page.getByTestId("nav-tab-external").click();
+    await page.getByTestId("external-list-fetch-btn").click();
+    await expect(page.getByTestId("external-session-item-ext-nat-alpha")).toBeVisible();
+    await page.getByTestId("external-session-item-ext-nat-alpha").click();
+    await expect(page.getByTestId("external-preview-list")).toContainText("已完成 CSP");
+    await expect(page.getByTestId("external-write-actions")).toBeVisible();
+
+    // 3. local_owner 下完整分页、不支持降级、防 XSS 零落库预览与一键登记/续聊。
+    await page.goto("/?scope=local_owner");
+    const initialSessionCount = await page.locator('[data-testid^="session-item-"]').count();
+    await page.getByTestId("nav-tab-external").click();
+    await expect(page.locator("select")).toHaveCount(0);
+
+    await page.getByTestId("external-list-fetch-btn").click();
+    await expect(page.getByTestId("external-registered-badge-ext-nat-alpha")).toContainText(
+      "sess-alpha",
+    );
+    await expect(page.getByTestId("external-session-item-ext-nat-xss")).toBeVisible();
+
+    await page.getByTestId("external-list-next-btn").click();
+    await expect(page.getByTestId("external-session-item-ext-nat-page2")).toBeVisible();
+
+    // 预览含恶意 XSS 载荷的未登记会话，校验纯文本渲染且主会话零新增落库。
+    await page.getByTestId("external-session-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-list")).toContainText(
+      "<script>window.__aurigaXss=11</script>",
+    );
+    await expect(page.getByTestId("external-preview-list")).toContainText(
+      "javascript:window.__aurigaXss=13",
+    );
+    const xssPreviewCheck = await page.evaluate(() => ({
+      xssFlag: (window as unknown as { __aurigaXss?: unknown }).__aurigaXss,
+      badTags: document.querySelectorAll(
+        '[data-testid="external-preview-list"] script, [data-testid="external-preview-list"] img',
+      ).length,
+    }));
+    expect(xssPreviewCheck.xssFlag).toBeUndefined();
+    expect(xssPreviewCheck.badTags).toBe(0);
+
+    await page.getByTestId("nav-tab-chat").click();
+    await expect(page.locator('[data-testid^="session-item-"]')).toHaveCount(initialSessionCount);
+    await page.getByTestId("nav-tab-external").click();
+
+    // 切至 Pi（模拟不支持 session/list 返回 CapabilityUnsupported）优雅降级提示。
+    await page.getByTestId("external-harness-select-trigger").click();
+    await page.getByRole("option", { name: "Pi (内置预设)" }).click();
+    await page.getByTestId("external-list-fetch-btn").click();
+    await expect(page.getByTestId("external-unsupported-notice")).toBeVisible();
+
+    // 切回 Codex 并执行“提交首条消息并打开”与“登记并打开”。
+    await page.getByTestId("external-harness-select-trigger").click();
+    await page.getByRole("option", { name: "Codex (内置预设)" }).click();
+    await page.getByTestId("external-list-fetch-btn").click();
+    await page.getByTestId("external-list-next-btn").click();
+    await page.getByTestId("external-session-item-ext-nat-page2").click();
+    await page.getByTestId("external-prompt-input").fill("从外部第2页继续分析");
+    await page.getByTestId("external-prompt-submit-btn").click();
+
+    await expect(page.getByTestId("active-session-header")).toContainText("第二页外部原生历史会话");
+    await expect(page.getByTestId("timeline-scroll-region")).toContainText("从外部第2页继续分析");
+
+    await page.getByTestId("nav-tab-external").click();
+    await page.getByTestId("external-list-fetch-btn").click();
+    await page.getByTestId("external-session-item-ext-nat-xss").click();
+    await page.getByTestId("external-register-open-btn").click();
+    await expect(page.getByTestId("active-session-header")).toContainText("外部 XSS 原生标题");
+
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-008: 四类权限裁剪、local_admin 直通运维、预设/诊断/备份向导、停机确认与 RawInspector 防 XSS", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 1. remote_client 与 remote_notifier 严禁暴露宿主运维入口与管理指令。
+    for (const scope of ["remote_client", "remote_notifier"]) {
+      await page.goto(`/?scope=${scope}`);
+      await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+      await expect(page.getByTestId("host-ops-panel")).toHaveCount(0);
+      const adminCalls = await page.evaluate(() =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) =>
+          ["host_status", "host_doctor", "host_backup_create", "host_shutdown"].includes(c.action),
+        ),
+      );
+      expect(adminCalls).toHaveLength(0);
+    }
+
+    // 2. local_admin 自动直达运维视图、保留 readonly-scope-notice、不发 session_list 且零报错横幅。
+    await page.goto("/?scope=local_admin");
+    await expect(page.getByTestId("host-ops-panel")).toBeVisible();
+    await expect(page.getByTestId("readonly-scope-notice")).toBeVisible();
+    await expect(page.getByTestId("host-ops-status-card")).toContainText("auriga-preview");
+    await expect(page.getByTestId("workbench-banner")).toHaveCount(0);
+    const adminSessionListCalls = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "session_list"),
+    );
+    expect(adminSessionListCalls).toHaveLength(0);
+
+    // 3. local_owner 运维全流程：预设增删回填、host_doctor、host_backup_create 与 host_shutdown 二次确认。
+    await page.goto("/?scope=local_owner");
+    await page.getByTestId("nav-tab-ops").click();
+    await expect(page.getByTestId("host-ops-panel")).toBeVisible();
+
+    await page.getByTestId("preset-label-input").fill("My Repo");
+    await page.getByTestId("preset-path-input").fill("D:/Workspace/MyRepo");
+    await page.getByTestId("preset-add-btn").click();
+    const myPresetItem = page.locator('[data-testid^="preset-item-"]', { hasText: "My Repo" });
+    await expect(myPresetItem).toBeVisible();
+    await myPresetItem.locator('[data-testid^="preset-apply-"]').click();
+
+    await page.getByTestId("nav-tab-external").click();
+    await expect(page.getByTestId("external-workspace-input")).toHaveValue("D:/Workspace/MyRepo");
+    await page.getByTestId("nav-tab-ops").click();
+    await myPresetItem.locator('[data-testid^="preset-remove-"]').click();
+    await expect(page.locator('[data-testid^="preset-item-"]', { hasText: "My Repo" })).toHaveCount(
+      0,
+    );
+
+    // 脱敏诊断。
+    await page.getByTestId("host-doctor-btn").click();
+    await expect(page.getByTestId("host-doctor-result")).toContainText("OS: windows");
+    await expect(page.getByTestId("host-doctor-result")).toContainText("PATH Entries: 12");
+    await expect(page.getByTestId("host-doctor-result")).toContainText("脱敏核验通过");
+
+    // 备份路径非法拦截 + 合法备份与终端恢复指引（零覆盖恢复按钮）。
+    await page.getByTestId("host-backup-path-input").fill("   ");
+    await page.getByTestId("host-backup-create-btn").click();
+    await expect(page.getByTestId("host-backup-error")).toBeVisible();
+
+    await page.getByTestId("host-backup-path-input").fill("D:/Backups/e2e-node.auribak");
+    await page.getByTestId("host-backup-create-btn").click();
+    await expect(page.getByTestId("host-backup-result")).toContainText("D:/Backups/e2e-node.auribak");
+    await expect(page.getByTestId("host-backup-result")).toContainText(
+      "fp-mock-auriga-node-0123456789abcdef",
+    );
+    await expect(page.getByTestId("host-backup-restore-hint")).toContainText(
+      'auri backup restore --input "D:/Backups/e2e-node.auribak"',
+    );
+    await expect(
+      page.getByTestId("host-ops-backup-card").getByRole("button", { name: /恢复|restore/i }),
+    ).toHaveCount(0);
+
+    // 停机二次确认：先取消再确认。
+    await page.getByTestId("host-shutdown-btn").click();
+    await expect(page.getByTestId("host-shutdown-confirm-dialog")).toBeVisible();
+    await page.getByTestId("host-shutdown-confirm-dialog-cancel").click();
+    const shutdownBeforeConfirm = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "host_shutdown"),
+    );
+    expect(shutdownBeforeConfirm).toHaveLength(0);
+
+    await page.getByTestId("host-shutdown-btn").click();
+    await page.getByTestId("host-shutdown-confirm-dialog-confirm").click();
+    const shutdownAfterConfirm = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter((c) => c.action === "host_shutdown"),
+    );
+    expect(shutdownAfterConfirm).toHaveLength(1);
+
+    // 4. RawInspector 抽屉：纯文本 <pre><code> 展示含 XSS 载荷条目、零脚本执行与 Escape 关闭。
+    await page.getByTestId("nav-tab-chat").click();
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.injectXssSamples("sess-alpha");
+    });
+    const xssInspectBtn = page.locator('[data-testid^="inspect-raw-xss-msg-"]').first();
+    await expect(xssInspectBtn).toBeVisible();
+    await xssInspectBtn.click();
+
+    await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
+    await expect(page.getByTestId("raw-inspector-json")).toContainText(
+      "<script>window.__aurigaXss=1</script>",
+    );
+    const rawXssFlag = await page.evaluate(
+      () => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss,
+    );
+    expect(rawXssFlag).toBeUndefined();
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
+
+    await xssInspectBtn.click();
+    await page.getByTestId("raw-inspector-close-btn").click();
+    await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
+
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-009: 关窗拦截确认弹窗、异常断连失败重试与重连重建及双内核新面板防溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scope=local_owner");
+    await expect(page.getByTestId("host-status-badge")).toContainText("Connected (local_owner)");
+
+    // 1. 关窗活跃拦截：先取消保活，再确认关窗。
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.triggerCloseGuardWarning({
+        activeRuns: 1,
+        pendingApprovals: 2,
+        shouldWarn: true,
+      });
+    });
+    await expect(page.getByTestId("close-guard-confirm-dialog")).toBeVisible();
+    await expect(page.getByTestId("close-guard-confirm-dialog")).toContainText("1 个运行中任务");
+    await page.getByTestId("close-guard-confirm-dialog-cancel").click();
+    await expect(page.getByTestId("close-guard-confirm-dialog")).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.__aurigaMockHost?.getConfirmCloseWindowCalls() ?? -1),
+    ).toBe(0);
+
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.triggerCloseGuardWarning({
+        activeRuns: 1,
+        pendingApprovals: 2,
+        shouldWarn: true,
+      });
+    });
+    await page.getByTestId("close-guard-confirm-dialog-confirm").click();
+    await expect(page.getByTestId("close-guard-confirm-dialog")).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.__aurigaMockHost?.getConfirmCloseWindowCalls() ?? -1),
+    ).toBe(1);
+
+    // 2. 选中 Beta 会话后触发断连，先模拟 host.lock 占锁失败保留断开与重试，再模拟成功恢复重建。
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("active-session-header")).toContainText("Beta 历史只读排查");
+
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.triggerHostDisconnect("模拟后台守护意外退出");
+    });
+    await expect(page.getByTestId("host-status-badge")).toHaveAttribute("data-state", "disconnected");
+    await expect(page.getByTestId("host-disconnect-banner")).toContainText("模拟后台守护意外退出");
+
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setNextReconnectOutcome({
+        ok: false,
+        message: "host.lock 已被其他孤立进程占用",
+      });
+    });
+    await page.getByTestId("reconnect-host-btn").click();
+    await expect(page.getByTestId("host-disconnect-banner")).toBeVisible();
+    await expect(page.getByTestId("workbench-banner")).toContainText("host.lock");
+    await expect(page.getByTestId("reconnect-host-btn")).toBeEnabled();
+
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setNextReconnectOutcome({ ok: true });
+    });
+    await page.getByTestId("reconnect-host-btn").click();
+    await expect(page.getByTestId("host-status-badge")).toHaveAttribute("data-state", "connected");
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
+    await expect(page.getByTestId("active-session-header")).toContainText("Beta 历史只读排查");
+    expect(await page.evaluate(() => window.__aurigaMockHost?.getReconnectHostCalls() ?? -1)).toBe(2);
+
+    // 3. 窄视口 (390x600) 下验证外部会话、宿主运维（含超长备份路径）与 RawInspector（超长 JSON）三平台零溢出。
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.injectWideOverflowSamples("sess-beta");
+    });
+    await page.locator('[data-testid^="inspect-raw-wide-msg-"]').first().click();
+    await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
+    await assertZeroOverflow(page);
+    await page.getByTestId("raw-inspector-close-btn").click();
+
+    await page.getByTestId("nav-tab-external").click();
+    await page.getByTestId("external-workspace-input").fill(
+      `D:/VeryLongUnbreakableWorkspacePath/${"SEGMENT_".repeat(25)}End`,
+    );
+    await page.getByTestId("external-list-fetch-btn").click();
+    await assertZeroOverflow(page);
+
+    await page.getByTestId("nav-tab-ops").click();
+
+    // 2.1 在 ops 视图停留下验证断连重连失败时 workbench-banner 可见，重连成功后 HostOpsPanel 持新 transport 可直接调用 host_doctor。
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.triggerHostDisconnect("ops 视图断连回归");
+      window.__aurigaMockHost?.setNextReconnectOutcome({
+        ok: false,
+        message: "ops-lock-busy",
+      });
+    });
+    await page.getByTestId("reconnect-host-btn").click();
+    await expect(page.getByTestId("workbench-banner")).toContainText("ops-lock-busy");
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setNextReconnectOutcome({ ok: true });
+    });
+    await page.getByTestId("reconnect-host-btn").click();
+    await expect(page.getByTestId("host-status-badge")).toHaveAttribute("data-state", "connected");
+    await page.getByTestId("host-doctor-btn").click();
+    await expect(page.getByTestId("host-doctor-result")).toContainText("OS: windows");
+
+    await page.getByTestId("host-backup-path-input").fill(
+      `D:/VeryLongBackupDir/${"A".repeat(120)}/backup.auribak`,
+    );
+    await page.getByTestId("host-backup-create-btn").click();
+    await expect(page.getByTestId("host-backup-result")).toBeVisible();
+
+    const trigger = page.getByTestId("platform-select-trigger");
+    for (const label of ["macOS", "Windows", "Linux"]) {
+      await trigger.click();
+      await page.getByRole("option", { name: label }).click();
+      await assertZeroOverflow(page);
+    }
+
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+});

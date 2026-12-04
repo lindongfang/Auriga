@@ -101,7 +101,7 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
         .ok_or_else(|| "capabilities 缺少 permissions 数组".to_owned())?;
     let perm_names: Vec<&str> = perms.iter().filter_map(Value::as_str).collect();
     for perm in &perm_names {
-        if perm.contains("shell:") || perm.contains("fs:") {
+        if perm.contains("shell:") || perm.contains("fs:") || perm.contains("dialog:") {
             return Err(format!("capabilities 禁止授权宽泛插件权限 `{perm}`"));
         }
     }
@@ -114,6 +114,8 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
         "allow-desktop-stage-ephemeral-blob",
         "allow-desktop-query-close-guard",
         "allow-desktop-pick-directory",
+        "allow-desktop-confirm-close-window",
+        "allow-desktop-reconnect-host",
     ] {
         if !perm_names.contains(&required) {
             return Err(format!("capabilities 缺少必需最小权限 `{required}`"));

@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -10,7 +10,7 @@
   - `@auriga/contract-client` 单元测试与 `@auriga/desktop-workbench` 组件/工作台纯 `.ts` 模型单测在 Vitest `environment: "node"` 下执行（`contract-client` 严格锁定 `"lib": ["ES2023"]`、`exactOptionalPropertyTypes: true` 与零浏览器 DOM / 零 `@tauri-apps/*` 耦合）；
   - `@auriga/desktop-workbench` `.tsx` 组件与工作台真实 DOM 渲染及交互回归在本地 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核下运行，由受控内存 Mock 传输层与可注入 `HostPlatformPort` / `DesktopBridgePort`（将大载荷 `Range` 读取映射至同源 HTTP 桩 `/__mock_blobs/<blobId>` 交 `page.route` 返回 `206`）驱动确定性状态，脱离真实后端即可全量断言交互与安全渲染；同时在 `clients/` 下运行全量静态门禁（`tsc`、`eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`）及 `/?smoke=1` 路径的既有 `desktop-smoke.spec.ts` 回归以确认零退化。
 - **物理设备与三平台真机真实边界**：当前仅拥有 Windows 物理设备，Windows 本地负责完整桌面前端双内核（`chromium` + `webkit`）及 Rust 本机校验，Linux（`ubuntu-latest` 配合 `xvfb-run`）与 macOS（`macos-latest`）编译、无头/桌面特征分离测试与双内核 CI 门禁依赖 GitHub Actions 三平台矩阵执行；Linux/macOS 真机桌面视觉外观与商用代码签名在缺乏物理设备或签名凭据时于 `plan.md` 如实记为 `not-run`，严禁降级为 `LX` 或凭推断代签。
-- **产物存储边界**：原始测试运行日志、耗时采样与双内核失败截图统一保存于被 `.gitignore` 忽略的 `testing/runs/m3-client-kernel-and-workbench/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或执行结果）。
+- **产物存储边界**：原始测试运行日志、耗时采样与双内核失败截图统一保存于被 `.gitignore` 忽略的 `testing/runs/m3-client-kernel-and-workbench/` 与 `testing/runs/m3-workbench-ops-and-verification/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或执行结果）。
 
 ## 需求关联
 
@@ -19,6 +19,9 @@
 | openspec/specs/desktop-workbench/spec.md | 纯协议响应式传输内核与流恢复状态机 | 传输内核并发指令、退订清理、`StreamLagged` 恢复与多节点状态归并 | WKBN-001、WKBN-002 |
 | openspec/specs/desktop-workbench/spec.md | 受控安全时间线原语与子会话及严格审批渲染 | 大输出按需加载、只读折叠、子会话展开、严格审批与恶意输出零执行 | WKBN-003、WKBN-004、WKBN-006 |
 | openspec/specs/desktop-workbench/spec.md | 多栏桌面工作台会话管理、共享队列输入与高频零失焦 | 会话树零进程首屏、共享队列、临时附件租约释放与双内核焦点零丢失 | WKBN-005、WKBN-006 |
+| openspec/specs/desktop-workbench/spec.md | 外部原生会话零落库浏览、只读预览与一键登记恢复 | 外部原生会话分页列举、不支持降级提示、防 XSS 只读预览与登记切入主会话 | WKBN-007 |
+| openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 宿主运维面板权限裁剪、脱敏诊断、一致性备份向导、停机确认与 `RawInspector` | WKBN-008 |
+| openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 关窗活跃确认弹窗、异常断连显式重连与双内核新面板防溢出零退化 | WKBN-009 |
 
 ## Cases
 
@@ -57,3 +60,21 @@
 - 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
 - 操作步骤：在仓库根目录与 `clients/` 下执行全量前端静态门禁、双内核 Playwright 安全/样式/聚焦测试及 Rust 全量联动构建检查（`npm run check:web && npm run check:rust`）：① **静态分层与安全红线校验**：执行 `npm --prefix clients run check:static`（含 `tsc --build`、`tsc --noEmit`、`eslint .` 启用 `eslint-plugin-solid`、以及 `workspace-boundaries.test.mjs` 和 `security-boundaries.test.mjs`），核查 `@auriga/contract-client` 零 DOM 与零 `@tauri-apps/*`、两包边界完整、`desktop-workbench` 严格遵守 `styles → components → workbench` 单向导入且全源码零 `innerHTML` / 危险注入接口 / 原生 `<select>`；② **Playwright 双内核恶意 XSS 载荷零执行校验**：在 `chromium`（Blink）与 `webkit`（WebKit）下于工作台根路径 `/` 向活跃时间线与会话标题/工具输出/Diff/审批卡注入组合恶意载荷（`<script>window.__aurigaXss=1</script>`、`<img src=x onerror="window.__aurigaXss=2">`、`<svg><script>window.__aurigaXss=3</script></svg>`、Markdown `[evil](javascript:window.__aurigaXss=4)` 与 `data:text/html,<script>window.__aurigaXss=5</script>`），校验全局标志位 `window.__aurigaXss` 为 `undefined`、DOM 中无可执行 `<script>` 或危险 `javascript:`/`data:` `href` 属性且危险链接已降级为不可点击纯文本；③ **高频流式增量期间输入焦点零丢失**：启动持续高频流式 `Append` / `Replace` `StreamDelta` 注入（覆盖主时间线滚动更新与数字徽标跳变），同时在底部工作台输入框连续键入完整校验字符串，读取并断言每次键入与流式刷新后的 `document.activeElement` 与输入框实际 `value`；④ **三平台安全区与 `.scroll-region` 防溢出及 `/?smoke=1` 既有冒烟零退化**：在 `/` 窄视口（`390×600`）与标准多栏视口下切换 `<html data-platform="tauri-windows">`、`tauri-macos`、`tauri-linux` 验证 `--safe-*` 语义变量生效；向时间线与侧栏 `.scroll-region` 注入超宽不可换行长字符串与超长代码块，测量页面根节点及外层工作台容器的 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`；同时运行面向 `/?smoke=1` 的既有 `clients/tests/e2e/desktop-smoke.spec.ts` 全部断言，确认正式 `/` 工作台页面零冒烟测试按钮污染且 `desktop-smoke.spec.ts` 保持全绿，全程采集 `console.error` 与 `pageerror`。
 - 预期结果：① 全量 `check:static` 零违规通过，`@auriga/contract-client` 保持纯 ES2023 运行时，`desktop-workbench` 严格遵循单向分层与零 `innerHTML`/零原生 `<select>`；② `chromium` 与 `webkit` 双内核下所有 XSS 载荷均以受控纯文本安全呈现，`window.__aurigaXss` 未被定义且零可执行危险协议链接；③ 高频流式 `Append`/`Replace` 更新期间输入框 `document.activeElement` 全程保持不变、键入字符零丢失；④ 三平台安全区计算正确，窄视口与多栏下 `.scroll-region` 受限容器无任何水平/垂直溢出，正式 `/` 页面零测试污染且 `/?smoke=1` 既有 `desktop-smoke.spec.ts` 回归全绿，全程零 `console.error` 与零 `pageerror`。
+
+### WKBN-007 外部原生会话零落库浏览、不支持降级、防 XSS 只读预览与一键登记恢复
+
+- 用例级别：L2/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 `clients/` 下运行 Vitest Node 单测（`npm --prefix clients run test:unit`）及 Playwright `chromium` + `webkit` 双内核测试（`npm --prefix clients run test:e2e`）：① **权限门控与零原生 `<select>` 筛查**：分别以具备会话读权限（`local_owner` / `remote_client`）和无会话读权限（`local_admin` / `remote_notifier`）加载工作台，检查“外部原生会话”导航入口显隐；在可用模式下切入该面板，核对全局原生 `<select>` 计数为 `0`，使用 `@kobalte/core` `SelectField` 选择目标 Harness ID 并输入或一键填入常用工作区路径；② **游标分页与已登记标识**：点击查询触发 `external_sessions_list` 加载第 1 页（核对已登记条目显示 `registeredSessionId` 徽标），随后点击“加载下一页”校验追加第 2 页且游标更新正确；③ **`CapabilityUnsupported` 优雅降级**：切换至不支持 `session/list` 的 Harness（模拟控制面返回 `CapabilityUnsupported`），校验工作台展示可读降级说明而面板/切页与其余功能维持可用；④ **零落库与防 XSS 只读预览**：点击内含 `<script>window.__aurigaXss=11</script>`、`<img src=x onerror="window.__aurigaXss=12">` 与 `[evil](javascript:window.__aurigaXss=13)` 恶意载荷的外部会话条目执行 `external_session_preview`，检验 `ExternalPreviewList` 渲染纯文本、全局 `window.__aurigaXss` 为 `undefined`、危险链接或 `<script>`/`<img>` 计数为 `0`，且核对主会话侧栏列表在此浏览/预览过程中零新增条目；⑤ **一键登记或首条续聊切入主会话**：在具备写权限下分别点击“登记并打开”及输入首条提示词提交继续，校验发出 `external_session_prompt`、自动切换至“对话工作台”视图并激活对应 `sessionId` 的 `CursorStream` 订阅；同时验证只读/无写权限状态下不暴露可写登记按钮。
+- 预期结果：① 无会话读权限范围隐藏外部原生会话入口，可用时全局零原生 `<select>`；② 分页列表准确追加下一页并清晰区分已登记与未登记会话；③ `CapabilityUnsupported` 展示友好提示且零未捕获异常；④ 恶意预览载荷以纯文本安全显示且零脚本执行，登记前主会话列表与本地对话库零新增条目；⑤ 登记或提交首条消息后精确触发 `external_session_prompt` 并无缝切回主会话订阅实时流。
+
+### WKBN-008 宿主运维面板权限裁剪、脱敏诊断、一致性备份向导、停机确认与 `RawInspector`
+
+- 用例级别：L2/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 `clients/` 下通过 Vitest Node 单测验证 `ops-helpers.ts`、`inspector-helpers.ts`、`workbench-store.ts` 纯逻辑（含 `canReadSessions`/`canWriteSessions`/`canManageHost`、`WorkspacePreset` 持久化注入与无 `localStorage` 降级、`formatDoctorReportText`/`validateDoctorRedaction`、`validateBackupOutputPath`/`buildTerminalRestoreCommand`、`formatTimelineItemRawJson`），再通过 Playwright `chromium` + `webkit` 双内核验证完整交互：① **四类 `grantedScope` 权限矩阵与 `local_admin` 直通**：分别以 `local_owner`、`local_admin`、`remote_client` 与 `remote_notifier` 加载工作台——校验 `remote_client` 与 `remote_notifier` 完全隐藏“宿主运维”导航及全部管理按钮且不发送管理指令；校验 `local_admin` 下工作台跳过 `session_list`/`sessions_summary` 订阅（不弹会话无权报错阻塞界面）并直接呈现运维视图与实时 `HostStatusSnapshot`；② **常用工作区 & Harness 预设增删与回填**：在运维面板新增及删除常用预设，随后点击应用验证回填至新建会话表单与外部原生会话筛选路径；③ **`host_doctor` 脱敏诊断与 `host_backup_create` 一致性备份向导**：点击运行环境诊断核对回显 `os`、`arch`、`dataDirOk`、`pathEntriesCount`、`keyringAvailable`（无敏感凭据键）；分别输入空/非法路径验证前置校验拦截，再输入合法路径执行备份验证精确展示 `outputPath`、`nodeId`、`identityFingerprint`、`controlSchemaVersion`、`controlDbSha256`、`byteLen` 与高亮只读终端命令 `auri backup restore --input <PATH>`（界面零提供直接覆盖恢复按钮）；④ **`host_shutdown` 二次确认与 `RawInspector` 防 XSS**：点击“停止后台宿主”唤起 `@kobalte/core` `ConfirmDialog`（先点击取消确认未发出 `host_shutdown`，再重新打开并点击确认验证发出 `host_shutdown`）；在时间线含恶意文本的条目上点击“原始载荷”打开 `RawInspectorDrawer`，校验 `<pre><code>` 纯文本完整输出规范化 JSON、零脚本执行，并验证点击关闭按钮与按 `Escape` 均能正常收起抽屉。
+- 预期结果：① Vitest Node 单测全绿通过所有权限矩阵、预设管理、诊断脱敏校验、备份路径/指令构造与 JSON 序列化边界；② `remote_client` 与 `remote_notifier` 严禁暴露宿主运维入口，`local_admin` 正常直通运维视图不受会话权限阻塞；③ 常用预设可持久/回填，脱敏诊断与备份指纹/路径及终端恢复指引完整回显；④ 停机命令受二次确认弹窗保护，`RawInspector` 纯文本安全展示全量字段且零 XSS、键盘 `Escape` 交互正常。
+
+### WKBN-009 关窗活跃确认弹窗、异常断连显式重连、双内核新面板防溢出与全回归零退化
+
+- 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 `clients/` 下运行 Vitest Node 断连重连状态机单测（`npm --prefix clients run test:unit`）、全量前端静态门禁（`npm --prefix clients run check:static`）及 Playwright `chromium`（Blink）+ `webkit`（WebKit）双内核测试（`npm --prefix clients run test:e2e`，通过 `MockHostTestHandle` 冻结测试桩驱动）：① **关窗活跃拦截弹窗交互闭环**：经 `triggerCloseGuardWarning({ activeRuns: 1, pendingApprovals: 1, shouldWarn: true })` 触发 `auriga://close-guard-active` 唤起 `@kobalte/core` 关窗确认弹窗，核对活跃计数文案后先点击“取消”确认弹窗关闭且 `getConfirmCloseWindowCalls() === 0`；再次触发关窗事件并点击“仍要关闭”验证触发一次 `DesktopBridgePort.confirmCloseWindow()`（`getConfirmCloseWindowCalls() === 1`）；② **异常断连与显式重连（含失败保持断开可重试与成功恢复重建）**：经 `triggerHostDisconnect` 注入 `auriga://host-disconnected` 事件验证顶部徽标切换为断连态并显示显式“重新连接宿主”横幅；先经 `setNextReconnectOutcome({ ok: false, message: ... })` 模拟 `host.lock` 占位错误并点击重连，核对横幅保留断开状态、展示可读错误信息且解除按钮防重锁允许重试；随后切回成功结果再次点击“重新连接宿主”，验证前端严格先清理旧 `CursorStream` 与旧传输实例、触发一次 `reconnectHost()` 并保留原 `selectedSessionId` 以新 `DesktopBootstrapState` 完成 `FrameSessionTransport` 重建（非 Tauri 模式经 `MockHostTestHandle.createTransport()` 复用同一Mock 状态与计数而不覆写 `window.__aurigaMockHost`，零重复发送 `Hello`）、按权限重建 `Watch` 订阅与恢复当前已选会话流，顶部状态恢复已连接；③ **双内核窄视口防溢出、安全区与无报错校验**：在 `390×600` 窄视口与 `1280×800` 标准视口下分别切入外部原生会话面板（含超宽不可换行路径）、宿主运维面板（含超长备份路径/SHA-256 指纹）与打开 `RawInspectorDrawer`（含超长连续 JSON 串），切换三平台 `data-platform` 并测量根文档 `document.documentElement` 与外层壳 `[data-testid="desktop-shell"]` 满足 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`（且内部 `.scroll-region` 保持 `scrollWidth <= clientWidth` 零水平外溢），确认无原生 `<select>`、无 `innerHTML`、无 `console.error` 与 `pageerror`；④ **静态门禁与既有回归零退化**：运行 `npm --prefix clients run check:static`（含 `tsc`、`eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`）以及 Playwright 中的 `/?smoke=1` `desktop-smoke.spec.ts` 与 `/` 既有 `WKBN-003`~`WKBN-006`（含 `/?scope=local_admin` 校验 `[data-testid="readonly-scope-notice"]` 可见）。
+- 预期结果：① 关窗确认弹窗准确响应取消保活与确认放行；② 异常断连后失败重连不丢失断连提示并可重试，成功重连后旧订阅/传输彻底清理且新状态与流订阅完全恢复；③ 双内核窄视口与多栏下根文档、外层壳与全部受限面板均无未约束溢出，三平台安全区生效且全程零控制台报错或脚本异常；④ 全量静态门禁、`/?smoke=1` 与既有 `/` 核心回归保持全绿零退化。

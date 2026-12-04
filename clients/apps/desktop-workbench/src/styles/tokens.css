@@ -37,6 +37,8 @@
   --status-ok-bg: var(--prim-green-50);
   --status-danger: var(--prim-red-600);
   --status-danger-bg: var(--prim-red-50);
+  --bg-overlay: rgba(15, 23, 42, 0.48);
+  --shadow-elevated: 0 16px 40px rgba(15, 23, 42, 0.24);
 
   /* 3. 宿主窗口与屏幕安全区默认变量 */
   --safe-top: env(safe-area-inset-top, 0px);
@@ -66,6 +68,8 @@
   --status-ok-bg: #14291e;
   --status-danger: #fda4af;
   --status-danger-bg: #321c23;
+  --bg-overlay: rgba(2, 6, 23, 0.68);
+  --shadow-elevated: 0 16px 40px rgba(0, 0, 0, 0.45);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -852,6 +856,284 @@ textarea {
 }
 
 /* 窄视口（390x600 等）自适应防溢出 */
+.wb-nav-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wb-disconnect-banner,
+.wb-global-readonly {
+  margin: 8px 12px 0;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.tl-item-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tl-item-inspect-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 外部原生会话与宿主运维面板 */
+.ext-panel {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 14px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ext-toolbar-card,
+.ext-list-pane,
+.ext-preview-pane,
+.ops-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-panel);
+  min-width: 0;
+}
+
+.ext-toolbar-row,
+.ext-preset-strip,
+.ext-resume-actions,
+.ops-inline-row,
+.ops-card-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ext-preset-strip {
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.ext-field-grow {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ext-field-harness {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ext-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.ext-split-body {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ext-list-pane,
+.ext-preview-pane,
+.ext-preview-wrapper,
+.ext-preview-container {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ext-pane-header,
+.ext-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ext-list-scroll,
+.ext-preview-items {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ext-session-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ext-path-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ops-panel {
+  flex: 1 1 auto;
+  padding: 10px 14px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ops-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.ops-card-danger {
+  border-color: var(--status-danger);
+}
+
+.ops-kv-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.ops-kv-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-default);
+  padding-bottom: 4px;
+  min-width: 0;
+}
+
+.ops-kv-row dt {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ops-kv-row dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.ops-form-stack,
+.ops-preset-list,
+.ops-doctor-box,
+.ops-backup-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ops-preset-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ops-preset-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.ops-restore-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--accent-primary);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  font-size: 12px;
+}
+
+/* RawInspector 抽屉 */
+.raw-inspector-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: var(--bg-overlay);
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px;
+}
+
+.raw-inspector-drawer {
+  width: min(560px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-elevated);
+  min-width: 0;
+  min-height: 0;
+}
+
+.raw-inspector-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.raw-inspector-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.raw-inspector-pre {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 @media (max-width: 720px) {
   .wb-workspace {
     flex-direction: column;
@@ -863,6 +1145,15 @@ textarea {
     max-height: 170px;
     border-right: none;
     border-bottom: 1px solid var(--border-default);
+  }
+
+  .ext-split-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(140px, 42%) minmax(0, 1fr);
+  }
+
+  .ops-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .kobalte-select-trigger {

@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +28,12 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 
 /// 桌面壳主窗口接收异步 `ServerFrame` 的事件名。
 pub const SERVER_FRAME_EVENT: &str = "auriga://server-frame";
+
+/// 桌面壳主窗口存在活跃任务或待决审批时触发关窗拦截的事件名。
+pub const CLOSE_GUARD_EVENT: &str = "auriga://close-guard-active";
+
+/// 桌面壳主窗口收到后台守护进程意外退出或断开的事件名。
+pub const HOST_DISCONNECTED_EVENT: &str = "auriga://host-disconnected";
 
 /// 原始字节上传请求头：Blob 唯一标识。
 pub const STAGE_BLOB_ID_HEADER: &str = "x-auriga-blob-id";
@@ -351,6 +357,12 @@ impl AttachedOwnerClient {
         }
     }
 
+    /// 返回当前客户端是否已与后台宿主断开连接。
+    #[must_use]
+    pub fn is_disconnected(&self) -> bool {
+        self.disconnected.load(Ordering::Acquire)
+    }
+
     /// 返回是否已与后台宿主断开连接及原因。
     #[must_use]
     pub fn disconnect_notice(&self) -> Option<String> {
@@ -512,9 +524,161 @@ impl AttachedOwnerClient {
     /// 断开桌面端连接（绝不向后台宿主发送 `HostShutdown`，保证后台活跃 `Run` 持续运行）。
     pub fn close_client(&self) {
         self.stop_flag.store(true, Ordering::Release);
+        if !self.disconnected.swap(true, Ordering::AcqRel)
+            && let Ok(mut guard) = self.disconnect_reason.lock()
+            && guard.is_none()
+        {
+            *guard = Some("桌面客户端已主动断开连接".to_owned());
+        }
         if let Some(handle) = self.io_thread.lock().ok().and_then(|mut g| g.take()) {
             let _ = handle.join();
         }
+    }
+}
+
+/// 主窗口关闭请求判定结果。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloseRequestDecision {
+    /// 允许直接关闭窗口（无活跃任务/审批、已显式确认放行或连接已断开/超时）。
+    AllowClose,
+    /// 拦截本次关闭并向主窗口发出活跃提醒。
+    PreventAndWarn(CloseGuardSummary),
+}
+
+/// 主窗口关闭拦截与一次性确认放行状态机（可在无 Tauri 事件循环下独立测试）。
+#[derive(Debug, Default)]
+pub struct DesktopCloseController {
+    allow_close_once: AtomicBool,
+}
+
+impl DesktopCloseController {
+    /// 武装一次性关闭放行标记，供确认关窗命令调用。
+    pub fn arm_allow_close_once(&self) {
+        self.allow_close_once.store(true, Ordering::Release);
+    }
+
+    /// 撤销尚未消费的一次性放行标记（例如 `window.close()` 意外失败时复位）。
+    pub fn disarm_allow_close_once(&self) {
+        self.allow_close_once.store(false, Ordering::Release);
+    }
+
+    /// 根据一次性确认标记、断连状态及后台守卫查询结果裁决是否允许直接关窗。
+    #[must_use]
+    pub fn evaluate_close_request(
+        &self,
+        client: &AttachedOwnerClient,
+        timeout: Duration,
+    ) -> CloseRequestDecision {
+        if self.allow_close_once.swap(false, Ordering::AcqRel) {
+            return CloseRequestDecision::AllowClose;
+        }
+        if client.is_disconnected() {
+            return CloseRequestDecision::AllowClose;
+        }
+        match client.query_close_guard(timeout) {
+            Ok(summary) if summary.should_warn => CloseRequestDecision::PreventAndWarn(summary),
+            Ok(_) | Err(_) => CloseRequestDecision::AllowClose,
+        }
+    }
+}
+
+/// 并发安全的桌面端附着客户端槽位：串行化重连、保留持久化回调且绝不私自删锁。
+pub struct DesktopClientSlot {
+    attach_cfg: AttachedClientConfig,
+    client: RwLock<Arc<AttachedOwnerClient>>,
+    reconnect_lock: Mutex<()>,
+    frame_callback: Mutex<Option<ServerFrameCallback>>,
+    on_disconnect: Option<DisconnectCallback>,
+}
+
+impl DesktopClientSlot {
+    /// 基于初始客户端、附着配置与持久化断连通知构造桌面客户端槽位。
+    #[must_use]
+    pub fn new(
+        attach_cfg: AttachedClientConfig,
+        initial_client: Arc<AttachedOwnerClient>,
+        on_disconnect: Option<DisconnectCallback>,
+    ) -> Self {
+        Self {
+            attach_cfg,
+            client: RwLock::new(initial_client),
+            reconnect_lock: Mutex::new(()),
+            frame_callback: Mutex::new(None),
+            on_disconnect,
+        }
+    }
+
+    /// 返回当前持有的桌面附着客户端共享句柄。
+    #[must_use]
+    pub fn current(&self) -> Arc<AttachedOwnerClient> {
+        let guard = self
+            .client
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(&guard)
+    }
+
+    /// 幂等绑定主窗口下行帧转发回调，并立即排空当前客户端缓存帧。
+    pub fn attach_frame_callback_once(&self, cb: ServerFrameCallback) {
+        let should_attach = {
+            let mut guard = self
+                .frame_callback
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.is_some() {
+                false
+            } else {
+                *guard = Some(Arc::clone(&cb));
+                true
+            }
+        };
+        if should_attach {
+            self.current().set_server_frame_callback(cb);
+        }
+    }
+
+    /// 在互斥守卫下受控重连：先关闭旧客户端，再附着或拉起宿主并在入槽前挂载下行回调。
+    ///
+    /// **安全守则**：遇 `host.lock` 孤立占位且通道不可达时绝不私自删锁，直接返回错误。
+    ///
+    /// # Errors
+    ///
+    /// 重连或后台拉起握手失败时返回明确错误说明。
+    pub fn reconnect(&self) -> Result<DesktopBootstrapState, String> {
+        let _reconnect_guard = self
+            .reconnect_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        // 先停止旧客户端 I/O 线程并同步置位断连标记，避免旧帧与重连失败半死态。
+        let old_client = self.current();
+        old_client.close_client();
+
+        let new_client =
+            AttachedOwnerClient::connect_or_spawn(&self.attach_cfg, self.on_disconnect.clone())?;
+
+        // 先读取并挂载持久化下行回调再写入槽位，保证重连初期零丢帧。
+        let maybe_cb = self
+            .frame_callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = maybe_cb {
+            new_client.set_server_frame_callback(cb);
+        }
+
+        let state = new_client.bootstrap_state();
+        let mut slot_guard = self
+            .client
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot_guard = Arc::new(new_client);
+        Ok(state)
+    }
+
+    /// 断开当前在槽客户端（仅关闭桌面端通道，绝不向宿主发送 `HostShutdown`）。
+    pub fn close_current(&self) {
+        self.current().close_client();
     }
 }
 
