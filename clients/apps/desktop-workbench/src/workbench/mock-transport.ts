@@ -36,6 +36,13 @@ export interface MockHostTestHandle {
   getSpawnedProcessCount(): number;
   setApprovalDelayMs(delayMs: number): void;
   injectXssSamples(sessionId?: string): void;
+  injectWideOverflowSamples(sessionId?: string): void;
+  pushDeltaItem(
+    sessionId: string,
+    itemKey: string,
+    text: string,
+    eventSeqOverride?: number,
+  ): void;
   startStreamBurst(sessionId?: string, count?: number): void;
   stopStreamBurst(): void;
   resolveApprovalRemotely(
@@ -186,7 +193,7 @@ export function createMockWorkbenchTransport(
       title: "Alpha 工作台集成会话",
       generation: GEN_ALPHA,
       isRunning: false,
-      pendingApprovals: 2,
+      pendingApprovals: 3,
       queuedInputs: 0,
       archived: false,
     },
@@ -335,7 +342,7 @@ export function createMockWorkbenchTransport(
       ),
     },
     {
-      stamp: { generation: GEN_ALPHA, eventSeq: 15, anchorSeq: 15 },
+      stamp: { generation: GEN_ALPHA, eventSeq: 16, anchorSeq: 16 },
       turnIndex: 1,
       itemKey: "alpha-appr-sub",
       kind: "approval_card",
@@ -350,6 +357,33 @@ export function createMockWorkbenchTransport(
         "sub-sec-1",
         2,
       ),
+    },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 17, anchorSeq: 17 },
+      turnIndex: 1,
+      itemKey: "alpha-appr-cancel",
+      kind: "approval_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "待本地取消审批卡片",
+      subagentSessionId: null,
+      approvalCard: makeApprovalCard(
+        "appr-local-cancel",
+        "tc-local-cancel",
+        "write_temp_file",
+        null,
+        2,
+      ),
+    },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 18, anchorSeq: 18 },
+      turnIndex: 1,
+      itemKey: "alpha-huge-blob",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[bash] 超大日志输出 (>256KiB)\n请按 Range 分片拉取：auriga-blob://localhost/blob-huge0123456789",
+      subagentSessionId: null,
     },
   ];
 
@@ -733,30 +767,60 @@ export function createMockWorkbenchTransport(
         const p = command.payload;
         const finishDecide = () => {
           const isSelected = p.decision.outcome === "selected";
-          const cardItemKey =
-            p.approvalId === "appr-main-4" ? "alpha-appr-main" : "alpha-appr-sub";
-          const baseCard =
+          const cardMeta =
             p.approvalId === "appr-main-4"
-              ? makeApprovalCard("appr-main-4", "tc-main-exec", "run_command: cargo build", null, 4)
-              : makeApprovalCard("appr-sub-2", "tc-sub-read", "inspect_config", "sub-sec-1", 2);
+              ? {
+                  itemKey: "alpha-appr-main",
+                  anchorSeq: 14,
+                  baseCard: makeApprovalCard(
+                    "appr-main-4",
+                    "tc-main-exec",
+                    "run_command: cargo build",
+                    null,
+                    4,
+                  ),
+                }
+              : p.approvalId === "appr-local-cancel"
+                ? {
+                    itemKey: "alpha-appr-cancel",
+                    anchorSeq: 17,
+                    baseCard: makeApprovalCard(
+                      "appr-local-cancel",
+                      "tc-local-cancel",
+                      "write_temp_file",
+                      null,
+                      2,
+                    ),
+                  }
+                : {
+                    itemKey: "alpha-appr-sub",
+                    anchorSeq: 16,
+                    baseCard: makeApprovalCard(
+                      "appr-sub-2",
+                      "tc-sub-read",
+                      "inspect_config",
+                      "sub-sec-1",
+                      2,
+                    ),
+                  };
           emitStreamDelta(
             p.sessionId,
             {
-              itemKey: cardItemKey,
+              itemKey: cardMeta.itemKey,
               kind: "approval_card",
               turnIndex: 1,
               isComplete: true,
               textDelta: null,
               subagentSessionId: null,
               approvalCard: {
-                ...baseCard,
+                ...cardMeta.baseCard,
                 status: isSelected ? "approved" : "cancelled",
                 selectedOptionId:
                   p.decision.outcome === "selected" ? p.decision.optionId : null,
               },
             },
             "replace",
-            p.approvalId === "appr-main-4" ? 14 : 15,
+            cardMeta.anchorSeq,
           );
           sessions = sessions.map((s) =>
             s.sessionId === p.sessionId
@@ -972,6 +1036,55 @@ export function createMockWorkbenchTransport(
         a3,
       );
     },
+    injectWideOverflowSamples: (sessionId = "sess-alpha") => {
+      const longToken = `WIDE_UNBREAKABLE_${"X".repeat(220)}_END`;
+      sessions = sessions.map((s) =>
+        s.sessionId === sessionId ? { ...s, title: longToken } : s,
+      );
+      broadcastSessionsSummary();
+      const anchor = ++nextAnchorSeq;
+      emitStreamDelta(
+        sessionId,
+        {
+          itemKey: `wide-msg-${anchor}`,
+          kind: "assistant_message",
+          turnIndex: 3,
+          isComplete: true,
+          textDelta: `${longToken}\n\n\`\`\`ts\nconst overflow = "${"Y".repeat(240)}";\n\`\`\``,
+          subagentSessionId: null,
+        },
+        "replace",
+        anchor,
+      );
+    },
+    pushDeltaItem: (sessionId, itemKey, text, eventSeqOverride) => {
+      const anchor = ++nextAnchorSeq;
+      const sess = sessions.find((s) => s.sessionId === sessionId);
+      const generation = sess?.generation ?? GEN_ALPHA;
+      const seq = eventSeqOverride ?? ++eventSeqCounter;
+      for (const [subId, targetStreamId] of streamSubscriptions) {
+        if (targetStreamId === sessionId) {
+          emitFrame({
+            type: "stream_delta",
+            subscriptionId: subId,
+            frame: {
+              streamId: sessionId,
+              stamp: { generation, eventSeq: seq, anchorSeq: anchor },
+              mergeMode: "replace",
+              coalesced: false,
+              delta: {
+                itemKey,
+                kind: "assistant_message",
+                turnIndex: 3,
+                isComplete: true,
+                textDelta: text,
+                subagentSessionId: null,
+              },
+            },
+          });
+        }
+      }
+    },
     startStreamBurst: (sessionId = "sess-alpha", count = 80) => {
       if (burstTimer !== null) {
         clearInterval(burstTimer);
@@ -1035,7 +1148,7 @@ export function createMockWorkbenchTransport(
           },
         },
         "replace",
-        approvalId === "appr-main-4" ? 14 : 15,
+        approvalId === "appr-main-4" ? 14 : 16,
       );
       sessions = sessions.map((s) =>
         s.sessionId === sessionId

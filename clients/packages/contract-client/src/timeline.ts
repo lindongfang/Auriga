@@ -296,9 +296,9 @@ function mergeDeltaIntoList(
     isComplete: delta.isComplete,
     text: nextText,
     subagentSessionId: delta.subagentSessionId ?? current.subagentSessionId,
-    delegation: delta.delegation !== undefined ? delta.delegation : current.delegation,
+    delegation: delta.delegation != null ? delta.delegation : current.delegation,
     approvalCard:
-      delta.approvalCard !== undefined ? delta.approvalCard : current.approvalCard,
+      delta.approvalCard != null ? delta.approvalCard : current.approvalCard,
   };
 
   const next = [...items];

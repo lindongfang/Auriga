@@ -441,6 +441,136 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
     expect(state.mainItems.map((i) => i.anchorSeq)).toEqual([5, 10]);
     expect(state.mainItems[0]?.text).toBe("mid-final");
     expect(state.mainItems[0]?.isComplete).toBe(true);
+
+    // 主会话与多子会话（subagent-1 / subagent-2）实时 applyStreamDelta 交错隔离校验（R1-SQ-5）
+    state = applyStreamDelta(
+      state,
+      makeDelta(21, 1, "sub1-live", "sub1-live-text", { subagentSessionId: "subagent-1" }),
+    );
+    state = applyStreamDelta(
+      state,
+      makeDelta(22, 1, "sub2-live", "sub2-live-text", { subagentSessionId: "subagent-2" }),
+    );
+    expect(state.subagentTimelines["subagent-1"]?.items.map((i) => i.itemKey)).toContain(
+      "sub1-live",
+    );
+    expect(state.subagentTimelines["subagent-2"]?.items.map((i) => i.itemKey)).toEqual([
+      "sub2-live",
+    ]);
+    expect(state.mainItems.some((i) => i.itemKey === "sub2-live")).toBe(false);
+
+    // 显式 null 的 approvalCard / delegation 不得清空已有元数据（R1-TS-4）
+    state = applyStreamDelta(state, {
+      streamId: "sess-1",
+      stamp: { generation: GEN1, eventSeq: 23, anchorSeq: 30 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "appr-keep",
+        kind: "approval_card",
+        turnIndex: 2,
+        isComplete: false,
+        textDelta: "审批",
+        subagentSessionId: null,
+        approvalCard: {
+          approvalId: "appr-1",
+          toolCallId: "tc-1",
+          toolName: "bash",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: null,
+        },
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-1",
+      stamp: { generation: GEN1, eventSeq: 24, anchorSeq: 30 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "appr-keep",
+        kind: "approval_card",
+        turnIndex: 2,
+        isComplete: false,
+        textDelta: "审批更新",
+        subagentSessionId: null,
+        approvalCard: null,
+      },
+    });
+    expect(state.mainItems.find((i) => i.itemKey === "appr-keep")?.approvalCard?.approvalId).toBe(
+      "appr-1",
+    );
+  });
+
+  it("createStreamWithRecovery 在 lagged 恢复换代时捕获异步 onReset 异常交 onError 处理（R1-TS-3）", async () => {
+    const listeners = new Set<(f: ServerFrame) => void>();
+    const sent: ClientFrame[] = [];
+    const channel: RawFrameChannel = {
+      preAuthorizedWelcome: async () => welcome("node-reset-err"),
+      async send(frame) {
+        sent.push(frame);
+        if (frame.type === "command" && frame.command.action === "session_history_page") {
+          queueMicrotask(() => {
+            for (const l of listeners) {
+              l({
+                type: "command_result",
+                requestId: frame.requestId,
+                outcome: {
+                  status: "ok",
+                  response: {
+                    action: "session_history_page",
+                    data: {
+                      sessionId: "sess-1",
+                      generation: GEN2,
+                      subagentSessionId: null,
+                      items: [],
+                      nextCursorTurn: null,
+                      persistedWatermarkSeq: 1,
+                      hasWriteGap: false,
+                    },
+                  },
+                },
+              });
+            }
+          });
+        }
+      },
+      onFrame(h) {
+        listeners.add(h);
+        return () => listeners.delete(h);
+      },
+    };
+    const transport = new FrameSessionTransport(channel);
+    await transport.handshake(hello());
+
+    const capturedErrors: Error[] = [];
+    const sub = createStreamWithRecovery({
+      transport,
+      sessionId: "sess-1",
+      initialCursor: { generation: GEN1, lastEventSeq: 1 },
+      createRequestId: () => "req-reset-err",
+      onDelta: () => {},
+      onReset: async () => {
+        throw new Error("async-reset-boom");
+      },
+      onRecovered: () => {},
+      onError: (err) => capturedErrors.push(err),
+    });
+
+    const firstSub = sent.find((f) => f.type === "subscribe");
+    if (firstSub?.type === "subscribe") {
+      for (const l of listeners) {
+        l({
+          type: "stream_lagged",
+          subscriptionId: firstSub.subscriptionId,
+          notice: { generation: GEN1, watermarkEventSeq: 5 },
+        });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(capturedErrors.some((e) => e.message.includes("async-reset-boom"))).toBe(true);
+    sub.stop();
   });
 
   it("buildRenderBlocks 自动折叠连续 >= 2 条只读探索工具、parseStructuredDiff 解析结构化行并提取合法 auriga-blob", () => {

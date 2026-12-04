@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildToolCardDisplay,
   isSafeClickHref,
+  parseContentRange,
   parseContentRangeTotalBytes,
   parseMessageBlocks,
   parseSafeInlineSegments,
@@ -71,5 +72,16 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
     expect(parseContentRangeTotalBytes("bytes 0-65535/131072")).toBe(131072);
     expect(parseContentRangeTotalBytes("bytes */0")).toBe(0);
     expect(parseContentRangeTotalBytes("bytes */*")).toBeNull();
+    expect(parseContentRange("bytes 0-54/55")).toEqual({
+      start: 0,
+      endInclusive: 54,
+      total: 55,
+    });
+    expect(parseContentRange("bytes 65536-131071/300000")).toEqual({
+      start: 65536,
+      endInclusive: 131071,
+      total: 300000,
+    });
+    expect(parseContentRange("bytes */*")).toBeNull();
   });
 });

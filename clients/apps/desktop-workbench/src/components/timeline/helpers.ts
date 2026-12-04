@@ -33,6 +33,41 @@ export type BlobRangeLoader = (
   endInclusive: number,
 ) => Promise<BlobRangeChunk>;
 
+/** 解析后的 HTTP `Content-Range` 区间信息。 */
+export interface ParsedContentRange {
+  readonly start: number;
+  readonly endInclusive: number;
+  readonly total: number | null;
+}
+
+const CONTENT_RANGE_RE = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i;
+
+/** 解析 `Content-Range: bytes <start>-<end>/<total|*>`。 */
+export function parseContentRange(contentRange: string | null): ParsedContentRange | null {
+  if (!contentRange) {
+    return null;
+  }
+  const trimmed = contentRange.trim();
+  const match = CONTENT_RANGE_RE.exec(trimmed);
+  if (match) {
+    const start = Number.parseInt(match[1] ?? "0", 10);
+    const endInclusive = Number.parseInt(match[2] ?? "0", 10);
+    const totalRaw = match[3] ?? "*";
+    const total =
+      totalRaw === "*" ? null : Number.parseInt(totalRaw, 10);
+    if (
+      Number.isFinite(start) &&
+      Number.isFinite(endInclusive) &&
+      start >= 0 &&
+      endInclusive >= start &&
+      (total === null || (Number.isFinite(total) && total >= 0))
+    ) {
+      return { start, endInclusive, total };
+    }
+  }
+  return null;
+}
+
 /** 从 `Content-Range: bytes start-end/total` 中提取总字节数。 */
 export function parseContentRangeTotalBytes(contentRange: string | null): number | null {
   if (!contentRange) {

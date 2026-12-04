@@ -15,10 +15,13 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::codec::{encode_frame_bytes, read_frame};
 use auriga_contract::{
-    ApprovalDecideParams, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandPayload,
-    CommandResponse, DisconnectReason, EmptyCommandParams, HelloFrame, PROTOCOL_VERSION,
-    PermissionDecisionInput, ServerFrame, SessionCancelParams, SessionCreateParams,
-    SessionListParams, SessionPromptParams, SubscriptionTarget, TimelineItemKind, WatchTopic,
+    AccessScope, ApprovalDecideParams, BlobLeaseReleaseParams, ClientFrame, ClientKind,
+    CommandPayload, CommandResponse, ContractErrorCategory, CursorStreamFrame, DeltaMergeMode,
+    DisconnectReason, EmptyCommandParams, HelloFrame, HostStatusSnapshot, PRODUCT_VERSION,
+    PROTOCOL_VERSION, PermissionDecisionInput, ServerFrame, SessionCancelParams,
+    SessionCreateParams, SessionDeleteHardParams, SessionListParams, SessionPromptParams,
+    StreamLaggedNotice, SubscriptionCloseReason, SubscriptionTarget, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind, WatchState, WatchTopic, WelcomeFrame,
 };
 use auriga_host::blob_ingress::blob_ingress_endpoint_for_data_dir;
 use auriga_host::desktop::attached_pipe::{
@@ -32,10 +35,10 @@ use auriga_host::desktop::security::{
     is_allowed_navigation_url, validate_capabilities_json, validate_csp_policy,
 };
 use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
-use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
+use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
-use auriga_platform::process::{ManagedProcessSpec, ProcessStdio};
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use auriga_platform::{HostPaths, open_readonly_share_delete};
 use auriga_transcript::blob_file_path;
 use serde_json::Value;
@@ -1314,17 +1317,76 @@ impl DesktopEventEmitter for RecordingWindowEmitter {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc() {
-    // 1. DesktopEventEmitter 定向主窗口隔离测试（非主窗口零广播）。
+    // 1. DesktopEventEmitter 定向主窗口隔离测试（覆盖多类 ServerFrame，非主窗口零广播）。
     let emitter = RecordingWindowEmitter::new();
-    let sample_goodbye = ServerFrame::Goodbye {
-        reason: DisconnectReason::HostShutdown,
-    };
-    forward_server_frame_to_main(&emitter, &sample_goodbye).expect("forward goodbye");
+    let sample_gen = TimelineGeneration::new(1, 1);
+    let sample_stamp = TimelineEventStamp::try_new_anchor(
+        sample_gen,
+        std::num::NonZeroU64::new(1).expect("nonzero"),
+    )
+    .expect("valid stamp");
+    let frames_to_forward = vec![
+        ServerFrame::WatchUpdate {
+            subscription_id: "w-1".to_owned(),
+            revision: 1,
+            state: WatchState::HostStatus(HostStatusSnapshot {
+                node_id: "node-desk7".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                product_version: PRODUCT_VERSION.to_owned(),
+                active_sessions: 1,
+                remote_gateway_enabled: false,
+            }),
+        },
+        ServerFrame::StreamDelta {
+            subscription_id: "s-1".to_owned(),
+            frame: CursorStreamFrame {
+                stream_id: "sess-1".to_owned(),
+                stamp: sample_stamp,
+                merge_mode: DeltaMergeMode::Append,
+                coalesced: false,
+                delta: TimelineDelta {
+                    item_key: "msg-1".to_owned(),
+                    kind: TimelineItemKind::AssistantMessage,
+                    turn_index: 0,
+                    is_complete: false,
+                    text_delta: Some("hello".to_owned()),
+                    subagent_session_id: None,
+                    delegation: None,
+                    approval_card: None,
+                },
+            },
+        },
+        ServerFrame::StreamReset {
+            subscription_id: "s-1".to_owned(),
+            generation: sample_gen,
+        },
+        ServerFrame::StreamLagged {
+            subscription_id: "s-1".to_owned(),
+            notice: StreamLaggedNotice {
+                generation: sample_gen,
+                watermark_event_seq: 42,
+            },
+        },
+        ServerFrame::SubscriptionRejected {
+            subscription_id: "s-bad".to_owned(),
+            category: ContractErrorCategory::InvalidRequest,
+            message: "session missing".to_owned(),
+        },
+        ServerFrame::SubscriptionClosed {
+            subscription_id: "s-1".to_owned(),
+            reason: SubscriptionCloseReason::SessionDeleted,
+        },
+        ServerFrame::Goodbye {
+            reason: DisconnectReason::HostShutdown,
+        },
+    ];
+    for frame in &frames_to_forward {
+        forward_server_frame_to_main(&emitter, frame).expect("forward frame");
+    }
     let main_events = emitter.events_for(MAIN_WINDOW_LABEL);
     let secondary_events = emitter.events_for("secondary");
-    assert_eq!(main_events.len(), 1);
-    assert_eq!(main_events[0].0, SERVER_FRAME_EVENT);
-    assert!(matches!(main_events[0].1, ServerFrame::Goodbye { .. }));
+    assert_eq!(main_events.len(), frames_to_forward.len());
+    assert!(main_events.iter().all(|(ev, _)| ev == SERVER_FRAME_EVENT));
     assert!(
         secondary_events.is_empty(),
         "非主窗口 secondary 绝不能收到主窗口控制帧事件"
@@ -1520,7 +1582,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
         .send_frame(ClientFrame::Command {
             request_id: "desk7-fe-prompt".to_owned(),
             command: CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: created_session_id,
+                session_id: created_session_id.clone(),
                 text: "desk007 hello".to_owned(),
                 attachment_blob_ids: Vec::new(),
             }),
@@ -1551,6 +1613,155 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
         }),
         "Rust 同步 waiter 消费的 CommandResult 不得重复下发给异步回调"
     );
+
+    // 3.1 订阅不存在会话应触发 SubscriptionRejected 经异步回调送达；硬删除已订阅会话应触发 SubscriptionClosed。
+    client
+        .send_frame(ClientFrame::Subscribe {
+            subscription_id: "desk7-stream-missing".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: "missing-session-desk007".to_owned(),
+                resume_cursor: None,
+            },
+        })
+        .expect("subscribe missing session");
+    let rej_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if received.lock().expect("lock received").iter().any(|f| {
+            matches!(
+                f,
+                ServerFrame::SubscriptionRejected { subscription_id, .. }
+                    if subscription_id == "desk7-stream-missing"
+            )
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < rej_deadline,
+            "未收到异步 SubscriptionRejected 回调"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let del_res = client
+        .send_command(
+            CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: created_session_id,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("SessionDeleteHard");
+    assert!(matches!(del_res, CommandResponse::SessionDeleteHard(_)));
+    let closed_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if received.lock().expect("lock received").iter().any(|f| {
+            matches!(
+                f,
+                ServerFrame::SubscriptionClosed {
+                    subscription_id,
+                    reason: SubscriptionCloseReason::SessionDeleted
+                } if subscription_id == "desk7-stream-1"
+            )
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < closed_deadline,
+            "硬删除已订阅会话后必须收到异步 SubscriptionClosed(SessionDeleted)"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 3.2 受控本地管道确认 StreamLagged / StreamReset / SubscriptionClosed / Goodbye 均实时走异步回调直通。
+    {
+        let mock_pipe_root = TempTestDir::new("desk007-pipe-frames");
+        let mock_data = mock_pipe_root.sub("data");
+        let mock_logs = mock_pipe_root.sub("logs");
+        fs::create_dir_all(&mock_data).expect("create mock data");
+        fs::create_dir_all(&mock_logs).expect("create mock logs");
+        let mock_paths = HostPaths::from_data_dir(&mock_data, &mock_logs).expect("mock paths");
+        let mock_ep = LocalOwnerEndpoint::for_data_dir(&mock_paths.data_dir).expect("mock ep");
+        let mut listener = LocalOwnerListener::bind(mock_ep, ManagedProcessRegistry::new())
+            .expect("bind mock listener");
+        let server_thread = std::thread::spawn(move || {
+            let (mut stream, _peer) = listener.accept().expect("accept client");
+            let hello: ClientFrame = read_frame(&mut stream).expect("read hello");
+            assert!(matches!(hello, ClientFrame::Hello { .. }));
+            let gen_tok = TimelineGeneration::new(7, 1);
+            for frame in [
+                ServerFrame::Welcome {
+                    welcome: WelcomeFrame {
+                        node_id: "node-mock-pipe".to_owned(),
+                        protocol_version: PROTOCOL_VERSION,
+                        product_version: PRODUCT_VERSION.to_owned(),
+                        granted_scope: AccessScope::LocalOwner,
+                        accepted_features: vec!["cursor_stream".to_owned()],
+                    },
+                },
+                ServerFrame::StreamReset {
+                    subscription_id: "sub-p".to_owned(),
+                    generation: gen_tok,
+                },
+                ServerFrame::StreamLagged {
+                    subscription_id: "sub-p".to_owned(),
+                    notice: StreamLaggedNotice {
+                        generation: gen_tok,
+                        watermark_event_seq: 88,
+                    },
+                },
+                ServerFrame::SubscriptionClosed {
+                    subscription_id: "sub-p".to_owned(),
+                    reason: SubscriptionCloseReason::Lagged,
+                },
+                ServerFrame::Goodbye {
+                    reason: DisconnectReason::HostShutdown,
+                },
+            ] {
+                let bytes = encode_frame_bytes(&frame).expect("encode server frame");
+                stream.write_all(&bytes).expect("write server frame");
+                stream.flush().expect("flush server frame");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        });
+
+        let mock_cfg = AttachedClientConfig::for_paths(mock_paths);
+        let pipe_client =
+            AttachedOwnerClient::connect_or_spawn(&mock_cfg, None).expect("connect mock pipe");
+        let pipe_received: Arc<Mutex<Vec<ServerFrame>>> = Arc::new(Mutex::new(Vec::new()));
+        let pipe_clone = Arc::clone(&pipe_received);
+        pipe_client.set_server_frame_callback(Arc::new(move |f| {
+            pipe_clone.lock().expect("lock pipe").push(f);
+        }));
+
+        let pipe_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let ready = {
+                let guard = pipe_received.lock().expect("lock pipe");
+                let has_reset = guard
+                    .iter()
+                    .any(|f| matches!(f, ServerFrame::StreamReset { .. }));
+                let has_lagged = guard
+                    .iter()
+                    .any(|f| matches!(f, ServerFrame::StreamLagged { .. }));
+                let has_closed = guard
+                    .iter()
+                    .any(|f| matches!(f, ServerFrame::SubscriptionClosed { .. }));
+                let has_goodbye = guard
+                    .iter()
+                    .any(|f| matches!(f, ServerFrame::Goodbye { .. }));
+                has_reset && has_lagged && has_closed && has_goodbye
+            };
+            if ready {
+                break;
+            }
+            assert!(
+                Instant::now() < pipe_deadline,
+                "未在受控通道中收齐 StreamReset/StreamLagged/SubscriptionClosed/Goodbye"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        pipe_client.close_client();
+        server_thread.join().expect("join mock server");
+    }
 
     // 4. 负向：向已握手的连接重发 Hello，控制面必须回送 Goodbye { Unauthorized } 并断开。
     let dup_client =

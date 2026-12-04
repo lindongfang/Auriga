@@ -90,6 +90,10 @@ export function createTauriFrameTransport(
         });
       }
       if (disposed) {
+        unlistenFrame?.();
+        unlistenFrame = null;
+        unlistenDisc?.();
+        unlistenDisc = null;
         return null;
       }
 

@@ -239,50 +239,63 @@ export function createWorkbenchStore() {
       return;
     }
 
+    if (current.generation !== null && current.generation !== frame.stamp.generation) {
+      return;
+    }
+
     const subId = frame.delta.subagentSessionId ?? null;
-    if (
-      subId === null &&
-      (current.generation === null || current.generation === frame.stamp.generation)
-    ) {
+    if (subId === null) {
       const existingIdx = current.mainItems.findIndex(
         (item) => item.itemKey === frame.delta.itemKey,
       );
       if (existingIdx !== -1) {
         const existingItem = current.mainItems[existingIdx];
-        if (existingItem && frame.stamp.eventSeq > existingItem.lastItemEventSeq) {
-          const incomingText = frame.delta.textDelta ?? "";
-          const nextText =
-            frame.mergeMode === "replace"
-              ? (frame.delta.textDelta !== null ? incomingText : existingItem.text)
-              : `${existingItem.text}${incomingText}`;
-
-          setState("timelinesByKey", key, "generation", frame.stamp.generation);
-          setState(
-            "timelinesByKey",
-            key,
-            "lastEventSeq",
-            Math.max(current.lastEventSeq, frame.stamp.eventSeq),
-          );
-          setState(
-            "timelinesByKey",
-            key,
-            "mainItems",
-            existingIdx,
-            produce((itemDraft) => {
-              itemDraft.lastItemEventSeq = frame.stamp.eventSeq;
-              itemDraft.isComplete = frame.delta.isComplete;
-              itemDraft.text = nextText;
-              if (frame.delta.delegation !== undefined) {
-                itemDraft.delegation = frame.delta.delegation;
-              }
-              if (frame.delta.approvalCard !== undefined) {
-                itemDraft.approvalCard = frame.delta.approvalCard;
-              }
-            }),
-          );
+        if (!existingItem || frame.stamp.eventSeq <= existingItem.lastItemEventSeq) {
           return;
         }
+        const incomingText = frame.delta.textDelta ?? "";
+        const nextText =
+          frame.mergeMode === "replace"
+            ? (frame.delta.textDelta !== null ? incomingText : existingItem.text)
+            : `${existingItem.text}${incomingText}`;
+
+        setState("timelinesByKey", key, "generation", frame.stamp.generation);
+        setState(
+          "timelinesByKey",
+          key,
+          "lastEventSeq",
+          Math.max(current.lastEventSeq, frame.stamp.eventSeq),
+        );
+        setState(
+          "timelinesByKey",
+          key,
+          "mainItems",
+          existingIdx,
+          produce((itemDraft) => {
+            itemDraft.lastItemEventSeq = frame.stamp.eventSeq;
+            itemDraft.isComplete = frame.delta.isComplete;
+            itemDraft.text = nextText;
+            if (frame.delta.delegation != null) {
+              itemDraft.delegation = frame.delta.delegation;
+            }
+            if (frame.delta.approvalCard != null) {
+              itemDraft.approvalCard = frame.delta.approvalCard;
+            }
+          }),
+        );
+        return;
       }
+
+      const next = applyStreamDelta(current, frame);
+      setState("timelinesByKey", key, "generation", next.generation);
+      setState("timelinesByKey", key, "lastEventSeq", next.lastEventSeq);
+      setState(
+        "timelinesByKey",
+        key,
+        "mainItems",
+        reconcile(next.mainItems.map((it) => ({ ...it })), { key: "itemKey" }),
+      );
+      return;
     }
 
     setState(
@@ -292,13 +305,9 @@ export function createWorkbenchStore() {
         const next = applyStreamDelta(draft, frame);
         draft.generation = next.generation;
         draft.lastEventSeq = next.lastEventSeq;
-        if (subId !== null) {
-          const subState = next.subagentTimelines[subId];
-          if (subState) {
-            draft.subagentTimelines[subId] = subState;
-          }
-        } else {
-          draft.mainItems = next.mainItems.map((it) => ({ ...it }));
+        const subState = next.subagentTimelines[subId];
+        if (subState) {
+          draft.subagentTimelines[subId] = subState;
         }
       }),
     );

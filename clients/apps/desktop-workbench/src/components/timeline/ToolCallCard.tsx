@@ -13,6 +13,7 @@ import {
   BLOB_CHUNK_BYTES,
   MAX_INLINE_BLOB_BYTES,
   buildToolCardDisplay,
+  parseContentRange,
   parseContentRangeTotalBytes,
   type BlobRangeLoader,
 } from "./helpers.js";
@@ -38,6 +39,10 @@ export function ToolCallCard(props: ToolCallCardProps) {
     if (!loader || blobLoading()) {
       return;
     }
+    if (resetOffset) {
+      setBlobTotalBytes(null);
+      setBlobNextOffset(0);
+    }
     const start = resetOffset ? 0 : blobNextOffset();
     if (start >= MAX_INLINE_BLOB_BYTES) {
       return;
@@ -51,12 +56,16 @@ export function ToolCallCard(props: ToolCallCardProps) {
     setActiveBlobId(blobId);
     try {
       const chunk = await loader(blobId, start, endInclusive);
-      const total = parseContentRangeTotalBytes(chunk.contentRange);
+      const parsedRange = parseContentRange(chunk.contentRange);
+      const total = parsedRange?.total ?? parseContentRangeTotalBytes(chunk.contentRange);
       if (total !== null) {
         setBlobTotalBytes(total);
       }
       setBlobLoadedText((prev) => (resetOffset || prev === null ? chunk.text : `${prev}${chunk.text}`));
-      setBlobNextOffset(endInclusive + 1);
+      const nextOffset = parsedRange
+        ? parsedRange.endInclusive + 1
+        : start + chunk.text.length;
+      setBlobNextOffset(nextOffset);
     } catch (err) {
       setBlobError(err instanceof Error ? err.message : String(err));
     } finally {

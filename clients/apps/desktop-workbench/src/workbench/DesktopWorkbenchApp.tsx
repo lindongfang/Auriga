@@ -66,12 +66,21 @@ export function DesktopWorkbenchApp() {
 
   let reqCounter = 0;
   let blobCounter = 0;
+  let sessionLoadSeq = 0;
+  let mounted = true;
   let fileInputRef: HTMLInputElement | undefined;
   let transport: SessionTransportPort | null = null;
   let unsubSessionsWatch: (() => void) | null = null;
   let unsubHostWatch: (() => void) | null = null;
   let activeStream: ManagedStreamSubscription | null = null;
   let disposeTransportHandle: (() => void) | null = null;
+
+  const stopActiveStream = () => {
+    if (activeStream) {
+      activeStream.stop();
+      activeStream = null;
+    }
+  };
 
   const nextRequestId = () => {
     reqCounter += 1;
@@ -104,11 +113,11 @@ export function DesktopWorkbenchApp() {
   const loadSessionFirstScreenAndSubscribe = async (sessionId: string) => {
     const t = transport;
     const nid = store.state.nodeId;
-    if (!t || !nid) {
+    if (!t || !nid || !mounted) {
       return;
     }
-    activeStream?.stop();
-    activeStream = null;
+    const loadSeq = ++sessionLoadSeq;
+    stopActiveStream();
     store.setLoadingHistory(true);
     try {
       const [firstPage, subagents] = await Promise.all([
@@ -126,7 +135,11 @@ export function DesktopWorkbenchApp() {
           parentSessionId: null,
         }),
       ]);
-      if (store.state.selectedSessionId !== sessionId) {
+      if (
+        !mounted ||
+        loadSeq !== sessionLoadSeq ||
+        store.state.selectedSessionId !== sessionId
+      ) {
         return;
       }
       store.mergeHistoryPage(nid, firstPage);
@@ -141,6 +154,7 @@ export function DesktopWorkbenchApp() {
             }
           : null;
 
+      stopActiveStream();
       activeStream = createStreamWithRecovery({
         transport: t,
         sessionId,
@@ -154,6 +168,7 @@ export function DesktopWorkbenchApp() {
           store.mergeStreamDelta(nid, frame);
         },
         onReset: async (newGeneration: TimelineGenerationToken) => {
+          if (!mounted) return;
           store.resetGeneration(nid, sessionId, newGeneration);
           const refreshed = await t.sendCommand(nextRequestId(), "session_history_page", {
             sessionId,
@@ -163,6 +178,7 @@ export function DesktopWorkbenchApp() {
             cursorTurn: null,
             turnsPerPage: 10,
           });
+          if (!mounted) return;
           store.mergeHistoryPage(nid, refreshed);
         },
         onRecovered: (recovered) => {
@@ -173,7 +189,7 @@ export function DesktopWorkbenchApp() {
             store.mergeSubagentsList(nid, recovered.subagentIndexResult);
           }
           for (const subPage of recovered.subagentPages) {
-            store.mergeHistoryPage(nid, subPage);
+            store.mergeHistoryPage(nid, subPage, { updateCursorTurn: false });
           }
         },
         onError: (err) => {
@@ -181,11 +197,15 @@ export function DesktopWorkbenchApp() {
         },
       });
     } catch (err) {
-      store.setStatusBanner(
-        `加载会话快照失败：${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (mounted && loadSeq === sessionLoadSeq) {
+        store.setStatusBanner(
+          `加载会话快照失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     } finally {
-      store.setLoadingHistory(false);
+      if (mounted && loadSeq === sessionLoadSeq) {
+        store.setLoadingHistory(false);
+      }
     }
   };
 
@@ -261,7 +281,9 @@ export function DesktopWorkbenchApp() {
 
     onCleanup(() => {
       alive = false;
+      mounted = false;
       activeStream?.stop();
+      activeStream = null;
       unsubSessionsWatch?.();
       unsubHostWatch?.();
       disposeTransportHandle?.();
@@ -430,29 +452,36 @@ export function DesktopWorkbenchApp() {
 
   const handleFilesSelected = async (files: FileList | null) => {
     if (!files || !canWrite()) return;
-    for (const file of Array.from(files)) {
-      if (file.size > MAX_EPHEMERAL_BLOB_BYTES) {
-        store.setStatusBanner(`附件 ${file.name} 超过 16 MiB 硬上限，已拦截上传`);
-        continue;
+    try {
+      for (const file of Array.from(files)) {
+        if (file.size > MAX_EPHEMERAL_BLOB_BYTES) {
+          store.setStatusBanner(`附件 ${file.name} 超过 16 MiB 硬上限，已拦截上传`);
+          continue;
+        }
+        blobCounter += 1;
+        const blobId = makeSafeBlobId(blobCounter);
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const staged = await bridge.stageEphemeralBlob({
+          blobId,
+          mediaType: file.type || "application/octet-stream",
+          bytes: buf,
+          ttlSeconds: 600,
+        });
+        store.addPendingAttachment({
+          blobId: staged.blobId,
+          name: file.name,
+          mediaType: staged.mediaType,
+          byteLen: staged.byteLen,
+        });
       }
-      blobCounter += 1;
-      const blobId = makeSafeBlobId(blobCounter);
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const staged = await bridge.stageEphemeralBlob({
-        blobId,
-        mediaType: file.type || "application/octet-stream",
-        bytes: buf,
-        ttlSeconds: 600,
-      });
-      store.addPendingAttachment({
-        blobId: staged.blobId,
-        name: file.name,
-        mediaType: staged.mediaType,
-        byteLen: staged.byteLen,
-      });
-    }
-    if (fileInputRef) {
-      fileInputRef.value = "";
+    } catch (err) {
+      store.setStatusBanner(
+        `附件暂存失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      if (fileInputRef) {
+        fileInputRef.value = "";
+      }
     }
   };
 

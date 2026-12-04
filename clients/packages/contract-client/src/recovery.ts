@@ -265,7 +265,11 @@ export function createStreamWithRecovery(
             if (result.outcome === "reset") {
               currentGeneration = result.newGeneration;
               appliedSeq = 0;
-              void Promise.resolve(options.onReset(result.newGeneration));
+              void Promise.resolve(options.onReset(result.newGeneration)).catch((err: unknown) => {
+                if (!stopped) {
+                  options.onError?.(err instanceof Error ? err : new Error(String(err)));
+                }
+              });
               startSubscribe({
                 generation: result.newGeneration,
                 lastEventSeq: 0,
