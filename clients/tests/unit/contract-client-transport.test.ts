@@ -1,0 +1,357 @@
+import { describe, expect, it } from "vitest";
+import {
+  ContractCommandError,
+  ContractSubscriptionError,
+  FrameSessionTransport,
+  PROTOCOL_VERSION,
+  type ClientFrame,
+  type HelloFrame,
+  type RawFrameChannel,
+  type ServerFrame,
+  type SessionSummary,
+  type TimelineDelta,
+  type TimelineGenerationToken,
+  type WelcomeFrame,
+} from "@auriga/contract-client";
+
+const TEST_GEN = "gen-1" as TimelineGenerationToken;
+
+function createHello(): HelloFrame {
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    productVersion: "0.1.0-test",
+    clientKind: "local_workbench",
+    features: [],
+  };
+}
+
+function createWelcome(nodeId = "node-local-1"): WelcomeFrame {
+  return {
+    nodeId,
+    protocolVersion: PROTOCOL_VERSION,
+    productVersion: "0.1.0-host",
+    grantedScope: "local_owner",
+    acceptedFeatures: ["cursor_stream"],
+  };
+}
+
+function createMockChannel(options?: {
+  readonly preAuthorizedWelcome?: (() => Promise<WelcomeFrame | null>) | undefined;
+}) {
+  const sentFrames: ClientFrame[] = [];
+  const frameListeners = new Set<(frame: ServerFrame) => void>();
+  const disconnectListeners = new Set<(reason: string) => void>();
+
+  const channel: RawFrameChannel = {
+    async send(frame) {
+      sentFrames.push(frame);
+    },
+    onFrame(handler) {
+      frameListeners.add(handler);
+      return () => {
+        frameListeners.delete(handler);
+      };
+    },
+    onDisconnect(handler) {
+      disconnectListeners.add(handler);
+      return () => {
+        disconnectListeners.delete(handler);
+      };
+    },
+    ...(options?.preAuthorizedWelcome
+      ? { preAuthorizedWelcome: options.preAuthorizedWelcome }
+      : {}),
+  };
+
+  return {
+    channel,
+    sentFrames,
+    emitFrame(frame: ServerFrame) {
+      for (const listener of frameListeners) {
+        listener(frame);
+      }
+    },
+    emitDisconnect(reason: string) {
+      for (const listener of disconnectListeners) {
+        listener(reason);
+      }
+    },
+  };
+}
+
+describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", () => {
+  it("合流并发 handshake() 仅发一次 Hello，并支持 preAuthorizedWelcome 零 Hello 复用", async () => {
+    const mock = createMockChannel();
+    const transport = new FrameSessionTransport(mock.channel);
+
+    // 未握手前禁止发命令。
+    await expect(transport.sendCommand("pre-1", "host_status", {})).rejects.toThrow(
+      ContractCommandError,
+    );
+
+    const p1 = transport.handshake(createHello());
+    const p2 = transport.handshake(createHello());
+    expect(mock.sentFrames.filter((f) => f.type === "hello")).toHaveLength(1);
+
+    mock.emitFrame({ type: "welcome", welcome: createWelcome("node-alpha") });
+    const [w1, w2] = await Promise.all([p1, p2]);
+    expect(w1.nodeId).toBe("node-alpha");
+    expect(w2.nodeId).toBe("node-alpha");
+    expect(transport.nodeId).toBe("node-alpha");
+    expect(transport.connectionState).toBe("ready");
+
+    // 预握手通道：零发送 Hello 直接进入 ready。
+    const preMock = createMockChannel({
+      preAuthorizedWelcome: async () => createWelcome("node-pre"),
+    });
+    const preTransport = new FrameSessionTransport(preMock.channel);
+    const welcome = await preTransport.handshake(createHello());
+    expect(welcome.nodeId).toBe("node-pre");
+    expect(preMock.sentFrames).toHaveLength(0);
+    expect(preTransport.connectionState).toBe("ready");
+
+    // 预握手返回 null 时拒绝假就绪。
+    const deadMock = createMockChannel({
+      preAuthorizedWelcome: async () => null,
+    });
+    const deadTransport = new FrameSessionTransport(deadMock.channel);
+    await expect(deadTransport.handshake(createHello())).rejects.toThrow();
+    expect(deadTransport.connectionState).toBe("disconnected");
+  });
+
+  it("非 Welcome/Goodbye 首帧导致握手失败并进入 disconnected", async () => {
+    const mock = createMockChannel();
+    const transport = new FrameSessionTransport(mock.channel);
+    const hs = transport.handshake(createHello());
+    mock.emitFrame({
+      type: "subscription_closed",
+      subscriptionId: "unexpected",
+      reason: "stream_ended",
+    });
+    await expect(hs).rejects.toThrow();
+    expect(transport.connectionState).toBe("disconnected");
+  });
+
+  it("按 requestId 精确匹配并发乱序 CommandResult、拦截同键在途冲突、校验 action 与公开错误分类", async () => {
+    const mock = createMockChannel({
+      preAuthorizedWelcome: async () => createWelcome(),
+    });
+    const transport = new FrameSessionTransport(mock.channel);
+    await transport.handshake(createHello());
+
+    const req1 = transport.sendCommand("r-1", "host_status", {});
+    const req2 = transport.sendCommand("r-2", "session_list", { includeArchived: false });
+    const req3 = transport.sendCommand("r-3", "session_cancel", { sessionId: "s-1" });
+
+    // 同 requestId 仍在途时禁止并发重复提交。
+    await expect(transport.sendCommand("r-1", "host_status", {})).rejects.toMatchObject({
+      category: "invalid_request",
+    });
+
+    // 逆序回传：r-3 错配 action、r-2 业务错误、r-1 正常兑现。
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "r-3",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "host_status",
+          data: {
+            nodeId: "node-local-1",
+            protocolVersion: PROTOCOL_VERSION,
+            productVersion: "0.1.0",
+            activeSessions: 0,
+            remoteGatewayEnabled: false,
+          },
+        },
+      },
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "r-2",
+      outcome: {
+        status: "err",
+        category: "unauthorized",
+        message: "scope denied",
+      },
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "r-1",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "host_status",
+          data: {
+            nodeId: "node-local-1",
+            protocolVersion: PROTOCOL_VERSION,
+            productVersion: "0.1.0",
+            activeSessions: 2,
+            remoteGatewayEnabled: false,
+          },
+        },
+      },
+    });
+
+    await expect(req3).rejects.toMatchObject({
+      category: "protocol_incompatible",
+    });
+    await expect(req2).rejects.toMatchObject({
+      category: "unauthorized",
+      publicMessage: "scope denied",
+    });
+    await expect(req1).resolves.toMatchObject({
+      activeSessions: 2,
+    });
+  });
+
+  it("Watch 过滤旧 revision、处理拒绝/关闭、并确保重复退订幂等仅发送一次 Unsubscribe", async () => {
+    const mock = createMockChannel({
+      preAuthorizedWelcome: async () => createWelcome(),
+    });
+    const transport = new FrameSessionTransport(mock.channel);
+    await transport.handshake(createHello());
+
+    const revisions: number[] = [];
+    const errors: ContractSubscriptionError[] = [];
+    const closedReasons: string[] = [];
+
+    const stopWatch = transport.subscribeWatch(
+      "sessions_summary",
+      (frame) => {
+        revisions.push(frame.revision);
+      },
+      {
+        onError: (err) => errors.push(err),
+        onClose: (reason) => closedReasons.push(reason),
+      },
+    );
+
+    const subFrame = mock.sentFrames.find((f) => f.type === "subscribe");
+    expect(subFrame?.type).toBe("subscribe");
+    if (!subFrame || subFrame.type !== "subscribe") {
+      throw new Error("missing subscribe");
+    }
+    const subId = subFrame.subscriptionId;
+
+    const sampleSummary: SessionSummary = {
+      sessionId: "s-1",
+      workspacePath: "/repo",
+      harnessId: "codex",
+      title: "test",
+      generation: TEST_GEN,
+      isRunning: false,
+      pendingApprovals: 0,
+      queuedInputs: 0,
+      archived: false,
+    };
+
+    mock.emitFrame({
+      type: "watch_update",
+      subscriptionId: subId,
+      revision: 5,
+      state: { topic: "sessions_summary", snapshot: [sampleSummary] },
+    });
+    // 旧 revision 4 与重复 5 均被静默过滤。
+    mock.emitFrame({
+      type: "watch_update",
+      subscriptionId: subId,
+      revision: 4,
+      state: { topic: "sessions_summary", snapshot: [] },
+    });
+    mock.emitFrame({
+      type: "watch_update",
+      subscriptionId: subId,
+      revision: 5,
+      state: { topic: "sessions_summary", snapshot: [] },
+    });
+    mock.emitFrame({
+      type: "watch_update",
+      subscriptionId: subId,
+      revision: 6,
+      state: { topic: "sessions_summary", snapshot: [sampleSummary] },
+    });
+
+    expect(revisions).toEqual([5, 6]);
+    expect(transport.getCachedWatchState("sessions_summary")?.revision).toBe(6);
+
+    // 连续 3 次调用退订，仅发送一次 Unsubscribe。
+    stopWatch();
+    stopWatch();
+    stopWatch();
+    expect(mock.sentFrames.filter((f) => f.type === "unsubscribe")).toHaveLength(1);
+
+    // 订阅拒绝与关闭回调校验。
+    transport.subscribeWatch("host_status", () => {}, {
+      onError: (err) => errors.push(err),
+    });
+    const secondSub = mock.sentFrames.filter((f) => f.type === "subscribe")[1];
+    if (secondSub?.type === "subscribe") {
+      mock.emitFrame({
+        type: "subscription_rejected",
+        subscriptionId: secondSub.subscriptionId,
+        category: "unauthorized",
+        message: "rejected",
+      });
+    }
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.category).toBe("unauthorized");
+
+    transport.subscribeStream<TimelineDelta>("s-1", {
+      onFrame: () => {},
+      onClose: (reason) => closedReasons.push(reason),
+    });
+    const thirdSub = mock.sentFrames.filter((f) => f.type === "subscribe")[2];
+    if (thirdSub?.type === "subscribe") {
+      mock.emitFrame({
+        type: "subscription_closed",
+        subscriptionId: thirdSub.subscriptionId,
+        reason: "session_deleted",
+      });
+    }
+    expect(closedReasons).toEqual(["session_deleted"]);
+  });
+
+  it("Goodbye 与底层 onDisconnect 均不可逆置为 disconnected 并拒绝全部在途指令", async () => {
+    const mock1 = createMockChannel({
+      preAuthorizedWelcome: async () => createWelcome(),
+    });
+    const t1 = new FrameSessionTransport(mock1.channel);
+    await t1.handshake(createHello());
+    const c1 = t1.sendCommand("c-1", "host_status", {});
+    const c2 = t1.sendCommand("c-2", "session_list", { includeArchived: false });
+    const closed: string[] = [];
+    const discNotices: string[] = [];
+    t1.onDisconnected((r) => discNotices.push(r));
+    const stop1 = t1.subscribeWatch("host_status", () => {}, {
+      onClose: (r) => closed.push(r),
+    });
+    t1.subscribeStream<TimelineDelta>("s-1", {
+      onFrame: () => {},
+      onClose: (r) => closed.push(r),
+    });
+
+    mock1.emitFrame({ type: "goodbye", reason: "host_shutdown" });
+    await expect(c1).rejects.toThrow(ContractCommandError);
+    await expect(c2).rejects.toThrow(ContractCommandError);
+    expect(t1.connectionState).toBe("disconnected");
+    expect(closed).toEqual(["stream_ended", "stream_ended"]);
+    expect(discNotices).toHaveLength(1);
+    // 断连后调用退订安全空转不发帧。
+    const sentBefore = mock1.sentFrames.length;
+    stop1();
+    expect(mock1.sentFrames.length).toBe(sentBefore);
+
+    // 底层通道被动断连测试。
+    const mock2 = createMockChannel({
+      preAuthorizedWelcome: async () => createWelcome(),
+    });
+    const t2 = new FrameSessionTransport(mock2.channel);
+    await t2.handshake(createHello());
+    const c3 = t2.sendCommand("c-3", "host_status", {});
+    mock2.emitDisconnect("socket eof");
+    await expect(c3).rejects.toThrow(ContractCommandError);
+    expect(t2.connectionState).toBe("disconnected");
+    expect(t2.disconnectReason).toBe("socket eof");
+  });
+});

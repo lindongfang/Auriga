@@ -14,13 +14,18 @@ import type {
   CursorStreamFrame,
   HelloFrame,
   StreamLaggedNotice,
+  SubscriptionCloseReason,
   TimelineGenerationToken,
   WatchState,
   WatchTopic,
   WelcomeFrame,
 } from "./generated/contract.js";
+import type { ContractSubscriptionError, WatchSubscribeOptions } from "./transport.js";
 
 export * from "./generated/contract.js";
+export * from "./transport.js";
+export * from "./timeline.js";
+export * from "./recovery.js";
 
 /** 已定义的可执行强类型指令名称联合。 */
 export type CommandAction = CommandPayload["action"];
@@ -59,6 +64,7 @@ export interface SessionTransportPort {
   subscribeWatch<T extends KnownWatchTopic>(
     topic: T,
     onUpdate: (frame: { readonly revision: number; readonly state: WatchStateByTopic<T> }) => void,
+    options?: WatchSubscribeOptions,
   ): () => void;
   subscribeStream<TDelta>(
     streamId: string,
@@ -72,6 +78,8 @@ export interface SessionTransportPort {
       /** 收到宿主时间线换代重置信号时回调（见 ADR-0011）。 */
       readonly onReset?: (newGeneration: TimelineGenerationToken) => void;
       readonly onLagged?: (notice: StreamLaggedNotice) => void;
+      readonly onError?: ((err: ContractSubscriptionError) => void) | undefined;
+      readonly onClose?: ((reason: SubscriptionCloseReason) => void) | undefined;
     },
   ): () => void;
 }

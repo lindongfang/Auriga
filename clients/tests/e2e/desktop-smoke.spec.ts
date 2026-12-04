@@ -16,7 +16,7 @@ test.describe("DESK-006: SolidJS 桌面壳五道样式防线与双内核回归",
     });
 
     await page.setViewportSize({ width: 390, height: 600 });
-    await page.goto("/");
+    await page.goto("/?smoke=1");
 
     const shell = page.getByTestId("desktop-shell");
     await expect(shell).toBeVisible();
