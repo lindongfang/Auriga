@@ -49,7 +49,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立双视角 R1（`201a03e2` Tech/Sec、`4e3511ed` Spec/QA）→ 全新冷启动 R2（`4a2c8e6b`，出口 ② 同会话收口） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]` `WindowEvent::CloseRequested` `prevent_close()` 防锁死语义、`DesktopClientSlot` 重连串行化与回调挂载零丢帧、四处最小权限同步校验零宽泛插件、`local_admin` 免读阻塞、纯 `ES2023` 与 `styles → components → workbench` 零 `innerHTML`、Playwright 双内核可行性及 `DESK-008`/`DESK-009`/`WKBN-007`~`009` 防假阳性 | `verify-suite.mjs --change m3-workbench-ops-and-verification` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | R1 -> R2 (clean-pass / 出口 ② 同会话收口)：R1（`4e3511ed`/`201a03e2`）检出 3 major / 7 minor 已全部修齐核销；R2（`4a2c8e6b`）检出 2 项点状遗漏（`R2-B1`/`R2-M1`）修齐后由同一 R2 会话增量复核关闭，0 新增有效高危放行 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立 reviewer（待指派，不继承开发对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、四处权限白名单真实生成物、双内核实测、防 XSS 与 `auri-desktop` 关窗/重连及文档收口与 `Verification Results` 摘要真实性 | 全部有效高危问题在新 commit 达成受控两步收敛闭环 | pending | 待 `WP1`~`WP4` 提交干净集成 `commit SHA` 后执行 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 R1（`99bba70d` Tech/Sec、`9bad0a31` Spec/QA）→ 全新冷启动 R2（`b816c61e`，出口 ① clean-pass） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` `[Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、四处权限白名单真实生成物、双内核实测、防 XSS 与 `auri-desktop` 关窗/重连及文档收口与 `Verification Results` 摘要真实性 | 全部有效高危问题在新 commit 达成受控两步收敛闭环 | passed | `633af7f6aed0c100f89128d6a972895e4a680ec5` — R1 -> R2 (clean-pass)：R1（`99bba70d`/`9bad0a31`）针对 `cbbf991f` 检出 3 major / 2 minor，均于 `633af7f6` 修复并由原 R1 审阅者核销关闭；R2（`b816c61e`）冷启动复核 0 findings（出口 ① clean-pass）放行 |
 
 ## Main E2E
 
@@ -87,22 +87,34 @@ mode: required
 | R1-TS-04 | R1 Tech/Sec (`201a03e2`) | minor | pre-code | `exactOptionalPropertyTypes: true` 下 `ExternalSessionsListParams` / `ExternalSessionPromptParams` 可选字段应传 `null` 或省略而非 `undefined` | pre-code（`design.md` §2、`WP3` 与 `tasks.md` 已锁定禁止传入 `undefined`） | closed | 原 R1（`201a03e2`）已核销；已通过 R2（`4a2c8e6b`）收敛 |
 | R2-B1 | R2 Cold-Start (`4a2c8e6b`) | blocker | pre-code | `WP3` `DesktopWorkbenchApp.tsx` 需消费 `mock.host.createBridgeTestControl()` 且 `WP3` 验 `check:static`（含 `tsc`），但 `mock-transport.ts` 原划归后续 `WP4` 造成跨工作包编译顺序死锁 | pre-code（已将 `mock-transport.ts` 整体迁入 `WP2` `Write Scope`，解除 `WP3` 编译依赖并保持严格互斥） | closed | R2（`4a2c8e6b`）同会话增量复核关闭（出口 ②） |
 | R2-M1 | R2 Cold-Start (`4a2c8e6b`) | major | pre-code | 非 Tauri 模式（`WKBN-009`）`dispose` 旧 `FrameSessionTransport` 后缺少不覆写 `window.__aurigaMockHost` 的重建接口，且 `createDesktopBridgePort` 须与 `mock` 在顶层同源初始化 | pre-code（`design.md` §2 与 `WP2`/`WP3` 补充冻结 `MockHostTestHandle.createTransport()`、顶层先初始化 `mock` 再注入 `createDesktopBridgePort` 及重连第 4 步分流） | closed | R2（`4a2c8e6b`）同会话增量复核关闭（出口 ②） |
+| IR1-TS-01 | R1 Tech/Sec (`99bba70d`) | major | `cbbf991f` | `DesktopWorkbenchApp.tsx` 中 `transport` 为普通局部变量而非 SolidJS Signal，停留在 `ops` / `external` 视图重连后子面板持已释放旧传输实例 | `633af7f6`（改用 SolidJS `createSignal` 响应式状态并以 `transport={transport()}` 传参，且在 `WKBN-009` 补充 `ops` 视图重连后直调 `host_doctor` 回归） | closed | 原 R1（`99bba70d`）核销关闭；独立 `tester`（`d688588b`）重测通过；R2（`b816c61e`）clean-pass 收敛 |
+| IR1-TS-02 | R1 Tech/Sec (`99bba70d`) | major | `cbbf991f` | `workbench-banner` 嵌套于 `activeView() === "chat"` 内部，导致 `ops` / `external` 视图不渲染校验错误与重连失败提示 | `633af7f6`（将 `workbench-banner` 上移至三视图外层公共区域并补齐 `ops` 视图失败横幅回归断言） | closed | 原 R1（`99bba70d`）核销关闭；独立 `tester`（`d688588b`）重测通过；R2（`b816c61e`）clean-pass 收敛 |
+| IR1-TS-03 | R1 Tech/Sec (`99bba70d`) | minor | `cbbf991f` | `tokens.css` 缺少 `--bg-overlay` 与 `--shadow-elevated` 定义导致 `RawInspectorDrawer` 遮罩透明与阴影缺失 | `633af7f6`（于 `:root` 与 `:root[data-theme="dark"]` 补全 `--bg-overlay` / `--shadow-elevated`） | closed | 原 R1（`99bba70d`）核销关闭；R2（`b816c61e`）clean-pass 收敛 |
+| IR1-SQ-01 | R1 Spec/QA (`9bad0a31`) | major | `cbbf991f` | `desk_009` 真实探针未挂载 `RotatingLogWriter` 致脱敏扫描空目录、未拦截 `:error` 与非空助手文本，且停机后未核查受管 OS PID 清零 | `633af7f6`（提取 `run_desk_009_real_attached_pipe_e2e`，补齐 `RotatingLogWriter` 与非空日志断言、`:error` 拦截、非空助手文本及 `is_pid_managed` + `live_os_process_ids` 停机清零校验） | closed | 原 R1（`9bad0a31`）核销关闭；独立 `tester`（`d688588b`）源码核实；R2（`b816c61e`）clean-pass 收敛 |
+| IR1-SQ-02 | R1 Spec/QA (`9bad0a31`) | minor | `cbbf991f` | `desk_009_real_pi_attached_pipe_e2e` 首行仅校验环境变量非空，未校验适配器文件存在性 | `633af7f6`（Codex/Pi 探针首行均补充 `Path::new(cmd.trim()).is_file()` 校验） | closed | 原 R1（`9bad0a31`）核销关闭；R2（`b816c61e`）clean-pass 收敛 |
 
 ## Verification Results
 
-- 受测版本：待 `WP1`~`WP4` 实施完毕并锁定本地工作分支干净 Git `commit SHA`
-- 执行者与环境：待独立 `tester` 与独立 `reviewer` 并行执行
-- 验证命令及退出码：待回填 `PV1`~`PV5`（及按凭据条件执行或记 `not-run` 的 `PV6`）实测结果；原始日志保存于本地被忽略目录 `testing/runs/m3-workbench-ops-and-verification/`
+- 受测版本：分支 `feat/m3-workbench-ops-and-verification`，集成提交 `633af7f6aed0c100f89128d6a972895e4a680ec5`（初测基线 `cbbf991fd84fb21d6af7a7fca00873a47ab4f889`，本纯文档收尾提交 `git diff 633af7f6aed0c100f89128d6a972895e4a680ec5..HEAD` 零产品/测试代码与构建配置改动，直接继承该快照验收与检视结论）
+- 执行者与环境：独立 `tester`（`d688588b`）与独立 `reviewer`（R1 `99bba70d` Tech/Sec、`9bad0a31` Spec/QA → R2 `b816c61e` Cold-Start）；OS：Microsoft Windows NT 10.0.26300.0（Win32NT / AMD64），未配置 `AURIGA_CODEX_ACP_CMD` 与 `AURIGA_PI_ACP_CMD`
+- 验证命令及退出码（原始运行日志保存于本地被忽略目录 `testing/runs/m3-workbench-ops-and-verification/`）：
+  - `npm run check`（于 `cbbf991f`，退出码 `0`：`check:spec` 11+9 passed / 10 suites 117 cases 78/78 mapped、`check:web` 10 边界 + 26 Vitest + 16 Playwright 双内核、`check:rust` `rustfmt` + `clippy -D warnings` + 178 tests + 14 doc-tests 全绿；日志 `testing/runs/m3-workbench-ops-and-verification/pv1-pv3-pv4-pv5-npm-check.log`）
+  - `npm run check:spec`（于 `633af7f6`，退出码 `0`；日志 `testing/runs/m3-workbench-ops-and-verification/r1-retest-check-spec.log`）
+  - `npm run check:web`（于 `633af7f6`，退出码 `0`：TS 严格检查、`eslint-plugin-solid`、10 边界扫描、Vitest 8 文件 26 passed、Vite 生产构建 110 模块、Playwright `chromium` 8 + `webkit` 8 = 16 passed 含 `ops` 视图重连后 `host_doctor` 回归；日志 `testing/runs/m3-workbench-ops-and-verification/r1-retest-check-web.log`）
+  - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`（于 `633af7f6`，退出码 `0`；日志 `testing/runs/m3-workbench-ops-and-verification/r1-retest-clippy.log`）
+  - `cargo test -p auriga-host --locked`（于 `cbbf991f`，退出码 `0`：65 passed / 7 ignored；日志 `testing/runs/m3-workbench-ops-and-verification/pv2-host-default.log`）与 `cargo test -p auriga-host --features desktop-shell --locked`（于 `633af7f6`，退出码 `0`：70 passed / 10 ignored，含 `m3_desktop_shell` 5 passed / 3 ignored；日志 `testing/runs/m3-workbench-ops-and-verification/r1-retest-host-desktop-shell.log`）
+  - `npm run build:rust`（于 `633af7f6`，退出码 `0`；日志 `testing/runs/m3-workbench-ops-and-verification/r1-retest-build-rust.log`）
+  - `PV6`（`desk_009_` 真实 Codex / Pi L6 探针）：`not-run`（未配置外部适配器与凭据；源码防假阳性、日志挂载与进程清零断言已核实）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| DESK-004 | 待独立 tester | 待锁定 | pending | 待实施后验收 |
-| DESK-007 | 待独立 tester | 待锁定 | pending | 待实施后验收 |
-| DESK-008 | 待独立 tester | 待锁定 | pending | 待实施后验收 |
-| DESK-009 | 待独立 tester | 待锁定 | pending | 仅在具备外部适配器凭据时运行，否则如实记 `not-run` |
-| WKBN-007 | 待独立 tester | 待锁定 | pending | 待实施后验收 |
-| WKBN-008 | 待独立 tester | 待锁定 | pending | 待实施后验收 |
-| WKBN-009 | 待独立 tester | 待锁定 | pending | 待实施后验收 |
+| DESK-004 | 独立 tester (`d688588b`) | `633af7f6` | pass | `desk_004_desktop_shell_csp_capabilities_and_navigation_guards` 实测通过（四处白名单、零宽泛插件、`dialog:` 负向拦截与导航守卫） |
+| DESK-007 | 独立 tester (`d688588b`) | `633af7f6` | pass | Rust `desk_007` + Vitest `workbench-tauri-transport.test.ts` 全绿通过 |
+| DESK-008 | 独立 tester (`d688588b`) | `633af7f6` | pass | `desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e` 实测通过（外部只读停机直查双库零落库、流式续聊与冷重读、`host_doctor`/`host_backup_create` 验包、关窗拦截保活与重连不删锁） |
+| DESK-009 | 独立 tester (`d688588b`) | `633af7f6` | not-run | 本机未配置 `AURIGA_CODEX_ACP_CMD` 与 `AURIGA_PI_ACP_CMD`，如实记 `not-run`；源码核实缺环境变量/文件首行 `panic!`、日志非空脱敏与受管进程树清零校验完备 |
+| WKBN-007 | 独立 tester (`d688588b`) | `633af7f6` | pass | Vitest + Playwright `chromium`/`webkit` 双内核实测通过（权限裁剪、游标分页、`CapabilityUnsupported` 降级、防 XSS 零落库预览与一键登记续聊） |
+| WKBN-008 | 独立 tester (`d688588b`) | `633af7f6` | pass | Vitest + Playwright `chromium`/`webkit` 双内核实测通过（四类 `grantedScope`、`local_admin` 直达运维兼保留 `readonly-scope-notice`、预设/诊断/备份向导、停机二次确认与 `RawInspector` 防 XSS） |
+| WKBN-009 | 独立 tester (`d688588b`) | `633af7f6` | pass | Vitest + `check:static` + Playwright `chromium`/`webkit` 双内核实测通过（关窗确认弹窗、断连失败重试与成功重连重建含 `ops` 视图回归、`390×600`/`1280×800` 防溢出及既有 `/?smoke=1` 与 `WKBN-003`~`006` 零退化） |
 
-- 未执行项与已知限制：待验收后如实回填（当前环境无 Linux/macOS 物理屏与预设 Codex/Pi 外部凭据）
-- 问题关闭依据：none
+- 未执行项与已知限制：① `DESK-009`（真实 Codex / Pi 经 `AttachedOwnerPipe` 的 L6 联合探针）因本机未配置 `AURIGA_CODEX_ACP_CMD` / `AURIGA_PI_ACP_CMD` 记为 `not-run`；② Linux / macOS 真实物理屏显与商业代码签名链因仅有 Windows 物理设备记为 `not-run`。
+- 问题关闭依据：R1 集成检视全部 5 项发现（`IR1-TS-01`~`03`、`IR1-SQ-01`~`02`）已于 `633af7f6` 修复，经原 R1 审阅者核销关闭、独立 `tester`（`d688588b`）增量复测全绿，并由全新冷启动 R2（`b816c61e`）以 0 findings（出口 ① clean-pass）收口放行。
