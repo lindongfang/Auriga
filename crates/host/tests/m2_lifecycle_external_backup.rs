@@ -28,7 +28,7 @@ use auriga_control_plane::domain::trust::{
 };
 use auriga_control_plane::ports::control_store::{ControlStore, PairedDeviceRecord};
 use auriga_host::backup::{
-    BACKUP_MAGIC, BackupManifest, NODE_ANCHOR_FILE, RestoreIdentityMode, create_offline_backup,
+    BACKUP_MAGIC, BackupManifest, RestoreIdentityMode, create_offline_backup,
     restore_backup_with_terminal, verify_backup,
 };
 use auriga_host::control_store::{
@@ -171,6 +171,7 @@ fn start_e2e_host(
 ) -> HeadlessHost {
     let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
     let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = registry;
     cfg.policy = policy;
     cfg.idle_reclaim_override = idle_override;
@@ -2015,7 +2016,20 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
     }
 
     let ctrl_sha_before = sha256_file_hex(&data_dir.join("control.db"));
-    let anchor_sha_before = sha256_file_hex(&data_dir.join(NODE_ANCHOR_FILE));
+    let allow_fallback =
+        auriga_host::keyvault_adapter::resolve_allow_linux_keyfile_fallback(&data_dir, false);
+    let kv_policy = auriga_host::keyvault_adapter::build_keyvault_policy(
+        &data_dir,
+        false,
+        allow_fallback,
+        None,
+    );
+    let node_key_fp_before = auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
+        .expect("load node key")
+        .expect("node key must exist")
+        .metadata()
+        .fingerprint_sha256
+        .clone();
 
     let null_out = Command::new(&auri)
         .args([
@@ -2035,8 +2049,12 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         ctrl_sha_before
     );
     assert_eq!(
-        sha256_file_hex(&data_dir.join(NODE_ANCHOR_FILE)),
-        anchor_sha_before
+        auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
+            .expect("load node key")
+            .expect("node key still exists")
+            .metadata()
+            .fingerprint_sha256,
+        node_key_fp_before
     );
 
     let mut piped = Command::new(&auri)
@@ -2067,8 +2085,12 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         ctrl_sha_before
     );
     assert_eq!(
-        sha256_file_hex(&data_dir.join(NODE_ANCHOR_FILE)),
-        anchor_sha_before
+        auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
+            .expect("load node key")
+            .expect("node key still exists")
+            .metadata()
+            .fingerprint_sha256,
+        node_key_fp_before
     );
 
     // 3. 运行期宿主占用锁冲突拒绝 + 错误确认口令拒绝：

@@ -265,3 +265,16 @@
 - **影响**：
   - 彻底移除独立 S1 实验原型目录、探针工作流与原型专属连接门控入口；
   - 根 CI `.github/workflows/ci.yml` 在三平台全量开启 `--all-features` 编译测试、无头 `auri` 零 GUI 依赖校验、Ubuntu `xvfb-run` 桌面冒烟与 Chromium/WebKit 双内核门禁。
+
+## ADR-0020 三平台 P-256 密钥保管、1A ES256 JWS 短时断言与 2A 本地强交互配对模型
+
+- **状态**：已实现（2026-12-04）
+- **背景**：Milestone 4 第一纵向切片需要将节点身份与远程准入从 M1-M3 的随机文件锚点（`node_key.anchor`）和失败关闭占位核验器（`RejectAllDeviceSignatures`）升级为密码学可验证架构：在保证 Windows / macOS / Linux 三平台无缝且无静默降级风险的前提下保管 P-256 私钥，加固持久信任账本防离线篡改能力，并为尚未启动的 WSS 远程网关准备零隐式信任、防重放的设备断言核验协议与强交互 CLI 配对交互。
+- **决策**：
+  1. **三平台 P-256 密钥保管与 Linux 无桌面密钥环默认拒启守卫**：在 `auriga-platform::keyvault` 实现统一 `PlatformSigningKey`（私钥载体受 `Zeroizing` 与脱敏 `Debug` 保护）：Windows 优先 TPM/KSP（`MS_PLATFORM_CRYPTO_PROVIDER`）并可按策略回退至 DPAPI（`CRYPTPROTECT_UI_FORBIDDEN`，解密出明文后立刻清零 `pbData` 再 `LocalFree`）；macOS 优先 Secure Enclave / Keychain（兼容无签名构建并隔离 `0600` 文件）；Linux 通过无 Shell 管道向 `secret-tool` `stdin` 传密并显式 `drop(stdin)` 关闭写端（带 3 秒超时与进程组回收），无可用 Secret Service 时映射为 `KeyProtectionLevel::DegradedKeyFile` 并**默认拒绝启动**且不遗留脏库，仅当按优先级 `CLI --allow-linux-keyfile-fallback > AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK > <data_dir>/auriga.toml [security].allow_linux_keyfile_fallback` 显式授权时才通过 `O_NOFOLLOW` + `fstat` 校验降级至 `0600` 密钥文件，并在 `HostStatusSnapshot`/`HostDoctorSummary` 明示降级状态。节点 `nodeId` 确定性派生自 P-256 SPKI DER 的 `SHA-256` 前 32 位十六进制字符（`node_<fp[0..32]>`）。
+  2. **1A ES256 紧凑型 JWS 短时断言与后置滑窗防重放**：在 `auriga-control-plane::domain::trust` 落地 `P256DeviceSignatureVerifier`，强制核验 `alg == "ES256"`、`typ == "auriga-device+jwt"`、`iss == assertion.device_id`、`aud == expected_node_id`、`spki == 64-hex node_spki_fp`、`scope in {"ws", "blob"}` 及 `16..=64` ASCII 图形 `jti`；使用防整数溢出 `checked_sub`/`checked_add` 检查生命周期上限（`<= 120s`）与 ±60 秒时钟偏移窗；**仅在全字段检查与 ES256 验签全部通过后**才写入有界 FIFO+HashMap 滑窗防重放缓存（容量 `16384`，防 DoS 内存膨胀与前置污染），且 `DeviceAssertion` 全链路强制脱敏 `Debug`。
+  3. **定界规范化信任账本签名与启动篡改保留告警**：`ControlStore` 暴露对象安全的 `approve_or_repair_device_record` 与 `revoke_paired_device_record`（接受 `TrustRecordSignFn` 在单写线程独占事务内按严格递增 `auth_generation` 原子签署 `record_signature` 并出错即 `ROLLBACK`）；签名载荷带域分离前缀 `"auriga-trust-record-v1\0"` 与大端 `u32` 长度定界防字段拼接注入；`HeadlessHost` 启动通过 `TrustGate::load_verified_records` 逐条验签，任何篡改/未签名行均拒绝放行但**原样保留在 `control.db` 供审计**，同步累计 `trust_tampered_count` 至 `HostDoctorSummary`/`HostStatusSnapshot` 并输出脱敏 `WARN` 告警；离线与在线 `tauri`/`auri` 均在批准重配后广播 `AuthInvalidationEvent` 触发 `Goodbye(DeviceRevoked/RepairingInvalidated)` 主动踢出旧连接，并支持 `PairedDevices` Watch 实时快照。
+  4. **2A 本地强交互配对确认与备份密钥目录隔离**：交付 `auri device list | approve | revoke`（在线优先走本机 Owner IPC，离线时持 `host.lock` 抢锁并用真实节点密钥签发）；`auri device approve` 与 `auri backup restore` 统一强制校验真实 `stdin.is_terminal()`、终端回显设备标识/角色/分组 SHA-256 指纹并要求人工精确输入 `"APPROVE"`（物理禁止 `--yes`/`-y`/`--force`/`-f`/`--non-interactive` 绕过参数）；`backup.rs` 将 `<data_dir>/keys/` 纳入备份输出禁区，并以 `restore_backup_with_policy_and_terminal` 在跨机/丢密钥恢复确认后触发真实 `rotate_node_key` 轮转与 `paired_devices` 清空。
+- **影响**：
+  - 外部网络监听端口仍按策略保持关闭（`LocalOnlyDisabled`），待 Milestone 4 后续切片接入 WSS/TLS 远程网关与桌面多节点 UI；
+  - Linux 无桌面密钥环 CI 环境（`.github/workflows/ci.yml` `ubuntu-latest`）需显式通过 `AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK=1` 授权降级密钥文件存储，而默认拒启行为由清除环境变量的独立集成测试专门守卫。

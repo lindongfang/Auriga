@@ -219,6 +219,36 @@
       }
     },
     {
+      "type": "command",
+      "requestId": "req-dev-list",
+      "command": {
+        "action": "device_list",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-dev-approve",
+      "command": {
+        "action": "device_approve",
+        "payload": {
+          "deviceId": "dev-phone-1",
+          "role": "client",
+          "publicKeyB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAA"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-dev-revoke",
+      "command": {
+        "action": "device_revoke",
+        "payload": {
+          "deviceId": "dev-phone-1"
+        }
+      }
+    },
+    {
       "type": "subscribe",
       "subscriptionId": "sub-1",
       "target": {
@@ -562,6 +592,60 @@
             "controlSchemaVersion": 4,
             "controlDbSha256": "deadbeef",
             "byteLen": 8192
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-dev-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "device_list",
+          "data": {
+            "devices": [
+              {
+                "deviceId": "dev-phone-1",
+                "role": "client",
+                "revoked": false,
+                "authGeneration": 1,
+                "publicKeyFingerprint": "00112233"
+              }
+            ],
+            "tamperedRecordCount": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-dev-approve",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "device_approve",
+          "data": {
+            "deviceId": "dev-phone-1",
+            "role": "client",
+            "revoked": false,
+            "authGeneration": 2,
+            "publicKeyFingerprint": "44556677"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-dev-revoke",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "device_revoke",
+          "data": {
+            "deviceId": "dev-phone-1",
+            "revoked": true,
+            "authGeneration": 3
           }
         }
       }

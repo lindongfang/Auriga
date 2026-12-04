@@ -10,19 +10,23 @@ use std::time::Duration;
 
 use auriga_contract::{
     ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, CommandOutcome,
-    CommandPayload, CommandResponse, ContractErrorCategory, EmptyCommandAck,
-    ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
-    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
-    ExternalSessionsListParams, ExternalSessionsListResult, HostBackupCreateParams,
-    HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot, PRODUCT_VERSION,
-    PROTOCOL_VERSION, SessionArchiveParams, SessionArchivedResult, SessionCancelParams,
+    CommandPayload, CommandResponse, ContractErrorCategory, DeviceApproveParams, DeviceListResult,
+    DeviceRevokeParams, DeviceRevokeResult, EmptyCommandAck, ExternalNativeSessionSummary,
+    ExternalPreviewItem, ExternalSessionPreviewParams, ExternalSessionPreviewResult,
+    ExternalSessionPromptParams, ExternalSessionPromptResult, ExternalSessionsListParams,
+    ExternalSessionsListResult, HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary,
+    HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    RemotePeerRole, SessionArchiveParams, SessionArchivedResult, SessionCancelParams,
     SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult,
     SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
     SessionPromptAcceptedResult, SessionPromptParams, SessionSubagentsListParams,
     SessionSubagentsListResult, SessionSummary, StreamResumeCursor, TimelineGeneration,
     TurnPageDirectionWire, WatchState, WatchTopic,
 };
-use tokio::sync::watch;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, watch};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
@@ -32,10 +36,13 @@ use crate::domain::session_hub::{
     WorkspaceCanonicalizer, default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
-    ClientReadToken, ConnectionGrant, LocalAdminToken, SessionWriteToken, TrustGate,
+    ClientReadToken, ConnectionGrant, LocalAdminToken, NodeKeySigner, SessionWriteToken, TrustGate,
+    decode_and_canonicalize_p256_spki_b64, sign_trust_record,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
-use crate::ports::control_store::{ControlStore, HostBackupPort, NoopHostBackupPort};
+use crate::ports::control_store::{
+    ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
+};
 use crate::ports::harness::{HarnessLaunchSpec, HarnessPort};
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
@@ -77,6 +84,8 @@ pub struct AppConfig {
     pub remote_gateway_enabled_probe: Arc<dyn Fn() -> bool + Send + Sync>,
     /// 脱敏环境诊断信息异步探测回调。
     pub doctor_probe: AsyncDoctorProbe,
+    /// 可选节点身份密钥签名端口（宿主装配时注入真实平台密钥；未注入时设备写操作失败关闭）。
+    pub node_key_signer: Option<Arc<dyn NodeKeySigner>>,
 }
 
 impl AppConfig {
@@ -103,9 +112,14 @@ impl AppConfig {
                         data_dir_ok: true,
                         path_entries_count: 0,
                         keyring_available: false,
+                        key_protection: KeyProtectionLevel::Unknown,
+                        key_degraded: false,
+                        identity_fingerprint: None,
+                        trust_tampered_count: 0,
                     }
                 })
             }),
+            node_key_signer: None,
         }
     }
 }
@@ -121,6 +135,7 @@ pub struct ControlPlaneApp {
     snapshot_reader: Arc<dyn SnapshotReadSource>,
     idempotency: Arc<TwoTierIdempotencyService>,
     session_hub: Arc<SessionHub>,
+    trust_write_lock: Mutex<()>,
     shutdown_trigger: CancellationToken,
 }
 
@@ -206,6 +221,7 @@ impl ControlPlaneApp {
             snapshot_reader: Arc::new(NoopSnapshotReadSource),
             idempotency,
             session_hub,
+            trust_write_lock: Mutex::new(()),
             shutdown_trigger: CancellationToken::new(),
         }
     }
@@ -286,6 +302,11 @@ impl ControlPlaneApp {
             | CommandPayload::ExternalSessionsList(_)
             | CommandPayload::ExternalSessionPreview(_) => {
                 self.dispatch_admin_or_read_command(grant, command).await
+            }
+            CommandPayload::DeviceList(_)
+            | CommandPayload::DeviceApprove(_)
+            | CommandPayload::DeviceRevoke(_) => {
+                self.dispatch_device_admin_command(grant, command).await
             }
             CommandPayload::SessionCreate(params) => {
                 let Some(write) = grant.write_token() else {
@@ -488,6 +509,34 @@ impl ControlPlaneApp {
         }
     }
 
+    async fn dispatch_device_admin_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(admin) = grant.admin_token() else {
+            return unauthorized_outcome("缺少本机管理令牌");
+        };
+        match command {
+            CommandPayload::DeviceList(_) => map_outcome(
+                self.device_list(admin),
+                CommandResponse::DeviceList,
+                "查询已配对设备列表失败",
+            ),
+            CommandPayload::DeviceApprove(params) => map_outcome(
+                self.device_approve(admin, params).await,
+                CommandResponse::DeviceApprove,
+                "批准设备配对失败",
+            ),
+            CommandPayload::DeviceRevoke(params) => map_outcome(
+                self.device_revoke(admin, params).await,
+                CommandResponse::DeviceRevoke,
+                "撤销设备授权失败",
+            ),
+            _ => unreachable!("仅设备管理指令应进入设备管理分发路由"),
+        }
+    }
+
     /// 返回宿主停机通知取消令牌（当受理 `HostShutdown` 指令时触发）。
     #[must_use]
     pub fn shutdown_trigger(&self) -> CancellationToken {
@@ -504,13 +553,30 @@ impl ControlPlaneApp {
         _admin: &LocalAdminToken,
     ) -> Result<HostStatusSnapshot, ContractErrorCategory> {
         let active_sessions = self.session_hub.active_session_count().await;
-        Ok(HostStatusSnapshot {
+        Ok(self.build_host_status_snapshot(active_sessions))
+    }
+
+    fn build_host_status_snapshot(&self, active_sessions: u32) -> HostStatusSnapshot {
+        let (identity_fingerprint, key_protection) =
+            self.config.node_key_signer.as_ref().map_or_else(
+                || (None, KeyProtectionLevel::Unknown),
+                |signer| {
+                    (
+                        Some(signer.identity_fingerprint().to_owned()),
+                        signer.protection_level(),
+                    )
+                },
+            );
+        HostStatusSnapshot {
             node_id: self.config.node_id.clone(),
             protocol_version: PROTOCOL_VERSION,
             product_version: PRODUCT_VERSION.to_owned(),
             active_sessions,
             remote_gateway_enabled: (self.config.remote_gateway_enabled_probe)(),
-        })
+            identity_fingerprint,
+            key_protection,
+            trust_tampered_count: self.trust.tampered_record_count(),
+        }
     }
 
     /// 执行脱敏宿主环境异步诊断汇总（需持 [`LocalAdminToken`]）。
@@ -526,7 +592,188 @@ impl ControlPlaneApp {
         spawn_blocking(move || control_store.readiness())
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        Ok((self.config.doctor_probe)().await)
+        let mut summary = (self.config.doctor_probe)().await;
+        if let Some(signer) = &self.config.node_key_signer {
+            if summary.identity_fingerprint.is_none() {
+                summary.identity_fingerprint = Some(signer.identity_fingerprint().to_owned());
+            }
+            if summary.key_protection == KeyProtectionLevel::Unknown {
+                summary.key_protection = signer.protection_level();
+            }
+            if summary.key_protection == KeyProtectionLevel::DegradedKeyFile {
+                summary.key_degraded = true;
+            }
+        }
+        summary.trust_tampered_count = summary
+            .trust_tampered_count
+            .max(self.trust.tampered_record_count());
+        Ok(summary)
+    }
+
+    /// 查询已配对与已撤销设备列表及启动篡改计数（需持 [`LocalAdminToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 信任账本内存锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn device_list(
+        &self,
+        _admin: &LocalAdminToken,
+    ) -> Result<DeviceListResult, ContractErrorCategory> {
+        let devices = self.trust.list_device_summaries()?;
+        Ok(DeviceListResult {
+            devices,
+            tampered_record_count: self.trust.tampered_record_count(),
+        })
+    }
+
+    /// 批准新设备配对或重配对已有设备（持 `trust_write_lock` 串行化持久化签名提交、单调更新内存、广播失效与通知 Watch）。
+    ///
+    /// # Errors
+    ///
+    /// 设备标识空白、角色非法、公钥无效或持久化/节点密钥不可用时返回对应 [`ContractErrorCategory`]。
+    pub async fn device_approve(
+        &self,
+        admin: &LocalAdminToken,
+        params: DeviceApproveParams,
+    ) -> Result<PairedDeviceSummary, ContractErrorCategory> {
+        if params.device_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let role_str = match params.role {
+            RemotePeerRole::Client => "client",
+            RemotePeerRole::Notifier => "notifier",
+            RemotePeerRole::Unknown => return Err(ContractErrorCategory::InvalidRequest),
+        };
+        let spki_der = decode_and_canonicalize_p256_spki_b64(&params.public_key_b64)?;
+        let canonical_b64 = STANDARD.encode(&spki_der);
+        let Some(signer) = self.config.node_key_signer.as_ref().map(Arc::clone) else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        let push_target_id = if params.role == RemotePeerRole::Notifier {
+            let mut hasher = Sha256::new();
+            hasher.update(b"push-target:");
+            hasher.update(params.device_id.as_bytes());
+            let digest = hasher.finalize();
+            let mut hex = String::with_capacity(27);
+            hex.push_str("pt_");
+            for b in &digest[..12] {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+            }
+            Some(hex)
+        } else {
+            None
+        };
+
+        let _write_guard = self.trust_write_lock.lock().await;
+        let now_ms = current_unix_ms();
+        let store = Arc::clone(&self.control_store);
+        let write_req = PairedDeviceWrite {
+            device_id: params.device_id,
+            role: role_str.to_owned(),
+            public_key_b64: canonical_b64.clone(),
+            push_target_id: push_target_id.clone(),
+            updated_at_ms: now_ms,
+        };
+        let dev_id_for_sign = write_req.device_id.clone();
+        let role_for_sign = write_req.role.clone();
+        let push_for_sign = push_target_id.clone();
+        let sign_fn = Box::new(move |next_gen: u64| {
+            sign_trust_record(
+                signer.as_ref(),
+                &dev_id_for_sign,
+                &role_for_sign,
+                &canonical_b64,
+                next_gen,
+                false,
+                push_for_sign.as_deref(),
+            )
+            .map_err(|_| ControlStoreError::Unavailable("节点密钥签名失败".to_owned()))
+        });
+        let persisted =
+            spawn_blocking(move || store.approve_or_repair_device_record(write_req, sign_fn))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let summary = self
+            .trust
+            .apply_persisted_device_record(admin, &persisted)?;
+        self.session_hub.notify_watch_updated();
+        Ok(summary)
+    }
+
+    /// 撤销指定已配对设备并广播 `DeviceRevoked` 主动断开活跃连接（持 `trust_write_lock` 串行化）。
+    ///
+    /// # Errors
+    ///
+    /// `device_id` 空白或持久化/签名不可用时返回对应 [`ContractErrorCategory`]。
+    pub async fn device_revoke(
+        &self,
+        admin: &LocalAdminToken,
+        params: DeviceRevokeParams,
+    ) -> Result<DeviceRevokeResult, ContractErrorCategory> {
+        if params.device_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let Some(signer) = self.config.node_key_signer.as_ref().map(Arc::clone) else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+
+        let _write_guard = self.trust_write_lock.lock().await;
+        let now_ms = current_unix_ms();
+        let store = Arc::clone(&self.control_store);
+        let device_id = params.device_id.clone();
+        let persisted_opt = spawn_blocking(move || {
+            let existing = store
+                .list_paired_device_records()?
+                .into_iter()
+                .find(|r| r.device_id == device_id);
+            let Some(prev) = existing else {
+                return Ok(None);
+            };
+            if prev.revoked {
+                return Ok(None);
+            }
+            let dev_for_sign = prev.device_id;
+            let role_for_sign = prev.role;
+            let pubkey_for_sign = prev.public_key_b64;
+            let push_for_sign = prev.push_target_id;
+            let sign_fn = Box::new(move |next_gen: u64| {
+                sign_trust_record(
+                    signer.as_ref(),
+                    &dev_for_sign,
+                    &role_for_sign,
+                    &pubkey_for_sign,
+                    next_gen,
+                    true,
+                    push_for_sign.as_deref(),
+                )
+                .map_err(|_| ControlStoreError::Unavailable("节点密钥签名失败".to_owned()))
+            });
+            store.revoke_paired_device_record(&device_id, now_ms, sign_fn)
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let Some(persisted) = persisted_opt else {
+            return Ok(DeviceRevokeResult {
+                device_id: params.device_id,
+                revoked: false,
+                auth_generation: None,
+            });
+        };
+
+        let summary = self
+            .trust
+            .apply_persisted_device_record(admin, &persisted)?;
+        self.session_hub.notify_watch_updated();
+        Ok(DeviceRevokeResult {
+            device_id: summary.device_id,
+            revoked: true,
+            auth_generation: Some(summary.auth_generation),
+        })
     }
 
     /// 触发宿主确定性停机流程（需持 [`LocalAdminToken`]）。
@@ -1210,19 +1457,16 @@ impl ControlPlaneApp {
                     return Err(ContractErrorCategory::Unauthorized);
                 }
                 let active_sessions = self.session_hub.active_session_count().await;
-                Ok(WatchState::HostStatus(HostStatusSnapshot {
-                    node_id: self.config.node_id.clone(),
-                    protocol_version: PROTOCOL_VERSION,
-                    product_version: PRODUCT_VERSION.to_owned(),
-                    active_sessions,
-                    remote_gateway_enabled: (self.config.remote_gateway_enabled_probe)(),
-                }))
+                Ok(WatchState::HostStatus(
+                    self.build_host_status_snapshot(active_sessions),
+                ))
             }
             WatchTopic::PairedDevices => {
                 if grant.admin_token().is_none() {
                     return Err(ContractErrorCategory::Unauthorized);
                 }
-                Ok(WatchState::PairedDevices(Vec::new()))
+                let devices = self.trust.list_device_summaries()?;
+                Ok(WatchState::PairedDevices(devices))
             }
             WatchTopic::SessionsSummary => {
                 if grant.read_token().is_none() {

@@ -16,7 +16,9 @@ pub mod blob_ingress;
 pub mod control_store;
 #[cfg(feature = "desktop-shell")]
 pub mod desktop;
+pub mod device_cli;
 pub mod harness_adapter;
+pub mod keyvault_adapter;
 pub mod logging;
 pub mod login_env;
 pub mod runtime;

@@ -99,6 +99,7 @@ async fn daem_013_async_prewarm_never_blocks_local_ipc_and_deduplicates_capture(
     );
 
     let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env_overrides);
     cfg.login_env_provider = Some(Arc::clone(&provider));
     cfg.trusted_desktop_executables = Some(Vec::new());
@@ -293,6 +294,7 @@ async fn daem_013_bounded_timeout_fallback_and_shutdown_reclaims_hung_capture_tr
     ));
 
     let mut cfg_a = HeadlessHostConfig::for_paths(paths_a);
+    cfg_a.keyvault_prefer_hardware = false;
     cfg_a.login_env_provider = Some(provider_a);
     cfg_a.trusted_desktop_executables = Some(Vec::new());
 
@@ -368,6 +370,7 @@ async fn daem_013_bounded_timeout_fallback_and_shutdown_reclaims_hung_capture_tr
     ));
 
     let mut cfg_b = HeadlessHostConfig::for_paths(paths_b);
+    cfg_b.keyvault_prefer_hardware = false;
     cfg_b.login_env_provider = Some(provider_b);
     cfg_b.trusted_desktop_executables = Some(Vec::new());
 
@@ -455,6 +458,7 @@ async fn daem_014_trusted_desktop_allowlist_spoof_rejection_and_managed_child_is
     let tmp = TempTestDir::new("daem014-trusted");
     let (paths, workspace) = build_test_paths(&tmp);
     let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(BTreeMap::new());
     cfg.trusted_desktop_executables = Some(vec![mock_exe.clone()]);
 
@@ -622,6 +626,7 @@ async fn daem_014_trusted_desktop_allowlist_spoof_rejection_and_managed_child_is
     let tmp_empty = TempTestDir::new("daem014-empty-allowlist");
     let (paths_empty, ws_empty) = build_test_paths(&tmp_empty);
     let mut cfg_empty = HeadlessHostConfig::for_paths(paths_empty.clone());
+    cfg_empty.keyvault_prefer_hardware = false;
     cfg_empty.harness_registry = mock_harness_registry(BTreeMap::new());
     cfg_empty.trusted_desktop_executables = Some(Vec::new());
     let host_empty = HeadlessHost::start(cfg_empty).expect("start empty allowlist host");

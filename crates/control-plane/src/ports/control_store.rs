@@ -31,6 +31,58 @@ pub struct NodeIdentityRecord {
     pub rotated_at_ms: Option<i64>,
 }
 
+/// 信任账本设备配对或重配对写入请求（落盘前原子分配代际并回调签名）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairedDeviceWrite {
+    /// 设备标识。
+    pub device_id: String,
+    /// 登记角色（`"client"` / `"notifier"`）。
+    pub role: String,
+    /// 标准 Base64 编码的设备 SPKI 公钥。
+    pub public_key_b64: String,
+    /// 可选推送目标标识（仅 `"notifier"` 角色使用）。
+    pub push_target_id: Option<String>,
+    /// 更新时间戳（Unix 毫秒）。
+    pub updated_at_ms: i64,
+}
+
+/// 在存储事务内获得确定性 `next_auth_generation` 后同步签署 `record_signature` 的对象安全回调。
+pub type TrustRecordSignFn = Box<dyn FnOnce(u64) -> Result<String, ControlStoreError> + Send>;
+
+/// 校验 [`PairedDeviceWrite`] 的必填字段与合法角色（供各实现保持一致校验）。
+///
+/// # Errors
+///
+/// `device_id`、`public_key_b64` 空白或 `role` 非 `"client"` / `"notifier"` 时返回 [`ControlStoreError::InvalidInput`]。
+pub fn validate_paired_device_write(write: &PairedDeviceWrite) -> Result<(), ControlStoreError> {
+    if write.device_id.trim().is_empty() {
+        return Err(ControlStoreError::InvalidInput(
+            "device_id 不能为空".to_owned(),
+        ));
+    }
+    if write.role != "client" && write.role != "notifier" {
+        return Err(ControlStoreError::InvalidInput(format!(
+            "非法设备角色：{}",
+            write.role
+        )));
+    }
+    if write.public_key_b64.trim().is_empty() {
+        return Err(ControlStoreError::InvalidInput(
+            "public_key_b64 不能为空".to_owned(),
+        ));
+    }
+    if write
+        .push_target_id
+        .as_deref()
+        .is_some_and(|id| id.trim().is_empty())
+    {
+        return Err(ControlStoreError::InvalidInput(
+            "push_target_id 不能为空白".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// 信任账本中持久化的已配对设备记录（`control.db` `paired_devices` 表）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PairedDeviceRecord {
@@ -636,6 +688,31 @@ pub trait ControlStore: Send + Sync {
     ///
     /// 存储不可用返回 [`ControlStoreError::Unavailable`]。
     fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError>;
+
+    /// 在单事务内原子批准或重配对设备：读取旧代际计算 `next_auth_generation`、重置 `revoked = false`，
+    /// 调用 `sign_fn(next_auth_generation)` 生成节点签名后落盘；若 `sign_fn` 失败则整笔回滚。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法返回 [`ControlStoreError::InvalidInput`]，存储不可用或回调失败返回相应 [`ControlStoreError`]。
+    fn approve_or_repair_device_record(
+        &self,
+        write: PairedDeviceWrite,
+        sign_fn: TrustRecordSignFn,
+    ) -> Result<PairedDeviceRecord, ControlStoreError>;
+
+    /// 在单事务内原子撤销指定已配对且未撤销设备：推进 `auth_generation + 1`、置 `revoked = true`，
+    /// 调用 `sign_fn(next_auth_generation)` 更新节点签名并落盘；若设备不存在或已撤销则返回 `Ok(None)`。
+    ///
+    /// # Errors
+    ///
+    /// `device_id` 空白返回 [`ControlStoreError::InvalidInput`]，存储不可用或回调失败返回相应 [`ControlStoreError`]。
+    fn revoke_paired_device_record(
+        &self,
+        device_id: &str,
+        updated_at_ms: i64,
+        sign_fn: TrustRecordSignFn,
+    ) -> Result<Option<PairedDeviceRecord>, ControlStoreError>;
 
     /// 在运行期单写线程通过在线备份导出一致 `control.db` 副本至目标隔离文件并返回元数据。
     ///
@@ -1256,6 +1333,87 @@ impl ControlStore for InMemoryControlStore {
             .lock()
             .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
         Ok(guard.paired_devices.values().cloned().collect())
+    }
+
+    fn approve_or_repair_device_record(
+        &self,
+        write: PairedDeviceWrite,
+        sign_fn: TrustRecordSignFn,
+    ) -> Result<PairedDeviceRecord, ControlStoreError> {
+        validate_paired_device_write(&write)?;
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let prev_gen = guard
+            .paired_devices
+            .get(&write.device_id)
+            .map_or(0, |r| r.auth_generation);
+        let next_gen = prev_gen
+            .checked_add(1)
+            .ok_or_else(|| ControlStoreError::InvalidInput("auth_generation 溢出".to_owned()))?;
+        let sig = sign_fn(next_gen)?;
+        if sig.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "record_signature 不能为空".to_owned(),
+            ));
+        }
+        let record = PairedDeviceRecord {
+            device_id: write.device_id.clone(),
+            role: write.role,
+            public_key_b64: write.public_key_b64,
+            auth_generation: next_gen,
+            revoked: false,
+            push_target_id: write.push_target_id,
+            record_signature: Some(sig),
+            updated_at_ms: write.updated_at_ms,
+        };
+        guard.paired_devices.insert(write.device_id, record.clone());
+        Ok(record)
+    }
+
+    fn revoke_paired_device_record(
+        &self,
+        device_id: &str,
+        updated_at_ms: i64,
+        sign_fn: TrustRecordSignFn,
+    ) -> Result<Option<PairedDeviceRecord>, ControlStoreError> {
+        if device_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "device_id 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let Some(existing) = guard.paired_devices.get(device_id).cloned() else {
+            return Ok(None);
+        };
+        if existing.revoked {
+            return Ok(None);
+        }
+        let next_gen = existing
+            .auth_generation
+            .checked_add(1)
+            .ok_or_else(|| ControlStoreError::InvalidInput("auth_generation 溢出".to_owned()))?;
+        let sig = sign_fn(next_gen)?;
+        if sig.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "record_signature 不能为空".to_owned(),
+            ));
+        }
+        let updated = PairedDeviceRecord {
+            revoked: true,
+            auth_generation: next_gen,
+            record_signature: Some(sig),
+            updated_at_ms,
+            ..existing
+        };
+        guard
+            .paired_devices
+            .insert(device_id.to_owned(), updated.clone());
+        Ok(Some(updated))
     }
 
     fn backup_online_to_path(

@@ -161,18 +161,27 @@
 //! }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     AccessScope, ClientKind, ContractErrorCategory, DeviceAssertion, DisconnectReason, HelloFrame,
-    RemotePeerRole,
+    KeyProtectionLevel, PairedDeviceSummary, RemotePeerRole,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use p256::SecretKey;
+use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
+use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+use p256::pkcs8::{DecodePublicKey as _, EncodePublicKey as _};
+use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
-use crate::ports::control_store::ApprovalSourceChannel;
+use crate::ports::control_store::{ApprovalSourceChannel, PairedDeviceRecord};
 
 /// 本机 Owner 连接绑定的固定认证代际（本机连接不经设备账本，不随撤销换代）。
 const LOCAL_OWNER_AUTH_GENERATION: u64 = 0;
@@ -605,6 +614,548 @@ impl DeviceSignatureVerifier for RejectAllDeviceSignatures {
     }
 }
 
+/// 控制面节点身份与信任账本签名窄端口（由 `auriga-host` 注入真实平台密钥保管适配器）。
+pub trait NodeKeySigner: Send + Sync {
+    /// 返回宿主权威 `nodeId`。
+    fn node_id(&self) -> &str;
+    /// 返回 64 位小写十六进制 SPKI 公钥 SHA-256 指纹。
+    fn identity_fingerprint(&self) -> &str;
+    /// 返回标准 P-256 SPKI DER 公钥字节流。
+    fn spki_der(&self) -> &[u8];
+    /// 返回节点密钥保护级别。
+    fn protection_level(&self) -> KeyProtectionLevel;
+    /// 对信任账本规范化载荷执行 ES256（ECDSA P-256 + SHA-256）签名，返回 64 字节原始 `r || s`。
+    ///
+    /// # Errors
+    ///
+    /// 底层签名失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    fn sign_es256(&self, payload: &[u8]) -> Result<[u8; 64], ContractErrorCategory>;
+}
+
+/// 纯内存 P-256 节点密钥签名桩（供控制面单元测试使用，严禁用于生产宿主）。
+pub struct InMemoryNodeKeySigner {
+    node_id: String,
+    identity_fingerprint: String,
+    spki_der: Vec<u8>,
+    signing_key: SigningKey,
+    protection_level: KeyProtectionLevel,
+}
+
+impl fmt::Debug for InMemoryNodeKeySigner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InMemoryNodeKeySigner")
+            .field("node_id", &self.node_id)
+            .field("identity_fingerprint", &self.identity_fingerprint)
+            .field("protection_level", &self.protection_level)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InMemoryNodeKeySigner {
+    /// 由 32 字节确定性私钥标量构造纯内存测试签名器。
+    ///
+    /// # Errors
+    ///
+    /// 种子非合法 P-256 标量时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub fn from_seed(
+        seed: [u8; 32],
+        protection_level: KeyProtectionLevel,
+    ) -> Result<Self, ContractErrorCategory> {
+        let secret =
+            SecretKey::from_slice(&seed).map_err(|_| ContractErrorCategory::InvalidRequest)?;
+        let spki_doc = secret
+            .public_key()
+            .to_public_key_der()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let spki_der = spki_doc.as_bytes().to_vec();
+        let identity_fingerprint = compute_spki_fingerprint_hex(&spki_der);
+        let node_id = format!("node_{}", &identity_fingerprint[..32]);
+        Ok(Self {
+            node_id,
+            identity_fingerprint,
+            spki_der,
+            signing_key: SigningKey::from(secret),
+            protection_level,
+        })
+    }
+}
+
+impl NodeKeySigner for InMemoryNodeKeySigner {
+    fn node_id(&self) -> &str {
+        &self.node_id
+    }
+
+    fn identity_fingerprint(&self) -> &str {
+        &self.identity_fingerprint
+    }
+
+    fn spki_der(&self) -> &[u8] {
+        &self.spki_der
+    }
+
+    fn protection_level(&self) -> KeyProtectionLevel {
+        self.protection_level
+    }
+
+    fn sign_es256(&self, payload: &[u8]) -> Result<[u8; 64], ContractErrorCategory> {
+        let digest = Sha256::digest(payload);
+        let sig: Signature = self
+            .signing_key
+            .sign_prehash(&digest)
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let mut out = [0_u8; 64];
+        out.copy_from_slice(&sig.to_bytes());
+        Ok(out)
+    }
+}
+
+/// 计算 SPKI DER 公钥的 64 位小写十六进制 SHA-256 指纹。
+#[must_use]
+pub fn compute_spki_fingerprint_hex(spki_der: &[u8]) -> String {
+    let digest = Sha256::digest(spki_der);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// 解码并校验标准 Base64 编码的 P-256 SPKI DER 公钥，返回规范 DER 字节流。
+///
+/// # Errors
+///
+/// 格式非法或非有效 P-256 SPKI DER 公钥时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn decode_and_canonicalize_p256_spki_b64(
+    public_key_b64: &str,
+) -> Result<Vec<u8>, ContractErrorCategory> {
+    let trimmed = public_key_b64.trim();
+    if trimmed.is_empty() {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let der = STANDARD
+        .decode(trimmed)
+        .map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    let vk = VerifyingKey::from_public_key_der(&der)
+        .map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    let canonical = vk
+        .to_public_key_der()
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+    Ok(canonical.as_bytes().to_vec())
+}
+
+/// 构造带域分离前缀与 `u32` 大端长度定界的信任账本签名规范化载荷（杜绝字段边界拼接歧义）。
+#[must_use]
+pub fn encode_trust_record_sign_payload(
+    node_id: &str,
+    device_id: &str,
+    role: &str,
+    public_key_b64: &str,
+    auth_generation: u64,
+    revoked: bool,
+    push_target_id: Option<&str>,
+) -> Vec<u8> {
+    let push_len = push_target_id.map_or(0, str::len);
+    let mut out = Vec::with_capacity(
+        64 + node_id.len() + device_id.len() + role.len() + public_key_b64.len() + push_len,
+    );
+    out.extend_from_slice(b"auriga-trust-record-v1\0");
+    push_len32_bytes(&mut out, node_id.as_bytes());
+    push_len32_bytes(&mut out, device_id.as_bytes());
+    push_len32_bytes(&mut out, role.as_bytes());
+    push_len32_bytes(&mut out, public_key_b64.as_bytes());
+    out.extend_from_slice(&auth_generation.to_be_bytes());
+    out.push(u8::from(revoked));
+    match push_target_id {
+        None => out.extend_from_slice(&u32::MAX.to_be_bytes()),
+        Some(target) => push_len32_bytes(&mut out, target.as_bytes()),
+    }
+    out
+}
+
+fn push_len32_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX - 1);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// 使用节点密钥签名器对一条信任账本记录生成标准 Base64 编码的 ES256 `record_signature`。
+///
+/// # Errors
+///
+/// 签名执行失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
+pub fn sign_trust_record(
+    signer: &dyn NodeKeySigner,
+    device_id: &str,
+    role: &str,
+    public_key_b64: &str,
+    auth_generation: u64,
+    revoked: bool,
+    push_target_id: Option<&str>,
+) -> Result<String, ContractErrorCategory> {
+    let payload = encode_trust_record_sign_payload(
+        signer.node_id(),
+        device_id,
+        role,
+        public_key_b64,
+        auth_generation,
+        revoked,
+        push_target_id,
+    );
+    let sig = signer.sign_es256(&payload)?;
+    Ok(STANDARD.encode(sig))
+}
+
+/// 使用当前节点 SPKI 公钥验签一条持久化信任账本记录。
+#[must_use]
+pub fn verify_trust_record_signature(
+    node_id: &str,
+    node_spki_der: &[u8],
+    record: &PairedDeviceRecord,
+) -> bool {
+    let Some(sig_b64) = record.record_signature.as_deref() else {
+        return false;
+    };
+    let Ok(sig_bytes) = STANDARD.decode(sig_b64.trim()) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+        return false;
+    };
+    let Ok(vk) = VerifyingKey::from_public_key_der(node_spki_der) else {
+        return false;
+    };
+    let payload = encode_trust_record_sign_payload(
+        node_id,
+        &record.device_id,
+        &record.role,
+        &record.public_key_b64,
+        record.auth_generation,
+        record.revoked,
+        record.push_target_id.as_deref(),
+    );
+    let digest = Sha256::digest(&payload);
+    vk.verify_prehash(&digest, &sig).is_ok()
+}
+
+const MAX_DEVICE_JWS_BYTES: usize = 8192;
+const MAX_CLOCK_SKEW_SECS: i64 = 60;
+const MAX_ASSERTION_LIFETIME_SECS: i64 = 120;
+const REPLAY_CACHE_CAPACITY: usize = 16_384;
+
+struct DeviceJwsHeader {
+    alg: String,
+    typ: Option<String>,
+}
+
+struct DeviceJwsClaims {
+    iss: String,
+    aud: String,
+    spki: String,
+    iat: i64,
+    exp: i64,
+    jti: String,
+    scope: String,
+}
+
+fn parse_jws_header(bytes: &[u8]) -> Option<DeviceJwsHeader> {
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let obj = val.as_object()?;
+    let alg = obj.get("alg")?.as_str()?.to_owned();
+    let typ = match obj.get("typ") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(v.as_str()?.to_owned()),
+    };
+    Some(DeviceJwsHeader { alg, typ })
+}
+
+fn parse_jws_claims(bytes: &[u8]) -> Option<DeviceJwsClaims> {
+    let val: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let obj = val.as_object()?;
+    Some(DeviceJwsClaims {
+        iss: obj.get("iss")?.as_str()?.to_owned(),
+        aud: obj.get("aud")?.as_str()?.to_owned(),
+        spki: obj.get("spki")?.as_str()?.to_owned(),
+        iat: obj.get("iat")?.as_i64()?,
+        exp: obj.get("exp")?.as_i64()?,
+        jti: obj.get("jti")?.as_str()?.to_owned(),
+        scope: obj.get("scope")?.as_str()?.to_owned(),
+    })
+}
+
+#[derive(Default)]
+struct ReplayCache {
+    capacity: usize,
+    entries: HashMap<(String, String), i64>,
+    order: VecDeque<(String, String, i64)>,
+}
+
+impl ReplayCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn purge_expired(&mut self, now_secs: i64) {
+        while let Some((_, _, exp)) = self.order.front() {
+            if *exp < now_secs {
+                if let Some((dev, jti, _)) = self.order.pop_front()
+                    && self
+                        .entries
+                        .get(&(dev.clone(), jti.clone()))
+                        .is_some_and(|&stored_exp| stored_exp < now_secs)
+                {
+                    self.entries.remove(&(dev, jti));
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn check_and_insert(
+        &mut self,
+        device_id: &str,
+        jti: &str,
+        valid_until: i64,
+        now_secs: i64,
+    ) -> bool {
+        self.purge_expired(now_secs);
+        let key = (device_id.to_owned(), jti.to_owned());
+        if self.entries.get(&key).is_some_and(|&exp| exp >= now_secs) {
+            return false;
+        }
+        while self.entries.len() >= self.capacity.max(1) {
+            if let Some((old_dev, old_jti, _)) = self.order.pop_front() {
+                self.entries.remove(&(old_dev, old_jti));
+            } else {
+                break;
+            }
+        }
+        self.entries.insert(key.clone(), valid_until);
+        self.order.push_back((key.0, key.1, valid_until));
+        true
+    }
+}
+
+/// 基于 P-256 ES256 紧凑型 JWS 与有界 `(deviceId, jti)` 滑窗防重放的远程设备断言核验器（1A 方案）。
+pub struct P256DeviceSignatureVerifier {
+    expected_node_id: String,
+    expected_spki_hex: String,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    replay_cache: Mutex<ReplayCache>,
+}
+
+impl fmt::Debug for P256DeviceSignatureVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("P256DeviceSignatureVerifier")
+            .field("expected_node_id", &self.expected_node_id)
+            .field("expected_spki_hex", &self.expected_spki_hex)
+            .finish_non_exhaustive()
+    }
+}
+
+impl P256DeviceSignatureVerifier {
+    /// 创建绑定目标权威 `nodeId` 与预期 SPKI 64 位小写十六进制指纹的 ES256 JWS 核验器。
+    #[must_use]
+    pub fn new(expected_node_id: impl Into<String>, expected_spki_hex: impl Into<String>) -> Self {
+        Self {
+            expected_node_id: expected_node_id.into(),
+            expected_spki_hex: expected_spki_hex.into().to_ascii_lowercase(),
+            clock: Arc::new(current_unix_secs),
+            replay_cache: Mutex::new(ReplayCache::new(REPLAY_CACHE_CAPACITY)),
+        }
+    }
+
+    /// 注入自定义系统时钟源（主要用于时间窗边界与过期淘汰测试）。
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_replay_capacity(self, capacity: usize) -> Self {
+        if let Ok(mut guard) = self.replay_cache.lock() {
+            guard.capacity = capacity.max(1);
+        }
+        self
+    }
+
+    /// 返回防重放滑窗硬容量上限。
+    #[must_use]
+    pub const fn replay_cache_capacity(&self) -> usize {
+        REPLAY_CACHE_CAPACITY
+    }
+
+    /// 返回防重放滑窗当前在位条目数（供容量与驱逐测试校验）。
+    #[must_use]
+    pub fn replay_cache_len(&self) -> usize {
+        self.replay_cache
+            .lock()
+            .map_or(0, |guard| guard.entries.len())
+    }
+}
+
+impl DeviceSignatureVerifier for P256DeviceSignatureVerifier {
+    fn verify(&self, public_key: &[u8], assertion: &DeviceAssertion) -> bool {
+        if assertion.device_id.trim().is_empty()
+            || assertion.compact_jws.len() > MAX_DEVICE_JWS_BYTES
+        {
+            return false;
+        }
+        let mut parts = assertion.compact_jws.split('.');
+        let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        if header_b64.is_empty() || payload_b64.is_empty() || sig_b64.is_empty() {
+            return false;
+        }
+
+        let Ok(header_bytes) = URL_SAFE_NO_PAD.decode(header_b64) else {
+            return false;
+        };
+        let Some(header) = parse_jws_header(&header_bytes) else {
+            return false;
+        };
+        if header.alg != "ES256" {
+            return false;
+        }
+        if let Some(typ) = header.typ.as_deref()
+            && typ != "auriga-device+jwt"
+        {
+            return false;
+        }
+
+        let Ok(payload_bytes) = URL_SAFE_NO_PAD.decode(payload_b64) else {
+            return false;
+        };
+        let Some(claims) = parse_jws_claims(&payload_bytes) else {
+            return false;
+        };
+
+        if claims.iss != assertion.device_id
+            || claims.aud != self.expected_node_id
+            || claims.spki != self.expected_spki_hex
+        {
+            return false;
+        }
+        if claims.scope != "ws" && claims.scope != "blob" {
+            return false;
+        }
+        if !(16..=64).contains(&claims.jti.len())
+            || !claims.jti.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return false;
+        }
+
+        // 防整数溢出时间窗检查：exp > iat, exp - iat <= 120, now ∈ [iat - 60, exp + 60]。
+        if claims.exp <= claims.iat {
+            return false;
+        }
+        let Some(lifetime) = claims.exp.checked_sub(claims.iat) else {
+            return false;
+        };
+        if lifetime > MAX_ASSERTION_LIFETIME_SECS {
+            return false;
+        }
+        let Some(valid_from) = claims.iat.checked_sub(MAX_CLOCK_SKEW_SECS) else {
+            return false;
+        };
+        let Some(valid_until) = claims.exp.checked_add(MAX_CLOCK_SKEW_SECS) else {
+            return false;
+        };
+        let now_secs = (self.clock)();
+        if now_secs < valid_from || now_secs > valid_until {
+            return false;
+        }
+
+        let Ok(sig_bytes) = URL_SAFE_NO_PAD.decode(sig_b64) else {
+            return false;
+        };
+        if sig_bytes.len() != 64 {
+            return false;
+        }
+        let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+            return false;
+        };
+        let Ok(vk) = VerifyingKey::from_public_key_der(public_key) else {
+            return false;
+        };
+
+        let signing_input_len = header_b64.len() + 1 + payload_b64.len();
+        let signing_input = &assertion.compact_jws.as_bytes()[..signing_input_len];
+        let digest = Sha256::digest(signing_input);
+        if vk.verify_prehash(&digest, &sig).is_err() {
+            return false;
+        }
+
+        // 仅在全部字段检查与 ES256 验签通过后，才写入防重放滑窗表。
+        let Ok(mut cache) = self.replay_cache.lock() else {
+            return false;
+        };
+        cache.check_and_insert(&assertion.device_id, &claims.jti, valid_until, now_secs)
+    }
+}
+
+fn current_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// 信任账本启动加载时检出的脱敏篡改摘要（绝不含公钥或签名原文）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TamperedTrustRecordNotice {
+    /// 设备标识脱敏 SHA-256 前缀哈希。
+    pub device_id_hash: String,
+    /// 拒绝原因分类说明。
+    pub reason: &'static str,
+}
+
+/// 信任账本启动逐条验签加载结果报告。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TrustLoadReport {
+    /// 成功验签并载入运行期可信表（含有效已撤销记录）的条目数。
+    pub loaded_count: usize,
+    /// 被拒载作废的篡改/损坏记录脱敏告警列表。
+    pub tampered_notices: Vec<TamperedTrustRecordNotice>,
+}
+
+fn derive_notifier_scope_id(device_id: &str) -> u64 {
+    let digest = Sha256::digest(device_id.as_bytes());
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    let val = u64::from_be_bytes(bytes);
+    if val == 0 { 1 } else { val }
+}
+
+fn short_device_id_hash(device_id: &str) -> String {
+    let digest = Sha256::digest(device_id.as_bytes());
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn parse_device_kind_from_record(record: &PairedDeviceRecord) -> Option<PairedDeviceKind> {
+    match record.role.as_str() {
+        "client" => Some(PairedDeviceKind::Client),
+        "notifier" => Some(PairedDeviceKind::Notifier {
+            notifier_scope_id: derive_notifier_scope_id(&record.device_id),
+        }),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 struct DeviceEntry {
     kind: PairedDeviceKind,
@@ -633,6 +1184,8 @@ pub struct TrustGate {
     trusted_desktop_executables: Vec<PathBuf>,
     verifier: Box<dyn DeviceSignatureVerifier>,
     devices: RwLock<HashMap<Box<str>, DeviceEntry>>,
+    tampered_devices: RwLock<HashSet<Box<str>>>,
+    tampered_count: AtomicU32,
     invalidation_tx: broadcast::Sender<AuthInvalidationEvent>,
 }
 
@@ -663,6 +1216,8 @@ impl TrustGate {
             trusted_desktop_executables: Vec::new(),
             verifier,
             devices: RwLock::new(HashMap::new()),
+            tampered_devices: RwLock::new(HashSet::new()),
+            tampered_count: AtomicU32::new(0),
             invalidation_tx,
         }
     }
@@ -935,6 +1490,199 @@ impl TrustGate {
     #[must_use]
     pub fn is_grant_current(&self, grant: &ConnectionGrant) -> bool {
         self.check_grant_invalidation(grant).is_none()
+    }
+
+    /// 返回启动加载信任账本时检出且尚未被管理员重新签署修复的篡改记录计数。
+    #[must_use]
+    pub fn tampered_record_count(&self) -> u32 {
+        self.tampered_count.load(Ordering::Acquire)
+    }
+
+    /// 列出当前内存中已验证（含已撤销）的设备摘要列表（按 `device_id` 升序）。
+    ///
+    /// # Errors
+    ///
+    /// 内存读锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn list_device_summaries(&self) -> Result<Vec<PairedDeviceSummary>, ContractErrorCategory> {
+        let devices = self
+            .devices
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let mut list: Vec<PairedDeviceSummary> = devices
+            .iter()
+            .map(|(device_id, entry)| PairedDeviceSummary {
+                device_id: device_id.as_ref().to_owned(),
+                role: entry.kind.role(),
+                revoked: entry.revoked,
+                auth_generation: entry.auth_generation,
+                public_key_fingerprint: Some(compute_spki_fingerprint_hex(&entry.public_key)),
+            })
+            .collect();
+        list.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        Ok(list)
+    }
+
+    /// 启动加载并逐条验签持久化信任账本记录；任何签名缺失、格式非法或验签失败记录一律作废并累加告警计数。
+    ///
+    /// # Errors
+    ///
+    /// 内部锁损坏时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn load_verified_records(
+        &self,
+        node_id: &str,
+        node_spki_der: &[u8],
+        records: &[PairedDeviceRecord],
+    ) -> Result<TrustLoadReport, ContractErrorCategory> {
+        let mut verified_map = HashMap::new();
+        let mut tampered_set = HashSet::new();
+        let mut notices = Vec::new();
+
+        for record in records {
+            if record.device_id.trim().is_empty() {
+                notices.push(TamperedTrustRecordNotice {
+                    device_id_hash: "empty".to_owned(),
+                    reason: "invalid_device_id",
+                });
+                continue;
+            }
+            let Some(kind) = parse_device_kind_from_record(record) else {
+                tampered_set.insert(record.device_id.clone().into_boxed_str());
+                notices.push(TamperedTrustRecordNotice {
+                    device_id_hash: short_device_id_hash(&record.device_id),
+                    reason: "invalid_role",
+                });
+                continue;
+            };
+            if record.auth_generation == 0 {
+                tampered_set.insert(record.device_id.clone().into_boxed_str());
+                notices.push(TamperedTrustRecordNotice {
+                    device_id_hash: short_device_id_hash(&record.device_id),
+                    reason: "invalid_auth_generation",
+                });
+                continue;
+            }
+            let Ok(spki_der) = decode_and_canonicalize_p256_spki_b64(&record.public_key_b64) else {
+                tampered_set.insert(record.device_id.clone().into_boxed_str());
+                notices.push(TamperedTrustRecordNotice {
+                    device_id_hash: short_device_id_hash(&record.device_id),
+                    reason: "invalid_public_key",
+                });
+                continue;
+            };
+            if !verify_trust_record_signature(node_id, node_spki_der, record) {
+                tampered_set.insert(record.device_id.clone().into_boxed_str());
+                notices.push(TamperedTrustRecordNotice {
+                    device_id_hash: short_device_id_hash(&record.device_id),
+                    reason: "signature_verification_failed",
+                });
+                continue;
+            }
+            verified_map.insert(
+                record.device_id.clone().into_boxed_str(),
+                DeviceEntry {
+                    kind,
+                    public_key: spki_der.into_boxed_slice(),
+                    auth_generation: record.auth_generation,
+                    revoked: record.revoked,
+                },
+            );
+        }
+
+        let loaded_count = verified_map.len();
+        let tampered_total = u32::try_from(notices.len()).unwrap_or(u32::MAX);
+        {
+            let mut devices_guard = self
+                .devices
+                .write()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            *devices_guard = verified_map;
+        }
+        {
+            let mut tampered_guard = self
+                .tampered_devices
+                .write()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            *tampered_guard = tampered_set;
+        }
+        self.tampered_count.store(tampered_total, Ordering::Release);
+
+        Ok(TrustLoadReport {
+            loaded_count,
+            tampered_notices: notices,
+        })
+    }
+
+    /// 在持 [`LocalAdminToken`] 且落盘成功后原子应用一条持久化设备记录至内存账本（带单调高水位守卫），
+    /// 并在重配对或撤销时广播 [`AuthInvalidationEvent`]。
+    ///
+    /// # Errors
+    ///
+    /// 角色/公钥非法、代际非严格递增（防乱序回退覆写）或内部锁不可用时返回对应 [`ContractErrorCategory`]。
+    pub fn apply_persisted_device_record(
+        &self,
+        _admin: &LocalAdminToken,
+        record: &PairedDeviceRecord,
+    ) -> Result<PairedDeviceSummary, ContractErrorCategory> {
+        if record.device_id.trim().is_empty() || record.auth_generation == 0 {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let kind =
+            parse_device_kind_from_record(record).ok_or(ContractErrorCategory::InvalidRequest)?;
+        let spki_der = decode_and_canonicalize_p256_spki_b64(&record.public_key_b64)?;
+        let fp = compute_spki_fingerprint_hex(&spki_der);
+
+        let had_previous = {
+            let mut devices = self
+                .devices
+                .write()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            let prev = devices.get(record.device_id.as_str());
+            if let Some(existing) = prev
+                && record.auth_generation <= existing.auth_generation
+            {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let had_prev = prev.is_some();
+            devices.insert(
+                record.device_id.clone().into_boxed_str(),
+                DeviceEntry {
+                    kind,
+                    public_key: spki_der.into_boxed_slice(),
+                    auth_generation: record.auth_generation,
+                    revoked: record.revoked,
+                },
+            );
+            had_prev
+        };
+
+        if let Ok(mut tampered_guard) = self.tampered_devices.write()
+            && tampered_guard.remove(record.device_id.as_str())
+        {
+            let new_count = u32::try_from(tampered_guard.len()).unwrap_or(u32::MAX);
+            self.tampered_count.store(new_count, Ordering::Release);
+        }
+
+        if record.revoked {
+            let _ = self.invalidation_tx.send(AuthInvalidationEvent {
+                device_id: record.device_id.clone(),
+                min_valid_generation: record.auth_generation.saturating_add(1),
+                reason: DisconnectReason::DeviceRevoked,
+            });
+        } else if had_previous {
+            let _ = self.invalidation_tx.send(AuthInvalidationEvent {
+                device_id: record.device_id.clone(),
+                min_valid_generation: record.auth_generation,
+                reason: DisconnectReason::RepairingInvalidated,
+            });
+        }
+
+        Ok(PairedDeviceSummary {
+            device_id: record.device_id.clone(),
+            role: kind.role(),
+            revoked: record.revoked,
+            auth_generation: record.auth_generation,
+            public_key_fingerprint: Some(fp),
+        })
     }
 }
 

@@ -147,6 +147,10 @@ const ALLOWED_DOCTOR_KEYS = new Set<string>([
   "dataDirOk",
   "pathEntriesCount",
   "keyringAvailable",
+  "keyProtection",
+  "keyDegraded",
+  "identityFingerprint",
+  "trustTamperedCount",
 ]);
 
 const SENSITIVE_DOCTOR_PATTERN = /(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]+|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----)/i;

@@ -18,6 +18,8 @@ pub mod domain;
 pub mod ingress;
 #[cfg(test)]
 mod m2_tests;
+#[cfg(test)]
+mod m4_trust_tests;
 pub mod ports;
 #[cfg(test)]
 mod tests;

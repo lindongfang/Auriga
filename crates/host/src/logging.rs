@@ -50,10 +50,11 @@ impl<T> fmt::Display for Redacted<T> {
     }
 }
 
-/// 对日志、诊断或错误文本中的已知密钥、令牌与签名片段执行脱敏替换。
+/// 对日志、诊断或错误文本中的已知密钥、令牌、PEM 私钥块与签名/JWS 断言执行脱敏替换。
 #[must_use]
 pub fn redact_sensitive_text(input: &str) -> String {
-    let mut out = redact_bearer_tokens(input);
+    let mut out = redact_pem_private_keys(input);
+    out = redact_bearer_tokens(&out);
     for prefix in [
         "sk-ant-", "sk-proj-", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "xoxb-", "xoxp-", "AIza",
         "eyJ",
@@ -71,10 +72,43 @@ pub fn redact_sensitive_text(input: &str) -> String {
         "PASSWORD=",
         "authorization=",
         "Authorization=",
+        "private_key=",
+        "privateKey=",
+        "pkcs8=",
+        "compact_jws=",
+        "compactJws=",
+        "assertion=",
+        "jws=",
     ] {
         out = redact_kv_secret(&out, key_eq);
     }
     out
+}
+
+fn redact_pem_private_keys(input: &str) -> String {
+    let mut result = input.to_owned();
+    for (begin_marker, end_marker) in [
+        ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"),
+        (
+            "-----BEGIN EC PRIVATE KEY-----",
+            "-----END EC PRIVATE KEY-----",
+        ),
+        (
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            "-----END ENCRYPTED PRIVATE KEY-----",
+        ),
+    ] {
+        while let Some(start) = result.find(begin_marker) {
+            if let Some(rel_end) = result[start..].find(end_marker) {
+                let end = start + rel_end + end_marker.len();
+                result.replace_range(start..end, "[REDACTED_PRIVATE_KEY]");
+            } else {
+                result.replace_range(start.., "[REDACTED_PRIVATE_KEY]");
+                break;
+            }
+        }
+    }
+    result
 }
 
 fn redact_bearer_tokens(input: &str) -> String {
@@ -389,12 +423,17 @@ mod tests {
         assert_eq!(*secret.expose_secret(), "sk-live-supersecret-123456");
 
         let raw = "Authorization: Bearer mysecrettoken1234 sk-abc123456789 \
-                   token=topsecret999 eyJhbGciOiJIUzI1NiJ9.payload123.sig456";
+                   token=topsecret999 eyJhbGciOiJIUzI1NiJ9.payload123.sig456 \
+                   compact_jws=raw.jws.payload pkcs8=MIGHAgEAMBMGByqGSM49 \
+                   -----BEGIN PRIVATE KEY-----SECRETKEYBODY-----END PRIVATE KEY-----";
         let redacted = redact_sensitive_text(raw);
         assert!(!redacted.contains("mysecrettoken1234"));
         assert!(!redacted.contains("sk-abc123456789"));
         assert!(!redacted.contains("topsecret999"));
         assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!redacted.contains("raw.jws.payload"));
+        assert!(!redacted.contains("MIGHAgEAMBMGByqGSM49"));
+        assert!(!redacted.contains("SECRETKEYBODY"));
     }
 
     #[test]

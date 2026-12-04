@@ -620,6 +620,8 @@ export function createMockWorkbenchTransport(
               productVersion: "0.1.0-preview",
               activeSessions: sessions.filter((s) => !s.archived).length,
               remoteGatewayEnabled: false,
+              keyProtection: "os_protected_user_store",
+              trustTamperedCount: 0,
             },
           },
         });
@@ -719,6 +721,8 @@ export function createMockWorkbenchTransport(
             productVersion: "0.1.0-preview",
             activeSessions: sessions.filter((s) => !s.archived).length,
             remoteGatewayEnabled: false,
+            keyProtection: "os_protected_user_store",
+            trustTamperedCount: 0,
           },
         });
         return;
@@ -733,6 +737,9 @@ export function createMockWorkbenchTransport(
             dataDirOk: true,
             pathEntriesCount: 12,
             keyringAvailable: true,
+            keyProtection: "os_protected_user_store",
+            keyDegraded: false,
+            trustTamperedCount: 0,
           },
         });
         return;

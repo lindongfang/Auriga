@@ -1,0 +1,548 @@
+//! `auri device` 配对设备管理与离线/在线双路径信任账本运维操作。
+//!
+//! 安全模型（2A 强交互本地配对确认）：
+//! - `device list | approve | revoke` 优先经本机 Owner 通道（`LocalAdminCli`）请求运行中宿主执行；
+//!   仅当本机无在线宿主监听时，抢占 `host.lock` 执行带节点密钥真实 ES256 签名的离线事务；
+//! - `device approve` 强制要求真实交互式终端（`stdin.is_terminal()`）回显设备 ID、角色与分组 SHA-256 公钥指纹，
+//!   由人工精确输入 `"APPROVE"` 后方可写入或推送（物理禁止 `--yes`/`--force` 绕过参数）。
+
+use std::fmt::Write as _;
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use auriga_contract::{
+    CommandPayload, CommandResponse, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
+    DeviceRevokeResult, EmptyCommandParams, PairedDeviceSummary, RemotePeerRole,
+};
+use auriga_control_plane::domain::trust::{
+    compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64, sign_trust_record,
+    verify_trust_record_signature,
+};
+use auriga_control_plane::ports::control_store::{
+    ControlStore, ControlStoreError, PairedDeviceWrite,
+};
+use auriga_platform::ipc::LocalOwnerEndpoint;
+use auriga_platform::keyvault::{
+    KeyVaultPolicy, format_fingerprint_grouped, load_node_key_if_exists, load_or_init_node_key,
+    parse_p256_spki_b64, spki_fingerprint_sha256,
+};
+use auriga_platform::lock::DirectoryLock;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
+
+use crate::control_store::{ControlStoreConfig, SqliteControlStore};
+use crate::keyvault_adapter::PlatformNodeKeySigner;
+use crate::logging::redact_sensitive_text;
+use crate::runtime::{LocalAdminRpcError, execute_local_admin_rpc_detailed};
+
+/// `auri device approve` 终端交互确认必须精确输入的口令。
+pub const APPROVE_CONFIRM_PHRASE: &str = "APPROVE";
+
+/// 待批准配对或重配对设备的输入参数。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceApproveRequest {
+    /// 目标设备唯一标识。
+    pub device_id: String,
+    /// 授予角色：`"client"` 或 `"notifier"`。
+    pub role: String,
+    /// 标准 Base64 编码的 P-256 SPKI DER 公钥。
+    pub public_key_b64: String,
+}
+
+struct NormalizedApproveRequest {
+    device_id: String,
+    role: RemotePeerRole,
+    role_str: &'static str,
+    canonical_spki_b64: String,
+    fingerprint_sha256: String,
+    fingerprint_grouped: String,
+    push_target_id: Option<String>,
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn derive_notifier_push_target_id(device_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"push-target:");
+    hasher.update(device_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(27);
+    hex.push_str("pt_");
+    for b in &digest[..12] {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+fn validate_and_normalize_approve_request(
+    request: &DeviceApproveRequest,
+) -> Result<NormalizedApproveRequest, String> {
+    let device_id = request.device_id.trim();
+    if device_id.is_empty() {
+        return Err("设备标识 (--device-id) 不能为空".to_owned());
+    }
+    let (role, role_str) = match request.role.trim() {
+        "client" => (RemotePeerRole::Client, "client"),
+        "notifier" => (RemotePeerRole::Notifier, "notifier"),
+        other => {
+            return Err(format!(
+                "非法设备角色 '{other}'（仅支持 'client' 或 'notifier'）"
+            ));
+        }
+    };
+    let spki_der = parse_p256_spki_b64(&request.public_key_b64)
+        .map_err(|err| redact_sensitive_text(&format!("设备公钥 (--pubkey) 校验失败：{err}")))?;
+    let canonical_spki_b64 = STANDARD.encode(&spki_der);
+    let fingerprint_sha256 = spki_fingerprint_sha256(&spki_der);
+    let fingerprint_grouped = format_fingerprint_grouped(&fingerprint_sha256);
+    let push_target_id = if role == RemotePeerRole::Notifier {
+        Some(derive_notifier_push_target_id(device_id))
+    } else {
+        None
+    };
+    Ok(NormalizedApproveRequest {
+        device_id: device_id.to_owned(),
+        role,
+        role_str,
+        canonical_spki_b64,
+        fingerprint_sha256,
+        fingerprint_grouped,
+        push_target_id,
+    })
+}
+
+fn parse_role_str(raw: &str) -> Option<RemotePeerRole> {
+    match raw {
+        "client" => Some(RemotePeerRole::Client),
+        "notifier" => Some(RemotePeerRole::Notifier),
+        _ => None,
+    }
+}
+
+/// 查询当前数据目录已配对设备列表（优先走运行中宿主 IPC，离线持 `host.lock` 读库并按节点公钥验签过滤）。
+///
+/// # Errors
+///
+/// 端点计算失败、宿主指令返回错误、被活跃宿主锁定无法离线访问或密钥保管策略拒绝时返回脱敏错误文本。
+pub fn list_devices(
+    data_dir: &Path,
+    keyvault_policy: &KeyVaultPolicy,
+) -> Result<DeviceListResult, String> {
+    let endpoint = LocalOwnerEndpoint::for_data_dir(data_dir)
+        .map_err(|err| redact_sensitive_text(&format!("无法计算本机通道端点：{err}")))?;
+
+    match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::DeviceList(EmptyCommandParams {}),
+        Duration::from_secs(5),
+    ) {
+        Ok(CommandResponse::DeviceList(res)) => return Ok(res),
+        Ok(other) => return Err(format!("收到非预期设备列表响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => return Err(redact_sensitive_text(&msg)),
+        Err(LocalAdminRpcError::Connect(_)) => {}
+    }
+
+    let db_path = data_dir.join("control.db");
+    let Ok(meta) = std::fs::metadata(&db_path) else {
+        return Ok(DeviceListResult {
+            devices: Vec::new(),
+            tampered_record_count: 0,
+        });
+    };
+    if meta.len() == 0 {
+        return Ok(DeviceListResult {
+            devices: Vec::new(),
+            tampered_record_count: 0,
+        });
+    }
+
+    let lock_path = data_dir.join("host.lock");
+    let _dir_lock =
+        DirectoryLock::try_acquire(&lock_path, Some("auri-device-list")).map_err(|_| {
+            "目标数据目录当前正被活跃宿主持有独占锁且本机通道不可达，无法离线查询设备列表"
+                .to_owned()
+        })?;
+
+    let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+        .map_err(|err| redact_sensitive_text(&format!("打开控制面数据库失败：{err}")))?;
+    let records = store
+        .list_paired_device_records()
+        .map_err(|err| redact_sensitive_text(&format!("读取已配对设备列表失败：{err}")))?;
+
+    let node_key_opt = load_node_key_if_exists(keyvault_policy).map_err(|err| {
+        let _ = store.shutdown();
+        redact_sensitive_text(&format!("检查本机节点密钥保管失败：{err}"))
+    })?;
+
+    let Some(node_key) = node_key_opt else {
+        let _ = store.shutdown();
+        let tampered_record_count = u32::try_from(records.len()).unwrap_or(u32::MAX);
+        return Ok(DeviceListResult {
+            devices: Vec::new(),
+            tampered_record_count,
+        });
+    };
+
+    let identity = store
+        .get_or_init_node_identity(
+            &node_key.metadata().derived_node_id,
+            &node_key.metadata().fingerprint_sha256,
+            current_unix_ms(),
+        )
+        .map_err(|err| {
+            let _ = store.shutdown();
+            redact_sensitive_text(&format!("读取节点身份记录失败：{err}"))
+        })?;
+    let _ = store.shutdown();
+
+    let mut devices = Vec::new();
+    let mut tampered: u32 = 0;
+    for rec in records {
+        let Some(role) = parse_role_str(&rec.role) else {
+            tampered = tampered.saturating_add(1);
+            continue;
+        };
+        if rec.device_id.trim().is_empty() || rec.auth_generation == 0 {
+            tampered = tampered.saturating_add(1);
+            continue;
+        }
+        let Ok(spki_der) = decode_and_canonicalize_p256_spki_b64(&rec.public_key_b64) else {
+            tampered = tampered.saturating_add(1);
+            continue;
+        };
+        if !verify_trust_record_signature(&identity.node_id, &node_key.metadata().spki_der, &rec) {
+            tampered = tampered.saturating_add(1);
+            continue;
+        }
+        devices.push(PairedDeviceSummary {
+            device_id: rec.device_id,
+            role,
+            revoked: rec.revoked,
+            auth_generation: rec.auth_generation,
+            public_key_fingerprint: Some(compute_spki_fingerprint_hex(&spki_der)),
+        });
+    }
+    devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+
+    Ok(DeviceListResult {
+        devices,
+        tampered_record_count: tampered,
+    })
+}
+
+fn prompt_approve_confirmation(
+    norm: &NormalizedApproveRequest,
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+) -> Result<(), String> {
+    writeln!(writer, "即将批准远程设备配对（请与设备屏幕显示核对一致）：")
+        .map_err(|err| redact_sensitive_text(&format!("写入终端提示失败：{err}")))?;
+    writeln!(
+        writer,
+        "  设备标识: {}\n  授权角色: {}\n  SPKI 指纹: {}\n  SHA-256:  {}",
+        norm.device_id, norm.role_str, norm.fingerprint_grouped, norm.fingerprint_sha256
+    )
+    .map_err(|err| redact_sensitive_text(&format!("写入设备摘要失败：{err}")))?;
+    write!(
+        writer,
+        "确认以上指纹完全一致并授权接入，请精确输入 {APPROVE_CONFIRM_PHRASE} 后回车: "
+    )
+    .map_err(|err| redact_sensitive_text(&format!("写入确认口令提示失败：{err}")))?;
+    writer
+        .flush()
+        .map_err(|err| redact_sensitive_text(&format!("刷新终端输出失败：{err}")))?;
+
+    let mut line = String::new();
+    let read_bytes = reader
+        .read_line(&mut line)
+        .map_err(|err| redact_sensitive_text(&format!("读取终端确认输入失败：{err}")))?;
+    if read_bytes == 0 || line.trim_end_matches(['\r', '\n']) != APPROVE_CONFIRM_PHRASE {
+        return Err(
+            "配对确认口令不匹配（必须精确输入 APPROVE），操作已中止且账本未受任何改动".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// 可注入 [`KeyVaultPolicy`] 与模拟交互终端流的设备批准主入口（优先在线 IPC，无守护时转离线 `host.lock` 签名落库）。
+///
+/// # Errors
+///
+/// 非交互终端、参数/SPKI 非法、确认口令不匹配、宿主拒绝或离线锁/密钥保管不可用时返回脱敏错误。
+pub fn approve_device_with_policy_and_terminal(
+    data_dir: &Path,
+    keyvault_policy: &KeyVaultPolicy,
+    request: &DeviceApproveRequest,
+    is_terminal: bool,
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+) -> Result<PairedDeviceSummary, String> {
+    let norm = validate_and_normalize_approve_request(request)?;
+    if !is_terminal {
+        return Err(
+            "安全拒启：auri device approve 必须在交互式终端（TTY）运行并由本人核对指纹后键入 APPROVE 确认"
+                .to_owned(),
+        );
+    }
+
+    prompt_approve_confirmation(&norm, reader, writer)?;
+
+    let endpoint = LocalOwnerEndpoint::for_data_dir(data_dir)
+        .map_err(|err| redact_sensitive_text(&format!("无法计算本机通道端点：{err}")))?;
+
+    match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::DeviceApprove(DeviceApproveParams {
+            device_id: norm.device_id.clone(),
+            role: norm.role,
+            public_key_b64: norm.canonical_spki_b64.clone(),
+        }),
+        Duration::from_secs(5),
+    ) {
+        Ok(CommandResponse::DeviceApprove(summary)) => Ok(summary),
+        Ok(other) => Err(format!("收到非预期设备配对响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => Err(redact_sensitive_text(&msg)),
+        Err(LocalAdminRpcError::Connect(_)) => {
+            approve_device_offline_locked_norm(data_dir, keyvault_policy, &norm)
+        }
+    }
+}
+
+/// 在明确已知守护进程离线且跳过交互提示的受控测试/内部入口下，持 `host.lock` 执行带真实签名的配对写入。
+///
+/// **警告**：CLI 命令绝不允许跳过交互指纹确认直接调用本函数。
+///
+/// # Errors
+///
+/// 参数/SPKI 非法、目录被存活宿主锁定、密钥保管策略拒绝或 SQLite 事务/签名失败时返回脱敏错误。
+pub fn approve_device_offline_locked(
+    data_dir: &Path,
+    keyvault_policy: &KeyVaultPolicy,
+    request: &DeviceApproveRequest,
+) -> Result<PairedDeviceSummary, String> {
+    let norm = validate_and_normalize_approve_request(request)?;
+    approve_device_offline_locked_norm(data_dir, keyvault_policy, &norm)
+}
+
+fn approve_device_offline_locked_norm(
+    data_dir: &Path,
+    keyvault_policy: &KeyVaultPolicy,
+    norm: &NormalizedApproveRequest,
+) -> Result<PairedDeviceSummary, String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|err| redact_sensitive_text(&format!("创建或访问数据目录失败：{err}")))?;
+    let lock_path = data_dir.join("host.lock");
+    let _dir_lock =
+        DirectoryLock::try_acquire(&lock_path, Some("auri-device-approve")).map_err(|_| {
+            "目标数据目录当前正被活跃宿主持有独占锁，无法在离线旁路修改 paired_devices".to_owned()
+        })?;
+
+    // 先加载或初始化节点签名密钥；若密钥保管策略拒绝（如 Linux 无密钥环），直接中止且不残留空 control.db。
+    let signing_key = Arc::new(
+        load_or_init_node_key(keyvault_policy)
+            .map_err(|err| redact_sensitive_text(&format!("加载节点身份密钥失败：{err}")))?,
+    );
+
+    let db_path = data_dir.join("control.db");
+    let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+        .map_err(|err| redact_sensitive_text(&format!("打开控制面数据库失败：{err}")))?;
+    let now_ms = current_unix_ms();
+    let identity = store
+        .get_or_init_node_identity(
+            &signing_key.metadata().derived_node_id,
+            &signing_key.metadata().fingerprint_sha256,
+            now_ms,
+        )
+        .map_err(|err| {
+            let _ = store.shutdown();
+            redact_sensitive_text(&format!("初始化节点身份记录失败：{err}"))
+        })?;
+
+    let signer = PlatformNodeKeySigner::new(identity.node_id, Arc::clone(&signing_key));
+    let dev_id = norm.device_id.clone();
+    let role_str = norm.role_str.to_owned();
+    let pk_b64 = norm.canonical_spki_b64.clone();
+    let push_target = norm.push_target_id.clone();
+
+    let persisted = store
+        .approve_or_repair_device_record(
+            PairedDeviceWrite {
+                device_id: norm.device_id.clone(),
+                role: norm.role_str.to_owned(),
+                public_key_b64: norm.canonical_spki_b64.clone(),
+                push_target_id: norm.push_target_id.clone(),
+                updated_at_ms: now_ms,
+            },
+            Box::new(move |next_gen| {
+                sign_trust_record(
+                    &signer,
+                    &dev_id,
+                    &role_str,
+                    &pk_b64,
+                    next_gen,
+                    false,
+                    push_target.as_deref(),
+                )
+                .map_err(|_| ControlStoreError::Unavailable("节点密钥签名失败".to_owned()))
+            }),
+        )
+        .map_err(|err| {
+            let _ = store.shutdown();
+            redact_sensitive_text(&format!("写入签名配对记录失败：{err}"))
+        })?;
+    let _ = store.shutdown();
+
+    Ok(PairedDeviceSummary {
+        device_id: persisted.device_id,
+        role: norm.role,
+        revoked: persisted.revoked,
+        auth_generation: persisted.auth_generation,
+        public_key_fingerprint: Some(norm.fingerprint_sha256.clone()),
+    })
+}
+
+/// 撤销指定已配对设备（优先走运行中宿主在线广播 `Goodbye`，离线时持 `host.lock` 签发撤销记录）。
+///
+/// # Errors
+///
+/// 设备标识为空、宿主指令拒绝、目录锁冲突、数据库缺失、节点密钥缺失或签名落库失败时返回脱敏错误。
+pub fn revoke_device_with_policy(
+    data_dir: &Path,
+    keyvault_policy: &KeyVaultPolicy,
+    device_id: &str,
+) -> Result<DeviceRevokeResult, String> {
+    let device_id = device_id.trim();
+    if device_id.is_empty() {
+        return Err("设备标识 (--device-id) 不能为空".to_owned());
+    }
+
+    let endpoint = LocalOwnerEndpoint::for_data_dir(data_dir)
+        .map_err(|err| redact_sensitive_text(&format!("无法计算本机通道端点：{err}")))?;
+
+    match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::DeviceRevoke(DeviceRevokeParams {
+            device_id: device_id.to_owned(),
+        }),
+        Duration::from_secs(5),
+    ) {
+        Ok(CommandResponse::DeviceRevoke(res)) => return Ok(res),
+        Ok(other) => return Err(format!("收到非预期设备撤销响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => return Err(redact_sensitive_text(&msg)),
+        Err(LocalAdminRpcError::Connect(_)) => {}
+    }
+
+    revoke_device_offline_locked(data_dir, keyvault_policy, device_id)
+}
+
+fn revoke_device_offline_locked(
+    data_dir: &Path,
+    keyvault_policy: &KeyVaultPolicy,
+    device_id: &str,
+) -> Result<DeviceRevokeResult, String> {
+    let db_path = data_dir.join("control.db");
+    let Ok(meta) = std::fs::metadata(&db_path) else {
+        return Err("目标数据目录不存在 control.db，无法执行离线设备撤销".to_owned());
+    };
+    if meta.len() == 0 {
+        return Err("目标控制面数据库为空文件，无法执行离线设备撤销".to_owned());
+    }
+
+    let lock_path = data_dir.join("host.lock");
+    let _dir_lock =
+        DirectoryLock::try_acquire(&lock_path, Some("auri-device-revoke")).map_err(|_| {
+            "目标数据目录当前正被活跃宿主持有独占锁，请先停止宿主或确认通道可达后重试".to_owned()
+        })?;
+
+    let signing_key = load_node_key_if_exists(keyvault_policy)
+        .map_err(|err| redact_sensitive_text(&format!("读取本机节点密钥保管失败：{err}")))?
+        .ok_or_else(|| "当前数据目录不存在节点签名密钥，无法签署离线撤销记录".to_owned())?;
+    let signing_key = Arc::new(signing_key);
+
+    let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
+        .map_err(|err| redact_sensitive_text(&format!("打开控制面数据库失败：{err}")))?;
+    let now_ms = current_unix_ms();
+    let identity = store
+        .get_or_init_node_identity(
+            &signing_key.metadata().derived_node_id,
+            &signing_key.metadata().fingerprint_sha256,
+            now_ms,
+        )
+        .map_err(|err| {
+            let _ = store.shutdown();
+            redact_sensitive_text(&format!("读取节点身份记录失败：{err}"))
+        })?;
+
+    let prev_opt = store
+        .list_paired_device_records()
+        .map_err(|err| {
+            let _ = store.shutdown();
+            redact_sensitive_text(&format!("读取设备记录失败：{err}"))
+        })?
+        .into_iter()
+        .find(|r| r.device_id == device_id);
+    let Some(prev) = prev_opt else {
+        let _ = store.shutdown();
+        return Ok(DeviceRevokeResult {
+            device_id: device_id.to_owned(),
+            revoked: false,
+            auth_generation: None,
+        });
+    };
+    if prev.revoked {
+        let _ = store.shutdown();
+        return Ok(DeviceRevokeResult {
+            device_id: device_id.to_owned(),
+            revoked: false,
+            auth_generation: Some(prev.auth_generation),
+        });
+    }
+
+    let signer = PlatformNodeKeySigner::new(identity.node_id, Arc::clone(&signing_key));
+    let dev_for_sign = prev.device_id.clone();
+    let role_for_sign = prev.role;
+    let pk_for_sign = prev.public_key_b64;
+    let push_for_sign = prev.push_target_id;
+    let revoked_opt = store
+        .revoke_paired_device_record(
+            device_id,
+            now_ms,
+            Box::new(move |next_gen| {
+                sign_trust_record(
+                    &signer,
+                    &dev_for_sign,
+                    &role_for_sign,
+                    &pk_for_sign,
+                    next_gen,
+                    true,
+                    push_for_sign.as_deref(),
+                )
+                .map_err(|_| ControlStoreError::Unavailable("节点密钥签名失败".to_owned()))
+            }),
+        )
+        .map_err(|err| {
+            let _ = store.shutdown();
+            redact_sensitive_text(&format!("签署并落库设备撤销失败：{err}"))
+        })?;
+    let _ = store.shutdown();
+
+    Ok(match revoked_opt {
+        Some(updated) => DeviceRevokeResult {
+            device_id: updated.device_id,
+            revoked: true,
+            auth_generation: Some(updated.auth_generation),
+        },
+        None => DeviceRevokeResult {
+            device_id: device_id.to_owned(),
+            revoked: false,
+            auth_generation: None,
+        },
+    })
+}

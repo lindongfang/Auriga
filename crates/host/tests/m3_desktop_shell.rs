@@ -101,6 +101,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         acp_pid_log.display().to_string(),
     );
     let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env_overrides);
     cfg.trusted_desktop_executables = Some(vec![
         canonicalize_workspace_path(&self_exe).unwrap_or(self_exe),
@@ -458,11 +459,9 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     let (lock_paths, _) = build_test_paths(&tmp_lock);
     let held_lock =
         DirectoryLock::try_acquire(&lock_paths.lock_file, Some("stuck-daemon")).expect("hold lock");
-    let lock_cfg = AttachedClientConfig {
-        paths: lock_paths.clone(),
-        daemon_exe: Some(PathBuf::from(env!("CARGO_BIN_EXE_auri"))),
-        attach_deadline: Duration::from_millis(450),
-    };
+    let mut lock_cfg = AttachedClientConfig::for_paths(lock_paths.clone());
+    lock_cfg.daemon_exe = Some(PathBuf::from(env!("CARGO_BIN_EXE_auri")));
+    lock_cfg.attach_deadline = Duration::from_millis(450);
     let Err(err) = AttachedOwnerClient::connect_or_spawn(&lock_cfg, None) else {
         panic!("通道不可达且锁被占时绝不允许静默成功");
     };
@@ -1187,6 +1186,7 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
     let (ing_paths, _) = build_test_paths(&tmp_ing);
     let self_exe = std::env::current_exe().expect("current test exe");
     let mut cfg = HeadlessHostConfig::for_paths(ing_paths.clone());
+    cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(vec![
         canonicalize_workspace_path(&self_exe).unwrap_or(self_exe),
     ]);
@@ -1385,6 +1385,9 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                 product_version: PRODUCT_VERSION.to_owned(),
                 active_sessions: 1,
                 remote_gateway_enabled: false,
+                identity_fingerprint: None,
+                key_protection: auriga_contract::KeyProtectionLevel::Unknown,
+                trust_tampered_count: 0,
             }),
         },
         ServerFrame::StreamDelta {
@@ -1523,6 +1526,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
     let (paths, workspace) = build_test_paths(&tmp);
     let self_exe = std::env::current_exe().expect("current test exe");
     let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(BTreeMap::new());
     cfg.trusted_desktop_executables = Some(vec![
         canonicalize_workspace_path(&self_exe).unwrap_or(self_exe),
@@ -1943,6 +1947,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     // 1. 外部原生会话零落库浏览与只读预览，随后停机直查双库确认零新增记录。
     {
         let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+        cfg.keyvault_prefer_hardware = false;
         cfg.harness_registry = mock_harness_registry(env_overrides.clone());
         cfg.trusted_desktop_executables = Some(vec![trusted_self.clone()]);
         let host = HeadlessHost::start(cfg).expect("start host phase A");
@@ -2041,6 +2046,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
 
     // 2. 启动宿主 + DesktopClientSlot：自动登记流式续聊、冷重读、host_doctor、host_backup_create、关窗控制与受控重连。
     let mut cfg_b = HeadlessHostConfig::for_paths(paths.clone());
+    cfg_b.keyvault_prefer_hardware = false;
     cfg_b.harness_registry = mock_harness_registry(env_overrides.clone());
     cfg_b.trusted_desktop_executables = Some(vec![trusted_self.clone()]);
     let host_b = HeadlessHost::start(cfg_b).expect("start host phase B");
@@ -2367,6 +2373,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     assert!(slot.current().is_disconnected());
 
     let mut cfg_c = HeadlessHostConfig::for_paths(paths.clone());
+    cfg_c.keyvault_prefer_hardware = false;
     cfg_c.harness_registry = mock_harness_registry(env_overrides);
     cfg_c.trusted_desktop_executables = Some(vec![trusted_self]);
     let host_c = HeadlessHost::start(cfg_c).expect("restart host phase C");
@@ -2421,6 +2428,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     let lock_tmp = TempTestDir::new("desk008-lock-slot");
     let (lock_paths, _) = build_test_paths(&lock_tmp);
     let mut mock_host_cfg = HeadlessHostConfig::for_paths(lock_paths.clone());
+    mock_host_cfg.keyvault_prefer_hardware = false;
     mock_host_cfg.bind_local_ipc = false;
     let lock_ep = LocalOwnerEndpoint::for_data_dir(&lock_paths.data_dir).expect("lock ep");
     let mut fake_listener =
@@ -2442,11 +2450,9 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
         stream.flush().expect("flush welcome");
         std::thread::sleep(Duration::from_millis(80));
     });
-    let lock_attach_cfg = AttachedClientConfig {
-        paths: lock_paths.clone(),
-        daemon_exe: Some(PathBuf::from(env!("CARGO_BIN_EXE_auri"))),
-        attach_deadline: Duration::from_millis(450),
-    };
+    let mut lock_attach_cfg = AttachedClientConfig::for_paths(lock_paths.clone());
+    lock_attach_cfg.daemon_exe = Some(PathBuf::from(env!("CARGO_BIN_EXE_auri")));
+    lock_attach_cfg.attach_deadline = Duration::from_millis(450);
     let seed_client = Arc::new(
         AttachedOwnerClient::connect_or_spawn(&lock_attach_cfg, None).expect("connect fake pipe"),
     );
@@ -2488,6 +2494,7 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
     let _log_guard = tracing::subscriber::set_default(subscriber);
 
     let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| {
         if k == env_key {
             Some(cmd.to_owned())

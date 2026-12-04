@@ -14,15 +14,22 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     CommandPayload, CommandResponse, EmptyCommandParams, HostBackupCreateParams,
+    KeyProtectionLevel, RemotePeerRole,
 };
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
     backup::{self, RestoreIdentityMode},
+    device_cli::{self, DeviceApproveRequest},
     execute_local_admin_rpc, execute_local_admin_rpc_detailed, format_cli_version,
+    keyvault_adapter::{
+        build_keyvault_policy, is_keyring_available, map_key_protection_level,
+        resolve_allow_linux_keyfile_fallback,
+    },
     logging::{RotatingLogConfig, init_host_logging},
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
+use auriga_platform::keyvault::load_node_key_if_exists;
 use auriga_platform::{HostPaths, spawn_detached_daemon};
 use serde::Serialize;
 
@@ -32,8 +39,12 @@ struct CliOptions {
     log_dir: Option<PathBuf>,
     output: Option<PathBuf>,
     input: Option<PathBuf>,
+    device_id: Option<String>,
+    role: Option<String>,
+    pubkey: Option<String>,
     foreground: bool,
     json: bool,
+    allow_linux_keyfile_fallback: bool,
     harness_bins: Vec<String>,
 }
 
@@ -49,6 +60,9 @@ enum CliAction {
     BackupCreate(CliOptions),
     BackupVerify(CliOptions),
     BackupRestore(CliOptions),
+    DeviceList(CliOptions),
+    DeviceApprove(CliOptions),
+    DeviceRevoke(CliOptions),
     UnimplementedSubcommand(String),
     InvalidUsage(String),
     UnknownCommand(String),
@@ -76,6 +90,7 @@ where
             "-h" | "--help" => return CliAction::PrintHelp,
             "--foreground" => opts.foreground = true,
             "--json" => opts.json = true,
+            "--allow-linux-keyfile-fallback" => opts.allow_linux_keyfile_fallback = true,
             "--data-dir" => {
                 i += 1;
                 let Some(val) = raw.get(i) else {
@@ -103,6 +118,29 @@ where
                     return CliAction::InvalidUsage("--input 缺少封包路径参数".to_owned());
                 };
                 opts.input = Some(PathBuf::from(val));
+            }
+            "--device-id" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--device-id 缺少设备标识参数".to_owned());
+                };
+                opts.device_id = Some(val.clone());
+            }
+            "--role" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage("--role 缺少角色参数".to_owned());
+                };
+                opts.role = Some(val.clone());
+            }
+            "--pubkey" => {
+                i += 1;
+                let Some(val) = raw.get(i) else {
+                    return CliAction::InvalidUsage(
+                        "--pubkey 缺少 Base64 SPKI 公钥参数".to_owned(),
+                    );
+                };
+                opts.pubkey = Some(val.clone());
             }
             "--harness" => {
                 i += 1;
@@ -169,7 +207,31 @@ fn dispatch_positionals(positionals: &[String], opts: CliOptions) -> CliAction {
                 "backup 缺少子命令（支持: create | verify | restore）".to_owned(),
             ),
         },
-        "device" | "remote" => CliAction::UnimplementedSubcommand(first.clone()),
+        "device" => match positionals.get(1).map(String::as_str) {
+            Some("list") => CliAction::DeviceList(opts),
+            Some("approve") => {
+                if opts.device_id.is_none() || opts.role.is_none() || opts.pubkey.is_none() {
+                    return CliAction::InvalidUsage(
+                        "device approve 缺少必填参数 --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>"
+                            .to_owned(),
+                    );
+                }
+                CliAction::DeviceApprove(opts)
+            }
+            Some("revoke") => {
+                if opts.device_id.is_none() {
+                    return CliAction::InvalidUsage(
+                        "device revoke 缺少必填参数 --device-id <ID>".to_owned(),
+                    );
+                }
+                CliAction::DeviceRevoke(opts)
+            }
+            Some(other) => CliAction::InvalidUsage(format!("未知 device 子命令 '{other}'")),
+            None => CliAction::InvalidUsage(
+                "device 缺少子命令（支持: list | approve | revoke）".to_owned(),
+            ),
+        },
+        "remote" => CliAction::UnimplementedSubcommand(first.clone()),
         other => CliAction::UnknownCommand(other.to_owned()),
     }
 }
@@ -199,12 +261,12 @@ fn run_daemon_start(opts: &CliOptions) -> ExitCode {
     };
 
     if opts.foreground {
-        return run_daemon_foreground(paths);
+        return run_daemon_foreground(paths, opts.allow_linux_keyfile_fallback);
     }
-    run_daemon_detached(&paths)
+    run_daemon_detached(&paths, opts.allow_linux_keyfile_fallback)
 }
 
-fn run_daemon_foreground(paths: HostPaths) -> ExitCode {
+fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: bool) -> ExitCode {
     let _log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -218,7 +280,10 @@ fn run_daemon_foreground(paths: HostPaths) -> ExitCode {
     };
 
     rt.block_on(async move {
-        let cfg = HeadlessHostConfig::for_paths(paths);
+        let allow_fallback =
+            resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
+        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        cfg.allow_linux_keyfile_fallback = allow_fallback;
         let host = match HeadlessHost::start(cfg) {
             Ok(h) => h,
             Err(err) => {
@@ -253,7 +318,7 @@ async fn wait_os_shutdown_signal() {
     }
 }
 
-fn run_daemon_detached(paths: &HostPaths) -> ExitCode {
+fn run_daemon_detached(paths: &HostPaths, cli_allow_linux_keyfile_fallback: bool) -> ExitCode {
     let Ok(endpoint) = LocalOwnerEndpoint::for_data_dir(&paths.data_dir) else {
         eprintln!("{CLI_NAME}: 无法计算本机通道端点");
         return ExitCode::from(1);
@@ -274,7 +339,7 @@ fn run_daemon_detached(paths: &HostPaths) -> ExitCode {
         eprintln!("{CLI_NAME}: 无法获取当前可执行文件路径");
         return ExitCode::from(1);
     };
-    let args: Vec<OsString> = vec![
+    let mut args: Vec<OsString> = vec![
         OsString::from("daemon"),
         OsString::from("start"),
         OsString::from("--foreground"),
@@ -283,6 +348,9 @@ fn run_daemon_detached(paths: &HostPaths) -> ExitCode {
         OsString::from("--log-dir"),
         paths.log_dir.as_os_str().to_os_string(),
     ];
+    if cli_allow_linux_keyfile_fallback {
+        args.push(OsString::from("--allow-linux-keyfile-fallback"));
+    }
     let mut child = match spawn_detached_daemon(&exe, &args) {
         Ok(c) => c,
         Err(err) => {
@@ -411,6 +479,7 @@ struct HarnessProbeJson {
     path: Option<String>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DoctorReportJson {
@@ -423,7 +492,69 @@ struct DoctorReportJson {
     local_endpoint: String,
     path_entries_count: usize,
     keyring_available: bool,
+    key_protection: KeyProtectionLevel,
+    key_degraded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity_fingerprint: Option<String>,
+    trust_tampered_count: u32,
     harness_probes: BTreeMap<String, HarnessProbeJson>,
+}
+
+fn probe_doctor_key_status(
+    paths: &HostPaths,
+    cli_allow_linux_keyfile_fallback: bool,
+) -> (bool, bool, KeyProtectionLevel, bool, Option<String>, u32) {
+    let online_doctor = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
+        .ok()
+        .and_then(|ep| {
+            execute_local_admin_rpc(
+                &ep,
+                CommandPayload::HostDoctor(EmptyCommandParams {}),
+                Duration::from_millis(500),
+            )
+            .ok()
+        })
+        .and_then(|resp| match resp {
+            CommandResponse::HostDoctor(summary) => Some(summary),
+            _ => None,
+        });
+    let lock_active = online_doctor.is_some();
+
+    if let Some(online) = online_doctor {
+        return (
+            lock_active,
+            online.keyring_available,
+            online.key_protection,
+            online.key_degraded,
+            online.identity_fingerprint,
+            online.trust_tampered_count,
+        );
+    }
+
+    let allow_fallback =
+        resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
+    let policy = build_keyvault_policy(&paths.data_dir, false, allow_fallback, None);
+    match load_node_key_if_exists(&policy) {
+        Ok(Some(key)) => {
+            let level = map_key_protection_level(key.metadata().protection_level);
+            (
+                lock_active,
+                is_keyring_available(level),
+                level,
+                matches!(level, KeyProtectionLevel::DegradedKeyFile),
+                Some(key.metadata().fingerprint_sha256.clone()),
+                0,
+            )
+        }
+        _ => (
+            lock_active,
+            false,
+            KeyProtectionLevel::Unknown,
+            false,
+            None,
+            0,
+        ),
+    }
 }
 
 fn run_doctor(opts: &CliOptions) -> ExitCode {
@@ -436,14 +567,14 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
     };
     let endpoint_str = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
         .map_or_else(|_| String::new(), |ep| ep.as_display_path());
-    let lock_active = LocalOwnerEndpoint::for_data_dir(&paths.data_dir).is_ok_and(|ep| {
-        execute_local_admin_rpc(
-            &ep,
-            CommandPayload::HostStatus(EmptyCommandParams {}),
-            Duration::from_millis(300),
-        )
-        .is_ok()
-    });
+    let (
+        lock_active,
+        keyring_available,
+        key_protection,
+        key_degraded,
+        identity_fingerprint,
+        trust_tampered_count,
+    ) = probe_doctor_key_status(&paths, opts.allow_linux_keyfile_fallback);
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
     let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
@@ -473,7 +604,11 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         lock_active,
         local_endpoint: endpoint_str,
         path_entries_count: probe.path_entries.len(),
-        keyring_available: false,
+        keyring_available,
+        key_protection,
+        key_degraded,
+        identity_fingerprint,
+        trust_tampered_count,
         harness_probes,
     };
 
@@ -483,11 +618,15 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         }
     } else {
         println!(
-            "os={} arch={} dataDirOk={} lockActive={} endpoint={} pathEntries={}",
+            "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} endpoint={} pathEntries={}",
             report.os,
             report.arch,
             report.data_dir_ok,
             report.lock_active,
+            report.keyring_available,
+            report.key_protection,
+            report.key_degraded,
+            report.trust_tampered_count,
             report.local_endpoint,
             report.path_entries_count
         );
@@ -599,7 +738,10 @@ fn run_backup_restore(opts: &CliOptions) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match backup::restore_backup(&paths.data_dir, input_path, is_tty) {
+    let allow_fallback =
+        resolve_allow_linux_keyfile_fallback(&paths.data_dir, opts.allow_linux_keyfile_fallback);
+    let policy = build_keyvault_policy(&paths.data_dir, true, allow_fallback, None);
+    match backup::restore_backup_with_policy(&paths.data_dir, input_path, is_tty, &policy) {
         Ok(outcome) => {
             let mode_str = match outcome.mode {
                 RestoreIdentityMode::SameMachinePreserved => "same_machine_preserved",
@@ -618,6 +760,163 @@ fn run_backup_restore(opts: &CliOptions) -> ExitCode {
     }
 }
 
+fn format_role(role: RemotePeerRole) -> &'static str {
+    match role {
+        RemotePeerRole::Client => "client",
+        RemotePeerRole::Notifier => "notifier",
+        RemotePeerRole::Unknown => "unknown",
+    }
+}
+
+fn run_device_list(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let allow_fallback =
+        resolve_allow_linux_keyfile_fallback(&paths.data_dir, opts.allow_linux_keyfile_fallback);
+    let policy = build_keyvault_policy(&paths.data_dir, true, allow_fallback, None);
+    match device_cli::list_devices(&paths.data_dir, &policy) {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "paired_devices count={} tampered_record_count={}",
+                    res.devices.len(),
+                    res.tampered_record_count
+                );
+                for dev in res.devices {
+                    println!(
+                        "device_id={} role={} auth_generation={} revoked={} fingerprint={}",
+                        dev.device_id,
+                        format_role(dev.role),
+                        dev.auth_generation,
+                        dev.revoked,
+                        dev.public_key_fingerprint.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_device_approve(opts: &CliOptions) -> ExitCode {
+    let (Some(device_id), Some(role), Some(pubkey)) = (
+        opts.device_id.as_ref(),
+        opts.role.as_ref(),
+        opts.pubkey.as_ref(),
+    ) else {
+        eprintln!("{CLI_NAME}: 缺少 --device-id / --role / --pubkey 参数");
+        return ExitCode::from(2);
+    };
+    let is_tty = std::io::stdin().is_terminal();
+    if !is_tty {
+        eprintln!(
+            "{CLI_NAME}: 安全拒启：auri device approve 必须在交互式终端（TTY）运行并由本人核对指纹后键入 APPROVE 确认"
+        );
+        return ExitCode::from(1);
+    }
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let allow_fallback =
+        resolve_allow_linux_keyfile_fallback(&paths.data_dir, opts.allow_linux_keyfile_fallback);
+    let policy = build_keyvault_policy(&paths.data_dir, true, allow_fallback, None);
+    let req = DeviceApproveRequest {
+        device_id: device_id.clone(),
+        role: role.clone(),
+        public_key_b64: pubkey.clone(),
+    };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    match device_cli::approve_device_with_policy_and_terminal(
+        &paths.data_dir,
+        &policy,
+        &req,
+        is_tty,
+        &mut reader,
+        &mut writer,
+    ) {
+        Ok(summary) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&summary) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "device_approved device_id={} role={} auth_generation={} revoked={} fingerprint={}",
+                    summary.device_id,
+                    format_role(summary.role),
+                    summary.auth_generation,
+                    summary.revoked,
+                    summary.public_key_fingerprint.as_deref().unwrap_or("-")
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_device_revoke(opts: &CliOptions) -> ExitCode {
+    let Some(device_id) = opts.device_id.as_ref() else {
+        eprintln!("{CLI_NAME}: 缺少 --device-id 参数");
+        return ExitCode::from(2);
+    };
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let allow_fallback =
+        resolve_allow_linux_keyfile_fallback(&paths.data_dir, opts.allow_linux_keyfile_fallback);
+    let policy = build_keyvault_policy(&paths.data_dir, true, allow_fallback, None);
+    match device_cli::revoke_device_with_policy(&paths.data_dir, &policy, device_id) {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                println!(
+                    "device_revoke device_id={} revoked={} auth_generation={}",
+                    res.device_id,
+                    res.revoked,
+                    res.auth_generation
+                        .map_or_else(|| "none".to_owned(), |g| g.to_string())
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn help_text() -> String {
     format!(
         "{version}\n\
@@ -625,23 +924,27 @@ fn help_text() -> String {
          用法:\n  \
            {CLI_NAME} [选项] <命令>\n\n\
          管理与应急命令组（会话交互请使用桌面工作台或已配对远程客户端）:\n  \
-           daemon    无头守护生命周期管理：start [--foreground] | status | stop（默认配置 {DEFAULT_CONFIG_FILE}）\n  \
+           daemon    无头守护生命周期管理：start [--foreground] [--allow-linux-keyfile-fallback] | status | stop（默认配置 {DEFAULT_CONFIG_FILE}）\n  \
            status    通过本机 Owner 通道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
            stop      请求运行中宿主按确定性五步顺序收敛子进程组与双轨存储后退出\n  \
-           doctor    离线/在线本机环境与 Harness 可执行探测摘要（支持 --json）\n  \
+           doctor    离线/在线本机环境、密钥保管与 Harness 可执行探测摘要（支持 --json）\n  \
            backup    control.db 一致性备份与恢复校验：create --output <P> | verify --input <P> | restore --input <P>\n  \
-           device    本机配对管理（后续里程碑实现）\n  \
+           device    本机配对设备治理：list | approve --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64> | revoke --device-id <ID>\n  \
            remote    远程网关启停管理（后续里程碑实现）\n\n\
          选项:\n  \
-           --data-dir <PATH>  指定宿主数据目录\n  \
-           --log-dir <PATH>   指定宿主轮转日志目录\n  \
-           --output <PATH>    配合 backup create 指定导出备份封包路径\n  \
-           --input <PATH>     配合 backup verify / restore 指定备份封包路径\n  \
-           --harness <BIN>    配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
-           --foreground       配合 daemon start 在前台阻塞运行\n  \
-           --json             以结构化 JSON 格式输出诊断或状态\n  \
-           -h, --help         显示帮助信息\n  \
-           -V, --version      显示版本信息",
+           --data-dir <PATH>               指定宿主数据目录\n  \
+           --log-dir <PATH>                指定宿主轮转日志目录\n  \
+           --output <PATH>                 配合 backup create 指定导出备份封包路径\n  \
+           --input <PATH>                  配合 backup verify / restore 指定备份封包路径\n  \
+           --device-id <ID>                配合 device approve / revoke 指定设备标识\n  \
+           --role <client|notifier>        配合 device approve 指定设备授权角色\n  \
+           --pubkey <SPKI_B64>             配合 device approve 指定 Base64 SPKI 公钥\n  \
+           --harness <BIN>                 配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
+           --foreground                    配合 daemon start 在前台阻塞运行\n  \
+           --allow-linux-keyfile-fallback  Linux 无可用密钥环时显式允许降级为 0600 本地密钥文件\n  \
+           --json                          以结构化 JSON 格式输出诊断、设备或状态\n  \
+           -h, --help                      显示帮助信息\n  \
+           -V, --version                   显示版本信息",
         version = format_cli_version(),
     )
 }
@@ -667,6 +970,9 @@ fn main() -> ExitCode {
         CliAction::BackupCreate(ref opts) => run_backup_create(opts),
         CliAction::BackupVerify(ref opts) => run_backup_verify(opts),
         CliAction::BackupRestore(ref opts) => run_backup_restore(opts),
+        CliAction::DeviceList(ref opts) => run_device_list(opts),
+        CliAction::DeviceApprove(ref opts) => run_device_approve(opts),
+        CliAction::DeviceRevoke(ref opts) => run_device_revoke(opts),
         CliAction::InvalidUsage(msg) => {
             eprintln!("{CLI_NAME}: {msg}（使用 '{CLI_NAME} --help' 查看用法）");
             ExitCode::from(2)
@@ -736,6 +1042,47 @@ mod tests {
             parse_args(["backup", "restore", "--input", "in.bak", "--force"]),
             CliAction::UnknownFlag("--force".to_owned())
         );
+        assert!(matches!(
+            parse_args(["device", "list", "--json", "--allow-linux-keyfile-fallback"]),
+            CliAction::DeviceList(opts) if opts.json && opts.allow_linux_keyfile_fallback
+        ));
+        assert!(matches!(
+            parse_args([
+                "device",
+                "approve",
+                "--device-id",
+                "dev-1",
+                "--role",
+                "client",
+                "--pubkey",
+                "cGs="
+            ]),
+            CliAction::DeviceApprove(opts)
+                if opts.device_id.as_deref() == Some("dev-1")
+                    && opts.role.as_deref() == Some("client")
+                    && opts.pubkey.as_deref() == Some("cGs=")
+        ));
+        assert!(matches!(
+            parse_args(["device", "revoke", "--device-id", "dev-1"]),
+            CliAction::DeviceRevoke(opts) if opts.device_id.as_deref() == Some("dev-1")
+        ));
+        assert!(matches!(parse_args(["device"]), CliAction::InvalidUsage(_)));
+        for bad_flag in ["--yes", "-y", "--force", "-f", "--non-interactive"] {
+            assert_eq!(
+                parse_args([
+                    "device",
+                    "approve",
+                    "--device-id",
+                    "dev-1",
+                    "--role",
+                    "client",
+                    "--pubkey",
+                    "cGs=",
+                    bad_flag
+                ]),
+                CliAction::UnknownFlag(bad_flag.to_owned())
+            );
+        }
     }
 
     #[test]
@@ -743,11 +1090,9 @@ mod tests {
         for cmd in ["session", "prompt", "approve"] {
             assert_eq!(parse_args([cmd]), CliAction::UnknownCommand(cmd.to_owned()));
         }
-        for cmd in ["device", "remote"] {
-            assert_eq!(
-                parse_args([cmd]),
-                CliAction::UnimplementedSubcommand(cmd.to_owned())
-            );
-        }
+        assert_eq!(
+            parse_args(["remote"]),
+            CliAction::UnimplementedSubcommand("remote".to_owned())
+        );
     }
 }

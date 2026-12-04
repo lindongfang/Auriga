@@ -7,12 +7,17 @@
 import type {
   ApprovalCardPayload,
   ApprovalDecidedResult,
+  DeviceListResult,
+  DeviceRevokeResult,
   EmptyCommandAck,
   ExternalSessionPreviewResult,
   ExternalSessionPromptResult,
   ExternalSessionsListResult,
   HostBackupCreatedResult,
+  HostDoctorSummary,
   HostStatusSnapshot,
+  KeyProtectionLevel,
+  PairedDeviceSummary,
   PermissionOptionWire,
   SessionArchivedResult,
   SessionCreatedResult,
@@ -151,6 +156,27 @@ export async function verifyStrongCommandAndWatchTypes(
       outputPath: "/tmp/node.aurigabak",
     },
   );
+  const devList: DeviceListResult = await port.sendCommand("req-dev-list", "device_list", {});
+  const devApproved: PairedDeviceSummary = await port.sendCommand(
+    "req-dev-approve",
+    "device_approve",
+    {
+      deviceId: "dev-phone",
+      role: "client",
+      publicKeyB64: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAA",
+    },
+  );
+  const devRevoked: DeviceRevokeResult = await port.sendCommand(
+    "req-dev-revoke",
+    "device_revoke",
+    {
+      deviceId: "dev-phone",
+    },
+  );
+  const doctorSummary: HostDoctorSummary = await port.sendCommand("req-doctor", "host_doctor", {});
+  const keyProt: KeyProtectionLevel = hostStatus.keyProtection;
+  const tamperedCount: number = hostStatus.trustTamperedCount;
+  const docDegraded: boolean = doctorSummary.keyDegraded;
   const firstEntry: SubagentIndexEntry | undefined = subagentsList.subagents[0];
   const entryStatus: SubagentStatus | undefined = firstEntry?.status;
   const firstHistItem: TimelineHistoryItem | undefined = histPageMinimal.items[0];
@@ -169,6 +195,12 @@ export async function verifyStrongCommandAndWatchTypes(
   void extPrompt;
   void backupCreated;
   void isFirstSessArchived;
+  void devList;
+  void devApproved;
+  void devRevoked;
+  void keyProt;
+  void tamperedCount;
+  void docDegraded;
   void entryStatus;
   void histDelegation;
   void watermarkSeq;
@@ -179,6 +211,11 @@ export async function verifyStrongCommandAndWatchTypes(
     const snap: HostStatusSnapshot = frame.state;
     void rev;
     void snap;
+  });
+  const stopPairedDevicesWatch = port.subscribeWatch("paired_devices", (frame) => {
+    const devs: ReadonlyArray<PairedDeviceSummary> = frame.state;
+    const fp: string | null | undefined = devs[0]?.publicKeyFingerprint;
+    void fp;
   });
   const stopSessionsWatch = port.subscribeWatch("sessions_summary", (frame) => {
     const items: ReadonlyArray<SessionSummary> = frame.state;
@@ -202,6 +239,7 @@ export async function verifyStrongCommandAndWatchTypes(
     },
   });
   stopHostWatch();
+  stopPairedDevicesWatch();
   stopSessionsWatch();
   stopTimeline();
 
@@ -267,4 +305,21 @@ export async function verifyStrongCommandAndWatchTypes(
     { outputPath: "/tmp/out.bak" },
   );
   void wrongBackupRes;
+
+  // 负向断言 8（PROT-015）：设备管理指令与 paired_devices Watch 类型错配必须在编译期报错。
+  // @ts-expect-error device_approve 必须提供 publicKeyB64
+  await port.sendCommand("req-bad-approve", "device_approve", {
+    deviceId: "dev-1",
+    role: "client",
+  });
+  // @ts-expect-error device_revoke 响应为 DeviceRevokeResult，不能赋值给 DeviceListResult
+  const wrongDevRes: DeviceListResult = await port.sendCommand("req-bad-revoke-res", "device_revoke", {
+    deviceId: "dev-1",
+  });
+  void wrongDevRes;
+  port.subscribeWatch("paired_devices", (frame) => {
+    // @ts-expect-error paired_devices 的状态为 PairedDeviceSummary[] 而非 SessionSummary[]
+    const wrongDevicesState: ReadonlyArray<SessionSummary> = frame.state;
+    void wrongDevicesState;
+  });
 }

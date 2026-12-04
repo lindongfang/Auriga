@@ -30,10 +30,10 @@
 |---|---|---|---|
 | `tokio`、`tokio-util` | `auriga-host`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-remote-gateway` | MIT | 多线程异步运行时（与 Tauri v2 共用）及结构化任务树取消令牌（`CancellationToken` / `JoinSet`）；`auriga-contract` 与 `auriga-platform` 纯同步原语保持零异步运行时耦合。 |
 | `rusqlite` | 存储适配层（`auriga-transcript`、`auriga-host` 控制面存储实现） | MIT | **强制启用 `bundled` 与 `backup` 特性静态编译内置 SQLite**，确保 Windows、macOS、Linux 三平台的 WAL 并发、迁移前 `rusqlite::backup::Backup` 在线备份、`incremental_vacuum` 与 JSON/FTS 行为完全一致，不依赖系统动态库。 |
-| RustCrypto（`p256`、`sha2`、`hkdf`、`chacha20poly1305` / HPKE、`zeroize`） | `auriga-platform`、`auriga-transcript`、`auriga-control-plane`、`auriga-host`、`auriga-remote-gateway` 认证、校验和与加密适配层 | Apache-2.0 OR MIT | `auriga-transcript` 计算 `Blob` 内容 `SHA-256` 完整性校验和；`auriga-control-plane` 计算命令幂等指纹 `SHA-256` 摘要；P-256 设备签名核验、RFC 9180 HPKE 推送摘要端到端加密及密钥内存清零。 |
+| `RustCrypto（p256、sha2、zeroize 等）` 与 `base64` | `auriga-platform`、`auriga-transcript`、`auriga-control-plane`、`auriga-host`、`auriga-remote-gateway` | Apache-2.0 OR MIT | `auriga-transcript` 计算 `Blob` 内容 `SHA-256`；`auriga-control-plane` 计算命令幂等指纹并执行 `P-256` ES256 JWS 与信任账本签名验签；`auriga-platform` 管理三平台 `P-256` 密钥保管、`zeroize`（`Zeroizing`）内存清零与标准/URL-Safe `base64` SPKI/JWS 编解码。 |
 | `rustls`、`rcgen` | `auriga-remote-gateway`、`auriga-host`（远程客户端传输） | Apache-2.0 OR ISC OR MIT | 纯 Rust TLS 1.3 协议栈（**显式启用 `ring` provider**）与节点自签名 TLS 凭证生成（配合 SPKI 公钥指纹固定）。 |
 | `tracing`、`tracing-subscriber` | 后端运行时各模块（日志初始化集中于 `auriga-host`） | MIT | 结构化诊断日志与纯标准库文件轮转（`tracing-subscriber` `>= 0.3.22` 且关闭默认特性，仅启用 `std` 与 `fmt`，严禁开启 `env-filter` 与 `ansi` 以规避 `RUSTSEC-2025-0055`、`regex-automata` 多版本冲突与遗留 Win32 绑定）；敏感字段必须经专用脱敏包装类型输出。 |
-| `windows-sys` 及 Unix 系统接口库（`libc`） | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 封装命名管道、UDS 对端凭据、文件独占锁、DPAPI / 密钥环与受管进程组原语（`windows-sys` 仅开启所需最小特性集）。 |
+| `windows-sys` 及 Unix 系统接口库（`libc`） | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 封装命名管道、UDS 对端凭据、文件独占锁、DPAPI / CNG（`Win32_Security_Cryptography`）及受管进程组原语（`windows-sys` 仅开启所需最小特性集）。 |
 | `getrandom` | 仅限 `auriga-platform` | MIT OR Apache-2.0 | 仅启用 `std` 特性，读取操作系统密码学安全随机熵源生成宿主启动标识。 |
 | `tauri`（v2 核心库） | 仅限 `auriga-host` | Apache-2.0 OR MIT | 跨平台桌面窗口、原生菜单/托盘与 `auriga-blob` 自定义协议宿主容器。 |
 
