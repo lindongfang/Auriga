@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md
 
 ## 需求关联
 
@@ -20,6 +20,8 @@
 | openspec/specs/client-protocol/spec.md | 会话管理、外部原生会话与宿主在线备份强类型指令契约 | 新增七类强类型指令往返序列化、旧版兼容与 TypeScript 同步 | PROT-013 |
 | openspec/specs/client-protocol/spec.md | 设备信任管理强类型指令、配对状态快照与脱敏断言契约 | 设备管理指令、PairedDevices 快照往返序列化与旧版样本兼容 | PROT-014 |
 | openspec/specs/client-protocol/spec.md | 设备信任管理强类型指令、配对状态快照与脱敏断言契约 | TypeScript 契约生成逐字一致与前端强类型传输映射同步 | PROT-015 |
+| openspec/specs/client-protocol/spec.md | 远程网关热插拔与待审配对请求强类型指令契约 | 远程网关与配对请求六类指令往返编解码、旧样本兼容及配对码脱敏 | PROT-016 |
+| openspec/specs/client-protocol/spec.md | 远程网关热插拔与待审配对请求强类型指令契约 | TypeScript 契约逐字同步与前端六类指令强类型推导校验 | PROT-017 |
 
 ## Cases
 
@@ -113,3 +115,15 @@
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录执行跨端契约漂移与前端类型单测：① 在未设置 `AURIGA_UPDATE_TS_BINDINGS` 的严格校验模式下执行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源生成结果与 `clients/packages/contract-client/src/generated/contract.ts`；② 在 `clients/tests/contract-types.test.ts` 中同时添加正向与负向编译期类型断言：正向覆盖 `SessionTransportPort.sendCommand` 调用 `device_list`、`device_approve`、`device_revoke` 及其返回值（`DeviceListResult`、`PairedDeviceSummary`、`DeviceRevokeResult`）、`SessionTransportPort.subscribeWatch("paired_devices", ...)` 推导 `ReadonlyArray<PairedDeviceSummary>`、以及 `KeyProtectionLevel`、`HostStatusSnapshot` 与 `HostDoctorSummary` 新字段；负向添加 `// @ts-expect-error`（如 `device_approve` 缺少 `publicKeyB64`、将 `device_revoke` 响应赋值给 `DeviceListResult`、或 `subscribeWatch("paired_devices", ...)` 赋给错误状态数组类型）；③ 在 `@auriga/contract-client` 单元测试补充 `device_list` / `device_approve` / `device_revoke` 与 `paired_devices` 编解码测试后执行 `npm run check:web`。
 - 预期结果：① `ts_bindings` 漂移检测退出码为 `0`，`contract.ts` 与 Rust 契约真源逐字一致并包含 `KeyProtectionLevel`、`DeviceApproveParams`、`DeviceRevokeParams`、`DeviceListResult`、`DeviceRevokeResult`、`device_list`、`device_approve`、`device_revoke`；② `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、工作区边界与安全边界测试及包单测）全绿退出码为 `0`；③ `clients/tests/contract-types.test.ts` 中的全部 `// @ts-expect-error` 均精确触发类型报错而未出现 TS2578 未使用指令错误，且生产输出 `dist/` 不含测试文件。
+
+### PROT-016 远程网关热插拔与待审配对六类同名强类型指令往返、旧版兼容、Unknown 兜底及配对码脱敏
+
+- 用例级别：L2/L3
+- 操作步骤：在 `crates/contract` 运行 `cargo test -p auriga-contract --locked`：① 构造并执行 `serde_json` 与 `codec` 长度前缀帧往返编解码，覆盖全部 6 类新指令与**严格同名**响应：`CommandPayload::RemoteStatus` ↔ `CommandResponse::RemoteStatus`、`CommandPayload::RemoteEnable`（含全缺省 `{}` 反序列化及显式 `listenAddr`/`tlsCertPemPath`/`tlsKeyPemPath`）↔ `CommandResponse::RemoteEnable`、`CommandPayload::RemoteDisable` ↔ `CommandResponse::RemoteDisable`、`CommandPayload::RemotePairingCode`（含全缺省 `{}` 反序列化及显式 `advertiseUrl`/`ttlSeconds`）↔ `CommandResponse::RemotePairingCode`、`CommandPayload::PairingRequestsList` ↔ `CommandResponse::PairingRequestsList`、`CommandPayload::PairingRequestDecide`（`approve: true`/`false`）↔ `CommandResponse::PairingRequestDecide`（含 `approvedDevice: Some(...)` / `None`）；② 反序列化缺失 `remoteListenAddr` 与 `remoteTlsSpkiFingerprint` 字段的既有 `v1` `HostStatusSnapshot` JSON 样本、包含 `"tlsMode": "future_tls_mode"` 的 `RemoteGatewayStatusResult` 与 `"status": "future_pairing_status"` 的 `PendingPairingRequestSummary` 样本，以及同步更新后的 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量样本回归；③ 校验 `RemotePairingCodeResult { pairing_code: "auriga-pair:v1:SECRET_CODE", pairing_token: "SECRET_TOKEN_1234", .. }` 的 `format!("{res:?}")` 调试输出，并核查 `PendingPairingRequestSummary` 序列化 JSON 不包含 `pollToken` / `pairingToken` 字段及 `crates/contract/Cargo.toml` 无新增外部运行时依赖。
+- 预期结果：① 全部 6 类新指令与同名响应严格按 `snake_case` `action` 判别字段（`"remote_status"`、`"remote_enable"`、`"remote_disable"`、`"remote_pairing_code"`、`"pairing_requests_list"`、`"pairing_request_decide"`）与 `camelCase` 属性键无损往返一致，且线上 JSON 不含内部 `durability` / `controlEpoch` 字段；② 缺失新字段的旧版 `HostStatusSnapshot` 100% 无损解析为 `None`，未知 `RemoteTlsProvisioningModeWire` 与 `PairingRequestStatusWire` 安全解析为各自 `Unknown` 兜底分支，`wire_samples.json` 全量回归通过；③ `RemotePairingCodeResult` 的 `Debug` 输出中 `pairing_code` 与 `pairing_token` 均严格输出 `"[REDACTED]"`，绝不出现 `"SECRET_CODE"` 或 `"SECRET_TOKEN_1234"`；④ `auriga-contract` 保持零新增外部运行时依赖。
+
+### PROT-017 TypeScript 契约逐字零漂移与 `@auriga/contract-client` 六类新指令双向类型断言校验
+
+- 用例级别：L1/L3
+- 操作步骤：在仓库根目录执行跨端契约同步与前端类型检测：① 在**不设置** `AURIGA_UPDATE_TS_BINDINGS` 环境变量的严格校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源渲染输出与 `clients/packages/contract-client/src/generated/contract.ts`；② 在 `clients/tests/contract-types.test.ts` 中补充覆盖全部 6 类新指令的正向与负向编译期类型断言：正向覆盖 `SessionTransportPort.sendCommand` 调用 `remote_status`、`remote_enable`、`remote_disable`、`remote_pairing_code`、`pairing_requests_list`、`pairing_request_decide` 及各自同名返回类型、`RemoteTlsProvisioningModeWire`、`PairingRequestStatusWire`、`PendingPairingRequestSummary` 与 `HostStatusSnapshot.remoteListenAddr` / `remoteTlsSpkiFingerprint`；负向至少添加 2 组 `// @ts-expect-error` 断言（例如将 `remote_pairing_code` 的返回值赋给 `RemoteGatewayStatusResult`，或向 `pairing_request_decide` 缺少必填 `approve` / 传入错误字段名）；③ 在仓库根目录执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs` 及包单测）。
+- 预期结果：① `ts_bindings` 漂移检测退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 契约真源逐字一致；② `npm run check:web` 全量退出码为 `0`；③ `clients/tests/contract-types.test.ts` 中全部 `// @ts-expect-error` 负向类型断言均准确触发编译期报错（未出现 TS2578 未使用指令报错），且生产构建输出 `dist/` 不包含任何测试文件。

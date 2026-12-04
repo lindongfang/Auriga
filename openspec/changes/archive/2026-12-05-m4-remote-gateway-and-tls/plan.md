@@ -52,7 +52,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Governance]` TLS 1.3 `ring` 无 `aws-lc-rs`/OpenSSL 与 `deny.toml` 多版本兼容、`auriga-remote-gateway` 仅依赖 `auriga-contract`、`TlsIdentitySigner` 与 `der` SPKI 提取、单次 `Hello` 衔接、WS `256 KiB` 与心跳超时、`/blobs` `scope` 隔离与 `16 MiB` 流式中断、2A 短期配对窗口限流与常量时间令牌比对、同名指令映射与 `tests.md` 防假阳性 | `verify-suite.mjs --change m4-remote-gateway-and-tls` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | R1 -> R2 (clean-pass)：R1（Tech/Sec `8d26f509` + Spec/QA `0d77c6db`）13 条发现已全部闭环（`closed`）；冷启动 R2（`c3bfa444`）复核通过（Exit ①，0 new blocker / 0 new major）；实施 FYI：WP1 核对 `tungstenite` 间接 `sha1`/`rand_core` 与 `deny.toml`、WP4 按 `design.md` 补齐 `logging.rs` 脱敏规则 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、工作区与网关依赖闭包实证、TLS 1.3/SPKI 固定与端到端撤销排空资源清理、脱敏零泄漏与 `Verification Results` 证据真实性 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待开发完成锁定受测集成 commit SHA |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（R1 Tech/Sec `b88ccb0c` + Spec/QA `0d3f708d` + R2 冷启动 `3926ccad`） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、工作区与网关依赖闭包实证、TLS 1.3/SPKI 固定与端到端撤销排空资源清理、脱敏零泄漏与 `Verification Results` 证据真实性 | 全部有效高危问题达成受控两步收敛闭环 | passed | `R1 -> R2 (passed)`：基于基准 `d7d6c208` 经 R1 双视角检出 1 blocker / 1 major / 4 minor（`R1-TS-D01` 经 `cargo metadata`、`cargo tree` 与 `main` 前例实证撤回为 `closed (invalid)`；`R1-TS-D02`、`R1-TS-D03` 与 `R1-SQ-D03` 修复于 `12fa920d`）；原 R1 双视角（`b88ccb0c`、`0d3f708d`）确认高危全数闭环、独立测试人（`4463a98e`）增量复测全绿，冷启动 R2（`3926ccad`）裁定收敛出口 ① `0 new blocker / 0 new major — passed`（仅保留 2 项非阻断 minor：`R1-SQ-D01`、`R1-SQ-D02`） |
 
 ## Main E2E
 
@@ -92,27 +92,33 @@ mode: required
 | R1-SQ-04 | reviewer `0d77c6db` | major | pre-code | `RemoteGatewayPort` 调用后与现有异步架构阻塞边界、`tauri` 无关夹具 `m3_desktop_shell.rs`/`m4_keyvault_trust_and_pairing.rs` 适配遗漏 | pre-code | closed | 已修正 `DAEM-017` 为 `HeadlessHost::start` 并保留 Linux 未授权对照及补充 `WP4` 夹具适配清单，原审阅者 `0d77c6db` 复核确认闭环 |
 | R1-SQ-05 | reviewer `0d77c6db` | major | pre-code | `RMTG-002`~`RMTG-004`、`TRST-005`、`DAEM-017`~`DAEM-018` 与 `design.md` 的 `HostStatusSnapshot` 新增 `Option` 注解局部测试样本不足 | pre-code | closed | 已补充 `tests.md` 具体错误码/状态/并发时序/`pollToken` 脱敏/不污染防重放窗断言，原审阅者 `0d77c6db` 复核确认闭环 |
 | R1-SQ-06 | reviewer `0d77c6db` | minor | pre-code | `WP1` `Option` 字段 `skip_serializing_if` 兼容细则与 `WP4` `auri device approve --help` 同步验证缺少对应文字记录 | pre-code | closed | 已修正 `RMTG-002` 笔误与动态 `actual_request_id`，并补齐 `skip_serializing_if` 与 `--help` 核验要求，原审阅者 `0d77c6db` 复核确认闭环 |
+| R1-TS-D01 | R1 Tech/Sec (`b88ccb0c`) | blocker | `d7d6c208` | 质疑 `rcgen 0.14.10 -> yasna 0.6.0` 引入 `bit-vec 0.9.1` 与既有 `0.10.2` 冲突会导致 `cargo deny` 失败 | — | closed (invalid) | `cargo tree -i bit-vec@0.9.1 --target all --all-features --locked` 为空、`yasna@0.6.0` 仅启用 `default,std,time`（`bit-vec?/std` 未激活）且与 `main` 既有 `serde_with -> jiff@0.2.46` 同理；原审阅人 `b88ccb0c` 正式确认撤回关闭（最终仍以 CI `cargo-deny` 实跑收口） |
+| R1-TS-D02 | R1 Tech/Sec (`b88ccb0c`) | major | `d7d6c208` | `crates/remote-gateway/src/server.rs` `handle_ws_upgrade` 使用裸 `tokio::spawn`，WS 任务未纳入 `supervisor_task` `JoinSet`，`shutdown_and_drain` 可能在发送 `Goodbye(HostShutdown)` 前提前返回 | `12fa920d` | closed | 已抽出 `serve_accepted_tls_connection` 将 `ws_handle` 发送至 `supervisor_tx`（`GatewayConnContext` 不持有发送端），新增 `ws_shutdown_and_drain_supervises_upgraded_ws_tasks`；原 R1 `b88ccb0c`、测试人 `4463a98e` 与 R2 `3926ccad` 确认关闭 |
+| R1-TS-D03 | R1 Tech/Sec (`b88ccb0c`) | minor | `d7d6c208` | `ControlPlaneApp::pairing_request_decide` 在 `.await` `device_approve_holding_lock` 后再调用 `mark_decided`，跨 TTL 或同设备重提竞态时可能已写库却返回 `InvalidRequest` | `12fa920d` | closed | `PendingPairingRegistry` 新增 `finalize_approved_decision` 使用锁前快照落入已裁决轮询缓存并补充跨 TTL 回归测试；原 R1 `b88ccb0c`、测试人 `4463a98e` 与 R2 `3926ccad` 确认关闭 |
+| R1-SQ-D01 | R1 Spec/QA (`0d3f708d`) | minor | `d7d6c208` | `m4_remote_gateway_and_tls` 与 `server.rs` 尚缺建连后二次 `Hello`、WS 自报 `LocalWorkbench`/`LocalAdminCli`/`Unknown`/`None`、`262144`B 及多分片超 `256 KiB` 在线注入探针（生产防线与单测已覆盖） | — | open | Spec/QA 审阅人 `0d3f708d` 判定为非阻断 `minor`（`0 blocker / 0 major` 放行），留待后续增量补充 |
+| R1-SQ-D02 | R1 Spec/QA (`0d3f708d`) | minor | `d7d6c208` | `daem_017` 中 `enable`、`pairing-code`、`disable`、`pending` 走 Rust 公共辅助入口而非逐一子进程 `auri` CLI 调用（参数/TTY/JSON 边界已有子进程与集成覆测） | — | open | Spec/QA 审阅人 `0d3f708d` 判定为非阻断 `minor`（`0 blocker / 0 major` 放行），留待后续扩展 |
+| R1-SQ-D03 | R1 Spec/QA (`0d3f708d`) | minor | `d7d6c208` | `README.md` 第 13/16 行仍写过时的 `17 类强类型指令` 且 `auri` 摘要遗漏 `device`、`remote` 子命令 | `12fa920d` | closed | 已按 `CommandPayload`（26 类）及 `auri` 真实子命令面同步更新 `README.md`，原 Spec/QA `0d3f708d` 与 R2 `3926ccad` 确认关闭 |
 
 ## Verification Results
 
-- 受测版本：待实施集成锁定
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`12fa920deb6e82f6348ca6bad8103f19f3a9c054`（分支 `feat/m4-remote-gateway-and-tls`）
+- 执行者与环境：独立 `tester`（`4463a98e-cb83-4f96-aa9c-ce6e2ad9fe23`），Windows 11 `x86_64-pc-windows-msvc` / PowerShell 5.1 / Node `>=22.12.0`（原始日志位于 `.gitignore` 忽略目录 `testing/runs/m4-remote-gateway-and-tls/`）
+- 验证命令及退出码：`node testing/suites/verify-suite.mjs --change m4-remote-gateway-and-tls`（0）、`npm run check`（0：`check:spec` 12 passed + 11 archived + 11 套件 134 用例，`check:web` 10 node + 27 Vitest + Vite + Playwright Chromium/WebKit 16/16，`check:rust` `fmt --check` / `clippy -D warnings` / workspace 全测试与 13 条 `compile_fail` doctest 全绿）、`npm run build:rust`（0）、`workspace_dependency_rules` 默认与 `--features desktop-shell`（均 0：8+8 passed）、`cargo test -p auriga-remote-gateway --locked`（0：6/6 passed）、`cargo test -p auriga-control-plane --locked`（0：46/46 + 1+13 doctest）、`cargo test -p auriga-host --test m4_remote_gateway_and_tls --locked`（0：7/7）、`cargo test -p auriga-host --test m4_keyvault_trust_and_pairing --locked`（0：4/4）、`cargo tree -p auriga-remote-gateway --locked`（0）；`cargo deny check --locked`（退出码 `101`，本机未安装 `cargo-deny` 记 `not-run`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| RMTG-001 | pending | pending | not-run | 待执行 |
-| RMTG-002 | pending | pending | not-run | 待执行 |
-| RMTG-003 | pending | pending | not-run | 待执行 |
-| RMTG-004 | pending | pending | not-run | 待执行 |
-| RMTG-005 | pending | pending | not-run | 待执行 |
-| RMTG-006 | pending | pending | not-run | 待执行 |
-| TRST-005 | pending | pending | not-run | 待执行 |
-| TRST-006 | pending | pending | not-run | 待执行 |
-| PROT-016 | pending | pending | not-run | 待执行 |
-| PROT-017 | pending | pending | not-run | 待执行 |
-| DAEM-017 | pending | pending | not-run | 待执行 |
-| DAEM-018 | pending | pending | not-run | 待执行 |
+| RMTG-001 | tester (Windows) | 12fa920 | pass | `auriga-remote-gateway::tls::tests::rmtg_001_*` 与 `m4_remote_gateway_and_tls::rmtg_001_lifecycle_*` 实测全绿（默认关闭、TLS 1.3 自签与自定义 PEM SPKI 固定、TLS 1.2 拒连、热关闭端口释放） |
+| RMTG-002 | tester (Windows) | 12fa920 | pass | `server::tests::rmtg_002_to_005_*`、`ws_shutdown_and_drain_supervises_upgraded_ws_tasks` 与 `m4_remote_gateway_and_tls::{rmtg_002_wss_*,rmtg_005_no_static_web_assets_*}` 实测全绿 |
+| RMTG-003 | tester (Windows) | 12fa920 | pass | `auriga-remote-gateway`（6/6）与 `m4_remote_gateway_and_tls`（7/7）实测全绿（超 256 KiB、5s 握手超时、跨协议版本、`ClientKind` 越权自报与角色交叉拦截） |
+| RMTG-004 | tester (Windows) | 12fa920 | pass | `server::tests::rmtg_002_to_005_*` 与 `m4_remote_gateway_and_tls::rmtg_003_blobs_*` 实测全绿（头预检先行、16 MiB 流式/Chunked 413、Range 206/416、SVG/HTML 降级、重放与撤销 401） |
+| RMTG-005 | tester (Windows) | 12fa920 | pass | `server::tests::rmtg_002_to_005_*`、`m4_remote_gateway_and_tls::rmtg_004_2a_pairing_*` 与 `trst_006` 实测全绿（404 未开窗/过期、8 KiB 413、常量时间 401、队列/滑窗 429 与轮询转态） |
+| RMTG-006 | tester (Windows) | 12fa920 | not-run | `workspace_dependency_rules`（默认与 `desktop-shell` 8/8）、`cargo tree --duplicates`（`bit-vec@0.9.1` 仅在 `yasna` 未启用弱可选依赖中）、`cargo tree -p auriga-remote-gateway` 与 `clippy` 均通过；因测试机缺失 `cargo-deny` 二进制，`cargo deny check --locked` 无法执行故整例按实记 `not-run` |
+| TRST-005 | tester (Windows) | 12fa920 | pass | `m4_trust_tests::trst_005_scope_isolation_dynamic_spki_and_no_replay_pollution` 实测通过（`ws`/`blob` 隔离、自定义 SPKI 动态匹配与失败请求不污染防重放滑窗） |
+| TRST-006 | tester (Windows) | 12fa920 | pass | `m4_trust_tests::trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel`（含 `finalize_approved_decision` 跨 TTL 竞态断言）实测通过 |
+| PROT-016 | tester (Windows) | 12fa920 | pass | `auriga-contract` `prot_016_remote_gateway_and_pairing_contracts_roundtrip_compat_and_redaction` 等 19/19 通过（6 类同名指令、v1 兼容、`Debug` 脱敏与零新外部运行时依赖） |
+| PROT-017 | tester (Windows) | 12fa920 | pass | `ts_bindings::generated_typescript_contract_is_up_to_date` 与 `npm run check:web` 全绿（含 27 Vitest 与 Playwright 双内核 16/16） |
+| DAEM-017 | tester (Windows) | 12fa920 | pass | `m4_remote_gateway_and_tls::daem_017_cli_remote_and_device_approve_guards` 与 `m4_keyvault_trust_and_pairing`（4/4）实测通过 |
+| DAEM-018 | tester (Windows) | 12fa920 | pass | `m4_remote_gateway_and_tls::daem_018_host_shutdown_drains_remote_wss_and_zero_secret_leakage` 实测通过（全链路闭环、五步停机排空与轮转日志零泄漏） |
 
-- 未执行项与已知限制：待实施后如实记录
-- 问题关闭依据：none
+- 未执行项与已知限制：① Windows 测试机未安装 `cargo-deny`（`cargo deny --version` 退出码 `101`），`RMTG-006` 中 `cargo deny check --locked` 需待 GitHub Actions CI `EmbarkStudios/cargo-deny-action` 实跑收口；② macOS 与 Linux（含无桌面密钥环环境）真机及 CI 实跑需在后续 PR 多平台 CI 中完成；另额外点名回归 `PROT-004` 与 `WKBN-009`（Chromium + WebKit）已在 `npm run check` 中全绿通过。
+- 问题关闭依据：R1 Tech/Sec（`b88ccb0c`）正式关闭 `R1-TS-D01` (`closed (invalid)`)、`R1-TS-D02` (`closed`)、`R1-TS-D03` (`closed`)；R1 Spec/QA（`0d3f708d`）正式关闭 `R1-SQ-D03` (`closed`) 并确认 `R1-SQ-D01`/`R1-SQ-D02` 为非阻断 `minor`；独立测试人（`4463a98e`）在 `12fa920d` 增量复测零发现全绿；冷启动 R2（`3926ccad`）对 `12fa920d` 与全部 `[Lens-*]` P0 必查点达成收敛出口 ① `passed`（0 new blocker / 0 new major）。

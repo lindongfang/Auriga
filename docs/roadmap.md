@@ -73,7 +73,7 @@ flowchart TD
   - **功能与安全**：通过 Playwright `chromium`（Blink）+ `webkit`（WebKit）双内核门禁；桌面重启不中断后台运行中 `Run`；非桌面程序经本机通道无法获取 `LocalOwner`；严格 CSP、`innerHTML` 零注入、`auriga-blob` 主窗口 `Origin` 强校验及四处最小权限白名单校验通过；真实 Codex / Pi L6 联合探针（`DESK-009`）由 `AURIGA_CODEX_ACP_CMD` / `AURIGA_PI_ACP_CMD` 独立配置驱动（缺凭据时显式失败防假阳性，未配置环境下如实记 `not-run`）；Linux/macOS 真机屏显依赖对应物理设备否则记 `not-run`。
   - **质量基线首次验收**：桌面冷启动到可交互 ≤ 1.5 s、宿主已就绪时桌面附着握手 ≤ 300 ms（见 [运行与质量基线](architecture/operations.md)）。
 
-### Milestone 4：远程接入与桌面多节点
+### Milestone 4：远程接入与桌面多节点（M4-1 / M4-2 已完成并归档，后续推进 M4-3 桌面多节点与纯远程模式）
 - **前置条件**：Milestone 3 交付后推进（在此之前远程准入保持 `RejectAllDeviceSignatures` 失败关闭，不绑定任何外部端口）。
 - **交付范围**：
   1. `auriga-platform`：三平台密钥环与安全硬件不可导出密钥保管（TPM / CNG / Secure Enclave，含 Linux 无头显式 `0600` 密钥文件降级与状态标记）；

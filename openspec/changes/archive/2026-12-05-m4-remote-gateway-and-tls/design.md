@@ -4,11 +4,11 @@
 
 M4-1 已完成跨三平台 P-256 密钥保管（`auriga-platform::keyvault`）、基于长度定界节点签名的持久化信任账本（`control.db` `paired_devices`）、`P256DeviceSignatureVerifier`（1A ES256 JWS + ±60s 时间窗 + 有界防重放）及 `auri device` 强交互配对工具，但当前：
 
-1. [crates/remote-gateway/src/lib.rs](../../../crates/remote-gateway/src/lib.rs) 仅提供纯同步骨架 `RemoteGateway<B>` 与窄特征 `RemoteBackend`（仅有 `authenticate` 同步方法），尚未引入 TLS 1.3、WebSocket、HTTP `/blobs` 或配对端点；
-2. [crates/control-plane/src/domain/trust.rs](../../../crates/control-plane/src/domain/trust.rs) 中 `P256DeviceSignatureVerifier::verify` 允许 `scope` 为 `"ws"` 或 `"blob"` 任一值且 `expected_spki_hex` 为构造期固定字符串，尚不支持按 WSS / `/blobs` 接入场景强制隔离 `scope` 与动态匹配自定义 TLS 证书指纹，也尚未承载 2A 短期配对窗口待审队列；
-3. [crates/control-plane/src/ingress/session.rs](../../../crates/control-plane/src/ingress/session.rs) 的 `open_pre_authorized_channel` / `serve_connection` 与 `perform_handshake` 目前仍从入站流读取首帧 `Hello`，若由外部网关先读取 `Hello` 再转交则必须提供跳过二次读取 `Hello` 的预认证衔接入口；
-4. [crates/host/src/desktop/blob_protocol.rs](../../../crates/host/src/desktop/blob_protocol.rs) 的安全 MIME 魔数探测与单区间 `Range` 解析目前仅在 `--features desktop-shell` 下编译，未抽离给无头远程 `/blobs` 复用；
-5. [crates/host/src/bin/auri.rs](../../../crates/host/src/bin/auri.rs) 中 `remote` 子命令仍返回 `UnimplementedSubcommand`。
+1. [crates/remote-gateway/src/lib.rs](../../../../crates/remote-gateway/src/lib.rs) 仅提供纯同步骨架 `RemoteGateway<B>` 与窄特征 `RemoteBackend`（仅有 `authenticate` 同步方法），尚未引入 TLS 1.3、WebSocket、HTTP `/blobs` 或配对端点；
+2. [crates/control-plane/src/domain/trust.rs](../../../../crates/control-plane/src/domain/trust.rs) 中 `P256DeviceSignatureVerifier::verify` 允许 `scope` 为 `"ws"` 或 `"blob"` 任一值且 `expected_spki_hex` 为构造期固定字符串，尚不支持按 WSS / `/blobs` 接入场景强制隔离 `scope` 与动态匹配自定义 TLS 证书指纹，也尚未承载 2A 短期配对窗口待审队列；
+3. [crates/control-plane/src/ingress/session.rs](../../../../crates/control-plane/src/ingress/session.rs) 的 `open_pre_authorized_channel` / `serve_connection` 与 `perform_handshake` 目前仍从入站流读取首帧 `Hello`，若由外部网关先读取 `Hello` 再转交则必须提供跳过二次读取 `Hello` 的预认证衔接入口；
+4. [crates/host/src/desktop/blob_protocol.rs](../../../../crates/host/src/desktop/blob_protocol.rs) 的安全 MIME 魔数探测与单区间 `Range` 解析目前仅在 `--features desktop-shell` 下编译，未抽离给无头远程 `/blobs` 复用；
+5. [crates/host/src/bin/auri.rs](../../../../crates/host/src/bin/auri.rs) 中 `remote` 子命令仍返回 `UnimplementedSubcommand`。
 
 ## Goals / Non-Goals
 
@@ -55,7 +55,7 @@ M4-1 已完成跨三平台 P-256 密钥保管（`auriga-platform::keyvault`）�
 
 ### 2. 扩展 `RemoteBackend` 窄端口与单端口 HTTPS/WSS 服务（`WP3`）
 
-将 [crates/remote-gateway/src/lib.rs](../../../crates/remote-gateway/src/lib.rs) 中的同步 `RemoteBackend` 升级为面向真实传输的异步窄端口（不透明会话通道隔离 `ConnectionGrant`）：
+将 [crates/remote-gateway/src/lib.rs](../../../../crates/remote-gateway/src/lib.rs) 中的同步 `RemoteBackend` 升级为面向真实传输的异步窄端口（不透明会话通道隔离 `ConnectionGrant`）：
 
 - **异步 `RemoteBackend` 接口（保持对网关零授权穿透 + 先鉴权后读 Body）**：
   - `type Session: Send;`（实际承载 `RemoteWsSessionBridge`，内含向控制面 `ingress` 发帧的 `mpsc::Sender<ClientFrame>`、从控制面收帧的 `mpsc::Receiver<ServerFrame>` 以及 `CancellationToken`，对网关完全不透明）；
@@ -125,7 +125,7 @@ M4-1 已完成跨三平台 P-256 密钥保管（`auriga-platform::keyvault`）�
 
 ### 4. `auriga-contract` 同名指令与 `RemoteGatewayPort` 窄端口（`WP1` / `WP2`）
 
-在 [crates/contract/src/lib.rs](../../../crates/contract/src/lib.rs) 执行纯加法扩展，全部请求与响应保持**严格同名**（防 `CommandResponseByAction` 坍塌为 `never` 与 `transport.ts` 拒绝）：
+在 [crates/contract/src/lib.rs](../../../../crates/contract/src/lib.rs) 执行纯加法扩展，全部请求与响应保持**严格同名**（防 `CommandResponseByAction` 坍塌为 `never` 与 `transport.ts` 拒绝）：
 
 - **新增安全兜底枚举**：
   - `RemoteTlsProvisioningModeWire`：`SelfSignedSpkiPinned`（`"self_signed_spki_pinned"`）、`CustomCertificate`（`"custom_certificate"`）、`#[serde(other)] Unknown`；
