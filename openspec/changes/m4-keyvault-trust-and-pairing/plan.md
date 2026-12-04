@@ -52,7 +52,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立双视角 reviewer（R1 Tech/Sec `b57a6914` + Spec/QA `427a59c9` + R2 冷启动 `fb811ee0`） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Governance]` 三平台密钥 API 与零异步依赖边界、Windows CNG/DPAPI 与 Linux `secret-tool`/`O_NOFOLLOW` `0600` 细节、ES256 JWS 1A 线格式与有界 `jti` 防重放、定界账本签名防注入、事务内同步签名防 TOCTOU、`compile_fail` 边界、`tests.md` 覆盖与防假阳性 | `verify-suite.mjs --change m4-keyvault-trust-and-pairing` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 -> R2 (clean-pass)`：R1 双视角检出 4 blocker / 4 major / 4 minor 全部修订并经原 R1（`b57a6914`、`427a59c9`）核销关闭；R2 冷启动（`fb811ee0`）裁定出口 ① `0 new blocker/major findings — passed` 放行编码 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台密钥安全边界与资源/句柄清理、`cargo-deny` 与零异步传递闭包实证、账本验签与防重放单测/集成断言真实性、脱敏零泄漏与 `Verification Results` 证据真实性 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待开发完成锁定受测集成 commit SHA |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（R1 Tech/Sec `6470bc40` + Spec/QA `fa43ec24` + R2 冷启动 `9069a113`） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台密钥安全边界与资源/句柄清理、`cargo-deny` 与零异步传递闭包实证、账本验签与防重放单测/集成断言真实性、脱敏零泄漏与 `Verification Results` 证据真实性 | 全部有效高危问题达成受控两步收敛闭环 | passed | `R1 -> R2 (passed)`：基于基准 `fe3a88b8` 经 R1 双视角检出 5 major / 5 minor（另 `tester` `e576c6e7` 报告 `F-TEST-01`~`04`）；修复快照 `d3a5acce` 后原 R1（`6470bc40`、`fa43ec24`）核销全数 10 项、`tester` 核销 4 项且可运行检查全绿；冷启动 R2（`9069a113`，只读实读）裁决出口 ① `passed`（0 blocker, 0 major，附 4 条非阻塞 observation 登记于 `## Findings`） |
 
 ## Main E2E
 
@@ -90,27 +90,48 @@ mode: required
 | REV-M4-06 / F-R1-TS-03 | R1 双视角 | major | pre-code | 缺 `ControlPlaneApp` `NodeKeySigner` 窄端口、对象安全签名回调、异步写与 `TrustGate` 乱序竞态防护及 `ingress/session.rs` `PairedDevices` 推送循环 | pre-code（`design.md` §3/§5/§6 补全 `NodeKeySigner`、`TrustRecordSignFn`、`trust_write_lock`、`TrustGate::apply_persisted_device_record` 单调守卫与 `ingress/session.rs` 推送） | closed | 原 R1 双视角 (`b57a6914` / `427a59c9`) 核销关闭 |
 | REV-M4-07 / F-R1-TS-04 | R1 双视角 | minor | pre-code | macOS 隔离文件模式边界、`KeyVaultPolicy::secret_tool_override` 测试桩入口与 `secret-tool` `stdin` `drop`/DPAPI `pbData` 清零细节需显式锁定 | pre-code（已全部补全至 `design.md` §1 与 `tests.md` `PLAT-017`/`PLAT-018`） | closed | 原 R1 双视角 (`b57a6914` / `427a59c9`) 核销关闭 |
 | REV-M4-08 / F-R1-TS-06 | R1 双视角 | minor | pre-code | JWS `spki` 双格式歧义、时间窗溢出 panic 风险与 `TRST-002` `revoked=0` 空测风险 | pre-code（`design.md` §4 锁定 `spki` 唯一 64 位小写 hex 与 `checked_*` 校验；`tests.md` `TRST-002` 明确 `revoked=1 -> 0` 篡改） | closed | 原 R1 双视角 (`b57a6914` / `427a59c9`) 核销关闭 |
+| F-TEST-01 | tester (`e576c6e7`) | major | `fe3a88b8` | [DAEM-016 fail] 离线 `auri doctor` 仅 `prefer_hardware=false` 查钥匙且写死 `trust_tampered_count=0`，且 `DAEM-016` 未验证真实损坏账本、`auriga.log` `WARN` 与恢复设备真实 ES256 JWS 复验 | `d3a5acce` | closed | `tester` (`e576c6e7`) 重测 `d3a5acce` 全绿闭合（新增 `inspect_offline_trust_tampered_count` 与 `daem_016` 真实守护进程/恢复 JWS 复验） |
+| F-TEST-02 | tester (`e576c6e7`) | minor | `fe3a88b8` | [DAEM-015 partial-pass] 缺失在线重配对 `Goodbye(RepairingInvalidated)`、`auri device revoke` 触发 `Goodbye(DeviceRevoked)`、小写 `"approve"` 与非法 SPKI 拒批、`--pubkey-b64` 别名及 `auri_desktop` CLI 参数透传（Linux 实机受限未跑） | `d3a5acce` | closed | `tester` (`e576c6e7`) 重测 `d3a5acce` 核销关闭（Windows 路径全绿，Linux 实机分支仍记受限未跑） |
+| F-TEST-03 | tester (`e576c6e7`) | minor | `fe3a88b8` | [TRST-001/002, CSTR-008 partial-pass] `m4_keyvault_trust_and_pairing` 缺 K1->K2 跨重启拒旧钥、Notifier 准入、`revoked=1->0` 篡改及 `HostStatusSnapshot.trust_tampered_count` 断言；`control_store` 缺空输入与多线程并发单调验证 | `d3a5acce` | closed | `tester` (`e576c6e7`) 重测 `d3a5acce` 全绿闭合 |
+| F-TEST-04 | tester (`e576c6e7`) | minor | `fe3a88b8` | [PLAT-019 partial-pass] `tests.md` `PLAT-019` 对 `sha2 0.11`/`digest 0.11` 既有白名单描述不准，且本机缺失 `cargo-deny` CLI 无法实跑 `cargo deny check --locked` | `d3a5acce` | closed | `tests.md` 第 76 行预期已对齐；本机缺失 `cargo-deny` 工具限制实录于下方未执行项 |
+| F-I1-TS-01 | R1 Tech/Sec (`6470bc40`) | major | `fe3a88b8` | 离线 `auri doctor` 硬编码 `prefer_hardware = false` 与 `trust_tampered_count = 0`，且 macOS `load_key_if_exists` 在 `prefer_hardware = true` 时未回查隔离密钥文件 | `d3a5acce` | closed | 原 R1 Tech/Sec (`6470bc40`) 核销关闭 |
+| F-I1-TS-02 | R1 Tech/Sec (`6470bc40`) | major | `fe3a88b8` | macOS CoreFoundation FFI `K_CF_NUMBER_SINT32_TYPE` 与 `CFNumberCreate` 第二参数误用 `i32` 而非 `CFIndex` (`isize`) | `d3a5acce` | closed | 原 R1 Tech/Sec (`6470bc40`) 核销关闭 |
+| F-I1-TS-03 | R1 Tech/Sec (`6470bc40`) | minor | `fe3a88b8` | `auri device approve` CLI 参数缺少 `--pubkey-b64` 别名解析 | `d3a5acce` | closed | 原 R1 Tech/Sec (`6470bc40`) 核销关闭 |
+| F-I1-TS-04 | R1 Tech/Sec (`6470bc40`) | minor | `fe3a88b8` | `auri_desktop` 启动参数缺少 `--allow-linux-keyfile-fallback` 解析透传与单测 | `d3a5acce` | closed | 原 R1 Tech/Sec (`6470bc40`) 核销关闭 |
+| F-I1-SQ-01 | R1 Spec/QA (`fa43ec24`) | major | `fe3a88b8` | 离线 `auri doctor` 未核验 `control.db` 篡改计数且固定 `prefer_hardware = false` | `d3a5acce` | closed | 原 R1 Spec/QA (`fa43ec24`) 核销关闭 |
+| F-I1-SQ-02 | R1 Spec/QA (`fa43ec24`) | major | `fe3a88b8` | 集成测试缺少 Linux 无 `DBUS_SESSION_BUS_ADDRESS` 负向/CLI 正向放行及 `TRST`/`DAEM-015`/`016` 关键断面断言 | `d3a5acce` | closed | 原 R1 Spec/QA (`fa43ec24`) 核销关闭 |
+| F-I1-SQ-03 | R1 Spec/QA (`fa43ec24`) | major | `fe3a88b8` | 缺少真密钥同机恢复后重启 `admit_remote` 真实 ES256 JWS 复验与跨机恢复轮转端到端测试 | `d3a5acce` | closed | 原 R1 Spec/QA (`fa43ec24`) 核销关闭 |
+| F-I1-SQ-04 | R1 Spec/QA (`fa43ec24`) | minor | `fe3a88b8` | `auri_desktop.rs` 未解析并透传 `--allow-linux-keyfile-fallback` 参数 | `d3a5acce` | closed | 原 R1 Spec/QA (`fa43ec24`) 核销关闭 |
+| F-I1-SQ-05 | R1 Spec/QA (`fa43ec24`) | minor | `fe3a88b8` | `backup.rs` 在线/离线备份回退密钥探测使用 `prefer_hardware = false`；另关注跨机恢复先行轮转密钥时序 | `d3a5acce` | closed | 原 R1 Spec/QA (`fa43ec24`) 确认 `prefer_hardware = true` 对齐且跨机导出隔离时序合理并关闭 |
+| F-I1-SQ-06 | R1 Spec/QA (`fa43ec24`) | minor | `fe3a88b8` | `docs/architecture/decisions.md` `ADR-0020` 未区分 `auri device approve` (`"APPROVE"`) 与 `auri backup restore` (`"RESTORE"`) | `d3a5acce` | closed | 原 R1 Spec/QA (`fa43ec24`) 核销关闭 |
+
+### R2 非阻塞观察项（Observations — 非阻断，保留后续维护追踪）
+
+- `OBS-R2-01`（R2 冷启动 `9069a113`）：`crates/host/src/bin/auri_desktop.rs` 已解析并透传 `--allow-linux-keyfile-fallback` 参数，但 `--help` 打印文案未列出该开关（规划裁决不阻塞交付，留待后续维护）。
+- `OBS-R2-02`（R2 冷启动 `9069a113`）：`crates/host/src/device_cli.rs` `classify_offline_records_with_key`（经 `inspect_offline_trust_tampered_count` 确认 `control.db` 存在且非空后调用）内部调用 `get_or_init_node_identity` 而非纯只读查询（前置守卫已保证不会新建空库）。
+- `OBS-R2-03`（R2 冷启动 `9069a113`）：`crates/platform/src/keyvault.rs` Windows `load_or_init_key` 先判 `!dpapi_exists` 再开 TPM，而 `load_key_if_exists` 先试只读 TPM 再落到 DPAPI（正常互斥路径不受影响，仅人工混放两套文件时解析顺序微差）。
+- `OBS-R2-04`（R2 冷启动 `9069a113`）：`crates/control-plane/src/domain/trust.rs` 若向库强插 `device_id == ""` 的篡改行，`tampered_count` 递增 1 但不加入 `tampered_devices` 集合（主键非空约束与域校验已拦截正常写入）。
 
 ## Verification Results
 
-- 受测版本：待实施集成锁定
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`d3a5acce02d742853a59c9731e6a28e600b76a62`（分支 `feat/m4-keyvault-trust-and-pairing`）
+- 执行者与环境：独立 `tester`（`e576c6e7-6e2d-492c-bb7c-b89e6a109fa4`），Windows 11 `x86_64-pc-windows-msvc` / PowerShell 5.1 / Node `>=22.12.0`（日志汇总：`testing/runs/m4-keyvault-trust-and-pairing/retest-summary.md`）
+- 验证命令及退出码：`npm run check`（0）、`npm run build:rust`（0）、`npm run check:spec`（0）、`node testing/suites/verify-suite.mjs --change m4-keyvault-trust-and-pairing`（0）、`cargo fmt --all --check`（0）、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`（0）、`cargo test -p auriga-platform --locked`（0：26 passed / 1 ignored / 0 failed）、`cargo test -p auriga-contract --locked`（0：18 passed / 0 failed）、`cargo test -p auriga-control-plane --locked`（0：44 passed + 14 doctest 含 13 `compile_fail` passed）、`cargo test -p auriga-host --all-features --locked`（0：77 passed / 10 ignored / 0 failed）、`workspace_dependency_rules` 默认与 `desktop-shell`（均 0：8+8 passed）、`npm run check:web`（0：10 node + 27 vitest + vite build + 16 playwright Chromium+WebKit passed）、`cargo tree --workspace --locked --offline --duplicates`（0）；`cargo deny check --locked`（`not-run`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| TRST-001 | pending | pending | not-run | 待执行 |
-| TRST-002 | pending | pending | not-run | 待执行 |
-| TRST-003 | pending | pending | not-run | 待执行 |
-| TRST-004 | pending | pending | not-run | 待执行 |
-| PLAT-017 | pending | pending | not-run | 待执行 |
-| PLAT-018 | pending | pending | not-run | 待执行 |
-| PLAT-019 | pending | pending | not-run | 待执行 |
-| PROT-014 | pending | pending | not-run | 待执行 |
-| PROT-015 | pending | pending | not-run | 待执行 |
-| CSTR-008 | pending | pending | not-run | 待执行 |
-| DAEM-015 | pending | pending | not-run | 待执行 |
-| DAEM-016 | pending | pending | not-run | 待执行 |
+| TRST-001 | tester (Windows) | d3a5acc | pass | `m4_trust_tests::trst_001_*`、`control_store::cstr_008_*` 与 `m4_keyvault_trust_and_pairing::cstr_008_and_trst_001_002_*` 全绿（含 K1→K2 重配对、跨重启旧 K1 拒入、Notifier 准入与撤销保持） |
+| TRST-002 | tester (Windows) | d3a5acc | pass | `m4_trust_tests::trst_002_*` 与 `m4_keyvault_trust_and_pairing::cstr_008_and_trst_001_002_*` 全绿（含 `role` 与 `revoked=1->0` 篡改、保留原行、`HostStatus`/`HostDoctor`/`DeviceList` 上报与重批清零） |
+| TRST-003 | tester (Windows) | d3a5acc | pass | `m4_trust_tests::trst_003_*` 与 `m4_keyvault_trust_and_pairing::trst_003_004_*` 全绿（正向 Client/Notifier、12 类负向、`jti_poison` 防污染、有界滑窗与 `compact_jws` 脱敏） |
+| TRST-004 | tester (Windows) | d3a5acc | pass | `m4_trust_tests::trst_004_*`、`m4_keyvault_trust_and_pairing::trst_003_004_*` 与 13 条 `compile_fail` doctest 全绿（`PairedDevices` Watch、并发竞态、RBAC 拒绝、`Goodbye` 断连） |
+| PLAT-017 | tester (Windows) | d3a5acc | partial-pass | Windows DPAPI 熵绑定、跨目录/跨用途隔离、`rotate_node_key` 失败保活、`zeroize` 与 `pbData` 清零（静态核查）全绿；`windows_physical_tpm_non_exportable_probe` (`#[ignore]`) 与 macOS 真机受环境限制记 `not-run` |
+| PLAT-018 | tester (Windows) | d3a5acc | not-run | 本机为 Windows，无法编译执行 `#[cfg(all(unix, not(target_os = "macos")))]` Linux 用例；已静态核查 `linux_impl`/`plat_018_*` 并实跑 Windows 下优先级解析与 `auri_desktop` CLI 标志解析单测 |
+| PLAT-019 | tester (Windows) | d3a5acc | partial-pass | `workspace_dependency_rules`（默认 + `desktop-shell`）、`clippy`、`fmt` 与 `cargo tree --duplicates`（对齐 `deny.toml` 既有 skip 白名单）全部实跑通过；`cargo deny check --locked` 因本机未安装 `cargo-deny` CLI 记 `not-run` |
+| PROT-014 | tester (Windows) | d3a5acc | pass | `auriga-contract` 18 项测试实跑全绿（`device_*` 指令与响应、`PairedDevices`、`KeyProtectionLevel`、v1 兼容、`wire_samples.json`、`DeviceAssertion` 脱敏及零新依赖） |
+| PROT-015 | tester (Windows) | d3a5acc | pass | `ts_bindings` 零漂移通过，`npm run check:web` 全绿（`contract-types.test.ts` 正反断言、`contract-client-transport.test.ts`、Playwright Chromium+WebKit 16/16） |
+| CSTR-008 | tester (Windows) | d3a5acc | pass | `InMemoryControlStore` 16 线程并发与 `SqliteControlStore` 空输入拒写/8 线程混合并发单调性/签名回滚/轮转测试全部通过 |
+| DAEM-015 | tester (Windows) | d3a5acc | partial-pass | 禁 `--yes`/`--force`、非交互拒批、小写 `"approve"` 与非法 SPKI 拒写、离线/在线双路径、`auri device revoke --json` 触发 `Goodbye(DeviceRevoked)`、在线重配触发 `Goodbye(RepairingInvalidated)` 与 `--pubkey-b64` 解析在 Windows 全绿；Linux `daemon start` 无密钥环拒启与 `--allow-linux-keyfile-fallback` 子进程分支受 Windows OS 限制未实跑 |
+| DAEM-016 | tester (Windows) | d3a5acc | pass | `daem_016_*` 在 Windows 全绿（离线与真实 `auri daemon` 在线 `auri doctor --json` 上报 `trustTamperedCount=1`、真实 `auriga.log` `WARN`、`keys/` 防覆盖、真实 ES256 签名设备同机恢复后验签通过、跨机轮转清零与全链路零密钥泄漏） |
 
-- 未执行项与已知限制：待实施后如实记录
-- 问题关闭依据：none
+- 未执行项与已知限制：① 本机为 Windows，无 Linux/macOS 真机，`PLAT-018` 记 `not-run`，`PLAT-017` macOS 部分及 `DAEM-015` Linux 无密钥环分支未实跑；② 物理 TPM 2.0 `windows_physical_tpm_non_exportable_probe` (`#[ignore]`) 未实跑；③ 本机未安装 `cargo-deny` CLI，`cargo deny check --locked` 记 `not-run`；④ 独立冷启动 R2（`9069a113`）仅配备只读文件工具，未直接运行命令行，运行期实测以独立 `tester`（`e576c6e7`）与全仓宿主实跑为准。
+- 问题关闭依据：原 R1 双视角 `6470bc40`/`fa43ec24` 与独立 `tester` `e576c6e7` 在修复快照 `d3a5acce` 上核销全部 14 项发现为 `closed`；独立冷启动 R2 `9069a113` 裁决出口 ① `passed`（0 blocker, 0 major）。
