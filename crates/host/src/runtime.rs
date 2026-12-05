@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -68,6 +68,7 @@ use crate::snapshot_adapter::{
 };
 
 /// 无头守护宿主启动配置。
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub struct HeadlessHostConfig {
     /// 跨平台目录布局。
@@ -78,8 +79,12 @@ pub struct HeadlessHostConfig {
     pub policy: SessionResourcePolicy,
     /// 可配置下行 ACP 命令注册表。
     pub harness_registry: HarnessRegistryConfig,
-    /// 下行 ACP RPC 默认超时。
+    /// 下行 ACP RPC 短请求超时（控制面握手/元数据及 v2 插入确认，默认 30 秒）。
     pub harness_request_timeout: Duration,
+    /// 下行 ACP 回合流式空闲看门狗超时（无有效归属流式进展且无在途审批挂起时触发，默认 300 秒）。
+    pub harness_turn_idle_timeout: Duration,
+    /// 是否在存在合法在途待决权限审批期间暂停回合看门狗计时（默认 `true`）。
+    pub harness_suspend_timeout_during_approval: bool,
     /// 是否监听本机 Owner IPC 端点（测试可关闭或开启）。
     pub bind_local_ipc: bool,
     /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
@@ -114,6 +119,8 @@ impl HeadlessHostConfig {
             policy: SessionResourcePolicy::standard(),
             harness_registry: HarnessRegistryConfig::from_env(),
             harness_request_timeout: Duration::from_secs(30),
+            harness_turn_idle_timeout: Duration::from_secs(300),
+            harness_suspend_timeout_during_approval: true,
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
             idle_reclaim_override: None,
@@ -250,6 +257,9 @@ impl HeadlessHost {
             config.login_env_provider,
             config.harness_registry,
             config.harness_request_timeout,
+            config.harness_turn_idle_timeout,
+            config.harness_suspend_timeout_during_approval,
+            &config.paths.blobs_dir,
         );
 
         let (assembled, remote_gateway) = assemble_host_control_plane(
@@ -1037,12 +1047,16 @@ struct AssembledControlPlane {
     bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_harness_and_env(
     process_registry: &Arc<ManagedProcessRegistry>,
     env_cancel_flag: &Arc<AtomicBool>,
     login_env_override: Option<Arc<LoginEnvProvider>>,
     harness_registry: HarnessRegistryConfig,
     request_timeout: Duration,
+    turn_idle_timeout: Duration,
+    suspend_timeout_during_approval: bool,
+    blobs_dir: &Path,
 ) -> (Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>) {
     let login_env_provider = login_env_override.unwrap_or_else(|| {
         Arc::new(LoginEnvProvider::managed(
@@ -1051,12 +1065,17 @@ fn build_harness_and_env(
             Duration::from_secs(3),
         ))
     });
-    let harness_adapter = Arc::new(HostHarnessAdapter::with_env_provider_and_timeout(
-        Arc::clone(process_registry),
-        harness_registry,
-        Arc::clone(&login_env_provider),
-        request_timeout,
-    ));
+    let harness_adapter = Arc::new(
+        HostHarnessAdapter::with_env_provider_and_timeout(
+            Arc::clone(process_registry),
+            harness_registry,
+            Arc::clone(&login_env_provider),
+            request_timeout,
+        )
+        .with_turn_idle_timeout(turn_idle_timeout)
+        .with_suspend_timeout_during_approval(suspend_timeout_during_approval)
+        .with_blobs_dir(blobs_dir.to_path_buf()),
+    );
     (login_env_provider, harness_adapter)
 }
 
@@ -1608,6 +1627,20 @@ mod tests {
         assert!(!host.stop_flag.load(Ordering::Acquire));
         assert!(LocalOwnerStream::try_connect(host.endpoint()).is_ok());
         host.shutdown().await;
+
+        // 校验新看门狗配置默认值。
+        let paths_default = HostPaths::from_data_dir(root.join("data-def"), root.join("logs-def"))
+            .expect("create paths_default");
+        let cfg_default = HeadlessHostConfig::for_paths(paths_default);
+        assert_eq!(
+            cfg_default.harness_request_timeout,
+            std::time::Duration::from_secs(30)
+        );
+        assert_eq!(
+            cfg_default.harness_turn_idle_timeout,
+            std::time::Duration::from_secs(300)
+        );
+        assert!(cfg_default.harness_suspend_timeout_during_approval);
 
         // 校验 cleanup_failed_start 能完整取消后台令牌、置位退出标志并释放目录锁。
         let paths2 = HostPaths::from_data_dir(root.join("data2"), root.join("logs2"))

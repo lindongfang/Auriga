@@ -581,6 +581,14 @@ fn dispatch_mock_session_prompt(
     restored_child_pending: &mut bool,
 ) -> bool {
     record_counter_event("session_prompt");
+    if let Some(capture_path) = env::var_os("AURIGA_MOCK_CAPTURED_PROMPTS_FILE")
+        && let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(capture_path)
+    {
+        let _ = writeln!(f, "{msg}");
+    }
     let text = mock_prompt_text(msg);
     let sid = msg["params"]["sessionId"]
         .as_str()
@@ -709,6 +717,8 @@ fn mock_after_v2_prompt(
         }
         "start-autonomous-approval" => mock_autonomous_approval(stdout, line_rx, sid),
         "start-autonomous-deferred-cancel" => mock_autonomous_deferred_cancel(stdout, line_rx, sid),
+        "start-autonomous-drain-watchdog" => mock_autonomous_drain_watchdog(stdout, line_rx, sid),
+        "start-autonomous-drain-approval" => mock_autonomous_drain_approval(stdout, line_rx, sid),
         _ => {}
     }
 }
@@ -758,6 +768,37 @@ fn mock_autonomous_deferred_cancel(
     v2_text(stdout, sid, "autonomous-cancel-on-wire");
     wait_v2_gate("finish-autonomous-deferred-cancel");
     v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
+}
+
+fn mock_autonomous_drain_watchdog(
+    stdout: &mut impl Write,
+    line_rx: &mpsc::Receiver<String>,
+    sid: &str,
+) {
+    wait_v2_gate("start-autonomous-drain-watchdog");
+    v2_state(stdout, sid, "running", None);
+    v2_text(stdout, sid, "drain-started|");
+    for idx in 0..4 {
+        std::thread::sleep(Duration::from_millis(260));
+        assert!(matches!(line_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        v2_text(stdout, sid, &format!("drain-step-{idx}|"));
+    }
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+}
+
+fn mock_autonomous_drain_approval(
+    stdout: &mut impl Write,
+    line_rx: &mpsc::Receiver<String>,
+    sid: &str,
+) {
+    wait_v2_gate("start-autonomous-drain-approval");
+    v2_state(stdout, sid, "requires_action", None);
+    let id = Value::from("drain-susp-appr");
+    v2_approval(stdout, sid, &id, "drain-susp-tool");
+    assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
+    std::thread::sleep(Duration::from_millis(320));
+    v2_text(stdout, sid, "drain-approved-step");
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
 }
 
 fn assert_new_session_params(params: &Value, v2: bool) {
@@ -891,16 +932,26 @@ fn mock_result(stdout: &mut impl Write, id: Option<&Value>, result: &Value) {
 fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     assert_eq!(params["protocolVersion"], 2);
     let info = serde_json::json!({ "name": "mock-acp", "version": "1" });
+    let custom_prompt_caps = env::var("AURIGA_MOCK_PROMPT_CAPS_JSON")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
     if v2 {
         assert!(params["info"]["name"].is_string());
         assert!(params["info"]["version"].is_string());
         assert!(params.get("clientInfo").is_none());
         assert!(params.get("clientCapabilities").is_none());
-        return serde_json::json!({ "protocolVersion": 2, "info": info, "capabilities": { "session": {} } });
+        let mut capabilities = serde_json::json!({ "session": {} });
+        if let Some(prompt_caps) = custom_prompt_caps {
+            capabilities["promptCapabilities"] = prompt_caps;
+        }
+        return serde_json::json!({ "protocolVersion": 2, "info": info, "capabilities": capabilities });
     }
     let mut capabilities = serde_json::json!({ "loadSession": true });
     if !replay {
         capabilities["sessionCapabilities"] = serde_json::json!({ "resume": {} });
+    }
+    if let Some(prompt_caps) = custom_prompt_caps {
+        capabilities["promptCapabilities"] = prompt_caps;
     }
     serde_json::json!({ "protocolVersion": 1, "agentInfo": info, "agentCapabilities": capabilities })
 }
@@ -1022,48 +1073,21 @@ fn handle_v2_prompt(
     stdout: &mut impl Write,
 ) -> bool {
     let send_ack = |stdout: &mut _| v2_ack(stdout, id, message_id);
-    let ack_late = matches!(
-        scenario,
-        "late-ack"
-            | "no-ack"
-            | "close-before"
-            | "cancel-before"
-            | "cancel-early"
-            | "approval-timeout"
-    );
+    let ack_late = is_v2_ack_late(scenario);
     if let Some(connected) = v2_initial_response(stdout, sid, id, message_id, scenario, ack_late) {
         return connected;
     }
 
     v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
-    if matches!(scenario, "late-ack" | "autonomous" | "foreign-idle") {
-        v2_state(stdout, "foreign-session", "running", None);
-        v2_state(
-            stdout,
-            "foreign-session",
-            "idle",
-            Some(Value::from("cancelled")),
-        );
-    }
-    if scenario == "autonomous" {
-        v2_state(stdout, sid, "running", None);
-        v2_user(stdout, sid, "foreign-insertion", false);
-        v2_user(stdout, "foreign-session", message_id, false);
-        v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
-        v2_text(stdout, sid, "autonomous-observed");
-        wait_v2_gate("autonomous-release");
-    }
-    if scenario == "late-ack" {
-        v2_state(stdout, sid, "requires_action", None);
-        v2_user(stdout, sid, message_id, true);
-    } else {
-        if !matches!(scenario, "cancel-before" | "cancel-early") {
-            v2_user(stdout, sid, message_id, false);
-        }
-        v2_state(stdout, sid, "running", None);
-    }
+    emit_v2_scenario_prelude(stdout, sid, message_id, scenario);
     if scenario == "delegated-child-activity" {
         emit_standard_child_terminal(stdout, sid);
+    }
+    if handle_wp2_v2_watchdog_scenario(stdout, sid, scenario)
+        || handle_wp2_v2_approval_scenario(stdout, sid, line_rx, scenario)
+        || handle_wp2_v2_delegation_scenario(stdout, sid, line_rx, scenario)
+    {
+        return true;
     }
     if matches!(scenario, "late-ack" | "foreign-idle") {
         v2_state(
@@ -1223,6 +1247,225 @@ fn v2_handle_approvals(
         v2_selected_reply(&Value::from(9002))
     );
     v2_text(stdout, sid, "second-selected-on-wire");
+    true
+}
+
+fn is_v2_ack_late(scenario: &str) -> bool {
+    matches!(
+        scenario,
+        "late-ack"
+            | "no-ack"
+            | "close-before"
+            | "cancel-before"
+            | "cancel-early"
+            | "approval-timeout"
+    )
+}
+
+fn emit_v2_scenario_prelude(stdout: &mut impl Write, sid: &str, message_id: &str, scenario: &str) {
+    if matches!(scenario, "late-ack" | "autonomous" | "foreign-idle") {
+        v2_state(stdout, "foreign-session", "running", None);
+        v2_state(
+            stdout,
+            "foreign-session",
+            "idle",
+            Some(Value::from("cancelled")),
+        );
+    }
+    if scenario == "autonomous" {
+        v2_state(stdout, sid, "running", None);
+        v2_user(stdout, sid, "foreign-insertion", false);
+        v2_user(stdout, "foreign-session", message_id, false);
+        v2_state(stdout, sid, "idle", Some(Value::from("cancelled")));
+        v2_text(stdout, sid, "autonomous-observed");
+        wait_v2_gate("autonomous-release");
+    }
+    if scenario == "late-ack" {
+        v2_state(stdout, sid, "requires_action", None);
+        v2_user(stdout, sid, message_id, true);
+    } else {
+        if !matches!(scenario, "cancel-before" | "cancel-early") {
+            v2_user(stdout, sid, message_id, false);
+        }
+        v2_state(stdout, sid, "running", None);
+    }
+}
+
+fn handle_wp2_v2_watchdog_scenario(stdout: &mut impl Write, sid: &str, scenario: &str) -> bool {
+    if scenario != "acp022-v2-long-turn" {
+        return false;
+    }
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "watch-child",
+            "title": "Watchdog child",
+            "state": { "state": "running" }
+        }),
+    );
+    for idx in 0..5 {
+        std::thread::sleep(Duration::from_millis(260));
+        if idx == 1 {
+            // 合法根状态通知（无事件产出）也必须重置看门狗。
+            v2_state(stdout, sid, "running", None);
+        } else if idx == 3 {
+            v2_text(stdout, "watch-child", "child-progress|");
+        } else {
+            v2_text(stdout, sid, &format!("v2-step-{idx}|"));
+        }
+    }
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "watch-child",
+            "title": "Watchdog child",
+            "state": { "state": "idle", "stopReason": "end_turn" }
+        }),
+    );
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+    true
+}
+
+fn handle_wp2_v2_approval_scenario(
+    stdout: &mut impl Write,
+    sid: &str,
+    line_rx: &mpsc::Receiver<String>,
+    scenario: &str,
+) -> bool {
+    match scenario {
+        "acp023-v2-root-approval-normal" => {
+            v2_state(stdout, sid, "requires_action", None);
+            let id = Value::from("root-susp-appr");
+            v2_approval(stdout, sid, &id, "root-susp-tool");
+            assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
+            std::thread::sleep(Duration::from_millis(380));
+            v2_text(stdout, sid, "v2-root-resumed");
+            v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+            true
+        }
+        "acp023-v2-child-approval-normal" => {
+            v2_update(
+                stdout,
+                sid,
+                &serde_json::json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "susp-child",
+                    "title": "Suspended child",
+                    "state": { "state": "running" }
+                }),
+            );
+            let id = Value::from("child-susp-appr");
+            v2_approval(stdout, "susp-child", &id, "child-susp-tool");
+            assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
+            std::thread::sleep(Duration::from_millis(380));
+            v2_text(stdout, "susp-child", "child-resumed");
+            v2_update(
+                stdout,
+                sid,
+                &serde_json::json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "susp-child",
+                    "title": "Suspended child",
+                    "state": { "state": "idle", "stopReason": "end_turn" }
+                }),
+            );
+            v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+            true
+        }
+        "acp023-v2-requires-action-stall-after-clear" => {
+            v2_state(stdout, sid, "requires_action", None);
+            let id = Value::from("stall-after-appr");
+            v2_approval(stdout, sid, &id, "stall-after-tool");
+            assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
+            true
+        }
+        "acp023-v2-requires-action-without-permission" => {
+            v2_state(stdout, sid, "requires_action", None);
+            true
+        }
+        "acp023-v2-multi-approval-cancel" => {
+            let first = Value::from("multi-1");
+            let second = Value::from("multi-2");
+            v2_approval(stdout, sid, &first, "multi-tool-1");
+            v2_approval(stdout, sid, &second, "multi-tool-2");
+            wait_v2_gate("cancel-multi-1");
+            write_json(
+                stdout,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "$/cancel_request",
+                    "params": { "requestId": first }
+                }),
+            );
+            assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&first));
+            assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&second));
+            std::thread::sleep(Duration::from_millis(380));
+            v2_text(stdout, sid, "multi-done");
+            v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+            true
+        }
+        "acp023-v2-foreign-approval-idle" => {
+            let foreign_id = Value::from("foreign-unbound-appr");
+            v2_approval(
+                stdout,
+                "unbound-foreign-session",
+                &foreign_id,
+                "foreign-tool",
+            );
+            assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&foreign_id));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn handle_wp2_v2_delegation_scenario(
+    stdout: &mut impl Write,
+    sid: &str,
+    line_rx: &mpsc::Receiver<String>,
+    scenario: &str,
+) -> bool {
+    if scenario != "acp024-unicode-mixed-delegation" {
+        return false;
+    }
+    let legacy_raw = format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"sessionUpdate":"\u0073ubagent_delegated","sessionId":123,"parentSessionId":null,"meta":{{"arr":[1,true]}},"subagentSessionId":"  child-\u0075ni  ","title":"Unicode Legacy Child"}}}}}}"#
+    );
+    writeln!(stdout, "{legacy_raw}").expect("write unicode legacy delegation");
+    stdout.flush().expect("flush unicode legacy delegation");
+
+    let std_raw = format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"sessionUpdate":"subagent_\u0075pdate","sessionId":"  child\"std  ","title":"Unicode Std Child","state":{{"state":"running"}}}}}}}}"#
+    );
+    writeln!(stdout, "{std_raw}").expect("write unicode std delegation");
+    stdout.flush().expect("flush unicode std delegation");
+
+    v2_text(stdout, "child-uni", "uni-child-text");
+    v2_text(stdout, "child\"std", "std-child-text");
+
+    let id1 = Value::from("uni-child-appr");
+    v2_approval(stdout, "child-uni", &id1, "uni-tool");
+    assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id1));
+
+    let id2 = Value::from("std-child-appr");
+    v2_approval(stdout, "child\"std", &id2, "std-tool");
+    assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id2));
+
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "child\"std",
+            "title": "Unicode Std Child",
+            "state": { "state": "idle", "stopReason": "end_turn" }
+        }),
+    );
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
     true
 }
 
@@ -1524,6 +1767,40 @@ fn handle_measured_chunk(sid: &str, seq: &str, id: Option<&Value>, stdout: &mut 
     );
 }
 
+fn handle_slow_cancel_prompt(
+    sid: &str,
+    id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
+    emit_chunk(stdout, sid, "started-work ");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut cancelled = false;
+    while Instant::now() < deadline {
+        match line_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(line) => {
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && v["method"].as_str() == Some("session/cancel")
+                {
+                    cancelled = true;
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let reason = if cancelled { "cancelled" } else { "end_turn" };
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "stopReason": reason }
+        }),
+    );
+}
+
 fn handle_mock_prompt(
     sid: &str,
     text: &str,
@@ -1540,32 +1817,7 @@ fn handle_mock_prompt(
     }
 
     if text.starts_with("[SLOW_CANCEL]") {
-        emit_chunk(stdout, sid, "started-work ");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut cancelled = false;
-        while Instant::now() < deadline {
-            match line_rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(line) => {
-                    if let Ok(v) = serde_json::from_str::<Value>(&line)
-                        && v["method"].as_str() == Some("session/cancel")
-                    {
-                        cancelled = true;
-                        break;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        let reason = if cancelled { "cancelled" } else { "end_turn" };
-        write_json(
-            stdout,
-            &serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "stopReason": reason }
-            }),
-        );
+        handle_slow_cancel_prompt(sid, id, line_rx, stdout);
         return;
     }
 
@@ -1628,6 +1880,10 @@ fn handle_mock_prompt(
         return;
     }
 
+    if handle_wp2_v1_scenario(sid, text, id, line_rx, stdout) {
+        return;
+    }
+
     // 默认回复时，刻意不把原文秘文原封不动写进任何日志；正常分三块返回固定格式或脱敏安全响应。
     emit_chunk(stdout, sid, "ack:");
     emit_chunk(stdout, sid, "safe-chunk-1 ");
@@ -1640,6 +1896,71 @@ fn handle_mock_prompt(
             "result": { "stopReason": "end_turn" }
         }),
     );
+}
+
+fn handle_wp2_v1_scenario(
+    sid: &str,
+    text: &str,
+    id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) -> bool {
+    match text {
+        "[ACP022_V1_LONG_TURN]" => {
+            for idx in 0..4 {
+                std::thread::sleep(Duration::from_millis(260));
+                emit_chunk(stdout, sid, &format!("v1-step-{idx}|"));
+            }
+            write_json(
+                stdout,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "stopReason": "end_turn" }
+                }),
+            );
+            true
+        }
+        "[ACP022_V1_IDLE_STALL]" => {
+            emit_chunk(stdout, sid, "v1-stalled-start");
+            let _ = id;
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        }
+        "[ACP023_V1_APPROVAL_SUSPEND]" => {
+            let perm_id = Value::from("v1-susp-appr");
+            write_json(
+                stdout,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": perm_id,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": sid,
+                        "toolCall": { "toolCallId": "tc-v1-susp", "toolName": "write_file" },
+                        "options": [
+                            { "optionId": "reject", "kind": "reject_once", "label": "Reject" },
+                            { "optionId": "second-option", "kind": "allow_once", "label": "Allow once" }
+                        ]
+                    }
+                }),
+            );
+            assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&perm_id));
+            std::thread::sleep(Duration::from_millis(380));
+            emit_chunk(stdout, sid, "v1-after-suspend");
+            write_json(
+                stdout,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "stopReason": "end_turn" }
+                }),
+            );
+            true
+        }
+        _ => false,
+    }
 }
 
 fn handle_interactive_permission_prompt(

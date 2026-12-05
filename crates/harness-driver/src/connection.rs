@@ -16,17 +16,17 @@ use auriga_platform::process::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AcpDriverError;
 use crate::protocol::{
     AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
-    AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, ClientInfo, IncomingRpcMessage,
-    InitializeParams, InitializeResult, JSONRPC_METHOD_NOT_FOUND, JsonRpcId, MAX_ACP_LINE_BYTES,
-    OutgoingRpcErrorResponse, OutgoingRpcNotification, OutgoingRpcRequest, OutgoingRpcResponse,
-    PermissionDecisionOutcome, RpcErrorObject, SessionCancelParams, SessionCreated,
-    SessionDeleteParams, SessionDeleteResult, SessionListParams, SessionListResult,
+    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, ClientInfo,
+    IncomingRpcMessage, InitializeParams, InitializeResult, JSONRPC_METHOD_NOT_FOUND, JsonRpcId,
+    MAX_ACP_LINE_BYTES, OutgoingRpcErrorResponse, OutgoingRpcNotification, OutgoingRpcRequest,
+    OutgoingRpcResponse, PermissionDecisionOutcome, RpcErrorObject, SessionCancelParams,
+    SessionCreated, SessionDeleteParams, SessionDeleteResult, SessionListParams, SessionListResult,
     SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
     parse_incoming_rpc_line,
 };
@@ -169,7 +169,132 @@ impl StdinWriterQueue {
 
 type RpcResult<T> = Result<T, AcpDriverError>;
 type PendingRpcMap = Mutex<HashMap<u64, PendingRpcSender>>;
-type PendingPermissions = Arc<Mutex<HashMap<JsonRpcId, CancellationToken>>>;
+
+/// 在途待决反向权限审批注册表。
+///
+/// 所有对内部映射表的插入、移除与清空操作，均在同一把 `Mutex` 锁作用域内计算最新
+/// `entries.len()` 并调用 `count_tx.send_replace(count)`，保证多线程下的计数一致性。
+struct PendingPermissionRegistry {
+    next_seq: AtomicU64,
+    entries: Mutex<HashMap<JsonRpcId, (u64, CancellationToken)>>,
+    count_tx: watch::Sender<usize>,
+}
+
+impl Default for PendingPermissionRegistry {
+    fn default() -> Self {
+        Self {
+            next_seq: AtomicU64::new(1),
+            entries: Mutex::new(HashMap::new()),
+            count_tx: watch::Sender::new(0),
+        }
+    }
+}
+
+impl PendingPermissionRegistry {
+    fn subscribe(&self) -> watch::Receiver<usize> {
+        self.count_tx.subscribe()
+    }
+
+    fn contains(&self, id: &JsonRpcId) -> bool {
+        self.entries
+            .lock()
+            .is_ok_and(|entries| entries.contains_key(id))
+    }
+
+    /// 尝试登记一条新的在途权限请求；若同名 `id` 已存在则返回 `None`。
+    fn try_insert(&self, id: &JsonRpcId, cancellation: &CancellationToken) -> Option<u64> {
+        let mut entries = self.entries.lock().ok()?;
+        if entries.contains_key(id) {
+            return None;
+        }
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        entries.insert(id.clone(), (seq, cancellation.clone()));
+        self.count_tx.send_replace(entries.len());
+        Some(seq)
+    }
+
+    /// 对端发来 `$/cancel_request` 时按 `id` 移除并同步刷新计数。
+    fn remove_by_peer_cancel(&self, id: &JsonRpcId) -> Option<CancellationToken> {
+        let mut entries = self.entries.lock().ok()?;
+        let (_, token) = entries.remove(id)?;
+        self.count_tx.send_replace(entries.len());
+        Some(token)
+    }
+
+    /// 在同一把锁内校验令牌并完成回调提交；一旦成功提交或发现已被取消即同步移除并刷新计数。
+    fn complete_if_active(
+        &self,
+        id: &JsonRpcId,
+        seq: u64,
+        cancellation: &CancellationToken,
+        try_send: impl FnOnce() -> bool,
+    ) -> bool {
+        let Ok(mut entries) = self.entries.lock() else {
+            return false;
+        };
+        if cancellation.is_cancelled() {
+            if entries.get(id).is_some_and(|(s, _)| *s == seq) {
+                entries.remove(id);
+                self.count_tx.send_replace(entries.len());
+            }
+            return false;
+        }
+        let Some((current_seq, _)) = entries.get(id) else {
+            return false;
+        };
+        if *current_seq != seq {
+            return false;
+        }
+        entries.remove(id);
+        self.count_tx.send_replace(entries.len());
+        try_send()
+    }
+
+    /// 供异步任务 `Drop` 守卫使用：仅当仍持有同 `seq` 槽位时移除并归还计数（防 ID 重用误删）。
+    fn remove_if_seq(&self, id: &JsonRpcId, seq: u64) {
+        if let Ok(mut entries) = self.entries.lock()
+            && entries.get(id).is_some_and(|(s, _)| *s == seq)
+        {
+            entries.remove(id);
+            self.count_tx.send_replace(entries.len());
+        }
+    }
+
+    /// 传输关闭或连接停机时清空全部待决权限并通知计数归零。
+    fn clear_all(&self) {
+        if let Ok(mut entries) = self.entries.lock()
+            && !entries.is_empty()
+        {
+            for (_, (_, token)) in entries.drain() {
+                token.cancel();
+            }
+            self.count_tx.send_replace(0);
+        }
+    }
+}
+
+struct PendingPermissionGuard {
+    registry: Arc<PendingPermissionRegistry>,
+    id: JsonRpcId,
+    seq: u64,
+    cancellation: CancellationToken,
+    armed: bool,
+}
+
+impl PendingPermissionGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PendingPermissionGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancellation.cancel();
+            self.registry.remove_if_seq(&self.id, self.seq);
+        }
+    }
+}
 
 struct PendingRpcSender {
     method: &'static str,
@@ -216,18 +341,24 @@ struct PendingRpc<'a, R> {
     id: u64,
     connection: &'a ConnectionIo,
     rx: oneshot::Receiver<RpcResult<R>>,
-    deadline: tokio::time::Instant,
+    deadline: Option<tokio::time::Instant>,
     method: &'static str,
 }
 
 impl<R> PendingRpc<'_, R> {
     async fn wait(mut self) -> RpcResult<R> {
-        match tokio::time::timeout_at(self.deadline, &mut self.rx).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(self.connection.transport.error()),
-            Err(_) => Err(AcpDriverError::Timeout {
-                operation: self.method,
-            }),
+        match self.deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, &mut self.rx).await {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(_)) => Err(self.connection.transport.error()),
+                Err(_) => Err(AcpDriverError::Timeout {
+                    operation: self.method,
+                }),
+            },
+            None => match (&mut self.rx).await {
+                Ok(outcome) => outcome,
+                Err(_) => Err(self.connection.transport.error()),
+            },
         }
     }
 }
@@ -243,6 +374,7 @@ impl<R> Drop for PendingRpc<'_, R> {
 #[derive(Default)]
 struct Transport {
     pending: PendingRpcMap,
+    pending_permissions: Arc<PendingPermissionRegistry>,
     session_established_observer: Option<SessionEstablishedObserver>,
     fatal_error: OnceLock<AcpDriverError>,
     stderr_seen: AtomicBool,
@@ -262,6 +394,7 @@ impl Transport {
     }
 
     fn fail_pending(&self) {
+        self.pending_permissions.clear_all();
         let Ok(mut pending) = self.pending.lock() else {
             return;
         };
@@ -287,6 +420,7 @@ pub struct AcpConnection {
     initialize_result: InitializeResult,
     generation: AcpProtocolGeneration,
     session_capabilities: SessionCapabilities,
+    prompt_capabilities: AcpPromptCapabilities,
     io: ConnectionIo,
 }
 
@@ -377,7 +511,7 @@ pub async fn connect_acp(
         transport: Arc::clone(&transport),
         negotiated_generation: Arc::clone(&negotiated_generation),
         after_session_established: false,
-        pending_permissions: PendingPermissions::default(),
+        pending_permissions: Arc::clone(&transport.pending_permissions),
         update_tx,
         permission_handler: config.permission_handler,
         update_observer: config.update_observer,
@@ -406,11 +540,13 @@ pub async fn connect_acp(
             let _ = negotiated_generation.set(generation);
             let session_capabilities =
                 SessionCapabilities::from_initialize(generation, &initialize_result);
+            let prompt_capabilities = AcpPromptCapabilities::from_initialize(&initialize_result);
             Ok((
                 AcpConnection {
                     initialize_result,
                     generation,
                     session_capabilities,
+                    prompt_capabilities,
                     io,
                 },
                 update_rx,
@@ -434,6 +570,18 @@ impl AcpConnection {
     #[must_use]
     pub const fn initialize_result(&self) -> &InitializeResult {
         &self.initialize_result
+    }
+
+    /// 返回对端在 `initialize` 中声明的提示词内容块支持能力摘要。
+    #[must_use]
+    pub const fn prompt_capabilities(&self) -> AcpPromptCapabilities {
+        self.prompt_capabilities
+    }
+
+    /// 订阅当前在途待决反向权限审批数量（与待决映射表同锁同步更新）。
+    #[must_use]
+    pub fn subscribe_pending_permissions(&self) -> watch::Receiver<usize> {
+        self.io.transport.pending_permissions.subscribe()
     }
 
     /// 返回对端实现信息及实际协商的会话能力。
@@ -556,7 +704,7 @@ impl AcpConnection {
         self.io.call_rpc("session/delete", params).await
     }
 
-    /// 提交提示词并等待所协商协议版本的 RPC 响应。
+    /// 提交提示词并等待所协商协议版本的 RPC 响应（始终保留默认请求超时防止无限挂起）。
     ///
     /// # Errors
     ///
@@ -565,14 +713,18 @@ impl AcpConnection {
         &self,
         params: &SessionPromptParams,
     ) -> Result<AcpPromptResponse, AcpDriverError> {
-        self.submit_prompt(params)?.await
+        self.submit_prompt_with_timeout(params, Some(self.io.request_timeout))?
+            .await
     }
 
     /// 同步将提示词请求加入写队列，返回等待相应 RPC 响应的 future。
     ///
+    /// - ACP v2：`session/prompt` 仅用于快速插入确认，保留 `request_timeout` 短超时；
+    /// - ACP v1：`session/prompt` 代表整轮执行期，解除固定 30s 截止限制，交由上层回合看门狗托管。
+    ///
     /// # Errors
     ///
-    /// 请求无法加入写队列或序列化失败时返回 [`AcpDriverError`]。
+    /// 请求无法加入写队列、超单行上限或序列化失败时返回 [`AcpDriverError`]。
     pub fn submit_prompt<'a>(
         &'a self,
         params: &SessionPromptParams,
@@ -580,9 +732,32 @@ impl AcpConnection {
         impl Future<Output = Result<AcpPromptResponse, AcpDriverError>> + Send + use<'a>,
         AcpDriverError,
     > {
-        let pending = self
-            .io
-            .enqueue_rpc("session/prompt", params, PendingRpcResponse::Raw)?;
+        let timeout = match self.protocol_generation() {
+            AcpProtocolGeneration::V2 => Some(self.io.request_timeout),
+            AcpProtocolGeneration::V1 => None,
+        };
+        self.submit_prompt_with_timeout(params, timeout)
+    }
+
+    /// 以显式可选超时将提示词请求加入写队列，返回等待对应 RPC 响应的 future。
+    ///
+    /// # Errors
+    ///
+    /// 请求无法加入写队列、单行超过 [`MAX_ACP_LINE_BYTES`] 或序列化失败时返回 [`AcpDriverError`]。
+    pub fn submit_prompt_with_timeout<'a>(
+        &'a self,
+        params: &SessionPromptParams,
+        timeout: Option<Duration>,
+    ) -> Result<
+        impl Future<Output = Result<AcpPromptResponse, AcpDriverError>> + Send + use<'a>,
+        AcpDriverError,
+    > {
+        let pending = self.io.enqueue_rpc_with_timeout(
+            "session/prompt",
+            params,
+            timeout,
+            PendingRpcResponse::Raw,
+        )?;
         let generation = self.protocol_generation();
         Ok(async move {
             let result = pending.wait().await?;
@@ -705,6 +880,16 @@ impl ConnectionIo {
         params: &P,
         response: impl FnOnce(oneshot::Sender<RpcResult<R>>) -> PendingRpcResponse,
     ) -> Result<PendingRpc<'_, R>, AcpDriverError> {
+        self.enqueue_rpc_with_timeout(method, params, Some(self.request_timeout), response)
+    }
+
+    fn enqueue_rpc_with_timeout<P: Serialize, R>(
+        &self,
+        method: &'static str,
+        params: &P,
+        timeout: Option<Duration>,
+        response: impl FnOnce(oneshot::Sender<RpcResult<R>>) -> PendingRpcResponse,
+    ) -> Result<PendingRpc<'_, R>, AcpDriverError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = OutgoingRpcRequest {
             jsonrpc: "2.0",
@@ -715,6 +900,12 @@ impl ConnectionIo {
         let bytes = serde_json::to_vec(&req).map_err(|_| AcpDriverError::InvalidPayload {
             context: "序列化 JSON-RPC 请求失败",
         })?;
+        // 拦截超单行硬上限的出站请求（预留末尾换行符之前检查，避免污染写队列）。
+        if bytes.len() > MAX_ACP_LINE_BYTES {
+            return Err(AcpDriverError::LineTooLarge {
+                limit: MAX_ACP_LINE_BYTES,
+            });
+        }
 
         let (tx, rx) = oneshot::channel();
         let mut pending = self
@@ -740,7 +931,7 @@ impl ConnectionIo {
             connection: self,
             rx,
             method,
-            deadline: tokio::time::Instant::now() + self.request_timeout,
+            deadline: timeout.map(|dur| tokio::time::Instant::now() + dur),
         })
     }
 
@@ -903,7 +1094,7 @@ struct StdoutReaderContext {
     transport: Arc<Transport>,
     negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
     after_session_established: bool,
-    pending_permissions: PendingPermissions,
+    pending_permissions: Arc<PendingPermissionRegistry>,
     update_tx: mpsc::Sender<AcpUpdateEvent>,
     permission_handler: Option<PermissionCallback>,
     update_observer: Option<UpdateObserver>,
@@ -1044,8 +1235,9 @@ fn handle_incoming_line(ctx: &mut StdoutReaderContext, line: &[u8]) -> Result<()
                 && let Some(params) = params
                 && is_raw_object(&params)
                 && let Ok(cancel) = serde_json::from_str::<CancelRequest>(params.get())
-                && let Ok(mut permissions) = ctx.pending_permissions.lock()
-                && let Some(token) = permissions.remove(&cancel.request_id)
+                && let Some(token) = ctx
+                    .pending_permissions
+                    .remove_by_peer_cancel(&cancel.request_id)
             {
                 token.cancel();
                 if !ctx.cancel.is_cancelled() {
@@ -1080,12 +1272,7 @@ fn handle_permission_request(
     id: JsonRpcId,
     params: Option<Box<RawValue>>,
 ) {
-    if ctx.cancel.is_cancelled()
-        || ctx
-            .pending_permissions
-            .lock()
-            .is_ok_and(|pending| pending.contains_key(&id))
-    {
+    if ctx.cancel.is_cancelled() || ctx.pending_permissions.contains(&id) {
         return;
     }
     let Some(raw) = params else {
@@ -1111,11 +1298,9 @@ fn handle_permission_request(
         return;
     };
     let cancellation = CancellationToken::new();
-    let Ok(mut pending) = ctx.pending_permissions.lock() else {
+    let Some(seq) = ctx.pending_permissions.try_insert(&id, &cancellation) else {
         return;
     };
-    pending.insert(id.clone(), cancellation.clone());
-    drop(pending);
     let (committed_tx, response_committed) = oneshot::channel();
     let req = AcpPermissionRequest {
         request_id: id.clone(),
@@ -1128,23 +1313,26 @@ fn handle_permission_request(
     let cancel = ctx.cancel.clone();
     let pending_permissions = Arc::clone(&ctx.pending_permissions);
     ctx.runtime_handle.spawn(async move {
+        let mut guard = PendingPermissionGuard {
+            registry: Arc::clone(&pending_permissions),
+            id: id.clone(),
+            seq,
+            cancellation: cancellation.clone(),
+            armed: true,
+        };
         let decision = tokio::select! {
             biased;
             () = cancellation.cancelled() => None,
             () = cancel.cancelled() => None,
             decision = async { handler(req).await } => Some(decision),
         };
-        let committed = pending_permissions.lock().is_ok_and(|mut pending| {
-            // The peer removes the entry and signals its token under this same lock.
-            // Its token stays cancelled even if a new request reuses the ID.
-            if cancellation.is_cancelled() || pending.remove(&id).is_none() {
-                return false;
-            }
+        let committed = pending_permissions.complete_if_active(&id, seq, &cancellation, || {
             !cancel.is_cancelled()
                 && decision.is_some_and(|decision| {
                     send_permission_decision(&stdin_queue, &id, &decision).is_ok()
                 })
         });
+        guard.disarm();
         if !committed {
             cancellation.cancel();
         }
@@ -1212,5 +1400,70 @@ fn map_rpc_error(code: i64, method: &'static str) -> AcpDriverError {
     AcpDriverError::JsonRpcError {
         code,
         message: "对端拒绝请求".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pending_permission_registry_syncs_watch_and_recovers_on_panic_drop() {
+        let registry = Arc::new(PendingPermissionRegistry::default());
+        let mut rx = registry.subscribe();
+        assert_eq!(*rx.borrow_and_update(), 0);
+
+        let t1 = CancellationToken::new();
+        let seq1 = registry
+            .try_insert(&JsonRpcId::Number(1), &t1)
+            .expect("insert 1");
+        assert_eq!(*rx.borrow_and_update(), 1);
+
+        // 相同 ID 不得重复插入。
+        assert!(registry.try_insert(&JsonRpcId::Number(1), &t1).is_none());
+        assert_eq!(*rx.borrow_and_update(), 1);
+
+        let t2 = CancellationToken::new();
+        let _seq2 = registry
+            .try_insert(&JsonRpcId::String("two".to_owned()), &t2)
+            .expect("insert 2");
+        assert_eq!(*rx.borrow_and_update(), 2);
+
+        // 对端取消与显式完成同步递减。
+        assert!(
+            registry
+                .remove_by_peer_cancel(&JsonRpcId::String("two".to_owned()))
+                .is_some()
+        );
+        assert_eq!(*rx.borrow_and_update(), 1);
+
+        // 异步回调异常终止（panic）时 Drop 守卫必须回收计数并取消令牌。
+        let reg_panic = Arc::clone(&registry);
+        let t1_clone = t1.clone();
+        let handle = tokio::spawn(async move {
+            let _guard = PendingPermissionGuard {
+                registry: reg_panic,
+                id: JsonRpcId::Number(1),
+                seq: seq1,
+                cancellation: t1_clone,
+                armed: true,
+            };
+            panic!("模拟回调任务异常退出");
+        });
+        assert!(handle.await.is_err());
+        assert!(t1.is_cancelled());
+        assert_eq!(*rx.borrow_and_update(), 0);
+
+        // 验证 seq 隔离：如果 ID 被新请求复用，旧 seq 的 Drop 守卫不得误删新槽位。
+        let t_new = CancellationToken::new();
+        let _seq_new = registry
+            .try_insert(&JsonRpcId::Number(1), &t_new)
+            .expect("reuse id 1");
+        assert_eq!(*rx.borrow_and_update(), 1);
+        registry.remove_if_seq(&JsonRpcId::Number(1), seq1);
+        assert_eq!(*rx.borrow_and_update(), 1);
+        registry.clear_all();
+        assert!(t_new.is_cancelled());
+        assert_eq!(*rx.borrow_and_update(), 0);
     }
 }

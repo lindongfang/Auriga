@@ -17,12 +17,12 @@ pub use connection::{
 pub use error::AcpDriverError;
 pub use protocol::{
     AcpListedSession, AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams,
-    AcpPermissionRequest, AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, AgentInfo,
-    ClientInfo, InitializeParams, InitializeResult, JsonRpcId, MAX_ACP_LINE_BYTES,
-    PermissionDecisionOutcome, PromptAccepted, PromptOutcome, SessionCancelParams, SessionCreated,
-    SessionDeleteParams, SessionDeleteResult, SessionListParams, SessionListResult,
-    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
-    clone_extra_map,
+    AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration,
+    AcpUpdateEvent, AgentInfo, ClientInfo, InitializeParams, InitializeResult, JsonRpcId,
+    MAX_ACP_LINE_BYTES, PermissionDecisionOutcome, PromptAccepted, PromptOutcome,
+    SessionCancelParams, SessionDeleteParams, SessionDeleteResult, SessionListParams,
+    SessionListResult, SessionLoadParams, SessionNewParams, SessionPromptParams,
+    SessionResumeParams, SessionResumed, clone_extra_map,
 };
 
 /// 受管子进程沙箱的隔离与回收约束配置。
