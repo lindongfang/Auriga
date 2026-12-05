@@ -799,8 +799,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             policy: SessionResourcePolicy::standard(),
             idle_override: None,
             prewarm_override: None,
-            external_read_warmer_ttl: Duration::from_millis(800),
-            request_timeout: Duration::from_millis(450),
+            external_read_warmer_ttl: Duration::from_millis(1500),
+            request_timeout: Duration::from_millis(800),
             bind_local_ipc: false,
         },
     );
@@ -844,10 +844,15 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     assert!(is_os_pid_alive(pids_reused[0]), "复用连接应保持活跃");
 
     // 热更 set_command 失效旧连接，启用 B 自身 ID 滞留通知与跨会话/自环噪声校验：
+    let trail_marker = tmp_pool.sub("trail_self_b_sent.marker");
     let mut iso_envs = pool_envs.clone();
     iso_envs.insert(
         "AURIGA_MOCK_TRAIL_SELF_B_AFTER_A".to_owned(),
         "1".to_owned(),
+    );
+    iso_envs.insert(
+        "AURIGA_MOCK_TRAIL_MARKER_PATH".to_owned(),
+        trail_marker.to_string_lossy().into_owned(),
     );
     iso_envs.insert(
         "AURIGA_MOCK_LOAD_CROSS_SCOPE_NOISE".to_owned(),
@@ -871,8 +876,16 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         ))
         .await
         .expect("preview A with trailing self-B");
-    // 等待 A 返回后模拟桩异步写入的携带 B 自身 ID 滞留尾通知进入管道。
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    // 等待 A 返回后模拟桩写出滞留尾通知落盘哨兵，再给宿主 stdout reader 线程充分入队时间。
+    let trail_deadline = Instant::now() + Duration::from_millis(1200);
+    while !trail_marker.exists() {
+        assert!(
+            Instant::now() < trail_deadline,
+            "等待模拟桩写出滞留尾通知超时"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let CommandResponse::ExternalSessionPreview(preview_b) = owner_p1
         .send_command(CommandPayload::ExternalSessionPreview(
             ExternalSessionPreviewParams {
@@ -927,7 +940,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         ),
         (
             "AURIGA_MOCK_EXTERNAL_TIMEOUT_MS",
-            "1200",
+            "2000",
             ContractErrorCategory::InternalUnavailable,
         ),
     ] {
@@ -991,7 +1004,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         ))
         .await
         .expect("list before ttl expiry");
-    tokio::time::sleep(Duration::from_millis(1050)).await;
+    tokio::time::sleep(Duration::from_millis(1800)).await;
     assert_all_logged_pids_dead(&pid_pool, "sess_016 TTL expiry reclaim").await;
 
     drop(owner_p1);

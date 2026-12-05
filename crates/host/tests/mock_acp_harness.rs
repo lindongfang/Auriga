@@ -1950,6 +1950,9 @@ fn emit_trailing_self_b_after_a(active_session: &str, stdout: &mut impl Write) {
                 }
             }),
         );
+        if let Some(marker_path) = env::var_os("AURIGA_MOCK_TRAIL_MARKER_PATH") {
+            let _ = std::fs::write(marker_path, b"sent\n");
+        }
     }
 }
 
