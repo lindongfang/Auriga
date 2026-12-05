@@ -391,13 +391,18 @@ impl NativeThreadRoute {
     }
 
     fn observe_notification(&self, notif: &CodexServerNotification) {
-        if let CodexServerNotification::ItemStarted { item, .. }
-        | CodexServerNotification::ItemCompleted { item, .. } = notif
+        if let CodexServerNotification::ItemStarted {
+            thread_id, item, ..
+        }
+        | CodexServerNotification::ItemCompleted {
+            thread_id, item, ..
+        } = notif
             && let CodexThreadItem::CollabAgentToolCall {
                 sender_thread_id,
                 receiver_thread_ids,
                 ..
             } = item
+            && thread_id == sender_thread_id
         {
             for child in receiver_thread_ids {
                 let _ = self.register_subagent_if_valid(sender_thread_id, child);
@@ -1324,6 +1329,7 @@ impl CodexSessionPump {
     ) -> Result<(), PumpFailure> {
         loop {
             tokio::select! {
+                biased;
                 () = stop.cancelled() => return Ok(()),
                 notif = self.notif_rx.recv() => {
                     let Some(notif) = notif else {
@@ -1996,16 +2002,20 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let temp_dir = Arc::clone(&self.temp_dir);
         let prompts = self.prompts.clone();
         Box::pin(async move {
-            let inputs = build_codex_turn_inputs_with_attachments(
-                &raw_thread_id,
-                root_session_id.as_deref(),
-                &text,
-                &attachment_blob_ids,
-                blobs_dir.as_deref(),
-                attachment_guard.as_deref(),
-                &temp_dir,
-                attachment_budget,
-            )?;
+            let inputs = tokio::task::spawn_blocking(move || {
+                build_codex_turn_inputs_with_attachments(
+                    &raw_thread_id,
+                    root_session_id.as_deref(),
+                    &text,
+                    &attachment_blob_ids,
+                    blobs_dir.as_deref(),
+                    attachment_guard.as_deref(),
+                    &temp_dir,
+                    attachment_budget,
+                )
+            })
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
             let (ack_tx, ack_rx) = oneshot::channel();
             prompts
                 .send(QueuedTurnRequest {
@@ -2147,5 +2157,49 @@ const fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
         | DriverError::Timeout { .. }
         | DriverError::JsonRpcError { .. }
         | DriverError::ShutdownFailed { .. } => ContractErrorCategory::InternalUnavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auriga_harness_driver::CollabAgentToolCallStatus;
+
+    #[test]
+    fn observe_notification_rejects_mismatched_outer_thread_source() {
+        let route = NativeThreadRoute::new("root-1".to_owned());
+        let spoofed = CodexServerNotification::ItemStarted {
+            thread_id: "external-rogue-thread".to_owned(),
+            turn_id: "t-1".to_owned(),
+            item: CodexThreadItem::CollabAgentToolCall {
+                id: "collab-spoof".to_owned(),
+                tool: auriga_harness_driver::CollabAgentTool::SpawnAgent,
+                status: CollabAgentToolCallStatus::InProgress,
+                sender_thread_id: "root-1".to_owned(),
+                receiver_thread_ids: vec!["rogue-child".to_owned()],
+                prompt: None,
+                agents_states: BTreeMap::new(),
+            },
+        };
+        route.observe_notification(&spoofed);
+        assert!(!route.owns_subagent("rogue-child"));
+        assert!(!route.owns_thread(Some("rogue-child")));
+
+        let legitimate = CodexServerNotification::ItemStarted {
+            thread_id: "root-1".to_owned(),
+            turn_id: "t-1".to_owned(),
+            item: CodexThreadItem::CollabAgentToolCall {
+                id: "collab-real".to_owned(),
+                tool: auriga_harness_driver::CollabAgentTool::SpawnAgent,
+                status: CollabAgentToolCallStatus::InProgress,
+                sender_thread_id: "root-1".to_owned(),
+                receiver_thread_ids: vec!["real-child".to_owned()],
+                prompt: None,
+                agents_states: BTreeMap::new(),
+            },
+        };
+        route.observe_notification(&legitimate);
+        assert!(route.owns_subagent("real-child"));
+        assert!(route.owns_thread(Some("real-child")));
     }
 }

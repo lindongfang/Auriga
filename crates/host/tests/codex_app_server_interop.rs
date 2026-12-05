@@ -444,13 +444,86 @@ async fn verify_acp032_read_pool_sync_preview_and_delete() {
         .count();
     assert_eq!(init_count, 1, "只读池应复用同一条热连接：{recorded}");
 
-    verify_acp032_delete_fallback_matrix(&adapter, &spec, &wire_log).await;
+    verify_acp032_direct_delete_and_resume(&adapter, &spec, &tmp).await;
+    verify_acp032_delete_fallback_matrix(&adapter, &spec, &wire_log, &tmp).await;
+}
+
+async fn verify_acp032_direct_delete_and_resume(
+    adapter: &HostHarnessAdapter,
+    spec: &HarnessLaunchSpec,
+    tmp: &TempTestDir,
+) {
+    // 0) 验证原生 thread/delete 直接成功（零 thread/archive 调用）及 thread/resume 恢复会话可用性。
+    let wire_del_ok = tmp.sub("del-ok-wire.jsonl");
+    adapter.set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                ("AURIGA_MOCK_DELETE_MODE".to_owned(), "delete".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    wire_del_ok.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    assert!(
+        adapter
+            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+            .await
+            .expect("thread/delete direct success")
+    );
+    let del_ok_log = std::fs::read_to_string(&wire_del_ok).expect("del ok wire log");
+    assert!(del_ok_log.contains("\"thread/delete\""));
+    assert!(!del_ok_log.contains("\"thread/archive\""));
+
+    let mut resumed = adapter
+        .resume_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+        .await
+        .expect("resume native codex thread");
+    assert_eq!(
+        resumed.native_session_id.as_deref(),
+        Some("codex-thread:ext-thr-1")
+    );
+    resumed
+        .handle
+        .prompt("after-resume", &[])
+        .await
+        .expect("prompt on resumed session");
+    let mut saw_resume_end = false;
+    let resume_deadline = Instant::now() + WAIT;
+    while Instant::now() < resume_deadline {
+        let Some(ev) = tokio::time::timeout(Duration::from_secs(2), resumed.events.recv())
+            .await
+            .ok()
+            .flatten()
+        else {
+            break;
+        };
+        if matches!(
+            ev,
+            auriga_control_plane::ports::harness::HarnessStreamEvent::TurnFinished { .. }
+        ) {
+            saw_resume_end = true;
+            break;
+        }
+    }
+    assert!(saw_resume_end, "resumed native thread should complete turn");
+    resumed
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown resumed handle");
 }
 
 async fn verify_acp032_delete_fallback_matrix(
     adapter: &HostHarnessAdapter,
     spec: &HarnessLaunchSpec,
     wire_log: &Path,
+    tmp: &TempTestDir,
 ) {
     // 切为 delete_mode=archive_only 并更新命令世代以触发驱逐重建。
     adapter.set_native_command(
@@ -500,6 +573,7 @@ async fn verify_acp032_delete_fallback_matrix(
             .err(),
         Some(ContractErrorCategory::CapabilityUnsupported)
     );
+    let wire_del_err = tmp.sub("del-err-wire.jsonl");
     adapter.set_native_command(
         "codex",
         HarnessCommandSpec {
@@ -508,6 +582,10 @@ async fn verify_acp032_delete_fallback_matrix(
             env_overrides: BTreeMap::from([
                 ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
                 ("AURIGA_MOCK_DELETE_MODE".to_owned(), "error".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    wire_del_err.to_string_lossy().into_owned(),
+                ),
             ]),
         },
     );
@@ -517,6 +595,12 @@ async fn verify_acp032_delete_fallback_matrix(
             .await
             .err(),
         Some(ContractErrorCategory::InternalUnavailable)
+    );
+    let del_err_log = std::fs::read_to_string(&wire_del_err).expect("del err wire log");
+    assert!(del_err_log.contains("\"thread/delete\""));
+    assert!(
+        !del_err_log.contains("\"thread/archive\""),
+        "非 -32601 权限错误绝不允许降级调用 thread/archive：{del_err_log}"
     );
     adapter.shutdown().await;
 
@@ -699,7 +783,23 @@ async fn verify_acp033_grace_kill() {
         }))
         .await
         .expect("prompt hang");
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    let wait_pid_deadline = Instant::now() + Duration::from_secs(2);
+    let gc_pid = loop {
+        if let Ok(raw) = std::fs::read_to_string(&gc_pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < wait_pid_deadline,
+            "发起软取消前必须先确认孙进程已启动并落盘 PID"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        host_kill.process_registry().is_pid_managed(gc_pid),
+        "强杀前孙进程 {gc_pid} 必须处于受管进程树中"
+    );
     client_kill
         .send_command(CommandPayload::SessionCancel(SessionCancelParams {
             session_id: sid_kill.clone(),
@@ -709,13 +809,9 @@ async fn verify_acp033_grace_kill() {
     let (_, _, kill_term) = collect_until_turn_end(&mut client_kill, &sid_kill, WAIT).await;
     assert!(kill_term.delta.item_key.ends_with(":error"));
     tokio::time::sleep(Duration::from_millis(150)).await;
-    if let Ok(raw) = std::fs::read_to_string(&gc_pid_file)
-        && let Ok(pid) = raw.trim().parse::<u32>()
-    {
-        assert!(!host_kill.process_registry().is_pid_managed(pid));
-        let live = live_os_process_ids().expect("pids");
-        assert!(!live.contains(&pid), "超时强杀后孙进程 {pid} 仍存活");
-    }
+    assert!(!host_kill.process_registry().is_pid_managed(gc_pid));
+    let live = live_os_process_ids().expect("pids");
+    assert!(!live.contains(&gc_pid), "超时强杀后孙进程 {gc_pid} 仍存活");
     host_kill.shutdown().await;
 
     // 3) 未绑定外部噪声绝不重置看门狗。
@@ -1025,8 +1121,8 @@ async fn acp_034_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     let wire_text = std::fs::read_to_string(&wire_log).expect("read wire");
     let turn_start_line = wire_text
         .lines()
-        .find(|l| l.contains("\"method\":\"turn/start\""))
-        .expect("turn/start line");
+        .rfind(|l| l.contains("\"method\":\"turn/start\"") && l.contains("deliver attachments"))
+        .expect("deliver attachments turn/start line");
     let parsed: Value = serde_json::from_str(turn_start_line).expect("parse turn/start");
     let inputs = parsed["params"]["input"].as_array().expect("input array");
     assert_eq!(inputs[0]["type"], "text");
@@ -1063,6 +1159,106 @@ async fn acp_034_codex_attachments_inline_temp_local_image_and_guards_e2e() {
             "SECRET_SVG_34",
         ],
     );
+    verify_acp034_drop_cleans_readonly_temp_dir().await;
+}
+
+async fn verify_acp034_drop_cleans_readonly_temp_dir() {
+    let tmp = TempTestDir::new("codex-034-drop");
+    let wire_drop = tmp.sub("drop-wire.jsonl");
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_drop.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(200),
+    );
+    let host = HeadlessHost::start(cfg).expect("start drop host");
+    let grant = admit_owner_grant(&host);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+
+    let mut big_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+    big_png.resize(2 * 1024 * 1024 + 64, 0x43);
+    let drop_blob_id = "00d0000000000034".to_owned();
+    host.stage_ephemeral_blob_for_grant(
+        &grant,
+        drop_blob_id.clone(),
+        "image/png".to_owned(),
+        big_png,
+        i64::MAX / 2,
+    )
+    .await
+    .expect("stage drop blob");
+    host.transcript_store()
+        .expect("store")
+        .claim_for_session(
+            std::slice::from_ref(&drop_blob_id),
+            &sid,
+            grant.client_id(),
+            1000,
+        )
+        .expect("claim drop blob");
+
+    let mut opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: Some(sid),
+        })
+        .await
+        .expect("start direct session for drop test");
+    opened
+        .handle
+        .prompt("drop-temp-check", &[drop_blob_id])
+        .await
+        .expect("submit drop temp check");
+    let ev_deadline = Instant::now() + WAIT;
+    while Instant::now() < ev_deadline {
+        if let Some(auriga_control_plane::ports::harness::HarnessStreamEvent::TurnFinished {
+            ..
+        }) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+            .await
+            .ok()
+            .flatten()
+        {
+            break;
+        }
+    }
+
+    let wire_text = std::fs::read_to_string(&wire_drop).expect("read drop wire");
+    let line = wire_text
+        .lines()
+        .find(|l| l.contains("\"method\":\"turn/start\""))
+        .expect("drop turn/start line");
+    let parsed: Value = serde_json::from_str(line).expect("parse drop turn/start");
+    let local_img = PathBuf::from(
+        parsed["params"]["input"][1]["path"]
+            .as_str()
+            .expect("drop localImage path"),
+    );
+    let drop_temp_dir = local_img.parent().expect("drop temp dir").to_path_buf();
+    assert!(local_img.is_file());
+
+    // 不显式调用 shutdown()，直接 Drop 会话句柄触发停机回收与受控只读临时目录清理。
+    drop(opened);
+    let clean_deadline = Instant::now() + Duration::from_secs(3);
+    while drop_temp_dir.exists() && Instant::now() < clean_deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !drop_temp_dir.exists(),
+        "直接 Drop 会话句柄后受控只读临时目录 {} 必须被自动清理",
+        drop_temp_dir.display()
+    );
+    host.shutdown().await;
 }
 
 async fn stage_and_verify_acp034_guards(
@@ -1160,6 +1356,11 @@ async fn stage_and_verify_acp034_guards(
             "direct bad={bad}"
         );
     }
+    opened_direct
+        .handle
+        .prompt("healthy-after-bad-direct", &[])
+        .await
+        .expect("拦截非法附件后同会话仍应保持健康可继续交互");
     opened_direct
         .handle
         .shutdown()
