@@ -1,0 +1,1995 @@
+//! `codex app-server`（`stdio` v2 Thread/Turn 协议）省略 `"jsonrpc"` 头的 JSONL 编解码与防御性载荷模型。
+//!
+//! 为防止 `serde` `#[serde(flatten)]` 内部缓冲破坏 `Box<RawValue>` 的原始字面量解析
+//! （并避免普通 `serde_json::Value` 将超 `2^53` 大整数舍入为浮点），本模块带未知扩展字段的
+//! 结构体全部采用显式 `Visitor::visit_map` 与 `SerializeMap` 实现，并在联合枚举上提供
+//! 未知变体兜底以容忍用户独立升级本机 `codex` CLI 带来的新增字段或实验通知。
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::{DriverError, DriverErrorHint};
+use crate::transport::framing::MAX_FRAME_BYTES;
+use crate::transport::router::{RpcCorrelationId, WireDialect, WireEnvelopeCodec};
+
+/// Codex App Server 单行 JSONL 报文最大允许字节数（`4 MiB`，与 L1 硬上限对齐）。
+pub const MAX_CODEX_LINE_BYTES: usize = MAX_FRAME_BYTES;
+/// JSON-RPC 标准方法不存在错误码。
+pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+/// 发送给 `codex app-server` 的客户端标识名。
+pub const CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME: &str = "auriga";
+
+/// 克隆包含 `Box<RawValue>` 的扩展字段映射。
+#[must_use]
+pub fn clone_extra_map(src: &BTreeMap<String, Box<RawValue>>) -> BTreeMap<String, Box<RawValue>> {
+    src.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+trait CodexJsonFieldEq {
+    fn field_eq(&self, other: &Self) -> bool;
+}
+
+impl CodexJsonFieldEq for bool {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for i64 {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for String {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexClientInfo {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexInitializeCapabilities {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexThread {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexTurn {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexTurnStatus {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexTurnError {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexThreadItem {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for Box<RawValue> {
+    fn field_eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl<T: CodexJsonFieldEq> CodexJsonFieldEq for Option<T> {
+    fn field_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Some(a), Some(b)) => a.field_eq(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl<T: CodexJsonFieldEq> CodexJsonFieldEq for Vec<T> {
+    fn field_eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().zip(other.iter()).all(|(a, b)| a.field_eq(b))
+    }
+}
+
+impl CodexJsonFieldEq for BTreeMap<String, Box<RawValue>> {
+    fn field_eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .zip(other.iter())
+                .all(|((lk, lv), (rk, rv))| lk == rk && lv.get() == rv.get())
+    }
+}
+
+/// 为 Codex 结构体实现显式 `Visitor::visit_map` + `SerializeMap` 无损 JSON 编解码（严禁 `#[serde(flatten)]`）。
+macro_rules! impl_codex_extensible_struct {
+    (
+        $(#[$struct_meta:meta])*
+        pub struct $name:ident {
+            required {
+                $(
+                    $(#[$req_meta:meta])*
+                    $req_field:ident : $req_ty:ty = $req_wire:literal ;
+                )*
+            }
+            optional {
+                $(
+                    $(#[$opt_meta:meta])*
+                    $opt_field:ident : Option<$opt_ty:ty> = $opt_wire:literal ;
+                )*
+            }
+        }
+    ) => {
+        $(#[$struct_meta])*
+        pub struct $name {
+            $(
+                $(#[$req_meta])*
+                pub $req_field: $req_ty,
+            )*
+            $(
+                $(#[$opt_meta])*
+                pub $opt_field: Option<$opt_ty>,
+            )*
+            /// 未知扩展字段原样透传映射（保留原始 JSON 字面量与超 53 位大整数词法）。
+            pub extra: BTreeMap<String, Box<RawValue>>,
+        }
+
+        impl Clone for $name {
+            fn clone(&self) -> Self {
+                Self {
+                    $($req_field: self.$req_field.clone(),)*
+                    $($opt_field: self.$opt_field.clone(),)*
+                    extra: clone_extra_map(&self.extra),
+                }
+            }
+        }
+
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                true
+                    $(&& CodexJsonFieldEq::field_eq(&self.$req_field, &other.$req_field))*
+                    $(&& CodexJsonFieldEq::field_eq(&self.$opt_field, &other.$opt_field))*
+                    && CodexJsonFieldEq::field_eq(&self.extra, &other.extra)
+            }
+        }
+
+        impl Eq for $name {}
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut map = serializer.serialize_map(None)?;
+                $(
+                    map.serialize_entry($req_wire, &self.$req_field)?;
+                )*
+                $(
+                    if let Some(val) = &self.$opt_field {
+                        map.serialize_entry($opt_wire, val)?;
+                    }
+                )*
+                for (k, v) in &self.extra {
+                    map.serialize_entry(k, v)?;
+                }
+                map.end()
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct StructVisitor;
+
+                impl<'de> Visitor<'de> for StructVisitor {
+                    type Value = $name;
+
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str(concat!("JSON object for ", stringify!($name)))
+                    }
+
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                        $(let mut $req_field: Option<$req_ty> = None;)*
+                        $(let mut $opt_field: Option<$opt_ty> = None;)*
+                        let mut extra = BTreeMap::new();
+
+                        while let Some(key) = map.next_key::<String>()? {
+                            match key.as_str() {
+                                $(
+                                    $req_wire => {
+                                        $req_field = Some(map.next_value()?);
+                                    }
+                                )*
+                                $(
+                                    $opt_wire => {
+                                        $opt_field = map.next_value()?;
+                                    }
+                                )*
+                                _ => {
+                                    let raw: Box<RawValue> = map.next_value()?;
+                                    extra.insert(key, raw);
+                                }
+                            }
+                        }
+
+                        Ok($name {
+                            $(
+                                $req_field: $req_field.ok_or_else(|| de::Error::missing_field($req_wire))?,
+                            )*
+                            $($opt_field,)*
+                            extra,
+                        })
+                    }
+                }
+
+                deserializer.deserialize_map(StructVisitor)
+            }
+        }
+    };
+}
+
+/// JSON-RPC 请求标识（兼容整数与字符串）。
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CodexRequestId {
+    /// 非负整数标识。
+    Number(u64),
+    /// 负整数标识。
+    NegativeNumber(i64),
+    /// 字符串标识。
+    String(String),
+}
+
+impl From<&CodexRequestId> for RpcCorrelationId {
+    fn from(id: &CodexRequestId) -> Self {
+        match id {
+            CodexRequestId::Number(v) => Self::U64(*v),
+            CodexRequestId::NegativeNumber(v) => Self::I64(*v),
+            CodexRequestId::String(s) => Self::Str(Box::from(s.as_str())),
+        }
+    }
+}
+
+/// 客户端标识元数据（`initialize.params.clientInfo`）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexClientInfo {
+    /// 客户端名称。
+    pub name: String,
+    /// 可选展示标题。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 客户端版本。
+    pub version: String,
+}
+
+/// 客户端初始化能力声明（`initialize.params.capabilities`）。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexInitializeCapabilities {
+    /// 是否开启实验 API。
+    pub experimental_api: bool,
+    /// 可选屏蔽的通知方法集合。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opt_out_notification_methods: Option<Vec<String>>,
+}
+
+impl_codex_extensible_struct! {
+    /// `initialize` 请求参数。
+    #[derive(Debug)]
+    pub struct CodexInitializeParams {
+        required {
+            client_info: CodexClientInfo = "clientInfo";
+        }
+        optional {
+            capabilities: Option<CodexInitializeCapabilities> = "capabilities";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `initialize` 成功响应（全部字段设为可选并保留 `extra`，兼容简化 Mock 与未来版本）。
+    #[derive(Debug, Default)]
+    pub struct CodexInitializeResult {
+        required {}
+        optional {
+            user_agent: Option<String> = "userAgent";
+            codex_home: Option<String> = "codexHome";
+            platform_family: Option<String> = "platformFamily";
+            platform_os: Option<String> = "platformOs";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/start` 请求参数。
+    #[derive(Debug, Default)]
+    pub struct ThreadStartParams {
+        required {}
+        optional {
+            cwd: Option<String> = "cwd";
+            approval_policy: Option<String> = "approvalPolicy";
+            sandbox: Option<String> = "sandbox";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/start` 成功响应。
+    #[derive(Debug)]
+    pub struct ThreadStartResult {
+        required {
+            thread: CodexThread = "thread";
+        }
+        optional {
+            model: Option<String> = "model";
+            model_provider: Option<String> = "modelProvider";
+            cwd: Option<String> = "cwd";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/resume` 请求参数。
+    #[derive(Debug)]
+    pub struct ThreadResumeParams {
+        required {
+            thread_id: String = "threadId";
+        }
+        optional {
+            cwd: Option<String> = "cwd";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/resume` 成功响应。
+    #[derive(Debug)]
+    pub struct ThreadResumeResult {
+        required {
+            thread: CodexThread = "thread";
+        }
+        optional {
+            model: Option<String> = "model";
+            model_provider: Option<String> = "modelProvider";
+            cwd: Option<String> = "cwd";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/list` 请求参数。
+    #[derive(Debug, Default)]
+    pub struct ThreadListParams {
+        required {}
+        optional {
+            cwd: Option<String> = "cwd";
+            cursor: Option<String> = "cursor";
+            archived: Option<bool> = "archived";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/list` 成功响应。
+    #[derive(Debug)]
+    pub struct ThreadListResult {
+        required {
+            data: Vec<CodexThread> = "data";
+        }
+        optional {
+            next_cursor: Option<String> = "nextCursor";
+            backwards_cursor: Option<String> = "backwardsCursor";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/read` 请求参数。
+    #[derive(Debug)]
+    pub struct ThreadReadParams {
+        required {
+            thread_id: String = "threadId";
+        }
+        optional {
+            include_turns: Option<bool> = "includeTurns";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/read` 成功响应。
+    #[derive(Debug)]
+    pub struct ThreadReadResult {
+        required {
+            thread: CodexThread = "thread";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/archive` 请求参数。
+    #[derive(Debug)]
+    pub struct ThreadArchiveParams {
+        required {
+            thread_id: String = "threadId";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/delete` 请求参数。
+    #[derive(Debug)]
+    pub struct ThreadDeleteParams {
+        required {
+            thread_id: String = "threadId";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `turn/start` 请求参数。
+    #[derive(Debug)]
+    pub struct TurnStartParams {
+        required {
+            thread_id: String = "threadId";
+            input: Vec<Box<RawValue>> = "input";
+        }
+        optional {
+            cwd: Option<String> = "cwd";
+            effort: Option<String> = "effort";
+            model: Option<String> = "model";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `turn/start` 成功响应。
+    #[derive(Debug)]
+    pub struct TurnStartResult {
+        required {
+            turn: CodexTurn = "turn";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `turn/interrupt` 请求参数。
+    #[derive(Debug)]
+    pub struct TurnInterruptParams {
+        required {
+            thread_id: String = "threadId";
+            turn_id: String = "turnId";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// Codex `Thread` 结构（`updatedAt` 为 Unix 秒整数）。
+    #[derive(Debug)]
+    pub struct CodexThread {
+        required {
+            id: String = "id";
+        }
+        optional {
+            cwd: Option<String> = "cwd";
+            name: Option<String> = "name";
+            preview: Option<String> = "preview";
+            updated_at: Option<i64> = "updatedAt";
+            created_at: Option<i64> = "createdAt";
+            parent_thread_id: Option<String> = "parentThreadId";
+            turns: Option<Vec<CodexTurn>> = "turns";
+        }
+    }
+}
+
+/// Codex 回合状态枚举（带未知变体兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CodexTurnStatus {
+    /// 正常完成。
+    Completed,
+    /// 已中断（如 `turn/interrupt` 或审批 `cancel`）。
+    Interrupted,
+    /// 回合失败。
+    Failed,
+    /// 执行中。
+    InProgress,
+    /// 未来新增未知回合状态。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl_codex_extensible_struct! {
+    /// Codex 回合失败错误对象。
+    #[derive(Debug, Default)]
+    pub struct CodexTurnError {
+        required {}
+        optional {
+            message: Option<String> = "message";
+            additional_details: Option<String> = "additionalDetails";
+            codex_error_info: Option<Box<RawValue>> = "codexErrorInfo";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// Codex `Turn` 结构。
+    #[derive(Debug)]
+    pub struct CodexTurn {
+        required {
+            id: String = "id";
+            status: CodexTurnStatus = "status";
+        }
+        optional {
+            items: Option<Vec<CodexThreadItem>> = "items";
+            error: Option<CodexTurnError> = "error";
+            started_at: Option<i64> = "startedAt";
+            completed_at: Option<i64> = "completedAt";
+        }
+    }
+}
+
+/// `fileChange` 条目中的单文件变更描述。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexFileUpdateChange {
+    /// 变更文件路径（仅在内部投影使用，严禁写入脱敏日志或公开错误）。
+    #[serde(default)]
+    pub path: String,
+    /// 补丁或变更摘要（可选）。
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
+/// `collabAgentToolCall` 动作枚举（带未知变体兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CollabAgentTool {
+    /// 派生新子智能体。
+    SpawnAgent,
+    /// 向子智能体追加输入。
+    SendInput,
+    /// 恢复子智能体。
+    ResumeAgent,
+    /// 等待子智能体。
+    Wait,
+    /// 关闭子智能体。
+    CloseAgent,
+    /// 发送消息。
+    SendMessage,
+    /// 后续任务。
+    FollowupTask,
+    /// 中断子智能体。
+    InterruptAgent,
+    /// 列举子智能体。
+    ListAgents,
+    /// 未来未知协同动作。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// `collabAgentToolCall` 调用状态（带未知变体兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CollabAgentToolCallStatus {
+    /// 进行中。
+    InProgress,
+    /// 已完成。
+    Completed,
+    /// 失败。
+    Failed,
+    /// 未来未知状态。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 目标子智能体实时状态枚举（带未知变体兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CollabAgentStatus {
+    /// 初始化中。
+    PendingInit,
+    /// 运行中。
+    Running,
+    /// 已中断。
+    Interrupted,
+    /// 已完成。
+    Completed,
+    /// 异常出错。
+    Errored,
+    /// 已关闭。
+    Shutdown,
+    /// 未找到。
+    NotFound,
+    /// 未来未知状态。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 目标子智能体状态记录。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollabAgentState {
+    /// 当前状态。
+    #[serde(default)]
+    pub status: CollabAgentStatus,
+    /// 可选状态消息。
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// 防御性 `ThreadItem` 联合枚举（通过先提取 `"type"` 标签再容错解析，确保未知条目类型永不断连）。
+#[derive(Clone, Debug)]
+pub enum CodexThreadItem {
+    /// 用户消息条目。
+    UserMessage {
+        /// 条目 ID。
+        id: String,
+        /// 原始输入块。
+        content: Vec<Box<RawValue>>,
+    },
+    /// 助手消息正文条目。
+    AgentMessage {
+        /// 条目 ID。
+        id: String,
+        /// 正文文本。
+        text: String,
+    },
+    /// 计划条目。
+    Plan {
+        /// 条目 ID。
+        id: String,
+        /// 计划文本。
+        text: String,
+    },
+    /// 推理思考条目。
+    Reasoning {
+        /// 条目 ID。
+        id: String,
+        /// 推理摘要片段。
+        summary: Vec<String>,
+        /// 推理原文片段。
+        content: Vec<String>,
+    },
+    /// 命令执行条目。
+    CommandExecution {
+        /// 条目 ID。
+        id: String,
+        /// 脱敏摘要标签源（不原样写入公开日志）。
+        command: Option<String>,
+        /// 执行状态。
+        status: Option<String>,
+        /// 聚合输出。
+        aggregated_output: Option<String>,
+        /// 退出码。
+        exit_code: Option<i64>,
+    },
+    /// 文件变更条目。
+    FileChange {
+        /// 条目 ID。
+        id: String,
+        /// 执行状态。
+        status: Option<String>,
+        /// 变更清单。
+        changes: Vec<CodexFileUpdateChange>,
+    },
+    /// MCP 工具调用条目。
+    McpToolCall {
+        /// 条目 ID。
+        id: String,
+        /// MCP 服务名。
+        server: Option<String>,
+        /// 工具名。
+        tool: Option<String>,
+        /// 执行状态。
+        status: Option<String>,
+    },
+    /// 动态工具调用条目。
+    DynamicToolCall {
+        /// 条目 ID。
+        id: String,
+        /// 工具名。
+        tool: Option<String>,
+        /// 执行状态。
+        status: Option<String>,
+    },
+    /// 网络检索条目。
+    WebSearch {
+        /// 条目 ID。
+        id: String,
+        /// 检索语句。
+        query: Option<String>,
+    },
+    /// 原生多智能体协同委派条目。
+    CollabAgentToolCall {
+        /// 条目 ID。
+        id: String,
+        /// 协同动作。
+        tool: CollabAgentTool,
+        /// 动作状态。
+        status: CollabAgentToolCallStatus,
+        /// 发起委派的父线程 ID。
+        sender_thread_id: String,
+        /// 接收委派的子线程 ID 集合。
+        receiver_thread_ids: Vec<String>,
+        /// 可选任务摘要提示词。
+        prompt: Option<String>,
+        /// 各子线程当前状态表。
+        agents_states: BTreeMap<String, CollabAgentState>,
+    },
+    /// 未来新增未知 `ThreadItem` 变体安全兜底。
+    Unknown {
+        /// 可选条目 ID。
+        id: Option<String>,
+        /// 原始类型标签。
+        item_type: String,
+    },
+}
+
+impl CodexThreadItem {
+    /// 提取条目唯一 ID（未知变体若携带 `id` 亦保留）。
+    #[must_use]
+    pub fn item_id(&self) -> Option<&str> {
+        match self {
+            Self::UserMessage { id, .. }
+            | Self::AgentMessage { id, .. }
+            | Self::Plan { id, .. }
+            | Self::Reasoning { id, .. }
+            | Self::CommandExecution { id, .. }
+            | Self::FileChange { id, .. }
+            | Self::McpToolCall { id, .. }
+            | Self::DynamicToolCall { id, .. }
+            | Self::WebSearch { id, .. }
+            | Self::CollabAgentToolCall { id, .. } => Some(id.as_str()),
+            Self::Unknown { id, .. } => id.as_deref(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawItemTypeProbe {
+    #[serde(rename = "type")]
+    item_type: String,
+    #[serde(default)]
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserMessageWire {
+    id: String,
+    #[serde(default)]
+    content: Vec<Box<RawValue>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentMessageWire {
+    id: String,
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReasoningWire {
+    id: String,
+    #[serde(default)]
+    summary: Vec<String>,
+    #[serde(default)]
+    content: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandExecutionWire {
+    id: String,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    aggregated_output: Option<String>,
+    #[serde(default)]
+    exit_code: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileChangeWire {
+    id: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    changes: Vec<CodexFileUpdateChange>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpToolCallWire {
+    id: String,
+    #[serde(default)]
+    server: Option<String>,
+    #[serde(default)]
+    tool: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DynamicToolCallWire {
+    id: String,
+    #[serde(default)]
+    tool: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WebSearchWire {
+    id: String,
+    #[serde(default)]
+    query: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CollabAgentToolCallWire {
+    id: String,
+    #[serde(default)]
+    tool: CollabAgentTool,
+    #[serde(default)]
+    status: CollabAgentToolCallStatus,
+    sender_thread_id: String,
+    #[serde(default)]
+    receiver_thread_ids: Vec<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    agents_states: BTreeMap<String, CollabAgentState>,
+}
+
+impl<'de> Deserialize<'de> for CodexThreadItem {
+    #[allow(clippy::too_many_lines)]
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        let probe: RawItemTypeProbe = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+        match probe.item_type.as_str() {
+            "userMessage" => {
+                let w: UserMessageWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::UserMessage {
+                    id: w.id,
+                    content: w.content,
+                })
+            }
+            "agentMessage" => {
+                let w: AgentMessageWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::AgentMessage {
+                    id: w.id,
+                    text: w.text,
+                })
+            }
+            "plan" => {
+                let w: AgentMessageWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::Plan {
+                    id: w.id,
+                    text: w.text,
+                })
+            }
+            "reasoning" => {
+                let w: ReasoningWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::Reasoning {
+                    id: w.id,
+                    summary: w.summary,
+                    content: w.content,
+                })
+            }
+            "commandExecution" => {
+                let w: CommandExecutionWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::CommandExecution {
+                    id: w.id,
+                    command: w.command,
+                    status: w.status,
+                    aggregated_output: w.aggregated_output,
+                    exit_code: w.exit_code,
+                })
+            }
+            "fileChange" => {
+                let w: FileChangeWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::FileChange {
+                    id: w.id,
+                    status: w.status,
+                    changes: w.changes,
+                })
+            }
+            "mcpToolCall" => {
+                let w: McpToolCallWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::McpToolCall {
+                    id: w.id,
+                    server: w.server,
+                    tool: w.tool,
+                    status: w.status,
+                })
+            }
+            "dynamicToolCall" => {
+                let w: DynamicToolCallWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::DynamicToolCall {
+                    id: w.id,
+                    tool: w.tool,
+                    status: w.status,
+                })
+            }
+            "webSearch" => {
+                let w: WebSearchWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::WebSearch {
+                    id: w.id,
+                    query: w.query,
+                })
+            }
+            "collabAgentToolCall" => {
+                let w: CollabAgentToolCallWire =
+                    serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
+                Ok(Self::CollabAgentToolCall {
+                    id: w.id,
+                    tool: w.tool,
+                    status: w.status,
+                    sender_thread_id: w.sender_thread_id,
+                    receiver_thread_ids: w.receiver_thread_ids,
+                    prompt: w.prompt,
+                    agents_states: w.agents_states,
+                })
+            }
+            _ => Ok(Self::Unknown {
+                id: probe.id,
+                item_type: probe.item_type,
+            }),
+        }
+    }
+}
+
+impl PartialEq for CodexThreadItem {
+    #[allow(clippy::too_many_lines)]
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::UserMessage {
+                    id: li,
+                    content: lc,
+                },
+                Self::UserMessage {
+                    id: ri,
+                    content: rc,
+                },
+            ) => li == ri && CodexJsonFieldEq::field_eq(lc, rc),
+            (Self::AgentMessage { id: li, text: lt }, Self::AgentMessage { id: ri, text: rt })
+            | (Self::Plan { id: li, text: lt }, Self::Plan { id: ri, text: rt }) => {
+                li == ri && lt == rt
+            }
+            (
+                Self::Reasoning {
+                    id: li,
+                    summary: ls,
+                    content: lc,
+                },
+                Self::Reasoning {
+                    id: ri,
+                    summary: rs,
+                    content: rc,
+                },
+            ) => li == ri && ls == rs && lc == rc,
+            (
+                Self::CommandExecution {
+                    id: li,
+                    command: lcmd,
+                    status: lst,
+                    aggregated_output: lout,
+                    exit_code: le,
+                },
+                Self::CommandExecution {
+                    id: ri,
+                    command: rcmd,
+                    status: rst,
+                    aggregated_output: rout,
+                    exit_code: re,
+                },
+            ) => li == ri && lcmd == rcmd && lst == rst && lout == rout && le == re,
+            (
+                Self::FileChange {
+                    id: li,
+                    status: lst,
+                    changes: lc,
+                },
+                Self::FileChange {
+                    id: ri,
+                    status: rst,
+                    changes: rc,
+                },
+            ) => li == ri && lst == rst && lc == rc,
+            (
+                Self::McpToolCall {
+                    id: li,
+                    server: ls,
+                    tool: lt,
+                    status: lst,
+                },
+                Self::McpToolCall {
+                    id: ri,
+                    server: rs,
+                    tool: rt,
+                    status: rst,
+                },
+            ) => li == ri && ls == rs && lt == rt && lst == rst,
+            (
+                Self::DynamicToolCall {
+                    id: li,
+                    tool: lt,
+                    status: lst,
+                },
+                Self::DynamicToolCall {
+                    id: ri,
+                    tool: rt,
+                    status: rst,
+                },
+            ) => li == ri && lt == rt && lst == rst,
+            (Self::WebSearch { id: li, query: lq }, Self::WebSearch { id: ri, query: rq }) => {
+                li == ri && lq == rq
+            }
+            (
+                Self::CollabAgentToolCall {
+                    id: li,
+                    tool: lt,
+                    status: lst,
+                    sender_thread_id: lsend,
+                    receiver_thread_ids: lrecv,
+                    prompt: lp,
+                    agents_states: las,
+                },
+                Self::CollabAgentToolCall {
+                    id: ri,
+                    tool: rt,
+                    status: rst,
+                    sender_thread_id: rsend,
+                    receiver_thread_ids: rrecv,
+                    prompt: rp,
+                    agents_states: ras,
+                },
+            ) => {
+                li == ri
+                    && lt == rt
+                    && lst == rst
+                    && lsend == rsend
+                    && lrecv == rrecv
+                    && lp == rp
+                    && las == ras
+            }
+            (
+                Self::Unknown {
+                    id: li,
+                    item_type: lt,
+                },
+                Self::Unknown {
+                    id: ri,
+                    item_type: rt,
+                },
+            ) => li == ri && lt == rt,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for CodexThreadItem {}
+
+impl Serialize for CodexThreadItem {
+    #[allow(clippy::too_many_lines)]
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::UserMessage { id, content } => {
+                map.serialize_entry("type", "userMessage")?;
+                map.serialize_entry("id", id)?;
+                map.serialize_entry("content", content)?;
+            }
+            Self::AgentMessage { id, text } => {
+                map.serialize_entry("type", "agentMessage")?;
+                map.serialize_entry("id", id)?;
+                map.serialize_entry("text", text)?;
+            }
+            Self::Plan { id, text } => {
+                map.serialize_entry("type", "plan")?;
+                map.serialize_entry("id", id)?;
+                map.serialize_entry("text", text)?;
+            }
+            Self::Reasoning {
+                id,
+                summary,
+                content,
+            } => {
+                map.serialize_entry("type", "reasoning")?;
+                map.serialize_entry("id", id)?;
+                map.serialize_entry("summary", summary)?;
+                map.serialize_entry("content", content)?;
+            }
+            Self::CommandExecution {
+                id,
+                command,
+                status,
+                aggregated_output,
+                exit_code,
+            } => {
+                map.serialize_entry("type", "commandExecution")?;
+                map.serialize_entry("id", id)?;
+                if let Some(v) = command {
+                    map.serialize_entry("command", v)?;
+                }
+                if let Some(v) = status {
+                    map.serialize_entry("status", v)?;
+                }
+                if let Some(v) = aggregated_output {
+                    map.serialize_entry("aggregatedOutput", v)?;
+                }
+                if let Some(v) = exit_code {
+                    map.serialize_entry("exitCode", v)?;
+                }
+            }
+            Self::FileChange {
+                id,
+                status,
+                changes,
+            } => {
+                map.serialize_entry("type", "fileChange")?;
+                map.serialize_entry("id", id)?;
+                if let Some(v) = status {
+                    map.serialize_entry("status", v)?;
+                }
+                map.serialize_entry("changes", changes)?;
+            }
+            Self::McpToolCall {
+                id,
+                server,
+                tool,
+                status,
+            } => {
+                map.serialize_entry("type", "mcpToolCall")?;
+                map.serialize_entry("id", id)?;
+                if let Some(v) = server {
+                    map.serialize_entry("server", v)?;
+                }
+                if let Some(v) = tool {
+                    map.serialize_entry("tool", v)?;
+                }
+                if let Some(v) = status {
+                    map.serialize_entry("status", v)?;
+                }
+            }
+            Self::DynamicToolCall { id, tool, status } => {
+                map.serialize_entry("type", "dynamicToolCall")?;
+                map.serialize_entry("id", id)?;
+                if let Some(v) = tool {
+                    map.serialize_entry("tool", v)?;
+                }
+                if let Some(v) = status {
+                    map.serialize_entry("status", v)?;
+                }
+            }
+            Self::WebSearch { id, query } => {
+                map.serialize_entry("type", "webSearch")?;
+                map.serialize_entry("id", id)?;
+                if let Some(v) = query {
+                    map.serialize_entry("query", v)?;
+                }
+            }
+            Self::CollabAgentToolCall {
+                id,
+                tool,
+                status,
+                sender_thread_id,
+                receiver_thread_ids,
+                prompt,
+                agents_states,
+            } => {
+                map.serialize_entry("type", "collabAgentToolCall")?;
+                map.serialize_entry("id", id)?;
+                map.serialize_entry("tool", tool)?;
+                map.serialize_entry("status", status)?;
+                map.serialize_entry("senderThreadId", sender_thread_id)?;
+                map.serialize_entry("receiverThreadIds", receiver_thread_ids)?;
+                if let Some(v) = prompt {
+                    map.serialize_entry("prompt", v)?;
+                }
+                map.serialize_entry("agentsStates", agents_states)?;
+            }
+            Self::Unknown { id, item_type } => {
+                map.serialize_entry("type", item_type)?;
+                if let Some(v) = id {
+                    map.serialize_entry("id", v)?;
+                }
+            }
+        }
+        map.end()
+    }
+}
+
+/// 反向权限审批类别。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CodexApprovalKind {
+    /// 终端命令执行审批（`item/commandExecution/requestApproval`）。
+    CommandExecution,
+    /// 工作区文件修改审批（`item/fileChange/requestApproval`）。
+    FileChange,
+}
+
+/// Codex 四态标准权限决策（与 `CommandExecutionApprovalDecision` / `FileChangeApprovalDecision` 对齐）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CodexApprovalDecision {
+    /// 单次放行。
+    Accept,
+    /// 本会话内后续免审放行。
+    AcceptForSession,
+    /// 拒绝本次动作并继续回合。
+    Decline,
+    /// 拒绝本次动作并立即中断回合。
+    Cancel,
+}
+
+impl CodexApprovalDecision {
+    /// 返回与标准 JSON 字面量完全一致的字符串标识。
+    #[must_use]
+    pub const fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::AcceptForSession => "acceptForSession",
+            Self::Decline => "decline",
+            Self::Cancel => "cancel",
+        }
+    }
+
+    /// 返回精确的 JSON 字符串字面量。
+    #[must_use]
+    pub const fn as_raw_json_literal(self) -> &'static str {
+        match self {
+            Self::Accept => "\"accept\"",
+            Self::AcceptForSession => "\"acceptForSession\"",
+            Self::Decline => "\"decline\"",
+            Self::Cancel => "\"cancel\"",
+        }
+    }
+
+    /// 从客户端透传的 `option_id_raw_json` 或规范标识安全解析四态决策（未知值按失败关闭降级为 `Cancel`）。
+    #[must_use]
+    pub fn from_raw_json_or_id(raw_json: &str) -> Self {
+        let trimmed = raw_json.trim();
+        let unquoted = trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(trimmed);
+        match unquoted {
+            "accept" => Self::Accept,
+            "acceptForSession" => Self::AcceptForSession,
+            "decline" => Self::Decline,
+            _ => Self::Cancel,
+        }
+    }
+}
+
+/// 反向权限请求元数据（用于读线程同步路由归属判定）。
+#[derive(Clone, Debug)]
+pub struct CodexApprovalMeta {
+    /// 原始 `RequestId` JSON 字面量（整数或字符串）。
+    pub raw_id: Box<RawValue>,
+    /// 归一化关联键。
+    pub correlation_id: RpcCorrelationId,
+    /// 审批类型。
+    pub kind: CodexApprovalKind,
+    /// 归属线程 ID。
+    pub thread_id: String,
+    /// 归属回合 ID。
+    pub turn_id: String,
+    /// 关联条目 ID。
+    pub item_id: String,
+    /// 可选脱敏原因说明。
+    pub reason: Option<String>,
+}
+
+/// 下行服务端发起的反向权限审批请求上下文（含提交回执接收端）。
+#[derive(Debug)]
+pub struct CodexApprovalRequest {
+    /// 请求元数据。
+    pub meta: CodexApprovalMeta,
+    /// 与此反向请求绑定的取消令牌（断连或 `serverRequest/resolved` 时取消）。
+    pub cancellation: CancellationToken,
+    /// 当下行响应真实写入传输队列时收到 `true`，被对端或连接取消时收到 `false`。
+    pub response_committed: oneshot::Receiver<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CommandApprovalParamsWire {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item_id: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FileChangeApprovalParamsWire {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item_id: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// 服务端推送的结构化通知（对未识别方法名提供 `Unknown` 安全兜底）。
+#[derive(Clone, Debug)]
+pub enum CodexServerNotification {
+    /// 回合开始（`turn/started`）。
+    TurnStarted {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合对象。
+        turn: CodexTurn,
+    },
+    /// 回合完成（`turn/completed`）。
+    TurnCompleted {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合对象。
+        turn: CodexTurn,
+    },
+    /// 条目开始（`item/started`）。
+    ItemStarted {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目。
+        item: CodexThreadItem,
+    },
+    /// 条目完成（`item/completed`）。
+    ItemCompleted {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目。
+        item: CodexThreadItem,
+    },
+    /// 助手文本增量（`item/agentMessage/delta`）。
+    AgentMessageDelta {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目 ID。
+        item_id: String,
+        /// 文本增量。
+        delta: String,
+    },
+    /// 计划文本增量（`item/plan/delta`）。
+    PlanDelta {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目 ID。
+        item_id: String,
+        /// 文本增量。
+        delta: String,
+    },
+    /// 推理正文增量（`item/reasoning/textDelta`）。
+    ReasoningTextDelta {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目 ID。
+        item_id: String,
+        /// 文本增量。
+        delta: String,
+    },
+    /// 推理摘要增量（`item/reasoning/summaryTextDelta`）。
+    ReasoningSummaryTextDelta {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目 ID。
+        item_id: String,
+        /// 文本增量。
+        delta: String,
+    },
+    /// 命令输出增量（`item/commandExecution/outputDelta`）。
+    CommandExecutionOutputDelta {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目 ID。
+        item_id: String,
+        /// 增量文本。
+        delta: String,
+    },
+    /// 文件补丁增量（`item/fileChange/outputDelta`）。
+    FileChangeOutputDelta {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目 ID。
+        item_id: String,
+        /// 增量文本。
+        delta: String,
+    },
+    /// 回合聚合 Diff 更新（`turn/diff/updated`）。
+    TurnDiffUpdated {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+    },
+    /// 回合计划更新（`turn/plan/updated`）。
+    TurnPlanUpdated {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+    },
+    /// 线程 Token 遥测更新（`thread/tokenUsage/updated`）。
+    ThreadTokenUsageUpdated {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+    },
+    /// 服务端已撤回/关闭一笔反向请求（`serverRequest/resolved`）。
+    ServerRequestResolved {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 被关闭的原始请求关联键。
+        request_id: RpcCorrelationId,
+    },
+    /// 服务端通知错误（`error`）。
+    Error {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 是否将会自动重试。
+        will_retry: bool,
+        /// 错误负载。
+        error: CodexTurnError,
+    },
+    /// 未来或当前暂不消费的通知方法兜底。
+    Unknown {
+        /// 原始方法名。
+        method: String,
+        /// 若载荷恰好包含 `threadId` 则提取供活跃保活判别。
+        thread_id: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnNotificationWire {
+    thread_id: String,
+    turn: CodexTurn,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemNotificationWire {
+    thread_id: String,
+    turn_id: String,
+    item: CodexThreadItem,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemDeltaWire {
+    thread_id: String,
+    turn_id: String,
+    item_id: String,
+    delta: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadTurnOnlyWire {
+    thread_id: String,
+    turn_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRequestResolvedWire {
+    thread_id: String,
+    request_id: CodexRequestId,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ErrorNotificationWire {
+    thread_id: String,
+    turn_id: String,
+    #[serde(default)]
+    will_retry: bool,
+    error: CodexTurnError,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OptionalThreadIdProbe {
+    #[serde(default)]
+    thread_id: Option<String>,
+}
+
+impl CodexServerNotification {
+    /// 提取该通知归属的 `threadId`（如存在）。
+    #[must_use]
+    pub fn thread_id(&self) -> Option<&str> {
+        match self {
+            Self::TurnStarted { thread_id, .. }
+            | Self::TurnCompleted { thread_id, .. }
+            | Self::ItemStarted { thread_id, .. }
+            | Self::ItemCompleted { thread_id, .. }
+            | Self::AgentMessageDelta { thread_id, .. }
+            | Self::PlanDelta { thread_id, .. }
+            | Self::ReasoningTextDelta { thread_id, .. }
+            | Self::ReasoningSummaryTextDelta { thread_id, .. }
+            | Self::CommandExecutionOutputDelta { thread_id, .. }
+            | Self::FileChangeOutputDelta { thread_id, .. }
+            | Self::TurnDiffUpdated { thread_id, .. }
+            | Self::TurnPlanUpdated { thread_id, .. }
+            | Self::ThreadTokenUsageUpdated { thread_id, .. }
+            | Self::ServerRequestResolved { thread_id, .. }
+            | Self::Error { thread_id, .. } => Some(thread_id.as_str()),
+            Self::Unknown { thread_id, .. } => thread_id.as_deref(),
+        }
+    }
+
+    /// 解析来自线路的通知方法名与原始参数 JSON；遇到未知实验通知名返回 `Unknown` 而不报错。
+    ///
+    /// # Errors
+    ///
+    /// 当已知关键通知缺失必要字段或 JSON 损坏时返回 [`DriverError::InvalidPayload`]。
+    #[allow(clippy::too_many_lines)]
+    pub fn parse(method: &str, params: Option<&RawValue>) -> Result<Self, DriverError> {
+        let decode_err = || DriverError::InvalidPayload {
+            context: "解析 Codex App Server 通知参数失败",
+        };
+        let Some(raw) = params else {
+            return Ok(Self::Unknown {
+                method: method.to_owned(),
+                thread_id: None,
+            });
+        };
+        match method {
+            "turn/started" => {
+                let w: TurnNotificationWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::TurnStarted {
+                    thread_id: w.thread_id,
+                    turn: w.turn,
+                })
+            }
+            "turn/completed" => {
+                let w: TurnNotificationWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::TurnCompleted {
+                    thread_id: w.thread_id,
+                    turn: w.turn,
+                })
+            }
+            "item/started" => {
+                let w: ItemNotificationWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::ItemStarted {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item: w.item,
+                })
+            }
+            "item/completed" => {
+                let w: ItemNotificationWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::ItemCompleted {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item: w.item,
+                })
+            }
+            "item/agentMessage/delta" => {
+                let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::AgentMessageDelta {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item_id: w.item_id,
+                    delta: w.delta,
+                })
+            }
+            "item/plan/delta" => {
+                let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::PlanDelta {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item_id: w.item_id,
+                    delta: w.delta,
+                })
+            }
+            "item/reasoning/textDelta" => {
+                let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::ReasoningTextDelta {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item_id: w.item_id,
+                    delta: w.delta,
+                })
+            }
+            "item/reasoning/summaryTextDelta" => {
+                let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::ReasoningSummaryTextDelta {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item_id: w.item_id,
+                    delta: w.delta,
+                })
+            }
+            "item/commandExecution/outputDelta" => {
+                let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::CommandExecutionOutputDelta {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item_id: w.item_id,
+                    delta: w.delta,
+                })
+            }
+            "item/fileChange/outputDelta" => {
+                let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::FileChangeOutputDelta {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item_id: w.item_id,
+                    delta: w.delta,
+                })
+            }
+            "turn/diff/updated" => {
+                let w: ThreadTurnOnlyWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::TurnDiffUpdated {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                })
+            }
+            "turn/plan/updated" => {
+                let w: ThreadTurnOnlyWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::TurnPlanUpdated {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                })
+            }
+            "thread/tokenUsage/updated" => {
+                let w: ThreadTurnOnlyWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::ThreadTokenUsageUpdated {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                })
+            }
+            "serverRequest/resolved" => {
+                let w: ServerRequestResolvedWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::ServerRequestResolved {
+                    thread_id: w.thread_id,
+                    request_id: RpcCorrelationId::from(&w.request_id),
+                })
+            }
+            "error" => {
+                let w: ErrorNotificationWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::Error {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    will_retry: w.will_retry,
+                    error: w.error,
+                })
+            }
+            _ => {
+                let thread_id = serde_json::from_str::<OptionalThreadIdProbe>(raw.get())
+                    .ok()
+                    .and_then(|p| p.thread_id);
+                Ok(Self::Unknown {
+                    method: method.to_owned(),
+                    thread_id,
+                })
+            }
+        }
+    }
+}
+
+/// JSON-RPC 错误对象。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CodexRpcErrorObject {
+    /// 数字错误码。
+    pub code: i64,
+    /// 错误信息。
+    pub message: String,
+    /// 可选附加结构化错误数据。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Box<RawValue>>,
+}
+
+impl PartialEq for CodexRpcErrorObject {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code
+            && self.message == other.message
+            && CodexJsonFieldEq::field_eq(&self.data, &other.data)
+    }
+}
+
+impl Eq for CodexRpcErrorObject {}
+
+/// 分类后的入站 Codex JSONL 帧。
+#[derive(Debug)]
+pub enum IncomingCodexMessage {
+    /// 成功响应。
+    Response {
+        /// 关联键。
+        id: RpcCorrelationId,
+        /// 原始结果 JSON。
+        result: Box<RawValue>,
+    },
+    /// 失败响应。
+    ErrorResponse {
+        /// 关联键。
+        id: RpcCorrelationId,
+        /// 错误体。
+        error: CodexRpcErrorObject,
+    },
+    /// 服务端发起的反向请求。
+    ServerRequest {
+        /// 原始 `id` 字面量。
+        raw_id: Box<RawValue>,
+        /// 归一化关联键。
+        id: RpcCorrelationId,
+        /// 方法名。
+        method: String,
+        /// 可选原始参数 JSON。
+        params: Option<Box<RawValue>>,
+    },
+    /// 服务端单向通知。
+    Notification {
+        /// 方法名。
+        method: String,
+        /// 可选原始参数 JSON。
+        params: Option<Box<RawValue>>,
+    },
+}
+
+/// 兼容省略 `"jsonrpc"` 字段并容忍纯空白心跳行的 `codex app-server` 信封编解码器。
+pub struct CodexAppServerCodec;
+
+impl WireEnvelopeCodec for CodexAppServerCodec {
+    const ALLOW_BLANK_LINES: bool = WireDialect::HeaderlessJsonRpc.allow_blank_lines();
+    type IncomingMessage = IncomingCodexMessage;
+
+    fn parse_line(line: &[u8]) -> Result<Self::IncomingMessage, DriverError> {
+        parse_incoming_codex_message(line)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawEnvelope<'a> {
+    #[serde(default)]
+    jsonrpc: Option<&'a str>,
+    #[serde(default)]
+    id: Option<Box<RawValue>>,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    params: Option<Box<RawValue>>,
+    #[serde(default)]
+    result: Option<Box<RawValue>>,
+    #[serde(default)]
+    error: Option<CodexRpcErrorObject>,
+}
+
+/// 解析来自 `codex app-server` 的单行 JSONL 帧（允许省略 `"jsonrpc"`，若存在则必须为 `"2.0"`）。
+///
+/// # Errors
+///
+/// 非法 UTF-8、非 JSON 对象、非法 `"jsonrpc"` 版本或冲突字段组合均返回 [`DriverError::InvalidPayload`]。
+pub fn parse_incoming_codex_message(line: &[u8]) -> Result<IncomingCodexMessage, DriverError> {
+    let text = std::str::from_utf8(line).map_err(|_| DriverError::InvalidPayload {
+        context: "Codex App Server 报文不是合法 UTF-8",
+    })?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(DriverError::InvalidPayload {
+            context: "Codex App Server 报文为空",
+        });
+    }
+    let env: RawEnvelope<'_> =
+        serde_json::from_str(trimmed).map_err(|_| DriverError::InvalidPayload {
+            context: "Codex App Server 报文 JSON 语法或结构无效",
+        })?;
+    if let Some(version) = env.jsonrpc
+        && version != "2.0"
+    {
+        return Err(DriverError::InvalidPayload {
+            context: "Codex App Server 报文 jsonrpc 版本字段无效",
+        });
+    }
+
+    match (env.id, env.method, env.result, env.error) {
+        (Some(raw_id), Some(method), None, None) if raw_id.get() != "null" => {
+            let parsed_id: CodexRequestId =
+                serde_json::from_str(raw_id.get()).map_err(|_| DriverError::InvalidPayload {
+                    context: "Codex App Server 反向请求 id 类型无效",
+                })?;
+            Ok(IncomingCodexMessage::ServerRequest {
+                id: RpcCorrelationId::from(&parsed_id),
+                raw_id,
+                method,
+                params: env.params,
+            })
+        }
+        (Some(raw_id), None, Some(result), None) if raw_id.get() != "null" => {
+            let parsed_id: CodexRequestId =
+                serde_json::from_str(raw_id.get()).map_err(|_| DriverError::InvalidPayload {
+                    context: "Codex App Server 响应 id 类型无效",
+                })?;
+            Ok(IncomingCodexMessage::Response {
+                id: RpcCorrelationId::from(&parsed_id),
+                result,
+            })
+        }
+        (Some(raw_id), None, None, Some(error)) if raw_id.get() != "null" => {
+            let parsed_id: CodexRequestId =
+                serde_json::from_str(raw_id.get()).map_err(|_| DriverError::InvalidPayload {
+                    context: "Codex App Server 错误响应 id 类型无效",
+                })?;
+            Ok(IncomingCodexMessage::ErrorResponse {
+                id: RpcCorrelationId::from(&parsed_id),
+                error,
+            })
+        }
+        (None, Some(method), None, None) => Ok(IncomingCodexMessage::Notification {
+            method,
+            params: env.params,
+        }),
+        _ => Err(DriverError::InvalidPayload {
+            context: "Codex App Server 帧缺少必要字段或字段组合非法",
+        }),
+    }
+}
+
+/// 出站请求帧（省略 `"jsonrpc"` 字段，对齐 `codex app-server` `stdio` 协议）。
+#[derive(Serialize)]
+pub(crate) struct OutgoingCodexRequest<'a, P> {
+    pub id: u64,
+    pub method: &'static str,
+    pub params: &'a P,
+}
+
+/// 出站通知帧（如 `{"method":"initialized"}`，无 `id` 与 `"jsonrpc"`）。
+#[derive(Serialize)]
+pub(crate) struct OutgoingCodexEmptyNotification {
+    pub method: &'static str,
+}
+
+/// 出站反向请求成功响应帧（原样回传 `id` 字面量，省略 `"jsonrpc"`）。
+#[derive(Serialize)]
+pub(crate) struct OutgoingCodexResponse<'a, R> {
+    pub id: &'a RawValue,
+    pub result: R,
+}
+
+/// 出站反向请求错误响应帧（省略 `"jsonrpc"`）。
+#[derive(Serialize)]
+pub(crate) struct OutgoingCodexErrorResponse<'a> {
+    pub id: &'a RawValue,
+    pub error: OutgoingCodexErrorBody<'a>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct OutgoingCodexErrorBody<'a> {
+    pub code: i64,
+    pub message: &'a str,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ApprovalDecisionResponseBody {
+    pub decision: &'static str,
+}
+
+/// 将 Codex JSON-RPC 错误码与原始消息脱敏映射为 [`DriverError`]，同时保留 [`DriverErrorHint`] 分类。
+///
+/// 严禁把对端原始错误正文中的提示词、文件路径、Diff 或环境密钥透传给上层展示或日志。
+#[must_use]
+pub fn sanitize_codex_rpc_error(
+    code: i64,
+    raw_message: &str,
+    operation: &'static str,
+) -> DriverError {
+    if code == JSONRPC_METHOD_NOT_FOUND {
+        return DriverError::CapabilityUnsupported {
+            capability: operation.to_owned(),
+        };
+    }
+    let hint = DriverError::classify_code_and_text(code, raw_message);
+    let safe_message = match hint {
+        DriverErrorHint::AuthInvalid => "Codex App Server auth invalid or unauthorized",
+        DriverErrorHint::RateLimited => "Codex App Server rate limit exceeded (429)",
+        DriverErrorHint::QuotaExceeded => "Codex App Server quota exceeded",
+        DriverErrorHint::PolicyRestricted => "Codex App Server policy or account suspended",
+        DriverErrorHint::None => "Codex App Server rejected request",
+    };
+    DriverError::JsonRpcError {
+        code,
+        message: safe_message.to_owned(),
+    }
+}
+
+/// 依据已有脱敏提示生成安全公开消息文本（不泄露原始错误信息）。
+#[must_use]
+pub fn sanitize_turn_error_message(error: &CodexTurnError) -> (DriverErrorHint, &'static str) {
+    let raw = error.message.as_deref().unwrap_or("");
+    let hint = DriverError::classify_text(raw);
+    let msg = match hint {
+        DriverErrorHint::AuthInvalid => "Codex 回合鉴权失效，请检查本机登录状态",
+        DriverErrorHint::RateLimited => "Codex 回合触发速率限制，请稍后重试",
+        DriverErrorHint::QuotaExceeded => "Codex 账户配额已耗尽",
+        DriverErrorHint::PolicyRestricted => "Codex 回合触发策略或合规限制",
+        DriverErrorHint::None => "Codex 回合执行失败",
+    };
+    (hint, msg)
+}

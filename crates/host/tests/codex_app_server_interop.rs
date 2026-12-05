@@ -1,0 +1,1656 @@
+//! 原生 `codex app-server`（`stdio` v2）确定性集成验收套件与本机真实 L6 探针（覆盖 `ACP-034`..`ACP-038`）。
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use auriga_contract::{
+    ApprovalCardPayload, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
+    ContractErrorCategory, CursorStreamFrame, HelloFrame, PermissionDecisionInput, ServerFrame,
+    SessionCancelParams, SessionCreateParams, SessionPromptParams, SubagentStatus, TimelineDelta,
+    TimelineItemKind,
+};
+use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence};
+use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
+use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+use auriga_harness_driver::{
+    CodexAppServerLaunchConfig, ThreadDeleteParams, ThreadReadParams, ThreadStartParams,
+    connect_codex_app_server,
+};
+use auriga_host::harness_adapter::drivers::codex_app_server_backend::{
+    CODEX_NATIVE_SESSION_PREFIX, decode_codex_native_id, encode_codex_native_id,
+    resolve_codex_native_command,
+};
+use auriga_host::harness_adapter::spi::DriverTrack;
+use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
+use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
+use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_platform::HostPaths;
+use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use serde_json::Value;
+use support::{
+    InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, live_os_process_ids,
+};
+
+type Delta = CursorStreamFrame<TimelineDelta>;
+const SUBSCRIPTION: &str = "codex-app-server-cursor";
+const WAIT: Duration = Duration::from_secs(8);
+
+fn find_mock_codex_exe() -> PathBuf {
+    let cur = std::env::current_exe().expect("current_exe");
+    let deps_dir = cur.parent().expect("deps_dir");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+
+    for entry in std::fs::read_dir(deps_dir)
+        .expect("read deps_dir")
+        .flatten()
+    {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("mock_codex_app_server-") {
+            continue;
+        }
+        #[cfg(windows)]
+        let valid_ext = path.extension().and_then(|e| e.to_str()) == Some("exe");
+        #[cfg(not(windows))]
+        let valid_ext = path.extension().is_none();
+        if !valid_ext {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, path));
+        }
+    }
+
+    best.map(|(_, p)| p).expect(
+        "未在 target deps 找到 mock_codex_app_server 可执行文件（请用 cargo test -p auriga-host 运行）",
+    )
+}
+
+fn mock_codex_registry(env_overrides: BTreeMap<String, String>) -> HarnessRegistryConfig {
+    let mut full_env = env_overrides;
+    full_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
+    let mut cfg = HarnessRegistryConfig::new();
+    cfg.register_native(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: full_env,
+        },
+    );
+    cfg
+}
+
+fn build_isolated_host_config(
+    tmp: &TempTestDir,
+    registry: HarnessRegistryConfig,
+    request_timeout: Duration,
+    turn_idle_timeout: Duration,
+    approval_timeout: Option<Duration>,
+    soft_cancel_grace_timeout: Duration,
+) -> (HeadlessHostConfig, PathBuf) {
+    let workspace = tmp.sub("workspace");
+    std::fs::create_dir_all(&workspace).expect("create workspace");
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("host paths");
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    cfg.bind_local_ipc = false;
+    cfg.harness_registry = registry;
+    cfg.harness_request_timeout = request_timeout;
+    cfg.harness_turn_idle_timeout = turn_idle_timeout;
+    cfg.harness_approval_timeout = approval_timeout;
+    cfg.harness_soft_cancel_grace_timeout = soft_cancel_grace_timeout;
+    cfg.login_env_provider = Some(Arc::new(auriga_host::login_env::LoginEnvProvider::ready(
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+    )));
+    (cfg, workspace)
+}
+
+fn install_test_logger(tmp: &TempTestDir) -> tracing::subscriber::DefaultGuard {
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(RotatingLogWriter::new(
+            RotatingLogConfig::for_dir(tmp.sub("logs")),
+            false,
+        ))
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::subscriber::set_default(subscriber)
+}
+
+fn admit_owner_grant(host: &HeadlessHost) -> ConnectionGrant {
+    host.trust_gate()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .expect("admit owner")
+}
+
+async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &Path) -> String {
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+        }))
+        .await
+        .expect("create codex session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    assert!(
+        client
+            .subscribe_cursor(SUBSCRIPTION, &created.session_id, None)
+            .await
+            .is_none()
+    );
+    created.session_id
+}
+
+fn is_turn_terminal(delta: &TimelineDelta) -> bool {
+    delta.subagent_session_id.is_none()
+        && (delta.item_key.ends_with(":turn_end") || delta.item_key.ends_with(":error"))
+}
+
+async fn collect_until_turn_end(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+    timeout: Duration,
+) -> (Vec<Delta>, Vec<ApprovalCardPayload>, Delta) {
+    let deadline = Instant::now() + timeout;
+    let mut deltas = Vec::new();
+    let mut approvals = Vec::new();
+
+    while Instant::now() < deadline {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) = client.next_frame(remain).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == session_id
+        {
+            if let Some(card) = &d.delta.approval_card {
+                approvals.push(card.clone());
+            }
+            if is_turn_terminal(&d.delta) {
+                deltas.push(d.clone());
+                return (deltas, approvals, d);
+            }
+            deltas.push(d);
+        }
+    }
+    panic!("expected TurnFinished or error marker within timeout");
+}
+
+#[tokio::test]
+async fn acp_034_handshake_headerless_oversize_and_reap_on_failure() {
+    verify_acp034_hang_reap_and_reject().await;
+    verify_acp034_oversize_and_headerless_roundtrip().await;
+}
+
+async fn verify_acp034_hang_reap_and_reject() {
+    // 1) 握手挂起派生孙进程超时强杀回收。
+    let tmp_hang = TempTestDir::new("codex-034-hang");
+    let pid_file = tmp_hang.sub("grandchild.pid");
+    let _log_guard = install_test_logger(&tmp_hang);
+    let env_hang = BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "handshake_hang".to_owned(),
+        ),
+        (
+            "AURIGA_GRANDCHILD_PID_FILE".to_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        ),
+    ]);
+    let (cfg_hang, ws_hang) = build_isolated_host_config(
+        &tmp_hang,
+        mock_codex_registry(env_hang),
+        Duration::from_millis(250),
+        Duration::from_secs(2),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_hang = HeadlessHost::start(cfg_hang).expect("start hang host");
+    let mut client_hang = InProcessProtocolClient::connect_local_owner(&host_hang).await;
+    let sid_hang = create_codex_session(&mut client_hang, &ws_hang).await;
+    let err = client_hang
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_hang,
+            text: "trigger lazy connect".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect_err("handshake hang must timeout");
+    assert_eq!(err.0, ContractErrorCategory::InternalUnavailable);
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let raw_pid = std::fs::read_to_string(&pid_file).expect("grandchild pid file");
+    let gc_pid = raw_pid.trim().parse::<u32>().expect("parse grandchild pid");
+    assert!(!host_hang.process_registry().is_pid_managed(gc_pid));
+    let live = live_os_process_ids().expect("process list");
+    assert!(!live.contains(&gc_pid), "孙进程 {gc_pid} 未被彻底回收");
+    host_hang.shutdown().await;
+
+    // 2) 握手被拒且返回敏感路径/密钥时严格脱敏。
+    let tmp_rej = TempTestDir::new("codex-034-reject");
+    let _log_guard2 = install_test_logger(&tmp_rej);
+    let (cfg_rej, ws_rej) = build_isolated_host_config(
+        &tmp_rej,
+        mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "handshake_reject".to_owned(),
+        )])),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_rej = HeadlessHost::start(cfg_rej).expect("start reject host");
+    let mut client_rej = InProcessProtocolClient::connect_local_owner(&host_rej).await;
+    let sid_rej = create_codex_session(&mut client_rej, &ws_rej).await;
+    let rej_err = client_rej
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_rej,
+            text: "trigger reject".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect_err("handshake reject");
+    assert_eq!(rej_err.0, ContractErrorCategory::InternalUnavailable);
+    assert!(!rej_err.1.contains("sk-secret-xyz"));
+    assert!(!rej_err.1.contains("/etc/passwd"));
+    host_rej.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp_rej.sub("logs"), &["sk-secret-xyz", "/etc/passwd"]);
+
+    // 3) 超 4 MiB 单行防 OOM 拦截（直连 adapter 校验精确返回 InvalidRequest）。
+    verify_acp034_oversize_line().await;
+}
+
+async fn verify_acp034_oversize_line() {
+    let tmp_oom = TempTestDir::new("codex-034-oom");
+    let (cfg_oom, ws_oom) = build_isolated_host_config(
+        &tmp_oom,
+        mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "oversize_line".to_owned(),
+        )])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_oom = HeadlessHost::start(cfg_oom).expect("start oom host");
+    let oom_err = host_oom
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_oom.to_string_lossy().into_owned(),
+            root_session_id: Some("sess-oom-031".to_owned()),
+        })
+        .await
+        .err();
+    assert_eq!(oom_err, Some(ContractErrorCategory::InvalidRequest));
+    host_oom.shutdown().await;
+}
+
+async fn verify_acp034_oversize_and_headerless_roundtrip() {
+    // 4) 合规双阶段握手 + 无 jsonrpc 出站 + U+2028/U+2029 + 未知通知/未知 ThreadItem 容错。
+    let tmp_ok = TempTestDir::new("codex-034-ok");
+    let wire_log = tmp_ok.sub("wire.jsonl");
+    let (cfg_ok, ws_ok) = build_isolated_host_config(
+        &tmp_ok,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_ok = HeadlessHost::start(cfg_ok).expect("start ok host");
+    let mut client_ok = InProcessProtocolClient::connect_local_owner(&host_ok).await;
+    let sid = create_codex_session(&mut client_ok, &ws_ok).await;
+    client_ok
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "check headerless".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt ok");
+    let (deltas, _, terminal) = collect_until_turn_end(&mut client_ok, &sid, WAIT).await;
+    assert!(terminal.delta.item_key.ends_with(":turn_end"));
+    let full_text: String = deltas
+        .iter()
+        .filter(|d| d.delta.kind == TimelineItemKind::AssistantMessage)
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(full_text.contains('\u{2028}'));
+    assert!(full_text.contains('\u{2029}'));
+
+    host_ok.shutdown().await;
+    if let Some(pid_str) = full_text
+        .split("ok-pid=")
+        .nth(1)
+        .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+        && let Ok(ok_pid) = pid_str.parse::<u32>()
+    {
+        assert!(!host_ok.process_registry().is_pid_managed(ok_pid));
+        let live = live_os_process_ids().expect("live pids");
+        assert!(
+            !live.contains(&ok_pid),
+            "停机后正常会话进程 {ok_pid} 未退出"
+        );
+    }
+    let recorded = std::fs::read_to_string(&wire_log).expect("read wire log");
+    assert!(!recorded.contains("ERROR_UNEXPECTED_JSONRPC_FIELD"));
+    assert!(!recorded.contains("ERROR_INITIALIZED_BEFORE_INITIALIZE"));
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert!(lines[0].contains("\"initialize\""));
+    assert!(lines[1].contains("\"initialized\""));
+}
+
+#[tokio::test]
+async fn acp_035_native_lifecycle_sync_preview_delete_fallback_and_read_pool() {
+    verify_acp035_read_pool_sync_preview_and_delete().await;
+    verify_acp035_adjacent_approval_isolation().await;
+}
+
+async fn verify_acp035_read_pool_sync_preview_and_delete() {
+    assert_eq!(encode_codex_native_id("thr-1"), "codex-thread:thr-1");
+    assert_eq!(
+        encode_codex_native_id("codex-thread:thr-1"),
+        "codex-thread:thr-1"
+    );
+    assert_eq!(decode_codex_native_id("codex-thread:thr-1"), "thr-1");
+
+    // 1) 短 TTL 只读连接池复用、分页、thread/read 无重放同步预览、以及三模式 delete 降级矩阵。
+    let tmp = TempTestDir::new("codex-035-read");
+    let wire_log = tmp.sub("read-wire.jsonl");
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).expect("ws");
+    let reg = ManagedProcessRegistry::new();
+    let cfg_reg = mock_codex_registry(BTreeMap::from([
+        ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+        (
+            "AURIGA_MOCK_CODEX_LOG".to_owned(),
+            wire_log.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg),
+        cfg_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(3),
+    )
+    .with_external_read_warmer_ttl(Duration::from_millis(600));
+
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".to_owned(),
+        workspace_path: ws.to_string_lossy().into_owned(),
+        root_session_id: None,
+    };
+    let page1 = adapter
+        .list_external_sessions(spec.clone(), None)
+        .await
+        .expect("list page 1");
+    assert_eq!(page1.sessions.len(), 1);
+    assert_eq!(
+        page1.sessions[0].native_session_id,
+        format!("{CODEX_NATIVE_SESSION_PREFIX}ext-thr-1")
+    );
+    assert_eq!(page1.next_cursor.as_deref(), Some("page-2"));
+
+    let page2 = adapter
+        .list_external_sessions(spec.clone(), page1.next_cursor)
+        .await
+        .expect("list page 2");
+    assert_eq!(page2.sessions.len(), 1);
+    assert_eq!(page2.next_cursor, None);
+
+    let preview = adapter
+        .preview_external_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+        .await
+        .expect("sync preview");
+    assert_eq!(preview.len(), 2);
+    assert_eq!(preview[0].kind, TimelineItemKind::UserPrompt);
+    assert_eq!(preview[0].text, "历史问题");
+    assert_eq!(preview[1].kind, TimelineItemKind::AssistantMessage);
+    assert_eq!(preview[1].text, "历史回答");
+
+    let recorded = std::fs::read_to_string(&wire_log).expect("wire log");
+    let init_count = recorded
+        .lines()
+        .filter(|l| l.contains("\"method\":\"initialize\""))
+        .count();
+    assert_eq!(init_count, 1, "只读池应复用同一条热连接：{recorded}");
+
+    verify_acp035_direct_delete_and_resume(&adapter, &spec, &tmp).await;
+    verify_acp035_delete_fallback_matrix(&adapter, &spec, &wire_log, &tmp).await;
+}
+
+async fn verify_acp035_direct_delete_and_resume(
+    adapter: &HostHarnessAdapter,
+    spec: &HarnessLaunchSpec,
+    tmp: &TempTestDir,
+) {
+    // 0) 验证原生 thread/delete 直接成功（零 thread/archive 调用）及 thread/resume 恢复会话可用性。
+    let wire_del_ok = tmp.sub("del-ok-wire.jsonl");
+    adapter.set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                ("AURIGA_MOCK_DELETE_MODE".to_owned(), "delete".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    wire_del_ok.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    assert!(
+        adapter
+            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+            .await
+            .expect("thread/delete direct success")
+    );
+    let del_ok_log = std::fs::read_to_string(&wire_del_ok).expect("del ok wire log");
+    assert!(del_ok_log.contains("\"thread/delete\""));
+    assert!(!del_ok_log.contains("\"thread/archive\""));
+
+    let mut resumed = adapter
+        .resume_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+        .await
+        .expect("resume native codex thread");
+    assert_eq!(
+        resumed.native_session_id.as_deref(),
+        Some("codex-thread:ext-thr-1")
+    );
+    resumed
+        .handle
+        .prompt("after-resume", &[])
+        .await
+        .expect("prompt on resumed session");
+    let mut saw_resume_end = false;
+    let resume_deadline = Instant::now() + WAIT;
+    while Instant::now() < resume_deadline {
+        let Some(ev) = tokio::time::timeout(Duration::from_secs(2), resumed.events.recv())
+            .await
+            .ok()
+            .flatten()
+        else {
+            break;
+        };
+        if matches!(
+            ev,
+            auriga_control_plane::ports::harness::HarnessStreamEvent::TurnFinished { .. }
+        ) {
+            saw_resume_end = true;
+            break;
+        }
+    }
+    assert!(saw_resume_end, "resumed native thread should complete turn");
+    resumed
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown resumed handle");
+}
+
+async fn verify_acp035_delete_fallback_matrix(
+    adapter: &HostHarnessAdapter,
+    spec: &HarnessLaunchSpec,
+    wire_log: &Path,
+    tmp: &TempTestDir,
+) {
+    // 切为 delete_mode=archive_only 并更新命令世代以触发驱逐重建。
+    adapter.set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                (
+                    "AURIGA_MOCK_DELETE_MODE".to_owned(),
+                    "archive_only".to_owned(),
+                ),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    wire_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    assert!(
+        adapter
+            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+            .await
+            .expect("-32601 should fallback to thread/archive")
+    );
+    let recorded2 = std::fs::read_to_string(wire_log).expect("wire log 2");
+    assert!(recorded2.contains("\"thread/delete\""));
+    assert!(recorded2.contains("\"thread/archive\""));
+
+    // 双双 -32601 => CapabilityUnsupported；非 -32601 => InternalUnavailable（绝不降级调 archive）。
+    adapter.set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                ("AURIGA_MOCK_DELETE_MODE".to_owned(), "none".to_owned()),
+            ]),
+        },
+    );
+    assert_eq!(
+        adapter
+            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let wire_del_err = tmp.sub("del-err-wire.jsonl");
+    adapter.set_native_command(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                ("AURIGA_MOCK_DELETE_MODE".to_owned(), "error".to_owned()),
+                (
+                    "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                    wire_del_err.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    assert_eq!(
+        adapter
+            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+            .await
+            .err(),
+        Some(ContractErrorCategory::InternalUnavailable)
+    );
+    let del_err_log = std::fs::read_to_string(&wire_del_err).expect("del err wire log");
+    assert!(del_err_log.contains("\"thread/delete\""));
+    assert!(
+        !del_err_log.contains("\"thread/archive\""),
+        "非 -32601 权限错误绝不允许降级调用 thread/archive：{del_err_log}"
+    );
+    adapter.shutdown().await;
+
+    // 2) thread/start 紧邻到达的绑定根审批与未绑定越权审批原子分流。
+}
+
+async fn verify_acp035_adjacent_approval_isolation() {
+    let tmp_adj = TempTestDir::new("codex-035-adj");
+    let wire_adj = tmp_adj.sub("adj-wire.jsonl");
+    let (cfg_adj, ws_adj) = build_isolated_host_config(
+        &tmp_adj,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "adjacent_approval".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_adj.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_adj = HeadlessHost::start(cfg_adj).expect("start adj host");
+    let mut client_adj = InProcessProtocolClient::connect_local_owner(&host_adj).await;
+    let sid_adj = create_codex_session(&mut client_adj, &ws_adj).await;
+    client_adj
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_adj.clone(),
+            text: "trigger adjacent approval".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt adj");
+    let mut adj_card = None;
+    let adj_deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < adj_deadline {
+        let Some(frame) = client_adj.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && let Some(card) = d.delta.approval_card
+        {
+            adj_card = Some(card);
+            break;
+        }
+    }
+    let card = adj_card.expect("expected root approval card");
+    assert_eq!(card.tool_call_id, "item-adj");
+    assert_eq!(card.options.len(), 4);
+    client_adj
+        .approval_decide(
+            &sid_adj,
+            &card.approval_id,
+            PermissionDecisionInput::Selected {
+                option_id: "accept".to_owned(),
+            },
+        )
+        .await
+        .expect("decide adjacent approval");
+    let (_, _, adj_term) = collect_until_turn_end(&mut client_adj, &sid_adj, WAIT).await;
+    assert!(adj_term.delta.item_key.ends_with(":turn_end"));
+    host_adj.shutdown().await;
+
+    let adj_log = std::fs::read_to_string(&wire_adj).expect("adj wire");
+    assert!(
+        adj_log.contains("\"id\":\"rogue-req-1\"") && adj_log.contains("\"decision\":\"cancel\"")
+    );
+    assert!(adj_log.contains("\"id\":9901") && adj_log.contains("\"decision\":\"accept\""));
+}
+
+#[tokio::test]
+async fn acp_036_turn_watchdog_interrupt_keepalive_approvals_and_collab_tree() {
+    verify_acp036_interrupt_reuse().await;
+    verify_acp036_grace_kill().await;
+    verify_acp036_noise_rejection().await;
+    verify_acp036_approval_matrix().await;
+    verify_acp036_collab_suspend().await;
+    verify_acp036_finite_approval_timeout().await;
+}
+
+async fn verify_acp036_interrupt_reuse() {
+    // 1) turn/interrupt 保活复用（两轮同 PID）。
+    let tmp_reuse = TempTestDir::new("codex-036-reuse");
+    let (cfg_reuse, ws_reuse) = build_isolated_host_config(
+        &tmp_reuse,
+        mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "soft_cancel_reuse".to_owned(),
+        )])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_secs(2),
+    );
+    let host_reuse = HeadlessHost::start(cfg_reuse).expect("start reuse");
+    let mut client_reuse = InProcessProtocolClient::connect_local_owner(&host_reuse).await;
+    let sid_reuse = create_codex_session(&mut client_reuse, &ws_reuse).await;
+
+    client_reuse
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_reuse.clone(),
+            text: "turn 1".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt 1");
+    loop {
+        let f = client_reuse.next_frame(WAIT).await.expect("delta 1");
+        if let ServerFrame::StreamDelta { frame: d, .. } = f
+            && d.delta
+                .text_delta
+                .as_deref()
+                .is_some_and(|t| t.contains("partial-before-interrupt"))
+        {
+            break;
+        }
+    }
+    let cancel_started = Instant::now();
+    client_reuse
+        .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: sid_reuse.clone(),
+        }))
+        .await
+        .expect("cancel");
+    assert!(cancel_started.elapsed() < Duration::from_millis(500));
+    let (_, _, term1) = collect_until_turn_end(&mut client_reuse, &sid_reuse, WAIT).await;
+    assert!(term1.delta.item_key.ends_with(":turn_end"));
+
+    client_reuse
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_reuse.clone(),
+            text: "turn 2".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt 2");
+    let (d2, _, term2) = collect_until_turn_end(&mut client_reuse, &sid_reuse, WAIT).await;
+    assert!(term2.delta.item_key.ends_with(":turn_end"));
+    let text2: String = d2
+        .iter()
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(text2.contains("reused-pid="));
+    host_reuse.shutdown().await;
+}
+
+async fn verify_acp036_grace_kill() {
+    // 2) 软取消宽限期超期强杀受管进程树。
+    let tmp_kill = TempTestDir::new("codex-036-kill");
+    let gc_pid_file = tmp_kill.sub("gc.pid");
+    let (cfg_kill, ws_kill) = build_isolated_host_config(
+        &tmp_kill,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "hang_ignore_interrupt".to_owned(),
+            ),
+            (
+                "AURIGA_GRANDCHILD_PID_FILE".to_owned(),
+                gc_pid_file.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        None,
+        Duration::from_millis(220),
+    );
+    let host_kill = HeadlessHost::start(cfg_kill).expect("start kill");
+    let mut client_kill = InProcessProtocolClient::connect_local_owner(&host_kill).await;
+    let sid_kill = create_codex_session(&mut client_kill, &ws_kill).await;
+    client_kill
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_kill.clone(),
+            text: "hang".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt hang");
+    let wait_pid_deadline = Instant::now() + Duration::from_secs(2);
+    let gc_pid = loop {
+        if let Ok(raw) = std::fs::read_to_string(&gc_pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < wait_pid_deadline,
+            "发起软取消前必须先确认孙进程已启动并落盘 PID"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        host_kill.process_registry().is_pid_managed(gc_pid),
+        "强杀前孙进程 {gc_pid} 必须处于受管进程树中"
+    );
+    client_kill
+        .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: sid_kill.clone(),
+        }))
+        .await
+        .expect("cancel hang");
+    let (_, _, kill_term) = collect_until_turn_end(&mut client_kill, &sid_kill, WAIT).await;
+    assert!(kill_term.delta.item_key.ends_with(":error"));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!host_kill.process_registry().is_pid_managed(gc_pid));
+    let live = live_os_process_ids().expect("pids");
+    assert!(!live.contains(&gc_pid), "超时强杀后孙进程 {gc_pid} 仍存活");
+    host_kill.shutdown().await;
+
+    // 3) 未绑定外部噪声绝不重置看门狗。
+}
+
+async fn verify_acp036_noise_rejection() {
+    let tmp_noise = TempTestDir::new("codex-036-noise");
+    let (cfg_noise, ws_noise) = build_isolated_host_config(
+        &tmp_noise,
+        mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "unbound_noise_only".to_owned(),
+        )])),
+        Duration::from_secs(2),
+        Duration::from_millis(320),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_noise = HeadlessHost::start(cfg_noise).expect("start noise");
+    let mut client_noise = InProcessProtocolClient::connect_local_owner(&host_noise).await;
+    let sid_noise = create_codex_session(&mut client_noise, &ws_noise).await;
+    client_noise
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_noise.clone(),
+            text: "noise".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt noise");
+    let (_, _, noise_term) = collect_until_turn_end(&mut client_noise, &sid_noise, WAIT).await;
+    assert!(noise_term.delta.item_key.ends_with(":error"));
+    host_noise.shutdown().await;
+}
+
+async fn verify_acp036_approval_matrix() {
+    // 4) 四态审批矩阵 + serverRequest/resolved + 越权与未知请求隔离 + 两阶段审计。
+    let tmp_appr = TempTestDir::new("codex-036-appr");
+    let wire_appr = tmp_appr.sub("appr.jsonl");
+    let (cfg_appr, ws_appr) = build_isolated_host_config(
+        &tmp_appr,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "approval_matrix".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_appr.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_appr = HeadlessHost::start(cfg_appr).expect("start appr");
+    let mut client_appr = InProcessProtocolClient::connect_local_owner(&host_appr).await;
+    let sid_appr = create_codex_session(&mut client_appr, &ws_appr).await;
+    client_appr
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_appr.clone(),
+            text: "approve matrix".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt appr");
+
+    let mut second_approval_id = None;
+    let mut saw_resolved_cancel = false;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let Some(frame) = client_appr.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && let Some(card) = d.delta.approval_card
+        {
+            if card.tool_call_id == "cmd-resolved" && card.status == ApprovalCardStatus::Cancelled {
+                saw_resolved_cancel = true;
+            }
+            if card.tool_call_id == "fc-real" && card.status == ApprovalCardStatus::Pending {
+                assert_eq!(card.options.len(), 4);
+                second_approval_id = Some(card.approval_id.clone());
+            }
+            if saw_resolved_cancel && second_approval_id.is_some() {
+                break;
+            }
+        }
+    }
+    assert!(saw_resolved_cancel);
+    let real_appr_id = second_approval_id.expect("expected second approval fc-real");
+    let decided = client_appr
+        .approval_decide(
+            &sid_appr,
+            &real_appr_id,
+            PermissionDecisionInput::Selected {
+                option_id: "acceptForSession".to_owned(),
+            },
+        )
+        .await
+        .expect("decide fc-real");
+    assert!(decided.applied);
+    let (_, _, r_appr) = collect_until_turn_end(&mut client_appr, &sid_appr, WAIT).await;
+    assert!(r_appr.delta.item_key.ends_with(":turn_end"));
+    let audits = host_appr
+        .control_store()
+        .list_approval_audits(&sid_appr)
+        .expect("audit lookup");
+    assert!(audits.iter().any(|a| {
+        a.approval_id == real_appr_id
+            && a.decision == ApprovalAuditDecision::Selected
+            && a.selected_option_id.as_deref() == Some("acceptForSession")
+    }));
+    host_appr.shutdown().await;
+    let appr_log = std::fs::read_to_string(&wire_appr).expect("appr wire");
+    assert!(
+        appr_log.contains("\"id\":\"rogue-99\"") && appr_log.contains("\"decision\":\"cancel\"")
+    );
+    assert!(appr_log.contains("\"id\":7701") && appr_log.contains("-32601"));
+    assert!(
+        appr_log.contains("\"id\":7702") && appr_log.contains("\"decision\":\"acceptForSession\"")
+    );
+
+    // 5) approval_timeout = None 审批期间挂起不误杀 + collabAgentToolCall 子智能体发布栅栏与终态隔离。
+}
+
+async fn verify_acp036_collab_suspend() {
+    let tmp_collab = TempTestDir::new("codex-036-collab");
+    let (cfg_collab, ws_collab) = build_isolated_host_config(
+        &tmp_collab,
+        mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "collab_subagent".to_owned(),
+        )])),
+        Duration::from_secs(3),
+        Duration::from_millis(500),
+        None,
+        Duration::from_millis(200),
+    );
+    let host_collab = HeadlessHost::start(cfg_collab).expect("start collab");
+    let mut client_collab = InProcessProtocolClient::connect_local_owner(&host_collab).await;
+    let sid_collab = create_codex_session(&mut client_collab, &ws_collab).await;
+    client_collab
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_collab.clone(),
+            text: "spawn subagent".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt collab");
+
+    let mut saw_delegation = false;
+    let mut saw_child_delta = false;
+    let mut child_card_id = None;
+    let deadline_c = Instant::now() + WAIT;
+    while Instant::now() < deadline_c {
+        let Some(frame) = client_collab.next_frame(Duration::from_secs(2)).await else {
+            break;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame {
+            if let Some(sub) = &d.delta.delegation {
+                saw_delegation = true;
+                assert_eq!(sub.subagent_session_id, "codex-child-thread-1");
+                assert_eq!(sub.parent_session_id, sid_collab);
+                assert_eq!(sub.status, SubagentStatus::Running);
+            }
+            if d.delta.subagent_session_id.as_deref() == Some("codex-child-thread-1")
+                && d.delta.text_delta.as_deref() == Some("child-output")
+            {
+                assert!(saw_delegation);
+                saw_child_delta = true;
+            }
+            if let Some(card) = &d.delta.approval_card {
+                assert!(saw_delegation);
+                assert_eq!(
+                    card.subagent_session_id.as_deref(),
+                    Some("codex-child-thread-1")
+                );
+                child_card_id = Some(card.approval_id.clone());
+            }
+            if saw_delegation && saw_child_delta && child_card_id.is_some() {
+                break;
+            }
+        }
+    }
+    assert!(saw_delegation);
+    assert!(saw_child_delta);
+    let cid = child_card_id.expect("child approval card");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    client_collab
+        .approval_decide(
+            &sid_collab,
+            &cid,
+            PermissionDecisionInput::Selected {
+                option_id: "accept".to_owned(),
+            },
+        )
+        .await
+        .expect("decide child approval");
+    let (post_deltas, _, r_collab) =
+        collect_until_turn_end(&mut client_collab, &sid_collab, WAIT).await;
+    assert!(r_collab.delta.item_key.ends_with(":turn_end"));
+    let post_text: String = post_deltas
+        .iter()
+        .filter(|d| d.delta.subagent_session_id.is_none())
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(post_text.contains("root-continues"));
+    host_collab.shutdown().await;
+}
+
+async fn verify_acp036_finite_approval_timeout() {
+    // 6) approval_timeout = Some(250ms) 有限审批超时自动取消并上报错误终态。
+    let tmp_appr_to = TempTestDir::new("codex-036-appr-timeout");
+    let wire_appr_to = tmp_appr_to.sub("appr-timeout.jsonl");
+    let (cfg_appr_to, ws_appr_to) = build_isolated_host_config(
+        &tmp_appr_to,
+        mock_codex_registry(BTreeMap::from([
+            (
+                "AURIGA_MOCK_CODEX_MODE".to_owned(),
+                "approval_suspend".to_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_appr_to.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(5),
+        Some(Duration::from_millis(250)),
+        Duration::from_millis(200),
+    );
+    let host_appr_to = HeadlessHost::start(cfg_appr_to).expect("start appr timeout");
+    let mut client_appr_to = InProcessProtocolClient::connect_local_owner(&host_appr_to).await;
+    let sid_appr_to = create_codex_session(&mut client_appr_to, &ws_appr_to).await;
+    client_appr_to
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_appr_to.clone(),
+            text: "approval timeout".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt appr timeout");
+    let (_to_deltas, to_approvals, to_term) =
+        collect_until_turn_end(&mut client_appr_to, &sid_appr_to, WAIT).await;
+    assert!(to_term.delta.item_key.ends_with(":error"));
+    assert!(to_approvals.iter().any(|c| c.tool_call_id == "cmd-suspend"));
+    assert!(
+        to_approvals
+            .iter()
+            .any(|c| c.tool_call_id == "cmd-suspend" && c.status == ApprovalCardStatus::Cancelled)
+    );
+    host_appr_to.shutdown().await;
+    let appr_to_wire = std::fs::read_to_string(&wire_appr_to).expect("appr timeout wire");
+    assert!(appr_to_wire.contains("\"method\":\"turn/start\""));
+    assert!(!appr_to_wire.contains("\"decision\":\"accept\""));
+}
+
+#[tokio::test]
+async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
+    let tmp = TempTestDir::new("codex-037-att");
+    let wire_log = tmp.sub("att-wire.jsonl");
+    let _log_guard = install_test_logger(&tmp);
+    let (cfg, ws_a) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(200),
+    );
+    let host = HeadlessHost::start(cfg).expect("start host");
+    let owner_grant = admit_owner_grant(&host);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let sid_a = create_codex_session(&mut client, &ws_a).await;
+    let ws_b = tmp.sub("workspace-b");
+    std::fs::create_dir_all(&ws_b).expect("ws_b");
+    let CommandResponse::SessionCreate(created_b) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws_b.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+        }))
+        .await
+        .expect("create session b")
+    else {
+        panic!("expected SessionCreate b");
+    };
+    let sid_b = created_b.session_id;
+
+    let (id_small, id_big, id_txt, id_svg) =
+        stage_and_verify_acp037_guards(&host, &mut client, &ws_a, &sid_a, &sid_b, &owner_grant)
+            .await;
+
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_a.clone(),
+            text: "deliver attachments".to_owned(),
+            attachment_blob_ids: vec![id_small, id_big, id_txt, id_svg],
+        }))
+        .await
+        .expect("deliver valid attachments");
+    let (_, _, reason) = collect_until_turn_end(&mut client, &sid_a, WAIT).await;
+    assert!(reason.delta.item_key.ends_with(":turn_end"));
+
+    let wire_text = std::fs::read_to_string(&wire_log).expect("read wire");
+    let turn_start_line = wire_text
+        .lines()
+        .rfind(|l| l.contains("\"method\":\"turn/start\"") && l.contains("deliver attachments"))
+        .expect("deliver attachments turn/start line");
+    let parsed: Value = serde_json::from_str(turn_start_line).expect("parse turn/start");
+    let inputs = parsed["params"]["input"].as_array().expect("input array");
+    assert_eq!(inputs[0]["type"], "text");
+    assert_eq!(inputs[1]["type"], "image");
+    assert!(
+        inputs[1]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+    );
+    assert_eq!(inputs[2]["type"], "localImage");
+    let local_img_path = PathBuf::from(inputs[2]["path"].as_str().expect("localImage path"));
+    assert!(local_img_path.is_file());
+    assert_eq!(
+        local_img_path.extension().and_then(|e| e.to_str()),
+        Some("png")
+    );
+    assert!(!local_img_path.starts_with(&ws_a));
+    assert_eq!(inputs[3]["type"], "text");
+    assert_eq!(inputs[4]["type"], "text");
+    assert_ne!(inputs[4]["type"], "image");
+
+    let temp_parent = local_img_path.parent().expect("temp parent").to_path_buf();
+    host.shutdown().await;
+    assert!(
+        !temp_parent.exists(),
+        "停机后受控临时目录 {temp_parent:?} 必须被彻底删除"
+    );
+    assert_dir_zero_secret_occurrences(
+        &tmp.sub("logs"),
+        &[
+            "CROSS_SECRET_34",
+            "EPHEM_SECRET_34",
+            "TEXT_SECRET_34",
+            "SECRET_SVG_34",
+        ],
+    );
+    verify_acp037_drop_cleans_readonly_temp_dir().await;
+}
+
+async fn verify_acp037_drop_cleans_readonly_temp_dir() {
+    let tmp = TempTestDir::new("codex-037-drop");
+    let wire_drop = tmp.sub("drop-wire.jsonl");
+    let (cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_drop.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(200),
+    );
+    let host = HeadlessHost::start(cfg).expect("start drop host");
+    let grant = admit_owner_grant(&host);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+
+    let mut big_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+    big_png.resize(2 * 1024 * 1024 + 64, 0x43);
+    let drop_blob_id = "00d0000000000034".to_owned();
+    host.stage_ephemeral_blob_for_grant(
+        &grant,
+        drop_blob_id.clone(),
+        "image/png".to_owned(),
+        big_png,
+        i64::MAX / 2,
+    )
+    .await
+    .expect("stage drop blob");
+    host.transcript_store()
+        .expect("store")
+        .claim_for_session(
+            std::slice::from_ref(&drop_blob_id),
+            &sid,
+            grant.client_id(),
+            1000,
+        )
+        .expect("claim drop blob");
+
+    let mut opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: Some(sid),
+        })
+        .await
+        .expect("start direct session for drop test");
+    opened
+        .handle
+        .prompt("drop-temp-check", &[drop_blob_id])
+        .await
+        .expect("submit drop temp check");
+    let ev_deadline = Instant::now() + WAIT;
+    while Instant::now() < ev_deadline {
+        if let Some(auriga_control_plane::ports::harness::HarnessStreamEvent::TurnFinished {
+            ..
+        }) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+            .await
+            .ok()
+            .flatten()
+        {
+            break;
+        }
+    }
+
+    let wire_text = std::fs::read_to_string(&wire_drop).expect("read drop wire");
+    let line = wire_text
+        .lines()
+        .find(|l| l.contains("\"method\":\"turn/start\""))
+        .expect("drop turn/start line");
+    let parsed: Value = serde_json::from_str(line).expect("parse drop turn/start");
+    let local_img = PathBuf::from(
+        parsed["params"]["input"][1]["path"]
+            .as_str()
+            .expect("drop localImage path"),
+    );
+    let drop_temp_dir = local_img.parent().expect("drop temp dir").to_path_buf();
+    assert!(local_img.is_file());
+
+    // 不显式调用 shutdown()，直接 Drop 会话句柄触发停机回收与受控只读临时目录清理。
+    drop(opened);
+    let clean_deadline = Instant::now() + Duration::from_secs(3);
+    while drop_temp_dir.exists() && Instant::now() < clean_deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !drop_temp_dir.exists(),
+        "直接 Drop 会话句柄后受控只读临时目录 {} 必须被自动清理",
+        drop_temp_dir.display()
+    );
+    host.shutdown().await;
+}
+
+async fn stage_and_verify_acp037_guards(
+    host: &HeadlessHost,
+    client: &mut InProcessProtocolClient,
+    ws_a: &Path,
+    sid_a: &str,
+    sid_b: &str,
+    owner_grant: &ConnectionGrant,
+) -> (String, String, String, String) {
+    let store = host.transcript_store().expect("transcript store");
+    let small_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsmall".to_vec();
+    let mut big_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+    big_png.resize(2 * 1024 * 1024 + 64, 0x42);
+    let svg_secret =
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>SECRET_SVG_34</script></svg>".to_vec();
+
+    let id_b = "00b0000000000034".to_owned();
+    let id_ephem = "00e0000000000034".to_owned();
+    let id_small = "00a1000000000034".to_owned();
+    let id_big = "00a2000000000034".to_owned();
+    let id_txt = "00a3000000000034".to_owned();
+    let id_svg = "00a4000000000034".to_owned();
+
+    for (bid, mime, data) in [
+        (&id_b, "text/plain", b"CROSS_SECRET_34".to_vec()),
+        (&id_ephem, "text/plain", b"EPHEM_SECRET_34".to_vec()),
+        (&id_small, "image/png", small_png),
+        (&id_big, "image/png", big_png),
+        (&id_txt, "text/plain", b"TEXT_SECRET_34".to_vec()),
+        (&id_svg, "image/png", svg_secret),
+    ] {
+        host.stage_ephemeral_blob_for_grant(
+            owner_grant,
+            bid.clone(),
+            mime.to_owned(),
+            data,
+            i64::MAX / 2,
+        )
+        .await
+        .expect("stage blob");
+    }
+    store
+        .claim_for_session(
+            std::slice::from_ref(&id_b),
+            sid_b,
+            owner_grant.client_id(),
+            1000,
+        )
+        .expect("claim b");
+
+    // 1) 控制面第一道防线：拒绝他会话已转正、前缀伪造及路径穿越 ID。
+    for bad in [
+        id_b.clone(),
+        "tz-1234567890abcdef".to_owned(),
+        "cm-1234567890abcdef".to_owned(),
+        "../secret".to_owned(),
+    ] {
+        let rej = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid_a.to_owned(),
+                text: "bad".to_owned(),
+                attachment_blob_ids: vec![bad.clone()],
+            }))
+            .await
+            .expect_err("bad attachment must be rejected by control plane");
+        assert_eq!(rej.0, ContractErrorCategory::InvalidRequest, "bad={bad}");
+    }
+
+    // 2) 下行 Adapter 第二道纵深防线：直接绕过控制面投递他人已转正/未转正临时/伪造 ID 均被拒绝。
+    let opened_direct = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws_a.to_string_lossy().into_owned(),
+            root_session_id: Some(sid_a.to_owned()),
+        })
+        .await
+        .expect("open direct adapter session for guard check");
+    for bad in [
+        id_b,
+        id_ephem,
+        "tz-1234567890abcdef".to_owned(),
+        "cm-1234567890abcdef".to_owned(),
+        "../secret".to_owned(),
+    ] {
+        let err = opened_direct
+            .handle
+            .prompt("bad-direct", std::slice::from_ref(&bad))
+            .await
+            .err();
+        assert_eq!(
+            err,
+            Some(ContractErrorCategory::InvalidRequest),
+            "direct bad={bad}"
+        );
+    }
+    opened_direct
+        .handle
+        .prompt("healthy-after-bad-direct", &[])
+        .await
+        .expect("拦截非法附件后同会话仍应保持健康可继续交互");
+    opened_direct
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown direct guard session");
+
+    (id_small, id_big, id_txt, id_svg)
+}
+
+#[tokio::test]
+async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() {
+    let tmp = TempTestDir::new("codex-038-route");
+    let ws = tmp.sub("ws");
+    std::fs::create_dir_all(&ws).expect("ws");
+    let reg = ManagedProcessRegistry::new();
+
+    let route_wire_log = tmp.sub("route-wire.jsonl");
+    let mut cfg = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "error_on_thread_start".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_LOG".to_owned(),
+            route_wire_log.to_string_lossy().into_owned(),
+        ),
+    ]));
+    cfg.register(
+        "codex",
+        HarnessCommandSpec {
+            program: PathBuf::from("/nonexistent-acp-should-never-run"),
+            args: Vec::new(),
+            env_overrides: BTreeMap::new(),
+        },
+    );
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg),
+        cfg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(2),
+    );
+
+    let err = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: Some("sess-no-fallback".to_owned()),
+        })
+        .await
+        .err();
+    assert_eq!(err, Some(ContractErrorCategory::InternalUnavailable));
+    let route_wire = std::fs::read_to_string(&route_wire_log).expect("route wire log");
+    assert!(
+        route_wire.contains("\"thread/start\""),
+        "必须确认真实走到原生 thread/start 报错且未回退 ACP：{route_wire}"
+    );
+
+    adapter.set_track("codex", DriverTrack::StandardAcp);
+    assert_eq!(
+        adapter
+            .delete_native_session(
+                HarnessLaunchSpec {
+                    harness_id: "codex".to_owned(),
+                    workspace_path: ws.to_string_lossy().into_owned(),
+                    root_session_id: None,
+                },
+                "codex-thread:t-999".to_owned(),
+            )
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    adapter.set_track("codex", DriverTrack::Native);
+    assert_eq!(
+        adapter
+            .resume_session(
+                HarnessLaunchSpec {
+                    harness_id: "codex".to_owned(),
+                    workspace_path: ws.to_string_lossy().into_owned(),
+                    root_session_id: Some("sess-1".to_owned()),
+                },
+                "acp:sess-999".to_owned(),
+            )
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    adapter.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "真实本机 codex app-server --stdio L6 生命周期探针，缺 codex 二进制时显式 panic 阻断假阳性"]
+async fn acp_038_real_codex_app_server_lifecycle_probe() {
+    let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
+    let default_cfg = HarnessRegistryConfig::new();
+    let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
+        .expect("L6 生命周期探针前提缺失：PATH 中未发现真实 codex 可执行文件");
+
+    let tmp = TempTestDir::new("codex-l6-lifecycle");
+    let _log_guard = install_test_logger(&tmp);
+    let mut cfg_reg = HarnessRegistryConfig::new();
+    cfg_reg.register_native("codex", resolved.clone());
+
+    let (mut host_cfg, ws) = build_isolated_host_config(
+        &tmp,
+        cfg_reg,
+        Duration::from_secs(15),
+        Duration::from_secs(30),
+        None,
+        Duration::from_secs(2),
+    );
+    host_cfg.login_env_provider = Some(Arc::new(auriga_host::login_env::LoginEnvProvider::ready(
+        login_env.clone(),
+    )));
+    let host = HeadlessHost::start(host_cfg).expect("start L6 host");
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".to_owned(),
+        workspace_path: ws.to_string_lossy().into_owned(),
+        root_session_id: None,
+    };
+
+    let _listed = host
+        .harness_adapter()
+        .list_external_sessions(spec.clone(), None)
+        .await
+        .expect("real codex thread/list");
+    let opened = host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            root_session_id: Some("l6-root-sess".to_owned()),
+            ..spec
+        })
+        .await
+        .expect("real codex thread/start");
+    let native_id = opened.native_session_id.clone().expect("native thread id");
+    assert!(native_id.starts_with(CODEX_NATIVE_SESSION_PREFIX));
+    opened
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown session handle");
+
+    // 真实 codex-cli 对未落盘空线程会在进程退出后注销内存态；
+    // 因此在同一活跃连接内验证 34 字段 CodexThread 元数据解码（includeTurns: false）及即时 thread/delete 清理。
+    let mut proc_spec = ManagedProcessSpec::new(&resolved.program);
+    proc_spec.args.clone_from(&resolved.args);
+    proc_spec.cwd = Some(ws.clone());
+    proc_spec.base_env = login_env.as_env_map().clone();
+    proc_spec.env_overrides.clone_from(&resolved.env_overrides);
+    proc_spec.inherit_parent_env = false;
+    let mut direct_cfg = CodexAppServerLaunchConfig::new(proc_spec);
+    direct_cfg.request_timeout = Duration::from_secs(15);
+
+    let (conn, _notif_rx) =
+        connect_codex_app_server(Arc::clone(host.process_registry()), direct_cfg)
+            .await
+            .expect("direct connect real codex app-server");
+    let started = conn
+        .thread_start(&ThreadStartParams {
+            cwd: Some(ws.to_string_lossy().into_owned()),
+            approval_policy: None,
+            sandbox: None,
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect("direct real thread/start");
+    let read_res = conn
+        .thread_read(&ThreadReadParams {
+            thread_id: started.thread.id.clone(),
+            include_turns: Some(false),
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect("direct real thread/read(includeTurns: false)");
+    assert_eq!(read_res.thread.id, started.thread.id);
+    conn.thread_delete(&ThreadDeleteParams {
+        thread_id: started.thread.id,
+        extra: BTreeMap::new(),
+    })
+    .await
+    .expect("direct real thread/delete");
+    conn.shutdown().await.expect("shutdown direct real conn");
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "真实本机 codex app-server --stdio L6 已认证模型回合探针，缺认证凭据时显式 panic 阻断假阳性"]
+async fn acp_038_real_codex_app_server_turn_probe() {
+    let login_status = std::process::Command::new("codex")
+        .args(["login", "status"])
+        .output()
+        .expect("L6 回合探针前提缺失：无法执行 codex login status");
+    assert!(
+        login_status.status.success(),
+        "L6 回合探针前提缺失：codex 尚未完成有效认证登录"
+    );
+
+    let tmp = TempTestDir::new("codex-l6-turn");
+    let _log_guard = install_test_logger(&tmp);
+    let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
+    let default_cfg = HarnessRegistryConfig::new();
+    let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
+        .expect("L6 回合探针前提缺失：PATH 中未发现 codex");
+    let mut cfg_reg = HarnessRegistryConfig::new();
+    cfg_reg.register_native("codex", resolved);
+    let cleanup_reg = cfg_reg.clone();
+
+    let (mut host_cfg, ws) = build_isolated_host_config(
+        &tmp,
+        cfg_reg,
+        Duration::from_secs(20),
+        Duration::from_secs(60),
+        None,
+        Duration::from_secs(3),
+    );
+    host_cfg.login_env_provider = Some(Arc::new(auriga_host::login_env::LoginEnvProvider::ready(
+        login_env.clone(),
+    )));
+    let host = HeadlessHost::start(host_cfg).expect("start L6 turn host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+    let sentinel = "AURIGA_L6_PROMPT_SENTINEL_991";
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: format!("Reply with exactly one word: OK. Reference: {sentinel}"),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("submit real turn");
+    let (deltas, _, reason) =
+        collect_until_turn_end(&mut client, &sid, Duration::from_secs(45)).await;
+    assert!(reason.delta.item_key.ends_with(":turn_end"));
+    let text: String = deltas
+        .iter()
+        .filter(|d| d.delta.kind == TimelineItemKind::AssistantMessage)
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(!text.trim().is_empty());
+
+    // 先停机释放持有 rollout 句柄的活跃 codex app-server 进程，
+    // 再通过独立只读/清理 Adapter 验证跨进程 thread/read(includeTurns: true) 与 thread/delete 清理。
+    let native_id = host
+        .control_store()
+        .get_session(&sid)
+        .expect("load persisted session")
+        .expect("session exists")
+        .native_session_id
+        .expect("real turn must persist native_session_id");
+    assert!(native_id.starts_with(CODEX_NATIVE_SESSION_PREFIX));
+    drop(client);
+    host.shutdown().await;
+
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        cleanup_reg,
+        login_env,
+        Duration::from_secs(15),
+    );
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".to_owned(),
+        workspace_path: ws.to_string_lossy().into_owned(),
+        root_session_id: None,
+    };
+    let preview = adapter
+        .preview_external_session(spec.clone(), native_id.clone())
+        .await
+        .expect("real codex persisted thread/read(includeTurns: true)");
+    assert!(
+        preview
+            .iter()
+            .any(|e| e.kind == TimelineItemKind::UserPrompt)
+            && preview
+                .iter()
+                .any(|e| e.kind == TimelineItemKind::AssistantMessage),
+        "同步预览应包含用户与助手回合消息：{preview:?}"
+    );
+    let deleted = adapter
+        .delete_native_session(spec, native_id)
+        .await
+        .expect("real codex thread/delete");
+    assert!(deleted);
+    adapter.shutdown().await;
+
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[sentinel]);
+}

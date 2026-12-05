@@ -9,7 +9,7 @@ pub mod read_pool;
 pub mod spi;
 pub mod watchdog;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -33,8 +33,12 @@ use crate::harness_adapter::blob_bridge::{
 };
 use crate::harness_adapter::drivers::acp_backend::AcpBackend;
 pub use crate::harness_adapter::drivers::acp_backend::DEFAULT_EXTERNAL_READ_WARMER_TTL;
+use crate::harness_adapter::drivers::codex_app_server_backend::{
+    CodexAppServerBackend, resolve_codex_native_command,
+};
+pub use crate::harness_adapter::spi::DriverTrack;
 use crate::harness_adapter::spi::{
-    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, validate_native_session_track_isolation,
+    DriverRuntimeConfig, HarnessDriverBackend, validate_native_session_track_isolation,
 };
 use crate::harness_guardrails::{
     BUILTIN_HARNESS_IDS, ConcurrencyPermit, HarnessCircuitBreaker, HarnessConcurrencyGate,
@@ -59,10 +63,12 @@ pub struct HarnessCommandSpec {
     pub env_overrides: BTreeMap<String, String>,
 }
 
-/// 宿主可配置 Harness 命令注册表。
+/// 宿主可配置 Harness 命令注册表（同时承载标准 ACP 与厂商原生协议通道）。
 #[derive(Clone, Debug, Default)]
 pub struct HarnessRegistryConfig {
     entries: BTreeMap<String, HarnessCommandSpec>,
+    native_entries: BTreeMap<String, HarnessCommandSpec>,
+    track_hints: BTreeMap<String, DriverTrack>,
 }
 
 impl HarnessRegistryConfig {
@@ -72,7 +78,7 @@ impl HarnessRegistryConfig {
         Self::default()
     }
 
-    /// 从标准环境变量构建默认注册表（支持 `AURIGA_CODEX_ACP_CMD`、`AURIGA_PI_ACP_CMD`/`ARGS` 与 `AURIGA_AGY_ACP_CMD`/`ARGS`）。
+    /// 从标准环境变量构建默认注册表（支持 `AURIGA_CODEX_APP_SERVER_CMD`、`AURIGA_CODEX_ACP_CMD`、`AURIGA_CODEX_DRIVER`、`AURIGA_PI_ACP_CMD`/`ARGS` 与 `AURIGA_AGY_ACP_CMD`/`ARGS`）。
     #[must_use]
     pub fn from_env() -> Self {
         Self::from_lookup(|k| std::env::var(k).ok())
@@ -97,6 +103,29 @@ impl HarnessRegistryConfig {
                     },
                 );
             }
+        }
+        if let Some(cmd) = lookup("AURIGA_CODEX_APP_SERVER_CMD") {
+            let trimmed = cmd.trim();
+            if !trimmed.is_empty() {
+                let mut args = parse_env_args(lookup("AURIGA_CODEX_APP_SERVER_ARGS").as_deref());
+                if args.is_empty() {
+                    args = vec![OsString::from("app-server"), OsString::from("--stdio")];
+                }
+                cfg.register_native(
+                    "codex",
+                    HarnessCommandSpec {
+                        program: PathBuf::from(trimmed),
+                        args,
+                        env_overrides: BTreeMap::new(),
+                    },
+                );
+            }
+        }
+        if let Some(driver_mode) = lookup("AURIGA_CODEX_DRIVER")
+            && let Some(track) = parse_codex_driver_track(&driver_mode)
+            && track != DriverTrack::Auto
+        {
+            cfg.set_track_hint("codex", track);
         }
         if let Some(cmd) = lookup("AURIGA_PI_ACP_CMD") {
             let trimmed = cmd.trim();
@@ -132,15 +161,46 @@ impl HarnessRegistryConfig {
         cfg
     }
 
-    /// 登记或覆盖指定 `harness_id` 的可执行启动配置。
+    /// 登记或覆盖指定 `harness_id` 的标准 ACP 可执行启动配置。
     pub fn register(&mut self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
         self.entries.insert(harness_id.into(), spec);
     }
 
-    /// 查询指定 `harness_id` 的启动配置。
+    /// 查询指定 `harness_id` 的标准 ACP 启动配置。
     #[must_use]
     pub fn get(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
         self.entries.get(harness_id)
+    }
+
+    /// 登记或覆盖指定 `harness_id` 的厂商原生控制面可执行启动配置。
+    pub fn register_native(&mut self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
+        self.native_entries.insert(harness_id.into(), spec);
+    }
+
+    /// 查询指定 `harness_id` 的厂商原生启动配置。
+    #[must_use]
+    pub fn get_native(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
+        self.native_entries.get(harness_id)
+    }
+
+    /// 配置指定 `harness_id` 的驱动轨道提示（由环境变量解析或代码显式指定）。
+    pub fn set_track_hint(&mut self, harness_id: impl Into<String>, track: DriverTrack) {
+        self.track_hints.insert(harness_id.into(), track);
+    }
+
+    /// 查询指定 `harness_id` 的轨道提示。
+    #[must_use]
+    pub fn get_track_hint(&self, harness_id: &str) -> Option<DriverTrack> {
+        self.track_hints.get(harness_id).copied()
+    }
+}
+
+fn parse_codex_driver_track(raw: &str) -> Option<DriverTrack> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Some(DriverTrack::Auto),
+        "acp" | "standard-acp" | "codex-acp" => Some(DriverTrack::StandardAcp),
+        "native" | "app-server" | "codex-app-server" => Some(DriverTrack::Native),
+        _ => None,
     }
 }
 
@@ -191,7 +251,9 @@ pub struct HostHarnessAdapter {
     track_overrides: RwLock<HashMap<String, DriverTrack>>,
     default_track: DriverTrack,
     acp_backend: Arc<AcpBackend>,
+    codex_backend: Arc<CodexAppServerBackend>,
     native_backends: RwLock<HashMap<String, Arc<dyn HarnessDriverBackend>>>,
+    explicit_native_backends: RwLock<HashSet<String>>,
     runtime_store: Arc<HarnessRuntimeStore>,
     concurrency_gate: Arc<HarnessConcurrencyGate>,
     circuit_breaker: Arc<HarnessCircuitBreaker>,
@@ -242,6 +304,12 @@ impl HostHarnessAdapter {
     ) -> Self {
         let commands = Arc::new(RwLock::new(commands));
         let acp_backend = Arc::new(AcpBackend::new(Arc::clone(&commands)));
+        let codex_backend = Arc::new(CodexAppServerBackend::new(Arc::clone(&commands)));
+        let mut default_natives: HashMap<String, Arc<dyn HarnessDriverBackend>> = HashMap::new();
+        default_natives.insert(
+            "codex".to_owned(),
+            Arc::clone(&codex_backend) as Arc<dyn HarnessDriverBackend>,
+        );
         Self {
             registry,
             commands,
@@ -256,7 +324,9 @@ impl HostHarnessAdapter {
             track_overrides: RwLock::new(HashMap::new()),
             default_track: DriverTrack::Auto,
             acp_backend,
-            native_backends: RwLock::new(HashMap::new()),
+            codex_backend,
+            native_backends: RwLock::new(default_natives),
+            explicit_native_backends: RwLock::new(HashSet::new()),
             runtime_store: Arc::new(HarnessRuntimeStore::in_memory()),
             concurrency_gate: Arc::new(HarnessConcurrencyGate::new()),
             circuit_breaker: Arc::new(HarnessCircuitBreaker::new()),
@@ -382,6 +452,20 @@ impl HostHarnessAdapter {
         self.acp_backend = Arc::new(
             AcpBackend::new(Arc::clone(&self.commands)).with_external_read_warmer_ttl(ttl),
         );
+        self.codex_backend = Arc::new(
+            CodexAppServerBackend::new(Arc::clone(&self.commands))
+                .with_external_read_warmer_ttl(ttl),
+        );
+        let has_explicit_codex = self
+            .explicit_native_backends
+            .read()
+            .is_ok_and(|g| g.contains("codex"));
+        if !has_explicit_codex && let Ok(mut guard) = self.native_backends.write() {
+            guard.insert(
+                "codex".to_owned(),
+                Arc::clone(&self.codex_backend) as Arc<dyn HarnessDriverBackend>,
+            );
+        }
         self
     }
 
@@ -394,6 +478,7 @@ impl HostHarnessAdapter {
     /// 同步取消外部只读连接池后台回收任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用）。
     pub fn cancel_read_warmer_now(&self) {
         self.acp_backend.cancel_read_warmer_now();
+        self.codex_backend.cancel_read_warmer_now();
     }
 
     /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
@@ -444,8 +529,12 @@ impl HostHarnessAdapter {
         harness_id: impl Into<String>,
         backend: Arc<dyn HarnessDriverBackend>,
     ) {
+        let harness_id = harness_id.into();
+        if let Ok(mut guard) = self.explicit_native_backends.write() {
+            guard.insert(harness_id.clone());
+        }
         if let Ok(mut guard) = self.native_backends.write() {
-            guard.insert(harness_id.into(), backend);
+            guard.insert(harness_id, backend);
         }
     }
 
@@ -492,18 +581,29 @@ impl HostHarnessAdapter {
         &self.circuit_breaker
     }
 
-    /// 动态更新指定 Harness 命令配置（仅用于测试或运行时热更新配置），并立即失效对应只读池旧连接。
+    /// 动态更新指定 Harness 标准 ACP 命令配置（仅用于测试或运行时热更新配置），并立即失效对应只读池旧连接。
     pub fn set_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
         let harness_id = harness_id.into();
         if let Ok(mut guard) = self.commands.write() {
             guard.register(harness_id.clone(), spec);
         }
         self.acp_backend.bump_harness_generation(&harness_id);
+        self.codex_backend.bump_harness_generation(&harness_id);
+    }
+
+    /// 动态更新指定 Harness 原生控制面命令配置，并立即失效对应只读池旧连接。
+    pub fn set_native_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
+        let harness_id = harness_id.into();
+        if let Ok(mut guard) = self.commands.write() {
+            guard.register_native(harness_id.clone(), spec);
+        }
+        self.codex_backend.bump_harness_generation(&harness_id);
     }
 
     /// 宿主停机 Step 3 钩子：排空所有已注册后端缓存与资源。
     pub async fn shutdown(&self) {
         self.acp_backend.shutdown().await;
+        self.codex_backend.shutdown().await;
         let native_list: Vec<Arc<dyn HarnessDriverBackend>> = self
             .native_backends
             .read()
@@ -671,15 +771,21 @@ impl HostHarnessAdapter {
     }
 
     fn resolve_track(&self, harness_id: &str) -> DriverTrack {
-        self.track_overrides
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(harness_id).copied())
-            .unwrap_or(self.default_track)
+        if let Ok(guard) = self.track_overrides.read()
+            && let Some(track) = guard.get(harness_id).copied()
+        {
+            return track;
+        }
+        if let Ok(guard) = self.commands.read()
+            && let Some(hint) = guard.get_track_hint(harness_id)
+        {
+            return hint;
+        }
+        self.default_track
     }
 
     /// 第二阶段：静态选路——严禁在运行期出错后静默切换轨道重试。
-    fn select_backend(
+    async fn select_backend(
         &self,
         harness_id: &str,
     ) -> Result<Arc<dyn HarnessDriverBackend>, ContractErrorCategory> {
@@ -690,13 +796,52 @@ impl HostHarnessAdapter {
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .get(harness_id)
             .cloned();
+        let has_explicit_native = self
+            .explicit_native_backends
+            .read()
+            .is_ok_and(|guard| guard.contains(harness_id));
         match track {
             DriverTrack::StandardAcp => {
                 Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)
             }
             DriverTrack::Native => native.ok_or(ContractErrorCategory::CapabilityUnsupported),
-            DriverTrack::Auto => Ok(native
-                .unwrap_or_else(|| Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)),
+            DriverTrack::Auto => {
+                if has_explicit_native && let Some(backend) = native {
+                    return Ok(backend);
+                }
+                let Some(native_backend) = native else {
+                    return Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>);
+                };
+                let (has_native_cmd, has_acp_cmd) = {
+                    let guard = self
+                        .commands
+                        .read()
+                        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+                    (
+                        guard.get_native(harness_id).is_some(),
+                        guard.get(harness_id).is_some(),
+                    )
+                };
+                if has_native_cmd {
+                    return Ok(native_backend);
+                }
+                if has_acp_cmd {
+                    return Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>);
+                }
+                let env_snap = self.login_env.get_or_capture().await;
+                let probe_hit = {
+                    let guard = self
+                        .commands
+                        .read()
+                        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+                    resolve_codex_native_command(&guard, harness_id, &env_snap).is_some()
+                };
+                if probe_hit {
+                    Ok(native_backend)
+                } else {
+                    Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)
+                }
+            }
         }
     }
 }
@@ -729,6 +874,7 @@ impl HarnessPort for HostHarnessAdapter {
             self.concurrency_gate
                 .set_limit(&hid, entry.max_concurrent_processes);
             self.acp_backend.bump_harness_generation(&hid);
+            self.codex_backend.bump_harness_generation(&hid);
             let env_snap = self.login_env.get_or_capture().await;
             let detected = self
                 .acp_backend
@@ -794,7 +940,7 @@ impl HarnessPort for HostHarnessAdapter {
         Box::pin(async move {
             let permit = self.acquire_launch_permit(&spec.harness_id).await?;
             let permit_slot = Arc::new(Mutex::new(Some(permit)));
-            let backend = self.select_backend(&spec.harness_id)?;
+            let backend = self.select_backend(&spec.harness_id).await?;
             let mut runtime = self.runtime_config();
             runtime.active_permit = Some(Arc::clone(&permit_slot));
             let opened = backend.start_session(spec, runtime).await?;
@@ -810,7 +956,7 @@ impl HarnessPort for HostHarnessAdapter {
         Box::pin(async move {
             let permit = self.acquire_launch_permit(&spec.harness_id).await?;
             let permit_slot = Arc::new(Mutex::new(Some(permit)));
-            let backend = self.select_backend(&spec.harness_id)?;
+            let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
             let mut runtime = self.runtime_config();
             runtime.active_permit = Some(Arc::clone(&permit_slot));
@@ -844,7 +990,7 @@ impl HarnessPort for HostHarnessAdapter {
             };
             let outcome = async {
                 let permit = self.acquire_launch_permit(&spec.harness_id).await?;
-                let backend = self.select_backend(&spec.harness_id)?;
+                let backend = self.select_backend(&spec.harness_id).await?;
                 let runtime = self.runtime_config();
                 let res = backend.list_external_sessions(spec, cursor, runtime).await;
                 drop(permit);
@@ -865,7 +1011,7 @@ impl HarnessPort for HostHarnessAdapter {
             if !self.runtime_store.get_or_default(&spec.harness_id).enabled {
                 return Err(ContractErrorCategory::CapabilityUnsupported);
             }
-            let backend = self.select_backend(&spec.harness_id)?;
+            let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
             let key = (
                 spec.harness_id.clone(),
@@ -898,7 +1044,7 @@ impl HarnessPort for HostHarnessAdapter {
         native_session_id: String,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
         Box::pin(async move {
-            let backend = self.select_backend(&spec.harness_id)?;
+            let backend = self.select_backend(&spec.harness_id).await?;
             validate_native_session_track_isolation(backend.track(), &native_session_id)?;
             let permit = self.acquire_launch_permit(&spec.harness_id).await?;
             let runtime = self.runtime_config();
@@ -1162,5 +1308,130 @@ mod tests {
         // 3) 停机排空全部后端。
         adapter.shutdown().await;
         assert!(native_failing.shut_down.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn acp_038_dual_track_routing_priority_and_env_lookup() {
+        let mut map = HashMap::new();
+        map.insert("AURIGA_CODEX_ACP_CMD", "/mock/codex-acp");
+        map.insert("AURIGA_CODEX_APP_SERVER_CMD", "/mock/codex");
+        map.insert(
+            "AURIGA_CODEX_APP_SERVER_ARGS",
+            "[\"app-server\",\"--stdio\"]",
+        );
+        map.insert("AURIGA_CODEX_DRIVER", "acp");
+        let cfg = HarnessRegistryConfig::from_lookup(|k| map.get(k).map(|v| (*v).to_owned()));
+        assert_eq!(
+            cfg.get("codex").map(|s| s.program.as_path()),
+            Some(std::path::Path::new("/mock/codex-acp"))
+        );
+        assert_eq!(
+            cfg.get_native("codex").map(|s| s.program.as_path()),
+            Some(std::path::Path::new("/mock/codex"))
+        );
+        assert_eq!(cfg.get_track_hint("codex"), Some(DriverTrack::StandardAcp));
+
+        let reg = ManagedProcessRegistry::new();
+        let adapter_acp = HostHarnessAdapter::with_env_and_timeout(
+            Arc::clone(&reg),
+            cfg,
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(2),
+        );
+        let selected = adapter_acp.select_backend("codex").await.expect("select");
+        assert_eq!(selected.track(), DriverTrack::StandardAcp);
+
+        // 仅显式注册原生命令 + Auto => 静态选定 Native。
+        let mut native_only = HarnessRegistryConfig::new();
+        native_only.register_native(
+            "codex",
+            HarnessCommandSpec {
+                program: PathBuf::from("/mock/codex"),
+                args: vec![OsString::from("app-server"), OsString::from("--stdio")],
+                env_overrides: BTreeMap::new(),
+            },
+        );
+        let adapter_native = HostHarnessAdapter::with_env_and_timeout(
+            Arc::clone(&reg),
+            native_only,
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+            Duration::from_secs(2),
+        );
+        assert_eq!(
+            adapter_native
+                .select_backend("codex")
+                .await
+                .expect("select")
+                .track(),
+            DriverTrack::Native
+        );
+
+        assert_acp_only_vs_path_probe_priority(&reg).await;
+    }
+
+    async fn assert_acp_only_vs_path_probe_priority(reg: &Arc<ManagedProcessRegistry>) {
+        // 仅显式注册 ACP 命令 + Auto（即使 PATH 中存在原生可执行文件）=> 静态保护 StandardAcp。
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let fake_bin_dir = std::env::temp_dir().join(format!("auriga-bin-probe-{nanos}"));
+        std::fs::create_dir_all(&fake_bin_dir).expect("mkdir");
+        #[cfg(windows)]
+        let bin_name = "codex.exe";
+        #[cfg(not(windows))]
+        let bin_name = "codex";
+        let bin_path = fake_bin_dir.join(bin_name);
+        std::fs::write(&bin_path, b"dummy").expect("write dummy bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
+        }
+        let env_with_path = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+            "PATH".to_owned(),
+            fake_bin_dir.display().to_string(),
+        )]));
+
+        let mut acp_only = HarnessRegistryConfig::new();
+        acp_only.register(
+            "codex",
+            HarnessCommandSpec {
+                program: PathBuf::from("/mock/codex-acp"),
+                args: Vec::new(),
+                env_overrides: BTreeMap::new(),
+            },
+        );
+        let adapter_acp_priority = HostHarnessAdapter::with_env_and_timeout(
+            Arc::clone(reg),
+            acp_only,
+            env_with_path.clone(),
+            Duration::from_secs(2),
+        );
+        assert_eq!(
+            adapter_acp_priority
+                .select_backend("codex")
+                .await
+                .expect("select")
+                .track(),
+            DriverTrack::StandardAcp
+        );
+
+        // Auto + PATH 可见 codex 且未显式注册 ACP => 静态优先选定 Native。
+        let adapter_path_probe = HostHarnessAdapter::with_env_and_timeout(
+            Arc::clone(reg),
+            HarnessRegistryConfig::new(),
+            env_with_path,
+            Duration::from_secs(2),
+        );
+        assert_eq!(
+            adapter_path_probe
+                .select_backend("codex")
+                .await
+                .expect("select")
+                .track(),
+            DriverTrack::Native
+        );
+
+        let _ = std::fs::remove_dir_all(&fake_bin_dir);
     }
 }

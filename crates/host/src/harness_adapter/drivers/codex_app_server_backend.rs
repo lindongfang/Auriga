@@ -1,0 +1,2221 @@
+//! 原生 `codex app-server`（`stdio` v2 Thread/Turn 协议）下行驱动适配器（L3）。
+//!
+//! 负责将控制面 `HarnessLaunchSpec` 映射到无 Shell 受管 `codex app-server` 进程、
+//! 维护 `codex-thread:` 前缀跨轨隔离、短 TTL 只读连接池（`thread/list` + `thread/read(includeTurns: true)`
+//! 无重放同步预览 + `thread/delete` 优先且 `-32601` 降级 `thread/archive`）、
+//! 同连接内多 `threadId` 多路复用与 `collabAgentToolCall` 发布栅栏、
+//! 四态严格权限审批两阶段提交、`TurnIdleWatchdog` 三元组超时、非阻塞 `turn/interrupt` 保活
+//! 以及绑定在进程退出之后的受控临时 `localImage` 清理。
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
+
+use auriga_contract::{ContractErrorCategory, DeltaMergeMode, SubagentStatus, TimelineItemKind};
+use auriga_control_plane::ports::harness::{
+    BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
+    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+};
+use auriga_harness_driver::{
+    CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
+    CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
+    CodexServerNotification, CodexThreadItem, CodexTurnStatus, CollabAgentStatus, DriverError,
+    DriverErrorHint, ThreadArchiveParams, ThreadDeleteParams, ThreadListParams, ThreadReadParams,
+    ThreadResumeParams, ThreadStartParams, TurnInterruptParams, TurnStartParams,
+    connect_codex_app_server, sanitize_turn_error_message,
+};
+use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::paths::canonicalize_workspace_path;
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use serde_json::value::RawValue;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::harness_adapter::HarnessRegistryConfig;
+use crate::harness_adapter::blob_bridge::{
+    AttachmentAccessGuard, BlobPromptBudget, CodexAttachmentTempDir,
+    build_codex_turn_inputs_with_attachments,
+};
+use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use crate::harness_adapter::watchdog::TurnIdleWatchdog;
+use crate::harness_guardrails::ConcurrencyPermit;
+
+/// Codex 原生线程标识保留前缀（与 `spi::NATIVE_TRACK_PREFIXES` 严格对齐）。
+pub const CODEX_NATIVE_SESSION_PREFIX: &str = "codex-thread:";
+/// 外部原生会话短 TTL 只读连接池默认空闲回收超时（与 ACP 对齐为 `45` 秒）。
+pub const DEFAULT_CODEX_READ_WARMER_TTL: Duration = Duration::from_secs(45);
+
+static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 幂等为原生 Codex `threadId` 加上 `codex-thread:` 前缀。
+#[must_use]
+pub fn encode_codex_native_id(raw_thread_id: &str) -> String {
+    let trimmed = raw_thread_id.trim();
+    if trimmed.starts_with(CODEX_NATIVE_SESSION_PREFIX) {
+        trimmed.to_owned()
+    } else {
+        format!("{CODEX_NATIVE_SESSION_PREFIX}{trimmed}")
+    }
+}
+
+/// 幂等剥离 `codex-thread:` 前缀还原底层 `threadId`。
+#[must_use]
+pub fn decode_codex_native_id(native_session_id: &str) -> &str {
+    let trimmed = native_session_id.trim();
+    trimmed
+        .strip_prefix(CODEX_NATIVE_SESSION_PREFIX)
+        .unwrap_or(trimmed)
+}
+
+/// 依据登录环境与显式注册表静态解析可执行的 Codex 原生启动配置（Windows 优先解析 `.exe`）。
+#[must_use]
+pub fn resolve_codex_native_command(
+    commands: &HarnessRegistryConfig,
+    harness_id: &str,
+    login_env: &LoginEnvSnapshot,
+) -> Option<crate::harness_adapter::HarnessCommandSpec> {
+    if let Some(mut spec) = commands.get_native(harness_id).cloned() {
+        if spec.program.components().count() <= 1
+            && let Some(raw_name) = spec.program.to_str()
+            && let Some(resolved) = find_preferred_binary_in_env(raw_name, login_env)
+        {
+            spec.program = resolved;
+        }
+        return Some(spec);
+    }
+    if harness_id == "codex"
+        && let Some(resolved) = find_preferred_binary_in_env("codex", login_env)
+    {
+        return Some(crate::harness_adapter::HarnessCommandSpec {
+            program: resolved,
+            args: vec!["app-server".into(), "--stdio".into()],
+            env_overrides: BTreeMap::new(),
+        });
+    }
+    None
+}
+
+fn find_preferred_binary_in_env(bin: &str, login_env: &LoginEnvSnapshot) -> Option<PathBuf> {
+    let candidate = PathBuf::from(bin);
+    if candidate.components().count() > 1 {
+        return executable_file_if_valid(&candidate);
+    }
+    let path_var = login_env
+        .as_env_map()
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.as_str())?;
+    let path_entries: Vec<PathBuf> = std::env::split_paths(path_var).collect();
+
+    #[cfg(windows)]
+    let exts: &[&str] = &[".exe", ".com", ""];
+    #[cfg(not(windows))]
+    let exts: &[&str] = &[""];
+
+    for dir in path_entries {
+        for ext in exts {
+            let file_name = if ext.is_empty()
+                || bin
+                    .to_ascii_lowercase()
+                    .ends_with(&ext.to_ascii_lowercase())
+            {
+                bin.to_owned()
+            } else {
+                format!("{bin}{ext}")
+            };
+            let full = dir.join(file_name);
+            if let Some(hit) = executable_file_if_valid(&full) {
+                return Some(hit);
+            }
+        }
+    }
+    None
+}
+
+fn executable_file_if_valid(path: &std::path::Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o111) == 0 {
+            return None;
+        }
+    }
+    Some(path.to_path_buf())
+}
+
+/// 原生 `codex app-server` 协议下行后端实现。
+pub struct CodexAppServerBackend {
+    commands: Arc<RwLock<HarnessRegistryConfig>>,
+    read_warmer: Arc<CodexReadWarmer>,
+}
+
+impl CodexAppServerBackend {
+    /// 创建共享命令注册表的原生 Codex App Server 后端。
+    #[must_use]
+    pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
+        Self {
+            commands,
+            read_warmer: Arc::new(CodexReadWarmer::new(DEFAULT_CODEX_READ_WARMER_TTL)),
+        }
+    }
+
+    /// 配置外部只读连接池回收超时（`Duration::ZERO` 表示禁用缓存）。
+    #[must_use]
+    pub fn with_external_read_warmer_ttl(mut self, ttl: Duration) -> Self {
+        self.read_warmer = Arc::new(CodexReadWarmer::new(ttl));
+        self
+    }
+
+    /// 返回当前外部只读连接池配置的 TTL。
+    #[must_use]
+    pub fn external_read_warmer_ttl(&self) -> Duration {
+        self.read_warmer.ttl()
+    }
+
+    /// 同步取消外部只读连接池后台回收任务。
+    pub fn cancel_read_warmer_now(&self) {
+        self.read_warmer.cancel_now();
+    }
+
+    /// 命令配置变更时递增世代以立即淘汰旧只读池连接。
+    pub fn bump_harness_generation(&self, harness_id: &str) {
+        self.read_warmer.bump_harness_generation(harness_id);
+    }
+
+    async fn build_base_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<CodexAppServerLaunchConfig, ContractErrorCategory> {
+        let env_snap = runtime.login_env.get_or_capture().await;
+        let cmd_spec = {
+            let guard = self
+                .commands
+                .read()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            resolve_codex_native_command(&guard, &spec.harness_id, &env_snap)
+        };
+        let Some(cmd) = cmd_spec else {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        };
+
+        let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
+        proc_spec.args.clone_from(&cmd.args);
+        proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
+        proc_spec.base_env = env_snap.as_env_map().clone();
+        proc_spec.env_overrides.clone_from(&cmd.env_overrides);
+        proc_spec.inherit_parent_env = false;
+
+        let mut cfg = CodexAppServerLaunchConfig::new(proc_spec);
+        cfg.request_timeout = runtime.request_timeout;
+        Ok(cfg)
+    }
+
+    async fn build_active_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+        route_lock: Arc<OnceLock<NativeThreadRoute>>,
+    ) -> Result<CodexAppServerLaunchConfig, ContractErrorCategory> {
+        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
+
+        let established_route = Arc::clone(&route_lock);
+        cfg.thread_established_observer = Some(Arc::new(move |raw_id| {
+            let _ = established_route.set(NativeThreadRoute::new(raw_id.to_owned()));
+        }));
+
+        let notif_route = Arc::clone(&route_lock);
+        cfg.notification_observer = Some(Arc::new(move |notif| {
+            if let Some(route) = notif_route.get() {
+                route.observe_notification(notif);
+            }
+        }));
+
+        let root_events = events_tx.clone();
+        let root_callback: CodexApprovalCallback = Arc::new(move |req| {
+            let events_tx = root_events.clone();
+            Box::pin(async move { forward_codex_approval(req, events_tx, None).await })
+        });
+
+        let child_route = Arc::clone(&route_lock);
+        let publication_timeout = runtime.request_timeout;
+        let child_callback: CodexApprovalCallback = Arc::new(move |req| {
+            let events_tx = events_tx.clone();
+            let child_route = Arc::clone(&child_route);
+            Box::pin(async move {
+                let Some(mut published) = child_route
+                    .get()
+                    .and_then(|route| route.subagent_publication(&req.meta.thread_id))
+                else {
+                    return CodexApprovalDecision::Cancel;
+                };
+                if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+                    .await
+                    .is_ok_and(|res| res.is_ok())
+                {
+                    return CodexApprovalDecision::Cancel;
+                }
+                let subagent_id = req.meta.thread_id.clone();
+                forward_codex_approval(req, events_tx, Some(subagent_id)).await
+            })
+        });
+
+        cfg.approval_router = Some(Arc::new(move |meta: &CodexApprovalMeta| {
+            let thread_id = meta.thread_id.trim();
+            if thread_id.is_empty() {
+                return None;
+            }
+            let route = route_lock.get()?;
+            if route.raw_root_id == thread_id {
+                Some(Arc::clone(&root_callback))
+            } else if route.owns_subagent(thread_id) {
+                Some(Arc::clone(&child_callback))
+            } else {
+                None
+            }
+        }));
+
+        Ok(cfg)
+    }
+
+    async fn build_short_lived_launch_config(
+        &self,
+        spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<CodexAppServerLaunchConfig, ContractErrorCategory> {
+        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
+        cfg.approval_handler = Some(Arc::new(|_req| {
+            Box::pin(async { CodexApprovalDecision::Cancel })
+        }));
+        Ok(cfg)
+    }
+}
+
+#[derive(Clone)]
+struct SubagentEntry {
+    published: watch::Sender<bool>,
+    terminal_sent: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct NativeThreadRoute {
+    raw_root_id: String,
+    prefixed_root_id: String,
+    subagents: Arc<RwLock<BTreeMap<String, SubagentEntry>>>,
+}
+
+impl NativeThreadRoute {
+    fn new(raw_root_id: String) -> Self {
+        let prefixed_root_id = encode_codex_native_id(&raw_root_id);
+        Self {
+            raw_root_id,
+            prefixed_root_id,
+            subagents: Arc::new(RwLock::new(BTreeMap::new())),
+        }
+    }
+
+    fn owns_subagent(&self, thread_id: &str) -> bool {
+        self.subagents
+            .read()
+            .is_ok_and(|entries| entries.contains_key(thread_id))
+    }
+
+    fn owns_thread(&self, thread_id: Option<&str>) -> bool {
+        let Some(id) = thread_id else {
+            return false;
+        };
+        id == self.raw_root_id || self.owns_subagent(id)
+    }
+
+    fn subagent_publication(&self, thread_id: &str) -> Option<watch::Receiver<bool>> {
+        self.subagents
+            .read()
+            .ok()?
+            .get(thread_id)
+            .map(|e| e.published.subscribe())
+    }
+
+    fn subagent_publisher(&self, thread_id: &str) -> Option<watch::Sender<bool>> {
+        self.subagents
+            .read()
+            .ok()?
+            .get(thread_id)
+            .map(|e| e.published.clone())
+    }
+
+    fn try_mark_terminal_sent(&self, thread_id: &str) -> bool {
+        self.subagents
+            .read()
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .get(thread_id)
+                    .map(|e| !e.terminal_sent.swap(true, Ordering::AcqRel))
+            })
+            .unwrap_or(false)
+    }
+
+    fn accepts_delegation(&self, sender: &str, child: &str) -> bool {
+        let valid_sender = sender == self.raw_root_id || self.owns_subagent(sender);
+        let trimmed_child = child.trim();
+        valid_sender
+            && !trimmed_child.is_empty()
+            && trimmed_child != self.raw_root_id
+            && trimmed_child != sender
+    }
+
+    fn register_subagent_if_valid(&self, sender: &str, child: &str) -> bool {
+        if !self.accepts_delegation(sender, child) {
+            return false;
+        }
+        if let Ok(mut entries) = self.subagents.write() {
+            entries
+                .entry(child.to_owned())
+                .or_insert_with(|| SubagentEntry {
+                    published: watch::Sender::new(false),
+                    terminal_sent: Arc::new(AtomicBool::new(false)),
+                });
+            true
+        } else {
+            false
+        }
+    }
+
+    fn observe_notification(&self, notif: &CodexServerNotification) {
+        if let CodexServerNotification::ItemStarted {
+            thread_id, item, ..
+        }
+        | CodexServerNotification::ItemCompleted {
+            thread_id, item, ..
+        } = notif
+            && let CodexThreadItem::CollabAgentToolCall {
+                sender_thread_id,
+                receiver_thread_ids,
+                ..
+            } = item
+            && thread_id == sender_thread_id
+        {
+            for child in receiver_thread_ids {
+                let _ = self.register_subagent_if_valid(sender_thread_id, child);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct ReadWarmerKey {
+    canonical_workspace: String,
+    harness_id: String,
+}
+
+impl ReadWarmerKey {
+    fn new(workspace_path: &str, harness_id: &str) -> Self {
+        let canonical = canonicalize_workspace_path(std::path::Path::new(workspace_path))
+            .map_or_else(|_| workspace_path.to_owned(), |p| p.display().to_string());
+        Self {
+            canonical_workspace: canonical,
+            harness_id: harness_id.to_owned(),
+        }
+    }
+}
+
+struct WarmCodexConn {
+    conn: CodexAppServerConnection,
+    notif_rx: mpsc::Receiver<CodexServerNotification>,
+    epoch: u64,
+    command_generation: u64,
+    reaper_cancel: CancellationToken,
+}
+
+struct ReadWarmerSlot {
+    inner: Arc<tokio::sync::Mutex<Option<WarmCodexConn>>>,
+}
+
+impl ReadWarmerSlot {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(tokio::sync::Mutex::new(None)),
+        }
+    }
+}
+
+struct CodexReadWarmer {
+    ttl: Duration,
+    slots: tokio::sync::Mutex<HashMap<ReadWarmerKey, Arc<ReadWarmerSlot>>>,
+    harness_generations: Mutex<HashMap<String, u64>>,
+    reapers: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
+    pool_cancel: CancellationToken,
+    shutting_down: AtomicBool,
+}
+
+impl Drop for CodexReadWarmer {
+    fn drop(&mut self) {
+        self.pool_cancel.cancel();
+    }
+}
+
+impl CodexReadWarmer {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            slots: tokio::sync::Mutex::new(HashMap::new()),
+            harness_generations: Mutex::new(HashMap::new()),
+            reapers: tokio::sync::Mutex::new(Vec::new()),
+            pool_cancel: CancellationToken::new(),
+            shutting_down: AtomicBool::new(false),
+        }
+    }
+
+    const fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    fn cancel_now(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.pool_cancel.cancel();
+    }
+
+    fn current_generation(&self, harness_id: &str) -> u64 {
+        self.harness_generations
+            .lock()
+            .ok()
+            .and_then(|g| g.get(harness_id).copied())
+            .unwrap_or(0)
+    }
+
+    fn bump_harness_generation(&self, harness_id: &str) {
+        if let Ok(mut guard) = self.harness_generations.lock() {
+            guard
+                .entry(harness_id.to_owned())
+                .and_modify(|g| *g = g.wrapping_add(1))
+                .or_insert(1);
+        }
+    }
+
+    async fn get_or_create_slot(&self, key: &ReadWarmerKey) -> Arc<ReadWarmerSlot> {
+        let mut guard = self.slots.lock().await;
+        Arc::clone(
+            guard
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(ReadWarmerSlot::new())),
+        )
+    }
+
+    async fn acquire<'a, F, Fut>(
+        &'a self,
+        spec: &HarnessLaunchSpec,
+        registry: &Arc<ManagedProcessRegistry>,
+        build_cfg: F,
+    ) -> Result<BorrowedCodexReadConn<'a>, ContractErrorCategory>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<CodexAppServerLaunchConfig, ContractErrorCategory>>,
+    {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        let key = ReadWarmerKey::new(&spec.workspace_path, &spec.harness_id);
+        let slot = self.get_or_create_slot(&key).await;
+        let mut slot_guard = Arc::clone(&slot.inner).lock_owned().await;
+
+        let expected_cmd_gen = self.current_generation(&spec.harness_id);
+        let mut reusable = None;
+        if let Some(mut warm) = slot_guard.take() {
+            warm.reaper_cancel.cancel();
+            let valid = !self.shutting_down.load(Ordering::Acquire)
+                && !self.ttl.is_zero()
+                && warm.command_generation == expected_cmd_gen
+                && drain_rx_nonblocking(&mut warm.notif_rx);
+            if valid {
+                reusable = Some(warm);
+            } else {
+                close_codex_connection(&warm.conn).await;
+            }
+        }
+
+        let warm = if let Some(existing) = reusable {
+            existing
+        } else {
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            let cmd_gen = self.current_generation(&spec.harness_id);
+            let cfg = build_cfg().await?;
+            let (conn, notif_rx) = connect_codex_app_server(Arc::clone(registry), cfg)
+                .await
+                .map_err(|err| map_codex_driver_error(&err))?;
+            WarmCodexConn {
+                conn,
+                notif_rx,
+                epoch: 0,
+                command_generation: cmd_gen,
+                reaper_cancel: CancellationToken::new(),
+            }
+        };
+
+        Ok(BorrowedCodexReadConn {
+            warmer: self,
+            slot,
+            slot_guard: Some(slot_guard),
+            conn_state: Some(warm),
+        })
+    }
+
+    async fn evict(&self, workspace_path: &str, harness_id: &str) {
+        let key = ReadWarmerKey::new(workspace_path, harness_id);
+        let slot = {
+            let guard = self.slots.lock().await;
+            guard.get(&key).cloned()
+        };
+        if let Some(slot) = slot {
+            let mut inner = slot.inner.lock().await;
+            if let Some(warm) = inner.take() {
+                warm.reaper_cancel.cancel();
+                close_codex_connection(&warm.conn).await;
+            }
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.pool_cancel.cancel();
+        let slots: Vec<Arc<ReadWarmerSlot>> = {
+            let mut guard = self.slots.lock().await;
+            guard.drain().map(|(_, slot)| slot).collect()
+        };
+        for slot in slots {
+            let mut inner = slot.inner.lock().await;
+            if let Some(warm) = inner.take() {
+                warm.reaper_cancel.cancel();
+                close_codex_connection(&warm.conn).await;
+            }
+        }
+        let reapers = {
+            let mut guard = self.reapers.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        for handle in reapers {
+            let _ = handle.await;
+        }
+    }
+
+    async fn record_reaper(&self, handle: JoinHandle<()>) {
+        let mut guard = self.reapers.lock().await;
+        guard.retain(|h| !h.is_finished());
+        guard.push(handle);
+    }
+}
+
+struct BorrowedCodexReadConn<'a> {
+    warmer: &'a CodexReadWarmer,
+    slot: Arc<ReadWarmerSlot>,
+    slot_guard: Option<tokio::sync::OwnedMutexGuard<Option<WarmCodexConn>>>,
+    conn_state: Option<WarmCodexConn>,
+}
+
+impl BorrowedCodexReadConn<'_> {
+    fn conn_mut(
+        &mut self,
+    ) -> (
+        &CodexAppServerConnection,
+        &mut mpsc::Receiver<CodexServerNotification>,
+    ) {
+        let Some(state) = self.conn_state.as_mut() else {
+            unreachable!("BorrowedCodexReadConn must hold WarmCodexConn until finish or drop");
+        };
+        (&state.conn, &mut state.notif_rx)
+    }
+
+    async fn finish(mut self, rpc_ok: bool) {
+        let Some(mut warm) = self.conn_state.take() else {
+            return;
+        };
+        let Some(mut slot_guard) = self.slot_guard.take() else {
+            warm.reaper_cancel.cancel();
+            close_codex_connection(&warm.conn).await;
+            return;
+        };
+        let rx_open = drain_rx_nonblocking(&mut warm.notif_rx);
+        let can_reuse = !self.warmer.ttl.is_zero()
+            && rpc_ok
+            && rx_open
+            && !self.warmer.shutting_down.load(Ordering::Acquire);
+        if !can_reuse {
+            warm.reaper_cancel.cancel();
+            close_codex_connection(&warm.conn).await;
+            drop(slot_guard);
+            return;
+        }
+
+        warm.reaper_cancel.cancel();
+        warm.epoch = warm.epoch.wrapping_add(1);
+        let reaper_cancel = self.warmer.pool_cancel.child_token();
+        warm.reaper_cancel = reaper_cancel.clone();
+        let expected_epoch = warm.epoch;
+        *slot_guard = Some(warm);
+        drop(slot_guard);
+
+        let slot = Arc::clone(&self.slot);
+        let ttl = self.warmer.ttl;
+        let reaper_handle = tokio::spawn(run_codex_read_warmer_reaper(
+            slot,
+            expected_epoch,
+            ttl,
+            reaper_cancel,
+        ));
+        self.warmer.record_reaper(reaper_handle).await;
+    }
+}
+
+impl Drop for BorrowedCodexReadConn<'_> {
+    fn drop(&mut self) {
+        if let Some(warm) = self.conn_state.take() {
+            warm.reaper_cancel.cancel();
+            drop(self.slot_guard.take());
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    close_codex_connection(&warm.conn).await;
+                });
+            }
+        }
+    }
+}
+
+async fn run_codex_read_warmer_reaper(
+    slot: Arc<ReadWarmerSlot>,
+    expected_epoch: u64,
+    ttl: Duration,
+    cancel: CancellationToken,
+) {
+    tokio::select! {
+        () = cancel.cancelled() => return,
+        () = tokio::time::sleep(ttl) => {}
+    }
+    let mut inner = slot.inner.lock().await;
+    if inner.as_ref().is_some_and(|w| w.epoch == expected_epoch)
+        && let Some(warm) = inner.take()
+    {
+        drop(inner);
+        close_codex_connection(&warm.conn).await;
+    }
+}
+
+fn drain_rx_nonblocking<T>(rx: &mut mpsc::Receiver<T>) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(_) => {}
+            Err(mpsc::error::TryRecvError::Empty) => return true,
+            Err(mpsc::error::TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
+async fn close_codex_connection(conn: &CodexAppServerConnection) {
+    let _ = conn.shutdown().await;
+}
+
+impl HarnessDriverBackend for CodexAppServerBackend {
+    fn track(&self) -> DriverTrack {
+        DriverTrack::Native
+    }
+
+    fn connection_health(
+        &self,
+        _connection_id: &str,
+    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+        Ok(HarnessConnectionHealth::Ready)
+    }
+
+    fn start_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+        let route_lock = Arc::new(OnceLock::new());
+        Box::pin(async move {
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
+            let cfg = self
+                .build_active_launch_config(
+                    &spec,
+                    &runtime,
+                    events_tx.clone(),
+                    Arc::clone(&route_lock),
+                )
+                .await?;
+            let (conn, notif_rx) = connect_codex_app_server(registry, cfg)
+                .await
+                .map_err(|err| map_codex_driver_error(&err))?;
+            let conn = Arc::new(conn);
+
+            let res = match conn
+                .thread_start(&ThreadStartParams {
+                    cwd: Some(spec.workspace_path.clone()),
+                    approval_policy: None,
+                    sandbox: None,
+                    extra: BTreeMap::new(),
+                })
+                .await
+            {
+                Ok(started) => started,
+                Err(err) => {
+                    close_codex_connection(&conn).await;
+                    return Err(map_codex_driver_error(&err));
+                }
+            };
+
+            let route = route_lock
+                .get_or_init(|| NativeThreadRoute::new(res.thread.id.clone()))
+                .clone();
+
+            Ok(wrap_opened_codex_session(
+                conn,
+                route,
+                notif_rx,
+                events_tx,
+                events_rx,
+                spec.root_session_id,
+                runtime,
+            ))
+        })
+    }
+
+    fn resume_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
+        let route_lock = Arc::new(OnceLock::new());
+        Box::pin(async move {
+            let raw_id = decode_codex_native_id(&native_session_id).to_owned();
+            if raw_id.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
+            let cfg = self
+                .build_active_launch_config(
+                    &spec,
+                    &runtime,
+                    events_tx.clone(),
+                    Arc::clone(&route_lock),
+                )
+                .await?;
+            let (conn, notif_rx) = connect_codex_app_server(registry, cfg)
+                .await
+                .map_err(|err| map_codex_driver_error(&err))?;
+            let conn = Arc::new(conn);
+
+            let res = match conn
+                .thread_resume(&ThreadResumeParams {
+                    thread_id: raw_id.clone(),
+                    cwd: Some(spec.workspace_path.clone()),
+                    extra: BTreeMap::new(),
+                })
+                .await
+            {
+                Ok(resumed) => resumed,
+                Err(err) => {
+                    close_codex_connection(&conn).await;
+                    return Err(map_codex_driver_error(&err));
+                }
+            };
+
+            let established_id = if res.thread.id.trim().is_empty() {
+                raw_id
+            } else {
+                res.thread.id
+            };
+            let route = route_lock
+                .get_or_init(|| NativeThreadRoute::new(established_id))
+                .clone();
+
+            Ok(wrap_opened_codex_session(
+                conn,
+                route,
+                notif_rx,
+                events_tx,
+                events_rx,
+                spec.root_session_id,
+                runtime,
+            ))
+        })
+    }
+
+    fn list_external_sessions(
+        &self,
+        spec: HarnessLaunchSpec,
+        cursor: Option<String>,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        Box::pin(async move {
+            let mut borrowed = self
+                .read_warmer
+                .acquire(&spec, &registry, || {
+                    self.build_short_lived_launch_config(&spec, &runtime)
+                })
+                .await?;
+            let canonical_cwd =
+                canonicalize_workspace_path(std::path::Path::new(&spec.workspace_path))
+                    .map_or_else(|_| spec.workspace_path.clone(), |p| p.display().to_string());
+            let list_outcome = {
+                let (conn, _rx) = borrowed.conn_mut();
+                conn.thread_list(&ThreadListParams {
+                    cwd: Some(canonical_cwd),
+                    cursor,
+                    archived: Some(false),
+                    extra: BTreeMap::new(),
+                })
+                .await
+            };
+            let result = match list_outcome {
+                Ok(res) => res,
+                Err(err) => {
+                    borrowed.finish(false).await;
+                    return Err(map_codex_driver_error(&err));
+                }
+            };
+            borrowed.finish(true).await;
+
+            let sessions = result
+                .data
+                .into_iter()
+                .map(|thread| ExternalSessionEntry {
+                    native_session_id: encode_codex_native_id(&thread.id),
+                    workspace_path: thread.cwd.unwrap_or_else(|| spec.workspace_path.clone()),
+                    title: thread
+                        .name
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| thread.preview.filter(|s| !s.trim().is_empty())),
+                    updated_at: thread.updated_at.map(|secs| secs.to_string()),
+                })
+                .collect();
+            Ok(ExternalSessionPage {
+                sessions,
+                next_cursor: result.next_cursor,
+            })
+        })
+    }
+
+    fn preview_external_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        Box::pin(async move {
+            let raw_id = decode_codex_native_id(&native_session_id).to_owned();
+            if raw_id.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let mut borrowed = self
+                .read_warmer
+                .acquire(&spec, &registry, || {
+                    self.build_short_lived_launch_config(&spec, &runtime)
+                })
+                .await?;
+            let read_outcome = {
+                let (conn, _rx) = borrowed.conn_mut();
+                conn.thread_read(&ThreadReadParams {
+                    thread_id: raw_id,
+                    include_turns: Some(true),
+                    extra: BTreeMap::new(),
+                })
+                .await
+            };
+            let result = match read_outcome {
+                Ok(res) => res,
+                Err(err) => {
+                    borrowed.finish(false).await;
+                    return Err(map_codex_driver_error(&err));
+                }
+            };
+            borrowed.finish(true).await;
+
+            let mut entries = Vec::new();
+            for turn in result.thread.turns.unwrap_or_default() {
+                for item in turn.items.unwrap_or_default() {
+                    if let Some(entry) = map_thread_item_to_preview(&item) {
+                        entries.push(entry);
+                    }
+                }
+            }
+            Ok(entries)
+        })
+    }
+
+    fn delete_native_session(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        Box::pin(async move {
+            let raw_id = decode_codex_native_id(&native_session_id).to_owned();
+            if raw_id.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
+            let mut borrowed = self
+                .read_warmer
+                .acquire(&spec, &registry, || {
+                    self.build_short_lived_launch_config(&spec, &runtime)
+                })
+                .await?;
+            let delete_outcome = {
+                let (conn, _rx) = borrowed.conn_mut();
+                conn.thread_delete(&ThreadDeleteParams {
+                    thread_id: raw_id.clone(),
+                    extra: BTreeMap::new(),
+                })
+                .await
+            };
+
+            match delete_outcome {
+                Ok(()) => {
+                    borrowed.finish(true).await;
+                    Ok(true)
+                }
+                Err(DriverError::CapabilityUnsupported { .. }) => {
+                    let archive_outcome = {
+                        let (conn, _rx) = borrowed.conn_mut();
+                        conn.thread_archive(&ThreadArchiveParams {
+                            thread_id: raw_id,
+                            extra: BTreeMap::new(),
+                        })
+                        .await
+                    };
+                    match archive_outcome {
+                        Ok(()) => {
+                            borrowed.finish(true).await;
+                            Ok(true)
+                        }
+                        Err(err) => {
+                            borrowed.finish(false).await;
+                            Err(map_codex_driver_error(&err))
+                        }
+                    }
+                }
+                Err(err) => {
+                    borrowed.finish(false).await;
+                    Err(map_codex_driver_error(&err))
+                }
+            }
+        })
+    }
+
+    fn evict_read_cache(&self, harness_id: &str, workspace_path: &str) -> BoxFuture<'_, ()> {
+        let harness_id = harness_id.to_owned();
+        let workspace_path = workspace_path.to_owned();
+        Box::pin(async move {
+            self.read_warmer.evict(&workspace_path, &harness_id).await;
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.read_warmer.shutdown().await;
+        })
+    }
+}
+
+fn map_thread_item_to_preview(item: &CodexThreadItem) -> Option<ExternalPreviewEntry> {
+    match item {
+        CodexThreadItem::UserMessage { content, .. } => {
+            let text = extract_user_message_preview_text(content);
+            (!text.is_empty()).then_some(ExternalPreviewEntry {
+                kind: TimelineItemKind::UserPrompt,
+                text,
+                is_complete: true,
+                subagent_session_id: None,
+            })
+        }
+        CodexThreadItem::AgentMessage { text, .. } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::AssistantMessage,
+            text: text.clone(),
+            is_complete: true,
+            subagent_session_id: None,
+        }),
+        CodexThreadItem::Reasoning {
+            summary, content, ..
+        } => {
+            let text = if summary.is_empty() {
+                content.join("\n")
+            } else {
+                summary.join("\n")
+            };
+            (!text.is_empty()).then_some(ExternalPreviewEntry {
+                kind: TimelineItemKind::ReasoningBlock,
+                text,
+                is_complete: true,
+                subagent_session_id: None,
+            })
+        }
+        CodexThreadItem::Plan { text, .. } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::ToolCall,
+            text: if text.is_empty() {
+                "计划更新".to_owned()
+            } else {
+                text.clone()
+            },
+            is_complete: true,
+            subagent_session_id: None,
+        }),
+        CodexThreadItem::CommandExecution { status, .. } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::ToolCall,
+            text: format!("终端命令 ({})", status.as_deref().unwrap_or("completed")),
+            is_complete: true,
+            subagent_session_id: None,
+        }),
+        CodexThreadItem::FileChange {
+            status, changes, ..
+        } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::ToolCall,
+            text: format!(
+                "文件变更（{} 项，{}）",
+                changes.len(),
+                status.as_deref().unwrap_or("completed")
+            ),
+            is_complete: true,
+            subagent_session_id: None,
+        }),
+        CodexThreadItem::McpToolCall { tool, status, .. } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::ToolCall,
+            text: format!(
+                "MCP 工具 {} ({})",
+                tool.as_deref().unwrap_or("tool"),
+                status.as_deref().unwrap_or("completed")
+            ),
+            is_complete: true,
+            subagent_session_id: None,
+        }),
+        CodexThreadItem::DynamicToolCall { tool, status, .. } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::ToolCall,
+            text: format!(
+                "动态工具 {} ({})",
+                tool.as_deref().unwrap_or("tool"),
+                status.as_deref().unwrap_or("completed")
+            ),
+            is_complete: true,
+            subagent_session_id: None,
+        }),
+        CodexThreadItem::WebSearch { .. } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::ToolCall,
+            text: "网络检索".to_owned(),
+            is_complete: true,
+            subagent_session_id: None,
+        }),
+        CodexThreadItem::CollabAgentToolCall {
+            receiver_thread_ids,
+            ..
+        } => Some(ExternalPreviewEntry {
+            kind: TimelineItemKind::SubagentDelegation,
+            text: format!("协同子智能体（{} 个）", receiver_thread_ids.len()),
+            is_complete: true,
+            subagent_session_id: receiver_thread_ids.first().cloned(),
+        }),
+        CodexThreadItem::Unknown { .. } => None,
+    }
+}
+
+fn extract_user_message_preview_text(content: &[Box<RawValue>]) -> String {
+    #[derive(serde::Deserialize)]
+    struct TextOnly<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        #[serde(default)]
+        text: Option<String>,
+    }
+    let mut parts = Vec::new();
+    for raw in content {
+        if let Ok(item) = serde_json::from_str::<TextOnly<'_>>(raw.get()) {
+            if item.kind == "text"
+                && let Some(t) = item.text
+                && !t.is_empty()
+            {
+                parts.push(t);
+            } else if item.kind == "image" || item.kind == "localImage" {
+                parts.push("[图片附件]".to_owned());
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+struct PumpFailure {
+    category: ContractErrorCategory,
+    message: String,
+}
+
+impl From<DriverError> for PumpFailure {
+    fn from(err: DriverError) -> Self {
+        Self {
+            category: map_codex_driver_error(&err),
+            message: err.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Eq, PartialEq)]
+enum PromptSubmission {
+    #[default]
+    Idle,
+    Submitting,
+    Cancelled,
+}
+
+struct QueuedTurnRequest {
+    inputs: Vec<Box<RawValue>>,
+    ack: oneshot::Sender<Result<(), ContractErrorCategory>>,
+}
+
+struct CodexSessionPump {
+    conn: Arc<CodexAppServerConnection>,
+    route: NativeThreadRoute,
+    notif_rx: mpsc::Receiver<CodexServerNotification>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    pending_permissions_rx: watch::Receiver<usize>,
+    submission: Arc<Mutex<PromptSubmission>>,
+    active_turn_id: Arc<Mutex<Option<String>>>,
+    soft_cancel_rx: watch::Receiver<u64>,
+    soft_cancel_baseline: u64,
+    turn_idle_timeout: Duration,
+    approval_timeout: Option<Duration>,
+    soft_cancel_grace_timeout: Duration,
+    temp_dir: Arc<CodexAttachmentTempDir>,
+    item_kinds: HashMap<String, TimelineItemKind>,
+    active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
+}
+
+struct CodexHarnessSessionHandle {
+    conn: Arc<CodexAppServerConnection>,
+    raw_root_id: String,
+    root_session_id: Option<String>,
+    blobs_dir: Option<PathBuf>,
+    attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
+    attachment_budget: BlobPromptBudget,
+    temp_dir: Arc<CodexAttachmentTempDir>,
+    prompts: mpsc::Sender<QueuedTurnRequest>,
+    submission: Arc<Mutex<PromptSubmission>>,
+    active_turn_id: Arc<Mutex<Option<String>>>,
+    soft_cancel_tx: watch::Sender<u64>,
+    stop: CancellationToken,
+    pump_task: Mutex<Option<JoinHandle<()>>>,
+    active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wrap_opened_codex_session(
+    conn: Arc<CodexAppServerConnection>,
+    route: NativeThreadRoute,
+    notif_rx: mpsc::Receiver<CodexServerNotification>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    events_rx: mpsc::Receiver<HarnessStreamEvent>,
+    root_session_id: Option<String>,
+    runtime: DriverRuntimeConfig,
+) -> OpenedHarnessSession {
+    let raw_root_id = route.raw_root_id.clone();
+    let prefixed_id = route.prefixed_root_id.clone();
+    let pending_permissions_rx = conn.subscribe_pending_approvals();
+    let (prompts_tx, prompts_rx) = mpsc::channel(8);
+    let stop = CancellationToken::new();
+    let submission = Arc::new(Mutex::new(PromptSubmission::Idle));
+    let active_turn_id = Arc::new(Mutex::new(None));
+    let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
+    let temp_dir = Arc::new(CodexAttachmentTempDir::new());
+
+    let active_permit = runtime.active_permit;
+    let mut pump = CodexSessionPump {
+        conn: Arc::clone(&conn),
+        route,
+        notif_rx,
+        events_tx,
+        pending_permissions_rx,
+        submission: Arc::clone(&submission),
+        active_turn_id: Arc::clone(&active_turn_id),
+        soft_cancel_rx,
+        soft_cancel_baseline: 0,
+        turn_idle_timeout: runtime.turn_idle_timeout,
+        approval_timeout: runtime.approval_timeout,
+        soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
+        temp_dir: Arc::clone(&temp_dir),
+        item_kinds: HashMap::new(),
+        active_permit: active_permit.clone(),
+    };
+    let pump_stop = stop.clone();
+    let pump_task = tokio::spawn(async move {
+        pump.run(prompts_rx, pump_stop).await;
+    });
+
+    OpenedHarnessSession {
+        native_session_id: Some(prefixed_id),
+        handle: Arc::new(CodexHarnessSessionHandle {
+            conn,
+            raw_root_id,
+            root_session_id,
+            blobs_dir: runtime.blobs_dir,
+            attachment_guard: runtime.attachment_guard,
+            attachment_budget: runtime.attachment_budget,
+            temp_dir,
+            prompts: prompts_tx,
+            submission,
+            active_turn_id,
+            soft_cancel_tx,
+            stop,
+            pump_task: Mutex::new(Some(pump_task)),
+            active_permit,
+        }),
+        events: events_rx,
+    }
+}
+
+enum ThreadScope {
+    Root,
+    Subagent(String),
+    External,
+}
+
+impl ThreadScope {
+    fn into_subagent_id_opt(self) -> Option<String> {
+        match self {
+            Self::Root | Self::External => None,
+            Self::Subagent(id) => Some(id),
+        }
+    }
+}
+
+impl CodexSessionPump {
+    async fn run(
+        &mut self,
+        mut prompts: mpsc::Receiver<QueuedTurnRequest>,
+        stop: CancellationToken,
+    ) {
+        let outcome = self.pump_loop(&mut prompts, &stop).await;
+        prompts.close();
+        close_codex_connection(&self.conn).await;
+        // 严格确保受管进程组彻底退出并释放句柄后，再清理只读临时附件目录（防 Windows 文件锁残留）。
+        self.temp_dir.cleanup();
+        if let Some(slot) = &self.active_permit
+            && let Ok(mut guard) = slot.lock()
+        {
+            let _ = guard.take();
+        }
+        if let Err(err) = outcome {
+            let _ = self
+                .events_tx
+                .send(HarnessStreamEvent::Failed {
+                    category: err.category,
+                    message: err.message,
+                })
+                .await;
+        }
+    }
+
+    async fn pump_loop(
+        &mut self,
+        prompts: &mut mpsc::Receiver<QueuedTurnRequest>,
+        stop: &CancellationToken,
+    ) -> Result<(), PumpFailure> {
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => return Ok(()),
+                notif = self.notif_rx.recv() => {
+                    let Some(notif) = notif else {
+                        return Err(self.conn.transport_error().into());
+                    };
+                    self.forward_idle_notification(&notif).await?;
+                }
+                req = prompts.recv() => match req {
+                    Some(req) => self.run_turn(req, stop).await?,
+                    None => return Ok(()),
+                }
+            }
+        }
+    }
+
+    async fn forward_idle_notification(
+        &mut self,
+        notif: &CodexServerNotification,
+    ) -> Result<(), PumpFailure> {
+        let mapped = self.map_notification(notif);
+        for event in mapped {
+            if !self.send_event(event).await {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_turn(
+        &mut self,
+        req: QueuedTurnRequest,
+        stop: &CancellationToken,
+    ) -> Result<(), PumpFailure> {
+        self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
+        let pre_cancelled = if let Ok(mut guard) = self.submission.lock() {
+            if *guard == PromptSubmission::Cancelled {
+                *guard = PromptSubmission::Idle;
+                true
+            } else {
+                *guard = PromptSubmission::Submitting;
+                false
+            }
+        } else {
+            false
+        };
+        if pre_cancelled {
+            let _ = req.ack.send(Ok(()));
+            let _ = self
+                .send_event(HarnessStreamEvent::TurnFinished {
+                    stop_reason: "cancelled".to_owned(),
+                })
+                .await;
+            return Ok(());
+        }
+
+        let start_res = self
+            .conn
+            .turn_start(&TurnStartParams {
+                thread_id: self.route.raw_root_id.clone(),
+                input: req.inputs,
+                cwd: None,
+                effort: None,
+                model: None,
+                extra: BTreeMap::new(),
+            })
+            .await;
+
+        let started = match start_res {
+            Ok(started) => {
+                let _ = req.ack.send(Ok(()));
+                started
+            }
+            Err(err) => {
+                if let Ok(mut guard) = self.submission.lock() {
+                    *guard = PromptSubmission::Idle;
+                }
+                let cat = map_codex_driver_error(&err);
+                let _ = req.ack.send(Err(cat));
+                return Err(err.into());
+            }
+        };
+
+        if let Ok(mut turn_guard) = self.active_turn_id.lock() {
+            *turn_guard = Some(started.turn.id.clone());
+        }
+        if let Ok(mut sub_guard) = self.submission.lock() {
+            if *sub_guard == PromptSubmission::Cancelled {
+                let _ = self.conn.turn_interrupt_nonblocking(&TurnInterruptParams {
+                    thread_id: self.route.raw_root_id.clone(),
+                    turn_id: started.turn.id.clone(),
+                    extra: BTreeMap::new(),
+                });
+            }
+            *sub_guard = PromptSubmission::Idle;
+        }
+
+        let turn_outcome = self.await_turn(stop).await;
+        if let Ok(mut turn_guard) = self.active_turn_id.lock() {
+            *turn_guard = None;
+        }
+        let stop_reason = turn_outcome?;
+        self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
+        let _ = self
+            .send_event(HarnessStreamEvent::TurnFinished { stop_reason })
+            .await;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn await_turn(&mut self, stop: &CancellationToken) -> Result<String, PumpFailure> {
+        let initial_pending = *self.pending_permissions_rx.borrow_and_update();
+        let mut watchdog = TurnIdleWatchdog::new(
+            self.turn_idle_timeout,
+            self.approval_timeout,
+            initial_pending,
+        );
+        let idle_sleep = tokio::time::sleep_until(watchdog.sleep_deadline());
+        tokio::pin!(idle_sleep);
+        let mut watch_open = true;
+        let mut grace_deadline = (*self.soft_cancel_rx.borrow_and_update()
+            != self.soft_cancel_baseline)
+            .then(|| tokio::time::Instant::now() + self.soft_cancel_grace_timeout);
+        let mut soft_cancel_open = true;
+
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => {
+                    return Err(PumpFailure {
+                        category: ContractErrorCategory::InternalUnavailable,
+                        message: "Codex 会话已关闭".to_owned(),
+                    });
+                }
+                notif = self.notif_rx.recv() => {
+                    let notif = notif.ok_or_else(|| PumpFailure::from(self.conn.transport_error()))?;
+                    let owned = self.route.owns_thread(notif.thread_id());
+                    if owned {
+                        watchdog.reset_on_activity();
+                        idle_sleep.as_mut().reset(watchdog.sleep_deadline());
+                    }
+
+                    // 优先向控制面交付增量，再裁决终态。
+                    let mapped = self.map_notification(&notif);
+                    for event in mapped {
+                        if !self.send_event(event).await {
+                            return Err(PumpFailure {
+                                category: ContractErrorCategory::InternalUnavailable,
+                                message: "控制面事件通道已关闭".to_owned(),
+                            });
+                        }
+                    }
+
+                    if let CodexServerNotification::TurnCompleted { thread_id, turn } = &notif
+                        && thread_id == &self.route.raw_root_id
+                    {
+                        match turn.status {
+                            CodexTurnStatus::Completed => return Ok("end_turn".to_owned()),
+                            CodexTurnStatus::Interrupted => return Ok("cancelled".to_owned()),
+                            CodexTurnStatus::Failed => {
+                                let (hint, msg) = turn
+                                    .error
+                                    .as_ref()
+                                    .map_or((DriverErrorHint::None, "Codex 回合执行失败"), sanitize_turn_error_message);
+                                let _ = hint;
+                                return Err(PumpFailure {
+                                    category: ContractErrorCategory::InternalUnavailable,
+                                    message: msg.to_owned(),
+                                });
+                            }
+                            CodexTurnStatus::InProgress | CodexTurnStatus::Unknown => {
+                                return Ok("end_turn".to_owned());
+                            }
+                        }
+                    }
+                    if let CodexServerNotification::Error {
+                        thread_id,
+                        will_retry: false,
+                        error,
+                        ..
+                    } = &notif
+                        && thread_id == &self.route.raw_root_id
+                    {
+                        let (_hint, msg) = sanitize_turn_error_message(error);
+                        return Err(PumpFailure {
+                            category: ContractErrorCategory::InternalUnavailable,
+                            message: msg.to_owned(),
+                        });
+                    }
+                }
+                changed = self.pending_permissions_rx.changed(), if watch_open => {
+                    match changed {
+                        Ok(()) => {
+                            let count = *self.pending_permissions_rx.borrow_and_update();
+                            watchdog.sync_pending_approvals(count);
+                            idle_sleep.as_mut().reset(watchdog.sleep_deadline());
+                        }
+                        Err(_) => watch_open = false,
+                    }
+                }
+                changed = self.soft_cancel_rx.changed(), if grace_deadline.is_none() && soft_cancel_open => {
+                    match changed {
+                        Ok(()) => {
+                            if *self.soft_cancel_rx.borrow_and_update() != self.soft_cancel_baseline {
+                                grace_deadline = Some(
+                                    tokio::time::Instant::now() + self.soft_cancel_grace_timeout,
+                                );
+                            }
+                        }
+                        Err(_) => soft_cancel_open = false,
+                    }
+                }
+                () = async {
+                    if let Some(deadline) = grace_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                }, if grace_deadline.is_some() => {
+                    return Err(PumpFailure::from(DriverError::Timeout {
+                        operation: "Codex App Server 软取消宽限期超时，已强杀受管进程组",
+                    }));
+                }
+                () = &mut idle_sleep, if !watchdog.is_suspended() => {
+                    if watchdog.is_suspended() {
+                        continue;
+                    }
+                    return Err(PumpFailure::from(watchdog.timeout_error(false)));
+                }
+            }
+        }
+    }
+
+    async fn send_event(&self, event: HarnessStreamEvent) -> bool {
+        let Ok(permit) = self.events_tx.reserve().await else {
+            return false;
+        };
+        let publication = match &event {
+            HarnessStreamEvent::SubagentDelegated {
+                subagent_session_id,
+                ..
+            } => self.route.subagent_publisher(subagent_session_id),
+            _ => None,
+        };
+        permit.send(event);
+        if let Some(published) = publication {
+            published.send_replace(true);
+        }
+        true
+    }
+
+    fn thread_scope_for(&self, thread_id: &str) -> ThreadScope {
+        if thread_id == self.route.raw_root_id {
+            ThreadScope::Root
+        } else if self.route.owns_subagent(thread_id) {
+            ThreadScope::Subagent(thread_id.to_owned())
+        } else {
+            ThreadScope::External
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn map_notification(&mut self, notif: &CodexServerNotification) -> Vec<HarnessStreamEvent> {
+        let mut out = Vec::new();
+        match notif {
+            CodexServerNotification::ItemStarted {
+                thread_id, item, ..
+            } => {
+                let scope = self.thread_scope_for(thread_id);
+                if matches!(scope, ThreadScope::External) {
+                    return out;
+                }
+                self.project_item(
+                    thread_id,
+                    scope.into_subagent_id_opt(),
+                    item,
+                    false,
+                    &mut out,
+                );
+            }
+            CodexServerNotification::ItemCompleted {
+                thread_id, item, ..
+            } => {
+                let scope = self.thread_scope_for(thread_id);
+                if matches!(scope, ThreadScope::External) {
+                    return out;
+                }
+                self.project_item(
+                    thread_id,
+                    scope.into_subagent_id_opt(),
+                    item,
+                    true,
+                    &mut out,
+                );
+            }
+            CodexServerNotification::AgentMessageDelta {
+                thread_id,
+                item_id,
+                delta,
+                ..
+            } => {
+                let scope = self.thread_scope_for(thread_id);
+                if !matches!(scope, ThreadScope::External) {
+                    out.push(HarnessStreamEvent::Delta {
+                        item_key: item_id.clone(),
+                        subagent_session_id: scope.into_subagent_id_opt(),
+                        kind: TimelineItemKind::AssistantMessage,
+                        is_complete: false,
+                        merge_mode: DeltaMergeMode::Append,
+                        text_delta: Some(delta.clone()),
+                    });
+                }
+            }
+            CodexServerNotification::ReasoningTextDelta {
+                thread_id,
+                item_id,
+                delta,
+                ..
+            }
+            | CodexServerNotification::ReasoningSummaryTextDelta {
+                thread_id,
+                item_id,
+                delta,
+                ..
+            } => {
+                let scope = self.thread_scope_for(thread_id);
+                if !matches!(scope, ThreadScope::External) {
+                    out.push(HarnessStreamEvent::Delta {
+                        item_key: item_id.clone(),
+                        subagent_session_id: scope.into_subagent_id_opt(),
+                        kind: TimelineItemKind::ReasoningBlock,
+                        is_complete: false,
+                        merge_mode: DeltaMergeMode::Append,
+                        text_delta: Some(delta.clone()),
+                    });
+                }
+            }
+            CodexServerNotification::PlanDelta {
+                thread_id,
+                item_id,
+                delta,
+                ..
+            }
+            | CodexServerNotification::CommandExecutionOutputDelta {
+                thread_id,
+                item_id,
+                delta,
+                ..
+            }
+            | CodexServerNotification::FileChangeOutputDelta {
+                thread_id,
+                item_id,
+                delta,
+                ..
+            } => {
+                let scope = self.thread_scope_for(thread_id);
+                if !matches!(scope, ThreadScope::External) {
+                    let sub_scope = scope.into_subagent_id_opt();
+                    let kind = self
+                        .item_kinds
+                        .get(item_id)
+                        .copied()
+                        .unwrap_or(TimelineItemKind::ToolCall);
+                    out.push(HarnessStreamEvent::Delta {
+                        item_key: item_id.clone(),
+                        subagent_session_id: sub_scope,
+                        kind,
+                        is_complete: false,
+                        merge_mode: DeltaMergeMode::Append,
+                        text_delta: Some(delta.clone()),
+                    });
+                }
+            }
+            CodexServerNotification::TurnCompleted { thread_id, turn }
+                if thread_id != &self.route.raw_root_id
+                    && self.route.owns_subagent(thread_id)
+                    && turn.status != CodexTurnStatus::InProgress
+                    && self.route.try_mark_terminal_sent(thread_id) =>
+            {
+                let stop_reason = match turn.status {
+                    CodexTurnStatus::Interrupted => "cancelled",
+                    CodexTurnStatus::Failed => "error",
+                    _ => "end_turn",
+                };
+                out.push(HarnessStreamEvent::SubagentTurnFinished {
+                    subagent_session_id: thread_id.clone(),
+                    stop_reason: stop_reason.to_owned(),
+                });
+            }
+            CodexServerNotification::TurnStarted { .. }
+            | CodexServerNotification::TurnCompleted { .. }
+            | CodexServerNotification::TurnDiffUpdated { .. }
+            | CodexServerNotification::TurnPlanUpdated { .. }
+            | CodexServerNotification::ThreadTokenUsageUpdated { .. }
+            | CodexServerNotification::ServerRequestResolved { .. }
+            | CodexServerNotification::Error { .. }
+            | CodexServerNotification::Unknown { .. } => {}
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn project_item(
+        &mut self,
+        source_thread_id: &str,
+        sub_scope: Option<String>,
+        item: &CodexThreadItem,
+        is_complete: bool,
+        out: &mut Vec<HarnessStreamEvent>,
+    ) {
+        match item {
+            CodexThreadItem::CollabAgentToolCall {
+                id,
+                sender_thread_id,
+                receiver_thread_ids,
+                prompt,
+                agents_states,
+                ..
+            } => {
+                if sender_thread_id != source_thread_id {
+                    return;
+                }
+                for child in receiver_thread_ids {
+                    if !self
+                        .route
+                        .register_subagent_if_valid(sender_thread_id, child)
+                    {
+                        continue;
+                    }
+                    let parent_session_id = if sender_thread_id == &self.route.raw_root_id {
+                        self.route.prefixed_root_id.clone()
+                    } else {
+                        sender_thread_id.clone()
+                    };
+                    let status = agents_states
+                        .get(child)
+                        .map_or(SubagentStatus::Running, |state| {
+                            map_collab_status(state.status)
+                        });
+                    let title = prompt
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(
+                            || format!("子智能体 {child}"),
+                            |s| {
+                                let preview: String = s.chars().take(64).collect();
+                                preview
+                            },
+                        );
+                    out.push(HarnessStreamEvent::SubagentDelegated {
+                        delegation_id: format!("collab:{id}:{child}"),
+                        subagent_session_id: child.clone(),
+                        parent_session_id,
+                        parent_tool_call_id: Some(id.clone()),
+                        title,
+                        status,
+                    });
+                    if matches!(
+                        status,
+                        SubagentStatus::Completed
+                            | SubagentStatus::Cancelled
+                            | SubagentStatus::Failed
+                    ) && self.route.try_mark_terminal_sent(child)
+                    {
+                        let stop_reason = match status {
+                            SubagentStatus::Cancelled => "cancelled",
+                            SubagentStatus::Failed => "error",
+                            _ => "end_turn",
+                        };
+                        out.push(HarnessStreamEvent::SubagentTurnFinished {
+                            subagent_session_id: child.clone(),
+                            stop_reason: stop_reason.to_owned(),
+                        });
+                    }
+                }
+            }
+            CodexThreadItem::AgentMessage { id, text } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::AssistantMessage);
+                if is_complete || !text.is_empty() {
+                    out.push(HarnessStreamEvent::Delta {
+                        item_key: id.clone(),
+                        subagent_session_id: sub_scope,
+                        kind: TimelineItemKind::AssistantMessage,
+                        is_complete,
+                        merge_mode: if is_complete && !text.is_empty() {
+                            DeltaMergeMode::Replace
+                        } else {
+                            DeltaMergeMode::Append
+                        },
+                        text_delta: (!text.is_empty()).then(|| text.clone()),
+                    });
+                }
+            }
+            CodexThreadItem::Reasoning {
+                id,
+                summary,
+                content,
+            } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::ReasoningBlock);
+                let text = if summary.is_empty() {
+                    content.join("\n")
+                } else {
+                    summary.join("\n")
+                };
+                if is_complete || !text.is_empty() {
+                    out.push(HarnessStreamEvent::Delta {
+                        item_key: id.clone(),
+                        subagent_session_id: sub_scope,
+                        kind: TimelineItemKind::ReasoningBlock,
+                        is_complete,
+                        merge_mode: if is_complete && !text.is_empty() {
+                            DeltaMergeMode::Replace
+                        } else {
+                            DeltaMergeMode::Append
+                        },
+                        text_delta: (!text.is_empty()).then_some(text),
+                    });
+                }
+            }
+            CodexThreadItem::Plan { id, text } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::ToolCall);
+                out.push(HarnessStreamEvent::Delta {
+                    item_key: id.clone(),
+                    subagent_session_id: sub_scope,
+                    kind: TimelineItemKind::ToolCall,
+                    is_complete,
+                    merge_mode: if is_complete && !text.is_empty() {
+                        DeltaMergeMode::Replace
+                    } else {
+                        DeltaMergeMode::Append
+                    },
+                    text_delta: Some(if text.is_empty() {
+                        "计划".to_owned()
+                    } else {
+                        text.clone()
+                    }),
+                });
+            }
+            CodexThreadItem::CommandExecution { id, status, .. } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::ToolCall);
+                out.push(HarnessStreamEvent::Delta {
+                    item_key: id.clone(),
+                    subagent_session_id: sub_scope,
+                    kind: TimelineItemKind::ToolCall,
+                    is_complete,
+                    merge_mode: DeltaMergeMode::Replace,
+                    text_delta: Some(format!(
+                        "终端命令 ({})",
+                        status.as_deref().unwrap_or(if is_complete {
+                            "completed"
+                        } else {
+                            "running"
+                        })
+                    )),
+                });
+            }
+            CodexThreadItem::FileChange {
+                id,
+                status,
+                changes,
+            } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::ToolCall);
+                out.push(HarnessStreamEvent::Delta {
+                    item_key: id.clone(),
+                    subagent_session_id: sub_scope,
+                    kind: TimelineItemKind::ToolCall,
+                    is_complete,
+                    merge_mode: DeltaMergeMode::Replace,
+                    text_delta: Some(format!(
+                        "文件变更（{} 项，{}）",
+                        changes.len(),
+                        status.as_deref().unwrap_or(if is_complete {
+                            "completed"
+                        } else {
+                            "running"
+                        })
+                    )),
+                });
+            }
+            CodexThreadItem::McpToolCall {
+                id, tool, status, ..
+            } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::ToolCall);
+                out.push(HarnessStreamEvent::Delta {
+                    item_key: id.clone(),
+                    subagent_session_id: sub_scope,
+                    kind: TimelineItemKind::ToolCall,
+                    is_complete,
+                    merge_mode: DeltaMergeMode::Replace,
+                    text_delta: Some(format!(
+                        "MCP 工具 {} ({})",
+                        tool.as_deref().unwrap_or("tool"),
+                        status.as_deref().unwrap_or(if is_complete {
+                            "completed"
+                        } else {
+                            "running"
+                        })
+                    )),
+                });
+            }
+            CodexThreadItem::DynamicToolCall { id, tool, status } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::ToolCall);
+                out.push(HarnessStreamEvent::Delta {
+                    item_key: id.clone(),
+                    subagent_session_id: sub_scope,
+                    kind: TimelineItemKind::ToolCall,
+                    is_complete,
+                    merge_mode: DeltaMergeMode::Replace,
+                    text_delta: Some(format!(
+                        "动态工具 {} ({})",
+                        tool.as_deref().unwrap_or("tool"),
+                        status.as_deref().unwrap_or(if is_complete {
+                            "completed"
+                        } else {
+                            "running"
+                        })
+                    )),
+                });
+            }
+            CodexThreadItem::WebSearch { id, .. } => {
+                self.item_kinds
+                    .insert(id.clone(), TimelineItemKind::ToolCall);
+                out.push(HarnessStreamEvent::Delta {
+                    item_key: id.clone(),
+                    subagent_session_id: sub_scope,
+                    kind: TimelineItemKind::ToolCall,
+                    is_complete,
+                    merge_mode: DeltaMergeMode::Replace,
+                    text_delta: Some("网络检索".to_owned()),
+                });
+            }
+            CodexThreadItem::UserMessage { .. } | CodexThreadItem::Unknown { .. } => {}
+        }
+    }
+}
+
+const fn map_collab_status(status: CollabAgentStatus) -> SubagentStatus {
+    match status {
+        CollabAgentStatus::PendingInit
+        | CollabAgentStatus::Running
+        | CollabAgentStatus::Unknown => SubagentStatus::Running,
+        CollabAgentStatus::Completed => SubagentStatus::Completed,
+        CollabAgentStatus::Interrupted => SubagentStatus::Cancelled,
+        CollabAgentStatus::Errored | CollabAgentStatus::Shutdown | CollabAgentStatus::NotFound => {
+            SubagentStatus::Failed
+        }
+    }
+}
+
+impl HarnessSessionHandle for CodexHarnessSessionHandle {
+    fn prompt(
+        &self,
+        text: &str,
+        attachment_blob_ids: &[String],
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        let raw_thread_id = self.raw_root_id.clone();
+        let root_session_id = self.root_session_id.clone();
+        let text = text.to_owned();
+        let attachment_blob_ids = attachment_blob_ids.to_vec();
+        let blobs_dir = self.blobs_dir.clone();
+        let attachment_guard = self.attachment_guard.clone();
+        let attachment_budget = self.attachment_budget;
+        let temp_dir = Arc::clone(&self.temp_dir);
+        let prompts = self.prompts.clone();
+        Box::pin(async move {
+            let inputs = tokio::task::spawn_blocking(move || {
+                build_codex_turn_inputs_with_attachments(
+                    &raw_thread_id,
+                    root_session_id.as_deref(),
+                    &text,
+                    &attachment_blob_ids,
+                    blobs_dir.as_deref(),
+                    attachment_guard.as_deref(),
+                    &temp_dir,
+                    attachment_budget,
+                )
+            })
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+            let (ack_tx, ack_rx) = oneshot::channel();
+            prompts
+                .send(QueuedTurnRequest {
+                    inputs,
+                    ack: ack_tx,
+                })
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            ack_rx
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        })
+    }
+
+    fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async move {
+            if let Ok(mut guard) = self.submission.lock()
+                && *guard == PromptSubmission::Submitting
+            {
+                *guard = PromptSubmission::Cancelled;
+            }
+            let turn_id = self.active_turn_id.lock().ok().and_then(|g| g.clone());
+            if let Some(turn_id) = turn_id {
+                self.conn
+                    .turn_interrupt_nonblocking(&TurnInterruptParams {
+                        thread_id: self.raw_root_id.clone(),
+                        turn_id,
+                        extra: BTreeMap::new(),
+                    })
+                    .map_err(|err| map_codex_driver_error(&err))?;
+            }
+            let next = self.soft_cancel_tx.borrow().saturating_add(1);
+            let _ = self.soft_cancel_tx.send(next);
+            Ok(())
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async move {
+            self.stop.cancel();
+            let handle = self
+                .pump_task
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
+            if let Some(handle) = handle {
+                let _ = handle.await;
+            }
+            close_codex_connection(&self.conn).await;
+            // 二次幂等兜底：此时泵已退出且受管子进程组已彻底终止，安全清除只读临时文件与目录并释放并发许可。
+            self.temp_dir.cleanup();
+            if let Some(slot) = &self.active_permit
+                && let Ok(mut guard) = slot.lock()
+            {
+                let _ = guard.take();
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Drop for CodexHarnessSessionHandle {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+async fn forward_codex_approval(
+    req: CodexApprovalRequest,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    subagent_session_id: Option<String>,
+) -> CodexApprovalDecision {
+    let seq = NEXT_CODEX_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let approval_id = format!("appr_codex_{seq}");
+    let tool_name = match req.meta.kind {
+        CodexApprovalKind::CommandExecution => "终端命令执行".to_owned(),
+        CodexApprovalKind::FileChange => "工作区文件修改".to_owned(),
+    };
+    let options = standard_codex_approval_options();
+
+    let (responder, resp_rx) = oneshot::channel::<HarnessPermissionDecision>();
+    let (committed_tx, committed_rx) = oneshot::channel();
+    let event = HarnessStreamEvent::PermissionRequested(HarnessPermissionRequest {
+        approval_id: approval_id.clone(),
+        subagent_session_id,
+        tool_call_id: req.meta.item_id,
+        tool_name,
+        options,
+        responder,
+        response_committed: committed_rx,
+    });
+    if events_tx.send(event).await.is_err() {
+        return CodexApprovalDecision::Cancel;
+    }
+
+    tokio::spawn(async move {
+        let committed = req.response_committed.await.unwrap_or(false);
+        let _ = committed_tx.send(committed);
+        if !committed {
+            let _ = events_tx
+                .send(HarnessStreamEvent::PermissionCancelled { approval_id })
+                .await;
+        }
+    });
+
+    match resp_rx.await {
+        Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
+            CodexApprovalDecision::from_raw_json_or_id(&option_id_raw_json)
+        }
+        Ok(HarnessPermissionDecision::Cancelled) | Err(_) => CodexApprovalDecision::Cancel,
+    }
+}
+
+fn standard_codex_approval_options() -> Vec<HarnessPermissionOption> {
+    [
+        ("accept", "允许本次", "allow_once"),
+        ("acceptForSession", "本会话内允许", "allow_always"),
+        ("decline", "拒绝并继续", "reject_once"),
+        ("cancel", "拒绝并中断回合", "reject_always"),
+    ]
+    .into_iter()
+    .map(|(id, label, kind)| {
+        let raw = format!("\"{id}\"");
+        HarnessPermissionOption {
+            option_id: id.to_owned(),
+            option_id_raw_json: raw.clone(),
+            label: Some(label.to_owned()),
+            kind: Some(kind.to_owned()),
+            raw_json: format!("{{\"optionId\":{raw},\"name\":\"{label}\",\"kind\":\"{kind}\"}}"),
+        }
+    })
+    .collect()
+}
+
+const fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
+    match err {
+        DriverError::CapabilityUnsupported { .. } => ContractErrorCategory::CapabilityUnsupported,
+        DriverError::ProtocolIncompatible { .. } => ContractErrorCategory::ProtocolIncompatible,
+        DriverError::InvalidPayload { .. } | DriverError::LineTooLarge { .. } => {
+            ContractErrorCategory::InvalidRequest
+        }
+        DriverError::ProcessSpawnFailed { .. }
+        | DriverError::TransportClosed { .. }
+        | DriverError::Timeout { .. }
+        | DriverError::JsonRpcError { .. }
+        | DriverError::ShutdownFailed { .. } => ContractErrorCategory::InternalUnavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auriga_harness_driver::CollabAgentToolCallStatus;
+
+    #[test]
+    fn observe_notification_rejects_mismatched_outer_thread_source() {
+        let route = NativeThreadRoute::new("root-1".to_owned());
+        let spoofed = CodexServerNotification::ItemStarted {
+            thread_id: "external-rogue-thread".to_owned(),
+            turn_id: "t-1".to_owned(),
+            item: CodexThreadItem::CollabAgentToolCall {
+                id: "collab-spoof".to_owned(),
+                tool: auriga_harness_driver::CollabAgentTool::SpawnAgent,
+                status: CollabAgentToolCallStatus::InProgress,
+                sender_thread_id: "root-1".to_owned(),
+                receiver_thread_ids: vec!["rogue-child".to_owned()],
+                prompt: None,
+                agents_states: BTreeMap::new(),
+            },
+        };
+        route.observe_notification(&spoofed);
+        assert!(!route.owns_subagent("rogue-child"));
+        assert!(!route.owns_thread(Some("rogue-child")));
+
+        let legitimate = CodexServerNotification::ItemStarted {
+            thread_id: "root-1".to_owned(),
+            turn_id: "t-1".to_owned(),
+            item: CodexThreadItem::CollabAgentToolCall {
+                id: "collab-real".to_owned(),
+                tool: auriga_harness_driver::CollabAgentTool::SpawnAgent,
+                status: CollabAgentToolCallStatus::InProgress,
+                sender_thread_id: "root-1".to_owned(),
+                receiver_thread_ids: vec!["real-child".to_owned()],
+                prompt: None,
+                agents_states: BTreeMap::new(),
+            },
+        };
+        route.observe_notification(&legitimate);
+        assert!(route.owns_subagent("real-child"));
+        assert!(route.owns_thread(Some("real-child")));
+    }
+}
