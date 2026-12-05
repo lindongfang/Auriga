@@ -1421,6 +1421,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    prompt_status: None,
                 },
             },
         },

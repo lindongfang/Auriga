@@ -249,6 +249,7 @@ fn seed_transcript_media_and_tz(
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                prompt_status: None,
             },
         })
         .expect("append media");
@@ -267,6 +268,7 @@ fn seed_transcript_media_and_tz(
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                prompt_status: None,
             },
         })
         .expect("append offload");
@@ -553,6 +555,7 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    prompt_status: None,
                 },
             })
             .expect("append seed");
@@ -578,6 +581,7 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    prompt_status: None,
                 },
             })
             .expect("replace seed");

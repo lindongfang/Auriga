@@ -59,6 +59,7 @@ import {
   type TimelineDelta,
   type TimelineHistoryItem,
   type TurnPageDirectionWire,
+  type UserPromptStatus,
 } from "@auriga/contract-client";
 
 export async function verifyStrongCommandAndWatchTypes(
@@ -605,4 +606,37 @@ export async function verifyStrongCommandAndWatchTypes(
     {},
   );
   void wrongHarnessCfgRes;
+
+  // 正反双向断言 14（PROT-025）：UserPromptStatus 开放枚举与 TimelineDelta/TimelineHistoryItem.promptStatus。
+  const validPromptStatus: UserPromptStatus = "cancelled_queued";
+  const unknownPromptStatus: UserPromptStatus = "unknown";
+  const validPromptDelta: TimelineDelta = {
+    itemKey: "user-1",
+    kind: "user_prompt",
+    turnIndex: 1,
+    isComplete: true,
+    textDelta: "queued-prompt",
+    subagentSessionId: null,
+    promptStatus: validPromptStatus,
+  };
+  const validPromptHistory: TimelineHistoryItem = {
+    stamp: {
+      generation: "gen-1" as TimelineHistoryItem["stamp"]["generation"],
+      eventSeq: 1,
+      anchorSeq: 1,
+    },
+    turnIndex: 1,
+    itemKey: "user-1",
+    kind: "user_prompt",
+    mergeMode: "replace",
+    isComplete: true,
+    text: "queued-prompt",
+    subagentSessionId: null,
+    promptStatus: unknownPromptStatus,
+  };
+  void validPromptDelta;
+  void validPromptHistory;
+  // @ts-expect-error UserPromptStatus 不允许未知任意字符串字面量
+  const invalidPromptStatus: UserPromptStatus = "dropped_silently";
+  void invalidPromptStatus;
 }
