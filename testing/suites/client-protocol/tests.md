@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017, PROT-018, PROT-019
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md
 
 ## 需求关联
 
@@ -22,6 +22,7 @@
 | openspec/specs/client-protocol/spec.md | 设备信任管理强类型指令、配对状态快照与脱敏断言契约 | TypeScript 契约生成逐字一致与前端强类型传输映射同步 | PROT-015 |
 | openspec/specs/client-protocol/spec.md | 远程网关热插拔与待审配对请求强类型指令契约 | 远程网关与配对请求六类指令往返编解码、旧样本兼容及配对码脱敏 | PROT-016 |
 | openspec/specs/client-protocol/spec.md | 远程网关热插拔与待审配对请求强类型指令契约 | TypeScript 契约逐字同步与前端六类指令强类型推导校验 | PROT-017 |
+| openspec/specs/client-protocol/spec.md | Harness 运行时健康、风控熔断契约与本机管理指令 | 风控枚举前向兼容、旧版 `HostDoctorSummary` 兼容与指令授权裁剪 | PROT-018、PROT-019 |
 
 ## Cases
 
@@ -127,3 +128,15 @@
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录执行跨端契约同步与前端类型检测：① 在**不设置** `AURIGA_UPDATE_TS_BINDINGS` 环境变量的严格校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源渲染输出与 `clients/packages/contract-client/src/generated/contract.ts`；② 在 `clients/tests/contract-types.test.ts` 中补充覆盖全部 6 类新指令的正向与负向编译期类型断言：正向覆盖 `SessionTransportPort.sendCommand` 调用 `remote_status`、`remote_enable`、`remote_disable`、`remote_pairing_code`、`pairing_requests_list`、`pairing_request_decide` 及各自同名返回类型、`RemoteTlsProvisioningModeWire`、`PairingRequestStatusWire`、`PendingPairingRequestSummary` 与 `HostStatusSnapshot.remoteListenAddr` / `remoteTlsSpkiFingerprint`；负向至少添加 2 组 `// @ts-expect-error` 断言（例如将 `remote_pairing_code` 的返回值赋给 `RemoteGatewayStatusResult`，或向 `pairing_request_decide` 缺少必填 `approve` / 传入错误字段名）；③ 在仓库根目录执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs` 及包单测）。
 - 预期结果：① `ts_bindings` 漂移检测退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 契约真源逐字一致；② `npm run check:web` 全量退出码为 `0`；③ `clients/tests/contract-types.test.ts` 中全部 `// @ts-expect-error` 负向类型断言均准确触发编译期报错（未出现 TS2578 未使用指令报错），且生产构建输出 `dist/` 不包含任何测试文件。
+
+### PROT-018 风控熔断枚举前向兼容、`HostDoctorSummary` 向后兼容、本地 Harness 管理指令往返及权限裁剪
+
+- 用例级别：L2/L3
+- 操作步骤：在 `crates/contract` 与 `crates/control-plane` 执行契约单元测试与授权矩阵测试（`cargo test -p auriga-contract --locked && cargo test -p auriga-control-plane --locked`）：① **枚举与指令帧往返**：构造并编解码 `ContractErrorCategory` 新增变体（`HarnessAuthRequired`、`HarnessTosRestricted`、`HarnessQuotaExhausted`、`HarnessCircuitOpen`）、前向兼容枚举（`HarnessCircuitStateWire`、`HarnessCircuitReasonWire`、`HarnessDeploymentAdvisoryWire`）、`HarnessDoctorEntry`、`HarnessRuntimeConfigItem`、扩展后的 `HostDoctorSummary`（含非空 `harnesses`），以及三条新指令与响应 `CommandPayload::HarnessConfigList` ↔ `CommandResponse::HarnessConfigList`、`CommandPayload::HarnessConfigUpdate` ↔ `CommandResponse::HarnessConfigUpdate`、`CommandPayload::HarnessCircuitReset` ↔ `CommandResponse::HarnessCircuitReset`，验证 `serde_json` 与 `codec` 长度前缀帧往返及 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量回归；② **前向与向后兼容解析**：反序列化省略 `harnesses` 字段的旧版 `HostDoctorSummary` JSON 样本，以及携带未知枚举字符串（`"future_circuit_state"`、`"future_circuit_reason"`、`"future_advisory"`、`"future_harness_err"`）的 JSON 样本；③ **控制面授权裁剪与幂等归类**：在 `crates/control-plane` 核验三条新指令在 `command_durability` 归属 `CommandDurability::Ephemeral`，分别以 `LocalOwner`、`LocalAdmin`、`RemoteClient`、`RemoteNotifier` 连接调用 `harness_config_list`、`harness_config_update`、`harness_circuit_reset`；④ **依赖边界核查**：核对 `crates/contract/Cargo.toml` 零新增第三方运行时依赖，且 `auriga-control-plane` 维持零依赖 `auriga-transcript` 与 `auriga-harness-driver`。
+- 预期结果：① 全部新变体、DTO 与指令严格遵循 `snake_case` `action`/枚举与 `camelCase` 字段命名无损往返且不含内部控制字段，`wire_samples.json` 回归全绿；② 省略 `harnesses` 的旧版 `HostDoctorSummary` 默认解码为空列表 `[]`，全部未知枚举字符串安全退化为各自 `Unknown` 分支而不失败；③ `LocalOwner` 与 `LocalAdmin` 正常放行三条指令并路由至 `HarnessPort`，`RemoteClient` 与 `RemoteNotifier` 越权调用一律被拦截返回 `ContractErrorCategory::Unauthorized`；④ 依赖隔离与零新第三方依赖约束严格满足。
+
+### PROT-019 跨端 TypeScript 契约零漂移与 `@auriga/contract-client` 风控及 Harness 管理指令强类型断言校验
+
+- 用例级别：L1/L3
+- 操作步骤：在仓库根目录与 `clients/` 目录执行跨端类型契约校验：① 在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的严格校验模式下执行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源生成输出与 `clients/packages/contract-client/src/generated/contract.ts`；② 在 `clients/tests/contract-types.test.ts` 添加正向与负向编译期类型断言：正向覆盖 `SessionTransportPort.sendCommand` 调用 `harness_config_list`、`harness_config_update`、`harness_circuit_reset` 及其返回值推导（`HarnessConfigListResult`、`HarnessRuntimeConfigItem`）、`HostDoctorSummary.harnesses`、`HarnessDoctorEntry`、`HarnessCircuitStateWire`、`HarnessCircuitReasonWire`、`HarnessDeploymentAdvisoryWire` 与新增 `ContractErrorCategory` 字面量；负向至少添加 2 组 `// @ts-expect-error`（如 `harness_config_update` 缺少必填 `maxConcurrentProcesses`、或将 `harness_config_list` 返回赋给 `HarnessRuntimeConfigItem`）；③ 在 `@auriga/contract-client` 单元测试补充三条新指令与扩展 `HostDoctorSummary` 编解码测试，随后执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`eslint`、`clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs`）及 `npm --prefix clients run test:unit`。
+- 预期结果：① `ts_bindings` 漂移检测退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源逐字一致；② `clients/tests/contract-types.test.ts` 中全部正向推导通过且全部 `// @ts-expect-error` 负向断言均准确触发 TypeScript 报错（无 TS2578 未使用指令错）；③ `npm run check:web` 与 `@auriga/contract-client` 单元测试全量退出码为 `0`，且生产构建 `dist/` 不含测试文件。

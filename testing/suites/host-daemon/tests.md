@@ -1,8 +1,8 @@
 # host-daemon 长期验收套件
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
-- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md
+- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020, DAEM-021, DAEM-022
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -28,6 +28,8 @@
 | openspec/specs/host-daemon/spec.md | 密钥保管诊断状态、账本篡改告警与真实密钥备份恢复衔接 | `auri doctor` 密钥保护诊断与真实密钥驱动的同机及跨机备份恢复 | DAEM-016 |
 | openspec/specs/host-daemon/spec.md | `auri remote` 管理命令行、强交互开启确认与宿主停机排空集成 | 强交互开启远程网关、获取配对码、审批待审请求与热关闭/停机排空 | DAEM-017、DAEM-018 |
 | openspec/specs/host-daemon/spec.md | 无头宿主空闲期周期性快照存储微步自愈与下行安全隔离 | 活跃期间跳过、空闲归零自动触发自愈、停机取消及下行端点前缀隔离 | DAEM-019、DAEM-020 |
+| openspec/specs/host-daemon/spec.md | `auri doctor` 与宿主 `host_doctor` 的 `agy` 诊断与合规部署检测 | `auri doctor` 在线/离线输出 `agy` 诊断、熔断跳过探测与零凭据泄漏 | DAEM-021 |
+| openspec/specs/host-daemon/spec.md | `auri doctor` 与宿主 `host_doctor` 的 `agy` 诊断与合规部署检测 | 真实 `agy acp` 官方二进制可配置 L6 探针 | DAEM-022 |
 
 ## Cases
 
@@ -144,3 +146,15 @@
 - 用例级别：L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时 `blobs/` 目录及装配 `HeadlessHost`（含真实远程网关 `/api/access/v1/blobs/<blob_id>` 路由及直调 `auriga_host::blob_read::read_blob_range_from_dir`）中执行下行隔离校验：① 在 `TranscriptStore` 写入包含合法内联 PNG（> 64 B）与合法 WebP 图像的下行事件提取落盘 `cm-<32 hex>`，同时写入超阈值文本生成 Zstd 压缩外置 `tz-<32 hex>`，另写入普通持久附件 `ab1234567890cdef`；② 分别通过 `read_blob_range_from_dir`（无 `Range`、`Range: bytes=0-15`、`Range: bytes=16-31`、`Range: bytes=999999-` 越界）以及经预授权远程测试客户端（携带 `scope == "blob"` ES256 JWS）请求 `GET /api/access/v1/blobs/<cm-id>` 与 `GET /api/access/v1/blobs/<tz-id>`（同时测试 `../tz-...` 与非法格式路径穿越）；③ 停机并清理临时目录。
 - 预期结果：① `cm-*` 图像文件与普通持久附件均被正常放行：无 `Range` 返回 `200` 与精确安全 MIME（`image/png` / `image/webp`），合法 `Range` 返回 `206 Partial Content`、`Content-Range: bytes <start>-<end>/<total>` 与与原图逐字节一致的切片，越界 `Range` 返回 `416 RangeNotSatisfiable`；② **任何 `tz-*` 内部压缩外置标识在 `read_blob_range_from_dir` 均立即隔离返回 `BlobReadOutcome::NotFound`（HTTP 端点返回 `404`）**，绝不向桌面 `auriga-blob://` 或远程 `/blobs` 端点泄露内部 Zstd 压缩帧；③ 含 `../` 或非法字符的路径穿越标识返回 `BlobReadOutcome::InvalidId`（`400`）。
+
+### DAEM-021 `auri doctor` 在线/离线 `agy` 诊断、`--probe-acp` 熔断跳过、BYOK 合规提示、持久化配置与零凭据泄漏
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时 `--data-dir`、`--log-dir`（禁用 ANSI、小阈值轮转）与临时工作区中配置指向仓库模拟 ACP 可执行桩的 `agy` 环境，并注入高辨识合成环境变量密钥样本（含 `ANTIGRAVITY_TOKEN_SENTINEL`）执行五组验证：① **本地持久化配置与备份隔离**：经 `harness_config_update` 写入 `agy` 配置并核对原子生成 `data_dir/harness-config.json`（仅含 `enabled`、`custom_program`、`max_concurrent_processes`，零写入凭证字段），同时运行 `auri backup create` 核查备份归档 Manifest 不包含本地绝对路径配置污染；② **离线 `auri doctor` 静态与 `--probe-acp` 探测**：在未启动宿主时运行 `auri doctor --data-dir <dir> --log-dir <dir> --json` 与 `auri doctor --data-dir <dir> --log-dir <dir> --probe-acp --json`，核查输出覆盖 `codex`、`pi`、`agy` 三项；另在子进程注入 `SSH_CONNECTION` / `SSH_TTY`（模拟无头远端部署且无本机显式覆盖）再运行一次离线 `auri doctor --json`；③ **在线 `auri doctor` 与 `host_doctor` 随远程网关动态切换**：启动隔离 `HeadlessHost`（`remoteGatewayEnabled == false`），同时执行 `auri doctor --json` 与控制面 `CommandPayload::HostDoctor`；随后开启远程网关（`remote_enable`）再次执行两者，比对 `agy` 的 `deploymentAdvisory` 与合规提示变化；④ **熔断开启态 `--probe-acp` 跳过子进程**：触发 `agy` 熔断进入 `Open` 态后重置模拟桩启动计数器，执行 `auri doctor --data-dir <dir> --log-dir <dir> --probe-acp --json` 与 `host_doctor`，核对 `acpProbeOk`、`circuitState`/`circuitReason` 与模拟桩启动计数；⑤ **全链路脱敏与进程清理**：全量扫描所有 `auri doctor` stdout/stderr、`HostDoctorSummary` JSON 与 `auriga.log*` 日志文件检索合成密钥哨兵，停机后确认受管进程归零并清理临时目录。
+- 预期结果：① `harness-config.json` 原子落盘且仅保存非敏感运行时字段，`auri backup` 不混入本机绝对路径；② 离线与在线 `auri doctor --json` 及 `host_doctor` 均准确返回 `codex`、`pi`、`agy` 三项明细，包含二进制发现状态、`enabled`、并发上限与活跃计数、熔断状态及合规建议（本地命令行默认为 `local_single_tenant`，无头 `SSH` 或远程网关开启时精准切换为 `remote_headless_byok_recommended`）；③ 非熔断态 `--probe-acp` 成功执行单次握手上报 `acpProbeOk: true` 与 `versionSummary` 后立即回收进程树；熔断态执行 `--probe-acp` 上报 `circuitState: "open"`、`acpProbeOk: false` 且模拟 `agy` 进程启动计数严格为 `0`；④ 所有诊断文本、JSON 与日志中合成密钥哨兵出现次数严格为 `0`，停机后无任何进程残留。
+
+### DAEM-022 真实 `agy acp` 官方二进制可配置 L6 探针（环境缺失记 `not-run`）
+
+- 用例级别：L6
+- 操作步骤：首先核验运行环境是否同时满足前提条件：① 本机已安装官方未修改的 Google Antigravity（`agy`）CLI 二进制；② 运行者已通过官方 `agy` 独立完成本机单租户账号登录认证并显式设置 `AURIGA_AGY_ACP_CMD`（默认参数 `["acp"]`）。若任一前提缺失，立即中止本例并在 `testing/runs/agy-acp-runtime-guardrails/` 与 `plan.md` 摘要如实记为 `not-run` 及具体缺口（严禁使用 Mock 冒充或转为 `LX`）。当全部前提就绪时，使用独立隔离临时 `--data-dir`、`--log-dir`（禁用 ANSI）与临时工作区执行预留真实 `#[ignore]` 探针测试 `cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_022_real_agy_acp_e2e`：① 先执行 `auri doctor --probe-acp --json` 核验官方 `agy acp` 握手发现与 `versionSummary`；② 启动 `HeadlessHost` 经 `LocalOwner` 创建一个 `agy` 会话并订阅流式事件，发送一条无工具简单提示词（如要求仅回复 `OK`）并在有界截止时间内收集 `StreamDelta` 与唯一终态 `end_turn`；③ 记录运行中 `agy` 子孙进程身份，随后关闭宿主并检查 OS 进程表与 `auriga.log*` 轮转文件及错误输出，清理临时目录。
+- 预期结果：① 缺少官方 `agy` 二进制、独立登录态或可用服务时严格标记 `not-run` 并列明缺口（绝不以 Mock 替身或跳过断言冒充 `passed`）；② 环境就绪执行时，真实 `agy acp` 完成 ACP 握手与完整流式回合，收到至少一条非空助手 `StreamDelta` 与唯一正常 `end_turn` 终态，关闭宿主后 OS 进程表无 `agy` 及派生子进程残留，且所有 Auriga 日志与错误输出中零出现提示词全文、凭据值或 Antigravity 认证目录路径。

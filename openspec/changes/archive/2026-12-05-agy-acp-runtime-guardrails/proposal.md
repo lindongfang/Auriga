@@ -49,5 +49,5 @@ Auriga 现已具备跨平台标准 ACP 驱动与桌面多节点工作台，但�
   1. **分支基线**：直接基于最新 `origin/main`（已合入 `#270` 与 `#272`）创建独立 worktree 分支实施。
   2. **Phase 1 协议摸底替代方案**：当前本机未检测到独立 `agy` CLI 可执行文件；先基于标准 ACP 协议与脱敏 Mock 夹具完成全链路实现与测试，预留 `--ignored` 真实 `agy` L6 探针并在验收中如实记 `not-run`。
   3. **交付范围与 UI 落点**：采用单次全栈 OpenSpec 变更；前端在现有 `HostOpsPanel` 接入 `Antigravity (agy)` 配置、诊断与熔断重置，独立 `Settings Modal` 与右侧文件增删改行数统计面板留待后续 UI 变更。
-- **领域术语复核（[docs/glossary.md](../../../docs/glossary.md)）**：复核“会话串行化执行体”“响应式通信三原语”等定义，本次新增 Harness 并发门控与风控熔断器属于既有下行调度与运维边界扩展，无冲突或新增全域领域术语。
-- **架构决策复核（[docs/architecture/decisions.md](../../../docs/architecture/decisions.md)）**：严格遵守 `ADR-0001`/`ADR-0004`/`ADR-0005`/`ADR-0013`（管理指令经 `LocalAdminToken` 授权、`control-plane` 通过 `HarnessPort` 依赖反转保持零驱动与零存储耦合、`control.db` 备份不被本地路径配置污染），不引入架构例外，无需新增 ADR。
+- **领域术语复核（[docs/glossary.md](../../../../docs/glossary.md)）**：复核“会话串行化执行体”“响应式通信三原语”等定义，本次新增 Harness 并发门控与风控熔断器属于既有下行调度与运维边界扩展，无冲突或新增全域领域术语。
+- **架构决策复核（[docs/architecture/decisions.md](../../../../docs/architecture/decisions.md)）**：严格遵守 `ADR-0001`/`ADR-0004`/`ADR-0005`/`ADR-0013`（管理指令经 `LocalAdminToken` 授权、`control-plane` 通过 `HarnessPort` 依赖反转保持零驱动与零存储耦合、`control.db` 备份不被本地路径配置污染），不引入架构例外，无需新增 ADR。

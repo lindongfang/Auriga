@@ -10,7 +10,7 @@
 
 ## 2. 集成验收与交付门禁
 
-- [ ] 2.1 WP5 锁定受测集成 `commit SHA` 后交由独立 `tester` 与独立 `reviewer` 并行完成交付验收与 `[Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend]` 检视；完成判据：全部可执行用例（`ACP-026`..`ACP-028`、`PROT-018`..`PROT-019`、`DAEM-021`、`WKBN-014`）通过、缺环境 `DAEM-022` 如实记 `not-run`、有效阻断项完成收敛闭环且结果摘要回填 `plan.md`。
+- [x] 2.1 WP5 锁定受测集成 `commit SHA` 后交由独立 `tester` 与独立 `reviewer` 并行完成交付验收与 `[Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend]` 检视；完成判据：全部可执行用例（`ACP-026`..`ACP-028`、`PROT-018`..`PROT-019`、`DAEM-021`、`WKBN-014`）通过、缺环境 `DAEM-022` 如实记 `not-run`、有效阻断项完成收敛闭环且结果摘要回填 `plan.md`。
 
 ## Workflow follow-up
 

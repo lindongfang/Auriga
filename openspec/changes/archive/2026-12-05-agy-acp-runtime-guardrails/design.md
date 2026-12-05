@@ -2,7 +2,7 @@
 
 ## Context
 
-`Auriga` 已在 `origin/main` 完成 Milestone 1–4 闭环及 `#270`（存储防膨胀）、`#272`（ACP 流式看门狗、审批免计时、字节级委派预筛与已转正附件透传）底座，严格遵循 7-Crate 单向依赖门禁与 `auriga-control-plane` 零依赖 `auriga-transcript` / `auriga-harness-driver` 边界（见 `proposal.md` 与 [docs/architecture/modules.md](../../../docs/architecture/modules.md)）。
+`Auriga` 已在 `origin/main` 完成 Milestone 1–4 闭环及 `#270`（存储防膨胀）、`#272`（ACP 流式看门狗、审批免计时、字节级委派预筛与已转正附件透传）底座，严格遵循 7-Crate 单向依赖门禁与 `auriga-control-plane` 零依赖 `auriga-transcript` / `auriga-harness-driver` 边界（见 `proposal.md` 与 [docs/architecture/modules.md](../../../../docs/architecture/modules.md)）。
 
 ## Goals / Non-Goals
 

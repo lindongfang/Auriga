@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -26,6 +26,7 @@
 | openspec/specs/desktop-workbench/spec.md | 桌面首次启动二选一引导、纯远程无本机视图与多节点会话工作台 | 首次引导选择纯远程、启用本机与多节点分组侧栏在双内核下无溢出渲染 | WKBN-011 |
 | openspec/specs/desktop-workbench/spec.md | 桌面端发起远程配对连接与断开重连及权限范围视图裁剪 | 粘贴配对码验证指纹提交 2A 配对、状态轮询反馈与重连删除 | WKBN-012 |
 | openspec/specs/desktop-workbench/spec.md | 本机宿主远程网关热开关、配对码签发、2A 待审审批与已配对设备撤销界面 | 宿主运维面板热启远程网关、签发配对码、核对指纹审批 2A 请求与撤销设备 | WKBN-013 |
+| openspec/specs/desktop-workbench/spec.md | 桌面工作台 `Antigravity (agy)` 会话预设、本地 Harness 配置与风控熔断运维交互 | `local_owner` 配置 `agy`、触发风控熔断手动重置与 `remote_client` 入口隐藏及双内核无溢出 | WKBN-014 |
 
 ## Cases
 
@@ -106,3 +107,9 @@
 - 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
 - 操作步骤：在 Playwright `chromium` 与 `webkit` 双内核（含 `390×600` 窄视口与 `1280×800` 视口）及 Vitest 单元测试下验证宿主远程运维 UI：① **权限隐藏对照**：以 `grantedScope = "remote_client"`（及 `"remote_notifier"`）加载，确认彻底隐藏整个 `HostOpsPanel` 及全部远程开关、配对码、2A 审批与设备撤销按钮；② **热开关默认地址 `127.0.0.1:0` 与自定义证书预检弹窗**：以 `local_owner`（对照 `local_admin`）进入运维面板远程区，留空监听地址以自签名点击「开启远程网关」确认弹窗回显默认 `127.0.0.1:0`、`SelfSignedSpkiPinned` 与 `hostStatus.identityFingerprint` 分组 SPKI；再填写自定义监听地址与模拟 PEM 路径，验证通过 `inspectTlsCert` 预检返回真实叶证书 SPKI 指纹后再弹出 `ConfirmDialog`（先点取消零发送 `remote_enable`，再确认后发送 `remote_enable` 并显示 `listenAddr` 与「关闭远程网关」）；点击关闭验证 `remote_disable`；③ **短期配对码生成与安全复制**：输入可选通告地址（校验页面存在无中继、需自行保障网络可达性的提示文案）与 TTL（测 `<30` / `>600` 前端与校验拦截），生成后观测倒计时、调用受控剪贴板复制并核验不显示永久私钥；④ **2A 轮询队列真实契约审批/拒绝**：通过 `pairing_requests_list` 轮询获取真实字段（`requestId`、`deviceId`、`role`、4 字符分组 `publicKeyFingerprint`、`createdAtMs`、`expiresAtMs`，无虚构设备名），经 `ConfirmDialog` 批准第一条触发 `pairing_request_decide(Approve)`，拒绝第二条触发 `Reject`；⑤ **已配对设备清单与二次确认撤销**：合并 `WatchTopic::PairedDevices` 与 `device_list`（展示 `deviceId`、`role`、`revoked`、`authGeneration`、`publicKeyFingerprint`、`tamperedRecordCount`），点击撤销先测弹窗取消再确认触发 `device_revoke` 并核验列表刷新为 `revoked: true`；全程检验零 `<select>`、零 `innerHTML`、窄视口无溢出与零报错。
 - 预期结果：① `remote_client`/`remote_notifier` 下远程运维彻底不可见；② 开启默认回退 `127.0.0.1:0`，自签名与自定义 PEM 均经受控 `ConfirmDialog` 展示真实监听地址、模式与叶证书 SPKI 指纹后才执行；③ 短期配对码显示倒计时与无中继提示、边界拦截有效且可复制；④ 2A 队列字段完全对齐 `auriga-contract`，审批与拒绝即时更新列表；⑤ 设备撤销经二次确认生效；双内核零原生 `<select>`、零 `innerHTML`、窄/宽视口零溢出及零 `console.error`/`pageerror`。
+
+### WKBN-014 桌面工作台 `Antigravity (agy)` 会话预设、`HostOpsPanel` 本地 Harness 配置、BYOK 合规提示与风控熔断手动重置交互
+
+- 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 `clients/` 下运行静态门禁、Vitest 单元测试与 Playwright `chromium`（Blink）+ `webkit`（WebKit）双内核测试（`npm --prefix clients run check`，在 `1280×800` 标准视口与 `390×600` 窄视口通过 `mock-transport.ts` 模拟 `harness_config_list`、`harness_config_update`、`harness_circuit_reset` 与扩展 `host_doctor` 驱动）：① **全入口 `agy` 预设与受控选择器**：以 `local_owner` 加载工作台，依次打开新建会话选择器、外部原生会话面板（`ExternalSessionsPanel`）与常用工作区预设选择项，验证内置 `agy`（`Antigravity (agy)`）选项可见、可选并正确传参发起新建/外部列举请求；② **本机运维面板 Harness 配置与合规提示**：切入 `HostOpsPanel` 查看新增「本地节点 Harness 与风控护栏」卡片（含 `codex`、`pi`、`agy` 列表），验证 `agy` 并发上限受控 `SelectField` 严格仅提供 `1`、`2`、`3` 三个合法选项；修改 `agy` 启用开关、填写超长模拟自定义路径与选择并发上限后保存，核对调用 `harness_config_update` 并刷新状态回显；点击诊断触发 `host_doctor`，核对扩展诊断区展示 `agy` 的二进制探测状态、并发配额、熔断态与合规提示，并模拟开启远程网关（`remoteStatus().enabled === true` 或 `deploymentAdvisory === "remote_headless_byok_recommended"`）核验呈现商业 API Key BYOK 推荐引导；③ **风控熔断告警横幅与手动重置闭环**：注入 `agy` 处于 `circuitState === "open"`（覆盖脱敏原因标签与时间），核对 `HostOpsPanel` 与本机主工作区顶部均渲染脱敏风控熔断告警横幅及「手动重置熔断」按钮；点击「手动重置熔断」核验发送 `harness_circuit_reset`、状态恢复 `closed` 且告警横幅消失；④ **权限裁剪对照**：分别以 `grantedScope = "remote_client"` 与 `"remote_notifier"` 加载工作台，校验所有本地 Harness 配置卡片、熔断横幅重置按钮及 `HostOpsPanel` 运维入口彻底不可见；⑤ **双内核防溢出、安全原语与全回归**：在 `chromium` 与 `webkit` 的 `390×600` 窄视口及超长路径/诊断文本场景下测量 `document.documentElement` 与 `[data-testid="desktop-shell"]` 的 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`，确认全程原生 `<select>` 数为 `0`、无 `innerHTML` 违规、无 `console.error`/`pageerror`，且既有 `/?smoke=1` 与 `WKBN-003`~`WKBN-013` 回归全绿。
+- 预期结果：① 新建会话、外部原生会话与常用预设均内置 `Antigravity (agy)` 受控选项并正确联动；② `local_owner` 在 `HostOpsPanel` 中对 `agy` 开关、自定义路径与 `1..=3` 并发上限的保存、扩展 `host_doctor` 明细展示以及远程网关开启时的 BYOK 合规提示均精确生效；③ 熔断开启时主工作区与运维面板准确展示脱敏告警横幅，点击手动重置调用 `harness_circuit_reset` 并恢复正常态；④ `remote_client` 与 `remote_notifier` 下所有本地 Harness 配置与熔断控制入口完全隐藏；⑤ `chromium` 与 `webkit` 双内核窄/宽视口零水平与垂直溢出、零原生 `<select>`、零 `innerHTML` 违规、零控制台或脚本报错，前端静态门禁、Vitest 单测与全部现有 Playwright 用例全绿零退化。

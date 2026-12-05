@@ -47,7 +47,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 `reviewer`（不继承规划/用例起草会话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` 重点核查 BYO-CLI 零凭证边界、并发 Signal/Singleflight 死锁与进程树回收、风控分类误熔断防线、协议前向兼容与权限裁剪、`tests.md` 断言防假阳性 | `verify-suite.mjs --change agy-acp-runtime-guardrails` 与 `npm run check:spec` 全绿且无未闭环有效 `blocker`/`major` | passed | R1 (4 major + 1 minor fixed) -> R2 (clean-pass): 0 blocker, 0 major；已核验 `verify-suite.mjs` 与 `check:spec` 全绿、`Arc<HarnessLimiterState>` 单状态机与 RAII 许可回收、`connection.rs` `4096B` `stderr_tail` 50ms 排空及双层白名单脱敏、Windows `.cmd`/`.bat` 一致拒斥、控制面四处熔断前置短路与只读豁免，以及前端 `canManage() && localHostTransport() !== null` 守卫与 `ALLOWED_DOCTOR_KEYS` 白名单闭合 |
-| 集成交付门禁 | 独立 `reviewer`（不继承开发会话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` 聚焦受测 `commit SHA` 的 `git diff`、零凭证触碰、并发许可与进程回收、`401/403/429` 熔断短路、前后端权限裁剪、双内核溢出与测试真实性 | `tests.md` 全部可执行用例通过（缺环境 L6 实记 `not-run`）且全部有效 `blocker`/`major` 达成两步收敛闭环 | pending | 待锁定集成 `commit SHA` 并行门禁 |
+| 集成交付门禁 | 独立 `reviewer`（不继承开发会话） | `[Lens-Platform]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]` 聚焦受测 `commit SHA` 的 `git diff`、零凭证触碰、并发许可与进程回收、`401/403/429` 熔断短路、前后端权限裁剪、双内核溢出与测试真实性 | `tests.md` 全部可执行用例通过（缺环境 L6 实记 `not-run`）且全部有效 `blocker`/`major` 达成两步收敛闭环 | passed | R1 (`2bcafa17`, 0 blocker, 0 major, 1 minor non-blocking) passed @ `1c27028b07838b764ce48c514b158a396767d0dd`：独立冷启动检视通过，核验 7-Crate 单向依赖、`LocalAdminToken` 授权、四处熔断前置短路与只读豁免、Windows `.cmd`/`.bat` 一致拒斥、单状态机并发闸门/Singleflight、4096B `stderr_tail` 排空双层脱敏与前端双内核防线；唯一 `minor`（`REL-001`）留存 Findings 不阻塞放行 |
 
 ## Main E2E
 
@@ -76,15 +76,31 @@ mode: required
 | PRE-003 | R1 reviewer (`[Lens-Platform]`) | major | pre-code | Windows `.cmd`/`.bat` 策略自相矛盾：`design.md` 第 65/103 行沿用 `LoginEnvSnapshot::probe_paths`（`crates/platform/src/env.rs` 在 Windows 遍历 `PATHEXT` 会命中 `.cmd`/`.bat`），而 `crates/platform/src/process.rs` 直接以 `lpApplicationName` 调用 `CreateProcessW`，Windows 原生无法直接拉起 `.cmd`/`.bat`（必报 `ERROR_BAD_EXE_FORMAT` 193）；`design.md` 第 103 行“如需验证则显式测试可执行策略”与 `tests.md` `ACP-026`“含 Windows `.cmd`/`.bat` 无 Shell 策略校验”均未明确裁决是拒绝/跳过 `.cmd`/`.bat` 还是如何处理，将导致 `auri doctor` 报 `binary_found: true` 而运行时必败。建议：在 `design.md` 与 `tests.md` 明确统一策略（如在无 Shell 红线下于路径探测与 `custom_program` 校验阶段统一过滤/拒绝 `.cmd`/`.bat` 并返回明确错误提示，同步核对 `ACP-026` 预期断言）。 | pre-code | closed | R1 增量核验通过：`design.md` 第 68、113 行与 `tests.md` `ACP-026` 已统一裁决 Windows 严守无 Shell 红线，显式配置与 PATH 自动探测均一致拒斥/过滤 `.cmd`/`.bat` 并要求原生 `.exe` |
 | PRE-004 | R1 reviewer (`[Lens-Security]`/`[Lens-Contract]`) | major | pre-code | `design.md` 第 2 节前置熔断短路仅覆盖“创建会话与懒加载恢复前”及外部列表/预览/接管入口，存在三处状态机缺口：① `crates/control-plane/src/domain/session_hub.rs` 中 `ensure_harness_ready` 在 `self.harness.is_some()` 时直接返回旧句柄，若同 `harness_id` 另一会话已触发熔断，已驻留内存的会话仍可继续执行 `SessionPrompt`；② `ControlPlaneApp::session_prompt` 在 `attachment_blob_ids` 非空时先调用 `blob_lease.claim_for_session` 转正临时附件后才进入 `prompt_session`，且 `external_session_prompt` 若不在 `find_or_register_external_session` 前拦截将先写库再回滚；③ 若把熔断检查误放在 `get_or_recover_actor`/`ensure_actor_for_record` 会连带阻断只读 `SessionSubscribe`。建议：在 `design.md` 明确于 `SessionHub::create_session`、`ControlPlaneApp::external_sessions_list`/`external_session_preview`/`external_session_prompt`（入库前）、`ControlPlaneApp::session_prompt`（`claim_for_session` 前）及 `SessionActor::handle_prompt`/`handle_resume_only`（`ensure_harness_ready` 之前且不依赖 `self.harness.is_none()`）统一执行 `circuit_open_error` 短路，同时保持只读 `SessionSubscribe` 可用。 | pre-code | closed | R1 增量核验通过：`design.md` 第 55–57 行已精确落地四处熔断短路位置与只读操作豁免，`tests.md` `ACP-028` 已同步补充覆盖已驻留句柄、`Blob` 未误转正、外部不落库及 `SessionSubscribe` 豁免断言 |
 | PRE-005 | R1 reviewer (`[Lens-Frontend]`/`[Lens-Contract]`) | minor | pre-code | ① `DesktopWorkbenchApp.tsx` 主工作台顶部风控熔断警告横幅及 `harness_config_list` 查询须严格绑定 `canManage() && localHostTransport() !== null`，防止多节点切至 `remote_client` 时误发起请求或暴露重置按钮，并明确 `HostOpsPanel` 重置熔断后与顶部横幅的共享状态刷新路径；② `ops-helpers.ts` 的 `ALLOWED_DOCTOR_KEYS` 需同步纳入 `harnesses` 及嵌套 `HarnessDoctorEntry` 字段白名单脱敏检查；③ `HarnessConfigUpdateParams.custom_program` 建议加 `#[serde(default)]` 并约定空串 `""` 归一化为 `None`。 | pre-code | closed | R1 增量核验通过：`design.md` 第 39、107、108 行已完整吸收上述三项约束 |
+| REL-001 | R1 reviewer (`[Lens-Contract]`) | minor | 1c27028b | `crates/host/src/bin/auri.rs#L751-L764` 非 `--json` 纯文本诊断行仅打印 `circuit_state` 未附带 `circuit_reason`（`--json` 输出已完整携带 `circuitReason`）。 | none (deferred) | closed (non-blocking) | 不影响协议契约与核心功能，遵循纯文档收尾继承原快照结论规则暂不改动代码 |
 
 ## Verification Results
 
-- 受测版本：`pending`（待开发完成后锁定集成 `commit SHA`）
-- 执行者与环境：待定
-- 验证命令及退出码：待定
+- 受测版本：`1c27028b07838b764ce48c514b158a396767d0dd`（`feat/agy-acp-runtime-guardrails`）
+- 执行者与环境：独立 `Delivery Gate Tester`（`d42c57fb`）与独立 `Delivery Gate Reviewer`（`2bcafa17`）；Windows 11 本地，受测工作区干净；本机未检测到官方 `agy` CLI（`Get-Command agy` 为空且 `AURIGA_AGY_ACP_CMD` 未设置），零读取任何用户真实凭据。
+- 验证命令及退出码：
+  - `npm run check:spec`：退出码 `0`（13 specs + 15 archived changes + 12 suites / 169 cases / 126/126 scenarios）
+  - `cargo test -p auriga-contract --locked`：退出码 `0`（`20 passed`）
+  - `cargo test -p auriga-control-plane --locked`：退出码 `0`（`47 unit + 1 + 13 doctests passed`）
+  - `cargo test -p auriga-harness-driver --locked`：退出码 `0`（`4 unit + 14 integration passed`）
+  - `cargo test -p auriga-host --test agy_acp_guardrails --locked`：退出码 `0`（`4 passed`）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked`：退出码 `0`（`8 passed`）
+  - `npm run check`：退出码 `0`（含 `check:spec`、`check:web` 的 `check:static` 10/10 / Vitest 10 文件 35 用例 / `vite build` / Playwright Chromium+WebKit `24 passed`，及 `check:rust` 的 `cargo fmt --check` / `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` / 全工作区 tests 与 14 doctests）；原始日志保存在被忽略路径 `testing/runs/agy-acp-runtime-guardrails/`（`check-spec.log`、`rust-targeted.log`、`full-check.log`、`tester-report.md`、`review-r1.md`）。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| ACP-026 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `acp_driver_integration` + `workspace_dependency_rules` 8 项全绿（基于确定性 Mock ACP stdio 桩） |
+| ACP-027 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness_guardrails` 单测全绿（`1..=3` 钳制、动态调限、`ReadOnlySingleflight`、停机归零，Mock 桩） |
+| ACP-028 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness-driver` + `control-plane` 单测全绿（`401/403/429` 分类熔断、四处短路、仅本机重置与双层脱敏） |
+| PROT-018 | Delivery Gate Tester | 1c27028b | passed | `auriga-contract` 20 passed + `auriga-control-plane` 47 passed + `workspace_dependency_rules` 8 passed（协议帧与授权裁剪） |
+| PROT-019 | Delivery Gate Tester | 1c27028b | passed | `ts_bindings` 无更新环境变量校验通过 + `contract-types.test.ts` 正负断言 + `npm run check:web` 全绿 |
+| DAEM-021 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness_guardrails` 单测全绿（`auri doctor` 离线/在线/`--probe-acp`/BYOK 提示与零泄漏） |
+| DAEM-022 | Delivery Gate Tester | 1c27028b | not-run | 已核查 `headless_session_loop.rs` `#[ignore] daem_022_real_agy_acp_e2e` 断言完整；因本机缺失已登录官方 `agy` CLI 按规范记 `not-run` |
+| WKBN-014 | Delivery Gate Tester | 1c27028b | passed | Playwright `chromium` + `webkit` 双内核 24 passed + Vitest 35 passed + `check:static` 10/10（基于受控 `mock-transport.ts`） |
 
-- 未执行项与已知限制：`DAEM-022` 待环境确认
-- 问题关闭依据：none
+- 未执行项与已知限制：`DAEM-022` 因本机未安装官方 `agy` CLI 可执行文件且未设 `AURIGA_AGY_ACP_CMD` 按 L6 规范严格记为 `not-run`；可执行自动化用例均在隔离目录使用仓库确定性 Mock ACP stdio 桩与 `mock-transport.ts` 验证，未启动 Tauri 原生壳窗口。
+- 问题关闭依据：`tester` 7/7 可执行用例 `passed`（`DAEM-022` `not-run`）；`reviewer` R1 零 `blocker`/零 `major`（`REL-001` 非阻断 `minor` 登记闭环），集成交付门禁正式通过。
