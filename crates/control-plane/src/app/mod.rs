@@ -1746,6 +1746,12 @@ impl ControlPlaneApp {
         }
     }
 
+    /// 返回当前活跃驻留内存的会话数量（供宿主后台空闲维护周期安全判定，零副作用）。
+    #[must_use]
+    pub async fn active_session_count(&self) -> u32 {
+        self.session_hub.active_session_count().await
+    }
+
     /// 显式卸载指定空闲会话（停机或测试构造干净冷会话恢复）。
     pub async fn unload_session(&self, session_id: &str) {
         self.session_hub.unload_session(session_id).await;

@@ -1141,7 +1141,7 @@ fn trns_008_v2_schema_migration_and_downgrade_protection() {
     let user_ver: u32 = ro
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(user_ver, 2);
+    assert_eq!(user_ver, CURRENT_TRANSCRIPT_SCHEMA_VERSION);
     let has_side_table: i64 = ro
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_subagents'",
@@ -1167,7 +1167,7 @@ fn trns_008_v2_schema_migration_and_downgrade_protection() {
         err,
         TranscriptError::IncompatibleNewerSchema {
             found: 99,
-            supported: 2
+            supported: CURRENT_TRANSCRIPT_SCHEMA_VERSION
         }
     ));
     assert_eq!(sha256_file(&newer_db), before);

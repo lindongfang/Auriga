@@ -84,6 +84,10 @@ pub struct HeadlessHostConfig {
     pub bind_local_ipc: bool,
     /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
     pub ephemeral_blob_purge_interval: Duration,
+    /// 展示快照库空闲期有界微步物理自愈检查周期（默认 300 秒）。
+    pub idle_maintenance_interval: Duration,
+    /// 展示快照库空闲期单次增量页回收上限（默认 256 页）。
+    pub idle_maintenance_max_pages: u32,
     /// 测试可控的空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
     pub idle_reclaim_override: Option<Duration>,
     /// 受控桌面可执行程序白名单（`None` 时按生产规则自动发现同目录规范化 `auri-desktop`）。
@@ -116,6 +120,8 @@ impl HeadlessHostConfig {
             harness_request_timeout: Duration::from_secs(30),
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
+            idle_maintenance_interval: Duration::from_secs(300),
+            idle_maintenance_max_pages: 256,
             idle_reclaim_override: None,
             trusted_desktop_executables: None,
             login_env_provider: None,
@@ -236,6 +242,8 @@ impl HeadlessHost {
             policy: config.policy,
             idle_reclaim_override: config.idle_reclaim_override,
             purge_interval: config.ephemeral_blob_purge_interval,
+            idle_maintenance_interval: config.idle_maintenance_interval,
+            idle_maintenance_max_pages: config.idle_maintenance_max_pages,
             key_protection: key_protection_level,
             identity_fingerprint: &identity_fingerprint,
             min_pairing_ttl_seconds: config.min_pairing_ttl_seconds,
@@ -1024,6 +1032,8 @@ struct HostRuntimeAssemblyInputs<'a> {
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
     purge_interval: Duration,
+    idle_maintenance_interval: Duration,
+    idle_maintenance_max_pages: u32,
     key_protection: KeyProtectionLevel,
     identity_fingerprint: &'a str,
     min_pairing_ttl_seconds: Option<u32>,
@@ -1089,6 +1099,7 @@ fn assemble_host_control_plane(
             Arc::clone(&persist.snapshot_read_adapter),
             Arc::clone(&persist.snapshot_write_adapter),
         ),
+        persist.transcript_store.clone(),
         (harness_adapter, Arc::clone(&persist.blob_lease_adapter)),
     );
     remote_gateway.bind_runtime(
@@ -1113,6 +1124,7 @@ fn assemble_control_plane_runtime(
         Arc<HostSnapshotReadAdapter>,
         Arc<HostSnapshotWriteAdapter>,
     ),
+    transcript_store: Option<Arc<TranscriptStore>>,
     io_adapters: (Arc<HostHarnessAdapter>, Arc<HostBlobLeaseAdapter>),
 ) -> AssembledControlPlane {
     let (recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) = snapshot_adapters;
@@ -1161,7 +1173,17 @@ fn assemble_control_plane_runtime(
         )
         .with_snapshot_reader(read_port),
     );
-    let bg_tasks = Mutex::new(vec![invalidation_task, purge_task]);
+    let mut task_handles = vec![invalidation_task, purge_task];
+    if let Some(store) = transcript_store {
+        task_handles.push(spawn_transcript_idle_maintenance_task(
+            Arc::clone(&app),
+            store,
+            inputs.idle_maintenance_interval,
+            inputs.idle_maintenance_max_pages,
+            shutdown_token.child_token(),
+        ));
+    }
+    let bg_tasks = Mutex::new(task_handles);
     AssembledControlPlane {
         app,
         registry,
@@ -1278,6 +1300,39 @@ fn spawn_ephemeral_blob_purge_task(
                     let lease = Arc::clone(&blob_lease);
                     let now_ms = current_unix_ms();
                     let _ = tokio::task::spawn_blocking(move || lease.purge_expired(now_ms)).await;
+                }
+            }
+        }
+    })
+}
+
+fn spawn_transcript_idle_maintenance_task(
+    app: Arc<ControlPlaneApp>,
+    transcript_store: Arc<TranscriptStore>,
+    interval: Duration,
+    max_pages: u32,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let tick_interval = if interval.is_zero() {
+        Duration::from_millis(20)
+    } else {
+        interval
+    };
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(tick_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // 消耗首次立即触发的空 tick，等待冷却周期后再检测是否处于空闲态。
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
+                _ = ticker.tick() => {
+                    if app.active_session_count().await > 0 {
+                        continue;
+                    }
+                    let store = Arc::clone(&transcript_store);
+                    let _ = tokio::task::spawn_blocking(move || store.run_idle_maintenance(max_pages)).await;
                 }
             }
         }

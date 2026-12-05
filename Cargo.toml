@@ -67,6 +67,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Networking_WinSock",
 ] }
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+zstd = { version = "0.14.5", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

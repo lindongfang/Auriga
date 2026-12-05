@@ -1,4 +1,4 @@
-//! `transcript.db` 版本检查、增量回收初始化与表结构定义（v2 含 `session_subagents` 侧表）。
+//! `transcript.db` 版本检查、增量回收初始化与表结构定义（v3 含 `session_subagents` 与 CAS 引用表 `session_blob_refs`）。
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::TranscriptError;
 
 /// 当前 `transcript.db` 支持的结构版本号。
-pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 3;
 
 /// 对已存在且非空的 `transcript.db` 执行纯只读版本预检，高版本立即拒绝且零字节改写。
 pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), TranscriptError> {
@@ -36,7 +36,7 @@ pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), Transcr
     Ok(())
 }
 
-/// 在读写连接上配置增量回收、WAL、初始化完整 v2 表结构或从 v1 单事务无损迁移至 v2。
+/// 在读写连接上配置增量回收、WAL、初始化完整 v3 表结构或从 v1/v2 单事务无损迁移至 v3。
 pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
     let existing_ver: u32 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
@@ -62,34 +62,82 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptE
     )
     .map_err(|err| map_open_or_corrupt("配置 WAL 与连接属性", err))?;
 
-    if existing_ver == 0 {
-        apply_v2_fresh_schema(conn)?;
-    } else if existing_ver == 1 {
-        migrate_v1_to_v2(conn)?;
-    } else {
-        // v2 防御性检查（确保全部扩展列与侧表均就位）。
-        ensure_column_exists(conn, "blobs", "owner_client_id", "TEXT")?;
-        ensure_column_exists(conn, "transcript_events", "approval_card_json", "TEXT")?;
-        ensure_column_exists(
-            conn,
-            "transcript_events",
-            "subagent_session_id",
-            "TEXT NOT NULL DEFAULT ''",
-        )?;
-        ensure_column_exists(conn, "transcript_events", "delegation_json", "TEXT")?;
-        conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_blobs_owner
-               ON blobs (owner_client_id, is_ephemeral);
-             CREATE INDEX IF NOT EXISTS idx_transcript_events_scope_turn
-               ON transcript_events (root_session_id, generation, subagent_session_id, turn_index, anchor_seq);",
-        )
-        .map_err(|err| TranscriptError::sqlite("校验 transcript v2 索引", err))?;
+    match existing_ver {
+        0 => apply_v3_fresh_schema(conn)?,
+        1 => {
+            let tx = conn
+                .transaction()
+                .map_err(|err| TranscriptError::sqlite("开启 v1->v3 迁移事务", err))?;
+            migrate_v1_to_v2_in_tx(&tx)?;
+            migrate_v2_to_v3_in_tx(&tx)?;
+            tx.commit()
+                .map_err(|err| TranscriptError::sqlite("提交 v1->v3 迁移事务", err))?;
+        }
+        2 => {
+            let tx = conn
+                .transaction()
+                .map_err(|err| TranscriptError::sqlite("开启 v2->v3 迁移事务", err))?;
+            migrate_v2_to_v3_in_tx(&tx)?;
+            tx.commit()
+                .map_err(|err| TranscriptError::sqlite("提交 v2->v3 迁移事务", err))?;
+        }
+        _ => ensure_v3_schema_complete(conn)?,
     }
 
     Ok(())
 }
 
-fn apply_v2_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
+fn ensure_v3_schema_complete(conn: &Connection) -> Result<(), TranscriptError> {
+    ensure_column_exists(conn, "blobs", "owner_client_id", "TEXT")?;
+    ensure_column_exists(conn, "blobs", "compression", "TEXT NOT NULL DEFAULT 'none'")?;
+    ensure_column_exists(conn, "blobs", "raw_byte_len", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column_exists(
+        conn,
+        "blobs",
+        "storage_kind",
+        "TEXT NOT NULL DEFAULT 'attachment'",
+    )?;
+    ensure_column_exists(conn, "transcript_events", "approval_card_json", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "transcript_events",
+        "subagent_session_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column_exists(conn, "transcript_events", "delegation_json", "TEXT")?;
+    ensure_column_exists(conn, "transcript_events", "payload_blob_id", "TEXT")?;
+    ensure_column_exists(
+        conn,
+        "transcript_events",
+        "payload_raw_bytes",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(
+        conn,
+        "transcript_events",
+        "truncated_bytes",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(conn, "transcript_events", "extracted_blobs_json", "TEXT")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_blobs_owner
+           ON blobs (owner_client_id, is_ephemeral);
+         CREATE INDEX IF NOT EXISTS idx_transcript_events_scope_turn
+           ON transcript_events (root_session_id, generation, subagent_session_id, turn_index, anchor_seq);
+         CREATE TABLE IF NOT EXISTS session_blob_refs (
+           root_session_id TEXT NOT NULL,
+           blob_id         TEXT NOT NULL,
+           created_at_ms   INTEGER NOT NULL,
+           PRIMARY KEY (root_session_id, blob_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_session_blob_refs_blob
+           ON session_blob_refs (blob_id);",
+    )
+    .map_err(|err| TranscriptError::sqlite("校验 transcript v3 索引与引用表", err))?;
+    Ok(())
+}
+
+fn apply_v3_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
     let tx = conn
         .transaction()
         .map_err(|err| TranscriptError::sqlite("开启建表事务", err))?;
@@ -103,18 +151,22 @@ fn apply_v2_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
          );
 
          CREATE TABLE IF NOT EXISTS transcript_events (
-           root_session_id     TEXT NOT NULL,
-           generation          TEXT NOT NULL,
-           anchor_seq          INTEGER NOT NULL,
-           event_seq           INTEGER NOT NULL,
-           turn_index          INTEGER NOT NULL,
-           item_kind           TEXT NOT NULL,
-           merge_mode          TEXT NOT NULL,
-           is_complete         INTEGER NOT NULL DEFAULT 0,
-           payload_json        TEXT NOT NULL,
-           approval_card_json  TEXT,
-           subagent_session_id TEXT NOT NULL DEFAULT '',
-           delegation_json     TEXT,
+           root_session_id      TEXT NOT NULL,
+           generation           TEXT NOT NULL,
+           anchor_seq           INTEGER NOT NULL,
+           event_seq            INTEGER NOT NULL,
+           turn_index           INTEGER NOT NULL,
+           item_kind            TEXT NOT NULL,
+           merge_mode           TEXT NOT NULL,
+           is_complete          INTEGER NOT NULL DEFAULT 0,
+           payload_json         TEXT NOT NULL,
+           approval_card_json   TEXT,
+           subagent_session_id  TEXT NOT NULL DEFAULT '',
+           delegation_json      TEXT,
+           payload_blob_id      TEXT,
+           payload_raw_bytes    INTEGER NOT NULL DEFAULT 0,
+           truncated_bytes      INTEGER NOT NULL DEFAULT 0,
+           extracted_blobs_json TEXT,
            PRIMARY KEY (root_session_id, generation, anchor_seq)
          );
 
@@ -162,7 +214,10 @@ fn apply_v2_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
            is_ephemeral    INTEGER NOT NULL DEFAULT 0,
            expires_at_ms   INTEGER,
            created_at_ms   INTEGER NOT NULL,
-           owner_client_id TEXT
+           owner_client_id TEXT,
+           compression     TEXT NOT NULL DEFAULT 'none',
+           raw_byte_len    INTEGER NOT NULL DEFAULT 0,
+           storage_kind    TEXT NOT NULL DEFAULT 'attachment'
          );
 
          CREATE INDEX IF NOT EXISTS idx_blobs_session
@@ -174,27 +229,34 @@ fn apply_v2_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
          CREATE INDEX IF NOT EXISTS idx_blobs_owner
            ON blobs (owner_client_id, is_ephemeral);
 
-         PRAGMA user_version = 2;",
+         CREATE TABLE IF NOT EXISTS session_blob_refs (
+           root_session_id TEXT NOT NULL,
+           blob_id         TEXT NOT NULL,
+           created_at_ms   INTEGER NOT NULL,
+           PRIMARY KEY (root_session_id, blob_id)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_session_blob_refs_blob
+           ON session_blob_refs (blob_id);
+
+         PRAGMA user_version = 3;",
     )
-    .map_err(|err| TranscriptError::sqlite("创建 transcript v2 核心表结构", err))?;
+    .map_err(|err| TranscriptError::sqlite("创建 transcript v3 核心表结构", err))?;
     tx.commit()
         .map_err(|err| TranscriptError::sqlite("提交建表事务", err))?;
     Ok(())
 }
 
-fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), TranscriptError> {
-    let tx = conn
-        .transaction()
-        .map_err(|err| TranscriptError::sqlite("开启 v1->v2 迁移事务", err))?;
-    ensure_column_exists(&tx, "blobs", "owner_client_id", "TEXT")?;
-    ensure_column_exists(&tx, "transcript_events", "approval_card_json", "TEXT")?;
+fn migrate_v1_to_v2_in_tx(tx: &Connection) -> Result<(), TranscriptError> {
+    ensure_column_exists(tx, "blobs", "owner_client_id", "TEXT")?;
+    ensure_column_exists(tx, "transcript_events", "approval_card_json", "TEXT")?;
     ensure_column_exists(
-        &tx,
+        tx,
         "transcript_events",
         "subagent_session_id",
         "TEXT NOT NULL DEFAULT ''",
     )?;
-    ensure_column_exists(&tx, "transcript_events", "delegation_json", "TEXT")?;
+    ensure_column_exists(tx, "transcript_events", "delegation_json", "TEXT")?;
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_blobs_owner
            ON blobs (owner_client_id, is_ephemeral);
@@ -226,8 +288,58 @@ fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), TranscriptError> {
          PRAGMA user_version = 2;",
     )
     .map_err(|err| TranscriptError::sqlite("执行 transcript v1->v2 迁移", err))?;
-    tx.commit()
-        .map_err(|err| TranscriptError::sqlite("提交 v1->v2 迁移事务", err))?;
+    Ok(())
+}
+
+fn migrate_v2_to_v3_in_tx(tx: &Connection) -> Result<(), TranscriptError> {
+    ensure_column_exists(tx, "blobs", "owner_client_id", "TEXT")?;
+    ensure_column_exists(tx, "blobs", "compression", "TEXT NOT NULL DEFAULT 'none'")?;
+    ensure_column_exists(tx, "blobs", "raw_byte_len", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column_exists(
+        tx,
+        "blobs",
+        "storage_kind",
+        "TEXT NOT NULL DEFAULT 'attachment'",
+    )?;
+    ensure_column_exists(tx, "transcript_events", "payload_blob_id", "TEXT")?;
+    ensure_column_exists(
+        tx,
+        "transcript_events",
+        "payload_raw_bytes",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(
+        tx,
+        "transcript_events",
+        "truncated_bytes",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column_exists(tx, "transcript_events", "extracted_blobs_json", "TEXT")?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_blob_refs (
+           root_session_id TEXT NOT NULL,
+           blob_id         TEXT NOT NULL,
+           created_at_ms   INTEGER NOT NULL,
+           PRIMARY KEY (root_session_id, blob_id)
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_session_blob_refs_blob
+           ON session_blob_refs (blob_id);
+
+         UPDATE blobs
+         SET raw_byte_len = byte_len
+         WHERE raw_byte_len = 0 AND byte_len > 0;
+
+         INSERT OR IGNORE INTO session_blob_refs (root_session_id, blob_id, created_at_ms)
+         SELECT root_session_id, blob_id, created_at_ms
+         FROM blobs
+         WHERE root_session_id IS NOT NULL
+           AND trim(root_session_id) != ''
+           AND is_ephemeral = 0;
+
+         PRAGMA user_version = 3;",
+    )
+    .map_err(|err| TranscriptError::sqlite("执行 transcript v2->v3 迁移", err))?;
     Ok(())
 }
 

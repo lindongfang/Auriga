@@ -62,6 +62,10 @@ pub fn read_blob_range_from_dir(
     let Ok(target_path) = blob_file_path(blobs_dir, raw_blob_id) else {
         return Ok(BlobReadOutcome::InvalidId);
     };
+    // 严禁经外部下行端点（auriga-blob:// 与远程 /blobs）读取内部 Zstd 压缩正文外置帧。
+    if raw_blob_id.starts_with("tz-") {
+        return Ok(BlobReadOutcome::NotFound);
+    }
 
     let mut file = match open_readonly_share_delete(&target_path) {
         Ok(f) => f,

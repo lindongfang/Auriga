@@ -33,6 +33,14 @@ pub fn validate_blob_id(blob_id: &str) -> Result<(), TranscriptError> {
     Ok(())
 }
 
+/// 判断 `blob_id` 是否属于内部保留前缀（`cm-` 内联媒体去重或 `tz-` 压缩文本外置）。
+///
+/// 上行临时暂存入口必须拒绝此类前缀，避免外部客户端抢占或污染内部 CAS 对象。
+#[must_use]
+pub fn is_reserved_internal_blob_id(blob_id: &str) -> bool {
+    blob_id.starts_with("cm-") || blob_id.starts_with("tz-")
+}
+
 /// 校验并计算合法 `blob_id` 在 `blobs_dir` 下的两级分片物理文件路径（`blobs_dir/<prefix>/<blob_id>`）。
 ///
 /// # Errors
