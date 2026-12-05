@@ -199,13 +199,16 @@ pub trait HarnessSessionHandle: Send + Sync {
         attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;
 
-    /// 带可选推理强度 `effort` 投递用户输入提示词（标准 ACP 默认忽略 `effort` 回落 `prompt`）。
+    /// 带可选推理强度 `effort` 投递用户输入提示词（不支持 `effort` 的句柄在收到 `Some(_)` 时必须显式返回 `CapabilityUnsupported` 而不静默丢弃）。
     fn prompt_with_effort<'a>(
         &'a self,
         text: &'a str,
         attachment_blob_ids: &'a [String],
-        _effort: Option<&'a str>,
+        effort: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        if effort.is_some() {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
         self.prompt(text, attachment_blob_ids)
     }
 

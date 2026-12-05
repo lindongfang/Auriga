@@ -669,12 +669,7 @@ impl HostHarnessAdapter {
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
             let entry = self.runtime_store.get_or_default(&id);
-            let detected = self
-                .acp_backend
-                .detect_registered_or_path_spec(&id, &env_snap)
-                .ok()
-                .flatten()
-                .map(|c| c.program.to_string_lossy().into_owned());
+            let detected = self.detect_program_for_inspect(&id, &env_snap).await;
             let circuit = self.circuit_breaker.snapshot(&id);
             let advisory = evaluate_deployment_advisory(&id, remote_enabled, env_snap.as_env_map());
             let capabilities = self.inspect_capabilities(&id).await;
@@ -699,13 +694,7 @@ impl HostHarnessAdapter {
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
             let entry = self.runtime_store.get_or_default(id);
-            let resolved =
-                self.acp_backend
-                    .resolve_command_spec(id, &env_snap, &self.runtime_store);
-            let (binary_found, binary_path) = match &resolved {
-                Ok(cmd) => (true, Some(cmd.program.to_string_lossy().into_owned())),
-                Err(_) => (false, None),
-            };
+            let (binary_found, binary_path) = self.resolve_binary_for_doctor(id, &env_snap).await;
             let mut circuit = self.circuit_breaker.snapshot(id);
             let mut acp_probe_ok = None;
             let mut version_summary = None;
@@ -764,14 +753,73 @@ impl HostHarnessAdapter {
         &self,
         harness_id: &str,
     ) -> Result<Option<String>, ContractErrorCategory> {
+        let track = self.resolve_selected_track(harness_id).await;
         let permit = self.acquire_launch_permit(harness_id).await?;
         let runtime = self.runtime_config();
-        let outcome = self
-            .acp_backend
-            .probe_single_acp_handshake(harness_id, &runtime)
-            .await;
+        let outcome = match track {
+            DriverTrack::Native => {
+                self.codex_backend
+                    .probe_single_initialize_handshake(harness_id, &runtime)
+                    .await
+            }
+            DriverTrack::StandardAcp | DriverTrack::Auto => {
+                self.acp_backend
+                    .probe_single_acp_handshake(harness_id, &runtime)
+                    .await
+            }
+        };
         drop(permit);
         outcome
+    }
+
+    async fn resolve_selected_track(&self, harness_id: &str) -> DriverTrack {
+        if let Ok(backend) = self.select_backend(harness_id).await {
+            backend.track()
+        } else {
+            self.resolve_track(harness_id)
+        }
+    }
+
+    async fn detect_program_for_inspect(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> Option<String> {
+        let spec = match self.resolve_selected_track(harness_id).await {
+            DriverTrack::Native => self
+                .codex_backend
+                .detect_native_spec(harness_id, env_snap)
+                .ok()
+                .flatten(),
+            DriverTrack::StandardAcp | DriverTrack::Auto => self
+                .acp_backend
+                .detect_registered_or_path_spec(harness_id, env_snap)
+                .ok()
+                .flatten(),
+        };
+        spec.map(|cmd| cmd.program.to_string_lossy().into_owned())
+    }
+
+    async fn resolve_binary_for_doctor(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> (bool, Option<String>) {
+        let resolved = match self.resolve_selected_track(harness_id).await {
+            DriverTrack::Native => self.codex_backend.resolve_native_command_spec(
+                harness_id,
+                env_snap,
+                &self.runtime_store,
+            ),
+            DriverTrack::StandardAcp | DriverTrack::Auto => {
+                self.acp_backend
+                    .resolve_command_spec(harness_id, env_snap, &self.runtime_store)
+            }
+        };
+        match resolved {
+            Ok(cmd) => (true, Some(cmd.program.to_string_lossy().into_owned())),
+            Err(_) => (false, None),
+        }
     }
 
     fn resolve_track(&self, harness_id: &str) -> DriverTrack {
@@ -895,12 +943,7 @@ impl HarnessPort for HostHarnessAdapter {
             self.acp_backend.bump_harness_generation(&hid);
             self.codex_backend.bump_harness_generation(&hid);
             let env_snap = self.login_env.get_or_capture().await;
-            let detected = self
-                .acp_backend
-                .detect_registered_or_path_spec(&hid, &env_snap)
-                .ok()
-                .flatten()
-                .map(|c| c.program.to_string_lossy().into_owned());
+            let detected = self.detect_program_for_inspect(&hid, &env_snap).await;
             let circuit = self.circuit_breaker.snapshot(&hid);
             let advisory = evaluate_deployment_advisory(
                 &hid,
@@ -932,12 +975,7 @@ impl HarnessPort for HostHarnessAdapter {
             let circuit = self.circuit_breaker.reset(hid);
             let entry = self.runtime_store.get_or_default(hid);
             let env_snap = self.login_env.get_or_capture().await;
-            let detected = self
-                .acp_backend
-                .detect_registered_or_path_spec(hid, &env_snap)
-                .ok()
-                .flatten()
-                .map(|c| c.program.to_string_lossy().into_owned());
+            let detected = self.detect_program_for_inspect(hid, &env_snap).await;
             let advisory = evaluate_deployment_advisory(
                 hid,
                 self.is_remote_gateway_enabled(),

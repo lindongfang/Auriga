@@ -839,6 +839,59 @@ fn coalescer_signals_generation_reset_instead_of_silently_dropping_pending_frame
 }
 
 #[test]
+fn indexed_stream_coalescer_clear_drops_buffered_frames_and_resets_bytes() {
+    let allocator = session_hub::TimelineGenerationAllocator::new(BOOT);
+    let Ok(mut recovery) = session_hub::SessionEventSequencer::recover(fresh_session(), &allocator)
+    else {
+        return;
+    };
+    let seq = &mut recovery.sequencer;
+    let mut coalescer = ingress::IndexedStreamCoalescer::with_max_bytes(1024);
+
+    let Ok(f1) = seq.upsert_keyed_item("k1") else {
+        return;
+    };
+    let Ok(f2) = seq.upsert_keyed_item("k2") else {
+        return;
+    };
+    assert_eq!(
+        coalescer.push(f1, DeltaMergeMode::Append, "stale-one".to_owned()),
+        ingress::CoalesceOutcome::Buffered
+    );
+    assert_eq!(
+        coalescer.push(f2, DeltaMergeMode::Replace, "stale-two".to_owned()),
+        ingress::CoalesceOutcome::Buffered
+    );
+    assert_eq!(coalescer.pending_len(), 2);
+    assert!(coalescer.buffered_bytes() > 0);
+
+    // 收到 StreamReset 换代通知时调用 clear()，必须彻底释放旧代际预积压帧与字节计数器，绝不泄漏给新代际。
+    coalescer.clear();
+    assert_eq!(coalescer.pending_len(), 0);
+    assert_eq!(coalescer.buffered_bytes(), 0);
+    assert!(coalescer.drain().is_empty());
+
+    let Ok(_) = seq.advance_generation(&allocator) else {
+        return;
+    };
+    let Ok(fresh_frame) = seq.upsert_keyed_item("k1") else {
+        return;
+    };
+    assert_eq!(
+        coalescer.push(
+            fresh_frame,
+            DeltaMergeMode::Append,
+            "fresh-after-reset".to_owned()
+        ),
+        ingress::CoalesceOutcome::Buffered
+    );
+    let batch = coalescer.drain();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].stamp.generation(), generation(2));
+    assert_eq!(batch[0].payload, "fresh-after-reset");
+}
+
+#[test]
 fn in_memory_control_store_enforces_workspace_contracts() {
     use crate::ports::control_store::{
         ControlStore, ControlStoreError, InMemoryControlStore, StoreReadiness, WorkspaceRecord,
@@ -3003,16 +3056,18 @@ mod superset_control_tests {
     use auriga_contract::{
         AccessScope, ClientKind, CommandOutcome, CommandPayload, ContractErrorCategory,
         DeviceAssertion, DriverTrackWire, FileDiffChangeKind, HarnessCapabilities, HelloFrame,
-        ReviewTargetWire, SessionCreateParams, SessionForkParams, SessionPromptParams,
-        SessionRevertParams, SessionReviewParams, SessionSteerParams, TimelineDelta,
-        TimelineEventStamp, TimelineGeneration, TokenUsageBreakdownWire, TurnUsagePayload,
+        ReviewTargetWire, SessionCreateParams, SessionForkParams, SessionListParams,
+        SessionPromptParams, SessionRevertParams, SessionReviewParams, SessionSteerParams,
+        TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+        TokenUsageBreakdownWire, TurnUsagePayload,
     };
     use tokio::sync::{Notify, mpsc};
 
     use crate::app::{AppConfig, ControlPlaneApp};
     use crate::domain::session_hub::SessionStreamEvent;
     use crate::domain::trust::{
-        ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, TrustGate,
+        ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, PairedDevice,
+        PairedDeviceKind, TrustGate,
     };
     use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
     use crate::ports::control_store::InMemoryControlStore;
@@ -3040,12 +3095,14 @@ mod superset_control_tests {
 
     struct MemSnapshotPort {
         state: Mutex<MemSnapshotState>,
+        fail_next_revert: AtomicBool,
     }
 
     impl MemSnapshotPort {
         fn new() -> Self {
             Self {
                 state: Mutex::new(MemSnapshotState::default()),
+                fail_next_revert: AtomicBool::new(false),
             }
         }
     }
@@ -3088,6 +3145,9 @@ mod superset_control_tests {
             new_generation: TimelineGeneration,
             before_turn_index: u32,
         ) -> Result<RevertSnapshotResult, ContractErrorCategory> {
+            if self.fail_next_revert.swap(false, Ordering::AcqRel) {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
             let mut g = self
                 .state
                 .lock()
@@ -3863,6 +3923,400 @@ mod superset_control_tests {
             }
         }
         assert!(saw_reset, "热会话 revert 后订阅流必须收到 Reset(new_gen)");
+
+        app.shutdown_sessions().await;
+    }
+
+    struct MinimalFallbackSession {
+        prompts: AtomicUsize,
+    }
+
+    impl MinimalFallbackSession {
+        fn new() -> Self {
+            Self {
+                prompts: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl HarnessSessionHandle for MinimalFallbackSession {
+        fn prompt(
+            &self,
+            _text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.prompts.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn control_plane_busy_guards_revert_failures_remote_rbac_and_effort_default() {
+        // 1. 直接验证 HarnessSessionHandle 默认实现：携带非空 effort 时必拒绝 CapabilityUnsupported，禁止静默丢弃。
+        let fallback_handle = MinimalFallbackSession::new();
+        assert_eq!(
+            fallback_handle
+                .prompt_with_effort("hello", &[], Some("high"))
+                .await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(fallback_handle.prompts.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            fallback_handle.prompt_with_effort("hello", &[], None).await,
+            Ok(())
+        );
+        assert_eq!(fallback_handle.prompts.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fallback_handle.steer("s", &[], "t-0").await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            fallback_handle.revert_thread("t-0").await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            fallback_handle
+                .start_review(ReviewTargetWire::UncommittedChanges)
+                .await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        // 2. 构建同时具备 LocalOwner、RemoteClient 与 RemoteNotifier 授权的 ControlPlaneApp。
+        let owner_id = OsUserId::new("owner-1000").unwrap_or_else(|| unreachable!());
+        let trust = Arc::new(TrustGate::new(0xC0DF, owner_id, Box::new(AllowSig)));
+        let store = Arc::new(InMemoryControlStore::new());
+        let rec = Arc::new(StaticRec(super::fresh_session()));
+        let snap = Arc::new(MemSnapshotPort::new());
+        let blob = Arc::new(MemBlobPort::default());
+        let harness = Arc::new(SupersetFakeHarnessPort::native_codex());
+        harness.block_first_turn.store(true, Ordering::Release);
+
+        let mut cfg = AppConfig::new("node-superset-rbac");
+        cfg.stream_coalescer_max_bytes = 64 * 1024;
+        let app = Arc::new(
+            ControlPlaneApp::with_blob_lease(
+                cfg,
+                Arc::clone(&trust),
+                store,
+                rec,
+                snap.clone(),
+                harness.clone(),
+                blob,
+            )
+            .with_snapshot_reader(snap.clone()),
+        );
+        let owner = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|_| unreachable!());
+        let admin_token = owner.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                admin_token,
+                PairedDevice {
+                    device_id: "superset-client".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .expect("approve remote client");
+        trust
+            .approve_pairing(
+                admin_token,
+                PairedDevice {
+                    device_id: "superset-notifier".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 0x7777,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .expect("approve remote notifier");
+        let remote_client = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &DeviceAssertion {
+                    device_id: "superset-client".to_owned(),
+                    compact_jws: "valid-jws".to_owned(),
+                },
+            )
+            .expect("admit remote client");
+        assert_eq!(remote_client.access_scope(), AccessScope::RemoteClient);
+        let remote_notifier = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &DeviceAssertion {
+                    device_id: "superset-notifier".to_owned(),
+                    compact_jws: "valid-jws".to_owned(),
+                },
+            )
+            .expect("admit remote notifier");
+        assert_eq!(remote_notifier.access_scope(), AccessScope::RemoteNotifier);
+
+        let CommandOutcome::Ok {
+            response: auriga_contract::CommandResponse::SessionCreate(created),
+        } = app
+            .execute_idempotent_command(
+                &owner,
+                "sc-rbac",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            )
+            .await
+        else {
+            panic!("session_create must succeed");
+        };
+
+        let sub = app
+            .subscribe_cursor_stream(
+                owner.read_token().unwrap_or_else(|| unreachable!()),
+                created.session_id.clone(),
+                None,
+            )
+            .await
+            .expect("subscribe stream");
+        let mut rx = sub.events;
+
+        // 3. 启动活跃回合：RemoteClient 带 effort 放行，RemoteNotifier 带 effort 与 steer 均返回 Unauthorized。
+        let notifier_prompt_denied = app
+            .execute_idempotent_command(
+                &remote_notifier,
+                "rn-effort",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: "notifier prompt".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: Some("high".to_owned()),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            notifier_prompt_denied,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+
+        let rc_prompt = app
+            .execute_idempotent_command(
+                &remote_client,
+                "rc-effort",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: "remote active prompt".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: Some("medium".to_owned()),
+                }),
+            )
+            .await;
+        assert!(matches!(rc_prompt, CommandOutcome::Ok { .. }));
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        let notifier_steer_denied = app
+            .execute_idempotent_command(
+                &remote_notifier,
+                "rn-steer",
+                CommandPayload::SessionSteer(SessionSteerParams {
+                    session_id: created.session_id.clone(),
+                    text: "notifier steer".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            notifier_steer_denied,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+        assert_eq!(harness.steer_calls.load(Ordering::Relaxed), 0);
+
+        let rc_steer_ok = app
+            .execute_idempotent_command(
+                &remote_client,
+                "rc-steer",
+                CommandPayload::SessionSteer(SessionSteerParams {
+                    session_id: created.session_id.clone(),
+                    text: "remote steer".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(rc_steer_ok, CommandOutcome::Ok { .. }));
+        assert_eq!(harness.steer_calls.load(Ordering::Relaxed), 1);
+
+        // 4. 活跃期间拒绝 revert / fork / review。
+        for (cmd_id, busy_cmd) in [
+            (
+                "busy-revert",
+                CommandPayload::SessionRevert(SessionRevertParams {
+                    session_id: created.session_id.clone(),
+                    before_turn_index: 0,
+                }),
+            ),
+            (
+                "busy-fork",
+                CommandPayload::SessionFork(SessionForkParams {
+                    session_id: created.session_id.clone(),
+                }),
+            ),
+            (
+                "busy-review",
+                CommandPayload::SessionReview(SessionReviewParams {
+                    session_id: created.session_id.clone(),
+                    target: ReviewTargetWire::UncommittedChanges,
+                }),
+            ),
+        ] {
+            let rejected = app
+                .execute_idempotent_command(&owner, cmd_id, busy_cmd)
+                .await;
+            assert!(
+                matches!(
+                    rejected,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::InvalidRequest,
+                        ..
+                    }
+                ),
+                "{cmd_id} must be rejected while turn active"
+            );
+        }
+        assert_eq!(harness.hot_revert_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(harness.fork_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(harness.review_calls.load(Ordering::Relaxed), 0);
+
+        // 释放活跃回合。
+        harness.release_active_turn.notify_waiters();
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        // 5. 越界 beforeTurnIndex 拒收。
+        let oob_rev = app
+            .execute_idempotent_command(
+                &owner,
+                "rev-oob",
+                CommandPayload::SessionRevert(SessionRevertParams {
+                    session_id: created.session_id.clone(),
+                    before_turn_index: 99,
+                }),
+            )
+            .await;
+        assert!(matches!(
+            oob_rev,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        // 6. 本地 revert_session_turns 返回失败时拒绝伪造新代际，原 generation 与历史保持不变。
+        snap.fail_next_revert.store(true, Ordering::Release);
+        let local_fail_rev = app
+            .execute_idempotent_command(
+                &owner,
+                "rev-local-fail",
+                CommandPayload::SessionRevert(SessionRevertParams {
+                    session_id: created.session_id.clone(),
+                    before_turn_index: 0,
+                }),
+            )
+            .await;
+        assert!(matches!(
+            local_fail_rev,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                ..
+            }
+        ));
+        let CommandOutcome::Ok {
+            response: auriga_contract::CommandResponse::SessionList(list_after_fail),
+        } = app
+            .execute_idempotent_command(
+                &owner,
+                "list-after-fail",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        else {
+            panic!("session_list must succeed");
+        };
+        let summary_after_fail = list_after_fail
+            .sessions
+            .iter()
+            .find(|s| s.session_id == created.session_id)
+            .expect("session summary present");
+        assert_eq!(summary_after_fail.generation, created.generation);
+
+        let anchors_after_fail = snap
+            .list_turn_anchors(&created.session_id, created.generation)
+            .expect("list turn anchors");
+        assert!(
+            !anchors_after_fail.is_empty(),
+            "revert 失败后原代际锚点必须完整保留"
+        );
+        let deltas_after_fail = snap.state.lock().map_or(0, |g| {
+            g.deltas
+                .iter()
+                .filter(|(sid, _, _)| sid == &created.session_id)
+                .count()
+        });
+        assert!(deltas_after_fail > 0, "revert 失败后原历史增量必须完整保留");
+
+        // 7. SessionReview 携带 Custom instructions 时，控制面发射合成 UserPrompt 且绝不透传明文 instructions。
+        let secret_instr = "CUSTOM_REVIEW_SECRET_INSTRUCTIONS_9981";
+        let rev_custom = app
+            .execute_idempotent_command(
+                &owner,
+                "rev-custom-secret",
+                CommandPayload::SessionReview(SessionReviewParams {
+                    session_id: created.session_id.clone(),
+                    target: ReviewTargetWire::Custom {
+                        instructions: secret_instr.to_owned(),
+                    },
+                }),
+            )
+            .await;
+        assert!(matches!(rev_custom, CommandOutcome::Ok { .. }));
+        let mut saw_synthetic_review_prompt = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Some(ev)) =
+                tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await
+                && let SessionStreamEvent::Delta(frame) = ev
+                && frame.delta.kind == TimelineItemKind::UserPrompt
+                && let Some(txt) = frame.delta.text_delta.as_deref()
+                && txt.starts_with("[代码审查]")
+            {
+                assert!(
+                    !txt.contains(secret_instr),
+                    "合成 UserPrompt 绝不能包含 Custom.instructions 明文: {txt}"
+                );
+                saw_synthetic_review_prompt = true;
+                break;
+            }
+        }
+        assert!(
+            saw_synthetic_review_prompt,
+            "SessionReview 必须发射脱敏合成 UserPrompt"
+        );
 
         app.shutdown_sessions().await;
     }

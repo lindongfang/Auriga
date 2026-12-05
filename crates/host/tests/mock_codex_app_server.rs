@@ -648,7 +648,50 @@ fn run_mock_codex_app_server() {
                             );
                         }
                     }
+                    "steer_not_steerable" => {
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": tid,
+                                    "turnId": turn_id,
+                                    "itemId": "msg-pre-steer",
+                                    "delta": "before-bad-steer"
+                                }
+                            }),
+                        );
+                        // 等待 turn/steer 返回 activeTurnNotSteerable 后再继续输出并完成回合。
+                    }
                     _ => {
+                        // 可选按轮次注入超大 Diff 用于触发 df- CAS 落盘与回退清理测试。
+                        let emit_big_diff = env::var("AURIGA_MOCK_EMIT_BIG_DIFF_ON_TURN")
+                            .is_ok_and(|v| {
+                                v.split(',')
+                                    .filter_map(|s| s.trim().parse::<u64>().ok())
+                                    .any(|n| n == turn_seq)
+                            });
+                        if emit_big_diff {
+                            let huge_patch = "+".to_owned() + &"y".repeat(20_000);
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "item/fileChange/patchUpdated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": format!("patch-big-{turn_seq}"),
+                                        "changes": [
+                                            {
+                                                "path": "src/generated_big.rs",
+                                                "kind": { "type": "update", "move_path": null },
+                                                "diff": huge_patch
+                                            }
+                                        ]
+                                    }
+                                }),
+                            );
+                        }
                         // 默认发射未知通知、未知 ThreadItem、U+2028/U+2029 与正常增量后结束。
                         write_frame(
                             &mut stdout,
@@ -741,6 +784,28 @@ fn run_mock_codex_app_server() {
                                 "code": -32000,
                                 "message": "cannot steer inactive turn",
                                 "data": { "codexErrorInfo": "activeTurnNotSteerable" }
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": tid,
+                                "turnId": expected,
+                                "itemId": "msg-after-bad-steer",
+                                "delta": "continued-after-rejected-steer"
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": tid,
+                                "turn": { "id": expected, "status": "completed" }
                             }
                         }),
                     );

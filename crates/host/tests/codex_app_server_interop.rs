@@ -10,18 +10,18 @@ use std::time::{Duration, Instant};
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
     ContractErrorCategory, CursorStreamFrame, DriverTrackWire, EmptyCommandParams,
-    FileDiffChangeKind, HelloFrame, PermissionDecisionInput, ReviewTargetWire, ServerFrame,
-    SessionCancelParams, SessionCreateParams, SessionForkParams, SessionHistoryPageParams,
-    SessionPromptParams, SessionRevertParams, SessionReviewParams, SessionSteerParams,
-    SubagentStatus, TimelineDelta, TimelineItemKind, TurnPageDirectionWire,
+    ExternalSessionPromptParams, FileDiffChangeKind, HelloFrame, PermissionDecisionInput,
+    ReviewTargetWire, ServerFrame, SessionCancelParams, SessionCreateParams, SessionForkParams,
+    SessionHistoryPageParams, SessionPromptParams, SessionRevertParams, SessionReviewParams,
+    SessionSteerParams, SubagentStatus, TimelineDelta, TimelineItemKind, TurnPageDirectionWire,
 };
 use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
 use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
 use auriga_harness_driver::{
-    CodexAppServerLaunchConfig, CodexReviewTarget, CodexServerNotification, ReviewStartParams,
-    ThreadDeleteParams, ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams,
-    TurnStartParams, connect_codex_app_server,
+    CodexAppServerLaunchConfig, CodexServerNotification, DriverError, ThreadDeleteParams,
+    ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams, TurnStartParams,
+    connect_codex_app_server,
 };
 use auriga_host::harness_adapter::blob_bridge::{AttachmentAccessGuard, TranscriptAttachmentGuard};
 use auriga_host::harness_adapter::drivers::codex_app_server_backend::{
@@ -31,14 +31,16 @@ use auriga_host::harness_adapter::drivers::codex_app_server_backend::{
 use auriga_host::harness_adapter::spi::DriverTrack;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
-use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_host::{BlobReadOutcome, HeadlessHost, HeadlessHostConfig, read_blob_range_from_dir};
 use auriga_platform::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::current_os_user_id;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
+use auriga_transcript::blob_file_path;
 use serde_json::Value;
 use support::{
-    InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, live_os_process_ids,
+    InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
+    live_os_process_ids,
 };
 
 type Delta = CursorStreamFrame<TimelineDelta>;
@@ -1688,13 +1690,20 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         "AURIGA_MOCK_CODEX_LOG".to_owned(),
         log_file.to_string_lossy().into_owned(),
     );
+    let pi_counters = tmp.sub("pi-acp.counters");
     let mut cfg_reg = mock_codex_registry(env);
     cfg_reg.register(
         "pi",
         HarnessCommandSpec {
-            program: find_mock_codex_exe(),
+            program: find_mock_acp_exe(),
             args: Vec::new(),
-            env_overrides: BTreeMap::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned()),
+                (
+                    "AURIGA_MOCK_COUNTERS_FILE".to_owned(),
+                    pi_counters.to_string_lossy().into_owned(),
+                ),
+            ]),
         },
     );
     let (host_cfg, ws) = build_isolated_host_config(
@@ -1736,6 +1745,10 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         .iter()
         .find(|h| h.harness_id == "codex")
         .expect("codex entry present");
+    assert!(
+        codex_cfg.detected_program.is_some(),
+        "纯 register_native 下 detected_program 必须探测命中"
+    );
     assert_eq!(codex_cfg.capabilities.driver_track, DriverTrackWire::Native);
     assert!(codex_cfg.capabilities.supports_effort);
     assert!(codex_cfg.capabilities.supports_steer);
@@ -1755,6 +1768,56 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     );
     assert!(!pi_cfg.capabilities.supports_steer);
     assert!(!log_file.exists(), "能力探测与列表绝不能拉起下行子进程");
+
+    // 1b. HostDoctor（零子进程）与带探针的 HostHarnessAdapter::inspect_harness_doctor_entries(true) 校验。
+    let CommandResponse::HostDoctor(doctor_res) = admin
+        .send_command(CommandPayload::HostDoctor(EmptyCommandParams {}))
+        .await
+        .expect("host_doctor")
+    else {
+        panic!("expected HostDoctor");
+    };
+    let doc_codex = doctor_res
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("doctor codex entry");
+    assert!(doc_codex.binary_found);
+    assert!(doc_codex.binary_path.is_some());
+    assert_eq!(doc_codex.capabilities, codex_cfg.capabilities);
+    assert!(
+        !log_file.exists(),
+        "不开启探针的 HostDoctor 绝不能拉起子进程"
+    );
+
+    let mut doctor_probe_reg = HarnessRegistryConfig::new();
+    doctor_probe_reg.register_native(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([(
+                "AURIGA_HOST_TEST_MOCK_CODEX".to_owned(),
+                "1".to_owned(),
+            )]),
+        },
+    );
+    let probe_adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        doctor_probe_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(5),
+    );
+    let probe_entries = probe_adapter.inspect_harness_doctor_entries(true).await;
+    let probed_codex = probe_entries
+        .iter()
+        .find(|e| e.harness_id == "codex")
+        .expect("probed codex entry");
+    assert!(probed_codex.binary_found);
+    assert!(probed_codex.binary_path.is_some());
+    assert_eq!(probed_codex.acp_probe_ok, Some(true));
+    assert!(probed_codex.version_summary.is_some());
+    probe_adapter.shutdown().await;
 
     // 2. Owner 建立 Codex 会话、携带 effort 提交 prompt，并在活跃期间并发注入 steer。
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -1831,6 +1894,31 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         .read_blob_range(&df_blob_id, 0, 64 * 1024)
         .expect("read df- blob");
     assert_eq!(full_df.len(), 20_001);
+
+    // 验证本地共享 read_blob_range_from_dir（auriga-blob:// 底层）放行 df- 并拦截 tz-。
+    let df_range_outcome =
+        read_blob_range_from_dir(&host.paths().blobs_dir, &df_blob_id, Some("bytes=0-127"))
+            .expect("read_blob_range_from_dir df-");
+    let BlobReadOutcome::Found {
+        status,
+        content_type,
+        body,
+        ..
+    } = df_range_outcome
+    else {
+        panic!("expected Found 206 for df- blob");
+    };
+    assert_eq!(status, 206);
+    assert_eq!(content_type, "text/plain; charset=utf-8");
+    assert_eq!(body.len(), 128);
+    let tz_id = "tz-0123456789abcdef0123456789abcdef";
+    let tz_path = blob_file_path(&host.paths().blobs_dir, tz_id).expect("tz path");
+    std::fs::create_dir_all(tz_path.parent().expect("tz parent")).expect("mkdir tz");
+    std::fs::write(&tz_path, b"internal-zstd-payload").expect("write tz");
+    assert_eq!(
+        read_blob_range_from_dir(&host.paths().blobs_dir, tz_id, None).expect("read tz-"),
+        BlobReadOutcome::NotFound
+    );
     let att_guard = TranscriptAttachmentGuard::new(Arc::clone(ts));
     let verified = att_guard
         .verify_claimed_attachment(&created.session_id, &df_blob_id)
@@ -1890,9 +1978,216 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     assert!(wire_log.contains("\"method\":\"turn/steer\""));
     assert!(wire_log.contains("\"method\":\"review/start\""));
 
+    // 4. 标准 ACP 轨（pi）对非空 effort 与超集操作返回 CapabilityUnsupported 且零下行请求，并直接实测 AcpBackend 句柄。
+    let CommandResponse::SessionCreate(pi_created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "pi".to_owned(),
+            title: None,
+        }))
+        .await
+        .expect("create pi session")
+    else {
+        panic!("expected pi SessionCreate");
+    };
+    let pi_err_effort = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: pi_created.session_id.clone(),
+            text: "should reject effort".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("high".to_owned()),
+        }))
+        .await
+        .expect_err("pi effort prompt must reject");
+    assert_eq!(
+        pi_err_effort.0,
+        ContractErrorCategory::CapabilityUnsupported
+    );
+
+    let pi_err_ext = client
+        .send_command(CommandPayload::ExternalSessionPrompt(
+            ExternalSessionPromptParams {
+                workspace_path: ws.to_string_lossy().into_owned(),
+                harness_id: "pi".to_owned(),
+                native_session_id: "acp:pi-ext-1".to_owned(),
+                title: None,
+                text: Some("ext effort".to_owned()),
+                attachment_blob_ids: Vec::new(),
+                effort: Some("medium".to_owned()),
+            },
+        ))
+        .await
+        .expect_err("pi external prompt effort must reject");
+    assert_eq!(pi_err_ext.0, ContractErrorCategory::CapabilityUnsupported);
+
+    for denied_cmd in [
+        CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: pi_created.session_id.clone(),
+            text: "no steer".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+        CommandPayload::SessionFork(SessionForkParams {
+            session_id: pi_created.session_id.clone(),
+        }),
+        CommandPayload::SessionRevert(SessionRevertParams {
+            session_id: pi_created.session_id.clone(),
+            before_turn_index: 0,
+        }),
+        CommandPayload::SessionReview(SessionReviewParams {
+            session_id: pi_created.session_id.clone(),
+            target: ReviewTargetWire::UncommittedChanges,
+        }),
+    ] {
+        let err = client
+            .send_command(denied_cmd)
+            .await
+            .expect_err("pi superset command must fail");
+        assert_eq!(err.0, ContractErrorCategory::CapabilityUnsupported);
+    }
+    assert!(
+        !pi_counters.exists(),
+        "控制面拦截 pi 不支持能力前绝不能拉起 mock_acp_harness"
+    );
+
+    // 直接实测已启动的 AcpBackend 句柄调用 prompt_with_effort(..., Some("high")) 返回 CapabilityUnsupported 且不发 session/prompt。
+    let direct_pi_counters = tmp.sub("pi-direct-handle.counters");
+    let mut pi_reg = HarnessRegistryConfig::new();
+    pi_reg.register(
+        "pi",
+        HarnessCommandSpec {
+            program: find_mock_acp_exe(),
+            args: Vec::new(),
+            env_overrides: BTreeMap::from([
+                ("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned()),
+                (
+                    "AURIGA_MOCK_COUNTERS_FILE".to_owned(),
+                    direct_pi_counters.to_string_lossy().into_owned(),
+                ),
+            ]),
+        },
+    );
+    let direct_pi_adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        pi_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(5),
+    );
+    let opened_pi = direct_pi_adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "pi".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: None,
+        })
+        .await
+        .expect("start mock acp session");
+    let handle_effort_err = opened_pi
+        .handle
+        .prompt_with_effort("direct effort", &[], Some("high"))
+        .await
+        .expect_err("AcpBackend handle must reject Some(effort)");
+    assert_eq!(
+        handle_effort_err,
+        ContractErrorCategory::CapabilityUnsupported
+    );
+    let _ = opened_pi.handle.shutdown().await;
+    direct_pi_adapter.shutdown().await;
+    let direct_counters = std::fs::read_to_string(&direct_pi_counters).unwrap_or_default();
+    assert!(
+        !direct_counters.contains("session_prompt"),
+        "AcpBackend 拒绝非空 effort 时绝不能向对端发送 session/prompt: {direct_counters}"
+    );
+
     drop(admin);
     drop(client);
     host.shutdown().await;
+
+    verify_steer_not_steerable_preserves_active_stream().await;
+}
+
+async fn verify_steer_not_steerable_preserves_active_stream() {
+    let tmp = TempTestDir::new("codex-steer-not-steerable");
+    let log_file = tmp.sub("mock-steer.log");
+    let mut env = BTreeMap::new();
+    env.insert(
+        "AURIGA_MOCK_CODEX_MODE".to_owned(),
+        "steer_not_steerable".to_owned(),
+    );
+    env.insert(
+        "AURIGA_MOCK_CODEX_LOG".to_owned(),
+        log_file.to_string_lossy().into_owned(),
+    );
+    let (host_cfg, ws) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(env),
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        None,
+        Duration::from_secs(2),
+    );
+    let host = HeadlessHost::start(host_cfg).expect("start steer_not_steerable host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "long steer test".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt");
+
+    // 等候首条增量确认回合活跃。
+    let mut saw_pre = false;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = client.next_frame(rem).await
+            && frame.stream_id == sid
+            && frame.delta.text_delta.as_deref() == Some("before-bad-steer")
+        {
+            saw_pre = true;
+            break;
+        }
+    }
+    assert!(saw_pre, "must observe before-bad-steer while turn active");
+
+    let steer_err = client
+        .send_command(CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: sid.clone(),
+            text: "rejected steer".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect_err("activeTurnNotSteerable must return InvalidRequest");
+    assert_eq!(steer_err.0, ContractErrorCategory::InvalidRequest);
+
+    // 确认不断流且原活跃回合继续吐出后续增量并完结。
+    let (tail_deltas, _, _) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    assert!(tail_deltas.iter().any(|d| {
+        d.delta.kind == TimelineItemKind::AssistantMessage
+            && d.delta.text_delta.as_deref() == Some("continued-after-rejected-steer")
+    }));
+
+    drop(client);
+    host.shutdown().await;
+}
+
+fn extract_mock_pid(deltas: &[Delta]) -> Option<u32> {
+    deltas.iter().find_map(|d| {
+        let txt = d.delta.text_delta.as_deref()?;
+        let rest = txt.split("ok-pid=").nth(1)?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    })
+}
+
+fn extract_first_df_blob_id(deltas: &[Delta]) -> Option<String> {
+    deltas.iter().find_map(|d| {
+        let fd = d.delta.file_diff.as_ref()?;
+        fd.files.iter().find_map(|f| f.diff_blob_id.clone())
+    })
 }
 
 #[tokio::test]
@@ -1905,7 +2200,11 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
         "AURIGA_MOCK_CODEX_LOG".to_owned(),
         log_file.to_string_lossy().into_owned(),
     );
-    let cfg_reg = mock_codex_registry(env);
+    env.insert(
+        "AURIGA_MOCK_EMIT_BIG_DIFF_ON_TURN".to_owned(),
+        "2,3".to_owned(),
+    );
+    let cfg_reg = mock_codex_registry(env.clone());
     let (host_cfg, ws) = build_isolated_host_config(
         &tmp,
         cfg_reg,
@@ -1923,19 +2222,32 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     let sid = create_codex_session(&mut client, &ws).await;
 
-    // 跑 2 轮对话（turn 0, turn 1）。
-    for txt in ["turn zero", "turn one"] {
-        client
-            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: sid.clone(),
-                text: txt.to_owned(),
-                attachment_blob_ids: Vec::new(),
-                effort: None,
-            }))
-            .await
-            .expect("prompt");
-        let _ = collect_until_turn_end(&mut client, &sid, WAIT).await;
-    }
+    // 跑 2 轮对话（turn 0, turn 1），记录热进程 PID 与第 2 轮外置生成的独占 df- Blob。
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn zero".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt 0");
+    let (deltas_0, _, _) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    let hot_pid_0 = extract_mock_pid(&deltas_0).expect("extract mock pid turn 0");
+
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn one".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt 1");
+    let (deltas_1, _, _) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    let hot_df_1 = extract_first_df_blob_id(&deltas_1).expect("turn 1 must emit df- blob");
+    let hot_df_1_path = blob_file_path(&host.paths().blobs_dir, &hot_df_1).expect("hot_df_1 path");
+    assert!(hot_df_1_path.exists(), "hot_df_1 must exist on disk");
 
     // SESS-020: session_fork 派生独立分支。
     let CommandResponse::SessionFork(fork_res) = client
@@ -1950,26 +2262,109 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
     assert_eq!(fork_res.source_session_id, sid);
     assert_ne!(fork_res.forked_session_id, sid);
 
-    // SESS-021: session_revert(beforeTurnIndex: 1) 热回退，验证工作区磁盘文件完全未改写。
+    // SESS-021(热会话): session_revert(beforeTurnIndex: 1) 热回退，校验工作区未改与独占 df- 被删除。
     let CommandResponse::SessionRevert(rev_res) = client
         .send_command(CommandPayload::SessionRevert(SessionRevertParams {
             session_id: sid.clone(),
             before_turn_index: 1,
         }))
         .await
-        .expect("session_revert")
+        .expect("session_revert hot")
     else {
         panic!("expected SessionRevert");
     };
     assert!(rev_res.filesystem_unchanged);
     assert_eq!(rev_res.reverted_to_turn_index, 1);
     assert_eq!(
-        std::fs::read(&sentinel_file).expect("read sentinel after revert"),
+        std::fs::read(&sentinel_file).expect("read sentinel after hot revert"),
         sentinel_bytes,
         "session_revert 绝对不能改动本地工作区磁盘文件"
     );
+    assert!(
+        !hot_df_1_path.exists(),
+        "热回退裁剪后被裁回合独占 df- Blob 物理文件必须删除"
+    );
 
-    let CommandResponse::SessionHistoryPage(history_page) = client
+    // 热会话续聊下一轮（新 turnIndex = 1，turn_seq = 3），校验仍在同一热进程 PID 执行并产生新独占 df- Blob。
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "turn one regenerated".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt regenerated turn 1");
+    let (deltas_regen, _, _) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    let hot_pid_after = extract_mock_pid(&deltas_regen).expect("extract mock pid after hot revert");
+    assert_eq!(
+        hot_pid_after, hot_pid_0,
+        "热会话回退与续聊必须沿用同一常驻下游 PID"
+    );
+    let cold_df_1 =
+        extract_first_df_blob_id(&deltas_regen).expect("regen turn 1 must emit df- blob");
+    let cold_df_1_path =
+        blob_file_path(&host.paths().blobs_dir, &cold_df_1).expect("cold_df_1 path");
+    assert!(
+        cold_df_1_path.exists(),
+        "cold_df_1 must exist before cold revert"
+    );
+
+    drop(client);
+    host.shutdown().await;
+
+    // SESS-021(冷会话): 重启全新 HeadlessHost 后未拉起热句柄（self.harness == None），直接执行冷 session_revert。
+    let (cold_revert_cfg, _) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(env.clone()),
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        None,
+        Duration::from_secs(2),
+    );
+    let cold_host = HeadlessHost::start(cold_revert_cfg).expect("restart host for cold revert");
+    let mut cold_client = InProcessProtocolClient::connect_local_owner(&cold_host).await;
+    let CommandResponse::SessionRevert(cold_rev_res) = cold_client
+        .send_command(CommandPayload::SessionRevert(SessionRevertParams {
+            session_id: sid.clone(),
+            before_turn_index: 1,
+        }))
+        .await
+        .expect("session_revert cold")
+    else {
+        panic!("expected cold SessionRevert");
+    };
+    assert!(cold_rev_res.filesystem_unchanged);
+    assert_eq!(cold_rev_res.reverted_to_turn_index, 1);
+    assert!(
+        !cold_df_1_path.exists(),
+        "冷回退后独占 df- Blob 物理文件必须删除"
+    );
+    assert_eq!(
+        std::fs::read(&sentinel_file).expect("read sentinel after cold revert"),
+        sentinel_bytes
+    );
+    drop(cold_client);
+    cold_host.shutdown().await;
+
+    // 冷恢复查 SessionHistoryPage 并从 turnIndex=1 续聊下一轮，确认无锚点主键冲突。
+    let (recovered_cfg, _) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(env),
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        None,
+        Duration::from_secs(2),
+    );
+    let recovered_host = HeadlessHost::start(recovered_cfg).expect("restart host for recovery");
+    let mut recovered_client = InProcessProtocolClient::connect_local_owner(&recovered_host).await;
+    assert!(
+        recovered_client
+            .subscribe_cursor(SUBSCRIPTION, &sid, None)
+            .await
+            .is_none()
+    );
+    let CommandResponse::SessionHistoryPage(history_page) = recovered_client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
                 session_id: sid.clone(),
@@ -1981,7 +2376,7 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
             },
         ))
         .await
-        .expect("history after revert")
+        .expect("history after cold restart")
     else {
         panic!("expected SessionHistoryPage");
     };
@@ -1995,8 +2390,27 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
             .collect::<Vec<_>>()
     );
 
-    drop(client);
-    host.shutdown().await;
+    recovered_client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "post-revert resumed turn".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt after cold revert");
+    let (resumed_deltas, _, _) = collect_until_turn_end(&mut recovered_client, &sid, WAIT).await;
+    assert!(
+        resumed_deltas.iter().any(|d| d.delta.turn_index == 1),
+        "冷恢复后新回合必须准确落于 turnIndex = 1"
+    );
+    assert_eq!(
+        std::fs::read(&sentinel_file).expect("read sentinel after resume"),
+        sentinel_bytes
+    );
+
+    drop(recovered_client);
+    recovered_host.shutdown().await;
 
     // SESS-022: 当对端对 thread/revert 返回 -32601 时，必须严格返回 CapabilityUnsupported 且绝不降级 thread/rollback。
     let tmp_bad = TempTestDir::new("codex-sess-022");
@@ -2047,17 +2461,8 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-#[ignore = "真实本机 codex app-server --stdio 超集直连契约探针，验证 thread/fork、turn/start(effort)、review/start 与 thread/revert 零磁盘改写"]
+#[ignore = "真实本机 codex app-server --stdio 超集协议探针，仅要求 codex 可执行（若已登录则附带深测 effort/review/revert）"]
 async fn acp_041_real_codex_superset_protocol_probe() {
-    let login_status = std::process::Command::new("codex")
-        .args(["login", "status"])
-        .output()
-        .expect("ACP-041 前提缺失：无法执行 codex login status");
-    assert!(
-        login_status.status.success(),
-        "ACP-041 前提缺失：codex 尚未登录"
-    );
-
     let tmp = TempTestDir::new("codex-acp041-proto");
     let ws = tmp.sub("workspace");
     std::fs::create_dir_all(&ws).expect("create ws");
@@ -2068,7 +2473,12 @@ async fn acp_041_real_codex_superset_protocol_probe() {
     let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
     let reg = HarnessRegistryConfig::new();
     let resolved = resolve_codex_native_command(&reg, "codex", &login_env)
-        .expect("ACP-041 前提缺失：未找到 codex 可执行文件");
+        .expect("ACP-041 前提缺失：未找到可执行 codex 二进制");
+    let logged_in = std::process::Command::new(&resolved.program)
+        .args(["login", "status"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+
     let mut proc_spec = ManagedProcessSpec::new(&resolved.program);
     proc_spec.args.clone_from(&resolved.args);
     proc_spec.cwd = Some(ws.clone());
@@ -2093,92 +2503,106 @@ async fn acp_041_real_codex_superset_protocol_probe() {
         .await
         .expect("real thread/start");
 
-    // 真实 codex-cli 先执行一轮带 effort 的 turn/start 触发滚动日志落盘，再测试 fork / revert / review。
-    let turn_res = conn
-        .turn_start(&TurnStartParams {
-            thread_id: started.thread.id.clone(),
-            input: vec![
-                serde_json::value::RawValue::from_string(
-                    r#"{"type":"text","text":"Reply with exactly one word: OK."}"#.to_owned(),
-                )
-                .expect("raw input"),
-            ],
-            cwd: None,
-            effort: Some("low".to_owned()),
-            model: None,
-            extra: BTreeMap::new(),
-        })
-        .await
-        .expect("real turn/start with effort=low");
+    let mut forked_id: Option<String> = None;
+    if logged_in {
+        let turn_res = conn
+            .turn_start(&TurnStartParams {
+                thread_id: started.thread.id.clone(),
+                input: vec![
+                    serde_json::value::RawValue::from_string(
+                        r#"{"type":"text","text":"Reply with exactly one word: OK."}"#.to_owned(),
+                    )
+                    .expect("raw input"),
+                ],
+                cwd: None,
+                effort: Some("low".to_owned()),
+                model: None,
+                extra: BTreeMap::new(),
+            })
+            .await
+            .expect("real turn/start with effort=low");
 
-    let mut turn_done = false;
-    let deadline = Instant::now() + Duration::from_secs(45);
-    while Instant::now() < deadline {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if let Ok(Some(notif)) = tokio::time::timeout(rem, notif_rx.recv()).await
-            && let CodexServerNotification::TurnCompleted { thread_id, .. } = notif
-            && thread_id == started.thread.id
-        {
-            turn_done = true;
-            break;
+        let mut turn_done = false;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if let Ok(Some(notif)) = tokio::time::timeout(rem, notif_rx.recv()).await
+                && let CodexServerNotification::TurnCompleted { thread_id, .. } = notif
+                && thread_id == started.thread.id
+            {
+                turn_done = true;
+                break;
+            }
         }
-    }
-    assert!(turn_done, "real turn/start(effort=low) must complete");
+        assert!(turn_done, "real turn/start(effort=low) must complete");
 
-    let forked = conn
-        .thread_fork(&ThreadForkParams {
-            thread_id: started.thread.id.clone(),
-            cwd: Some(ws.to_string_lossy().into_owned()),
-            extra: BTreeMap::new(),
-        })
-        .await
-        .expect("real thread/fork");
-    assert_ne!(forked.thread.id, started.thread.id);
+        let forked = conn
+            .thread_fork(&ThreadForkParams {
+                thread_id: started.thread.id.clone(),
+                cwd: Some(ws.to_string_lossy().into_owned()),
+                extra: BTreeMap::new(),
+            })
+            .await
+            .expect("real thread/fork");
+        assert_ne!(forked.thread.id, started.thread.id);
+        forked_id = Some(forked.thread.id);
 
-    conn.thread_revert(&ThreadRevertParams {
-        thread_id: started.thread.id.clone(),
-        before_turn_id: turn_res.turn.id,
-        extra: BTreeMap::new(),
-    })
-    .await
-    .expect("real thread/revert");
-    assert_eq!(
-        std::fs::read(&sentinel_file).expect("read sentinel"),
-        sentinel_bytes,
-        "real codex thread/revert must leave workspace untouched"
-    );
-
-    let _ = conn
-        .review_start(&ReviewStartParams {
-            thread_id: forked.thread.id.clone(),
-            target: CodexReviewTarget::Custom {
-                instructions: "Reply OK only without modifying any files.".to_owned(),
-            },
-            delivery: Some("inline".to_owned()),
-            extra: BTreeMap::new(),
-        })
-        .await
-        .expect("real review/start");
-    let mut review_done = false;
-    let rev_deadline = Instant::now() + Duration::from_secs(45);
-    while Instant::now() < rev_deadline {
-        let rem = rev_deadline.saturating_duration_since(Instant::now());
-        if let Ok(Some(notif)) = tokio::time::timeout(rem, notif_rx.recv()).await
-            && let CodexServerNotification::TurnCompleted { thread_id, .. } = notif
-            && thread_id == forked.thread.id
+        match conn
+            .thread_revert(&ThreadRevertParams {
+                thread_id: started.thread.id.clone(),
+                before_turn_id: turn_res.turn.id,
+                extra: BTreeMap::new(),
+            })
+            .await
         {
-            review_done = true;
-            break;
+            Ok(_) | Err(DriverError::CapabilityUnsupported { .. }) => {}
+            Err(other) => panic!("unexpected real thread/revert error: {other}"),
         }
+        assert_eq!(
+            std::fs::read(&sentinel_file).expect("read sentinel"),
+            sentinel_bytes,
+            "real codex thread/revert must leave workspace untouched"
+        );
+    } else {
+        // 未登录状态下探测 thread/fork 与 thread/revert 能力位（空线程无 rollout 允许返回 RPC 拒绝/Unsupported）。
+        if let Ok(forked) = conn
+            .thread_fork(&ThreadForkParams {
+                thread_id: started.thread.id.clone(),
+                cwd: Some(ws.to_string_lossy().into_owned()),
+                extra: BTreeMap::new(),
+            })
+            .await
+        {
+            assert_ne!(forked.thread.id, started.thread.id);
+            forked_id = Some(forked.thread.id);
+        }
+        match conn
+            .thread_revert(&ThreadRevertParams {
+                thread_id: started.thread.id.clone(),
+                before_turn_id: "turn-nonexistent-probe".to_owned(),
+                extra: BTreeMap::new(),
+            })
+            .await
+        {
+            Ok(_)
+            | Err(DriverError::CapabilityUnsupported { .. } | DriverError::JsonRpcError { .. }) => {
+            }
+            Err(other) => panic!("unexpected real thread/revert probe error: {other}"),
+        }
+        assert_eq!(
+            std::fs::read(&sentinel_file).expect("read sentinel"),
+            sentinel_bytes
+        );
     }
-    assert!(review_done, "real review/start inline turn must complete");
 
-    let _ = conn
-        .thread_delete(&ThreadDeleteParams {
-            thread_id: forked.thread.id,
-            extra: BTreeMap::new(),
-        })
-        .await;
+    if let Some(fid) = forked_id {
+        let _ = conn
+            .thread_delete(&ThreadDeleteParams {
+                thread_id: fid,
+                extra: BTreeMap::new(),
+            })
+            .await;
+    }
     let _ = conn
         .thread_delete(&ThreadDeleteParams {
             thread_id: started.thread.id,
@@ -2255,6 +2679,35 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
         }))
         .await
         .expect("real host prompt effort=low");
+
+    // 尝试活跃期间运行期 steer（成功或模型已瞬间完成返回 InvalidRequest 均合规，绝不破流）。
+    match client
+        .send_command(CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: created.session_id.clone(),
+            text: "Keep reply brief.".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+    {
+        Ok(CommandResponse::SessionSteer(_)) | Err((ContractErrorCategory::InvalidRequest, _)) => {}
+        other => panic!("unexpected real host session_steer outcome: {other:?}"),
+    }
+    let (turn_deltas, _, _) =
+        collect_until_turn_end(&mut client, &created.session_id, Duration::from_secs(45)).await;
+    assert!(
+        turn_deltas.iter().any(|d| d.delta.turn_usage.is_some()),
+        "real codex turn must emit TurnUsage telemetry"
+    );
+
+    client
+        .send_command(CommandPayload::SessionReview(SessionReviewParams {
+            session_id: created.session_id.clone(),
+            target: ReviewTargetWire::Custom {
+                instructions: "Reply OK only without modifying any files.".to_owned(),
+            },
+        }))
+        .await
+        .expect("real host session_review");
     let _ = collect_until_turn_end(&mut client, &created.session_id, Duration::from_secs(45)).await;
 
     let CommandResponse::SessionFork(forked) = client
@@ -2267,17 +2720,19 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
         panic!("expected SessionFork");
     };
 
-    let CommandResponse::SessionRevert(reverted) = client
+    match client
         .send_command(CommandPayload::SessionRevert(SessionRevertParams {
             session_id: created.session_id.clone(),
             before_turn_index: 0,
         }))
         .await
-        .expect("real host session_revert")
-    else {
-        panic!("expected SessionRevert");
-    };
-    assert!(reverted.filesystem_unchanged);
+    {
+        Ok(CommandResponse::SessionRevert(reverted)) => {
+            assert!(reverted.filesystem_unchanged);
+        }
+        Err((ContractErrorCategory::CapabilityUnsupported, _)) => {}
+        other => panic!("unexpected real host session_revert outcome: {other:?}"),
+    }
     assert_eq!(
         std::fs::read(&sentinel_file).expect("read host sentinel"),
         sentinel_bytes

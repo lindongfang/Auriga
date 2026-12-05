@@ -1627,8 +1627,8 @@ pub(crate) struct FileChangeApprovalParamsWire {
     pub reason: Option<String>,
 }
 
-/// 服务端推送的结构化通知（对未识别方法名提供 `Unknown` 安全兜底）。
-#[derive(Clone, Debug)]
+/// 服务端推送的结构化通知（对未识别方法名提供 `Unknown` 安全兜底，自定义 `Debug` 屏蔽正文）。
+#[derive(Clone)]
 pub enum CodexServerNotification {
     /// 回合开始（`turn/started`）。
     TurnStarted {
@@ -1796,6 +1796,209 @@ pub enum CodexServerNotification {
         /// 若载荷恰好包含 `threadId` 则提取供活跃保活判别。
         thread_id: Option<String>,
     },
+}
+
+fn fmt_redacted_delta(
+    f: &mut fmt::Formatter<'_>,
+    name: &str,
+    thread_id: &str,
+    turn_id: &str,
+    item_id: &str,
+    delta: &str,
+) -> fmt::Result {
+    f.debug_struct(name)
+        .field("thread_id", &thread_id)
+        .field("turn_id", &turn_id)
+        .field("item_id", &item_id)
+        .field("delta_bytes", &delta.len())
+        .finish()
+}
+
+impl CodexServerNotification {
+    fn fmt_non_delta(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TurnStarted { thread_id, turn } => f
+                .debug_struct("TurnStarted")
+                .field("thread_id", thread_id)
+                .field("turn", turn)
+                .finish(),
+            Self::TurnCompleted { thread_id, turn } => f
+                .debug_struct("TurnCompleted")
+                .field("thread_id", thread_id)
+                .field("turn", turn)
+                .finish(),
+            Self::ItemStarted {
+                thread_id,
+                turn_id,
+                item,
+            } => f
+                .debug_struct("ItemStarted")
+                .field("thread_id", thread_id)
+                .field("turn_id", turn_id)
+                .field("item", item)
+                .finish(),
+            Self::ItemCompleted {
+                thread_id,
+                turn_id,
+                item,
+            } => f
+                .debug_struct("ItemCompleted")
+                .field("thread_id", thread_id)
+                .field("turn_id", turn_id)
+                .field("item", item)
+                .finish(),
+            _ => self.fmt_status_and_meta(f),
+        }
+    }
+
+    fn fmt_status_and_meta(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FileChangePatchUpdated {
+                thread_id,
+                turn_id,
+                item_id,
+                changes,
+            } => f
+                .debug_struct("FileChangePatchUpdated")
+                .field("thread_id", thread_id)
+                .field("turn_id", turn_id)
+                .field("item_id", item_id)
+                .field("changes", changes)
+                .finish(),
+            Self::TurnDiffUpdated {
+                thread_id,
+                turn_id,
+                diff,
+            } => f
+                .debug_struct("TurnDiffUpdated")
+                .field("thread_id", thread_id)
+                .field("turn_id", turn_id)
+                .field("diff_bytes", &diff.len())
+                .finish(),
+            Self::TurnPlanUpdated { thread_id, turn_id } => f
+                .debug_struct("TurnPlanUpdated")
+                .field("thread_id", thread_id)
+                .field("turn_id", turn_id)
+                .finish(),
+            Self::ThreadTokenUsageUpdated {
+                thread_id,
+                turn_id,
+                token_usage,
+            } => f
+                .debug_struct("ThreadTokenUsageUpdated")
+                .field("thread_id", thread_id)
+                .field("turn_id", turn_id)
+                .field("token_usage", token_usage)
+                .finish(),
+            Self::ThreadReverted { thread_id, thread } => f
+                .debug_struct("ThreadReverted")
+                .field("thread_id", thread_id)
+                .field("thread_id_present", &thread.is_some())
+                .finish(),
+            Self::ServerRequestResolved {
+                thread_id,
+                request_id,
+            } => f
+                .debug_struct("ServerRequestResolved")
+                .field("thread_id", thread_id)
+                .field("request_id", request_id)
+                .finish(),
+            Self::Error {
+                thread_id,
+                turn_id,
+                will_retry,
+                error,
+            } => f
+                .debug_struct("Error")
+                .field("thread_id", thread_id)
+                .field("turn_id", turn_id)
+                .field("will_retry", will_retry)
+                .field("error", error)
+                .finish(),
+            Self::Unknown { method, thread_id } => f
+                .debug_struct("Unknown")
+                .field("method", method)
+                .field("thread_id", thread_id)
+                .finish(),
+            _ => unreachable!("delta variants already matched"),
+        }
+    }
+}
+
+impl fmt::Debug for CodexServerNotification {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TurnStarted { .. }
+            | Self::TurnCompleted { .. }
+            | Self::ItemStarted { .. }
+            | Self::ItemCompleted { .. }
+            | Self::FileChangePatchUpdated { .. }
+            | Self::TurnDiffUpdated { .. }
+            | Self::TurnPlanUpdated { .. }
+            | Self::ThreadTokenUsageUpdated { .. }
+            | Self::ThreadReverted { .. }
+            | Self::ServerRequestResolved { .. }
+            | Self::Error { .. }
+            | Self::Unknown { .. } => self.fmt_non_delta(f),
+            Self::AgentMessageDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            } => fmt_redacted_delta(f, "AgentMessageDelta", thread_id, turn_id, item_id, delta),
+            Self::PlanDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            } => fmt_redacted_delta(f, "PlanDelta", thread_id, turn_id, item_id, delta),
+            Self::ReasoningTextDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            } => fmt_redacted_delta(f, "ReasoningTextDelta", thread_id, turn_id, item_id, delta),
+            Self::ReasoningSummaryTextDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            } => fmt_redacted_delta(
+                f,
+                "ReasoningSummaryTextDelta",
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            ),
+            Self::CommandExecutionOutputDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            } => fmt_redacted_delta(
+                f,
+                "CommandExecutionOutputDelta",
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            ),
+            Self::FileChangeOutputDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            } => fmt_redacted_delta(
+                f,
+                "FileChangeOutputDelta",
+                thread_id,
+                turn_id,
+                item_id,
+                delta,
+            ),
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -4943,6 +4943,19 @@ mod tests {
         assert!(!custom_dbg.contains("secret-review-prompt"));
         assert!(custom_dbg.contains("[REDACTED]"));
 
+        // Wire 形态约束与负向反序列化断言：SessionSteerParams 不得暴露 expectedTurnId，非法 ReviewTarget / beforeTurnIndex 必须拒绝。
+        let steer_wire = serde_json::to_string(&commands[2]).unwrap_or_default();
+        assert!(!steer_wire.contains("expectedTurnId"));
+        assert!(serde_json::from_str::<ReviewTargetWire>(r#"{"type":"baseBranch"}"#).is_err());
+        assert!(serde_json::from_str::<ReviewTargetWire>(r#"{"type":"bogus"}"#).is_err());
+        assert!(
+            serde_json::from_str::<SessionRevertParams>(
+                r#"{"sessionId":"s1","beforeTurnIndex":-1}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<SessionRevertParams>(r#"{"sessionId":"s1"}"#).is_err());
+
         let responses = vec![
             CommandResponse::SessionSteer(SessionSteeredResult {
                 session_id: "sess-sup-1".to_owned(),
@@ -5080,6 +5093,25 @@ mod tests {
             .ok(),
             Some(history_item)
         );
+    }
+
+    #[test]
+    fn prot_025_omits_absent_diff_and_usage_fields() {
+        let plain_delta = TimelineDelta {
+            item_key: "k-plain".to_owned(),
+            kind: TimelineItemKind::AssistantMessage,
+            turn_index: 0,
+            is_complete: true,
+            text_delta: Some("ok".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+        };
+        let plain_json = serde_json::to_string(&plain_delta).unwrap_or_default();
+        assert!(!plain_json.contains("fileDiff"));
+        assert!(!plain_json.contains("turnUsage"));
     }
 
     #[test]

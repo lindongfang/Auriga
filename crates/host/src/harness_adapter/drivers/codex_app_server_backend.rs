@@ -50,7 +50,10 @@ use crate::harness_adapter::blob_bridge::{
 };
 use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
-use crate::harness_guardrails::ConcurrencyPermit;
+use crate::harness_guardrails::{
+    ConcurrencyPermit, HarnessRuntimeStore, validate_configured_program_path,
+};
+use crate::logging::redact_sensitive_text;
 
 /// Codex 原生线程标识保留前缀（与 `spi::NATIVE_TRACK_PREFIXES` 严格对齐）。
 pub const CODEX_NATIVE_SESSION_PREFIX: &str = "codex-thread:";
@@ -198,22 +201,120 @@ impl CodexAppServerBackend {
         self.read_warmer.bump_harness_generation(harness_id);
     }
 
+    /// 按原生注册表与登录环境探测可执行的 `codex app-server` 命令规格（零子进程拉起）。
+    ///
+    /// # Errors
+    ///
+    /// 注册表锁损坏或已配置的程序路径包含非法字符/批处理扩展时返回 [`ContractErrorCategory`]。
+    pub(crate) fn detect_native_spec(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> Result<Option<crate::harness_adapter::HarnessCommandSpec>, ContractErrorCategory> {
+        let cmd_spec = {
+            let guard = self
+                .commands
+                .read()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            resolve_codex_native_command(&guard, harness_id, env_snap)
+        };
+        if let Some(ref cmd) = cmd_spec {
+            let raw = cmd.program.to_string_lossy();
+            let _ = validate_configured_program_path(&raw)?;
+        }
+        Ok(cmd_spec)
+    }
+
+    /// 结合运行时开关、`custom_program` 覆盖与原生探测结果解析最终启动命令规格。
+    ///
+    /// # Errors
+    ///
+    /// Harness 被禁用、未命中原生命令、或路径校验失败时返回 [`ContractErrorCategory`]。
+    pub(crate) fn resolve_native_command_spec(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+        runtime_store: &HarnessRuntimeStore,
+    ) -> Result<crate::harness_adapter::HarnessCommandSpec, ContractErrorCategory> {
+        let entry = runtime_store.get_or_default(harness_id);
+        if !entry.enabled {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        if let Some(ref custom) = entry.custom_program {
+            let program = validate_configured_program_path(custom)?;
+            let registered = {
+                let guard = self
+                    .commands
+                    .read()
+                    .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+                guard.get_native(harness_id).cloned()
+            };
+            let args = registered.as_ref().map_or_else(
+                || {
+                    if harness_id == "codex" {
+                        vec!["app-server".into(), "--stdio".into()]
+                    } else {
+                        Vec::new()
+                    }
+                },
+                |cmd| cmd.args.clone(),
+            );
+            let env_overrides = registered
+                .as_ref()
+                .map_or_else(BTreeMap::new, |cmd| cmd.env_overrides.clone());
+            return Ok(crate::harness_adapter::HarnessCommandSpec {
+                program,
+                args,
+                env_overrides,
+            });
+        }
+        self.detect_native_spec(harness_id, env_snap)?
+            .ok_or(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    /// 对原生 `codex app-server` 执行一次受控 `initialize` / `initialized` 握手探针。
+    ///
+    /// # Errors
+    ///
+    /// 命令不可用、握手超时或协议不兼容时返回 [`ContractErrorCategory`]。
+    pub(crate) async fn probe_single_initialize_handshake(
+        &self,
+        harness_id: &str,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<Option<String>, ContractErrorCategory> {
+        let spec = HarnessLaunchSpec {
+            harness_id: harness_id.to_owned(),
+            workspace_path: std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .to_string_lossy()
+                .into_owned(),
+            root_session_id: None,
+        };
+        let mut cfg = self.build_short_lived_launch_config(&spec, runtime).await?;
+        cfg.request_timeout = runtime.request_timeout.min(Duration::from_secs(5));
+        let (conn, _) = connect_codex_app_server(Arc::clone(&runtime.registry), cfg)
+            .await
+            .map_err(|err| map_codex_driver_error(&err))?;
+        let version_summary = conn
+            .initialize_result()
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(redact_sensitive_text)
+            .or_else(|| Some("codex app-server (native)".to_owned()));
+        close_codex_connection(&conn).await;
+        Ok(version_summary)
+    }
+
     async fn build_base_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
         runtime: &DriverRuntimeConfig,
     ) -> Result<CodexAppServerLaunchConfig, ContractErrorCategory> {
         let env_snap = runtime.login_env.get_or_capture().await;
-        let cmd_spec = {
-            let guard = self
-                .commands
-                .read()
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            resolve_codex_native_command(&guard, &spec.harness_id, &env_snap)
-        };
-        let Some(cmd) = cmd_spec else {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        };
+        let cmd =
+            self.resolve_native_command_spec(&spec.harness_id, &env_snap, &runtime.runtime_store)?;
 
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
         proc_spec.args.clone_from(&cmd.args);

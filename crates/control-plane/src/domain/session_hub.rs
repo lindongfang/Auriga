@@ -1412,11 +1412,41 @@ impl ActorContext {
         let run_id = format!("rev_{}_{}", self.session_id, self.next_run_seq);
         self.active_run_id = Some(run_id.clone());
         self.sync_live_state_and_bump_watch();
+        let review_summary = match &target {
+            ReviewTargetWire::UncommittedChanges => "[代码审查] 未提交工作区改动".to_owned(),
+            ReviewTargetWire::BaseBranch { branch } => {
+                format!("[代码审查] 基准分支：{branch}")
+            }
+            ReviewTargetWire::Commit { sha, .. } => {
+                let short_sha: String = sha.chars().take(12).collect();
+                format!("[代码审查] 提交：{short_sha}")
+            }
+            ReviewTargetWire::Custom { .. } => "[代码审查] 自定义审查指令".to_owned(),
+        };
         if let Err(err) = handle.start_review(target).await {
             self.active_run_id = None;
             self.sync_live_state_and_bump_watch();
             return Err(err);
         }
+        self.prompt_seq = self.prompt_seq.wrapping_add(1);
+        let user_item_key = format!("review_{}", self.prompt_seq);
+        let turn_index = self.turn_index;
+        self.emit_delta(
+            Some(&user_item_key),
+            TimelineDelta {
+                item_key: user_item_key.clone(),
+                kind: TimelineItemKind::UserPrompt,
+                turn_index,
+                is_complete: true,
+                text_delta: Some(review_summary),
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+            },
+            DeltaMergeMode::Replace,
+        );
         self.attention.clear_session_failed(&self.session_id);
         Ok(SessionReviewStartedResult {
             session_id: self.session_id.clone(),
