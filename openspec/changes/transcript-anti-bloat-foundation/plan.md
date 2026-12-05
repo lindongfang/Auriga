@@ -46,7 +46,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案、规格、用例与计划） | 独立 `reviewer`（R1；若存在高危再启不继承 R1 的 R2 冷启动收敛审） | `[Lens-Platform]`（三平台 `zstd` 静态编译禁用 `pkg-config` 与 `cargo-deny` BSD-3-Clause 合规）；`[Lens-Contract]`（Schema v3 单事务迁移、UTF-8 边界 Head+Tail 与 L0 免截断、`tz-*`/`cm-*` 语义与 `StoredTimelineItem` 兼容）；`[Lens-Security]`（SVG/主动载荷与假魔数拦截、流式解压炸弹上限、`tz-*` 外部端点隔离、CAS 引用计数防误删、写路径零 `prepare_cached` 与宿主取消安全） | `verify-suite.mjs` 与 `npm run check:spec` 通过，且 R1（或 R1 -> R2）零未闭环 `blocker`/`major` | passed | `R1 -> R2 (patch-closed)`：R1 关闭 `PRE-F1`/`PRE-F2`/`PRE-F3`；R2 冷启动审走出口 ② 提出 `R2-PRE-F1` 经 `design.md` & `tests.md` 修复并由 R2 同会话增量复核关闭，放行编码 |
-| 集成交付门禁（受测 `commit SHA` 实装与验收） | 独立 `reviewer`（不继承 `coder` 对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`：核查受测 `commit SHA` `git diff`、`zstd` 无 `pkg-config` 与 `docs/dependencies.md` 同步、v1/v2→v3 迁移与防降级、解压上限/假魔数/路径穿越负向测试真实性与防假阳性、并发 `SQLITE_BUSY` 与停机进程/任务清理 | 全部必需验收用例通过且有效高危问题完成两步收敛闭环 | pending | 编码前门禁通过后于 `WP4` 绑定受测 `commit SHA` 执行 |
+| 集成交付门禁（受测 `commit SHA` 实装与验收） | 独立 `reviewer`（不继承 `coder` 对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`：核查受测 `commit SHA` `git diff`、`zstd` 无 `pkg-config` 与 `docs/dependencies.md` 同步、v1/v2→v3 迁移与防降级、解压上限/假魔数/路径穿越负向测试真实性与防假阳性、并发 `SQLITE_BUSY` 与停机进程/任务清理 | 全部必需验收用例通过且有效高危问题完成两步收敛闭环 | passed | `R1 (clean-pass)`：针对干净集成快照 `930d28c396779632f0e94cd5063462432fd064a4` 完成全量 `[Lens-Platform]`/`[Lens-Contract]`/`[Lens-Security]` 与测试防假阳性检视，结论 `0 findings / passed`（无新增 `blocker`/`major`/`minor`），与独立 `tester` 全部通过结论互证闭环 |
 
 ## Main E2E
 
@@ -66,7 +66,10 @@ mode: required
 ## Handoff
 
 - **编码前交接约束**：编码实施须在独立的 `coder` 对话上下文中进行（不得沿用起草 `tests.md` 的 `tester` 会话）；启动前须确认 `## Code Review` 编码前门禁行 `Status` 为 `passed`。
-- **集成交付交接格式（`WP4` 完成后由 `coder` 填入）**：固定本地功能分支干净 `commit SHA`（`git status` 无未跟踪临时产物）、变更产物路径与受测范围、以及待执行的验收条目与检查命令；绝不向独立 `tester` / `reviewer` 传递开发对话历史。
+- **集成交付交接结论（`WP4` 门禁闭环）**：
+  - 受测分支与干净集成 `commit SHA`：`feat/transcript-anti-bloat-foundation` @ `930d28c396779632f0e94cd5063462432fd064a4`；
+  - 变更范围：`Cargo.toml`、`Cargo.lock`、`docs/dependencies.md`、`crates/transcript/`（`Cargo.toml`、`schema.rs`、`blob.rs`、`compaction.rs`、`store.rs`、`lib.rs` 及 `tests/`）、`crates/control-plane/src/app/mod.rs`、`crates/host/`（`blob_read.rs`、`runtime.rs` 及 `tests/transcript_anti_bloat_host.rs`）；
+  - 独立验收与检视结果：不继承开发对话的独立 `tester` 与独立 R1 `reviewer` 均基于 `930d28c396779632f0e94cd5063462432fd064a4` 并行完成 `PV1`–`PV4`、`TRNS-011`..`TRNS-018`、`DAEM-019`..`DAEM-020` 实测及三大 `[Lens-*]` 交付检视，均获通过；本纯文档收尾提交零产品/测试代码与构建配置改动，直接沿用原受测集成 `commit SHA` 结论（无跨复发三次需晋升 `docs/governance/hard-rules.md` 的 `docs/governance/pitfalls.md` 条目）。
 
 ## Findings
 
@@ -79,22 +82,29 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待实施并锁定受测集成 `commit SHA` 后回填
-- 执行者与环境：待定
-- 验证命令及退出码：待定
+- 受测版本：`feat/transcript-anti-bloat-foundation` @ `930d28c396779632f0e94cd5063462432fd064a4`
+- 执行者与环境：独立 `tester` 子会话（不继承开发对话）；`Microsoft Windows NT 10.0.26300.0`、`rustc 1.98.1`、`cargo 1.98.1`、`node v22.20.0`、`cargo-deny.exe`、`CARGO_TARGET_DIR=D:\Project\Auriga\.target-wt`；原始日志 ``testing/runs/transcript-anti-bloat-foundation/wp4-tester-930d28c3.log``
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change transcript-anti-bloat-foundation`（`PV1`）：退出码 `0`（`implementation-ready`, `10 cases`）
+  - `npm run check:spec`（`PV1`）：退出码 `0`（`14` 活跃 + `13` 归档变更、`12` 个持久套件 `155 cases, 116/116 scenarios mapped` 全部通过）
+  - `cargo test -p auriga-transcript --locked`（`PV2`）：退出码 `0`（`24 passed, 0 failed, 0 ignored`：单元 `5` + `anti_bloat_foundation` `8` + `transcript_integration` `11`）
+  - `cargo test -p auriga-host --locked` & `cargo test -p auriga-control-plane --locked`（`PV3`）：退出码 `0`（`auriga-host` `82 passed, 0 failed, 7 ignored` 含 `transcript_anti_bloat_host` `3` 与 `workspace_dependency_rules` `8`；`auriga-control-plane` `60 passed` 含 `13` compile-fail）
+  - `npm run check:rust`（`PV4`）：退出码 `0`（`build:web`、`fmt --check`、`clippy --workspace --all-targets --all-features --locked -- -D warnings`、`test --workspace --all-targets --all-features --locked`、`test --workspace --doc --locked` 全绿）
+  - `cargo deny check`（`PV4`）：退出码 `0`（`advisories ok, bans ok, licenses ok, sources ok`，验证 `zstd`/`zstd-sys` `BSD-3-Clause` 许可与供应链合规）
+  - `cargo tree -p auriga-transcript -f "{p} [{f}]" --locked`（`PV4`）：退出码 `0`（确认 `zstd v0.14.5 []` → `zstd-safe v8.4.0 [alloc,std]` → `zstd-sys v2.2.0+zstd.1.6.0 [std]`，零开启 `pkg-config` / `zstdmt`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| TRNS-011 | - | - | not-run | 待编码实施后执行 |
-| TRNS-012 | - | - | not-run | 待编码实施后执行 |
-| TRNS-013 | - | - | not-run | 待编码实施后执行 |
-| TRNS-014 | - | - | not-run | 待编码实施后执行 |
-| TRNS-015 | - | - | not-run | 待编码实施后执行 |
-| TRNS-016 | - | - | not-run | 待编码实施后执行 |
-| TRNS-017 | - | - | not-run | 待编码实施后执行 |
-| TRNS-018 | - | - | not-run | 待编码实施后执行 |
-| DAEM-019 | - | - | not-run | 待编码实施后执行 |
-| DAEM-020 | - | - | not-run | 待编码实施后执行 |
+| TRNS-011 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_011_v3_fresh_v1_v2_migration_and_newer_schema_protection` 通过：覆盖全新 v3、v1/v2 单事务无损迁移回填及 v4/v99 只读拒启且 SHA-256 零变动、无 `-wal`/`-shm` 生成 |
+| TRNS-012 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_012_atomic_blob_traversal_shared_cas_refcount_and_hard_delete` 通过：覆盖 `put_blob`/`read_blob_range`、7 种路径穿越拒绝、过期临时与 `.tmp-*` 清理、多会话共享 CAS 删甲留乙再删乙归零硬删 |
+| TRNS-013 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_013_config_bounds_sliding_head_tail_truncation_and_l0_preservation` 通过：覆盖 7 种非法配置拒启、UTF-8 多字节+Emoji 40%+60% 单批/跨批滑动截断、旧 `tz-*` 丢失降级、L0 免截断保真与纯行内边界 |
+| TRNS-014 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_014_inline_raster_dedup_reject_active_payloads_and_reserved_prefixes` 通过：覆盖 PNG/JPEG/GIF/WebP 提取去重（`cm-*`）、SVG/HTML/XML/假魔数拒绝及 `stage_ephemeral_blob`/临时写入拒绝 `cm-`/`tz-` 保留前缀 |
+| TRNS-015 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_015_zstd_offload_compact_preview_transparent_read_and_obsolete_cleanup` 通过：覆盖 `tz-*` Zstd 外置、`<= 1024 B` 预览、分页透明还原、跨批更新清理无引用旧 `tz-*` 且保留跨会话共享对象 |
+| TRNS-016 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_016_bounded_decompress_bomb_protection_and_degraded_preview` 通过：覆盖同页 128 KiB Zstd 炸弹、缺失/损坏/非法 UTF-8 降级预览且不 OOM、不阻断同页其余正常记录还原 |
+| TRNS-017 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_017_idle_maintenance_skips_dirty_vacuums_bounded_truncates_wal_and_handles_busy` 通过：覆盖 `pending_batch`/`active_dirty_sessions` 跳过、有界微步回收、`wal_checkpoint(TRUNCATE)` 与并发只读锁 `wal_busy` 退避及恢复 |
+| TRNS-018 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `trns_018_no_prepare_cached_static_guard_zstd_features_and_large_bindings`、`trns_018_control_store_large_bindings_regression`、`workspace_dependency_rules` 与 `cargo deny check` 通过：零 `prepare_cached`、静态 `zstd` 及 70 KB 连续 36 轮写入全绿 |
+| DAEM-019 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `daem_019_headless_host_idle_maintenance_skips_active_runs_idle_and_cancels_on_shutdown` 通过：真实 `HeadlessHost` + mock ACP 活跃跳过、卸载归零后自动回收与停机锁释放/PID 归零 |
+| DAEM-020 | 独立 `tester` | `930d28c396779632f0e94cd5063462432fd064a4` | pass | `daem_020_blob_endpoint_allows_cm_range_and_isolates_internal_tz` 通过：直调共享读取器与 TLS 1.3 `/api/access/v1/blobs/*` 验证 `cm-*` `200`/`206`/`416`、`tz-*` `404` 隔离及 `..%2F` `400` |
 
-- 未执行项与已知限制：当前处于规划与编码前门禁阶段，尚未进入编码实施。
-- 问题关闭依据：none
+- 未执行项与已知限制：`PV1`–`PV4` 及 10 条核心验收用例均已实际执行并通过（无 `not-run` 必需项）；本次实测运行于 Windows 10/11（`x86_64-pc-windows-msvc`）单平台，macOS/Linux 编译与运行期验证由三平台 CI 覆盖（依赖方向门禁 `workspace_dependency_rules` 与静态 `zstd` 特性已于本地核实）；既有无关 `#[ignore]` 用例（真实外部探针、物理 TPM 与 Release 基线）按仓规保持跳过。
+- 问题关闭依据：`PRE-F1`、`PRE-F2`、`PRE-F3` 与 `R2-PRE-F1` 均于编码前门禁闭环；集成交付门禁独立 `tester` 与 R1 `reviewer` 均无新增缺陷。
