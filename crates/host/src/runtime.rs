@@ -87,8 +87,10 @@ pub struct HeadlessHostConfig {
     pub harness_request_timeout: Duration,
     /// 下行 ACP 回合流式空闲看门狗超时（无有效归属流式进展且无在途审批挂起时触发，默认 300 秒）。
     pub harness_turn_idle_timeout: Duration,
-    /// 是否在存在合法在途待决权限审批期间暂停回合看门狗计时（默认 `true`）。
-    pub harness_suspend_timeout_during_approval: bool,
+    /// 在途待决权限审批有限超时（`None` 表示审批期间挂起看门狗并在归零后重起算，默认 `None`）。
+    pub harness_approval_timeout: Option<Duration>,
+    /// 本地软取消后等待子进程收敛的后台异步强杀宽限期（默认 10 秒）。
+    pub harness_soft_cancel_grace_timeout: Duration,
     /// 是否监听本机 Owner IPC 端点（测试可关闭或开启）。
     pub bind_local_ipc: bool,
     /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
@@ -135,7 +137,8 @@ impl HeadlessHostConfig {
             harness_registry: HarnessRegistryConfig::from_env(),
             harness_request_timeout: Duration::from_secs(30),
             harness_turn_idle_timeout: Duration::from_secs(300),
-            harness_suspend_timeout_during_approval: true,
+            harness_approval_timeout: None,
+            harness_soft_cancel_grace_timeout: Duration::from_secs(10),
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
             idle_maintenance_interval: Duration::from_secs(300),
@@ -284,8 +287,10 @@ impl HeadlessHost {
             config.harness_registry,
             config.harness_request_timeout,
             config.harness_turn_idle_timeout,
-            config.harness_suspend_timeout_during_approval,
+            config.harness_approval_timeout,
+            config.harness_soft_cancel_grace_timeout,
             &config.paths.blobs_dir,
+            persist.transcript_store.clone(),
         );
 
         let (assembled, remote_gateway) = assemble_host_control_plane(
@@ -587,8 +592,9 @@ impl HeadlessHost {
             .await;
         }
 
-        // Step 3: 收敛全部 SessionActor 并调用各自 HarnessSessionHandle::shutdown() 回收整树进程。
+        // Step 3: 收敛全部 SessionActor 并调用各自 HarnessSessionHandle::shutdown() 回收整树进程，同时排空多驱动后端缓存。
         self.app.shutdown_sessions().await;
+        self.harness_adapter.shutdown().await;
 
         // Step 4: 排空 SnapshotWriteAdapter FIFO 队列，并关闭 TranscriptStore 专用写线程。
         let sink = Arc::clone(&self.snapshot_write_adapter);
@@ -1087,8 +1093,10 @@ fn build_harness_and_env(
     harness_registry: HarnessRegistryConfig,
     request_timeout: Duration,
     turn_idle_timeout: Duration,
-    suspend_timeout_during_approval: bool,
+    approval_timeout: Option<Duration>,
+    soft_cancel_grace_timeout: Duration,
     blobs_dir: &Path,
+    transcript_store: Option<Arc<TranscriptStore>>,
 ) -> (Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>) {
     let login_env_provider = login_env_override.unwrap_or_else(|| {
         Arc::new(LoginEnvProvider::managed(
@@ -1097,17 +1105,20 @@ fn build_harness_and_env(
             Duration::from_secs(3),
         ))
     });
-    let harness_adapter = Arc::new(
-        HostHarnessAdapter::with_env_provider_and_timeout(
-            Arc::clone(process_registry),
-            harness_registry,
-            Arc::clone(&login_env_provider),
-            request_timeout,
-        )
-        .with_turn_idle_timeout(turn_idle_timeout)
-        .with_suspend_timeout_during_approval(suspend_timeout_during_approval)
-        .with_blobs_dir(blobs_dir.to_path_buf()),
-    );
+    let mut adapter = HostHarnessAdapter::with_env_provider_and_timeout(
+        Arc::clone(process_registry),
+        harness_registry,
+        Arc::clone(&login_env_provider),
+        request_timeout,
+    )
+    .with_turn_idle_timeout(turn_idle_timeout)
+    .with_approval_timeout(approval_timeout)
+    .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
+    .with_blobs_dir(blobs_dir.to_path_buf());
+    if let Some(store) = transcript_store {
+        adapter = adapter.with_transcript_store(store);
+    }
+    let harness_adapter = Arc::new(adapter);
     (login_env_provider, harness_adapter)
 }
 
@@ -1800,7 +1811,7 @@ mod tests {
             cfg_default.harness_turn_idle_timeout,
             std::time::Duration::from_secs(300)
         );
-        assert!(cfg_default.harness_suspend_timeout_during_approval);
+        assert!(cfg_default.harness_approval_timeout.is_none());
 
         // 校验 cleanup_failed_start 能完整取消后台令牌、置位退出标志并释放目录锁。
         let paths2 = HostPaths::from_data_dir(root.join("data2"), root.join("logs2"))
