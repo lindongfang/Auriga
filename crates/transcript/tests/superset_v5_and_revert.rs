@@ -1,0 +1,544 @@
+//! WP1B 集成测试：`TRNS-022`（v5 Schema 迁移、高版本拒启与 CAS `df-` Diff Blob 统计）
+//! 与 `TRNS-023`（单事务前缀裁剪回退、共享 `df-` / 会话附件保留与写盘失败上抛）。
+
+#![allow(missing_docs)]
+
+use std::fs;
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+
+use auriga_contract::{
+    DeltaMergeMode, FileDiffChangeKind, FileDiffEntry, FileDiffPayload, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind, TokenUsageBreakdownWire,
+    TurnUsagePayload,
+};
+use auriga_transcript::{
+    CURRENT_TRANSCRIPT_SCHEMA_VERSION, TranscriptDeltaEntry, TranscriptError, TranscriptStore,
+    TranscriptStoreConfig, TurnPageDirection, blob_file_path, is_reserved_internal_blob_id,
+};
+use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest, Sha256};
+
+fn unique_temp_dir(prefix: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+}
+
+fn sha256_file(path: &Path) -> String {
+    let bytes = fs::read(path).unwrap_or_default();
+    format!("{:x}", Sha256::digest(&bytes))
+}
+
+fn sha256_prefix32(bytes: &[u8]) -> String {
+    let hex = format!("{:x}", Sha256::digest(bytes));
+    hex[..32].to_owned()
+}
+
+fn seed_v4_db(db_path: &Path, gen_tok: &str) {
+    let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
+    let legacy_delta = serde_json::json!({
+        "itemKey": "t0:msg",
+        "kind": "assistant_message",
+        "turnIndex": 0,
+        "isComplete": true,
+        "textDelta": "legacy-v4-hello"
+    });
+    conn.execute_batch(&format!(
+        "PRAGMA auto_vacuum = INCREMENTAL;
+         CREATE TABLE transcript_sessions (
+           root_session_id TEXT PRIMARY KEY,
+           generation TEXT NOT NULL,
+           last_event_seq INTEGER NOT NULL,
+           has_write_gap INTEGER NOT NULL DEFAULT 0,
+           updated_at_ms INTEGER NOT NULL
+         );
+         CREATE TABLE transcript_events (
+           root_session_id TEXT NOT NULL,
+           generation TEXT NOT NULL,
+           anchor_seq INTEGER NOT NULL,
+           event_seq INTEGER NOT NULL,
+           turn_index INTEGER NOT NULL,
+           item_kind TEXT NOT NULL,
+           merge_mode TEXT NOT NULL,
+           is_complete INTEGER NOT NULL DEFAULT 0,
+           payload_json TEXT NOT NULL,
+           approval_card_json TEXT,
+           subagent_session_id TEXT NOT NULL DEFAULT '',
+           delegation_json TEXT,
+           payload_blob_id TEXT,
+           payload_raw_bytes INTEGER NOT NULL DEFAULT 0,
+           truncated_bytes INTEGER NOT NULL DEFAULT 0,
+           extracted_blobs_json TEXT,
+           compacted_at_ms INTEGER,
+           PRIMARY KEY (root_session_id, generation, anchor_seq)
+         );
+         CREATE TABLE session_subagents (
+           root_session_id TEXT NOT NULL,
+           generation TEXT NOT NULL,
+           delegation_id TEXT NOT NULL,
+           subagent_session_id TEXT NOT NULL,
+           parent_session_id TEXT NOT NULL,
+           parent_anchor_seq INTEGER NOT NULL,
+           parent_turn_index INTEGER NOT NULL,
+           parent_tool_call_id TEXT,
+           title TEXT NOT NULL,
+           status TEXT NOT NULL,
+           updated_at_ms INTEGER NOT NULL,
+           PRIMARY KEY (root_session_id, generation, delegation_id)
+         );
+         CREATE TABLE active_dirty_sessions (
+           root_session_id TEXT PRIMARY KEY,
+           marked_at_ms INTEGER NOT NULL
+         );
+         CREATE TABLE blobs (
+           blob_id TEXT PRIMARY KEY,
+           root_session_id TEXT,
+           media_type TEXT NOT NULL,
+           byte_len INTEGER NOT NULL,
+           sha256_hex TEXT NOT NULL,
+           is_ephemeral INTEGER NOT NULL DEFAULT 0,
+           expires_at_ms INTEGER,
+           created_at_ms INTEGER NOT NULL,
+           owner_client_id TEXT,
+           compression TEXT NOT NULL DEFAULT 'none',
+           raw_byte_len INTEGER NOT NULL DEFAULT 0,
+           storage_kind TEXT NOT NULL DEFAULT 'attachment'
+         );
+         CREATE TABLE session_blob_refs (
+           root_session_id TEXT NOT NULL,
+           blob_id TEXT NOT NULL,
+           created_at_ms INTEGER NOT NULL,
+           PRIMARY KEY (root_session_id, blob_id)
+         );
+         INSERT INTO transcript_sessions VALUES ('s-v4', '{gen_tok}', 1, 0, 100);
+         INSERT INTO transcript_events (
+           root_session_id, generation, anchor_seq, event_seq, turn_index,
+           item_kind, merge_mode, is_complete, payload_json
+         ) VALUES ('s-v4', '{gen_tok}', 1, 1, 0, 'assistant_message', 'replace', 1, '{}');
+         PRAGMA user_version = 4;",
+        legacy_delta.to_string().replace('\'', "''")
+    ))
+    .unwrap_or_else(|e| panic!("seed_v4_db 失败：{e}"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
+    let root = unique_temp_dir("trns022");
+    fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+
+    // 1. 验证 df- 前缀保留拦截 & v4 -> v5 单事务升级
+    assert!(is_reserved_internal_blob_id(
+        "df-0123456789abcdef0123456789abcdef"
+    ));
+    let v4_db = root.join("v4.db");
+    let v4_blobs = root.join("v4_blobs");
+    let gen_v4 = TimelineGeneration::new(0x2201, 1);
+    seed_v4_db(&v4_db, &gen_v4.encode_token());
+
+    let store = TranscriptStore::open(&v4_db, &v4_blobs, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("v4 -> v5 迁移失败：{e}"));
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 5);
+    assert!(matches!(
+        store.stage_ephemeral_blob(
+            "df-0123456789abcdef0123456789abcdef",
+            "cli-1",
+            "text/plain",
+            b"bad",
+            i64::MAX,
+        ),
+        Err(TranscriptError::InvalidBlobId)
+    ));
+
+    // 2. FileDiff 与 TurnUsage 写入、df- 跨会话共享 CAS 去重及 blobs_offloaded_text_bytes 统计
+    let diff_raw = b"@@ -1,3 +1,4 @@\n+added-superset-line\n";
+    let df_id = format!("df-{}", sha256_prefix32(diff_raw));
+    let meta1 = store
+        .put_session_readonly_blob(&df_id, "s-v4", "text/plain; charset=utf-8", diff_raw)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let meta2 = store
+        .put_session_readonly_blob(&df_id, "s-other", "text/plain; charset=utf-8", diff_raw)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(meta1.root_session_id, None);
+    assert_eq!(meta1, meta2);
+    assert!(!meta1.is_ephemeral);
+
+    let stamp_diff = TimelineEventStamp::try_new_anchor(
+        gen_v4,
+        NonZeroU64::new(2).unwrap_or_else(|| unreachable!()),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let stamp_usage = TimelineEventStamp::try_new_anchor(
+        gen_v4,
+        NonZeroU64::new(3).unwrap_or_else(|| unreachable!()),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let diff_payload = FileDiffPayload {
+        item_id: "item-1".to_owned(),
+        files: vec![FileDiffEntry {
+            path: "src/main.rs".to_owned(),
+            kind: FileDiffChangeKind::Update,
+            move_path: None,
+            byte_len: u64::try_from(diff_raw.len()).unwrap_or(0),
+            preview: "@@ -1,3 +1,4 @@".to_owned(),
+            truncated: true,
+            diff_blob_id: Some(df_id.clone()),
+        }],
+        total_raw_bytes: u64::try_from(diff_raw.len()).unwrap_or(0),
+    };
+    let usage_payload = TurnUsagePayload {
+        last: TokenUsageBreakdownWire {
+            input_tokens: 100,
+            cached_input_tokens: 40,
+            cache_write_input_tokens: 10,
+            output_tokens: 50,
+            reasoning_output_tokens: 12,
+            total_tokens: 212,
+        },
+        total: TokenUsageBreakdownWire {
+            input_tokens: 300,
+            cached_input_tokens: 100,
+            cache_write_input_tokens: 20,
+            output_tokens: 140,
+            reasoning_output_tokens: 30,
+            total_tokens: 590,
+        },
+        model_context_window: Some(258_400),
+    };
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-v4".to_owned(),
+        stamp: stamp_diff,
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            item_key: "t1:diff:item-1".to_owned(),
+            kind: TimelineItemKind::FileDiff,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: Some(diff_payload.clone()),
+            turn_usage: None,
+        },
+    });
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-v4".to_owned(),
+        stamp: stamp_usage,
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            item_key: "t1:usage".to_owned(),
+            kind: TimelineItemKind::TurnUsage,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: Some(usage_payload),
+        },
+    });
+    store
+        .record_turn_anchor("s-v4", gen_v4, 1, "native-turn-1")
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .flush_pending_keep_dirty("s-v4")
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let page = store
+        .query_turns_page(
+            "s-v4",
+            gen_v4,
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            10,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(page.items.len(), 3);
+    assert_eq!(page.items[1].file_diff, Some(diff_payload));
+    assert_eq!(page.items[2].turn_usage, Some(usage_payload));
+    assert_eq!(
+        store
+            .list_turn_anchors("s-v4", gen_v4)
+            .unwrap_or_else(|e| panic!("{e}")),
+        vec![(1, "native-turn-1".to_owned())]
+    );
+
+    let stats = store
+        .storage_stats(&[], None, 1024)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        stats.blobs_offloaded_text_bytes,
+        u64::try_from(diff_raw.len()).unwrap_or(0)
+    );
+    assert_eq!(stats.blobs_ephemeral_bytes, 0);
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    // 3. v6 高版本纯只读零字节拒启
+    let v6_dir = root.join("v6_dir");
+    fs::create_dir_all(&v6_dir).unwrap_or_else(|e| panic!("{e}"));
+    let v6_db = v6_dir.join("transcript.db");
+    {
+        let c = Connection::open(&v6_db).unwrap_or_else(|e| panic!("{e}"));
+        c.execute_batch(
+            "CREATE TABLE future_tbl (id INTEGER PRIMARY KEY); PRAGMA user_version = 6;",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let sha_before = sha256_file(&v6_db);
+    assert!(matches!(
+        TranscriptStore::open(
+            &v6_db,
+            v6_dir.join("blobs"),
+            TranscriptStoreConfig::default()
+        ),
+        Err(TranscriptError::IncompatibleNewerSchema {
+            found: 6,
+            supported: 5
+        })
+    ));
+    assert_eq!(sha_before, sha256_file(&v6_db));
+
+    // 只读核验 v4 迁移库 version 已为 5 且含 session_turn_anchors 表
+    let ro = Connection::open_with_flags(&v4_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ver: u32 = ro
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(ver, 5);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error() {
+    let root = unique_temp_dir("trns023");
+    fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+    let db_path = root.join("transcript.db");
+    let blobs_dir = root.join("blobs");
+
+    let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let g1 = TimelineGeneration::new(0x2301, 1);
+    let g2 = TimelineGeneration::new(0x2301, 2);
+
+    // 准备一个用户上行附件 + 轮次 0 独占 Diff Blob + 轮次 1 共享/独占 Diff Blob
+    store
+        .stage_ephemeral_blob(
+            "att0000000000000001",
+            "cli-1",
+            "text/plain",
+            b"upload-file",
+            i64::MAX,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .claim_for_session(&["att0000000000000001".to_owned()], "s-main", "cli-1", 1000)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let t0_diff = b"t0-keep-diff-content";
+    let t0_df = format!("df-{}", sha256_prefix32(t0_diff));
+    store
+        .put_session_readonly_blob(&t0_df, "s-main", "text/plain; charset=utf-8", t0_diff)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let t1_excl_diff = b"t1-exclusive-pruned-diff";
+    let t1_excl_df = format!("df-{}", sha256_prefix32(t1_excl_diff));
+    store
+        .put_session_readonly_blob(
+            &t1_excl_df,
+            "s-main",
+            "text/plain; charset=utf-8",
+            t1_excl_diff,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let t1_shared_diff = b"t1-shared-across-sessions-diff";
+    let t1_shared_df = format!("df-{}", sha256_prefix32(t1_shared_diff));
+    store
+        .put_session_readonly_blob(
+            &t1_shared_df,
+            "s-main",
+            "text/plain; charset=utf-8",
+            t1_shared_diff,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .put_session_readonly_blob(
+            &t1_shared_df,
+            "s-other",
+            "text/plain; charset=utf-8",
+            t1_shared_diff,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    store
+        .mark_session_active("s-main")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-main".to_owned(),
+        stamp: TimelineEventStamp::try_new_anchor(
+            g1,
+            NonZeroU64::new(1).unwrap_or_else(|| unreachable!()),
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            item_key: "t0:diff".to_owned(),
+            kind: TimelineItemKind::FileDiff,
+            turn_index: 0,
+            is_complete: true,
+            text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: Some(FileDiffPayload {
+                item_id: "turn-diff".to_owned(),
+                files: vec![FileDiffEntry {
+                    path: "a.rs".to_owned(),
+                    kind: FileDiffChangeKind::Update,
+                    move_path: None,
+                    byte_len: u64::try_from(t0_diff.len()).unwrap_or(0),
+                    preview: "t0".to_owned(),
+                    truncated: true,
+                    diff_blob_id: Some(t0_df.clone()),
+                }],
+                total_raw_bytes: u64::try_from(t0_diff.len()).unwrap_or(0),
+            }),
+            turn_usage: None,
+        },
+    });
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-main".to_owned(),
+        stamp: TimelineEventStamp::try_new_anchor(
+            g1,
+            NonZeroU64::new(2).unwrap_or_else(|| unreachable!()),
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            item_key: "t1:diff".to_owned(),
+            kind: TimelineItemKind::FileDiff,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: Some(FileDiffPayload {
+                item_id: "turn-diff".to_owned(),
+                files: vec![
+                    FileDiffEntry {
+                        path: "b.rs".to_owned(),
+                        kind: FileDiffChangeKind::Add,
+                        move_path: None,
+                        byte_len: u64::try_from(t1_excl_diff.len()).unwrap_or(0),
+                        preview: "b".to_owned(),
+                        truncated: true,
+                        diff_blob_id: Some(t1_excl_df.clone()),
+                    },
+                    FileDiffEntry {
+                        path: "c.rs".to_owned(),
+                        kind: FileDiffChangeKind::Update,
+                        move_path: None,
+                        byte_len: u64::try_from(t1_shared_diff.len()).unwrap_or(0),
+                        preview: "c".to_owned(),
+                        truncated: true,
+                        diff_blob_id: Some(t1_shared_df.clone()),
+                    },
+                ],
+                total_raw_bytes: 60,
+            }),
+            turn_usage: None,
+        },
+    });
+    store
+        .record_turn_anchor("s-main", g1, 0, "nat-0")
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .record_turn_anchor("s-main", g1, 1, "nat-1")
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .flush_pending_keep_dirty("s-main")
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    // 校验 flush_pending_keep_dirty 在模拟写失败时真实上抛错误且记录 gap_sessions
+    store.inject_fail_next_write_for_test();
+    let _ = store.append_delta(TranscriptDeltaEntry {
+        root_session_id: "s-main".to_owned(),
+        stamp: TimelineEventStamp::try_new_anchor(
+            g1,
+            NonZeroU64::new(3).unwrap_or_else(|| unreachable!()),
+        )
+        .unwrap_or_else(|e| panic!("{e}")),
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            item_key: "t1:msg-fail".to_owned(),
+            kind: TimelineItemKind::AssistantMessage,
+            turn_index: 1,
+            is_complete: false,
+            text_delta: Some("will-fail".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+        },
+    });
+    assert!(store.flush_pending_keep_dirty("s-main").is_err());
+    assert!(
+        store
+            .recovery_snapshot("s-main")
+            .unwrap_or_else(|e| panic!("{e}"))
+            .watermark
+            .is_some_and(|w| w.has_write_gap)
+    );
+
+    // 执行 revert_session_turns 回退到 before_turn_index = 1（仅保留 turn 0）
+    let report = store
+        .revert_session_turns("s-main", g2, 1)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(report.last_event_seq, 1);
+    assert_eq!(report.preserved_anchors, vec![(0, "nat-0".to_owned())]);
+
+    // 校验内存 gap_sessions 与 active_dirty_sessions 已清理，代际推进为 g2
+    let snap = store
+        .recovery_snapshot("s-main")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!snap.is_dirty);
+    let wm = snap.watermark.unwrap_or_else(|| panic!("应存在水位"));
+    assert_eq!(wm.generation, g2);
+    assert!(!wm.has_write_gap);
+    assert_eq!(wm.last_event_seq, 1);
+
+    // 独占被裁剪 df- 应已物理删除，共享 df-、轮次 0 df- 与上行附件均必须保留！
+    assert!(
+        !blob_file_path(&blobs_dir, &t1_excl_df)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .exists()
+    );
+    assert!(
+        blob_file_path(&blobs_dir, &t1_shared_df)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .exists()
+    );
+    assert!(
+        blob_file_path(&blobs_dir, &t0_df)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .exists()
+    );
+    assert!(
+        blob_file_path(&blobs_dir, "att0000000000000001")
+            .unwrap_or_else(|e| panic!("{e}"))
+            .exists()
+    );
+    assert!(
+        store
+            .is_claimed_session_attachment("s-main", "att0000000000000001")
+            .unwrap_or(false)
+    );
+
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+}

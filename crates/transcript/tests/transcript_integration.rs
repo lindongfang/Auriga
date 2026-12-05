@@ -62,6 +62,8 @@ fn make_entry(
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
         },
     }
 }
@@ -1014,6 +1016,8 @@ fn legacy_v1_schema_backfills_missing_columns_and_persists_approval_card() {
             subagent_session_id: None,
             delegation: None,
             approval_card: Some(card.clone()),
+            file_diff: None,
+            turn_usage: None,
         },
     });
     store
@@ -1098,6 +1102,8 @@ fn trns_008_v2_schema_migration_and_downgrade_protection() {
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
         })
         .unwrap_or_default();
         c.execute(
@@ -1534,6 +1540,8 @@ fn make_scoped_entry(
             subagent_session_id: subagent_id.map(str::to_owned),
             delegation,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
         },
     }
 }

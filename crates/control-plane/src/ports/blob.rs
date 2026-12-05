@@ -90,6 +90,19 @@ pub trait BlobLeasePort: Send + Sync {
     ///
     /// 底层存储不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
     fn purge_expired(&self, now_ms: i64) -> Result<usize, ContractErrorCategory>;
+
+    /// 将控制面生成的受管只读 Diff Blob（`df-*` 共享 CAS + `session_blob_refs` 绑定）原子持久化。
+    ///
+    /// # Errors
+    ///
+    /// 标识不合法、临时租约碰撞返回 [`ContractErrorCategory::InvalidRequest`]，存储不可用返回 [`ContractErrorCategory::InternalUnavailable`]。
+    fn put_session_readonly_blob(
+        &self,
+        blob_id: &str,
+        root_session_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<StagedBlobInfo, ContractErrorCategory>;
 }
 
 /// 严格校验 `blob_id`（仅允许 `16..=64` 位 ASCII 小写字母、数字与连字符 `-`）。
@@ -151,6 +164,16 @@ impl BlobLeasePort for NoopBlobLeasePort {
 
     fn purge_expired(&self, _now_ms: i64) -> Result<usize, ContractErrorCategory> {
         Ok(0)
+    }
+
+    fn put_session_readonly_blob(
+        &self,
+        _blob_id: &str,
+        _root_session_id: &str,
+        _media_type: &str,
+        _bytes: &[u8],
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        Err(ContractErrorCategory::InternalUnavailable)
     }
 }
 
@@ -333,5 +356,51 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
             !(info.is_ephemeral && info.expires_at_ms.is_some_and(|exp| exp <= now_ms))
         });
         Ok(before.saturating_sub(guard.len()))
+    }
+
+    fn put_session_readonly_blob(
+        &self,
+        blob_id: &str,
+        root_session_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        if !is_valid_blob_id(blob_id)
+            || !blob_id.starts_with("df-")
+            || root_session_id.trim().is_empty()
+            || media_type.trim().is_empty()
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        let sha256_hex = format!("{:x}", hasher.finalize());
+        let byte_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+
+        let mut guard = self
+            .entries
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if let Some(existing) = guard.get(blob_id) {
+            if existing.is_ephemeral
+                || existing.sha256_hex != sha256_hex
+                || existing.byte_len != byte_len
+            {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            return Ok(existing.clone());
+        }
+        let info = StagedBlobInfo {
+            blob_id: blob_id.to_owned(),
+            owner_client_id: String::new(),
+            media_type: media_type.to_owned(),
+            byte_len,
+            sha256_hex,
+            is_ephemeral: false,
+            expires_at_ms: None,
+            root_session_id: None,
+        };
+        guard.insert(blob_id.to_owned(), info.clone());
+        Ok(info)
     }
 }

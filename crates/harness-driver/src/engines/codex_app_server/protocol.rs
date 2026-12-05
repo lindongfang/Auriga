@@ -15,7 +15,7 @@ use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{DriverError, DriverErrorHint};
+use crate::error::{ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, DriverError, DriverErrorHint};
 use crate::transport::framing::MAX_FRAME_BYTES;
 use crate::transport::router::{RpcCorrelationId, WireDialect, WireEnvelopeCodec};
 
@@ -490,6 +490,266 @@ impl_codex_extensible_struct! {
         }
         optional {}
     }
+}
+
+impl_codex_extensible_struct! {
+    /// `turn/steer` 活跃回合实时插话纠偏请求参数。
+    #[derive(Debug)]
+    pub struct TurnSteerParams {
+        required {
+            thread_id: String = "threadId";
+            expected_turn_id: String = "expectedTurnId";
+            input: Vec<Box<RawValue>> = "input";
+        }
+        optional {
+            client_user_message_id: Option<String> = "clientUserMessageId";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `turn/steer` 成功响应。
+    #[derive(Debug)]
+    pub struct TurnSteerResult {
+        required {
+            turn_id: String = "turnId";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/fork` 原生线程分支派生请求参数。
+    #[derive(Debug)]
+    pub struct ThreadForkParams {
+        required {
+            thread_id: String = "threadId";
+        }
+        optional {
+            cwd: Option<String> = "cwd";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/fork` 成功响应。
+    #[derive(Debug)]
+    pub struct ThreadForkResult {
+        required {
+            thread: CodexThread = "thread";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/revert` 历史回退请求参数（严格不修改本地工作区文件）。
+    #[derive(Debug)]
+    pub struct ThreadRevertParams {
+        required {
+            thread_id: String = "threadId";
+            before_turn_id: String = "beforeTurnId";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/revert` 成功响应。
+    #[derive(Debug)]
+    pub struct ThreadRevertResult {
+        required {
+            thread: CodexThread = "thread";
+        }
+        optional {
+            turns_backwards_cursor: Option<String> = "turnsBackwardsCursor";
+            items_backwards_cursor: Option<String> = "itemsBackwardsCursor";
+        }
+    }
+}
+
+/// `review/start` 代码审查目标定义（自定义 `Debug` 隐匿 `Custom.instructions`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CodexReviewTarget {
+    /// 审查工作区未提交更改。
+    UncommittedChanges,
+    /// 审查当前分支相对基准分支的改动。
+    BaseBranch {
+        /// 基准分支名称。
+        branch: String,
+    },
+    /// 审查指定提交引入的改动。
+    Commit {
+        /// 提交哈希。
+        sha: String,
+        /// 可选展示标题。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// 自定义审查提示指令。
+    Custom {
+        /// 自定义提示指令。
+        instructions: String,
+    },
+}
+
+impl fmt::Debug for CodexReviewTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UncommittedChanges => write!(f, "UncommittedChanges"),
+            Self::BaseBranch { branch } => f
+                .debug_struct("BaseBranch")
+                .field("branch", branch)
+                .finish(),
+            Self::Commit { sha, title } => f
+                .debug_struct("Commit")
+                .field("sha", sha)
+                .field("title", title)
+                .finish(),
+            Self::Custom { .. } => f
+                .debug_struct("Custom")
+                .field("instructions", &"[REDACTED]")
+                .finish(),
+        }
+    }
+}
+
+impl CodexJsonFieldEq for CodexReviewTarget {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `review/start` 启动原生内联审查回合请求参数。
+    #[derive(Debug)]
+    pub struct ReviewStartParams {
+        required {
+            thread_id: String = "threadId";
+            target: CodexReviewTarget = "target";
+        }
+        optional {
+            delivery: Option<String> = "delivery";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `review/start` 成功响应。
+    #[derive(Debug)]
+    pub struct ReviewStartResult {
+        required {
+            review_thread_id: String = "reviewThreadId";
+            turn: CodexTurn = "turn";
+        }
+        optional {}
+    }
+}
+
+/// `item/fileChange/patchUpdated` 中的单文件变更类型（带 `Unknown` 前向兼容兜底）。
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CodexPatchChangeKind {
+    /// 新增文件。
+    Add,
+    /// 删除文件。
+    Delete,
+    /// 修改文件（可能伴随重命名/搬移 `move_path`，Codex Schema 固定使用 `snake_case`）。
+    Update {
+        /// 可选目标路径。
+        #[serde(default)]
+        move_path: Option<String>,
+    },
+    /// 未知变体兜底。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl fmt::Debug for CodexPatchChangeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Add => write!(f, "Add"),
+            Self::Delete => write!(f, "Delete"),
+            Self::Update { move_path } => f
+                .debug_struct("Update")
+                .field("move_path", &move_path.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::Unknown => write!(f, "Unknown"),
+        }
+    }
+}
+
+/// `item/fileChange/patchUpdated` 单文件补丁更新条目（自定义 `Debug` 隐匿路径与 Diff 原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexFilePatchChange {
+    /// 文件路径。
+    pub path: String,
+    /// 变更类型与可选搬移目标。
+    pub kind: CodexPatchChangeKind,
+    /// 完整补丁 Diff 正文。
+    pub diff: String,
+}
+
+impl fmt::Debug for CodexFilePatchChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexFilePatchChange")
+            .field("path", &"[REDACTED]")
+            .field("kind", &self.kind)
+            .field("diff_bytes", &self.diff.len())
+            .finish()
+    }
+}
+
+fn de_i64_clamped_u64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let raw = i64::deserialize(deserializer)?;
+    Ok(u64::try_from(raw.max(0)).unwrap_or(0))
+}
+
+fn de_opt_i64_clamped_u64<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    let raw = Option::<i64>::deserialize(deserializer)?;
+    Ok(raw.map(|v| u64::try_from(v.max(0)).unwrap_or(0)))
+}
+
+/// Codex Token 用量分项明细（带负值安全钳位与可选 `cacheWriteInputTokens` 兼容）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexTokenUsageBreakdown {
+    /// 总输入 Token 数。
+    #[serde(deserialize_with = "de_i64_clamped_u64")]
+    pub input_tokens: u64,
+    /// Prompt Cache 命中 Token 数。
+    #[serde(deserialize_with = "de_i64_clamped_u64")]
+    pub cached_input_tokens: u64,
+    /// Prompt Cache 写入 Token 数（Codex 线上通知允许省略，默认 `0`）。
+    #[serde(default, deserialize_with = "de_i64_clamped_u64")]
+    pub cache_write_input_tokens: u64,
+    /// 输出 Token 数。
+    #[serde(deserialize_with = "de_i64_clamped_u64")]
+    pub output_tokens: u64,
+    /// 推理输出 Token 数。
+    #[serde(deserialize_with = "de_i64_clamped_u64")]
+    pub reasoning_output_tokens: u64,
+    /// 合计总 Token 数。
+    #[serde(deserialize_with = "de_i64_clamped_u64")]
+    pub total_tokens: u64,
+}
+
+/// Codex `thread/tokenUsage/updated` 载荷。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexThreadTokenUsage {
+    /// 本轮最新增量用量。
+    pub last: CodexTokenUsageBreakdown,
+    /// 当前原生线程累计用量。
+    pub total: CodexTokenUsageBreakdown,
+    /// 模型上下文窗口容量（可选）。
+    #[serde(default, deserialize_with = "de_opt_i64_clamped_u64")]
+    pub model_context_window: Option<u64>,
 }
 
 impl_codex_extensible_struct! {
@@ -1468,12 +1728,25 @@ pub enum CodexServerNotification {
         /// 增量文本。
         delta: String,
     },
+    /// 文件补丁结构化更新（`item/fileChange/patchUpdated`）。
+    FileChangePatchUpdated {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回合 ID。
+        turn_id: String,
+        /// 条目 ID。
+        item_id: String,
+        /// 文件变更列表。
+        changes: Vec<CodexFilePatchChange>,
+    },
     /// 回合聚合 Diff 更新（`turn/diff/updated`）。
     TurnDiffUpdated {
         /// 归属线程 ID。
         thread_id: String,
         /// 回合 ID。
         turn_id: String,
+        /// 完整聚合 Unified Diff 字符串。
+        diff: String,
     },
     /// 回合计划更新（`turn/plan/updated`）。
     TurnPlanUpdated {
@@ -1488,6 +1761,15 @@ pub enum CodexServerNotification {
         thread_id: String,
         /// 回合 ID。
         turn_id: String,
+        /// 结构化 Token 与缓存命中明细。
+        token_usage: CodexThreadTokenUsage,
+    },
+    /// 原生线程历史已回退通知（`thread/reverted`）。
+    ThreadReverted {
+        /// 归属线程 ID。
+        thread_id: String,
+        /// 回退后的可选线程元数据快照。
+        thread: Option<CodexThread>,
     },
     /// 服务端已撤回/关闭一笔反向请求（`serverRequest/resolved`）。
     ServerRequestResolved {
@@ -1549,6 +1831,41 @@ struct ThreadTurnOnlyWire {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct TurnDiffUpdatedWire {
+    thread_id: String,
+    turn_id: String,
+    #[serde(default)]
+    diff: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileChangePatchUpdatedWire {
+    thread_id: String,
+    turn_id: String,
+    item_id: String,
+    #[serde(default)]
+    changes: Vec<CodexFilePatchChange>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadTokenUsageUpdatedWire {
+    thread_id: String,
+    turn_id: String,
+    token_usage: CodexThreadTokenUsage,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadRevertedWire {
+    thread_id: String,
+    #[serde(default)]
+    thread: Option<CodexThread>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ServerRequestResolvedWire {
     thread_id: String,
     request_id: CodexRequestId,
@@ -1586,9 +1903,11 @@ impl CodexServerNotification {
             | Self::ReasoningSummaryTextDelta { thread_id, .. }
             | Self::CommandExecutionOutputDelta { thread_id, .. }
             | Self::FileChangeOutputDelta { thread_id, .. }
+            | Self::FileChangePatchUpdated { thread_id, .. }
             | Self::TurnDiffUpdated { thread_id, .. }
             | Self::TurnPlanUpdated { thread_id, .. }
             | Self::ThreadTokenUsageUpdated { thread_id, .. }
+            | Self::ThreadReverted { thread_id, .. }
             | Self::ServerRequestResolved { thread_id, .. }
             | Self::Error { thread_id, .. } => Some(thread_id.as_str()),
             Self::Unknown { thread_id, .. } => thread_id.as_deref(),
@@ -1700,12 +2019,23 @@ impl CodexServerNotification {
                     delta: w.delta,
                 })
             }
+            "item/fileChange/patchUpdated" => {
+                let w: FileChangePatchUpdatedWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::FileChangePatchUpdated {
+                    thread_id: w.thread_id,
+                    turn_id: w.turn_id,
+                    item_id: w.item_id,
+                    changes: w.changes,
+                })
+            }
             "turn/diff/updated" => {
-                let w: ThreadTurnOnlyWire =
+                let w: TurnDiffUpdatedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::TurnDiffUpdated {
                     thread_id: w.thread_id,
                     turn_id: w.turn_id,
+                    diff: w.diff,
                 })
             }
             "turn/plan/updated" => {
@@ -1717,11 +2047,20 @@ impl CodexServerNotification {
                 })
             }
             "thread/tokenUsage/updated" => {
-                let w: ThreadTurnOnlyWire =
+                let w: ThreadTokenUsageUpdatedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ThreadTokenUsageUpdated {
                     thread_id: w.thread_id,
                     turn_id: w.turn_id,
+                    token_usage: w.token_usage,
+                })
+            }
+            "thread/reverted" => {
+                let w: ThreadRevertedWire =
+                    serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
+                Ok(Self::ThreadReverted {
+                    thread_id: w.thread_id,
+                    thread: w.thread,
                 })
             }
             "serverRequest/resolved" => {
@@ -1951,6 +2290,18 @@ pub(crate) struct ApprovalDecisionResponseBody {
     pub decision: &'static str,
 }
 
+fn value_has_active_turn_not_steerable(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => s.contains("activeTurnNotSteerable"),
+        serde_json::Value::Array(arr) => arr.iter().any(value_has_active_turn_not_steerable),
+        serde_json::Value::Object(map) => {
+            map.contains_key("activeTurnNotSteerable")
+                || map.values().any(value_has_active_turn_not_steerable)
+        }
+        _ => false,
+    }
+}
+
 /// 将 Codex JSON-RPC 错误码与原始消息脱敏映射为 [`DriverError`]，同时保留 [`DriverErrorHint`] 分类。
 ///
 /// 严禁把对端原始错误正文中的提示词、文件路径、Diff 或环境密钥透传给上层展示或日志。
@@ -1960,9 +2311,29 @@ pub fn sanitize_codex_rpc_error(
     raw_message: &str,
     operation: &'static str,
 ) -> DriverError {
+    sanitize_codex_rpc_error_with_data(code, raw_message, None, operation)
+}
+
+/// 携带可选结构化 `error.data` 的 Codex JSON-RPC 脱敏映射（白名单识别 `activeTurnNotSteerable`）。
+#[must_use]
+pub fn sanitize_codex_rpc_error_with_data(
+    code: i64,
+    raw_message: &str,
+    raw_data: Option<&RawValue>,
+    operation: &'static str,
+) -> DriverError {
     if code == JSONRPC_METHOD_NOT_FOUND {
         return DriverError::CapabilityUnsupported {
             capability: operation.to_owned(),
+        };
+    }
+    let data_steerable_reject = raw_data
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+        .is_some_and(|v| value_has_active_turn_not_steerable(&v));
+    if data_steerable_reject || raw_message.contains("activeTurnNotSteerable") {
+        return DriverError::JsonRpcError {
+            code,
+            message: ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE.to_owned(),
         };
     }
     let hint = DriverError::classify_code_and_text(code, raw_message);

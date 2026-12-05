@@ -30,9 +30,9 @@ pub use error::TranscriptError;
 pub use schema::CURRENT_TRANSCRIPT_SCHEMA_VERSION;
 pub use store::{
     ColdCompactionReport, ColdCompactionRequest, DEFAULT_MAX_EPHEMERAL_BLOB_BYTES,
-    IdleMaintenanceReport, StoredBlobMeta, StoredSubagentRecord, StoredTimelineItem,
-    TranscriptDeltaEntry, TranscriptRecoverySnapshot, TranscriptStorageStats, TranscriptStore,
-    TranscriptStoreConfig, TranscriptWatermark, TurnPage, WriteAcceptance,
+    IdleMaintenanceReport, RevertSnapshotReport, StoredBlobMeta, StoredSubagentRecord,
+    StoredTimelineItem, TranscriptDeltaEntry, TranscriptRecoverySnapshot, TranscriptStorageStats,
+    TranscriptStore, TranscriptStoreConfig, TranscriptWatermark, TurnPage, WriteAcceptance,
 };
 
 /// 默认单页轮次数量。

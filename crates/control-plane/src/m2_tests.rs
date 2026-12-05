@@ -1424,6 +1424,7 @@ async fn sess_009_multi_client_shared_input_queue_and_monotonic_watch_updates() 
                     session_id: sid.clone(),
                     text: txt.to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -1577,6 +1578,7 @@ async fn sess_010_blob_lease_port_validation_claim_and_zero_conn_cleanup() {
                     session_id: sid.clone(),
                     text: "should fail".to_owned(),
                     attachment_blob_ids: vec![bad_blob.to_owned()],
+                    effort: None,
                 }),
             })
             .await;
@@ -1598,6 +1600,7 @@ async fn sess_010_blob_lease_port_validation_claim_and_zero_conn_cleanup() {
                 session_id: sid,
                 text: "with valid blob".to_owned(),
                 attachment_blob_ids: vec![blob_valid.to_owned()],
+                effort: None,
             }),
         })
         .await;
@@ -1729,6 +1732,7 @@ async fn appr_001_strict_permission_passthrough_forged_rejection_and_first_wins_
                 session_id: sid.clone(),
                 text: "run tool".to_owned(),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         })
         .await;
@@ -1911,6 +1915,7 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                     session_id: sid.clone(),
                     text: "trigger".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -2019,6 +2024,7 @@ async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
                 session_id: sid.clone(),
                 text: "trigger permission".to_owned(),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         })
         .await;
@@ -2108,6 +2114,7 @@ async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leak
                 session_id: sid.clone(),
                 text: format!("{prompt_secret} {tool_secret}"),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         })
         .await;
@@ -2297,8 +2304,12 @@ impl SnapshotWriteSink for RecordingSnapshotSink {
         self.flush_clean_calls.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn flush_pending_keep_dirty(&self, _root_session_id: &str) {
+    fn flush_pending_keep_dirty(
+        &self,
+        _root_session_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
         self.flush_keep_dirty_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -2354,6 +2365,8 @@ impl SnapshotReadSource for StubSnapshotReadSource {
                 subagent_session_id: subagent_session_id.map(str::to_owned),
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 compacted_at_ms: None,
                 payload_raw_bytes: None,
             }],
@@ -2602,6 +2615,7 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
                 session_id: sid.clone(),
                 text: "spawn-tree".to_owned(),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         })
         .await;
@@ -2861,6 +2875,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
                 session_id: sid.clone(),
                 text: "tree-approvals".to_owned(),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         })
         .await;
@@ -3277,6 +3292,7 @@ async fn appr_004_subagent_approval_0ms_serial_decision_and_audit() {
                 session_id: sid.clone(),
                 text: "sub-approval-0ms".to_owned(),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         })
         .await;
@@ -3522,7 +3538,12 @@ mod m2_3_tests {
             }
         }
 
-        fn flush_pending_keep_dirty(&self, _root_session_id: &str) {}
+        fn flush_pending_keep_dirty(
+            &self,
+            _root_session_id: &str,
+        ) -> Result<(), ContractErrorCategory> {
+            Ok(())
+        }
 
         fn delete_session_hard(&self, root_session_id: &str) -> Result<(), ContractErrorCategory> {
             let (started, gate) = {
@@ -4413,6 +4434,7 @@ mod m2_3_tests {
                     session_id: sid.clone(),
                     text: "hold".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -4427,6 +4449,7 @@ mod m2_3_tests {
                     session_id: sid.clone(),
                     text: "queued".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -4525,6 +4548,7 @@ mod m2_3_tests {
                     session_id: sid1.clone(),
                     text: "turn-zero".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -4569,6 +4593,7 @@ mod m2_3_tests {
                     session_id: sid1.clone(),
                     text: "turn-one".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -4643,6 +4668,7 @@ mod m2_3_tests {
                     session_id: sid2.clone(),
                     text: "b-turn-0".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -4697,6 +4723,7 @@ mod m2_3_tests {
                     session_id: sid2.clone(),
                     text: "b-turn-1".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -4746,6 +4773,7 @@ mod m2_3_tests {
                     session_id: sid1.clone(),
                     text: "should-not-retry".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -4805,6 +4833,7 @@ mod m2_3_tests {
                             session_id: fsid_p,
                             text: format!("msg-{i}"),
                             attachment_blob_ids: vec![],
+                            effort: None,
                         }),
                     })
                     .await;
@@ -5044,6 +5073,7 @@ mod m2_3_tests {
                         title: None,
                         text: None,
                         attachment_blob_ids: vec![],
+                        effort: None,
                     }),
                 })
                 .await;
@@ -5071,6 +5101,7 @@ mod m2_3_tests {
                         title: None,
                         text,
                         attachment_blob_ids: blobs,
+                        effort: None,
                     }),
                 })
                 .await;
@@ -5094,6 +5125,7 @@ mod m2_3_tests {
                     title: Some("Resumed Ext".to_owned()),
                     text: None,
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -5118,6 +5150,7 @@ mod m2_3_tests {
                     title: None,
                     text: Some("fail blob".to_owned()),
                     attachment_blob_ids: vec!["missing-blob".to_owned()],
+                    effort: None,
                 }),
             })
             .await;
@@ -5146,6 +5179,7 @@ mod m2_3_tests {
                     title: None,
                     text: Some("hello 1".to_owned()),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -5170,6 +5204,7 @@ mod m2_3_tests {
                     title: None,
                     text: Some("hello 2".to_owned()),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -5358,6 +5393,7 @@ mod m2_3_tests {
                     session_id: sid_a.clone(),
                     text: "make-native".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -5392,6 +5428,7 @@ mod m2_3_tests {
                     session_id: sid_a.clone(),
                     text: "ghost".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -5429,6 +5466,7 @@ mod m2_3_tests {
                     session_id: sid_b.clone(),
                     text: "still-alive".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -5687,6 +5725,7 @@ mod m2_3_tests {
                     session_id: sid_b.clone(),
                     text: "hello".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;

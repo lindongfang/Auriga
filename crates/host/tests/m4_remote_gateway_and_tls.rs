@@ -841,6 +841,7 @@ async fn rmtg_002_wss_context_auth_role_caps_heartbeat_and_mock_acp_e2e() {
                 session_id: session_id.clone(),
                 text: "please run [PERM_ASK]".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         },
     )
@@ -1261,6 +1262,7 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
                 session_id: sid,
                 text: "describe image".to_owned(),
                 attachment_blob_ids: vec![up_id.to_owned()],
+                effort: None,
             }),
         },
     )

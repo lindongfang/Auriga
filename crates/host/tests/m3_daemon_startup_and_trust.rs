@@ -195,6 +195,7 @@ async fn daem_013_async_prewarm_never_blocks_local_ipc_and_deduplicates_capture(
                 session_id,
                 text: "hello prewarm".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         )
         .await;

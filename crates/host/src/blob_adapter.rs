@@ -107,6 +107,22 @@ impl BlobLeasePort for HostBlobLeaseAdapter {
             .purge_expired_ephemeral_blobs(now_ms)
             .map_err(|err| map_transcript_error(&err))
     }
+
+    fn put_session_readonly_blob(
+        &self,
+        blob_id: &str,
+        root_session_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        let Some(store) = &self.store else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        store
+            .put_session_readonly_blob(blob_id, root_session_id, media_type, bytes)
+            .map(map_blob_meta)
+            .map_err(|err| map_transcript_error(&err))
+    }
 }
 
 fn map_blob_meta(meta: StoredBlobMeta) -> StagedBlobInfo {

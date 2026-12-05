@@ -264,6 +264,7 @@ fn validate_and_open_claimed_attachment(
 ) -> Result<(PathBuf, std::fs::File, u64, &'static str), ContractErrorCategory> {
     if blob_id.starts_with("tz-")
         || blob_id.starts_with("cm-")
+        || blob_id.starts_with("df-")
         || validate_blob_id(blob_id).is_err()
     {
         return Err(ContractErrorCategory::InvalidRequest);

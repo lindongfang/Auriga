@@ -14,18 +14,25 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use auriga_contract::{ContractErrorCategory, DeltaMergeMode, SubagentStatus, TimelineItemKind};
+use auriga_contract::{
+    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, FileDiffChangeKind,
+    HarnessCapabilities, ReviewTargetWire, SubagentStatus, TimelineItemKind,
+    TokenUsageBreakdownWire, TurnUsagePayload,
+};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
-    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    HarnessConnectionHealth, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession,
 };
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
-    CodexServerNotification, CodexThreadItem, CodexTurnStatus, CollabAgentStatus, DriverError,
-    DriverErrorHint, ThreadArchiveParams, ThreadDeleteParams, ThreadListParams, ThreadReadParams,
-    ThreadResumeParams, ThreadStartParams, TurnInterruptParams, TurnStartParams,
+    CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexServerNotification,
+    CodexThreadItem, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnStatus,
+    CollabAgentStatus, DriverError, DriverErrorHint, ReviewStartParams, ThreadArchiveParams,
+    ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams, ThreadResumeParams,
+    ThreadRevertParams, ThreadStartParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
     connect_codex_app_server, sanitize_turn_error_message,
 };
 use auriga_platform::env::LoginEnvSnapshot;
@@ -729,6 +736,25 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         DriverTrack::Native
     }
 
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            supports_effort: true,
+            supported_efforts: vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+                "xhigh".to_owned(),
+            ],
+            supports_steer: true,
+            supports_fork: true,
+            supports_revert: true,
+            supports_review: true,
+            supports_structured_diff: true,
+            supports_usage_telemetry: true,
+        }
+    }
+
     fn connection_health(
         &self,
         _connection_id: &str,
@@ -1039,6 +1065,80 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             self.read_warmer.shutdown().await;
         })
     }
+
+    fn fork_thread(
+        &self,
+        spec: HarnessLaunchSpec,
+        source_native_session_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        Box::pin(async move {
+            let raw_id = decode_codex_native_id(&source_native_session_id).to_owned();
+            if raw_id.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
+            let cfg = self
+                .build_short_lived_launch_config(&spec, &runtime)
+                .await?;
+            let (conn, _notif_rx) = connect_codex_app_server(registry, cfg)
+                .await
+                .map_err(|err| map_codex_driver_error(&err))?;
+            let conn = Arc::new(conn);
+            let res = conn
+                .thread_fork(&ThreadForkParams {
+                    thread_id: raw_id,
+                    cwd: Some(spec.workspace_path),
+                    extra: BTreeMap::new(),
+                })
+                .await;
+            close_codex_connection(&conn).await;
+            let forked = res.map_err(|err| map_codex_driver_error(&err))?;
+            if forked.thread.id.trim().is_empty() {
+                return Err(ContractErrorCategory::ProtocolIncompatible);
+            }
+            Ok(encode_codex_native_id(&forked.thread.id))
+        })
+    }
+
+    fn revert_thread(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        before_native_turn_id: String,
+        runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
+        Box::pin(async move {
+            let raw_id = decode_codex_native_id(&native_session_id).to_owned();
+            let before_turn_id = before_native_turn_id.trim().to_owned();
+            if raw_id.is_empty() || before_turn_id.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
+            let cfg = self
+                .build_short_lived_launch_config(&spec, &runtime)
+                .await?;
+            let (conn, _notif_rx) = connect_codex_app_server(registry, cfg)
+                .await
+                .map_err(|err| map_codex_driver_error(&err))?;
+            let conn = Arc::new(conn);
+            let res = conn
+                .thread_revert(&ThreadRevertParams {
+                    thread_id: raw_id,
+                    before_turn_id,
+                    extra: BTreeMap::new(),
+                })
+                .await;
+            close_codex_connection(&conn).await;
+            res.map(|_| ()).map_err(|err| map_codex_driver_error(&err))
+        })
+    }
 }
 
 fn map_thread_item_to_preview(item: &CodexThreadItem) -> Option<ExternalPreviewEntry> {
@@ -1186,9 +1286,19 @@ enum PromptSubmission {
     Cancelled,
 }
 
+enum TurnLaunchKind {
+    Prompt {
+        inputs: Vec<Box<RawValue>>,
+        effort: Option<String>,
+    },
+    Review {
+        target: CodexReviewTarget,
+    },
+}
+
 struct QueuedTurnRequest {
-    inputs: Vec<Box<RawValue>>,
-    ack: oneshot::Sender<Result<(), ContractErrorCategory>>,
+    launch: TurnLaunchKind,
+    ack: oneshot::Sender<Result<String, ContractErrorCategory>>,
 }
 
 struct CodexSessionPump {
@@ -1387,7 +1497,7 @@ impl CodexSessionPump {
             false
         };
         if pre_cancelled {
-            let _ = req.ack.send(Ok(()));
+            let _ = req.ack.send(Ok(String::new()));
             let _ = self
                 .send_event(HarnessStreamEvent::TurnFinished {
                     stop_reason: "cancelled".to_owned(),
@@ -1396,22 +1506,42 @@ impl CodexSessionPump {
             return Ok(());
         }
 
-        let start_res = self
-            .conn
-            .turn_start(&TurnStartParams {
-                thread_id: self.route.raw_root_id.clone(),
-                input: req.inputs,
-                cwd: None,
-                effort: None,
-                model: None,
-                extra: BTreeMap::new(),
-            })
-            .await;
+        let start_res = match req.launch {
+            TurnLaunchKind::Prompt { inputs, effort } => self
+                .conn
+                .turn_start(&TurnStartParams {
+                    thread_id: self.route.raw_root_id.clone(),
+                    input: inputs,
+                    cwd: None,
+                    effort,
+                    model: None,
+                    extra: BTreeMap::new(),
+                })
+                .await
+                .map(|started| started.turn.id),
+            TurnLaunchKind::Review { target } => self
+                .conn
+                .review_start(&ReviewStartParams {
+                    thread_id: self.route.raw_root_id.clone(),
+                    target,
+                    delivery: Some("inline".to_owned()),
+                    extra: BTreeMap::new(),
+                })
+                .await
+                .map(|started| started.turn.id),
+        };
 
-        let started = match start_res {
-            Ok(started) => {
-                let _ = req.ack.send(Ok(()));
-                started
+        let started_turn_id = match start_res {
+            Ok(turn_id) => {
+                if !turn_id.trim().is_empty() {
+                    let _ = self
+                        .send_event(HarnessStreamEvent::TurnStarted {
+                            native_turn_id: turn_id.clone(),
+                        })
+                        .await;
+                }
+                let _ = req.ack.send(Ok(turn_id.clone()));
+                turn_id
             }
             Err(err) => {
                 if let Ok(mut guard) = self.submission.lock() {
@@ -1424,13 +1554,13 @@ impl CodexSessionPump {
         };
 
         if let Ok(mut turn_guard) = self.active_turn_id.lock() {
-            *turn_guard = Some(started.turn.id.clone());
+            *turn_guard = Some(started_turn_id.clone());
         }
         if let Ok(mut sub_guard) = self.submission.lock() {
             if *sub_guard == PromptSubmission::Cancelled {
                 let _ = self.conn.turn_interrupt_nonblocking(&TurnInterruptParams {
                     thread_id: self.route.raw_root_id.clone(),
-                    turn_id: started.turn.id.clone(),
+                    turn_id: started_turn_id,
                     extra: BTreeMap::new(),
                 });
             }
@@ -1729,11 +1859,62 @@ impl CodexSessionPump {
                     stop_reason: stop_reason.to_owned(),
                 });
             }
-            CodexServerNotification::TurnStarted { .. }
-            | CodexServerNotification::TurnCompleted { .. }
-            | CodexServerNotification::TurnDiffUpdated { .. }
+            CodexServerNotification::TurnStarted { thread_id, turn } => {
+                if matches!(self.thread_scope_for(thread_id), ThreadScope::Root)
+                    && !turn.id.trim().is_empty()
+                {
+                    out.push(HarnessStreamEvent::TurnStarted {
+                        native_turn_id: turn.id.clone(),
+                    });
+                }
+            }
+            CodexServerNotification::TurnDiffUpdated {
+                thread_id, diff, ..
+            } => {
+                if matches!(self.thread_scope_for(thread_id), ThreadScope::Root) {
+                    out.push(HarnessStreamEvent::FileDiff {
+                        item_key: "turn-diff".to_owned(),
+                        item_id: "turn-diff".to_owned(),
+                        files: vec![HarnessFileDiffItem {
+                            path: String::new(),
+                            kind: FileDiffChangeKind::Update,
+                            move_path: None,
+                            diff: diff.clone(),
+                        }],
+                        is_complete: false,
+                    });
+                }
+            }
+            CodexServerNotification::FileChangePatchUpdated {
+                thread_id,
+                item_id,
+                changes,
+                ..
+            } => {
+                if matches!(self.thread_scope_for(thread_id), ThreadScope::Root) {
+                    let files = changes.iter().map(map_codex_patch_change).collect();
+                    out.push(HarnessStreamEvent::FileDiff {
+                        item_key: format!("diff:{item_id}"),
+                        item_id: item_id.clone(),
+                        files,
+                        is_complete: true,
+                    });
+                }
+            }
+            CodexServerNotification::ThreadTokenUsageUpdated {
+                thread_id,
+                token_usage,
+                ..
+            } => {
+                if matches!(self.thread_scope_for(thread_id), ThreadScope::Root) {
+                    out.push(HarnessStreamEvent::TurnUsage {
+                        usage: map_codex_token_usage(token_usage),
+                    });
+                }
+            }
+            CodexServerNotification::TurnCompleted { .. }
             | CodexServerNotification::TurnPlanUpdated { .. }
-            | CodexServerNotification::ThreadTokenUsageUpdated { .. }
+            | CodexServerNotification::ThreadReverted { .. }
             | CodexServerNotification::ServerRequestResolved { .. }
             | CodexServerNotification::Error { .. }
             | CodexServerNotification::Unknown { .. } => {}
@@ -1997,16 +2178,18 @@ const fn map_collab_status(status: CollabAgentStatus) -> SubagentStatus {
     }
 }
 
-impl HarnessSessionHandle for CodexHarnessSessionHandle {
-    fn prompt(
+impl CodexHarnessSessionHandle {
+    fn submit_prompt_internal(
         &self,
         text: &str,
         attachment_blob_ids: &[String],
-    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        effort: Option<&str>,
+    ) -> BoxFuture<'static, Result<(), ContractErrorCategory>> {
         let raw_thread_id = self.raw_root_id.clone();
         let root_session_id = self.root_session_id.clone();
         let text = text.to_owned();
         let attachment_blob_ids = attachment_blob_ids.to_vec();
+        let effort = effort.map(str::to_owned);
         let blobs_dir = self.blobs_dir.clone();
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
@@ -2030,7 +2213,122 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             let (ack_tx, ack_rx) = oneshot::channel();
             prompts
                 .send(QueuedTurnRequest {
-                    inputs,
+                    launch: TurnLaunchKind::Prompt { inputs, effort },
+                    ack: ack_tx,
+                })
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            ack_rx
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map(|_| ())
+        })
+    }
+}
+
+impl HarnessSessionHandle for CodexHarnessSessionHandle {
+    fn prompt(
+        &self,
+        text: &str,
+        attachment_blob_ids: &[String],
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        self.submit_prompt_internal(text, attachment_blob_ids, None)
+    }
+
+    fn prompt_with_effort<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        self.submit_prompt_internal(text, attachment_blob_ids, effort)
+    }
+
+    fn steer<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        expected_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        let raw_thread_id = self.raw_root_id.clone();
+        let root_session_id = self.root_session_id.clone();
+        let text = text.to_owned();
+        let attachment_blob_ids = attachment_blob_ids.to_vec();
+        let expected_turn_id = expected_native_turn_id.trim().to_owned();
+        let blobs_dir = self.blobs_dir.clone();
+        let attachment_guard = self.attachment_guard.clone();
+        let attachment_budget = self.attachment_budget;
+        let temp_dir = Arc::clone(&self.temp_dir);
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            if expected_turn_id.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let thread_id_for_input = raw_thread_id.clone();
+            let input = tokio::task::spawn_blocking(move || {
+                build_codex_turn_inputs_with_attachments(
+                    &thread_id_for_input,
+                    root_session_id.as_deref(),
+                    &text,
+                    &attachment_blob_ids,
+                    blobs_dir.as_deref(),
+                    attachment_guard.as_deref(),
+                    &temp_dir,
+                    attachment_budget,
+                )
+            })
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+            // `turn/steer` 必须直接并发穿透当前连接，绝不可经过串行 `prompts` 队列以免死锁活跃回合。
+            let res = conn
+                .turn_steer(&TurnSteerParams {
+                    thread_id: raw_thread_id,
+                    expected_turn_id,
+                    input,
+                    client_user_message_id: None,
+                    extra: BTreeMap::new(),
+                })
+                .await
+                .map_err(|err| map_codex_driver_error(&err))?;
+            Ok(res.turn_id)
+        })
+    }
+
+    fn revert_thread<'a>(
+        &'a self,
+        before_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        let thread_id = self.raw_root_id.clone();
+        let before_turn_id = before_native_turn_id.trim().to_owned();
+        let conn = Arc::clone(&self.conn);
+        Box::pin(async move {
+            if before_turn_id.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            conn.thread_revert(&ThreadRevertParams {
+                thread_id,
+                before_turn_id,
+                extra: BTreeMap::new(),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|err| map_codex_driver_error(&err))
+        })
+    }
+
+    fn start_review(
+        &self,
+        target: ReviewTargetWire,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        let prompts = self.prompts.clone();
+        let codex_target = map_review_target_to_codex(target);
+        Box::pin(async move {
+            let (ack_tx, ack_rx) = oneshot::channel();
+            prompts
+                .send(QueuedTurnRequest {
+                    launch: TurnLaunchKind::Review {
+                        target: codex_target,
+                    },
                     ack: ack_tx,
                 })
                 .await
@@ -2161,13 +2459,65 @@ fn standard_codex_approval_options() -> Vec<HarnessPermissionOption> {
     .collect()
 }
 
-const fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
+fn map_review_target_to_codex(target: ReviewTargetWire) -> CodexReviewTarget {
+    match target {
+        ReviewTargetWire::UncommittedChanges => CodexReviewTarget::UncommittedChanges,
+        ReviewTargetWire::BaseBranch { branch } => CodexReviewTarget::BaseBranch { branch },
+        ReviewTargetWire::Commit { sha, title } => CodexReviewTarget::Commit { sha, title },
+        ReviewTargetWire::Custom { instructions } => CodexReviewTarget::Custom { instructions },
+    }
+}
+
+fn map_codex_patch_change(change: &CodexFilePatchChange) -> HarnessFileDiffItem {
+    let (kind, move_path) = match &change.kind {
+        CodexPatchChangeKind::Add => (FileDiffChangeKind::Add, None),
+        CodexPatchChangeKind::Delete => (FileDiffChangeKind::Delete, None),
+        CodexPatchChangeKind::Update { move_path } => {
+            (FileDiffChangeKind::Update, move_path.clone())
+        }
+        CodexPatchChangeKind::Unknown => (FileDiffChangeKind::Unknown, None),
+    };
+    HarnessFileDiffItem {
+        path: change.path.clone(),
+        kind,
+        move_path,
+        diff: change.diff.clone(),
+    }
+}
+
+const fn map_token_breakdown(usage: &CodexTokenUsageBreakdown) -> TokenUsageBreakdownWire {
+    TokenUsageBreakdownWire {
+        input_tokens: usage.input_tokens,
+        cached_input_tokens: usage.cached_input_tokens,
+        cache_write_input_tokens: usage.cache_write_input_tokens,
+        output_tokens: usage.output_tokens,
+        reasoning_output_tokens: usage.reasoning_output_tokens,
+        total_tokens: usage.total_tokens,
+    }
+}
+
+const fn map_codex_token_usage(usage: &CodexThreadTokenUsage) -> TurnUsagePayload {
+    TurnUsagePayload {
+        last: map_token_breakdown(&usage.last),
+        total: map_token_breakdown(&usage.total),
+        model_context_window: usage.model_context_window,
+    }
+}
+
+fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {
+    if err.is_active_turn_not_steerable() {
+        return ContractErrorCategory::InvalidRequest;
+    }
     match err {
         DriverError::CapabilityUnsupported { .. } => ContractErrorCategory::CapabilityUnsupported,
         DriverError::ProtocolIncompatible { .. } => ContractErrorCategory::ProtocolIncompatible,
         DriverError::InvalidPayload { .. } | DriverError::LineTooLarge { .. } => {
             ContractErrorCategory::InvalidRequest
         }
+        DriverError::JsonRpcError {
+            code: -32600 | -32602,
+            ..
+        } => ContractErrorCategory::InvalidRequest,
         DriverError::ProcessSpawnFailed { .. }
         | DriverError::TransportClosed { .. }
         | DriverError::Timeout { .. }

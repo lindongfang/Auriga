@@ -15,8 +15,8 @@ use auriga_contract::{
     TurnPageDirectionWire,
 };
 use auriga_control_plane::ports::snapshot::{
-    SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource, SnapshotRecoveryState,
-    SnapshotWatermark, SnapshotWriteSink,
+    RevertSnapshotResult, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
+    SnapshotRecoveryState, SnapshotWatermark, SnapshotWriteSink,
 };
 use auriga_transcript::{
     TranscriptDeltaEntry, TranscriptError, TranscriptStore, TurnPageDirection,
@@ -221,6 +221,8 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
                     subagent_session_id: item.subagent_session_id,
                     delegation: item.delegation,
                     approval_card: item.approval_card,
+                    file_diff: item.file_diff,
+                    turn_usage: item.turn_usage,
                     compacted_at_ms: item.compacted_at_ms,
                     payload_raw_bytes: (item.payload_raw_bytes > 0)
                         .then_some(item.payload_raw_bytes),
@@ -305,13 +307,33 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
             subagents,
         })
     }
+
+    fn list_turn_anchors(
+        &self,
+        root_session_id: &str,
+        generation: TimelineGeneration,
+    ) -> Result<Vec<(u32, String)>, ContractErrorCategory> {
+        let AdapterBackend::Store(store) = &self.backend else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        store
+            .list_turn_anchors(root_session_id, generation)
+            .map_err(|err| map_transcript_read_error(&err))
+    }
 }
 
 enum SnapshotWriteCmd {
     MarkActive(String),
     AppendDelta(Box<TranscriptDeltaEntry>),
     FlushClean(String),
-    FlushKeepDirty(String, SyncSender<()>),
+    FlushKeepDirty(String, SyncSender<Result<(), ContractErrorCategory>>),
+    RecordTurnAnchor(String, TimelineGeneration, u32, String),
+    RevertSessionTurns(
+        String,
+        TimelineGeneration,
+        u32,
+        SyncSender<Result<RevertSnapshotResult, ContractErrorCategory>>,
+    ),
     SyncBarrier(SyncSender<()>),
     DeleteSessionHard(String, SyncSender<Result<(), ContractErrorCategory>>),
     DrainAndShutdown(SyncSender<()>),
@@ -501,9 +523,9 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         }
     }
 
-    fn flush_pending_keep_dirty(&self, root_session_id: &str) {
+    fn flush_pending_keep_dirty(&self, root_session_id: &str) -> Result<(), ContractErrorCategory> {
         let Some(shared) = &self.queue else {
-            return;
+            return Ok(());
         };
         let (lock, cv) = &**shared;
         let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
@@ -519,9 +541,69 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         } else {
             false
         };
-        if pushed {
-            let _ = ack_rx.recv();
+        if !pushed {
+            return Err(ContractErrorCategory::InternalUnavailable);
         }
+        ack_rx
+            .recv()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    fn record_turn_anchor(
+        &self,
+        root_session_id: &str,
+        generation: TimelineGeneration,
+        turn_index: u32,
+        native_turn_id: &str,
+    ) {
+        let Some(shared) = &self.queue else {
+            return;
+        };
+        let (lock, cv) = &**shared;
+        if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            state.ops.push_back(SnapshotWriteCmd::RecordTurnAnchor(
+                root_session_id.to_owned(),
+                generation,
+                turn_index,
+                native_turn_id.to_owned(),
+            ));
+            cv.notify_one();
+        }
+    }
+
+    fn revert_session_turns(
+        &self,
+        root_session_id: &str,
+        new_generation: TimelineGeneration,
+        before_turn_index: u32,
+    ) -> Result<RevertSnapshotResult, ContractErrorCategory> {
+        let Some(shared) = &self.queue else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        let (lock, cv) = &**shared;
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        let pushed = if let Ok(mut state) = lock.lock()
+            && !state.closed
+        {
+            state.ops.push_back(SnapshotWriteCmd::RevertSessionTurns(
+                root_session_id.to_owned(),
+                new_generation,
+                before_turn_index,
+                ack_tx,
+            ));
+            cv.notify_one();
+            true
+        } else {
+            false
+        };
+        if !pushed {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        ack_rx
+            .recv()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
     fn delete_session_hard(&self, root_session_id: &str) -> Result<(), ContractErrorCategory> {
@@ -586,8 +668,23 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
                 let _ = store.flush_session_clean(&sid);
             }
             SnapshotWriteCmd::FlushKeepDirty(sid, ack) => {
-                let _ = store.flush_pending_keep_dirty(&sid);
-                let _ = ack.send(());
+                let res = store
+                    .flush_pending_keep_dirty(&sid)
+                    .map_err(|err| map_transcript_read_error(&err));
+                let _ = ack.send(res);
+            }
+            SnapshotWriteCmd::RecordTurnAnchor(sid, generation, turn_index, native_turn_id) => {
+                let _ = store.record_turn_anchor(&sid, generation, turn_index, &native_turn_id);
+            }
+            SnapshotWriteCmd::RevertSessionTurns(sid, new_generation, before_turn_index, ack) => {
+                let res = store
+                    .revert_session_turns(&sid, new_generation, before_turn_index)
+                    .map(|report| RevertSnapshotResult {
+                        last_event_seq: report.last_event_seq,
+                        preserved_anchors: report.preserved_anchors,
+                    })
+                    .map_err(|err| map_transcript_read_error(&err));
+                let _ = ack.send(res);
             }
             SnapshotWriteCmd::SyncBarrier(ack) => {
                 let _ = ack.send(());

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::ContractErrorCategory;
+use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalSessionPage, HarnessConnectionHealth,
     HarnessLaunchSpec, OpenedHarnessSession,
@@ -107,6 +107,11 @@ pub trait HarnessDriverBackend: Send + Sync {
     /// 返回该后端实例所属的协议轨道标识。
     fn track(&self) -> DriverTrack;
 
+    /// 返回当前后端声明的协议能力集（零子进程静态声明）。
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities::default()
+    }
+
     /// 查询指定连接实例的健康状态。
     ///
     /// # Errors
@@ -155,6 +160,27 @@ pub trait HarnessDriverBackend: Send + Sync {
         native_session_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>>;
+
+    /// 从既有原生会话派生独立子分支线程，并返回新建子线程的原生标识（默认不支持）。
+    fn fork_thread(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _source_native_session_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 请求将指定原生会话回退到目标原生回合之前（默认不支持）。
+    fn revert_thread(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _before_native_turn_id: String,
+        _runtime: DriverRuntimeConfig,
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 
     /// 驱逐指定工作区的只读连接缓存（默认空操作）。
     fn evict_read_cache(&self, _harness_id: &str, _workspace_path: &str) -> BoxFuture<'_, ()> {

@@ -1399,6 +1399,7 @@ mod runtime_tests {
                     session_id: "s1".to_owned(),
                     text: "hi".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             ),
             (
@@ -1845,6 +1846,7 @@ mod runtime_tests {
                         session_id: session_id.clone(),
                         text: format!("msg {i}"),
                         attachment_blob_ids: vec![],
+                        effort: None,
                     }),
                 })
                 .await;
@@ -1857,6 +1859,7 @@ mod runtime_tests {
                     session_id: session_id.clone(),
                     text: "overflow".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -1947,6 +1950,7 @@ mod runtime_tests {
                     session_id: sid.clone(),
                     text: "run1".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -2266,6 +2270,7 @@ mod runtime_tests {
                     session_id: sid.clone(),
                     text: "stream".to_owned(),
                     attachment_blob_ids: vec![],
+                    effort: None,
                 }),
             })
             .await;
@@ -2582,6 +2587,7 @@ mod runtime_tests {
                     circuit_opened_at_ms: open.then_some(1_796_400_500_000),
                     circuit_detail: open.then_some("tos restricted".to_owned()),
                     deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
+                    capabilities: auriga_contract::HarnessCapabilities::default(),
                 }
             }
         }
@@ -2735,6 +2741,16 @@ mod runtime_tests {
             fn purge_expired(&self, _now_ms: i64) -> Result<usize, ContractErrorCategory> {
                 Ok(0)
             }
+
+            fn put_session_readonly_blob(
+                &self,
+                _blob_id: &str,
+                _root_session_id: &str,
+                _media_type: &str,
+                _bytes: &[u8],
+            ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+                Err(ContractErrorCategory::InternalUnavailable)
+            }
         }
 
         let store = Arc::new(InMemoryControlStore::default());
@@ -2847,6 +2863,7 @@ mod runtime_tests {
                     session_id: created.session_id.clone(),
                     text: "hello".to_owned(),
                     attachment_blob_ids: Vec::new(),
+                    effort: None,
                 }),
             )
             .await;
@@ -2864,6 +2881,7 @@ mod runtime_tests {
                     session_id: created.session_id.clone(),
                     text: "blocked".to_owned(),
                     attachment_blob_ids: vec!["0123456789abcdef01234567".to_owned()],
+                    effort: None,
                 }),
             )
             .await;
@@ -2927,6 +2945,7 @@ mod runtime_tests {
                         title: None,
                         text: None,
                         attachment_blob_ids: Vec::new(),
+                        effort: None,
                     },
                 ),
             )
@@ -2967,10 +2986,884 @@ mod runtime_tests {
                     session_id: created.session_id,
                     text: "recovered".to_owned(),
                     attachment_blob_ids: Vec::new(),
+                    effort: None,
                 }),
             )
             .await;
         assert!(matches!(p3, CommandOutcome::Ok { .. }));
+        app.shutdown_sessions().await;
+    }
+}
+
+mod superset_control_tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use auriga_contract::{
+        AccessScope, ClientKind, CommandOutcome, CommandPayload, ContractErrorCategory,
+        DeviceAssertion, DriverTrackWire, FileDiffChangeKind, HarnessCapabilities, HelloFrame,
+        ReviewTargetWire, SessionCreateParams, SessionForkParams, SessionPromptParams,
+        SessionRevertParams, SessionReviewParams, SessionSteerParams, TimelineDelta,
+        TimelineEventStamp, TimelineGeneration, TokenUsageBreakdownWire, TurnUsagePayload,
+    };
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::session_hub::SessionStreamEvent;
+    use crate::domain::trust::{
+        ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, TrustGate,
+    };
+    use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
+    use crate::ports::control_store::InMemoryControlStore;
+    use crate::ports::harness::{
+        BoxFuture, HarnessConnectionHealth, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPort,
+        HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        RevertSnapshotResult, SnapshotReadSource, SnapshotRecoverySource, SnapshotRecoveryState,
+        SnapshotWriteSink,
+    };
+
+    struct StaticRec(SnapshotRecoveryState);
+    impl SnapshotRecoverySource for StaticRec {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            self.0
+        }
+    }
+
+    #[derive(Default)]
+    struct MemSnapshotState {
+        deltas: Vec<(String, TimelineEventStamp, TimelineDelta)>,
+        anchors: HashMap<(String, TimelineGeneration), BTreeMap<u32, String>>,
+    }
+
+    struct MemSnapshotPort {
+        state: Mutex<MemSnapshotState>,
+    }
+
+    impl MemSnapshotPort {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(MemSnapshotState::default()),
+            }
+        }
+    }
+
+    impl SnapshotWriteSink for MemSnapshotPort {
+        fn mark_session_active(&self, _root_session_id: &str) {}
+
+        fn append_delta(
+            &self,
+            root_session_id: &str,
+            stamp: TimelineEventStamp,
+            _merge_mode: auriga_contract::DeltaMergeMode,
+            delta: TimelineDelta,
+        ) {
+            if let Ok(mut g) = self.state.lock() {
+                g.deltas.push((root_session_id.to_owned(), stamp, delta));
+            }
+        }
+
+        fn flush_session_clean(&self, _root_session_id: &str) {}
+
+        fn record_turn_anchor(
+            &self,
+            root_session_id: &str,
+            generation: TimelineGeneration,
+            turn_index: u32,
+            native_turn_id: &str,
+        ) {
+            if let Ok(mut g) = self.state.lock() {
+                g.anchors
+                    .entry((root_session_id.to_owned(), generation))
+                    .or_default()
+                    .insert(turn_index, native_turn_id.to_owned());
+            }
+        }
+
+        fn revert_session_turns(
+            &self,
+            root_session_id: &str,
+            new_generation: TimelineGeneration,
+            before_turn_index: u32,
+        ) -> Result<RevertSnapshotResult, ContractErrorCategory> {
+            let mut g = self
+                .state
+                .lock()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            g.deltas
+                .retain(|(sid, _, d)| sid != root_session_id || d.turn_index < before_turn_index);
+            let mut preserved = Vec::new();
+            let keys: Vec<(String, TimelineGeneration)> = g
+                .anchors
+                .keys()
+                .filter(|(sid, _)| sid == root_session_id)
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(map) = g.anchors.remove(&key) {
+                    for (t, nt) in map {
+                        if t < before_turn_index {
+                            preserved.push((t, nt));
+                        }
+                    }
+                }
+            }
+            let new_map: BTreeMap<u32, String> = preserved.iter().cloned().collect();
+            g.anchors
+                .insert((root_session_id.to_owned(), new_generation), new_map);
+            Ok(RevertSnapshotResult {
+                last_event_seq: 0,
+                preserved_anchors: preserved,
+            })
+        }
+    }
+
+    impl SnapshotReadSource for MemSnapshotPort {
+        fn query_history_page(
+            &self,
+            root_session_id: &str,
+            _generation: Option<TimelineGeneration>,
+            _subagent_session_id: Option<&str>,
+            _direction: auriga_contract::TurnPageDirectionWire,
+            _cursor_turn: Option<u32>,
+            _turns_per_page: u16,
+        ) -> Result<auriga_contract::SessionHistoryPageResult, ContractErrorCategory> {
+            Ok(auriga_contract::SessionHistoryPageResult {
+                session_id: root_session_id.to_owned(),
+                subagent_session_id: None,
+                generation: Some(TimelineGeneration::new(1, 1)),
+                persisted_watermark_seq: 0,
+                items: Vec::new(),
+                next_cursor_turn: None,
+                has_write_gap: false,
+            })
+        }
+
+        fn list_subagents(
+            &self,
+            root_session_id: &str,
+            _generation: Option<TimelineGeneration>,
+            _parent_session_id: Option<&str>,
+        ) -> Result<auriga_contract::SessionSubagentsListResult, ContractErrorCategory> {
+            Ok(auriga_contract::SessionSubagentsListResult {
+                session_id: root_session_id.to_owned(),
+                generation: Some(TimelineGeneration::new(1, 1)),
+                subagents: Vec::new(),
+            })
+        }
+
+        fn list_turn_anchors(
+            &self,
+            root_session_id: &str,
+            generation: TimelineGeneration,
+        ) -> Result<Vec<(u32, String)>, ContractErrorCategory> {
+            let g = self
+                .state
+                .lock()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            Ok(g.anchors
+                .get(&(root_session_id.to_owned(), generation))
+                .map(|m| m.iter().map(|(k, v)| (*k, v.clone())).collect())
+                .unwrap_or_default())
+        }
+    }
+
+    #[derive(Default)]
+    struct MemBlobPort {
+        readonly_blobs: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    impl BlobLeasePort for MemBlobPort {
+        fn stage_ephemeral_blob(
+            &self,
+            _blob_id: &str,
+            _owner_client_id: &str,
+            _media_type: &str,
+            _bytes: &[u8],
+            _expires_at_ms: i64,
+        ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        }
+
+        fn claim_for_session(
+            &self,
+            _blob_ids: &[String],
+            _root_session_id: &str,
+            _owner_client_id: &str,
+            _now_ms: i64,
+        ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+            Ok(Vec::new())
+        }
+
+        fn release_ephemeral(
+            &self,
+            _blob_id: &str,
+            _owner_client_id: &str,
+        ) -> Result<(), ContractErrorCategory> {
+            Ok(())
+        }
+
+        fn release_owner_leases(
+            &self,
+            _owner_client_id: &str,
+        ) -> Result<usize, ContractErrorCategory> {
+            Ok(0)
+        }
+
+        fn purge_expired(&self, _now_ms: i64) -> Result<usize, ContractErrorCategory> {
+            Ok(0)
+        }
+
+        fn put_session_readonly_blob(
+            &self,
+            blob_id: &str,
+            root_session_id: &str,
+            media_type: &str,
+            bytes: &[u8],
+        ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+            if let Ok(mut g) = self.readonly_blobs.lock() {
+                g.insert(blob_id.to_owned(), bytes.to_vec());
+            }
+            Ok(StagedBlobInfo {
+                blob_id: blob_id.to_owned(),
+                owner_client_id: root_session_id.to_owned(),
+                media_type: media_type.to_owned(),
+                byte_len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                sha256_hex: String::new(),
+                is_ephemeral: false,
+                expires_at_ms: None,
+                root_session_id: Some(root_session_id.to_owned()),
+            })
+        }
+    }
+
+    struct SupersetFakeSession {
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+        last_effort: Arc<Mutex<Option<String>>>,
+        steer_calls: Arc<AtomicUsize>,
+        hot_revert_calls: Arc<AtomicUsize>,
+        review_calls: Arc<AtomicUsize>,
+        release_active_turn: Arc<Notify>,
+        block_first_turn: Arc<AtomicBool>,
+    }
+
+    impl SupersetFakeSession {
+        fn prompt_inner(
+            &self,
+            effort: Option<&str>,
+        ) -> BoxFuture<'static, Result<(), ContractErrorCategory>> {
+            if let Ok(mut g) = self.last_effort.lock() {
+                *g = effort.map(str::to_owned);
+            }
+            let tx = self.events_tx.clone();
+            let block = self.block_first_turn.swap(false, Ordering::AcqRel);
+            let release = Arc::clone(&self.release_active_turn);
+            Box::pin(async move {
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnStarted {
+                        native_turn_id: "native-turn-0".to_owned(),
+                    })
+                    .await;
+                if block {
+                    tokio::spawn(async move {
+                        release.notified().await;
+                        let _ = tx
+                            .send(HarnessStreamEvent::TurnFinished {
+                                stop_reason: "end_turn".to_owned(),
+                            })
+                            .await;
+                    });
+                } else {
+                    let utf8_huge = "中".repeat(7000); // 21,000 bytes (> 16 KiB single file cap)
+                    let second_huge = "代码补丁".repeat(12000); // > 64 KiB total frame cap
+                    let _ = tx
+                        .send(HarnessStreamEvent::FileDiff {
+                            item_key: "diff:1".to_owned(),
+                            item_id: "diff-1".to_owned(),
+                            files: vec![
+                                HarnessFileDiffItem {
+                                    path: "src/a.rs".to_owned(),
+                                    kind: FileDiffChangeKind::Update,
+                                    move_path: Some("src/a_renamed.rs".to_owned()),
+                                    diff: utf8_huge,
+                                },
+                                HarnessFileDiffItem {
+                                    path: "src/b.rs".to_owned(),
+                                    kind: FileDiffChangeKind::Add,
+                                    move_path: None,
+                                    diff: second_huge,
+                                },
+                            ],
+                            is_complete: true,
+                        })
+                        .await;
+                    let breakdown = TokenUsageBreakdownWire {
+                        input_tokens: 120,
+                        cached_input_tokens: 30,
+                        cache_write_input_tokens: 15,
+                        output_tokens: 40,
+                        reasoning_output_tokens: 10,
+                        total_tokens: 160,
+                    };
+                    let _ = tx
+                        .send(HarnessStreamEvent::TurnUsage {
+                            usage: TurnUsagePayload {
+                                last: breakdown,
+                                total: breakdown,
+                                model_context_window: Some(200_000),
+                            },
+                        })
+                        .await;
+                    let _ = tx
+                        .send(HarnessStreamEvent::TurnFinished {
+                            stop_reason: "end_turn".to_owned(),
+                        })
+                        .await;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    impl HarnessSessionHandle for SupersetFakeSession {
+        fn prompt(
+            &self,
+            _text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.prompt_inner(None)
+        }
+
+        fn prompt_with_effort<'a>(
+            &'a self,
+            _text: &'a str,
+            _attachment_blob_ids: &'a [String],
+            effort: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            self.prompt_inner(effort)
+        }
+
+        fn steer<'a>(
+            &'a self,
+            _text: &'a str,
+            _attachment_blob_ids: &'a [String],
+            expected_native_turn_id: &'a str,
+        ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+            self.steer_calls.fetch_add(1, Ordering::Relaxed);
+            let turn_id = expected_native_turn_id.to_owned();
+            Box::pin(async move { Ok(turn_id) })
+        }
+
+        fn revert_thread<'a>(
+            &'a self,
+            _before_native_turn_id: &'a str,
+        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            self.hot_revert_calls.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn start_review(
+            &self,
+            _target: ReviewTargetWire,
+        ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+            self.review_calls.fetch_add(1, Ordering::Relaxed);
+            let tx = self.events_tx.clone();
+            Box::pin(async move {
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnStarted {
+                        native_turn_id: "review-turn-1".to_owned(),
+                    })
+                    .await;
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnFinished {
+                        stop_reason: "end_turn".to_owned(),
+                    })
+                    .await;
+                Ok("review-turn-1".to_owned())
+            })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.release_active_turn.notify_waiters();
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.release_active_turn.notify_waiters();
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct SupersetFakeHarnessPort {
+        caps: HarnessCapabilities,
+        last_effort: Arc<Mutex<Option<String>>>,
+        steer_calls: Arc<AtomicUsize>,
+        hot_revert_calls: Arc<AtomicUsize>,
+        cold_revert_calls: Arc<AtomicUsize>,
+        review_calls: Arc<AtomicUsize>,
+        fork_calls: Arc<AtomicUsize>,
+        cold_revert_unsupported: AtomicBool,
+        block_first_turn: Arc<AtomicBool>,
+        release_active_turn: Arc<Notify>,
+    }
+
+    impl SupersetFakeHarnessPort {
+        fn native_codex() -> Self {
+            Self {
+                caps: HarnessCapabilities {
+                    driver_track: DriverTrackWire::Native,
+                    supports_effort: true,
+                    supported_efforts: vec![
+                        "low".to_owned(),
+                        "medium".to_owned(),
+                        "high".to_owned(),
+                        "xhigh".to_owned(),
+                    ],
+                    supports_steer: true,
+                    supports_fork: true,
+                    supports_revert: true,
+                    supports_review: true,
+                    supports_structured_diff: true,
+                    supports_usage_telemetry: true,
+                },
+                last_effort: Arc::new(Mutex::new(None)),
+                steer_calls: Arc::new(AtomicUsize::new(0)),
+                hot_revert_calls: Arc::new(AtomicUsize::new(0)),
+                cold_revert_calls: Arc::new(AtomicUsize::new(0)),
+                review_calls: Arc::new(AtomicUsize::new(0)),
+                fork_calls: Arc::new(AtomicUsize::new(0)),
+                cold_revert_unsupported: AtomicBool::new(false),
+                block_first_turn: Arc::new(AtomicBool::new(false)),
+                release_active_turn: Arc::new(Notify::new()),
+            }
+        }
+    }
+
+    impl HarnessPort for SupersetFakeHarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            let (tx, rx) = mpsc::channel(64);
+            let handle = Arc::new(SupersetFakeSession {
+                events_tx: tx,
+                last_effort: Arc::clone(&self.last_effort),
+                steer_calls: Arc::clone(&self.steer_calls),
+                hot_revert_calls: Arc::clone(&self.hot_revert_calls),
+                review_calls: Arc::clone(&self.review_calls),
+                release_active_turn: Arc::clone(&self.release_active_turn),
+                block_first_turn: Arc::clone(&self.block_first_turn),
+            });
+            Box::pin(async move {
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some("codex-thread:nat-root-1".to_owned()),
+                    handle,
+                    events: rx,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            let (tx, rx) = mpsc::channel(64);
+            let handle = Arc::new(SupersetFakeSession {
+                events_tx: tx,
+                last_effort: Arc::clone(&self.last_effort),
+                steer_calls: Arc::clone(&self.steer_calls),
+                hot_revert_calls: Arc::clone(&self.hot_revert_calls),
+                review_calls: Arc::clone(&self.review_calls),
+                release_active_turn: Arc::clone(&self.release_active_turn),
+                block_first_turn: Arc::clone(&self.block_first_turn),
+            });
+            Box::pin(async move {
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_session_id),
+                    handle,
+                    events: rx,
+                })
+            })
+        }
+
+        fn capabilities(&self, _harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+            let caps = self.caps.clone();
+            Box::pin(async move { caps })
+        }
+
+        fn fork_thread(
+            &self,
+            _spec: HarnessLaunchSpec,
+            _source_native_session_id: String,
+        ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+            let seq = self.fork_calls.fetch_add(1, Ordering::Relaxed) + 1;
+            Box::pin(async move { Ok(format!("codex-thread:forked-{seq}")) })
+        }
+
+        fn revert_thread(
+            &self,
+            _spec: HarnessLaunchSpec,
+            _native_session_id: String,
+            _before_native_turn_id: String,
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.cold_revert_calls.fetch_add(1, Ordering::Relaxed);
+            if self.cold_revert_unsupported.load(Ordering::Acquire) {
+                return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+            }
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct AllowSig;
+    impl DeviceSignatureVerifier for AllowSig {
+        fn verify(&self, _pk: &[u8], _assertion: &DeviceAssertion) -> bool {
+            true
+        }
+    }
+
+    fn build_superset_app(
+        block_first_turn: bool,
+    ) -> (
+        Arc<ControlPlaneApp>,
+        Arc<SupersetFakeHarnessPort>,
+        Arc<MemSnapshotPort>,
+        Arc<MemBlobPort>,
+        ConnectionGrant,
+        ConnectionGrant,
+    ) {
+        let owner_id = OsUserId::new("owner-1000").unwrap_or_else(|| unreachable!());
+        let trust = Arc::new(TrustGate::new(0xC0DE, owner_id.clone(), Box::new(AllowSig)));
+        let store = Arc::new(InMemoryControlStore::new());
+        let rec = Arc::new(StaticRec(super::fresh_session()));
+        let snap = Arc::new(MemSnapshotPort::new());
+        let blob = Arc::new(MemBlobPort::default());
+        let harness = Arc::new(SupersetFakeHarnessPort::native_codex());
+        harness
+            .block_first_turn
+            .store(block_first_turn, Ordering::Release);
+
+        let mut cfg = AppConfig::new("node-superset");
+        cfg.stream_coalescer_max_bytes = 64 * 1024;
+        let app = Arc::new(
+            ControlPlaneApp::with_blob_lease(
+                cfg,
+                Arc::clone(&trust),
+                store,
+                rec,
+                snap.clone(),
+                harness.clone(),
+                blob.clone(),
+            )
+            .with_snapshot_reader(snap.clone()),
+        );
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|_| unreachable!());
+        assert_eq!(owner_grant.access_scope(), AccessScope::LocalOwner);
+        let ro_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(owner_id),
+            )
+            .unwrap_or_else(|_| unreachable!());
+        (app, harness, snap, blob, owner_grant, ro_grant)
+    }
+
+    #[tokio::test]
+    async fn control_plane_diff_anti_bloat_df_cas_usage_and_effort() {
+        let (app, harness, snap, blob, owner, _ro) = build_superset_app(false);
+        let CommandOutcome::Ok {
+            response: auriga_contract::CommandResponse::SessionCreate(created),
+        } = app
+            .execute_idempotent_command(
+                &owner,
+                "sc-1",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            )
+            .await
+        else {
+            panic!("session_create must succeed");
+        };
+        assert!(created.capabilities.supports_steer);
+        assert!(created.capabilities.supports_fork);
+
+        let sub = app
+            .subscribe_cursor_stream(
+                owner.read_token().unwrap_or_else(|| unreachable!()),
+                created.session_id.clone(),
+                None,
+            )
+            .await
+            .expect("subscribe cursor stream");
+        let mut rx = sub.events;
+
+        let prompt_out = app
+            .execute_idempotent_command(
+                &owner,
+                "sp-1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: "refactor cleanly".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: Some("high".to_owned()),
+                }),
+            )
+            .await;
+        assert!(matches!(prompt_out, CommandOutcome::Ok { .. }));
+        assert_eq!(
+            harness.last_effort.lock().ok().and_then(|g| g.clone()),
+            Some("high".to_owned())
+        );
+
+        let mut saw_diff = false;
+        let mut saw_usage = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline && (!saw_diff || !saw_usage) {
+            if let Ok(Some(ev)) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+                && let SessionStreamEvent::Delta(frame) = ev
+            {
+                if let Some(fd) = frame.delta.file_diff {
+                    saw_diff = true;
+                    assert_eq!(fd.files.len(), 2);
+                    let f0 = &fd.files[0];
+                    assert!(f0.truncated);
+                    assert!(f0.preview.len() <= 16 * 1024);
+                    assert!(std::str::from_utf8(f0.preview.as_bytes()).is_ok());
+                    let bid0 = f0.diff_blob_id.as_deref().expect("df blob generated");
+                    assert!(bid0.starts_with("df-") && bid0.len() == 35);
+                    let total_preview: usize = fd.files.iter().map(|e| e.preview.len()).sum();
+                    assert!(total_preview <= 64 * 1024);
+                }
+                if let Some(tu) = frame.delta.turn_usage {
+                    saw_usage = true;
+                    assert_eq!(tu.total.cache_write_input_tokens, 15);
+                    assert_eq!(tu.model_context_window, Some(200_000));
+                }
+            }
+        }
+        assert!(
+            saw_diff && saw_usage,
+            "must observe both FileDiff and TurnUsage"
+        );
+        let cas_count = blob.readonly_blobs.lock().map_or(0, |g| g.len());
+        assert_eq!(cas_count, 2, "both oversized diffs must offload to df- CAS");
+        let recorded_deltas = snap.state.lock().map_or(0, |g| g.deltas.len());
+        assert!(recorded_deltas >= 2);
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn control_plane_steer_fork_revert_review_and_rbac_boundaries() {
+        let (app, harness, snap, _blob, owner, ro) = build_superset_app(true);
+        let CommandOutcome::Ok {
+            response: auriga_contract::CommandResponse::SessionCreate(created),
+        } = app
+            .execute_idempotent_command(
+                &owner,
+                "sc-2",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                }),
+            )
+            .await
+        else {
+            panic!("session_create must succeed");
+        };
+
+        // 1. 空闲阶段 steer 必须拒绝（InvalidRequest）。
+        let idle_steer = app
+            .execute_idempotent_command(
+                &owner,
+                "st-idle",
+                CommandPayload::SessionSteer(SessionSteerParams {
+                    session_id: created.session_id.clone(),
+                    text: "steer idle".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            idle_steer,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        // 2. 启动阻塞回合，验证活跃期间并发 steer 穿透不阻塞且返回 turn_id。
+        let p_out = app
+            .execute_idempotent_command(
+                &owner,
+                "sp-run",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: "long running".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await;
+        assert!(matches!(p_out, CommandOutcome::Ok { .. }));
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        let active_steer = app
+            .execute_idempotent_command(
+                &owner,
+                "st-act",
+                CommandPayload::SessionSteer(SessionSteerParams {
+                    session_id: created.session_id.clone(),
+                    text: "focus security".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            active_steer,
+            CommandOutcome::Ok {
+                response: auriga_contract::CommandResponse::SessionSteer(ref r)
+            } if r.turn_id == "native-turn-0"
+        ));
+        assert_eq!(harness.steer_calls.load(Ordering::Relaxed), 1);
+
+        // 释放活跃回合。
+        harness.release_active_turn.notify_waiters();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        // 3. ReadOnly 凭据对 fork / revert / review / steer 均返回 Unauthorized。
+        for (rid, cmd) in [
+            (
+                "ro-fork",
+                CommandPayload::SessionFork(SessionForkParams {
+                    session_id: created.session_id.clone(),
+                }),
+            ),
+            (
+                "ro-rev",
+                CommandPayload::SessionRevert(SessionRevertParams {
+                    session_id: created.session_id.clone(),
+                    before_turn_index: 0,
+                }),
+            ),
+            (
+                "ro-review",
+                CommandPayload::SessionReview(SessionReviewParams {
+                    session_id: created.session_id.clone(),
+                    target: ReviewTargetWire::UncommittedChanges,
+                }),
+            ),
+        ] {
+            let denied = app.execute_idempotent_command(&ro, rid, cmd).await;
+            assert!(matches!(
+                denied,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+
+        // 4. Owner 执行 fork 与 review。
+        let forked = app
+            .execute_idempotent_command(
+                &owner,
+                "ok-fork",
+                CommandPayload::SessionFork(SessionForkParams {
+                    session_id: created.session_id.clone(),
+                }),
+            )
+            .await;
+        assert!(matches!(
+            forked,
+            CommandOutcome::Ok {
+                response: auriga_contract::CommandResponse::SessionFork(ref r)
+            } if r.source_session_id == created.session_id && r.forked_session_id != created.session_id
+        ));
+
+        let reviewed = app
+            .execute_idempotent_command(
+                &owner,
+                "ok-review",
+                CommandPayload::SessionReview(SessionReviewParams {
+                    session_id: created.session_id.clone(),
+                    target: ReviewTargetWire::UncommittedChanges,
+                }),
+            )
+            .await;
+        assert!(matches!(reviewed, CommandOutcome::Ok { .. }));
+        assert_eq!(harness.review_calls.load(Ordering::Relaxed), 1);
+
+        // 5. 热会话 revert（turn_index=0），验证新 generation、锚点裁剪与 filesystem_unchanged == true。
+        let sub = app
+            .subscribe_cursor_stream(
+                owner.read_token().unwrap_or_else(|| unreachable!()),
+                created.session_id.clone(),
+                None,
+            )
+            .await
+            .expect("subscribe stream before revert");
+        let mut rx = sub.events;
+        let rev_ok = app
+            .execute_idempotent_command(
+                &owner,
+                "ok-revert",
+                CommandPayload::SessionRevert(SessionRevertParams {
+                    session_id: created.session_id.clone(),
+                    before_turn_index: 0,
+                }),
+            )
+            .await;
+        let CommandOutcome::Ok {
+            response: auriga_contract::CommandResponse::SessionRevert(rev_res),
+        } = rev_ok
+        else {
+            panic!("session_revert must succeed: {rev_ok:?}");
+        };
+        assert!(rev_res.filesystem_unchanged);
+        assert_ne!(rev_res.generation, created.generation);
+        let new_gen = rev_res.generation;
+        assert!(
+            snap.list_turn_anchors(&created.session_id, new_gen)
+                .unwrap_or_default()
+                .is_empty(),
+            "revert to turn 0 must clear turn anchors"
+        );
+        // 旧订阅端在消费完前序增量后必须收到指向新代际的 Reset（或随 Actor 关闭终止）。
+        let mut saw_reset = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(SessionStreamEvent::Reset(g))) => {
+                    assert_eq!(g, new_gen);
+                    saw_reset = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        assert!(saw_reset, "热会话 revert 后订阅流必须收到 Reset(new_gen)");
+
         app.shutdown_sessions().await;
     }
 }

@@ -16,6 +16,7 @@ import {
   type CommandResponse,
   type ExternalNativeSessionSummary,
   type ExternalPreviewItem,
+  type HarnessCapabilities,
   type HarnessCircuitReasonWire,
   type HarnessDeploymentAdvisoryWire,
   type HarnessDoctorEntry,
@@ -383,6 +384,31 @@ export function createMockWorkbenchTransport(
       ? "remote_headless_byok_recommended"
       : "local_single_tenant";
 
+  const mockCapabilitiesFor = (harnessId: string): HarnessCapabilities =>
+    harnessId.trim().toLowerCase() === "codex"
+      ? {
+          driverTrack: "native",
+          supportsEffort: true,
+          supportedEfforts: ["low", "medium", "high", "xhigh"],
+          supportsSteer: true,
+          supportsFork: true,
+          supportsRevert: true,
+          supportsReview: true,
+          supportsStructuredDiff: true,
+          supportsUsageTelemetry: true,
+        }
+      : {
+          driverTrack: "standard_acp",
+          supportsEffort: false,
+          supportedEfforts: [],
+          supportsSteer: false,
+          supportsFork: false,
+          supportsRevert: false,
+          supportsReview: false,
+          supportsStructuredDiff: false,
+          supportsUsageTelemetry: false,
+        };
+
   const toRuntimeItem = (harnessId: string, st: MockHarnessState): HarnessRuntimeConfigItem => ({
     harnessId,
     enabled: st.enabled,
@@ -397,6 +423,7 @@ export function createMockWorkbenchTransport(
     circuitOpenedAtMs: st.circuitOpenedAtMs,
     circuitDetail: st.circuitDetail,
     deploymentAdvisory: toAdvisory(harnessId),
+    capabilities: mockCapabilitiesFor(harnessId),
   });
 
   const buildDoctorHarnesses = (): HarnessDoctorEntry[] =>
@@ -424,6 +451,7 @@ export function createMockWorkbenchTransport(
         circuitOpenedAtMs: st.circuitOpenedAtMs,
         deploymentAdvisory: advisory,
         guardrailNotice: notice,
+        capabilities: mockCapabilitiesFor(id),
       };
     });
 
@@ -681,6 +709,7 @@ export function createMockWorkbenchTransport(
         pendingApprovals: 0,
         archived: false,
         generation: GEN_BETA,
+        capabilities: mockCapabilitiesFor("codex"),
       },
     ]);
     remoteNodesMap.set("remote-notify-2", {
@@ -796,6 +825,7 @@ export function createMockWorkbenchTransport(
       pendingApprovals: 3,
       queuedInputs: 0,
       archived: false,
+      capabilities: mockCapabilitiesFor("codex"),
     },
     {
       sessionId: "sess-beta",
@@ -807,6 +837,7 @@ export function createMockWorkbenchTransport(
       pendingApprovals: 0,
       queuedInputs: 0,
       archived: false,
+      capabilities: mockCapabilitiesFor("pi"),
     },
     {
       sessionId: "sess-archived",
@@ -818,6 +849,7 @@ export function createMockWorkbenchTransport(
       pendingApprovals: 0,
       queuedInputs: 0,
       archived: true,
+      capabilities: mockCapabilitiesFor("codex"),
     },
   ];
 
@@ -1358,6 +1390,7 @@ export function createMockWorkbenchTransport(
         spawnedProcessCount += 1;
         const newId = `sess-created-${sessionSeq}`;
         const newGen = `gen-created-${sessionSeq}` as TimelineGenerationToken;
+        const createdCaps = mockCapabilitiesFor(command.payload.harnessId);
         const createdSummary: SessionSummary = {
           sessionId: newId,
           workspacePath: command.payload.workspacePath,
@@ -1368,12 +1401,13 @@ export function createMockWorkbenchTransport(
           pendingApprovals: 0,
           queuedInputs: 0,
           archived: false,
+          capabilities: createdCaps,
         };
         sessions = [createdSummary, ...sessions];
         mainHistoryBySession.set(newId, [[]]);
         respondOk(requestId, {
           action: "session_create",
-          data: { sessionId: newId, generation: newGen },
+          data: { sessionId: newId, generation: newGen, capabilities: createdCaps },
         });
         broadcastSessionsSummary();
         return;
@@ -1608,6 +1642,7 @@ export function createMockWorkbenchTransport(
             pendingApprovals: 0,
             queuedInputs: 0,
             archived: false,
+            capabilities: mockCapabilitiesFor(p.harnessId),
           };
           sessions = [newSummary, ...sessions];
           mainHistoryBySession.set(boundSessionId, [previewHistory]);
@@ -2663,6 +2698,7 @@ export function createMockWorkbenchTransport(
             }
             sessionSeq += 1;
             const createdId = `remote-${targetNodeId}-sess-${sessionSeq}`;
+            const createdCaps = mockCapabilitiesFor(command.payload.harnessId);
             const createdSummary: SessionSummary = {
               sessionId: createdId,
               harnessId: command.payload.harnessId,
@@ -2673,6 +2709,7 @@ export function createMockWorkbenchTransport(
               pendingApprovals: 0,
               archived: false,
               generation: GEN_BETA,
+              capabilities: createdCaps,
             };
             nodeSessions = [createdSummary, ...nodeSessions];
             remoteSessionsByNode.set(targetNodeId, nodeSessions);
@@ -2683,7 +2720,7 @@ export function createMockWorkbenchTransport(
                 status: "ok",
                 response: {
                   action: "session_create",
-                  data: { sessionId: createdId, generation: GEN_BETA },
+                  data: { sessionId: createdId, generation: GEN_BETA, capabilities: createdCaps },
                 },
               },
             });
@@ -3003,6 +3040,7 @@ export function createMockWorkbenchTransport(
                 pendingApprovals: 0,
                 archived: false,
                 generation: GEN_BETA,
+                capabilities: mockCapabilitiesFor("codex"),
               },
             ]);
           }

@@ -462,6 +462,7 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             session_id: sid.clone(),
             text: "hello streaming".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt ack");
@@ -504,6 +505,7 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             session_id: sid.clone(),
             text: "[SLOW_CANCEL] long task".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("slow prompt ack");
@@ -548,6 +550,7 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             session_id: sid.clone(),
             text: "resumed turn".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("resumed prompt ack");
@@ -653,6 +656,7 @@ async fn daem_003_log_rotation_and_zero_secret_leakage() {
             text: "secret payload PROMPT_TOP_SECRET_ALPHA_7788 with Bearer secret-bearer-445566"
                 .to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt");
@@ -723,6 +727,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 session_id: sid.clone(),
                 text: "[BURST:3200]".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }))
             .await
             .expect("burst prompt");
@@ -818,6 +823,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 session_id: sid,
                 text: "[HANG_GRANDCHILD]".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }))
             .await
             .expect("hang prompt");
@@ -984,6 +990,7 @@ async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
             session_id: sid_b,
             text: "confirm clean generation".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt b");
@@ -1144,6 +1151,7 @@ async fn daem_006_stream_samples(client: &mut InProcessProtocolClient, session_i
                 session_id: session_id.to_owned(),
                 text: format!("[MEASURE_CHUNK]{seq}"),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }))
             .await
             .expect("start measured prompt");
@@ -1230,6 +1238,7 @@ async fn daem_006_release_performance_and_resource_baseline() {
                 session_id: session.session_id,
                 text: "[HANG_GRANDCHILD]".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }))
             .await
             .expect("start hanging prompt");
@@ -1319,6 +1328,7 @@ async fn start_acp_probe(
                 session_id: session_id.clone(),
                 text: prompt.to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         })
         .await?;

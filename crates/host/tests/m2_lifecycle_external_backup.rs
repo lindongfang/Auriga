@@ -347,6 +347,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
             session_id: sid_dis,
             text: "quick".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("prompt");
@@ -377,6 +378,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
             session_id: sid_hold,
             text: "[SLOW_HOLD] keep alive".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("hold prompt");
@@ -437,6 +439,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             session_id: sid1.clone(),
             text: "s1-turn0".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("s1 turn 0");
@@ -463,6 +466,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             session_id: sid1.clone(),
             text: "s1-turn1".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("s1 turn 1");
@@ -487,6 +491,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             session_id: sid2.clone(),
             text: "s2-turn0".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("s2 turn 0");
@@ -517,6 +522,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             session_id: sid2,
             text: "s2-turn1".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("s2 turn 1");
@@ -549,6 +555,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             session_id: sid3.clone(),
             text: "s3-turn0".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("s3 turn 0");
@@ -590,6 +597,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             session_id: sid3,
             text: "s3-turn1".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("s3 turn 1");
@@ -1071,6 +1079,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
                 title: Some("Takeover".to_owned()),
                 text: Some("hello takeover".to_owned()),
                 attachment_blob_ids: vec![],
+                effort: None,
             },
         ))
         .await
@@ -1099,6 +1108,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
                 title: None,
                 text: Some("second takeover".to_owned()),
                 attachment_blob_ids: vec![],
+                effort: None,
             },
         ))
         .await
@@ -1351,6 +1361,7 @@ async fn sess_019_prewarm_short_ttl_resume_upgrade_and_zero_history_e2e() {
             session_id: sid_b.clone(),
             text: "upgrade-to-standard-ttl".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("prompt B");
@@ -1501,6 +1512,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                     title: None,
                     text: None,
                     attachment_blob_ids: vec![],
+                    effort: None,
                 },
             ))
             .await
@@ -1522,6 +1534,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                     title: None,
                     text,
                     attachment_blob_ids: blobs,
+                    effort: None,
                 },
             ))
             .await
@@ -1545,6 +1558,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 title: Some("Only Resume".to_owned()),
                 text: None,
                 attachment_blob_ids: vec![],
+                effort: None,
             },
         ))
         .await
@@ -1567,6 +1581,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 title: None,
                 text: Some("fail blob".to_owned()),
                 attachment_blob_ids: vec!["non-existent-blob".to_owned()],
+                effort: None,
             },
         ))
         .await
@@ -1607,6 +1622,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 title: Some("Ext B".to_owned()),
                 text: Some("continue here".to_owned()),
                 attachment_blob_ids: vec!["blob-ext-sess-b-0001".to_owned()],
+                effort: None,
             },
         ))
         .await
@@ -1630,6 +1646,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 title: None,
                 text: Some("second msg".to_owned()),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         )
         .await
@@ -1649,6 +1666,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 title: None,
                 text: Some("second msg".to_owned()),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         )
         .await
@@ -1720,6 +1738,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 title: Some("Should Rollback".to_owned()),
                 text: Some("fail-rollback-msg".to_owned()),
                 attachment_blob_ids: vec!["blob-ext-rollback-01".to_owned()],
+                effort: None,
             },
         ))
         .await
@@ -1794,6 +1813,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 title: None,
                 text: Some("second msg".to_owned()),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
         )
         .await
@@ -1886,6 +1906,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
                 session_id: sid_a.clone(),
                 text: payload,
                 attachment_blob_ids: blobs,
+                effort: None,
             }))
             .await
             .expect("fill prompt A");
@@ -1898,6 +1919,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             session_id: sid_a.clone(),
             text: "[PERM_ASK] run write".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("perm prompt A");
@@ -1930,6 +1952,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             session_id: sid_a.clone(),
             text: "[SUBAGENT_TREE] spawn child".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("subagent tree A");
@@ -1965,6 +1988,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             session_id: sid_b.clone(),
             text: "keep session B".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("prompt B");
@@ -2037,6 +2061,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             session_id: sid_a.clone(),
             text: "[PERM_ASK] race pending approval".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("race perm prompt A");
@@ -2056,6 +2081,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             session_id: sid_a.clone(),
             text: "queued-before-delete".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("queued prompt A");
@@ -2098,6 +2124,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             session_id: sid_b.clone(),
             text: "after-delete-B".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("prompt B after delete");
@@ -2248,6 +2275,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             session_id: sid_c.clone(),
             text: "bind-native-c".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("prompt c");
@@ -2302,6 +2330,7 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
             session_id: sid,
             text: "[BURST:15] transcript must be excluded".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("prompt");
@@ -2624,6 +2653,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
             session_id: saved_sid.clone(),
             text: "persist me".to_owned(),
             attachment_blob_ids: vec![],
+            effort: None,
         }))
         .await
         .expect("prompt");
@@ -2991,6 +3021,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
                 session_id: sid,
                 text: format!("baseline-turn-{idx}"),
                 attachment_blob_ids: vec![],
+                effort: None,
             }))
             .await
             .expect("baseline prompt");
@@ -3046,6 +3077,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
                 session_id: sid.clone(),
                 text: format!("b-turn0-{idx}"),
                 attachment_blob_ids: vec![],
+                effort: None,
             }))
             .await
             .expect("b prompt 0");
@@ -3068,6 +3100,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
                 session_id: sid.clone(),
                 text: format!("b-turn1-{idx}"),
                 attachment_blob_ids: vec![],
+                effort: None,
             }))
             .await
             .expect("b prompt 1");

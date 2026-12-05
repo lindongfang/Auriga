@@ -319,6 +319,58 @@ pub enum HarnessDeploymentAdvisoryWire {
     Unknown,
 }
 
+/// 协议中立的 Harness 下行驱动运行轨道分类。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DriverTrackWire {
+    /// 按宿主配置或环境探测静态自动定轨。
+    Auto,
+    /// 标准 ACP（v1/v2）协议轨道。
+    StandardAcp,
+    /// 厂商原生协议方言轨道（如 Codex `app-server`）。
+    Native,
+    /// 未知未来轨道（前向兼容安全默认值）。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 协议中立的 Harness 与会话高阶能力声明清单。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct HarnessCapabilities {
+    /// 当前或目标会话实际使用的驱动协议轨道。
+    #[serde(default)]
+    pub driver_track: DriverTrackWire,
+    /// 是否支持在提问时显式传递推理强度档位 `effort`。
+    #[serde(default)]
+    pub supports_effort: bool,
+    /// 声明支持的 `effort` 取值清单。
+    #[serde(default)]
+    pub supported_efforts: Vec<String>,
+    /// 是否支持在活跃回合执行中注入 `session_steer` 插话纠偏。
+    #[serde(default)]
+    pub supports_steer: bool,
+    /// 是否支持从既有原生线程派生独立子分支会话 `session_fork`。
+    #[serde(default)]
+    pub supports_fork: bool,
+    /// 是否支持回退到指定历史轮次 `session_revert`。
+    #[serde(default)]
+    pub supports_revert: bool,
+    /// 是否支持内联原生代码审查 `session_review`。
+    #[serde(default)]
+    pub supports_review: bool,
+    /// 是否支持原生结构化文件变更 `FileDiff` 增量。
+    #[serde(default)]
+    pub supports_structured_diff: bool,
+    /// 是否支持 Token 与 Prompt Cache 遥测 `TurnUsage` 增量。
+    #[serde(default)]
+    pub supports_usage_telemetry: bool,
+}
+
 /// 宿主下发 `Goodbye` 主动断开连接时的闭合原因枚举。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -776,6 +828,116 @@ pub struct SessionPromptParams {
     pub text: String,
     /// 经大载荷旁路预先上传的临时 Blob 标识列表。
     pub attachment_blob_ids: Vec<String>,
+    /// 可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// `session_steer` 活跃回合实时插话纠偏参数。
+///
+/// 自定义 `Debug` 隐匿 `text` 正文，严禁写入日志或错误文本。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSteerParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 插话提示词正文。
+    pub text: String,
+    /// 经大载荷旁路预先上传的临时 Blob 标识列表。
+    #[serde(default)]
+    pub attachment_blob_ids: Vec<String>,
+}
+
+impl fmt::Debug for SessionSteerParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionSteerParams")
+            .field("session_id", &self.session_id)
+            .field("text", &"[REDACTED]")
+            .field("attachment_blob_ids_len", &self.attachment_blob_ids.len())
+            .finish()
+    }
+}
+
+/// `session_fork` 从现有原生线程派生独立新会话参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForkParams {
+    /// 源逻辑会话标识。
+    pub session_id: String,
+}
+
+/// `session_revert` 回退会话对话历史参数（仅回退对话历史，不修改本地工作区磁盘文件）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRevertParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 目标回退保留边界轮次索引（保留 `< before_turn_index` 全部历史）。
+    pub before_turn_index: u32,
+}
+
+/// `session_review` 内联原生代码审查目标定义。
+///
+/// 自定义 `Debug` 隐匿自定义提示 `instructions`，防止敏感内容写入日志。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ReviewTargetWire {
+    /// 审查当前工作树未提交改动（暂存、未暂存与未跟踪文件）。
+    UncommittedChanges,
+    /// 审查当前分支相对基准分支的改动。
+    BaseBranch {
+        /// 基准分支名称。
+        branch: String,
+    },
+    /// 审查指定提交引入的改动。
+    Commit {
+        /// 提交哈希。
+        sha: String,
+        /// 可选展示标题。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// 按自定义提示指令执行审查。
+    Custom {
+        /// 审查提示指令。
+        instructions: String,
+    },
+}
+
+impl fmt::Debug for ReviewTargetWire {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UncommittedChanges => write!(f, "UncommittedChanges"),
+            Self::BaseBranch { branch } => f
+                .debug_struct("BaseBranch")
+                .field("branch", branch)
+                .finish(),
+            Self::Commit { sha, title } => f
+                .debug_struct("Commit")
+                .field("sha", sha)
+                .field("title", title)
+                .finish(),
+            Self::Custom { .. } => f
+                .debug_struct("Custom")
+                .field("instructions", &"[REDACTED]")
+                .finish(),
+        }
+    }
+}
+
+/// `session_review` 启动原生内联代码审查回合参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReviewParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 代码审查目标。
+    pub target: ReviewTargetWire,
 }
 
 /// `session_cancel` 指令参数。
@@ -1003,6 +1165,12 @@ pub struct TimelineHistoryItem {
     /// 外置或冷态折叠前的原始未压缩正文逻辑字节数（未触发或旧版样本为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_raw_bytes: Option<u64>,
+    /// 可选结构化文件变更 Diff 载荷（仅 `FileDiff` 条目携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_diff: Option<FileDiffPayload>,
+    /// 可选 Token 与 Prompt Cache 遥测载荷（仅 `TurnUsage` 条目携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_usage: Option<TurnUsagePayload>,
 }
 
 /// `session_history_page` 只读历史分页查询参数（零进程拉起）。
@@ -1123,6 +1291,9 @@ pub struct ExternalSessionPromptParams {
     /// 可选上行临时附件 `Blob` 标识列表（`text` 为 `None` 时必须为空）。
     #[serde(default)]
     pub attachment_blob_ids: Vec<String>,
+    /// 可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// `host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。
@@ -1453,6 +1624,14 @@ pub enum CommandPayload {
     StorageStats(EmptyCommandParams),
     /// 触发无损 L1 冷态过程条目折叠与独占 `tz-*` 清理（豁免全部主对话与图像附件）。
     StorageCompactCold(StorageCompactColdParams),
+    /// 向活跃执行中的原生回合发送实时插话纠偏。
+    SessionSteer(SessionSteerParams),
+    /// 从现有会话的原生线程派生独立新逻辑与原生会话。
+    SessionFork(SessionForkParams),
+    /// 回退指定会话持久化对话历史至指定轮次边界（不修改本地工作区磁盘文件）。
+    SessionRevert(SessionRevertParams),
+    /// 启动原生内联代码审查回合。
+    SessionReview(SessionReviewParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1534,6 +1713,9 @@ pub struct HarnessDoctorEntry {
     pub deployment_advisory: HarnessDeploymentAdvisoryWire,
     /// 面向运维人员的脱敏合规与风控提示文案。
     pub guardrail_notice: String,
+    /// 当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。
+    #[serde(default)]
+    pub capabilities: HarnessCapabilities,
 }
 
 /// 单个 Harness 的本地运行配置、探测路径与熔断状态视图（用于本地节点运维面板）。
@@ -1574,6 +1756,9 @@ pub struct HarnessRuntimeConfigItem {
     /// 本地单租户 vs 远程无头 BYOK 部署合规建议。
     #[serde(default)]
     pub deployment_advisory: HarnessDeploymentAdvisoryWire,
+    /// 当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。
+    #[serde(default)]
+    pub capabilities: HarnessCapabilities,
 }
 
 /// `harness_config_list` 查询响应载荷。
@@ -1625,6 +1810,66 @@ pub struct SessionCreatedResult {
     /// 宿主分配的新会话标识。
     pub session_id: String,
     /// 会话初始时间线代际令牌。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+    /// 该会话所绑定驱动的实时能力声明（向后兼容旧版样本）。
+    #[serde(default)]
+    pub capabilities: HarnessCapabilities,
+}
+
+/// `session_steer` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSteeredResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 当前活跃平台 `Run` 标识。
+    pub run_id: String,
+    /// 接受本次插话的原生回合标识。
+    pub turn_id: String,
+}
+
+/// `session_fork` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForkedResult {
+    /// 源逻辑会话标识。
+    pub source_session_id: String,
+    /// 新建派生逻辑会话标识。
+    pub forked_session_id: String,
+    /// 派生新会话初始时间线代际令牌。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+}
+
+/// `session_revert` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRevertedResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 回退后同步推进的新时间线代际令牌。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+    /// 已回退保留边界轮次索引（`< reverted_to_turn_index` 均保留）。
+    pub reverted_to_turn_index: u32,
+    /// 明确声明本地工作区磁盘文件保持原样未改动。
+    pub filesystem_unchanged: bool,
+}
+
+/// `session_review` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReviewStartedResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 为本次审查回合分配的平台 `Run` 标识。
+    pub run_id: String,
+    /// 会话当前时间线代际令牌。
     #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
     pub generation: TimelineGeneration,
 }
@@ -2060,6 +2305,14 @@ pub enum CommandResponse {
     StorageStats(StorageStatsResult),
     /// `storage_compact_cold` L1 冷态瘦身响应。
     StorageCompactCold(StorageCompactColdResult),
+    /// `session_steer` 活跃插话成功响应。
+    SessionSteer(SessionSteeredResult),
+    /// `session_fork` 派生独立会话成功响应。
+    SessionFork(SessionForkedResult),
+    /// `session_revert` 回退换代成功响应。
+    SessionRevert(SessionRevertedResult),
+    /// `session_review` 启动代码审查回合响应。
+    SessionReview(SessionReviewStartedResult),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -2173,6 +2426,9 @@ pub struct SessionSummary {
     /// 会话是否已归档（兼容旧版缺失时默认为 `false`）。
     #[serde(default)]
     pub archived: bool,
+    /// 该会话所绑定驱动的实际能力声明（向后兼容旧版样本）。
+    #[serde(default)]
+    pub capabilities: HarnessCapabilities,
 }
 
 /// `WatchUpdate` 帧下发的强类型状态快照联合。
@@ -2207,9 +2463,117 @@ pub enum TimelineItemKind {
     SubagentDelegation,
     /// 严格权限审批卡片条目。
     ApprovalCard,
+    /// 结构化文件变更 Unified Diff 摘要条目。
+    FileDiff,
+    /// 单轮与会话累计 Token / Prompt Cache 遥测条目。
+    TurnUsage,
     /// 未知未来时间线条目类型（前向兼容兜底）。
     #[serde(other)]
     Unknown,
+}
+
+/// 结构化文件变更类型（保留 `Unknown` 前向兼容兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FileDiffChangeKind {
+    /// 新增文件。
+    Add,
+    /// 删除文件。
+    Delete,
+    /// 修改或重命名文件。
+    Update,
+    /// 未知未来变更类型。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// 结构化文件变更 Diff 单文件条目（控制流只携带受限预览与只读 `diffBlobId` 指针）。
+///
+/// 自定义 `Debug` 隐匿文件物理/相对路径与补丁预览正文，防止工作区文件与代码泄露至日志。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiffEntry {
+    /// 文件相对路径（回合级聚合条目时可为空串）。
+    pub path: String,
+    /// 文件变更类型。
+    #[serde(default)]
+    pub kind: FileDiffChangeKind,
+    /// 若涉及文件重命名/搬移时的目标路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_path: Option<String>,
+    /// 完整原始 Unified Diff 字节长度。
+    pub byte_len: u64,
+    /// 控制流内联预览（受单文件与单帧字节硬上限安全截断）。
+    pub preview: String,
+    /// 是否因超出内联预算而被截断（为 `true` 时可通过 `diffBlobId` 按需读取全文）。
+    pub truncated: bool,
+    /// 关联的只读受管 Diff Blob 标识（`df-*` 前缀，经 `auriga-blob` / 远程 `/blobs` 鉴权读取）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_blob_id: Option<String>,
+}
+
+impl fmt::Debug for FileDiffEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileDiffEntry")
+            .field("path", &"[REDACTED]")
+            .field("kind", &self.kind)
+            .field("move_path", &self.move_path.as_ref().map(|_| "[REDACTED]"))
+            .field("byte_len", &self.byte_len)
+            .field("preview", &"[REDACTED]")
+            .field("truncated", &self.truncated)
+            .field("diff_blob_id", &self.diff_blob_id)
+            .finish()
+    }
+}
+
+/// 回合或工具条目级结构化文件 Diff 载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiffPayload {
+    /// 关联的原生条目标识（回合级聚合固定为 `"turn-diff"`）。
+    pub item_id: String,
+    /// 文件变更明细列表。
+    pub files: Vec<FileDiffEntry>,
+    /// 本载荷对应的完整原始补丁总字节数。
+    pub total_raw_bytes: u64,
+}
+
+/// 单轮或累计 Token 与缓存命中明细（契约层统一钳位为非负 `u64`）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageBreakdownWire {
+    /// 总输入 Token 数。
+    pub input_tokens: u64,
+    /// 命中 Prompt Cache 的输入 Token 数。
+    pub cached_input_tokens: u64,
+    /// 写入 Prompt Cache 的输入 Token 数（协议省略时默认 `0`）。
+    #[serde(default)]
+    pub cache_write_input_tokens: u64,
+    /// 输出 Token 数。
+    pub output_tokens: u64,
+    /// 推理输出 Token 数。
+    pub reasoning_output_tokens: u64,
+    /// 合计总 Token 数。
+    pub total_tokens: u64,
+}
+
+/// 单轮与会话累计 Token / Prompt Cache 遥测载荷。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TurnUsagePayload {
+    /// 最近一轮采样用量。
+    pub last: TokenUsageBreakdownWire,
+    /// 当前原生线程累计用量。
+    pub total: TokenUsageBreakdownWire,
+    /// 模型上下文窗口总容量（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_context_window: Option<u64>,
 }
 
 /// 单条结构化对话时间线条目投影模型（单一真源）。
@@ -2253,6 +2617,12 @@ pub struct TimelineDelta {
     /// 可选严格权限审批卡片载荷（非审批卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_card: Option<ApprovalCardPayload>,
+    /// 可选结构化文件变更 Diff 载荷（非 Diff 条目省略序列化）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_diff: Option<FileDiffPayload>,
+    /// 可选 Token 与 Prompt Cache 遥测载荷（非用量条目省略序列化）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_usage: Option<TurnUsagePayload>,
 }
 
 /// `CursorStream` 原语的线上有序增量帧。
@@ -2494,6 +2864,7 @@ mod tests {
                     session_id: "sess-1".to_owned(),
                     text: "hello".to_owned(),
                     attachment_blob_ids: vec!["blob-1".to_owned()],
+                    effort: None,
                 }),
             },
             ClientFrame::Subscribe {
@@ -2593,6 +2964,8 @@ mod tests {
                         subagent_session_id: None,
                         delegation: None,
                         approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
                     },
                 },
             },
@@ -2681,6 +3054,7 @@ mod tests {
                     pending_approvals: 0,
                     queued_inputs: 2,
                     archived: false,
+                    capabilities: HarnessCapabilities::default(),
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -2706,6 +3080,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn strongly_typed_commands_cover_all_8_actions_and_reject_unknown_or_invalid() {
         let payloads = vec![
             CommandPayload::HostStatus(EmptyCommandParams {}),
@@ -2720,6 +3095,7 @@ mod tests {
                 session_id: "s1".to_owned(),
                 text: "go".to_owned(),
                 attachment_blob_ids: vec![],
+                effort: None,
             }),
             CommandPayload::SessionCancel(SessionCancelParams {
                 session_id: "s1".to_owned(),
@@ -2774,6 +3150,7 @@ mod tests {
             CommandResponse::SessionCreate(SessionCreatedResult {
                 session_id: "s1".to_owned(),
                 generation: g1(),
+                capabilities: HarnessCapabilities::default(),
             }),
             CommandResponse::SessionPrompt(SessionPromptAcceptedResult {
                 session_id: "s1".to_owned(),
@@ -2846,6 +3223,8 @@ mod tests {
             subagent_session_id: None,
             delegation: None,
             approval_card: Some(pending_card),
+            file_diff: None,
+            turn_usage: None,
         };
         let pending_json = serde_json::to_string(&pending_delta).unwrap_or_default();
         assert_eq!(
@@ -2870,6 +3249,8 @@ mod tests {
                 options: vec![],
                 subagent_session_id: None,
             }),
+            file_diff: None,
+            turn_usage: None,
         };
         let complete_json = serde_json::to_string(&complete_delta).unwrap_or_default();
         assert_eq!(
@@ -2973,6 +3354,8 @@ mod tests {
                     subagent_session_id: None,
                     delegation: Some(delegation),
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                 },
             },
         };
@@ -3000,6 +3383,8 @@ mod tests {
                         options: vec![],
                         subagent_session_id: Some("sub-alpha".to_owned()),
                     }),
+                    file_diff: None,
+                    turn_usage: None,
                 },
             },
         };
@@ -3039,6 +3424,8 @@ mod tests {
                     subagent_session_id: None,
                     delegation: Some(delegation),
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                     compacted_at_ms: None,
                     payload_raw_bytes: None,
                 }],
@@ -3141,6 +3528,7 @@ mod tests {
                 title: None,
                 text: None,
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
             CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
                 workspace_path: "D:/repo".to_owned(),
@@ -3149,6 +3537,7 @@ mod tests {
                 title: Some("Imported".to_owned()),
                 text: Some("continue".to_owned()),
                 attachment_blob_ids: vec!["blob-ext-1".to_owned()],
+                effort: None,
             }),
             CommandPayload::HostBackupCreate(HostBackupCreateParams {
                 output_path: "D:/tmp/node.aurigabak".to_owned(),
@@ -3187,6 +3576,7 @@ mod tests {
                     pending_approvals: 0,
                     queued_inputs: 0,
                     archived: true,
+                    capabilities: HarnessCapabilities::default(),
                 }],
             }),
             CommandResponse::SessionArchive(SessionArchivedResult {
@@ -4308,6 +4698,7 @@ mod tests {
             circuit_opened_at_ms: Some(1_796_400_500_000),
             circuit_detail: Some("检测到条款或账号限制 (403/ToS)，已开启风控熔断".to_owned()),
             deployment_advisory: HarnessDeploymentAdvisoryWire::RemoteHeadlessByokRecommended,
+            capabilities: HarnessCapabilities::default(),
         };
         let doctor = HostDoctorSummary {
             os: "linux".to_owned(),
@@ -4333,6 +4724,7 @@ mod tests {
                 circuit_opened_at_ms: Some(1_796_400_500_000),
                 deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
                 guardrail_notice: "BYO-CLI 零凭证触碰".to_owned(),
+                capabilities: HarnessCapabilities::default(),
             }],
         };
         let responses = vec![
@@ -4427,6 +4819,301 @@ mod tests {
             serde_json::from_str(r#""future_harness_err""#).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(future_cat, ContractErrorCategory::Unknown);
     }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn prot_024_capabilities_superset_commands_and_effort_roundtrip_and_redaction() {
+        let caps = HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            supports_effort: true,
+            supported_efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            supports_steer: true,
+            supports_fork: true,
+            supports_revert: true,
+            supports_review: true,
+            supports_structured_diff: true,
+            supports_usage_telemetry: true,
+        };
+        let summary = SessionSummary {
+            session_id: "sess-sup-1".to_owned(),
+            workspace_path: "D:/repo".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Superset".to_owned()),
+            generation: g1(),
+            is_running: false,
+            pending_approvals: 0,
+            queued_inputs: 0,
+            archived: false,
+            capabilities: caps.clone(),
+        };
+        let created = SessionCreatedResult {
+            session_id: "sess-sup-1".to_owned(),
+            generation: g1(),
+            capabilities: caps,
+        };
+        assert_eq!(
+            serde_json::from_str::<SessionSummary>(
+                &serde_json::to_string(&summary).unwrap_or_default()
+            )
+            .ok(),
+            Some(summary)
+        );
+        assert_eq!(
+            serde_json::from_str::<SessionCreatedResult>(
+                &serde_json::to_string(&created).unwrap_or_default()
+            )
+            .ok(),
+            Some(created)
+        );
+
+        let commands = vec![
+            CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: "sess-sup-1".to_owned(),
+                text: "analyze".to_owned(),
+                attachment_blob_ids: vec![],
+                effort: Some("high".to_owned()),
+            }),
+            CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                workspace_path: "D:/repo".to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: "thr-1".to_owned(),
+                title: None,
+                text: Some("go".to_owned()),
+                attachment_blob_ids: vec![],
+                effort: Some("medium".to_owned()),
+            }),
+            CommandPayload::SessionSteer(SessionSteerParams {
+                session_id: "sess-sup-1".to_owned(),
+                text: "secret-steer-text".to_owned(),
+                attachment_blob_ids: vec!["blob-steer".to_owned()],
+            }),
+            CommandPayload::SessionFork(SessionForkParams {
+                session_id: "sess-sup-1".to_owned(),
+            }),
+            CommandPayload::SessionRevert(SessionRevertParams {
+                session_id: "sess-sup-1".to_owned(),
+                before_turn_index: 1,
+            }),
+            CommandPayload::SessionReview(SessionReviewParams {
+                session_id: "sess-sup-1".to_owned(),
+                target: ReviewTargetWire::UncommittedChanges,
+            }),
+            CommandPayload::SessionReview(SessionReviewParams {
+                session_id: "sess-sup-1".to_owned(),
+                target: ReviewTargetWire::BaseBranch {
+                    branch: "main".to_owned(),
+                },
+            }),
+            CommandPayload::SessionReview(SessionReviewParams {
+                session_id: "sess-sup-1".to_owned(),
+                target: ReviewTargetWire::Commit {
+                    sha: "abcdef1".to_owned(),
+                    title: Some("feat: superset".to_owned()),
+                },
+            }),
+            CommandPayload::SessionReview(SessionReviewParams {
+                session_id: "sess-sup-1".to_owned(),
+                target: ReviewTargetWire::Custom {
+                    instructions: "secret-review-prompt".to_owned(),
+                },
+            }),
+        ];
+        for cmd in &commands {
+            let encoded = crate::codec::encode_frame_bytes(&ClientFrame::Command {
+                request_id: "req-24".to_owned(),
+                command: cmd.clone(),
+            })
+            .unwrap_or_default();
+            let decoded: ClientFrame = crate::codec::read_frame(&mut std::io::Cursor::new(encoded))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(
+                decoded,
+                ClientFrame::Command {
+                    request_id: "req-24".to_owned(),
+                    command: cmd.clone(),
+                }
+            );
+        }
+
+        // 脱敏 Debug：steer 正文与 custom 指令不得泄露到日志。
+        let steer_dbg = format!("{:?}", commands[2]);
+        assert!(!steer_dbg.contains("secret-steer-text"));
+        assert!(steer_dbg.contains("[REDACTED]"));
+        let custom_dbg = format!("{:?}", commands[8]);
+        assert!(!custom_dbg.contains("secret-review-prompt"));
+        assert!(custom_dbg.contains("[REDACTED]"));
+
+        let responses = vec![
+            CommandResponse::SessionSteer(SessionSteeredResult {
+                session_id: "sess-sup-1".to_owned(),
+                run_id: "run-2".to_owned(),
+                turn_id: "turn-2".to_owned(),
+            }),
+            CommandResponse::SessionFork(SessionForkedResult {
+                source_session_id: "sess-sup-1".to_owned(),
+                forked_session_id: "sess-sup-2".to_owned(),
+                generation: g1(),
+            }),
+            CommandResponse::SessionRevert(SessionRevertedResult {
+                session_id: "sess-sup-1".to_owned(),
+                generation: g1(),
+                reverted_to_turn_index: 1,
+                filesystem_unchanged: true,
+            }),
+            CommandResponse::SessionReview(SessionReviewStartedResult {
+                session_id: "sess-sup-1".to_owned(),
+                run_id: "rev-1".to_owned(),
+                generation: g1(),
+            }),
+        ];
+        for resp in responses {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-24-resp".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let raw = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let decoded: ServerFrame = crate::codec::read_frame(&mut std::io::Cursor::new(raw))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+    }
+
+    #[test]
+    fn prot_025_file_diff_and_turn_usage_roundtrip_and_redaction() {
+        let diff_payload = FileDiffPayload {
+            item_id: "item-9".to_owned(),
+            files: vec![FileDiffEntry {
+                path: "crates/contract/src/lib.rs".to_owned(),
+                kind: FileDiffChangeKind::Update,
+                move_path: Some("crates/contract/src/protocol.rs".to_owned()),
+                byte_len: 20480,
+                preview: "@@ -1,2 +1,3 @@\n+secret-code-line".to_owned(),
+                truncated: true,
+                diff_blob_id: Some("df-0123456789abcdef0123456789abcdef".to_owned()),
+            }],
+            total_raw_bytes: 20480,
+        };
+        let entry_dbg = format!("{:?}", diff_payload.files[0]);
+        assert!(!entry_dbg.contains("secret-code-line"));
+        assert!(!entry_dbg.contains("crates/contract/src/lib.rs"));
+        assert!(!entry_dbg.contains("crates/contract/src/protocol.rs"));
+        assert!(entry_dbg.contains("[REDACTED]"));
+
+        let usage_payload = TurnUsagePayload {
+            last: TokenUsageBreakdownWire {
+                input_tokens: 1200,
+                cached_input_tokens: 300,
+                cache_write_input_tokens: 50,
+                output_tokens: 450,
+                reasoning_output_tokens: 100,
+                total_tokens: 2100,
+            },
+            total: TokenUsageBreakdownWire {
+                input_tokens: 4200,
+                cached_input_tokens: 800,
+                cache_write_input_tokens: 150,
+                output_tokens: 1650,
+                reasoning_output_tokens: 300,
+                total_tokens: 7100,
+            },
+            model_context_window: Some(258_400),
+        };
+
+        let diff_delta = TimelineDelta {
+            item_key: "t1:diff:item-9".to_owned(),
+            kind: TimelineItemKind::FileDiff,
+            turn_index: 1,
+            is_complete: false,
+            text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: Some(diff_payload.clone()),
+            turn_usage: None,
+        };
+        let usage_delta = TimelineDelta {
+            item_key: "t1:usage".to_owned(),
+            kind: TimelineItemKind::TurnUsage,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: Some(usage_payload),
+        };
+        let history_item = TimelineHistoryItem {
+            stamp: stamp1(),
+            turn_index: 1,
+            item_key: "t1:diff:item-9".to_owned(),
+            kind: TimelineItemKind::FileDiff,
+            merge_mode: DeltaMergeMode::Replace,
+            is_complete: true,
+            text: String::new(),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: Some(diff_payload),
+            turn_usage: Some(usage_payload),
+            compacted_at_ms: None,
+            payload_raw_bytes: None,
+        };
+        assert_eq!(
+            serde_json::from_str::<TimelineDelta>(
+                &serde_json::to_string(&diff_delta).unwrap_or_default()
+            )
+            .ok(),
+            Some(diff_delta)
+        );
+        assert_eq!(
+            serde_json::from_str::<TimelineDelta>(
+                &serde_json::to_string(&usage_delta).unwrap_or_default()
+            )
+            .ok(),
+            Some(usage_delta)
+        );
+        assert_eq!(
+            serde_json::from_str::<TimelineHistoryItem>(
+                &serde_json::to_string(&history_item).unwrap_or_default()
+            )
+            .ok(),
+            Some(history_item)
+        );
+    }
+
+    #[test]
+    fn prot_026_forward_compat_unknown_and_legacy_defaults() {
+        let future_track: DriverTrackWire =
+            serde_json::from_str(r#""future_driver_track""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_track, DriverTrackWire::Unknown);
+
+        let future_kind: FileDiffChangeKind =
+            serde_json::from_str(r#""rename_only""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_kind, FileDiffChangeKind::Unknown);
+
+        let future_item_kind: TimelineItemKind =
+            serde_json::from_str(r#""future_timeline_kind""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_item_kind, TimelineItemKind::Unknown);
+
+        // 省略 capabilities / effort 的旧版 JSON 样本应无损填充默认值。
+        let legacy_prompt: SessionPromptParams =
+            serde_json::from_str(r#"{"sessionId":"s1","text":"hi","attachmentBlobIds":[]}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_prompt.effort, None);
+
+        let legacy_created: SessionCreatedResult = serde_json::from_str(&format!(
+            r#"{{"sessionId":"s1","generation":"{}"}}"#,
+            g1().encode_token()
+        ))
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_created.capabilities, HarnessCapabilities::default());
+
+        let legacy_caps: HarnessCapabilities =
+            serde_json::from_str("{}").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_caps.driver_track, DriverTrackWire::Unknown);
+        assert!(!legacy_caps.supports_steer);
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -4520,6 +5207,8 @@ mod ts_bindings {
         push_decl::<HarnessCircuitStateWire>(cfg, out);
         push_decl::<HarnessCircuitReasonWire>(cfg, out);
         push_decl::<HarnessDeploymentAdvisoryWire>(cfg, out);
+        push_decl::<DriverTrackWire>(cfg, out);
+        push_decl::<HarnessCapabilities>(cfg, out);
         push_decl::<DisconnectReason>(cfg, out);
         push_decl::<SubscriptionCloseReason>(cfg, out);
         push_decl::<WatchTopic>(cfg, out);
@@ -4531,6 +5220,11 @@ mod ts_bindings {
         push_decl::<ApprovalCardStatus>(cfg, out);
         push_decl::<PermissionOptionWire>(cfg, out);
         push_decl::<ApprovalCardPayload>(cfg, out);
+        push_decl::<FileDiffChangeKind>(cfg, out);
+        push_decl::<FileDiffEntry>(cfg, out);
+        push_decl::<FileDiffPayload>(cfg, out);
+        push_decl::<TokenUsageBreakdownWire>(cfg, out);
+        push_decl::<TurnUsagePayload>(cfg, out);
         push_decl::<SubagentStatus>(cfg, out);
         push_decl::<TurnPageDirectionWire>(cfg, out);
         push_decl::<SubagentDelegationPayload>(cfg, out);
@@ -4548,6 +5242,11 @@ mod ts_bindings {
         push_decl::<SessionCreateParams>(cfg, out);
         push_decl::<SessionPrewarmParams>(cfg, out);
         push_decl::<SessionPromptParams>(cfg, out);
+        push_decl::<SessionSteerParams>(cfg, out);
+        push_decl::<SessionForkParams>(cfg, out);
+        push_decl::<SessionRevertParams>(cfg, out);
+        push_decl::<ReviewTargetWire>(cfg, out);
+        push_decl::<SessionReviewParams>(cfg, out);
         push_decl::<SessionCancelParams>(cfg, out);
         push_decl::<PermissionDecisionInput>(cfg, out);
         push_decl::<ApprovalDecideParams>(cfg, out);
@@ -4594,6 +5293,10 @@ mod ts_bindings {
         push_decl::<SessionCreatedResult>(cfg, out);
         push_decl::<SessionPrewarmResult>(cfg, out);
         push_decl::<SessionPromptAcceptedResult>(cfg, out);
+        push_decl::<SessionSteeredResult>(cfg, out);
+        push_decl::<SessionForkedResult>(cfg, out);
+        push_decl::<SessionRevertedResult>(cfg, out);
+        push_decl::<SessionReviewStartedResult>(cfg, out);
         push_decl::<ApprovalDecidedResult>(cfg, out);
         push_decl::<SessionHistoryPageResult>(cfg, out);
         push_decl::<SessionSubagentsListResult>(cfg, out);

@@ -9,8 +9,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
-    TimelineItemKind,
+    ContractErrorCategory, DeltaMergeMode, FileDiffChangeKind, HarnessCapabilities,
+    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, ReviewTargetWire, TimelineItemKind,
+    TurnUsagePayload,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -83,9 +84,38 @@ pub struct HarnessPermissionRequest {
     pub response_committed: oneshot::Receiver<bool>,
 }
 
+/// 下行 Harness 推送的未裁剪单文件 Diff 条目（由控制面统一执行字节预算裁剪与 `df-` 旁路落盘）。
+#[derive(Clone, Eq, PartialEq)]
+pub struct HarnessFileDiffItem {
+    /// 文件相对路径。
+    pub path: String,
+    /// 文件变更类别。
+    pub kind: FileDiffChangeKind,
+    /// 若为重命名/搬移时的目标路径。
+    pub move_path: Option<String>,
+    /// 完整原始 Diff 文本。
+    pub diff: String,
+}
+
+impl std::fmt::Debug for HarnessFileDiffItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessFileDiffItem")
+            .field("path", &"[REDACTED]")
+            .field("kind", &self.kind)
+            .field("move_path", &self.move_path.as_ref().map(|_| "[REDACTED]"))
+            .field("diff_bytes", &self.diff.len())
+            .finish()
+    }
+}
+
 /// 下行 Harness 向控制面 `SessionActor` 回传的领域中性会话事件。
 #[derive(Debug)]
 pub enum HarnessStreamEvent {
+    /// 原生回合已启动，通知控制面记录 `(turn_index, native_turn_id)` 精确边界锚点。
+    TurnStarted {
+        /// 下行引擎分配的原生回合 ID。
+        native_turn_id: String,
+    },
     /// 结构化时间线条目增量（按稳定条目键原位合并或新增）。
     Delta {
         /// 当前代际内用于原位更新定位的稳定条目键。
@@ -130,6 +160,22 @@ pub enum HarnessStreamEvent {
         /// 宿主生成的审批标识。
         approval_id: String,
     },
+    /// 结构化文件变更补丁更新（原始条目由控制面统一裁剪预览与 `df-` 只读旁路）。
+    FileDiff {
+        /// 当前代际内稳定条目键（如 `"t1:turn-diff"` 或 `"t1:diff:item-9"`）。
+        item_key: String,
+        /// 原生条目 ID（回合聚合固定为 `"turn-diff"`）。
+        item_id: String,
+        /// 本次推送的原始单文件变更明细。
+        files: Vec<HarnessFileDiffItem>,
+        /// 该结构化 Diff 是否已定稿完整。
+        is_complete: bool,
+    },
+    /// Token 与 Prompt Cache 遥测用量更新。
+    TurnUsage {
+        /// 结构化 Token 用量与上下文窗口快照。
+        usage: TurnUsagePayload,
+    },
     /// 当前轮次运行正常或取消结束。
     TurnFinished {
         /// 结束原因描述（如 `"end_turn"` / `"cancelled"`）。
@@ -152,6 +198,42 @@ pub trait HarnessSessionHandle: Send + Sync {
         text: &str,
         attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;
+
+    /// 带可选推理强度 `effort` 投递用户输入提示词（标准 ACP 默认忽略 `effort` 回落 `prompt`）。
+    fn prompt_with_effort<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        _effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        self.prompt(text, attachment_blob_ids)
+    }
+
+    /// 向当前正在运行的活跃原生回合注入实时插话纠偏（`turn/steer`），返回被接受的原生回合 ID。
+    fn steer<'a>(
+        &'a self,
+        _text: &'a str,
+        _attachment_blob_ids: &'a [String],
+        _expected_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 在活跃连接上执行会话历史回退（`thread/revert`，绝不修改本地工作区文件）。
+    fn revert_thread<'a>(
+        &'a self,
+        _before_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 在活跃连接上启动原生内联代码审查回合（`review/start`）。
+    fn start_review(
+        &self,
+        _target: ReviewTargetWire,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
 
     /// 请求取消当前下行会话正在进行的执行。
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;
@@ -282,6 +364,30 @@ pub trait HarnessPort: Send + Sync {
         &self,
         _harness_id: String,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 异步查询指定 Harness 协议轨道与原生高阶能力声明清单。
+    fn capabilities(&self, _harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+        Box::pin(async { HarnessCapabilities::default() })
+    }
+
+    /// 通过短连接请求从指定原生线程派生独立新原生线程（返回新 `native_session_id`）。
+    fn fork_thread(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _source_native_session_id: String,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 通过短连接在冷会话状态下执行 `thread/revert`（绝不修改本地工作区文件）。
+    fn revert_thread(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _before_native_turn_id: String,
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 }

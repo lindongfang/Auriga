@@ -78,6 +78,8 @@ fn make_entry(
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
         },
     }
 }
@@ -93,6 +95,8 @@ fn seed_v1_db(db_path: &Path, gen_token: &str) {
         subagent_session_id: None,
         delegation: None,
         approval_card: None,
+        file_diff: None,
+        turn_usage: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
@@ -160,6 +164,8 @@ fn seed_v2_db(db_path: &Path, gen_token: &str) {
         subagent_session_id: Some("sub-v2".to_owned()),
         delegation: None,
         approval_card: None,
+        file_diff: None,
+        turn_usage: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
@@ -247,6 +253,8 @@ fn seed_v3_db(db_path: &Path, gen_token: &str) {
         subagent_session_id: None,
         delegation: None,
         approval_card: None,
+        file_diff: None,
+        turn_usage: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
@@ -399,8 +407,8 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
             .unwrap_or(0);
         assert_eq!(auto_vacuum, 2);
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-        assert_eq!(user_ver, 4);
-        assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 4);
+        assert_eq!(user_ver, 5);
+        assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 5);
         assert!(table_columns(&ro, "transcript_events").contains("compacted_at_ms"));
         let has_idx: i64 = ro
             .query_row(
@@ -491,7 +499,7 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
         let ver3: u32 = ro3
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap_or(0);
-        assert_eq!(ver3, 4);
+        assert_eq!(ver3, 5);
         assert!(table_columns(&ro3, "transcript_events").contains("compacted_at_ms"));
         let ref_cnt: i64 = ro3
             .query_row("SELECT COUNT(*) FROM session_blob_refs", [], |r| r.get(0))
@@ -499,8 +507,8 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
         assert_eq!(ref_cnt, 1);
     }
 
-    // 3. user_version > 4 纯只读零字节拒启（覆盖 5 与 99）
-    for newer_ver in [5_u32, 99_u32] {
+    // 3. user_version > 5 纯只读零字节拒启（覆盖 6 与 99）
+    for newer_ver in [6_u32, 99_u32] {
         let newer_dir = root.join(format!("newer_v{newer_ver}"));
         fs::create_dir_all(&newer_dir).unwrap_or_else(|e| panic!("{e}"));
         let newer_db = newer_dir.join("transcript.db");
@@ -529,7 +537,7 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
             open_err,
             TranscriptError::IncompatibleNewerSchema {
                 found,
-                supported: 4
+                supported: 5
             } if found == newer_ver
         ));
 
@@ -540,7 +548,7 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
             stats_err,
             TranscriptError::IncompatibleNewerSchema {
                 found,
-                supported: 4
+                supported: 5
             } if found == newer_ver
         ));
 
@@ -1184,20 +1192,20 @@ fn trns_021_readonly_storage_stats_empty_dir_and_exact_page_blob_breakdown() {
     );
 
     // 2. 高版本库只读统计拒启且零改写
-    let newer_dir = root.join("newer_v5");
+    let newer_dir = root.join("newer_v6");
     fs::create_dir_all(&newer_dir).unwrap_or_else(|e| panic!("{e}"));
     let newer_db = newer_dir.join("transcript.db");
     {
         let c = Connection::open(&newer_db).unwrap_or_else(|e| panic!("{e}"));
-        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 5;")
+        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 6;")
             .unwrap_or_else(|e| panic!("{e}"));
     }
     let before_sha = sha256_file(&newer_db);
     assert!(matches!(
         TranscriptStore::query_storage_stats_readonly(&newer_dir, &[], None, 1024),
         Err(TranscriptError::IncompatibleNewerSchema {
-            found: 5,
-            supported: 4
+            found: 6,
+            supported: 5
         })
     ));
     assert_eq!(before_sha, sha256_file(&newer_db));
