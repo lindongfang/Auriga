@@ -123,6 +123,7 @@ async fn decide_latest_pairing_on_host(host: &HeadlessHost, approve: bool) -> St
             PairingRequestDecideParams {
                 request_id: req.request_id.clone(),
                 approve,
+                granted_role: None,
             },
         ))
         .await
@@ -626,6 +627,11 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
                 workspace_path: ws_a.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("RemoteA-Session".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         },
     )
@@ -638,6 +644,11 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
                 workspace_path: ws_b.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("RemoteB-Session".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         },
     )

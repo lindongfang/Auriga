@@ -141,6 +141,11 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
                 workspace_path: workspace.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("close-guard-session".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
             Duration::from_secs(5),
         )
@@ -1618,6 +1623,11 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                 workspace_path: workspace.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("desk007-stream".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .expect("send async SessionCreate");
@@ -1733,6 +1743,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
         .send_command(
             CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                 session_id: created_session_id,
+                cleanup_worktree: false,
             }),
             Duration::from_secs(5),
         )
@@ -2226,6 +2237,11 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
                 workspace_path: ws_str.clone(),
                 harness_id: "mock".to_owned(),
                 title: Some("desk8-close-guard".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
             Duration::from_secs(5),
         )
@@ -2546,6 +2562,11 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
                 workspace_path: workspace.display().to_string(),
                 harness_id: harness_id.to_owned(),
                 title: Some(format!("desk009-real-{harness_id}")),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
             Duration::from_secs(10),
         )

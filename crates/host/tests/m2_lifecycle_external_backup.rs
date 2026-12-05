@@ -238,6 +238,11 @@ async fn create_session_and_sub(
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some(format!("title-{sub_id}")),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("session_create")
@@ -1165,6 +1170,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     let _ = owner_ev
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: new_sid,
+            cleanup_worktree: false,
         }))
         .await
         .expect("hard delete triggers delete_native_session");
@@ -2195,6 +2201,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
         .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
             session_id: sid_a.clone(),
             archived: true,
+            cleanup_worktree: false,
         }))
         .await
         .expect("archive A")
@@ -2268,6 +2275,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             del_key,
             CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                 session_id: sid_a.clone(),
+                cleanup_worktree: false,
             }),
         )
         .await
@@ -2339,6 +2347,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
     let second_del_err = owner
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: sid_a.clone(),
+            cleanup_worktree: false,
         }))
         .await
         .unwrap_err();
@@ -2348,6 +2357,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             del_key,
             CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                 session_id: sid_a.clone(),
+                cleanup_worktree: false,
             }),
         )
         .await
@@ -2459,6 +2469,7 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
     let CommandResponse::SessionDeleteHard(del_c) = owner
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: sid_c.clone(),
+            cleanup_worktree: false,
         }))
         .await
         .expect("delete c unsupported native")

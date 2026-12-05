@@ -232,6 +232,11 @@ async fn daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("doctor-secret-session".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")
@@ -704,6 +709,11 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             workspace_path: ws_live.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("live".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create live")
@@ -968,6 +978,11 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("daem023-arch".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")
@@ -979,6 +994,7 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
         .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
             session_id: arch_sid.clone(),
             archived: true,
+            cleanup_worktree: false,
         }))
         .await
         .expect("archive session")

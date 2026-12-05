@@ -210,6 +210,11 @@ async fn create_session_rpc(
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some(title.to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }),
     })
     .await
@@ -419,6 +424,11 @@ fn run_ipc_workbench_probe() {
             workspace_path: workspace,
             harness_id: "mock".to_owned(),
             title: Some("probe".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }),
     })
     .expect("encode create");

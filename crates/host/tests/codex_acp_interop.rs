@@ -122,6 +122,11 @@ impl Fixture {
                 workspace_path: workspace.to_string_lossy().into_owned(),
                 harness_id: harness_id.to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }))
             .await
             .expect("create session through host")
@@ -1750,6 +1755,11 @@ impl AttachmentHostHarness {
                 workspace_path: workspace.to_string_lossy().into_owned(),
                 harness_id: "mock".to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }))
             .await
             .expect("create session")
@@ -2256,6 +2266,11 @@ async fn verify_acp028_finite_approval_timeout() {
             workspace_path: workspace.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")
@@ -2331,6 +2346,11 @@ async fn verify_acp028_nonblocking_two_phase_soft_cancel() {
             workspace_path: ws_hang.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create hang session")
@@ -2514,6 +2534,11 @@ async fn acp_030_cross_session_attachment_guard_e2e() {
             workspace_path: ws_b.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session B")

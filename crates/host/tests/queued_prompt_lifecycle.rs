@@ -85,6 +85,11 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("sess-020-real".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")
@@ -278,6 +283,7 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
     let _ = owner2
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: sid.clone(),
+            cleanup_worktree: false,
         }))
         .await
         .expect("session_delete_hard");
@@ -331,6 +337,11 @@ async fn sess_021_host_real_store_full_queue_and_wakeup_failure_no_orphan_blobs(
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("sess-021-real".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")
@@ -449,6 +460,7 @@ async fn sess_021_host_real_store_full_queue_and_wakeup_failure_no_orphan_blobs(
     let _ = owner_ext
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: sid,
+            cleanup_worktree: false,
         }))
         .await
         .expect("hard delete sid");

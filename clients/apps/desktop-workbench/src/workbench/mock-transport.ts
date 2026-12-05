@@ -403,6 +403,8 @@ export function createMockWorkbenchTransport(
           supportsReview: true,
           supportsStructuredDiff: true,
           supportsUsageTelemetry: true,
+          models: [],
+          permissionModes: [],
         }
       : {
           driverTrack: "standard_acp",
@@ -414,6 +416,8 @@ export function createMockWorkbenchTransport(
           supportsReview: false,
           supportsStructuredDiff: false,
           supportsUsageTelemetry: false,
+          models: [],
+          permissionModes: [],
         };
 
   const toRuntimeItem = (harnessId: string, st: MockHarnessState): HarnessRuntimeConfigItem => ({
@@ -724,6 +728,8 @@ export function createMockWorkbenchTransport(
         archived: false,
         generation: GEN_BETA,
         capabilities: mockCapabilitiesFor("codex"),
+        isWorktree: false,
+        worktreeCleaned: false,
       },
     ]);
     remoteNodesMap.set("remote-notify-2", {
@@ -842,6 +848,8 @@ export function createMockWorkbenchTransport(
       queuedInputs: 0,
       archived: false,
       capabilities: mockCapabilitiesFor("codex"),
+      isWorktree: false,
+      worktreeCleaned: false,
     },
     {
       sessionId: "sess-beta",
@@ -854,6 +862,8 @@ export function createMockWorkbenchTransport(
       queuedInputs: 0,
       archived: false,
       capabilities: mockCapabilitiesFor("pi"),
+      isWorktree: false,
+      worktreeCleaned: false,
     },
     {
       sessionId: "sess-archived",
@@ -866,6 +876,8 @@ export function createMockWorkbenchTransport(
       queuedInputs: 0,
       archived: true,
       capabilities: mockCapabilitiesFor("codex"),
+      isWorktree: false,
+      worktreeCleaned: false,
     },
   ];
 
@@ -1433,6 +1445,8 @@ export function createMockWorkbenchTransport(
           queuedInputs: 0,
           archived: false,
           capabilities: createdCaps,
+          isWorktree: false,
+          worktreeCleaned: false,
         };
         sessions = [createdSummary, ...sessions];
         mainHistoryBySession.set(newId, [[]]);
@@ -1675,6 +1689,8 @@ export function createMockWorkbenchTransport(
             queuedInputs: 0,
             archived: false,
             capabilities: mockCapabilitiesFor(p.harnessId),
+            isWorktree: false,
+            worktreeCleaned: false,
           };
           sessions = [newSummary, ...sessions];
           mainHistoryBySession.set(boundSessionId, [previewHistory]);
@@ -2211,6 +2227,21 @@ export function createMockWorkbenchTransport(
         return;
       }
 
+      case "session_rename":
+      case "session_config_update": {
+        if (!requireWrite()) return;
+        emitFrame({
+          type: "command_result",
+          requestId,
+          outcome: {
+            status: "err",
+            category: "capability_unsupported",
+            message: `指令 ${command.action} 暂未启用`,
+          },
+        });
+        return;
+      }
+
       case "harness_config_list": {
         if (!requireAdmin()) return;
         const harnesses = ["codex", "pi", "agy"]
@@ -2221,7 +2252,11 @@ export function createMockWorkbenchTransport(
           .filter((x): x is HarnessRuntimeConfigItem => x !== null);
         respondOk(requestId, {
           action: "harness_config_list",
-          data: { harnesses },
+          data: {
+            harnesses,
+            globalMaxConcurrentProcesses: 8,
+            activeRootProcesses: 0,
+          },
         });
         return;
       }
@@ -2258,13 +2293,29 @@ export function createMockWorkbenchTransport(
         }
         existing.enabled = p.enabled;
         existing.customProgram = customTrim;
-        existing.maxConcurrentProcesses = Math.min(
-          existing.maxConcurrentProcessesLimit,
-          Math.max(existing.minConcurrentProcesses, Math.floor(p.maxConcurrentProcesses)),
-        );
+        if (p.maxConcurrentProcesses !== null && p.maxConcurrentProcesses !== undefined) {
+          existing.maxConcurrentProcesses = Math.min(
+            existing.maxConcurrentProcessesLimit,
+            Math.max(existing.minConcurrentProcesses, Math.floor(p.maxConcurrentProcesses)),
+          );
+        }
         respondOk(requestId, {
           action: "harness_config_update",
           data: toRuntimeItem(hid, existing),
+        });
+        return;
+      }
+
+      case "host_concurrency_update": {
+        if (!requireAdmin()) return;
+        emitFrame({
+          type: "command_result",
+          requestId,
+          outcome: {
+            status: "err",
+            category: "capability_unsupported",
+            message: "host_concurrency_update 暂未启用",
+          },
         });
         return;
       }
@@ -2910,6 +2961,8 @@ export function createMockWorkbenchTransport(
               archived: false,
               generation: GEN_BETA,
               capabilities: createdCaps,
+              isWorktree: false,
+              worktreeCleaned: false,
             };
             nodeSessions = [createdSummary, ...nodeSessions];
             remoteSessionsByNode.set(targetNodeId, nodeSessions);
@@ -3241,6 +3294,8 @@ export function createMockWorkbenchTransport(
                 archived: false,
                 generation: GEN_BETA,
                 capabilities: mockCapabilitiesFor("codex"),
+                isWorktree: false,
+                worktreeCleaned: false,
               },
             ]);
           }

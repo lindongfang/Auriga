@@ -601,6 +601,7 @@ struct Daem027Sessions<'a> {
     ws_secondary_relay: &'a mut WebSocketStream<TlsStream<TcpStream>>,
 }
 
+#[allow(clippy::too_many_lines)]
 async fn assert_daem027_notifier_unauthorized_boundaries(
     ws_relay: &mut WebSocketStream<TlsStream<TcpStream>>,
     ws_dir: &Path,
@@ -614,6 +615,11 @@ async fn assert_daem027_notifier_unauthorized_boundaries(
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
                 harness_id: "mock".to_owned(),
                 title: Some("illegal".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         ),
         (
@@ -789,6 +795,11 @@ async fn assert_daem027_silent_burst(peers: &mut Daem027Sessions<'_>, ws_dir: &P
             workspace_path: ws_dir.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("DAEM-027 S1".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create s1")
@@ -874,6 +885,7 @@ async fn recv_next_pending_approval_id(owner: &mut InProcessProtocolClient) -> S
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn assert_daem027_perm_ask_race_and_fail_run(
     peers: &mut Daem027Sessions<'_>,
     ws_dir: &Path,
@@ -965,6 +977,11 @@ async fn assert_daem027_perm_ask_race_and_fail_run(
             workspace_path: ws_dir.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("DAEM-027 S2 Fail".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create s2")

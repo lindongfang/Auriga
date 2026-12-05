@@ -238,6 +238,15 @@ pub trait HarnessSessionHandle: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
+    /// 运行期动态更新当前活跃会话的模型或受控执行权限模式。
+    fn set_session_config<'a>(
+        &'a self,
+        _model: Option<&'a str>,
+        _permission_mode: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
     /// 请求取消当前下行会话正在进行的执行。
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>>;
 
@@ -566,6 +575,20 @@ pub trait HarnessPort: Send + Sync {
         &self,
         _params: HarnessConfigUpdateParams,
     ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 查询节点级全局并发进程池当前配置上限与活跃根会话占用数。
+    fn host_concurrency_status(&self) -> BoxFuture<'_, (u32, u32)> {
+        Box::pin(async { (auriga_contract::DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, 0) })
+    }
+
+    /// 更新节点级全局并发进程池最大并发上限。
+    fn update_host_concurrency(
+        &self,
+        _params: auriga_contract::HostConcurrencyUpdateParams,
+    ) -> BoxFuture<'_, Result<auriga_contract::HostConcurrencyUpdatedResult, ContractErrorCategory>>
+    {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 

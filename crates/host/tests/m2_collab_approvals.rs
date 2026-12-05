@@ -205,6 +205,11 @@ async fn daem_008_multi_client_queue_strict_approval_audit_and_restart_idempoten
         workspace_path: ws.to_string_lossy().into_owned(),
         harness_id: "mock".to_owned(),
         title: Some("daem008-collab".to_owned()),
+        model: None,
+        permission_mode: None,
+        use_worktree: None,
+        base_branch: None,
+        new_branch: None,
     };
     let created = match local_owner
         .send_command_with_id(
@@ -628,6 +633,11 @@ async fn daem_009_blob_lease_claim_disconnect_cleanup_and_periodic_purge() {
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("daem009-blobs".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")
@@ -789,6 +799,11 @@ async fn daem_008_host_shutdown_fail_closes_pending_approval() {
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("shutdown-fail-close".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")

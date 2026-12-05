@@ -153,6 +153,11 @@ async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &
             workspace_path: workspace.to_string_lossy().into_owned(),
             harness_id: "codex".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create codex session")
@@ -1120,6 +1125,11 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
             workspace_path: ws_b.to_string_lossy().into_owned(),
             harness_id: "codex".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session b")
@@ -1829,6 +1839,11 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "codex".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("session_create")
@@ -1987,6 +2002,11 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "pi".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create pi session")
@@ -2031,6 +2051,9 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         }),
         CommandPayload::SessionFork(SessionForkParams {
             session_id: pi_created.session_id.clone(),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }),
         CommandPayload::SessionRevert(SessionRevertParams {
             session_id: pi_created.session_id.clone(),
@@ -2256,6 +2279,9 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
     let CommandResponse::SessionFork(fork_res) = client
         .send_command(CommandPayload::SessionFork(SessionForkParams {
             session_id: sid.clone(),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("session_fork")
@@ -2657,6 +2683,11 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "codex".to_owned(),
             title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create real codex session")
@@ -2716,6 +2747,9 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
     let CommandResponse::SessionFork(forked) = client
         .send_command(CommandPayload::SessionFork(SessionForkParams {
             session_id: created.session_id.clone(),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("real host session_fork")
