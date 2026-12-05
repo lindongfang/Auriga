@@ -8,6 +8,7 @@
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import type {
   AccessScope,
+  HarnessRuntimeConfigItem,
   HostBackupCreatedResult,
   HostDoctorSummary,
   HostStatusSnapshot,
@@ -39,7 +40,14 @@ import {
 const PRESET_HARNESS_OPTIONS: readonly SelectFieldOption[] = [
   { value: "codex", label: "codex" },
   { value: "pi", label: "pi" },
+  { value: "agy", label: "Antigravity (agy)" },
   { value: "__custom__", label: "自定义 Harness ID…" },
+];
+
+const AGY_CONCURRENCY_OPTIONS: readonly SelectFieldOption[] = [
+  { value: "1", label: "1 进程（最低风控风险）" },
+  { value: "2", label: "2 进程（默认推荐）" },
+  { value: "3", label: "3 进程（强钳制上限）" },
 ];
 
 const TLS_MODE_OPTIONS: readonly SelectFieldOption[] = [
@@ -61,6 +69,8 @@ export interface HostOpsPanelProps {
   readonly transport: SessionTransportPort | null;
   readonly hostStatus: HostStatusSnapshot | null;
   readonly presets: readonly WorkspacePreset[];
+  readonly harnessConfigs?: readonly HarnessRuntimeConfigItem[] | undefined;
+  readonly resettingHarnessId?: string | null | undefined;
   readonly nextRequestId: () => string;
   readonly queryCloseGuard?: (() => Promise<CloseGuardSummary>) | undefined;
   readonly inspectTlsCert?:
@@ -69,6 +79,9 @@ export interface HostOpsPanelProps {
   readonly onUpdatePresets: (next: readonly WorkspacePreset[]) => void;
   readonly onApplyPreset: (preset: WorkspacePreset) => void;
   readonly onHostStatusUpdated: (snapshot: HostStatusSnapshot) => void;
+  readonly onRefreshHarnessConfigs?: (() => Promise<void>) | undefined;
+  readonly onHarnessConfigUpdated?: ((item: HarnessRuntimeConfigItem) => void) | undefined;
+  readonly onResetHarnessCircuit?: ((harnessId: string) => Promise<void>) | undefined;
   readonly onStorageStatsLoaded?: ((nodeId: string, stats: StorageStatsResult) => void) | undefined;
   readonly onReportBanner: (msg: string | null) => void;
 }
@@ -129,6 +142,54 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
   const [revokeTarget, setRevokeTarget] = createSignal<PairedDeviceSummary | null>(null);
   const [revokingDevice, setRevokingDevice] = createSignal(false);
 
+  // 本地 Harness 配置与风控护栏（当外部未注入共享数组时回落至面板局部快照）
+  const [localHarnessList, setLocalHarnessList] = createSignal<readonly HarnessRuntimeConfigItem[]>(
+    [],
+  );
+  const [agyEnabledDraft, setAgyEnabledDraft] = createSignal(true);
+  const [agyCustomPathDraft, setAgyCustomPathDraft] = createSignal("");
+  const [agyConcurrencyDraft, setAgyConcurrencyDraft] = createSignal("2");
+  const [savingAgyConfig, setSavingAgyConfig] = createSignal(false);
+  const [harnessOpError, setHarnessOpError] = createSignal<string | null>(null);
+  const [harnessSaveNote, setHarnessSaveNote] = createSignal<string | null>(null);
+  const [localResettingHarnessId, setLocalResettingHarnessId] = createSignal<string | null>(null);
+
+  const effectiveHarnessConfigs = () => props.harnessConfigs ?? localHarnessList();
+  const activeResettingHarnessId = () =>
+    props.resettingHarnessId !== undefined ? props.resettingHarnessId : localResettingHarnessId();
+  const openCircuitHarnesses = () =>
+    effectiveHarnessConfigs().filter((item) => item.circuitState === "open");
+  const agyConfigItem = () => effectiveHarnessConfigs().find((item) => item.harnessId === "agy");
+  const showByokAdvisory = () =>
+    remoteStatus()?.enabled === true ||
+    props.hostStatus?.remoteGatewayEnabled === true ||
+    agyConfigItem()?.deploymentAdvisory === "remote_headless_byok_recommended";
+
+  createEffect(() => {
+    const agy = agyConfigItem();
+    if (agy && !savingAgyConfig()) {
+      setAgyEnabledDraft(agy.enabled);
+      setAgyCustomPathDraft(agy.customProgram ?? "");
+      const clamped = Math.min(3, Math.max(1, agy.maxConcurrentProcesses));
+      setAgyConcurrencyDraft(String(clamped));
+    }
+  });
+
+  const refreshHarnessConfigs = async () => {
+    if (props.onRefreshHarnessConfigs) {
+      await props.onRefreshHarnessConfigs();
+      return;
+    }
+    const t = props.transport;
+    if (!t) return;
+    try {
+      const res = await t.sendCommand(props.nextRequestId(), "harness_config_list", {});
+      setLocalHarnessList(res.harnesses);
+    } catch (err) {
+      setHarnessOpError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const refreshRemoteOpsState = async (activeTransport: SessionTransportPort) => {
     try {
       const [gw, pending, devs] = await Promise.all([
@@ -150,6 +211,7 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
     if (!activeTransport) return;
 
     void refreshRemoteOpsState(activeTransport);
+    void refreshHarnessConfigs();
     const unsubDevices = activeTransport.subscribeWatch("paired_devices", (frame) => {
       setDevices(frame.state);
     });
@@ -230,6 +292,7 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
       setPendingEnableConfirm(null);
       const snap = await t.sendCommand(props.nextRequestId(), "host_status", {});
       props.onHostStatusUpdated(snap);
+      await refreshHarnessConfigs();
     } catch (err) {
       setRemoteOpError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -248,10 +311,74 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
       setPairingCodeResult(null);
       const snap = await t.sendCommand(props.nextRequestId(), "host_status", {});
       props.onHostStatusUpdated(snap);
+      await refreshHarnessConfigs();
     } catch (err) {
       setRemoteOpError(err instanceof Error ? err.message : String(err));
     } finally {
       setDisablingRemote(false);
+    }
+  };
+
+  const handleSaveAgyConfig = async () => {
+    const t = props.transport;
+    if (!t || savingAgyConfig()) return;
+    setSavingAgyConfig(true);
+    setHarnessOpError(null);
+    setHarnessSaveNote(null);
+    const parsedLimit = Number.parseInt(agyConcurrencyDraft(), 10);
+    const maxConcurrentProcesses = Number.isFinite(parsedLimit)
+      ? Math.min(3, Math.max(1, parsedLimit))
+      : 2;
+    const customTrimmed = agyCustomPathDraft().trim();
+    try {
+      const updated = await t.sendCommand(props.nextRequestId(), "harness_config_update", {
+        harnessId: "agy",
+        enabled: agyEnabledDraft(),
+        customProgram: customTrimmed.length > 0 ? customTrimmed : null,
+        maxConcurrentProcesses,
+      });
+      if (props.onHarnessConfigUpdated) {
+        props.onHarnessConfigUpdated(updated);
+      } else {
+        setLocalHarnessList((prev) =>
+          prev.some((h) => h.harnessId === updated.harnessId)
+            ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
+            : [...prev, updated],
+        );
+      }
+      await refreshHarnessConfigs();
+      setHarnessSaveNote("已保存 Antigravity (agy) 本地运行配置与并发上限。");
+    } catch (err) {
+      setHarnessOpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingAgyConfig(false);
+    }
+  };
+
+  const handleResetCircuit = async (harnessId: string) => {
+    if (props.onResetHarnessCircuit) {
+      await props.onResetHarnessCircuit(harnessId);
+      return;
+    }
+    const t = props.transport;
+    if (!t || activeResettingHarnessId()) return;
+    setLocalResettingHarnessId(harnessId);
+    setHarnessOpError(null);
+    try {
+      const resetItem = await t.sendCommand(props.nextRequestId(), "harness_circuit_reset", {
+        harnessId,
+      });
+      if (props.onHarnessConfigUpdated) {
+        props.onHarnessConfigUpdated(resetItem);
+      } else {
+        setLocalHarnessList((prev) =>
+          prev.map((h) => (h.harnessId === resetItem.harnessId ? resetItem : h)),
+        );
+      }
+    } catch (err) {
+      setHarnessOpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLocalResettingHarnessId(null);
     }
   };
 
@@ -511,6 +638,27 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
                 <pre class="tl-code-block selectable-content">
                   <code>{formatDoctorReportText(report())}</code>
                 </pre>
+                <Show when={(report().harnesses ?? []).length > 0}>
+                  <div class="ops-preset-list" data-testid="host-doctor-harnesses-list">
+                    <For each={report().harnesses ?? []}>
+                      {(h) => (
+                        <div class="ops-harness-item" data-testid={`doctor-harness-${h.harnessId}`}>
+                          <strong>
+                            {h.harnessId} · {h.binaryFound ? "可执行已就绪" : "未探测到二进制"}
+                          </strong>
+                          <span class="tl-meta-muted ext-path-text">
+                            并发：{h.activeProcesses}/{h.maxConcurrentProcesses} · 熔断：
+                            {h.circuitState} ({h.circuitReason}) · 合规：{h.deploymentAdvisory}
+                          </span>
+                          <Show when={h.binaryPath}>
+                            {(p) => <span class="tl-meta-muted ext-path-text">路径：{p()}</span>}
+                          </Show>
+                          <span class="tl-meta-muted ext-path-text">{h.guardrailNotice}</span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
                 <div class="tl-meta-muted">
                   {doctorRedactionIssues().length === 0
                     ? "脱敏核验通过：仅含允许字段且零凭据泄漏。"
@@ -519,6 +667,135 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
               </div>
             )}
           </Show>
+        </article>
+
+        <article class="ops-card" data-testid="host-ops-harness-card">
+          <div class="ops-card-header">
+            <strong>本地节点 Harness 与风控护栏</strong>
+            <button
+              type="button"
+              class="desktop-button tl-btn-compact"
+              data-testid="harness-config-refresh-btn"
+              onClick={() => void refreshHarnessConfigs()}
+            >
+              刷新列表
+            </button>
+          </div>
+
+          <Show when={harnessOpError()}>
+            {(err) => (
+              <div class="tl-error-note ext-path-text" data-testid="harness-ops-error">
+                {err()}
+              </div>
+            )}
+          </Show>
+
+          <Show when={openCircuitHarnesses().length > 0}>
+            <div class="ops-banner-warning" data-testid="ops-harness-circuit-banner">
+              <For each={openCircuitHarnesses()}>
+                {(item) => (
+                  <div class="ops-preset-item">
+                    <div class="ops-preset-meta">
+                      <strong>
+                        {item.harnessId} 风控熔断开启 ({item.circuitReason})
+                      </strong>
+                      <span class="ext-path-text">
+                        {item.circuitDetail ?? "已触发风控或鉴权保护，请核查后手动重置熔断。"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      class="desktop-button desktop-button-primary tl-btn-compact"
+                      data-testid={`ops-reset-circuit-${item.harnessId}`}
+                      disabled={activeResettingHarnessId() === item.harnessId}
+                      onClick={() => void handleResetCircuit(item.harnessId)}
+                    >
+                      {activeResettingHarnessId() === item.harnessId
+                        ? "重置中…"
+                        : "手动重置熔断"}
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={showByokAdvisory()}>
+            <div class="ops-banner-advisory" data-testid="harness-agy-byok-advisory">
+              <strong>远程 / 无头环境 BYOK 合规建议</strong>
+              <span class="tl-meta-muted ext-path-text">
+                检测到远程网关已开启或处于无头远程部署环境。建议优先使用商业 API Key
+                按量接入或在本机单租户下低并发运行（agy 上限 1..=3），禁止共享凭证或无头轮询池。
+              </span>
+            </div>
+          </Show>
+
+          <div class="ops-preset-list" data-testid="harness-runtime-list">
+            <For each={effectiveHarnessConfigs()}>
+              {(item) => (
+                <div class="ops-harness-item" data-testid={`harness-runtime-item-${item.harnessId}`}>
+                  <div class="ops-card-header">
+                    <strong>
+                      {item.harnessId} · {item.enabled ? "已启用" : "已禁用"}
+                    </strong>
+                    <span class="tl-meta-muted">
+                      并发 {item.activeProcesses}/{item.maxConcurrentProcesses}（上限{" "}
+                      {item.maxConcurrentProcessesLimit}）· {item.circuitState}
+                    </span>
+                  </div>
+                  <Show when={item.customProgram ?? item.detectedProgram}>
+                    {(bin) => <span class="tl-meta-muted ext-path-text">程序：{bin()}</span>}
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+
+          <div class="ops-subsection" data-testid="harness-agy-config-form">
+            <strong>Antigravity (agy) 本地防风控配置</strong>
+            <label class="ops-checkbox-label">
+              <input
+                type="checkbox"
+                data-testid="harness-agy-enabled-checkbox"
+                checked={agyEnabledDraft()}
+                onChange={(e) => setAgyEnabledDraft(e.currentTarget.checked)}
+              />
+              <span>启用本地 Antigravity (agy) ACP 运行时</span>
+            </label>
+            <input
+              type="text"
+              class="desktop-input"
+              data-testid="harness-agy-custom-path-input"
+              placeholder="可选：自定义原生可执行路径（留空则自动探测 PATH；Windows 须为 .exe）"
+              value={agyCustomPathDraft()}
+              onInput={(e) => setAgyCustomPathDraft(e.currentTarget.value)}
+            />
+            <div class="ops-inline-row">
+              <SelectField
+                testId="harness-agy-concurrency-select"
+                ariaLabel="agy 并发进程上限"
+                options={AGY_CONCURRENCY_OPTIONS}
+                value={agyConcurrencyDraft()}
+                onChange={setAgyConcurrencyDraft}
+              />
+              <button
+                type="button"
+                class="desktop-button desktop-button-primary tl-btn-compact"
+                data-testid="harness-agy-save-btn"
+                disabled={savingAgyConfig()}
+                onClick={() => void handleSaveAgyConfig()}
+              >
+                {savingAgyConfig() ? "保存中…" : "保存 agy 配置"}
+              </button>
+            </div>
+            <Show when={harnessSaveNote()}>
+              {(note) => (
+                <div class="tl-meta-muted" data-testid="harness-agy-save-note">
+                  {note()}
+                </div>
+              )}
+            </Show>
+          </div>
         </article>
 
         <article class="ops-card" data-testid="host-ops-presets-card">

@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 
 use auriga_harness_driver::{
     AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
-    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, JsonRpcId, MAX_ACP_LINE_BYTES,
-    PermissionCallback, PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams,
-    SessionListParams, SessionLoadParams, SessionNewParams, SessionPromptParams,
-    SessionResumeParams, connect_acp,
+    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpRiskSignal, JsonRpcId,
+    MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome, SessionCancelParams,
+    SessionDeleteParams, SessionListParams, SessionLoadParams, SessionNewParams,
+    SessionPromptParams, SessionResumeParams, connect_acp,
 };
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde_json::Value;
@@ -83,6 +83,10 @@ fn main() {
             "ACP-022_023_025_wp1_timeout_split_permissions_and_prompt_caps",
             test_wp1_timeout_split_permissions_and_prompt_caps,
         ),
+        (
+            "ACP-031_driver_risk_signal_stderr_drain_and_redaction",
+            test_driver_risk_signal_stderr_drain_and_redaction,
+        ),
     ];
 
     let filter = env::args().nth(1);
@@ -118,7 +122,67 @@ fn run_mock_acp_harness(mode: &str) {
         "hang_with_grandchild" => mock_hang_with_grandchild(&mut reader, &mut stdout),
         "non_acp_with_grandchild" => mock_non_acp_with_grandchild(&mut stdout),
         "oversized_line" => mock_oversized_line(&mut reader, &mut stdout),
+        "stderr_tos_exit" => mock_stderr_tos_exit(&mut reader, &mut stdout),
+        "rpc_quota_secret" => mock_rpc_quota_secret(&mut reader, &mut stdout),
         _ => mock_standard_loop(mode, &mut reader, &mut stdout),
+    }
+}
+
+fn mock_stderr_tos_exit(reader: &mut impl BufRead, stdout: &mut impl Write) {
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_ok()
+        && let Ok(val) = serde_json::from_str::<Value>(&line)
+    {
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": val["id"],
+            "result": { "protocolVersion": 2, "info": { "name": "agy-mock", "version": "2.0" } }
+        });
+        write_rpc(stdout, &resp);
+    }
+    line.clear();
+    if reader.read_line(&mut line).is_ok() {
+        let mut stderr = std::io::stderr();
+        let _ = writeln!(
+            stderr,
+            "403 Terms of Service restricted SYNTHETIC_SECRET_STDERR_NO_PREFIX"
+        );
+        let _ = stderr.flush();
+    }
+}
+
+fn mock_rpc_quota_secret(reader: &mut impl BufRead, stdout: &mut impl Write) {
+    let mut line = String::new();
+    while reader.read_line(&mut line).is_ok() {
+        if line.is_empty() {
+            break;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(&line) {
+            let method = val["method"].as_str().unwrap_or("");
+            if method == "initialize" {
+                write_rpc(
+                    stdout,
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": val["id"],
+                        "result": { "protocolVersion": 2, "info": { "name": "agy-mock", "version": "2.0" } }
+                    }),
+                );
+            } else {
+                write_rpc(
+                    stdout,
+                    &serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": val["id"],
+                        "error": {
+                            "code": 429,
+                            "message": "Quota exhausted SYNTHETIC_SECRET_RPC_NO_PREFIX"
+                        }
+                    }),
+                );
+            }
+        }
+        line.clear();
     }
 }
 
@@ -2489,4 +2553,55 @@ async fn verify_wp1_permission_watch_count() {
     let watch_resp = prompt_fut.await.expect("watch prompt inserted");
     assert!(matches!(watch_resp, AcpPromptResponse::Inserted(_)));
     conn_watch.shutdown().await.expect("shutdown watch");
+}
+
+fn test_driver_risk_signal_stderr_drain_and_redaction() {
+    let rt = build_rt();
+    let registry = ManagedProcessRegistry::new();
+
+    // 1. 瞬态 stderr 写入 403 ToS + 无前缀合成秘文后立即退出，stdout EOF 前必须排空提取信号且零泄漏原文。
+    let (conn1, _) = rt
+        .block_on(connect_acp(
+            Arc::clone(&registry),
+            AcpLaunchConfig::new(mock_spec("stderr_tos_exit", None)),
+        ))
+        .unwrap_or_else(|e| panic!("stderr_tos_exit 建连失败：{e}"));
+    let err1 = rt
+        .block_on(conn1.session_new(&SessionNewParams {
+            cwd: "/tmp".to_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        }))
+        .err()
+        .unwrap_or_else(|| panic!("stderr_tos_exit 必须失败"));
+    assert_eq!(err1.risk_signal(), Some(AcpRiskSignal::TosRestricted));
+    assert!(
+        !err1
+            .to_string()
+            .contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX")
+    );
+    assert!(!format!("{err1:?}").contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX"));
+    rt.block_on(conn1.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    // 2. JSON-RPC 错误携带 429 + 无前缀合成秘文必须识别 QuotaExhausted 且零泄漏原文。
+    let (conn2, _) = rt
+        .block_on(connect_acp(
+            Arc::clone(&registry),
+            AcpLaunchConfig::new(mock_spec("rpc_quota_secret", None)),
+        ))
+        .unwrap_or_else(|e| panic!("rpc_quota_secret 建连失败：{e}"));
+    let err2 = rt
+        .block_on(conn2.session_new(&SessionNewParams {
+            cwd: "/tmp".to_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        }))
+        .err()
+        .unwrap_or_else(|| panic!("rpc_quota_secret 必须失败"));
+    assert_eq!(err2.risk_signal(), Some(AcpRiskSignal::QuotaExhausted));
+    assert!(!err2.to_string().contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
+    assert!(!format!("{err2:?}").contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
+    rt.block_on(conn2.shutdown())
+        .unwrap_or_else(|e| panic!("{e}"));
 }

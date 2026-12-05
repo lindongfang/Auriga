@@ -1328,8 +1328,60 @@ textarea {
   min-width: 0;
 }
 
+.ops-banner-warning {
+  padding: 8px 10px;
+  border: 1px solid var(--status-danger);
+  border-radius: var(--radius-control);
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ops-banner-advisory {
+  padding: 8px 10px;
+  border: 1px solid var(--accent-primary);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ops-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.ops-harness-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 560px) {
   .wb-mode-choice-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ops-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

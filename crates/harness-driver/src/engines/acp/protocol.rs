@@ -952,7 +952,7 @@ pub struct IncomingRpcError {
     /// JSON-RPC 错误码。
     pub code: i64,
     /// 对端返回的原始错误描述。
-    #[serde(rename = "message")]
+    #[serde(default, rename = "message")]
     pub message: String,
 }
 

@@ -1,0 +1,9 @@
+schema: spec-driven
+created: 2026-12-05
+affected_areas:
+  - crates/contract
+  - crates/control-plane
+  - crates/harness-driver
+  - crates/host
+  - clients/packages/contract-client
+  - clients/apps/desktop-workbench

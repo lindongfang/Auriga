@@ -64,6 +64,9 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::RemoteDisable(_)
         | CommandPayload::RemotePairingCode(_)
         | CommandPayload::PairingRequestsList(_)
+        | CommandPayload::HarnessConfigList(_)
+        | CommandPayload::HarnessConfigUpdate(_)
+        | CommandPayload::HarnessCircuitReset(_)
         | CommandPayload::StorageStats(_)
         | CommandPayload::StorageCompactCold(_) => CommandDurability::Ephemeral,
     }

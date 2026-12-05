@@ -474,4 +474,128 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
     expect(watchPayloads).toEqual([["dev-1:1"]]);
     stopDevicesWatch();
   });
+
+  it("支持 Harness 配置查询/更新、风控熔断重置指令与扩展 HostDoctorSummary 编解码 (PROT-021)", async () => {
+    const mock = createMockChannel({
+      preAuthorizedWelcome: async () => createWelcome(),
+    });
+    const transport = new FrameSessionTransport(mock.channel);
+    await transport.handshake(createHello());
+
+    const listPromise = transport.sendCommand("h-list", "harness_config_list", {});
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "h-list",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "harness_config_list",
+          data: {
+            harnesses: [
+              {
+                harnessId: "agy",
+                enabled: true,
+                customProgram: null,
+                detectedProgram: "/usr/local/bin/agy",
+                maxConcurrentProcesses: 2,
+                minConcurrentProcesses: 1,
+                maxConcurrentProcessesLimit: 3,
+                activeProcesses: 0,
+                circuitState: "closed",
+                circuitReason: "none",
+                circuitOpenedAtMs: null,
+                circuitDetail: null,
+                deploymentAdvisory: "local_single_tenant",
+              },
+            ],
+          },
+        },
+      },
+    });
+    const listRes = await listPromise;
+    expect(listRes.harnesses[0]?.harnessId).toBe("agy");
+
+    const updPromise = transport.sendCommand("h-upd", "harness_config_update", {
+      harnessId: "agy",
+      enabled: true,
+      customProgram: "/opt/google/agy",
+      maxConcurrentProcesses: 3,
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "h-upd",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "harness_config_update",
+          data: {
+            harnessId: "agy",
+            enabled: true,
+            customProgram: "/opt/google/agy",
+            detectedProgram: null,
+            maxConcurrentProcesses: 3,
+            minConcurrentProcesses: 1,
+            maxConcurrentProcessesLimit: 3,
+            activeProcesses: 0,
+            circuitState: "open",
+            circuitReason: "tos_restricted",
+            circuitOpenedAtMs: 1796400500000,
+            circuitDetail: "检测到条款或账号限制 (403/ToS)，已开启风控熔断",
+            deploymentAdvisory: "remote_headless_byok_recommended",
+          },
+        },
+      },
+    });
+    const updRes = await updPromise;
+    expect(updRes.circuitState).toBe("open");
+
+    const resetPromise = transport.sendCommand("h-reset", "harness_circuit_reset", {
+      harnessId: "agy",
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "h-reset",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "harness_circuit_reset",
+          data: {
+            harnessId: "agy",
+            enabled: true,
+            customProgram: "/opt/google/agy",
+            detectedProgram: null,
+            maxConcurrentProcesses: 3,
+            minConcurrentProcesses: 1,
+            maxConcurrentProcessesLimit: 3,
+            activeProcesses: 0,
+            circuitState: "closed",
+            circuitReason: "none",
+            circuitOpenedAtMs: null,
+            circuitDetail: null,
+            deploymentAdvisory: "local_single_tenant",
+          },
+        },
+      },
+    });
+    const resetRes = await resetPromise;
+    expect(resetRes.circuitState).toBe("closed");
+
+    const riskErrPromise = transport.sendCommand("h-risk", "session_create", {
+      workspacePath: "/repo",
+      harnessId: "agy",
+      title: null,
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "h-risk",
+      outcome: {
+        status: "err",
+        category: "harness_tos_restricted",
+        message: "检测到条款或账号限制 (403/ToS)",
+      },
+    });
+    await expect(riskErrPromise).rejects.toMatchObject({
+      category: "harness_tos_restricted",
+    });
+  });
 });

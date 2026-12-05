@@ -249,3 +249,23 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_DOCTOR_PROMPT_SECRET_8899$''']
 paths = ['''^crates/host/tests/storage_tiering_and_cli\.rs$''', '''^openspec/changes/transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；ACP-031 agy 零凭据边界回归测试使用的诱饵凭据占位字符串，2026-12-05 核对，来源 1c27028b；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^ANTIGRAVITY_SECRET_SENTINEL_9981$''']
+paths = ['''^crates/host/tests/agy_acp_guardrails\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；ACP-033 agy 风控熔断日志与错误零泄漏测试使用的无前缀合成占位字符串，2026-12-05 核对，来源 1c27028b；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = [
+    '''^ANTIGRAVITY_RAW_SECRET_401_UNPREFIXED$''',
+    '''^ANTIGRAVITY_RAW_SECRET_403_UNPREFIXED$''',
+    '''^ANTIGRAVITY_RAW_SECRET_429_UNPREFIXED$''',
+]
+paths = ['''^crates/host/tests/agy_acp_guardrails\.rs$''']

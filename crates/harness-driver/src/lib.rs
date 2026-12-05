@@ -23,7 +23,7 @@ pub use engines::acp::protocol::{
     SessionResumeParams, SessionResumed, StandardAcpCodec, clone_extra_map,
 };
 pub use engines::acp::{connection, protocol};
-pub use error::{AcpDriverError, DriverError, DriverErrorHint};
+pub use error::{AcpDriverError, AcpRiskSignal, DriverError, DriverErrorHint};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

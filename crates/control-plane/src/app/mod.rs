@@ -14,16 +14,17 @@ use auriga_contract::{
     DeviceListResult, DeviceRevokeParams, DeviceRevokeResult, EmptyCommandAck,
     ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
     ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
-    ExternalSessionsListParams, ExternalSessionsListResult, HostBackupCreateParams,
-    HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel,
-    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
-    PairingRequestDecidedResult, PairingRequestsListResult, RemoteEnableParams,
-    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
-    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionCreateParams,
-    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionHistoryPageParams,
-    SessionHistoryPageResult, SessionListParams, SessionListResult, SessionPrewarmParams,
-    SessionPrewarmResult, SessionPromptAcceptedResult, SessionPromptParams,
-    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    ExternalSessionsListParams, ExternalSessionsListResult, HarnessCircuitResetParams,
+    HarnessConfigListResult, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
+    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot,
+    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
+    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
+    SessionCancelParams, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
+    SessionDeletedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
+    SessionListResult, SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult,
+    SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
     TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
 };
@@ -137,6 +138,7 @@ impl AppConfig {
                         key_degraded: false,
                         identity_fingerprint: None,
                         trust_tampered_count: 0,
+                        harnesses: Vec::new(),
                     }
                 })
             }),
@@ -364,68 +366,19 @@ impl ControlPlaneApp {
             | CommandPayload::RemoteDisable(_)
             | CommandPayload::RemotePairingCode(_)
             | CommandPayload::PairingRequestsList(_)
-            | CommandPayload::PairingRequestDecide(_) => {
+            | CommandPayload::PairingRequestDecide(_)
+            | CommandPayload::HarnessConfigList(_)
+            | CommandPayload::HarnessConfigUpdate(_)
+            | CommandPayload::HarnessCircuitReset(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
-            CommandPayload::SessionCreate(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无会话写入权限");
-                };
-                map_outcome(
-                    self.session_create(write, params).await,
-                    CommandResponse::SessionCreate,
-                    "创建会话失败",
-                )
-            }
-            CommandPayload::SessionPrewarm(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无会话预热权限");
-                };
-                map_outcome(
-                    self.session_prewarm(write, params).await,
-                    CommandResponse::SessionPrewarm,
-                    "预热会话失败",
-                )
-            }
-            CommandPayload::SessionPrompt(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无会话写入权限");
-                };
-                map_outcome(
-                    self.session_prompt(grant, write, params).await,
-                    CommandResponse::SessionPrompt,
-                    "提交提示词失败",
-                )
-            }
-            CommandPayload::SessionCancel(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无会话写入权限");
-                };
-                map_outcome(
-                    self.session_cancel(write, params).await,
-                    CommandResponse::SessionCancel,
-                    "取消会话失败",
-                )
-            }
-            CommandPayload::ApprovalDecide(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无权限审批裁决资格");
-                };
-                map_outcome(
-                    self.approval_decide(grant, write, params).await,
-                    CommandResponse::ApprovalDecide,
-                    "权限审批裁决被拒绝",
-                )
-            }
-            CommandPayload::BlobLeaseRelease(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无附件租约释放权限");
-                };
-                map_outcome(
-                    self.release_ephemeral_blob(grant, write, params).await,
-                    CommandResponse::BlobLeaseRelease,
-                    "释放临时附件租约失败",
-                )
+            CommandPayload::SessionCreate(_)
+            | CommandPayload::SessionPrewarm(_)
+            | CommandPayload::SessionPrompt(_)
+            | CommandPayload::SessionCancel(_)
+            | CommandPayload::ApprovalDecide(_)
+            | CommandPayload::BlobLeaseRelease(_) => {
+                self.dispatch_session_write_command(grant, command).await
             }
             CommandPayload::SessionArchive(_)
             | CommandPayload::SessionDeleteHard(_)
@@ -435,6 +388,55 @@ impl ControlPlaneApp {
             CommandPayload::StorageStats(_) | CommandPayload::StorageCompactCold(_) => {
                 self.dispatch_storage_command(grant, command).await
             }
+        }
+    }
+
+    async fn dispatch_session_write_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(write) = grant.write_token() else {
+            let msg = match command {
+                CommandPayload::SessionPrewarm(_) => "当前连接范围无会话预热权限",
+                CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
+                CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
+                _ => "当前连接范围无会话写入权限",
+            };
+            return unauthorized_outcome(msg);
+        };
+        match command {
+            CommandPayload::SessionCreate(params) => map_outcome(
+                self.session_create(write, params).await,
+                CommandResponse::SessionCreate,
+                "创建会话失败",
+            ),
+            CommandPayload::SessionPrewarm(params) => map_outcome(
+                self.session_prewarm(write, params).await,
+                CommandResponse::SessionPrewarm,
+                "预热会话失败",
+            ),
+            CommandPayload::SessionPrompt(params) => map_outcome(
+                self.session_prompt(grant, write, params).await,
+                CommandResponse::SessionPrompt,
+                "提交提示词失败",
+            ),
+            CommandPayload::SessionCancel(params) => map_outcome(
+                self.session_cancel(write, params).await,
+                CommandResponse::SessionCancel,
+                "取消会话失败",
+            ),
+            CommandPayload::ApprovalDecide(params) => map_outcome(
+                self.approval_decide(grant, write, params).await,
+                CommandResponse::ApprovalDecide,
+                "权限审批裁决被拒绝",
+            ),
+            CommandPayload::BlobLeaseRelease(params) => map_outcome(
+                self.release_ephemeral_blob(grant, write, params).await,
+                CommandResponse::BlobLeaseRelease,
+                "释放临时附件租约失败",
+            ),
+            _ => unreachable!("仅会话写入与审批/租约指令应分发到此路由"),
         }
     }
 
@@ -665,7 +667,22 @@ impl ControlPlaneApp {
                 CommandResponse::PairingRequestDecide,
                 "裁决待审配对请求失败",
             ),
-            _ => unreachable!("仅设备管理指令应进入设备管理分发路由"),
+            CommandPayload::HarnessConfigList(_) => map_outcome(
+                self.harness_config_list(admin).await,
+                CommandResponse::HarnessConfigList,
+                "查询本地 Harness 运行配置失败",
+            ),
+            CommandPayload::HarnessConfigUpdate(params) => map_outcome(
+                self.harness_config_update(admin, params).await,
+                CommandResponse::HarnessConfigUpdate,
+                "更新本地 Harness 运行配置失败",
+            ),
+            CommandPayload::HarnessCircuitReset(params) => map_outcome(
+                self.harness_circuit_reset(admin, params).await,
+                CommandResponse::HarnessCircuitReset,
+                "重置 Harness 风控熔断器失败",
+            ),
+            _ => unreachable!("仅设备与 Harness 管理指令应进入管理分发路由"),
         }
     }
 
@@ -745,6 +762,53 @@ impl ControlPlaneApp {
             .trust_tampered_count
             .max(self.trust.tampered_record_count());
         Ok(summary)
+    }
+
+    /// 查询本机节点内置 Harness 配置与风控熔断状态（需持 [`LocalAdminToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 底层适配器不支持或不可用时返回 [`ContractErrorCategory`]。
+    pub async fn harness_config_list(
+        &self,
+        _admin: &LocalAdminToken,
+    ) -> Result<HarnessConfigListResult, ContractErrorCategory> {
+        let harnesses = self.harness_port.list_harness_configs().await?;
+        Ok(HarnessConfigListResult { harnesses })
+    }
+
+    /// 更新本机节点指定 Harness 运行配置（需持 [`LocalAdminToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、包含被禁用的批处理扩展名或底层不可用时返回 [`ContractErrorCategory`]。
+    pub async fn harness_config_update(
+        &self,
+        _admin: &LocalAdminToken,
+        params: HarnessConfigUpdateParams,
+    ) -> Result<HarnessRuntimeConfigItem, ContractErrorCategory> {
+        if params.harness_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        self.harness_port.update_harness_config(params).await
+    }
+
+    /// 手动重置本机节点指定 Harness 风控熔断器（需持 [`LocalAdminToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// `harness_id` 空白、未知或底层不可用时返回 [`ContractErrorCategory`]。
+    pub async fn harness_circuit_reset(
+        &self,
+        _admin: &LocalAdminToken,
+        params: HarnessCircuitResetParams,
+    ) -> Result<HarnessRuntimeConfigItem, ContractErrorCategory> {
+        if params.harness_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        self.harness_port
+            .reset_harness_circuit(params.harness_id)
+            .await
     }
 
     /// 查询已配对与已撤销设备列表及启动篡改计数（需持 [`LocalAdminToken`]）。
@@ -1147,6 +1211,10 @@ impl ControlPlaneApp {
         if sid.is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        let harness_id = self.session_hub.session_harness_id(sid).await?;
+        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
+            return Err(err);
+        }
         self.session_hub.prewarm_session(sid).await
     }
 
@@ -1163,6 +1231,13 @@ impl ControlPlaneApp {
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         if params.text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let harness_id = self
+            .session_hub
+            .session_harness_id(&params.session_id)
+            .await?;
+        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
+            return Err(err);
         }
         if !params.attachment_blob_ids.is_empty() {
             self.session_hub
@@ -1544,6 +1619,9 @@ impl ControlPlaneApp {
         if params.harness_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        if let Some(err) = self.harness_port.circuit_open_error(&params.harness_id) {
+            return Err(err);
+        }
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
@@ -1607,6 +1685,9 @@ impl ControlPlaneApp {
         if params.harness_id.trim().is_empty() || params.native_session_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        if let Some(err) = self.harness_port.circuit_open_error(&params.harness_id) {
+            return Err(err);
+        }
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
@@ -1656,6 +1737,9 @@ impl ControlPlaneApp {
             }
         } else if !params.attachment_blob_ids.is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if let Some(err) = self.harness_port.circuit_open_error(&params.harness_id) {
+            return Err(err);
         }
 
         let reg = self
@@ -1938,7 +2022,24 @@ where
         Ok(val) => CommandOutcome::Ok {
             response: wrap(val),
         },
-        Err(category) => err_outcome(category, err_msg),
+        Err(category) => {
+            let public_msg = match category {
+                ContractErrorCategory::HarnessAuthRequired => {
+                    "Harness 凭证未认证 (401)，已触发风控熔断"
+                }
+                ContractErrorCategory::HarnessTosRestricted => {
+                    "Harness 触发服务条款或账号限制 (403/ToS)，已触发风控熔断"
+                }
+                ContractErrorCategory::HarnessQuotaExhausted => {
+                    "Harness 触发配额或速率上限 (429)，已触发风控熔断"
+                }
+                ContractErrorCategory::HarnessCircuitOpen => {
+                    "Harness 风控熔断已开启，请排查并在管理面板手动重置"
+                }
+                _ => err_msg,
+            };
+            err_outcome(category, public_msg)
+        }
     }
 }
 

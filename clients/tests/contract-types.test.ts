@@ -7,12 +7,19 @@
 import type {
   ApprovalCardPayload,
   ApprovalDecidedResult,
+  ContractErrorCategory,
   DeviceListResult,
   DeviceRevokeResult,
   EmptyCommandAck,
   ExternalSessionPreviewResult,
   ExternalSessionPromptResult,
   ExternalSessionsListResult,
+  HarnessCircuitReasonWire,
+  HarnessCircuitStateWire,
+  HarnessConfigListResult,
+  HarnessDeploymentAdvisoryWire,
+  HarnessDoctorEntry,
+  HarnessRuntimeConfigItem,
   HostBackupCreatedResult,
   HostDoctorSummary,
   HostStatusSnapshot,
@@ -244,6 +251,40 @@ export async function verifyStrongCommandAndWatchTypes(
   const keyProt: KeyProtectionLevel = hostStatus.keyProtection;
   const tamperedCount: number = hostStatus.trustTamperedCount;
   const docDegraded: boolean = doctorSummary.keyDegraded;
+  const harnessList: HarnessConfigListResult = await port.sendCommand(
+    "req-hcfg-list",
+    "harness_config_list",
+    {},
+  );
+  const harnessUpdated: HarnessRuntimeConfigItem = await port.sendCommand(
+    "req-hcfg-upd",
+    "harness_config_update",
+    {
+      harnessId: "agy",
+      enabled: true,
+      customProgram: "/opt/google/agy",
+      maxConcurrentProcesses: 2,
+    },
+  );
+  const harnessReset: HarnessRuntimeConfigItem = await port.sendCommand(
+    "req-hcfg-reset",
+    "harness_circuit_reset",
+    {
+      harnessId: "agy",
+    },
+  );
+  const docHarnesses: ReadonlyArray<HarnessDoctorEntry> = doctorSummary.harnesses;
+  const circuitState: HarnessCircuitStateWire = harnessReset.circuitState;
+  const circuitReason: HarnessCircuitReasonWire = harnessReset.circuitReason;
+  const advisory: HarnessDeploymentAdvisoryWire = harnessReset.deploymentAdvisory;
+  const riskCategory: ContractErrorCategory = "harness_tos_restricted";
+  void harnessList;
+  void harnessUpdated;
+  void docHarnesses;
+  void circuitState;
+  void circuitReason;
+  void advisory;
+  void riskCategory;
   const firstEntry: SubagentIndexEntry | undefined = subagentsList.subagents[0];
   const entryStatus: SubagentStatus | undefined = firstEntry?.status;
   const firstHistItem: TimelineHistoryItem | undefined = histPageMinimal.items[0];
@@ -481,4 +522,18 @@ export async function verifyStrongCommandAndWatchTypes(
   );
   void wrongPrewarmRes;
   void wrongCreatedAsPrewarm;
+
+  // 负向断言 12（PROT-021）：Harness 配置与风控熔断指令参数及返回类型错配必须在编译期报错。
+  // @ts-expect-error harness_config_update 必须提供 maxConcurrentProcesses
+  await port.sendCommand("req-bad-hcfg-upd", "harness_config_update", {
+    harnessId: "agy",
+    enabled: true,
+  });
+  // @ts-expect-error harness_config_list 响应为 HarnessConfigListResult，不能赋值给 HarnessRuntimeConfigItem
+  const wrongHarnessCfgRes: HarnessRuntimeConfigItem = await port.sendCommand(
+    "req-bad-hcfg-list-res",
+    "harness_config_list",
+    {},
+  );
+  void wrongHarnessCfgRes;
 }
