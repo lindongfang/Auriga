@@ -425,7 +425,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         &log_dir,
         mock_harness_registry(envs.clone()),
         SessionResourcePolicy::standard(),
-        Some(Duration::from_millis(140)),
+        Some(Duration::from_millis(300)),
         false,
     );
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -508,7 +508,10 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             }),
         )
         .await;
-    assert!(initial_2.is_none());
+    assert!(
+        initial_2.is_none(),
+        "s2 干净唤醒不应收到首帧: {initial_2:?}"
+    );
     let _ = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid2,
@@ -532,6 +535,12 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         resume_cnt, 2,
         "两次唤醒必须均走 session/resume: {counters:?}"
     );
+
+    let deadline_s2_end = Instant::now() + Duration::from_secs(4);
+    while query_host_active_sessions(&mut client).await > 0 {
+        assert!(Instant::now() < deadline_s2_end, "等待 s2 结束卸载超时");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     // 会话 3：验证 session/resume 返回 -32601 回退 session/load 且重放 270 条更新时不死锁、保代际与续轮次（P1-2）。
     let (sid3, gen3) = create_session_and_sub(&mut client, &ws, "s3").await;
@@ -572,7 +581,10 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             }),
         )
         .await;
-    assert!(initial_3.is_none());
+    assert!(
+        initial_3.is_none(),
+        "s3 干净唤醒不应收到首帧: {initial_3:?}"
+    );
     let _ = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid3,
