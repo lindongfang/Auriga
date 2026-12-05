@@ -308,6 +308,26 @@ impl ControlStore for FaultyControlStore {
     ) -> Result<ControlBackupMetadata, ControlStoreError> {
         self.inner.backup_online_to_path(dest_sqlite_path)
     }
+
+    fn upsert_push_target_record(
+        &self,
+        record: crate::ports::control_store::PushTargetRecord,
+    ) -> Result<crate::ports::control_store::PushTargetRecord, ControlStoreError> {
+        self.inner.upsert_push_target_record(record)
+    }
+
+    fn delete_push_target_for_client(
+        &self,
+        client_device_id: &str,
+    ) -> Result<Option<String>, ControlStoreError> {
+        self.inner.delete_push_target_for_client(client_device_id)
+    }
+
+    fn list_push_target_records(
+        &self,
+    ) -> Result<Vec<crate::ports::control_store::PushTargetRecord>, ControlStoreError> {
+        self.inner.list_push_target_records()
+    }
 }
 
 #[derive(Clone)]
@@ -961,7 +981,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -3860,7 +3880,7 @@ mod m2_3_tests {
                 output_path: output_path.to_owned(),
                 node_id: "node-m23".to_owned(),
                 identity_fingerprint: "fp-m23".to_owned(),
-                control_schema_version: 4,
+                control_schema_version: 5,
                 control_db_sha256: "abc123".to_owned(),
                 byte_len: 1024,
             })
@@ -4237,7 +4257,7 @@ mod m2_3_tests {
     #[test]
     fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
         let store = InMemoryControlStore::new();
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
 
         store
             .register_workspace(WorkspaceRecord {

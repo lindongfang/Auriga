@@ -87,7 +87,7 @@
 
 ## ADR-0007 协议演进：发布前自由修改，发布后只做加法
 
-- **状态**：已采纳（2026-12-02）
+- **状态**：已采纳（2026-12-02；2026-12-05 已按 Milestone 5 复评约定由 ADR-0024 确认继续有效）
 - **背景**：首帧 `Hello` 要求协议主版本严格相等。ADR-0006 之后，桌面会连接各自升级的远程节点；外部移动端受应用商店审核影响，发版也会滞后。曾评估“握手声明版本区间、取最高共同版本”，但这要求宿主同时实现多个主版本，维护成本高。协议在 Milestone 1 到 5 期间仍会持续增加能力，无法一次定稿后不再变化。
 - **决策**：
   1. 第一个正式版本发布前，协议可以自由修改，`PROTOCOL_VERSION` 保持 1，不承担兼容义务。
@@ -318,3 +318,15 @@
 - **影响**：
   - `auriga-contract`、`auriga-platform`、`auriga-remote-gateway` 与前端工作台零改动，7-Crate 单向依赖图保持不变；
   - 为后续 #269 Batch 2、#271 与 #273 提供解耦、可增量平铺的多驱动底座。
+
+## ADR-0024 Milestone 5 协议演进策略复评：维持 `PROTOCOL_VERSION = 1` 严格相等与 `features` 加法能力协商
+
+- **状态**：已采纳（2026-12-05）
+- **背景**：按 [ADR-0007](#adr-0007-协议演进发布前自由修改发布后只做加法) 约定，进入 Milestone 5 对接外部移动端与推送中继语义时须复评“是否需要为应对应用商店发版滞后而引入握手多主版本区间协商”；本切片同时新增 `push_target_register` / `push_target_unregister` 指令、`Watch<AttentionDigest>` 信封的必需 `revision` 字段（绑定 HPKE AAD 单调递增）、`PairedDeviceSummary` 可选推送绑定汇总字段及两个能力标记（`attention_digest_hpke_v1`、`push_target_binding_v1`）。
+- **决策**：
+  1. 维持 `Hello.protocolVersion == PROTOCOL_VERSION (1)` 严格相等与“只做加法”演进规则，**不引入**多主版本区间协商，避免宿主同时维护多套主版本协议状态机与安全准入分叉；确需破坏兼容时提升主版本并明确返回 `ProtocolIncompatible`。
+  2. 新增能力统一经 `Hello.features` 与 `Welcome.acceptedFeatures` 做交集协商：仅当连接双方均声明对应特征标记（如 `attention_digest_hpke_v1`、`push_target_binding_v1`）时才启用新增推送目标绑定与 HPKE 加密 `AttentionDigest` 语义；新增可选字段维持 `#[serde(default)]` 与既有线上传输兼容，安全相关枚举继续遵循未知值失败关闭。
+  3. M5-1（`m5-remote-notifier-and-hpke`）先行落地控制面、存储与端到端 HPKE 推送契约；面向独立外部仓库 CI 的标准 JSON Schema 导出（`schemars`）与本地模拟协议探针宿主保留在 M5-2 中交付，沿用同一 `features` 协商机制无缝兼容。
+- **影响**：
+  - `auriga-contract` 继续保持 `PROTOCOL_VERSION = 1` 并通过 `wire_samples.json` 与 `ts-rs` 契约漂移门禁保证向后解析兼容；
+  - 外部移动端与推送中继项目通过检查 `Welcome.acceptedFeatures` 即可精准识别节点是否支持 `push_target_binding_v1` 与 `attention_digest_hpke_v1`，无需协调多主版本回退分支。

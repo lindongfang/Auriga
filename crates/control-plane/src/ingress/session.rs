@@ -6,15 +6,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use auriga_contract::{
-    ApprovalCardPayload, ClientFrame, CommandOutcome, CommandPayload, ContractErrorCategory,
-    CursorStreamFrame, DisconnectReason, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION,
-    ServerFrame, StreamResumeCursor, SubagentDelegationPayload, SubscriptionCloseReason,
-    SubscriptionTarget, TimelineDelta, TimelineItemKind, WatchState, WatchTopic, WelcomeFrame,
+    ApprovalCardPayload, AttentionUrgency, ClientFrame, CommandOutcome, CommandPayload,
+    ContractErrorCategory, CursorStreamFrame, DisconnectReason, FEATURE_ATTENTION_DIGEST_HPKE_V1,
+    FEATURE_PUSH_TARGET_BINDING_V1, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame,
+    StreamResumeCursor, SubagentDelegationPayload, SubscriptionCloseReason, SubscriptionTarget,
+    TimelineDelta, TimelineItemKind, WatchState, WatchTopic, WelcomeFrame,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::ControlPlaneApp;
+use crate::domain::attention::AttentionTransition;
 use crate::domain::session_hub::{CursorSubscription, SessionStreamEvent};
 use crate::domain::trust::{ConnectionGrant, LocalPeerEvidence, TrustGate};
 use crate::ingress::coalescer::{CoalesceOutcome, IndexedStreamCoalescer};
@@ -598,8 +600,17 @@ async fn perform_handshake(
     Some(grant)
 }
 
-const fn accepted_features(_hello: &HelloFrame) -> Vec<String> {
-    Vec::new()
+fn accepted_features(hello: &HelloFrame) -> Vec<String> {
+    const HOST_SUPPORTED_FEATURES: &[&str] = &[
+        FEATURE_ATTENTION_DIGEST_HPKE_V1,
+        FEATURE_PUSH_TARGET_BINDING_V1,
+    ];
+    HOST_SUPPORTED_FEATURES
+        .iter()
+        .copied()
+        .filter(|feat| hello.features.iter().any(|client_feat| client_feat == feat))
+        .map(str::to_owned)
+        .collect()
 }
 
 async fn handle_command_frame(
@@ -755,6 +766,36 @@ async fn subscribe_watch(
         .await;
         return;
     }
+    if topic == WatchTopic::AttentionDigest {
+        match app.subscribe_attention_digest(grant) {
+            Ok((initial_envelopes, initial_has_active_badge, transition_rx)) => {
+                let sub_cancel = conn_cancel.child_token();
+                subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
+                let _ = tx_frames
+                    .send(ServerFrame::WatchUpdate {
+                        subscription_id: subscription_id.clone(),
+                        revision: 1,
+                        state: WatchState::AttentionDigest(initial_envelopes),
+                    })
+                    .await;
+                tokio::spawn(run_attention_digest_subscription_task(
+                    Arc::clone(app),
+                    Arc::clone(grant),
+                    subscription_id,
+                    initial_has_active_badge,
+                    transition_rx,
+                    tx_frames.clone(),
+                    sub_done_tx.clone(),
+                    sub_cancel,
+                ));
+            }
+            Err(cat) => {
+                reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
+            }
+        }
+        return;
+    }
+
     match app.read_watch_snapshot(grant, topic).await {
         Ok(initial_state) => {
             let sub_cancel = conn_cancel.child_token();
@@ -787,6 +828,148 @@ async fn subscribe_watch(
             reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_attention_watch_update(
+    app: &ControlPlaneApp,
+    notifier: &crate::domain::trust::NotifierWatchToken,
+    urgency: AttentionUrgency,
+    snapshot: &crate::domain::attention::AttentionSnapshot,
+    target_push_id_filter: Option<&str>,
+    subscription_id: &str,
+    local_revision: &mut u64,
+    tx_frames: &mpsc::Sender<ServerFrame>,
+) -> Option<bool> {
+    let Ok(envelopes) = app.seal_attention_envelopes_for_notifier(
+        notifier,
+        urgency,
+        snapshot,
+        target_push_id_filter,
+    ) else {
+        return Some(false);
+    };
+    if envelopes.is_empty() {
+        return Some(false);
+    }
+    *local_revision = local_revision.saturating_add(1);
+    if tx_frames
+        .send(ServerFrame::WatchUpdate {
+            subscription_id: subscription_id.to_owned(),
+            revision: *local_revision,
+            state: WatchState::AttentionDigest(envelopes),
+        })
+        .await
+        .is_err()
+    {
+        return None;
+    }
+    Some(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_attention_digest_subscription_task(
+    app: Arc<ControlPlaneApp>,
+    grant: Arc<ConnectionGrant>,
+    subscription_id: String,
+    mut has_active_badge: bool,
+    mut transition_rx: broadcast::Receiver<AttentionTransition>,
+    tx_frames: mpsc::Sender<ServerFrame>,
+    sub_done_tx: mpsc::Sender<String>,
+    cancel: CancellationToken,
+) {
+    let Some(notifier) = grant.notifier_token() else {
+        let _ = sub_done_tx.try_send(subscription_id);
+        return;
+    };
+    let mut local_revision = 1_u64;
+
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            recv = transition_rx.recv() => {
+                match recv {
+                    Ok(transition) => {
+                        let filter_push_id = match transition.target_filter {
+                            Some((ref target_notifier_id, ref target_push_id)) => {
+                                if grant.device_id() != Some(target_notifier_id.as_str()) {
+                                    continue;
+                                }
+                                Some(target_push_id.as_str())
+                            }
+                            None => None,
+                        };
+                        let Some(sent) = send_attention_watch_update(
+                            &app,
+                            notifier,
+                            transition.urgency,
+                            &transition.snapshot,
+                            filter_push_id,
+                            &subscription_id,
+                            &mut local_revision,
+                            &tx_frames,
+                        )
+                        .await
+                        else {
+                            break;
+                        };
+                        if !sent {
+                            continue;
+                        }
+                        if filter_push_id.is_none()
+                            && transition.urgency == AttentionUrgency::Silent
+                            && transition.snapshot.total_count == 0
+                        {
+                            has_active_badge = false;
+                        } else if transition.snapshot.total_count > 0 {
+                            has_active_badge = true;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let snapshot = app.current_attention_snapshot();
+                        if snapshot.total_count > 0 {
+                            let Some(sent) = send_attention_watch_update(
+                                &app,
+                                notifier,
+                                AttentionUrgency::Alert,
+                                &snapshot,
+                                None,
+                                &subscription_id,
+                                &mut local_revision,
+                                &tx_frames,
+                            )
+                            .await
+                            else {
+                                break;
+                            };
+                            if sent {
+                                has_active_badge = true;
+                            }
+                        } else if has_active_badge {
+                            let Some(_) = send_attention_watch_update(
+                                &app,
+                                notifier,
+                                AttentionUrgency::Silent,
+                                &snapshot,
+                                None,
+                                &subscription_id,
+                                &mut local_revision,
+                                &tx_frames,
+                            )
+                            .await
+                            else {
+                                break;
+                            };
+                            has_active_badge = false;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+    let _ = sub_done_tx.try_send(subscription_id);
 }
 
 #[allow(clippy::too_many_arguments)]

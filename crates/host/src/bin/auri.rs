@@ -1130,14 +1130,44 @@ fn run_device_list(opts: &CliOptions) -> ExitCode {
                     res.tampered_record_count
                 );
                 for dev in res.devices {
-                    println!(
-                        "device_id={} role={} auth_generation={} revoked={} fingerprint={}",
-                        dev.device_id,
-                        format_role(dev.role),
-                        dev.auth_generation,
-                        dev.revoked,
-                        dev.public_key_fingerprint.as_deref().unwrap_or("-")
-                    );
+                    match dev.role {
+                        RemotePeerRole::Client => {
+                            let configured = dev.push_target_configured.unwrap_or(false);
+                            let notifier = dev.push_binding_notifier_id.as_deref().unwrap_or("-");
+                            println!(
+                                "device_id={} role={} auth_generation={} revoked={} fingerprint={} push_target_configured={} push_binding_notifier={}",
+                                dev.device_id,
+                                format_role(dev.role),
+                                dev.auth_generation,
+                                dev.revoked,
+                                dev.public_key_fingerprint.as_deref().unwrap_or("-"),
+                                configured,
+                                notifier,
+                            );
+                        }
+                        RemotePeerRole::Notifier => {
+                            let bound_count = dev.bound_push_target_count.unwrap_or(0);
+                            println!(
+                                "device_id={} role={} auth_generation={} revoked={} fingerprint={} bound_push_target_count={}",
+                                dev.device_id,
+                                format_role(dev.role),
+                                dev.auth_generation,
+                                dev.revoked,
+                                dev.public_key_fingerprint.as_deref().unwrap_or("-"),
+                                bound_count,
+                            );
+                        }
+                        RemotePeerRole::Unknown => {
+                            println!(
+                                "device_id={} role={} auth_generation={} revoked={} fingerprint={}",
+                                dev.device_id,
+                                format_role(dev.role),
+                                dev.auth_generation,
+                                dev.revoked,
+                                dev.public_key_fingerprint.as_deref().unwrap_or("-")
+                            );
+                        }
+                    }
                 }
             }
             ExitCode::SUCCESS

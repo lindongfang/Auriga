@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::domain::attention::AttentionTracker;
 use crate::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
     ControlStoreError, SessionRecord, WorkspaceRecord,
@@ -737,6 +738,7 @@ struct ActorContext {
     harness_port: Arc<dyn HarnessPort>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     watch_tx: Arc<watch::Sender<u64>>,
+    attention: Arc<AttentionTracker>,
 }
 
 impl ActorContext {
@@ -1068,6 +1070,7 @@ impl ActorContext {
             self.sync_live_state_and_bump_watch();
             return Err(err);
         }
+        self.attention.clear_session_failed(&self.session_id);
         Ok(())
     }
 
@@ -1137,6 +1140,8 @@ impl ActorContext {
         let Some(pending) = self.pending_approvals.remove(&approval_id) else {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
+        self.attention
+            .resolve_pending_approval(&self.session_id, &approval_id);
         let delivered = pending.responder.send(harness_decision).is_ok()
             && pending.response_committed.await.unwrap_or(false);
         let (status, selected_option_id) = if delivered {
@@ -1271,10 +1276,22 @@ impl ActorContext {
             return;
         }
         let drained = std::mem::take(&mut self.pending_approvals);
+        for (approval_id, pending) in drained {
+            self.fail_close_single_pending(pending);
+            self.attention
+                .resolve_pending_approval(&self.session_id, &approval_id);
+        }
+        self.sync_live_state_and_bump_watch();
+    }
+
+    fn fail_close_pending_approvals_for_failure(&mut self) {
+        if self.pending_approvals.is_empty() {
+            return;
+        }
+        let drained = std::mem::take(&mut self.pending_approvals);
         for (_, pending) in drained {
             self.fail_close_single_pending(pending);
         }
-        self.sync_live_state_and_bump_watch();
     }
 
     fn fail_close_subagent_approvals(&mut self, subagent_session_id: &str) {
@@ -1290,6 +1307,8 @@ impl ActorContext {
         for id in matching_ids {
             if let Some(pending) = self.pending_approvals.remove(&id) {
                 self.fail_close_single_pending(pending);
+                self.attention
+                    .resolve_pending_approval(&self.session_id, &id);
             }
         }
         self.sync_live_state_and_bump_watch();
@@ -1354,49 +1373,18 @@ impl ActorContext {
             HarnessStreamEvent::PermissionCancelled { approval_id } => {
                 if let Some(pending) = self.pending_approvals.remove(&approval_id) {
                     self.fail_close_single_pending(pending);
+                    self.attention
+                        .resolve_pending_approval(&self.session_id, &approval_id);
                     self.sync_live_state_and_bump_watch();
                 }
             }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
-                self.fail_close_pending_approvals();
-                let turn_index = self.turn_index;
-                let end_key = format!("t{turn_index}:turn_end");
-                self.emit_delta(
-                    Some(&end_key),
-                    TimelineDelta {
-                        item_key: end_key.clone(),
-                        kind: TimelineItemKind::AssistantMessage,
-                        turn_index,
-                        is_complete: true,
-                        text_delta: if stop_reason == "cancelled" {
-                            Some(String::new())
-                        } else {
-                            None
-                        },
-                        subagent_session_id: None,
-                        delegation: None,
-                        approval_card: None,
-                    },
-                    DeltaMergeMode::Append,
-                );
-                self.active_run_id = None;
-                self.turn_index = self.turn_index.saturating_add(1);
-                if let Some(next) = self.queued_prompts.pop_front() {
-                    if let Err(cat) = self
-                        .dispatch_prompt_now(&next.run_id, next.text, next.attachment_blob_ids)
-                        .await
-                    {
-                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
-                    }
-                } else if self.is_dirty {
-                    self.snapshot_sink.flush_session_clean(&self.session_id);
-                    self.is_dirty = false;
-                }
-                self.sync_live_state_and_bump_watch();
+                self.handle_harness_turn_finished(&stop_reason).await;
             }
             HarnessStreamEvent::Failed { category, message } => {
                 self.queued_prompts.clear();
-                self.fail_close_pending_approvals();
+                self.fail_close_pending_approvals_for_failure();
+                self.attention.transition_session_failed(&self.session_id);
                 self.emit_failed_delta(category, message);
                 self.harness = None;
                 self.harness_events = None;
@@ -1405,6 +1393,44 @@ impl ActorContext {
             }
         }
         self.touch_activity();
+    }
+
+    async fn handle_harness_turn_finished(&mut self, stop_reason: &str) {
+        self.fail_close_pending_approvals();
+        let turn_index = self.turn_index;
+        let end_key = format!("t{turn_index}:turn_end");
+        self.emit_delta(
+            Some(&end_key),
+            TimelineDelta {
+                item_key: end_key.clone(),
+                kind: TimelineItemKind::AssistantMessage,
+                turn_index,
+                is_complete: true,
+                text_delta: if stop_reason == "cancelled" {
+                    Some(String::new())
+                } else {
+                    None
+                },
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+            },
+            DeltaMergeMode::Append,
+        );
+        self.active_run_id = None;
+        self.turn_index = self.turn_index.saturating_add(1);
+        if let Some(next) = self.queued_prompts.pop_front() {
+            if let Err(cat) = self
+                .dispatch_prompt_now(&next.run_id, next.text, next.attachment_blob_ids)
+                .await
+            {
+                self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
+            }
+        } else if self.is_dirty {
+            self.snapshot_sink.flush_session_clean(&self.session_id);
+            self.is_dirty = false;
+        }
+        self.sync_live_state_and_bump_watch();
     }
 
     fn handle_stream_delta(
@@ -1561,8 +1587,9 @@ impl ActorContext {
             },
             DeltaMergeMode::Replace,
         );
+        let approval_id = req.approval_id.clone();
         self.pending_approvals.insert(
-            req.approval_id.clone(),
+            approval_id.clone(),
             PendingApproval {
                 approval_id: req.approval_id,
                 subagent_session_id: norm_sub,
@@ -1574,6 +1601,8 @@ impl ActorContext {
                 turn_index,
             },
         );
+        self.attention
+            .record_pending_approval(&self.session_id, &approval_id);
         self.sync_live_state_and_bump_watch();
     }
 
@@ -1643,6 +1672,7 @@ impl ActorContext {
         for (_, pending) in drained {
             let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
         }
+        self.attention.clear_session_attention(&self.session_id);
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
         }
@@ -1802,12 +1832,14 @@ async fn run_session_actor(
                 } else {
                     ctx.harness_events = None;
                     ctx.harness = None;
-                    ctx.fail_close_pending_approvals();
                     if ctx.active_run_id.is_some() {
                         ctx.handle_harness_event(HarnessStreamEvent::Failed {
                             category: ContractErrorCategory::InternalUnavailable,
                             message: "下行 Harness 连接意外关闭".to_owned(),
-                        }).await;
+                        })
+                        .await;
+                    } else {
+                        ctx.fail_close_pending_approvals();
                     }
                 }
             }
@@ -1947,6 +1979,7 @@ pub struct SessionHub {
     deleting_sessions: Arc<Mutex<HashSet<String>>>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     watch_tx: Arc<watch::Sender<u64>>,
+    attention: Arc<AttentionTracker>,
     idle_tx: mpsc::Sender<(String, u64)>,
     idle_rx: Mutex<Option<mpsc::Receiver<(String, u64)>>>,
     shutdown_token: CancellationToken,
@@ -1991,6 +2024,7 @@ impl SessionHub {
             deleting_sessions: Arc::new(Mutex::new(HashSet::new())),
             live_summaries,
             watch_tx,
+            attention: Arc::new(AttentionTracker::new()),
             idle_tx,
             idle_rx: Mutex::new(Some(idle_rx)),
             shutdown_token,
@@ -2028,6 +2062,17 @@ impl SessionHub {
     /// 触发全局状态观察通道修订号递增。
     pub fn notify_watch_updated(&self) {
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    /// 返回监督器持有的待关注差分聚合器。
+    #[must_use]
+    pub const fn attention_tracker(&self) -> &Arc<AttentionTracker> {
+        &self.attention
+    }
+
+    /// 原子清除指定会话的待关注摘要状态（供冷会话硬删除与会话归档路径使用）。
+    pub fn clear_session_attention(&self, session_id: &str) {
+        self.attention.clear_session_attention(session_id);
     }
 
     /// 读取指定活跃会话当前在内存中的时间线代际（若活跃）。
@@ -2710,6 +2755,7 @@ impl SessionHub {
             harness_port: Arc::clone(&self.harness_port),
             live_summaries: Arc::clone(&self.live_summaries),
             watch_tx: Arc::clone(&self.watch_tx),
+            attention: Arc::clone(&self.attention),
         };
         if let Ok(mut summaries) = self.live_summaries.lock() {
             summaries.insert(

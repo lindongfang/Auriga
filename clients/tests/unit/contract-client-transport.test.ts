@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   ContractCommandError,
   ContractSubscriptionError,
+  FEATURE_ATTENTION_DIGEST_HPKE_V1,
+  FEATURE_PUSH_TARGET_BINDING_V1,
   FrameSessionTransport,
   PROTOCOL_VERSION,
   type ClientFrame,
@@ -473,6 +475,95 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
     }
     expect(watchPayloads).toEqual([["dev-1:1"]]);
     stopDevicesWatch();
+  });
+
+  it("PROT-023: 支持 push_target_register / push_target_unregister 与 attention_digest Watch 传输", async () => {
+    const mock = createMockChannel({
+      preAuthorizedWelcome: async () => ({
+        ...createWelcome(),
+        acceptedFeatures: [FEATURE_ATTENTION_DIGEST_HPKE_V1, FEATURE_PUSH_TARGET_BINDING_V1],
+      }),
+    });
+    const transport = new FrameSessionTransport(mock.channel);
+    const welcome = await transport.handshake(createHello());
+    expect(welcome.acceptedFeatures).toEqual([
+      FEATURE_ATTENTION_DIGEST_HPKE_V1,
+      FEATURE_PUSH_TARGET_BINDING_V1,
+    ]);
+
+    const regReq = transport.sendCommand("pt-reg-1", "push_target_register", {
+      notifierDeviceId: "notifier-1",
+      hpkePublicKeyB64: "BAAAA",
+    });
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "pt-reg-1",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "push_target_register",
+          data: {
+            pushTargetId: "pt_00112233445566778899aabbccddeeff",
+            notifierDeviceId: "notifier-1",
+            updatedAtMs: 1_796_400_500_000,
+          },
+        },
+      },
+    });
+    await expect(regReq).resolves.toMatchObject({
+      pushTargetId: "pt_00112233445566778899aabbccddeeff",
+      notifierDeviceId: "notifier-1",
+    });
+
+    const unregReq = transport.sendCommand("pt-unreg-1", "push_target_unregister", {});
+    mock.emitFrame({
+      type: "command_result",
+      requestId: "pt-unreg-1",
+      outcome: {
+        status: "ok",
+        response: {
+          action: "push_target_unregister",
+          data: {
+            removed: true,
+            pushTargetId: "pt_00112233445566778899aabbccddeeff",
+          },
+        },
+      },
+    });
+    await expect(unregReq).resolves.toEqual({
+      removed: true,
+      pushTargetId: "pt_00112233445566778899aabbccddeeff",
+    });
+
+    const receivedRevisions: number[] = [];
+    const stopDigestWatch = transport.subscribeWatch("attention_digest", (frame) => {
+      receivedRevisions.push(frame.state[0]?.revision ?? -1);
+    });
+    const subFrame = mock.sentFrames.find(
+      (f) => f.type === "subscribe" && f.target.kind === "watch" && f.target.topic === "attention_digest",
+    );
+    expect(subFrame?.type).toBe("subscribe");
+    if (subFrame?.type === "subscribe") {
+      mock.emitFrame({
+        type: "watch_update",
+        subscriptionId: subFrame.subscriptionId,
+        revision: 1,
+        state: {
+          topic: "attention_digest",
+          snapshot: [
+            {
+              pushTargetId: "pt_00112233445566778899aabbccddeeff",
+              notificationId: "n-1",
+              revision: 7,
+              urgency: "alert",
+              ciphertext: "AAAA",
+            },
+          ],
+        },
+      });
+    }
+    expect(receivedRevisions).toEqual([7]);
+    stopDigestWatch();
   });
 
   it("支持 Harness 配置查询/更新、风控熔断重置指令与扩展 HostDoctorSummary 编解码 (PROT-021)", async () => {

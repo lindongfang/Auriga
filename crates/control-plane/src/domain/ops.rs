@@ -46,7 +46,9 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::ExternalSessionPrompt(_)
         | CommandPayload::DeviceApprove(_)
         | CommandPayload::DeviceRevoke(_)
-        | CommandPayload::PairingRequestDecide(_) => CommandDurability::Persistent,
+        | CommandPayload::PairingRequestDecide(_)
+        | CommandPayload::PushTargetRegister(_)
+        | CommandPayload::PushTargetUnregister(_) => CommandDurability::Persistent,
         CommandPayload::HostStatus(_)
         | CommandPayload::HostShutdown(_)
         | CommandPayload::HostDoctor(_)

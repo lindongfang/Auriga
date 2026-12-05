@@ -811,6 +811,36 @@ fn load_initial_trust_ledger(
             "检测到离线篡改或损坏的信任账本记录，已拒绝加载并保留原行供审计（请核查后重新配对批准）"
         );
     }
+
+    let stored_push_targets = match persist.control_store.list_push_target_records() {
+        Ok(records) => records,
+        Err(err) => {
+            cleanup_persist();
+            return Err(HostStartError::Runtime(format!(
+                "读取持久化推送绑定记录失败：{err}"
+            )));
+        }
+    };
+    let push_report = match trust.load_verified_push_targets(
+        &persist.node_id,
+        &persist.signing_key.metadata().spki_der,
+        &stored_push_targets,
+    ) {
+        Ok(report) => report,
+        Err(err) => {
+            cleanup_persist();
+            return Err(HostStartError::Runtime(format!(
+                "初始化内存推送绑定表失败：{err:?}"
+            )));
+        }
+    };
+    if !push_report.tampered_notices.is_empty() {
+        warn!(
+            tampered_count = push_report.tampered_notices.len(),
+            notices = ?push_report.tampered_notices,
+            "检测到离线篡改或孤立无效的推送目标绑定记录，已拒绝加载并保留原行供审计"
+        );
+    }
     Ok(())
 }
 

@@ -326,6 +326,17 @@
     },
     {
       "type": "command",
+      "requestId": "req-push-target-register",
+      "command": {
+        "action": "push_target_register",
+        "payload": {
+          "notifierDeviceId": "notifier-1",
+          "hpkePublicKeyB64": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      }
+    },
+    {
+      "type": "command",
       "requestId": "req-harness-config-list",
       "command": {
         "action": "harness_config_list",
@@ -343,6 +354,14 @@
           "customProgram": "/opt/google/agy",
           "maxConcurrentProcesses": 2
         }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-push-target-unregister",
+      "command": {
+        "action": "push_target_unregister",
+        "payload": {}
       }
     },
     {
@@ -914,6 +933,21 @@
     },
     {
       "type": "command_result",
+      "requestId": "req-push-target-register",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "push_target_register",
+          "data": {
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff",
+            "notifierDeviceId": "notifier-1",
+            "updatedAtMs": 1796400500000
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
       "requestId": "req-harness-config-list",
       "outcome": {
         "status": "ok",
@@ -941,6 +975,20 @@
     },
     {
       "type": "command_result",
+      "requestId": "req-push-target-unregister",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "push_target_unregister",
+          "data": {
+            "removed": true,
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
       "requestId": "req-harness-config-update",
       "outcome": {
         "status": "ok",
@@ -960,6 +1008,39 @@
             "deploymentAdvisory": "local_single_tenant"
           }
         }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ad-v1-compat",
+      "revision": 1,
+      "state": {
+        "topic": "attention_digest",
+        "snapshot": [
+          {
+            "pushTargetId": "pt_legacy",
+            "notificationId": "notif-legacy",
+            "urgency": "alert",
+            "ciphertext": "AAAA"
+          }
+        ]
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ad-v1-hpke",
+      "revision": 2,
+      "state": {
+        "topic": "attention_digest",
+        "snapshot": [
+          {
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff",
+            "notificationId": "notif-42",
+            "revision": 42,
+            "urgency": "silent",
+            "ciphertext": "BBBB"
+          }
+        ]
       }
     },
     {

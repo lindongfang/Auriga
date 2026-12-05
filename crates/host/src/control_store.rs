@@ -18,16 +18,17 @@ use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlBackupMetadata,
     ControlStore, ControlStoreError, NodeIdentityRecord, PairedDeviceRecord, PairedDeviceWrite,
-    PersistentIdempotencyEntry, PersistentIdempotencyLookup, SessionRecord, StoreReadiness,
-    TrustRecordSignFn, WorkspaceRecord, validate_approval_audit_ids,
+    PersistentIdempotencyEntry, PersistentIdempotencyLookup, PushTargetRecord, SessionRecord,
+    StoreReadiness, TrustRecordSignFn, WorkspaceRecord, validate_approval_audit_ids,
     validate_approval_audit_record, validate_paired_device_write,
-    validate_persistent_idempotency_entry, validate_session_record, validate_workspace_record,
+    validate_persistent_idempotency_entry, validate_push_target_record, validate_session_record,
+    validate_workspace_record,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 5;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -87,7 +88,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_ws_harness_native
   WHERE native_session_id IS NOT NULL;
 ";
 
-/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4`）。
+/// `v4 -> v5` 增量只前进迁移 SQL（新增节点签名保护的推送目标绑定表与中继索引）。
+const MIGRATION_V4_TO_V5_SQL: &str = "
+CREATE TABLE IF NOT EXISTS push_targets (
+  client_device_id    TEXT PRIMARY KEY,
+  notifier_device_id  TEXT NOT NULL,
+  push_target_id      TEXT NOT NULL UNIQUE,
+  hpke_public_key_b64 TEXT NOT NULL,
+  auth_generation     INTEGER NOT NULL,
+  record_signature    TEXT NOT NULL,
+  updated_at_ms       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_targets_notifier
+  ON push_targets (notifier_device_id);
+";
+
+/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5`）。
 pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 2,
@@ -100,6 +117,10 @@ pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 4,
         sql: MIGRATION_V3_TO_V4_SQL,
+    },
+    MigrationStep {
+        target_version: 5,
+        sql: MIGRATION_V4_TO_V5_SQL,
     },
 ];
 
@@ -305,6 +326,17 @@ enum ControlDbRequest {
     BackupOnlineToPath {
         dest_sqlite_path: PathBuf,
         reply: mpsc::SyncSender<Result<ControlBackupMetadata, ControlStoreError>>,
+    },
+    UpsertPushTargetRecord {
+        record: PushTargetRecord,
+        reply: mpsc::SyncSender<Result<PushTargetRecord, ControlStoreError>>,
+    },
+    DeletePushTargetForClient {
+        client_device_id: String,
+        reply: mpsc::SyncSender<Result<Option<String>, ControlStoreError>>,
+    },
+    ListPushTargetRecords {
+        reply: mpsc::SyncSender<Result<Vec<PushTargetRecord>, ControlStoreError>>,
     },
     Shutdown {
         reply: mpsc::SyncSender<Result<(), ControlStoreError>>,
@@ -811,6 +843,34 @@ impl ControlStore for SqliteControlStore {
             reply,
         })
     }
+
+    fn upsert_push_target_record(
+        &self,
+        record: PushTargetRecord,
+    ) -> Result<PushTargetRecord, ControlStoreError> {
+        validate_push_target_record(&record)?;
+        self.send_req(|reply| ControlDbRequest::UpsertPushTargetRecord { record, reply })
+    }
+
+    fn delete_push_target_for_client(
+        &self,
+        client_device_id: &str,
+    ) -> Result<Option<String>, ControlStoreError> {
+        if client_device_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "client_device_id 不能为空".to_owned(),
+            ));
+        }
+        let client_device_id = client_device_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::DeletePushTargetForClient {
+            client_device_id,
+            reply,
+        })
+    }
+
+    fn list_push_target_records(&self) -> Result<Vec<PushTargetRecord>, ControlStoreError> {
+        self.send_req(|reply| ControlDbRequest::ListPushTargetRecords { reply })
+    }
 }
 
 fn check_newer_schema_read_only(
@@ -906,7 +966,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v4_schema(&mut conn)?;
+        init_v5_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -921,7 +981,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v4_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v5_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -993,7 +1053,20 @@ fn init_v4_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
            updated_at_ms    INTEGER NOT NULL
          );
 
-         PRAGMA user_version = 4;",
+         CREATE TABLE IF NOT EXISTS push_targets (
+           client_device_id    TEXT PRIMARY KEY,
+           notifier_device_id  TEXT NOT NULL,
+           push_target_id      TEXT NOT NULL UNIQUE,
+           hpke_public_key_b64 TEXT NOT NULL,
+           auth_generation     INTEGER NOT NULL,
+           record_signature    TEXT NOT NULL,
+           updated_at_ms       INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS idx_push_targets_notifier
+           ON push_targets (notifier_device_id);
+
+         PRAGMA user_version = 5;",
     )
     .map_err(|err| map_open_error(&err))?;
     tx.commit().map_err(|err| map_open_error(&err))?;
@@ -1346,6 +1419,18 @@ fn handle_m2_3_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool 
         } => {
             let _ = reply.send(exec_backup_online_to_path(conn, &dest_sqlite_path));
         }
+        ControlDbRequest::UpsertPushTargetRecord { record, reply } => {
+            let _ = reply.send(exec_upsert_push_target_record(conn, &record));
+        }
+        ControlDbRequest::DeletePushTargetForClient {
+            client_device_id,
+            reply,
+        } => {
+            let _ = reply.send(exec_delete_push_target_for_client(conn, &client_device_id));
+        }
+        ControlDbRequest::ListPushTargetRecords { reply } => {
+            let _ = reply.send(exec_list_push_target_records(conn));
+        }
         _ => {}
     }
     false
@@ -1414,6 +1499,159 @@ fn exec_list_workspaces(conn: &Connection) -> Result<Vec<WorkspaceRecord>, Contr
         .map_err(|e| map_unavailable(&e))?;
     let rows = stmt
         .query_map([], map_workspace_row)
+        .map_err(|e| map_unavailable(&e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_unavailable(&e))
+}
+
+fn exec_upsert_push_target_record(
+    conn: &mut Connection,
+    record: &PushTargetRecord,
+) -> Result<PushTargetRecord, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let client_row: Option<(String, i64, i64)> = tx
+        .query_row(
+            "SELECT role, auth_generation, revoked
+             FROM paired_devices
+             WHERE device_id = ?1",
+            params![record.client_device_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+    let Some((client_role, client_gen_i64, client_revoked)) = client_row else {
+        return Err(ControlStoreError::NotFound(format!(
+            "客户端设备 {} 不存在",
+            record.client_device_id
+        )));
+    };
+    let client_gen = u64::try_from(client_gen_i64).unwrap_or(0);
+    if client_revoked != 0 || client_role != "client" || client_gen != record.auth_generation {
+        return Err(ControlStoreError::InvalidInput(format!(
+            "客户端设备 {} 状态或认证代际无效",
+            record.client_device_id
+        )));
+    }
+
+    let notifier_row: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT role, revoked
+             FROM paired_devices
+             WHERE device_id = ?1",
+            params![record.notifier_device_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+    let Some((notifier_role, notifier_revoked)) = notifier_row else {
+        return Err(ControlStoreError::NotFound(format!(
+            "中继设备 {} 不存在",
+            record.notifier_device_id
+        )));
+    };
+    if notifier_revoked != 0 || notifier_role != "notifier" {
+        return Err(ControlStoreError::InvalidInput(format!(
+            "目标设备 {} 不是有效未撤销 notifier",
+            record.notifier_device_id
+        )));
+    }
+
+    let auth_gen_i64 = i64::try_from(record.auth_generation).map_err(|_| {
+        ControlStoreError::InvalidInput("auth_generation 超出有符号 64 位整数范围".to_owned())
+    })?;
+    let exec_res = tx.execute(
+        "INSERT INTO push_targets (
+           client_device_id, notifier_device_id, push_target_id,
+           hpke_public_key_b64, auth_generation, record_signature, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(client_device_id) DO UPDATE SET
+           notifier_device_id = excluded.notifier_device_id,
+           push_target_id = excluded.push_target_id,
+           hpke_public_key_b64 = excluded.hpke_public_key_b64,
+           auth_generation = excluded.auth_generation,
+           record_signature = excluded.record_signature,
+           updated_at_ms = excluded.updated_at_ms",
+        params![
+            record.client_device_id,
+            record.notifier_device_id,
+            record.push_target_id,
+            record.hpke_public_key_b64,
+            auth_gen_i64,
+            record.record_signature,
+            record.updated_at_ms,
+        ],
+    );
+    match exec_res {
+        Ok(_) => {}
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            return Err(ControlStoreError::AlreadyExists(format!(
+                "push_target_id={} 冲突",
+                record.push_target_id
+            )));
+        }
+        Err(err) => return Err(map_unavailable(&err)),
+    }
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(record.clone())
+}
+
+fn exec_delete_push_target_for_client(
+    conn: &mut Connection,
+    client_device_id: &str,
+) -> Result<Option<String>, ControlStoreError> {
+    let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT push_target_id FROM push_targets WHERE client_device_id = ?1",
+            params![client_device_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| map_unavailable(&e))?;
+    if existing.is_some() {
+        tx.execute(
+            "DELETE FROM push_targets WHERE client_device_id = ?1",
+            params![client_device_id],
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    }
+    tx.commit().map_err(|e| map_unavailable(&e))?;
+    Ok(existing)
+}
+
+fn exec_list_push_target_records(
+    conn: &Connection,
+) -> Result<Vec<PushTargetRecord>, ControlStoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT client_device_id, notifier_device_id, push_target_id,
+                    hpke_public_key_b64, auth_generation, record_signature, updated_at_ms
+             FROM push_targets
+             ORDER BY client_device_id ASC",
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    let rows = stmt
+        .query_map([], |row| {
+            let auth_gen_i64: i64 = row.get(4)?;
+            let auth_generation = u64::try_from(auth_gen_i64).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    4,
+                    rusqlite::types::Type::Integer,
+                    Box::new(err),
+                )
+            })?;
+            Ok(PushTargetRecord {
+                client_device_id: row.get(0)?,
+                notifier_device_id: row.get(1)?,
+                push_target_id: row.get(2)?,
+                hpke_public_key_b64: row.get(3)?,
+                auth_generation,
+                record_signature: row.get(5)?,
+                updated_at_ms: row.get(6)?,
+            })
+        })
         .map_err(|e| map_unavailable(&e))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| map_unavailable(&e))
@@ -2046,6 +2284,8 @@ fn exec_rotate_node_identity_and_clear_paired_devices(
     now_ms: i64,
 ) -> Result<NodeIdentityRecord, ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    tx.execute("DELETE FROM push_targets", [])
+        .map_err(|e| map_unavailable(&e))?;
     tx.execute("DELETE FROM paired_devices", [])
         .map_err(|e| map_unavailable(&e))?;
     let existing = query_node_identity(&tx)?;
@@ -2167,6 +2407,19 @@ fn exec_approve_or_repair_device_record(
         ],
     )
     .map_err(|e| map_unavailable(&e))?;
+    if write.role == "notifier" {
+        tx.execute(
+            "DELETE FROM push_targets WHERE client_device_id = ?1",
+            params![write.device_id],
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    } else {
+        tx.execute(
+            "DELETE FROM push_targets WHERE client_device_id = ?1 OR notifier_device_id = ?1",
+            params![write.device_id],
+        )
+        .map_err(|e| map_unavailable(&e))?;
+    }
     tx.commit().map_err(|e| map_unavailable(&e))?;
 
     Ok(PairedDeviceRecord {
@@ -2240,6 +2493,11 @@ fn exec_revoke_paired_device_record(
              updated_at_ms = ?3
          WHERE device_id = ?4",
         params![next_gen_i64, record_signature, now_ms, device_id],
+    )
+    .map_err(|e| map_unavailable(&e))?;
+    tx.execute(
+        "DELETE FROM push_targets WHERE client_device_id = ?1 OR notifier_device_id = ?1",
+        params![device_id],
     )
     .map_err(|e| map_unavailable(&e))?;
     tx.commit().map_err(|e| map_unavailable(&e))?;
@@ -2382,7 +2640,7 @@ mod tests {
     }
 
     fn verify_cstr_007_v3_migration_and_archive_delete(store: &SqliteControlStore, dir: &Path) {
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
 
         let backups_dir = dir.join("backups");
         let entries: Vec<PathBuf> = std::fs::read_dir(&backups_dir)
@@ -2496,7 +2754,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(meta.node_id, "node-host-1");
         assert_eq!(meta.identity_fingerprint, "fp-1");
-        assert_eq!(meta.control_schema_version, 4);
+        assert_eq!(meta.control_schema_version, 5);
         assert!(meta.byte_len > 0);
         assert_eq!(meta.control_db_sha256.len(), 64);
 
@@ -2540,11 +2798,15 @@ mod tests {
                 target_version: 4,
                 sql: "CREATE TABLE partial_ok(id INTEGER PRIMARY KEY); INVALID SQL SYNTAX HERE;",
             },
+            MigrationStep {
+                target_version: 5,
+                sql: "",
+            },
         ];
         let fail_res = SqliteControlStore::open_with_migrations(
             &rollback_db,
             ControlStoreConfig::default(),
-            4,
+            5,
             &bad_migrations,
         );
         assert!(matches!(
@@ -2817,5 +3079,453 @@ mod tests {
         assert!(conc_final.auth_generation >= 32);
 
         std::sync::Arc::try_unwrap(store).expect("unwrap store")
+    }
+
+    fn seed_v4_control_db_for_cstr_009(db_path: &Path) {
+        let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
+        conn.execute_batch(
+            "CREATE TABLE workspaces (
+               workspace_id TEXT PRIMARY KEY,
+               canonical_path TEXT NOT NULL UNIQUE,
+               display_name TEXT NOT NULL,
+               created_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE sessions (
+               session_id TEXT PRIMARY KEY,
+               workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE RESTRICT,
+               harness_id TEXT NOT NULL,
+               native_session_id TEXT,
+               title TEXT,
+               archived INTEGER NOT NULL DEFAULT 0,
+               created_at_ms INTEGER NOT NULL,
+               updated_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE command_idempotency (
+               client_id TEXT NOT NULL,
+               request_id TEXT NOT NULL,
+               fingerprint TEXT NOT NULL,
+               outcome_json TEXT NOT NULL,
+               created_at_ms INTEGER NOT NULL,
+               PRIMARY KEY (client_id, request_id)
+             );
+             CREATE INDEX idx_command_idempotency_client_time
+               ON command_idempotency (client_id, created_at_ms DESC);
+             CREATE TABLE approval_audit (
+               audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+               session_id TEXT NOT NULL,
+               subagent_session_id TEXT,
+               approval_id TEXT NOT NULL,
+               decision TEXT NOT NULL,
+               selected_option_id TEXT,
+               source_channel TEXT NOT NULL,
+               source_actor TEXT NOT NULL,
+               decided_at_ms INTEGER NOT NULL,
+               UNIQUE (session_id, approval_id)
+             );
+             CREATE TABLE node_identity (
+               singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+               node_id TEXT NOT NULL,
+               identity_fingerprint TEXT NOT NULL,
+               created_at_ms INTEGER NOT NULL,
+               rotated_at_ms INTEGER
+             );
+             CREATE TABLE paired_devices (
+               device_id TEXT PRIMARY KEY,
+               role TEXT NOT NULL,
+               public_key_b64 TEXT NOT NULL,
+               auth_generation INTEGER NOT NULL,
+               revoked INTEGER NOT NULL DEFAULT 0,
+               push_target_id TEXT,
+               record_signature TEXT,
+               updated_at_ms INTEGER NOT NULL
+             );
+             CREATE UNIQUE INDEX idx_sessions_ws_harness_native
+               ON sessions (workspace_id, harness_id, native_session_id)
+               WHERE native_session_id IS NOT NULL;
+             INSERT INTO workspaces (workspace_id, canonical_path, display_name, created_at_ms)
+               VALUES ('ws-v4', '/tmp/ws-v4', 'WS V4', 100);
+             INSERT INTO sessions (session_id, workspace_id, harness_id, native_session_id, title, archived, created_at_ms, updated_at_ms)
+               VALUES ('sess-v4', 'ws-v4', 'codex', 'nat-v4', 'V4', 0, 100, 100);
+             INSERT INTO command_idempotency VALUES ('cli-v4', 'req-v4', 'fp-v4', '{\"status\":\"ok\"}', 100);
+             INSERT INTO approval_audit (session_id, subagent_session_id, approval_id, decision, selected_option_id, source_channel, source_actor, decided_at_ms)
+               VALUES ('sess-v4', NULL, 'appr-v4', 'selected', 'allow', 'local_owner_ipc', 'local:owner', 100);
+             INSERT INTO node_identity (singleton, node_id, identity_fingerprint, created_at_ms, rotated_at_ms)
+               VALUES (1, 'node-v4-1', 'fp-v4-1', 100, NULL);
+             INSERT INTO paired_devices (device_id, role, public_key_b64, auth_generation, revoked, push_target_id, record_signature, updated_at_ms)
+               VALUES
+                 ('client-v4', 'client', 'pk-c4', 1, 0, NULL, 'sig-c4', 100),
+                 ('notifier-v4', 'notifier', 'pk-n4', 1, 0, 'pt_legacy_v4_1234', 'sig-n4', 100);
+             PRAGMA user_version = 4;",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    fn seed_cstr_009_devices_and_test_upsert_conflicts(st: &dyn ControlStore) {
+        for (dev, role) in [
+            ("client-1", "client"),
+            ("client-2", "client"),
+            ("client-3", "client"),
+            ("client-4", "client"),
+            ("notifier-1", "notifier"),
+            ("notifier-2", "notifier"),
+        ] {
+            st.approve_or_repair_device_record(
+                PairedDeviceWrite {
+                    device_id: dev.to_owned(),
+                    role: role.to_owned(),
+                    public_key_b64: format!("pk-{dev}"),
+                    push_target_id: None,
+                    updated_at_ms: 1000,
+                },
+                Box::new(move |g| Ok(format!("sig:{dev}:{role}:{g}"))),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+
+        let r1 = st
+            .upsert_push_target_record(PushTargetRecord {
+                client_device_id: "client-1".to_owned(),
+                notifier_device_id: "notifier-1".to_owned(),
+                push_target_id: "pt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                hpke_public_key_b64: "hpke-k1".to_owned(),
+                auth_generation: 1,
+                record_signature: "ptsig-1".to_owned(),
+                updated_at_ms: 1100,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r1.push_target_id, "pt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+        let r1_new = st
+            .upsert_push_target_record(PushTargetRecord {
+                client_device_id: "client-1".to_owned(),
+                notifier_device_id: "notifier-1".to_owned(),
+                push_target_id: "pt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                hpke_public_key_b64: "hpke-k1b".to_owned(),
+                auth_generation: 1,
+                record_signature: "ptsig-1b".to_owned(),
+                updated_at_ms: 1200,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r1_new.push_target_id, "pt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+        assert!(matches!(
+            st.upsert_push_target_record(PushTargetRecord {
+                client_device_id: "client-2".to_owned(),
+                notifier_device_id: "notifier-1".to_owned(),
+                push_target_id: "pt_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                hpke_public_key_b64: "hpke-k2".to_owned(),
+                auth_generation: 1,
+                record_signature: "ptsig-2-dup".to_owned(),
+                updated_at_ms: 1210,
+            }),
+            Err(ControlStoreError::AlreadyExists(_))
+        ));
+
+        st.upsert_push_target_record(PushTargetRecord {
+            client_device_id: "client-2".to_owned(),
+            notifier_device_id: "notifier-1".to_owned(),
+            push_target_id: "pt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            hpke_public_key_b64: "hpke-k2".to_owned(),
+            auth_generation: 1,
+            record_signature: "ptsig-2".to_owned(),
+            updated_at_ms: 1220,
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    fn verify_cstr_009_rejections_and_secondary_bindings(st: &dyn ControlStore) {
+        for (client_id, notifier_id, generation, expected_not_found) in [
+            ("  ", "notifier-1", 1_u64, false),
+            ("missing-client", "notifier-1", 1_u64, true),
+            ("client-3", "client-1", 1_u64, false),
+            ("client-3", "notifier-2", 99_u64, false),
+        ] {
+            let res = st.upsert_push_target_record(PushTargetRecord {
+                client_device_id: client_id.to_owned(),
+                notifier_device_id: notifier_id.to_owned(),
+                push_target_id: "pt_cccc".to_owned(),
+                hpke_public_key_b64: "hpke".to_owned(),
+                auth_generation: generation,
+                record_signature: "sig".to_owned(),
+                updated_at_ms: 1230,
+            });
+            if expected_not_found {
+                assert!(matches!(res, Err(ControlStoreError::NotFound(_))));
+            } else {
+                assert!(matches!(res, Err(ControlStoreError::InvalidInput(_))));
+            }
+        }
+
+        for (client_id, notifier_id, pt_id, key_b64, sig, ts) in [
+            (
+                "client-3",
+                "notifier-2",
+                "pt_33333333333333333333333333333333",
+                "hpke-k3",
+                "ptsig-3",
+                1240_i64,
+            ),
+            (
+                "client-4",
+                "notifier-1",
+                "pt_44444444444444444444444444444444",
+                "hpke-k4",
+                "ptsig-4",
+                1250_i64,
+            ),
+        ] {
+            st.upsert_push_target_record(PushTargetRecord {
+                client_device_id: client_id.to_owned(),
+                notifier_device_id: notifier_id.to_owned(),
+                push_target_id: pt_id.to_owned(),
+                hpke_public_key_b64: key_b64.to_owned(),
+                auth_generation: 1,
+                record_signature: sig.to_owned(),
+                updated_at_ms: ts,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(st.list_push_target_records().unwrap_or_default().len(), 4);
+    }
+
+    fn verify_cstr_009_cascade_and_rotate(st: &dyn ControlStore) {
+        st.approve_or_repair_device_record(
+            PairedDeviceWrite {
+                device_id: "client-2".to_owned(),
+                role: "client".to_owned(),
+                public_key_b64: "pk-client-2-new".to_owned(),
+                push_target_id: None,
+                updated_at_ms: 1300,
+            },
+            Box::new(|g| Ok(format!("sig:client-2:{g}"))),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let remaining_after_client_repair: Vec<String> = st
+            .list_push_target_records()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.client_device_id)
+            .collect();
+        assert_eq!(
+            remaining_after_client_repair,
+            vec!["client-1", "client-3", "client-4"]
+        );
+
+        st.approve_or_repair_device_record(
+            PairedDeviceWrite {
+                device_id: "client-4".to_owned(),
+                role: "notifier".to_owned(),
+                public_key_b64: "pk-client-4-as-notifier".to_owned(),
+                push_target_id: None,
+                updated_at_ms: 1310,
+            },
+            Box::new(|g| Ok(format!("sig:client-4:notifier:{g}"))),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            !st.list_push_target_records()
+                .unwrap_or_default()
+                .iter()
+                .any(|r| r.client_device_id == "client-4")
+        );
+
+        st.approve_or_repair_device_record(
+            PairedDeviceWrite {
+                device_id: "notifier-2".to_owned(),
+                role: "client".to_owned(),
+                public_key_b64: "pk-notifier-2-as-client".to_owned(),
+                push_target_id: None,
+                updated_at_ms: 1320,
+            },
+            Box::new(|g| Ok(format!("sig:notifier-2:client:{g}"))),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let remaining_after_notifier_role_change: Vec<String> = st
+            .list_push_target_records()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.client_device_id)
+            .collect();
+        assert_eq!(remaining_after_notifier_role_change, vec!["client-1"]);
+
+        st.revoke_paired_device_record(
+            "notifier-1",
+            1330,
+            Box::new(|g| Ok(format!("rev:notifier-1:{g}"))),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(st.list_push_target_records().unwrap_or_default().is_empty());
+    }
+
+    fn verify_cstr_009_delete_and_rotate(st: &dyn ControlStore) {
+        st.upsert_push_target_record(PushTargetRecord {
+            client_device_id: "client-3".to_owned(),
+            notifier_device_id: "client-4".to_owned(),
+            push_target_id: "pt_55555555555555555555555555555555".to_owned(),
+            hpke_public_key_b64: "hpke-k5".to_owned(),
+            auth_generation: 1,
+            record_signature: "ptsig-5".to_owned(),
+            updated_at_ms: 1340,
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            st.delete_push_target_for_client("   "),
+            Err(ControlStoreError::InvalidInput(_))
+        ));
+        assert_eq!(
+            st.delete_push_target_for_client("client-2")
+                .unwrap_or_default(),
+            None
+        );
+        assert_eq!(
+            st.delete_push_target_for_client("client-3")
+                .unwrap_or_default()
+                .as_deref(),
+            Some("pt_55555555555555555555555555555555")
+        );
+
+        st.upsert_push_target_record(PushTargetRecord {
+            client_device_id: "client-3".to_owned(),
+            notifier_device_id: "client-4".to_owned(),
+            push_target_id: "pt_66666666666666666666666666666666".to_owned(),
+            hpke_public_key_b64: "hpke-k6".to_owned(),
+            auth_generation: 1,
+            record_signature: "ptsig-6".to_owned(),
+            updated_at_ms: 1350,
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        st.rotate_node_identity_and_clear_paired_devices("node-rot-9", "fp-rot-9", 1400)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            st.list_paired_device_records()
+                .unwrap_or_default()
+                .is_empty()
+        );
+        assert!(st.list_push_target_records().unwrap_or_default().is_empty());
+    }
+
+    fn verify_cstr_009_dual_track_contract(store: &dyn ControlStore) {
+        let mem = auriga_control_plane::ports::control_store::InMemoryControlStore::new();
+        for st in [&mem as &dyn ControlStore, store] {
+            seed_cstr_009_devices_and_test_upsert_conflicts(st);
+            verify_cstr_009_rejections_and_secondary_bindings(st);
+            verify_cstr_009_cascade_and_rotate(st);
+            verify_cstr_009_delete_and_rotate(st);
+        }
+    }
+
+    #[test]
+    fn cstr_009_sqlite_v4_to_v5_migration_push_targets_and_cascade() {
+        let dir = TempTestDir::new("cstr009");
+
+        // 1. 构造 v4 数据库 -> 在线备份并升级 v5 -> 验证原有数据保留及 push_targets 表结构与索引
+        let db_v4_path = dir.0.join("control_v4.db");
+        seed_v4_control_db_for_cstr_009(&db_v4_path);
+        let rollback_src = dir.0.join("control_v4_rollback_src.db");
+        std::fs::copy(&db_v4_path, &rollback_src).unwrap_or_else(|e| panic!("{e}"));
+
+        let store = SqliteControlStore::open(&db_v4_path, ControlStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
+
+        let backups: Vec<PathBuf> = std::fs::read_dir(dir.0.join("backups"))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        assert!(!backups.is_empty());
+        let backup_conn =
+            Connection::open_with_flags(&backups[0], OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap_or_else(|e| panic!("{e}"));
+        let backup_ver: u32 = backup_conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(backup_ver, 4);
+        drop(backup_conn);
+
+        assert_eq!(
+            store.list_paired_device_records().unwrap_or_default().len(),
+            2
+        );
+        verify_cstr_009_dual_track_contract(&store);
+        store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+        // 验证 push_targets 表与索引 idx_push_targets_notifier 物理存在
+        let ro = Connection::open_with_flags(&db_v4_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let idx_count: i64 = ro
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_push_targets_notifier'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(idx_count, 1);
+        drop(ro);
+
+        // 2. 注入带 DDL 副作用的失败 v5 迁移脚本验证原子回滚保 v4
+        let bad_migrations = [
+            MigrationStep {
+                target_version: 2,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 3,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 4,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 5,
+                sql: "CREATE TABLE partial_v5(id INTEGER PRIMARY KEY); INVALID V5 SQL;",
+            },
+        ];
+        assert!(matches!(
+            SqliteControlStore::open_with_migrations(
+                &rollback_src,
+                ControlStoreConfig::default(),
+                5,
+                &bad_migrations,
+            ),
+            Err(ControlStoreInitError::MigrationFailed { .. })
+        ));
+        let ro_rb = Connection::open_with_flags(&rollback_src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let rb_ver: u32 = ro_rb
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rb_ver, 4);
+        drop(ro_rb);
+
+        // 3. v99 高版本库字节级零改写拒启
+        let future_db = dir.0.join("future_v99.db");
+        seed_v4_control_db_for_cstr_009(&future_db);
+        {
+            let c = Connection::open(&future_db).unwrap_or_else(|e| panic!("{e}"));
+            c.execute_batch("PRAGMA user_version = 99;")
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let before = std::fs::read(&future_db).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            SqliteControlStore::open(&future_db, ControlStoreConfig::default()),
+            Err(ControlStoreInitError::IncompatibleNewerSchema { .. })
+        ));
+        let after = std::fs::read(&future_db).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(before, after);
+
+        // 4. 空目录全新初始化直接升至 v5 且不产生多余初始备份
+        let fresh_dir = dir.0.join("fresh");
+        std::fs::create_dir_all(&fresh_dir).unwrap_or_else(|e| panic!("{e}"));
+        let fresh_db = fresh_dir.join("control.db");
+        let fresh_store = SqliteControlStore::open(&fresh_db, ControlStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            fresh_store.readiness(),
+            Ok(StoreReadiness { schema_version: 5 })
+        );
+        assert!(!fresh_dir.join("backups").exists());
+        fresh_store.shutdown().unwrap_or_else(|e| panic!("{e}"));
     }
 }
