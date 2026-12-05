@@ -162,6 +162,7 @@ textarea {
 
 /* 桌面工作台实色分层壳与受限主布局 */
 .desktop-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -626,6 +627,7 @@ textarea {
 }
 
 .wb-composer {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -646,8 +648,14 @@ textarea {
 
 .wb-file-input-hidden {
   position: absolute;
+  top: 0;
+  left: 0;
   width: 1px;
   height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
 }
@@ -1150,6 +1158,10 @@ textarea {
 @media (max-width: 720px) {
   .desktop-topbar {
     flex: 0 0 auto;
+    gap: 6px 8px;
+    padding-bottom: 6px;
+    max-height: 45dvh;
+    overflow-y: auto;
   }
 
   .wb-workspace {

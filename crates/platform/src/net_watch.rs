@@ -484,12 +484,16 @@ mod unix_impl {
     fn set_cloexec_and_nonblock(fd: RawFd, ctx: &'static str) -> Result<(), PlatformError> {
         // SAFETY: `fd` 为刚创建的合法文件描述符，调用标准 `fcntl` 设置 `FD_CLOEXEC` 与 `O_NONBLOCK`。
         unsafe {
-            let fd_flags = libc::fcntl(fd, libc::F_GETFD);
-            if fd_flags < 0 || libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) < 0 {
+            let descriptor_flags = libc::fcntl(fd, libc::F_GETFD);
+            if descriptor_flags < 0
+                || libc::fcntl(fd, libc::F_SETFD, descriptor_flags | libc::FD_CLOEXEC) < 0
+            {
                 return Err(PlatformError::io(ctx, io::Error::last_os_error()));
             }
-            let fl_flags = libc::fcntl(fd, libc::F_GETFL);
-            if fl_flags < 0 || libc::fcntl(fd, libc::F_SETFL, fl_flags | libc::O_NONBLOCK) < 0 {
+            let status_flags = libc::fcntl(fd, libc::F_GETFL);
+            if status_flags < 0
+                || libc::fcntl(fd, libc::F_SETFL, status_flags | libc::O_NONBLOCK) < 0
+            {
                 return Err(PlatformError::io(ctx, io::Error::last_os_error()));
             }
         }

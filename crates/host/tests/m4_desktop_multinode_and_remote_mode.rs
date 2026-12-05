@@ -352,7 +352,7 @@ async fn desk_010_startup_mode_remote_only_zero_traces_and_on_demand_local_activ
         frames_sink.lock().expect("lock").push(frame);
     }));
 
-    let mut switch_kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, false);
+    let mut switch_kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     switch_kp.prefer_hardware = false;
     switch_kp.isolated_namespace = Some("desk010-switch-client".to_owned());
     let switch_pool = RemoteNodePool::new(
@@ -468,7 +468,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
     ));
 
     let emitter = Arc::new(RecordingRemoteEmitter::new());
-    let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, false);
+    let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp.prefer_hardware = false;
     kp.isolated_namespace = Some("desk011-client".to_owned());
 
@@ -814,7 +814,7 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
         None,
     ));
 
-    let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, false);
+    let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp.prefer_hardware = false;
     kp.isolated_namespace = Some("desk012-client".to_owned());
     let pool = RemoteNodePool::new(
@@ -1303,7 +1303,7 @@ async fn desk_013_scheme_a_plus_single_flight_probe_and_fallback() {
         AttachedClientConfig::for_paths(client_paths.clone()),
         None,
     ));
-    let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, false);
+    let mut kp = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp.prefer_hardware = false;
     kp.isolated_namespace = Some("desk013-client".to_owned());
 
@@ -1591,7 +1591,7 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
         AttachedClientConfig::for_paths(client_paths.clone()),
         None,
     ));
-    let mut kp_pol = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, false);
+    let mut kp_pol = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp_pol.prefer_hardware = false;
     kp_pol.isolated_namespace = Some("desk-bounds".to_owned());
 
@@ -1782,7 +1782,7 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
         }
     });
 
-    let mut kp_pol2 = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, false);
+    let mut kp_pol2 = DesktopDeviceKeyPolicy::for_data_dir(&client_paths.data_dir, true);
     kp_pol2.prefer_hardware = false;
     kp_pol2.isolated_namespace = Some("desk-bounds-2".to_owned());
     let pool2 = RemoteNodePool::new(

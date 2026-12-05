@@ -21,8 +21,7 @@ use auriga_contract::{
 use auriga_control_plane::ports::blob::StagedBlobInfo;
 use auriga_platform::PlatformError;
 use auriga_platform::keyvault::{
-    KeyPurpose, KeyVaultPolicy, PlatformSigningKey, format_fingerprint_grouped, load_key_if_exists,
-    load_or_init_key,
+    KeyPurpose, KeyVaultPolicy, PlatformSigningKey, format_fingerprint_grouped, load_or_init_key,
 };
 use auriga_platform::net_watch::{NetworkChangeSink, NetworkChangeWatcher};
 use auriga_remote_gateway::{
@@ -843,8 +842,9 @@ impl RemoteNodePool {
         }
     }
 
-    /// 仅在已缓存或磁盘已存在（非 `PendingModeChoice` 时可按需）返回脱敏桌面设备身份；
-    /// 若尚未初始化且 `init_if_missing == false`，绝不提前落盘创建密钥。
+    /// 仅返回已缓存的脱敏桌面设备身份，或在 `init_if_missing == true` 时按需初始化加载；
+    /// 当 `init_if_missing == false`（如 `PendingModeChoice` 阶段）且尚未缓存时直接返回 `(None, None)`，
+    /// 绝不提前触碰系统密钥环或落盘创建密钥。
     pub fn desktop_identity_snapshot(
         &self,
         init_if_missing: bool,
@@ -855,22 +855,7 @@ impl RemoteNodePool {
             return (Some(identity_from_key(key)), None);
         }
         if !init_if_missing {
-            let p_policy = self.key_policy.to_platform_policy();
-            match load_key_if_exists(KeyPurpose::DesktopDevice, &p_policy) {
-                Ok(Some(k)) => {
-                    let arc_k = Arc::new(k);
-                    let id = identity_from_key(&arc_k);
-                    if let Ok(mut g) = self.device_key.lock() {
-                        *g = Some(arc_k);
-                    }
-                    return (Some(id), None);
-                }
-                Ok(None) => return (None, None),
-                Err(err) => {
-                    let msg = redact_sensitive_text(&err.to_string());
-                    return (None, Some(msg));
-                }
-            }
+            return (None, None);
         }
         match self.ensure_device_key() {
             Ok(k) => (Some(identity_from_key(&k)), None),
