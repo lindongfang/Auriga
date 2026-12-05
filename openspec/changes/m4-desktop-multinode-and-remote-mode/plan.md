@@ -52,7 +52,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] [Lens-Governance]` 三平台 `NetworkChangeWatcher` 零新 crate 与退出防 UAF 顺序、`--smoke-exit-after-ready` 兼顾与纯远程零 `host.lock`/本机目录、TLS 1.3 SPKI 固定与自连回环防环、跨节点 `auriga-blob` 强降级与零磁盘缓存、方案 A+ 探活防误踢、最小命令白名单、`MultiNode` Store 隔离与双内核防溢出、`tests.md` 防假阳性 | `verify-suite.mjs --change m4-desktop-multinode-and-remote-mode` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | R1 -> R2 (clean-pass)：R1（Tech/Sec `45b4c2ea` + Spec/QA `9936e6d7`）13 条发现已全部闭环（`closed`）；冷启动 R2（`e5c88623`）复核通过（Exit ①，0 new blocker / 0 new major）；实施 FYI：① `WP2` 调用 `sign_jws_es256` 按真实 7 参传入 `desktop_device_id`；② `crates/host/Cargo.toml` 保留 `[dev-dependencies]` 兼容无特性测试；③ `logging.rs` 避免错误构造二次转义敏感字 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] [Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台依赖闭包与 `auri` 无头零污染、纯远程与多节点端到端脱敏证据、双内核真实渲染检查及 `Verification Results` 真实性 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待开发完成锁定受测集成 commit SHA |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec + Spec/QA） | `[Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] [Lens-Governance]` 受测 `commit SHA` 全量 `git diff`、三平台依赖闭包与 `auri` 无头零污染、纯远程与多节点端到端脱敏证据、双内核真实渲染检查及 `Verification Results` 真实性 | 全部有效高危问题达成受控两步收敛闭环 | passed | 绑定受测 `172e3151a7255e5b99d7200e2af6cf19ec584221`（继承基础 `2922859f`）；R1（Tech/Sec `28bad53e` + Spec/QA `281d3468`）达成 1 轮直通（0 `blocker` / 0 `major`；4 条 `minor` 经修复并经原 R1 双视角增量核对全部 `closed`，0 新增发现） |
 
 ## Main E2E
 
@@ -92,24 +92,33 @@ mode: required
 | R1-SQ-04 | reviewer `9936e6d7` | major | pre-code | 非 Tauri `/__mock_blobs/nodes/` 路径破坏 `WKBN-003` 单段 glob、`connected: false` 导致 `tauri-transport` 误报断连及 TS 字面量兼容性 | pre-code | closed | 已固定非 Tauri 使用 `/__mock_blobs/<id>?nodeId=`、TS 字段可选并更新引导分支 handshake 逻辑，原审阅者 `9936e6d7` 复核确认闭环 |
 | R1-SQ-05 | reviewer `9936e6d7` | major | pre-code | `tests.md` 缺错误 `pairingToken` `401`、停止重连计数 `0`、三路探活去节流掩盖、`http://`/节流计数及 `m3_desktop_shell.rs` 夹具联动 | pre-code | closed | 已全面补齐 `DESK-011`~`DESK-013`、`WKBN-012` 精确断言与 `desk_004` 联动同步，原审阅者 `9936e6d7` 复核确认闭环 |
 | R1-SQ-06 | reviewer `9936e6d7` | minor | pre-code | `keyvault` 符号名笔误、`blob_read.rs` 未入 `WP2` 写范围及 `WKBN-010` 节点名称前后不统一 | pre-code | closed | 已修正真实 API 名、`blob_read.rs`/`logging.rs` 补入 `WP2` 写范围并统一 `WKBN-010` 为 `"local"`/`remote-a`/`remote-b`，原审阅者 `9936e6d7` 复核确认闭环 |
+| INT-R1-TS-01 | reviewer `28bad53e` | minor | `2922859f` | `RemoteNodeSnapshot::disconnect_category` 省略序列化导致初始 `undefined !== null` 误显 `"连接已断开。"` 提示 | `172e3151` | closed | 已在 `platform-port.ts`、`workbench-store.ts`（`?? null` 归一化）、`DesktopWorkbenchApp.tsx`（`Boolean(...)`）及 `workbench-multinode.test.ts` 补齐修复与单测，原审阅者 `28bad53e` 复核确认闭环 |
+| INT-R1-SQ-01 | reviewer `281d3468` | minor | `2922859f` | `workbench-tauri-transport.test.ts` 两处字面量未补齐 `DesktopBridgePort` 新增方法 | `172e3151` | closed | 已通过 `...createDesktopBridgePort(() => "tauri-windows")` 补齐接口契约，原审阅者 `281d3468` 复核确认闭环 |
+| INT-R1-SQ-02 | reviewer `281d3468` | minor | `2922859f` | 同 `INT-R1-TS-01`（`DesktopWorkbenchApp.tsx:1427` 与 `workbench-store.ts` 空值归一化） | `172e3151` | closed | 同 `INT-R1-TS-01` 修复并补充 `remote-init-omit` 单测断言，原审阅者 `281d3468` 复核确认闭环 |
+| INT-R1-SQ-03 | reviewer `281d3468` | minor | `2922859f` | `m4_desktop_multinode_and_remote_mode.rs` 未单另构造无 `Content-Length` 分块 `413` 与代理端 `416` 用例 | `172e3151` | closed | 已通过 `StreamBody` 无 `Content-Length` 分块超 `2 MiB` 413 与越界 `Range` 416 透传测试实测通过，原审阅者 `281d3468` 复核确认闭环 |
 
 ## Verification Results
 
-- 受测版本：待实施集成锁定
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`feat/m4-desktop-multinode-and-remote-mode` @ `172e3151a7255e5b99d7200e2af6cf19ec584221`（基础全量 `2922859f9c656cf1dc62cf3f678bcef74a0590e2`）
+- 执行者与环境：独立 `tester`（会话 `9171ae59`），Windows 本机隔离目录执行，原始汇总日志见 `testing/runs/m4-desktop-multinode-and-remote-mode/wp6-verify.log` 与 `testing/runs/m4-desktop-multinode-and-remote-mode/wp6-verify-r1fix.log`
+- 验证命令及退出码：
+  - `PV1`：`npm run check:spec`（13 项 spec/change、12 归档变更、12 套件 146 用例与 107/107 映射）及 `node testing/suites/verify-suite.mjs --change m4-desktop-multinode-and-remote-mode` -> exit `0`（`2922859f` & `172e3151`）
+  - `PV2`：`workspace_dependency_rules`（默认无头 8/8 + `--features desktop-shell` 8/8）、`cargo tree --locked --offline --duplicates`、`cargo deny --locked --offline check bans licenses sources` 与 `cargo deny --locked check advisories` -> exit `0`（`2922859f` 同源复用）
+  - `PV3`：`cargo test -p auriga-platform --locked`（30 passed, 1 ignored [物理 TPM]）及 `cargo clippy -p auriga-platform --all-targets --locked -- -D warnings` -> exit `0`（`2922859f` 同源复用）
+  - `PV4`：`cargo test -p auriga-host --features desktop-shell --locked`（含 `m4_desktop_multinode_and_remote_mode` 5/5、`client_config`/`remote_pool`/`logging` 单测及 `m3_desktop_shell` 5 passed/3 ignored）-> exit `0`（`172e3151` 增量实测）
+  - `PV5`：`npm run check:web`（`tsc` + `eslint` 0 错 + 10 项静态边界 + 34 项 Vitest + `vite build` + 22 项 Playwright `chromium` & `webkit` 全绿）-> exit `0`（`172e3151` 增量实测）；`npm run check:rust`（含 14 doc-tests）与 `npm run build:rust` -> exit `0`（`2922859f` 全仓验证）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PLAT-020 | pending | pending | not-run | 待执行 |
-| DESK-010 | pending | pending | not-run | 待执行 |
-| DESK-011 | pending | pending | not-run | 待执行 |
-| DESK-012 | pending | pending | not-run | 待执行 |
-| DESK-013 | pending | pending | not-run | 待执行 |
-| WKBN-010 | pending | pending | not-run | 待执行 |
-| WKBN-011 | pending | pending | not-run | 待执行 |
-| WKBN-012 | pending | pending | not-run | 待执行 |
-| WKBN-013 | pending | pending | not-run | 待执行 |
+| PLAT-020 | tester `9171ae59` | `2922859f` | passed | 同源复用 `2922859f`（`crates/platform/`/`Cargo.toml`/`Cargo.lock` 未变动）；Windows 本机 `net_watch::tests` 4/4 与六目标供应链门禁通过，Linux `AF_NETLINK` / macOS `PF_ROUTE` 真机运行时需三平台 CI 矩阵补齐 |
+| DESK-010 | tester `9171ae59` | `172e3151` | passed | `172e3151` 增量实测通过；覆盖 `auri-desktop --mode remote-only --smoke-exit-after-ready` 零本机痕迹、非法 `--mode` 退出码 `2`、老库/`smoke` 回归、切回本机回调遗传及 `self_loopback`（Linux 无密钥环引导依赖 CI 验证） |
+| DESK-011 | tester `9171ae59` | `172e3151` | passed | `172e3151` 增量实测通过；覆盖 `DesktopDevice` 身份隔离、`https://`/`wss://`/`[::1]` 解析、错 `pairingToken` `401`、`pollToken` 不出壳、双无头并发、`256 KiB` WSS 截断、非网络断线重连次数 `0` 与 JSON 冒号脱敏 |
+| DESK-012 | tester `9171ae59` | `172e3151` | passed | `172e3151` 增量实测通过；含无 `Content-Length` `StreamBody` 分块超 `2 MiB` `413` 与越界 `Range` 透传 `416` 实测、offset-0 与非 0 `206` PNG、`svg/html` 强降级零缓存、Origin/穿越/撤销拦截、远程上行及 19 命令白名单 |
+| DESK-013 | tester `9171ae59` | `172e3151` | passed | `172e3151` 增量实测通过；经真实可控半开中继与双无头节点验证路由失败降级、墙钟回拨不误踢、5 连调仅发 1 次 Ping 与三路探活秒级恢复及健康节点 `connection_generation` 零中断 |
+| WKBN-010 | tester `9171ae59` | `2922859f` | passed | 同源复用 `2922859f` 且 `172e3151` 复跑 `npm run check:web` 全绿；覆盖三节点乱序并发与 `(nodeId, sessionId)` 隔离、单节点断线绝缘及零 DOM / 零 `@tauri-apps/*` |
+| WKBN-011 | tester `9171ae59` | `172e3151` | passed | `172e3151` 增量实测通过；含省略 `disconnectCategory` 归一化为 `null` 断言与双内核引导/纯远程切本机/多节点分组/单段 `/__mock_blobs/<id>?nodeId=` 及 `390×600` 零溢出 |
+| WKBN-012 | tester `9171ae59` | `172e3151` | passed | `172e3151` 增量实测通过；双内核实测明文/畸形拦截、`pairingToken`/`auriga-pair:v1:` DOM 零残留、2A 轮询、四类断连文案与 300ms 5 次系统事件节流仅 1 次探测 |
+| WKBN-013 | tester `9171ae59` | `172e3151` | passed | `172e3151` 增量实测通过；双内核实测按 scope 隐藏远程运维、默认 `127.0.0.1:0` 与自定义 PEM 预检确认弹窗、TTL 边界与倒计时、2A 审批/拒绝、设备撤销及窄视口零溢出 |
 
-- 未执行项与已知限制：待实施后如实记录
-- 问题关闭依据：none
+- 未执行项与已知限制：① Linux（`AF_NETLINK` / 无密钥环引导 / `WebKitGTK`）与 macOS（`PF_ROUTE` / `WKWebView`）原生运行时受限于当前 Windows 宿主环境无法本机实跑，留待三平台 CI 矩阵验收；② Playwright E2E 按 `tests.md` 边界约定采用受控内存模拟传输层。
+- 问题关闭依据：WP6 独立集成验收（`2922859f` + `172e3151`）`0 defects`；R1 双视角检视（`28bad53e` / `281d3468`）`0 blocker` / `0 major`，4 条 `minor` 均修复于 `172e3151` 并经原审阅者增量复核 `closed`。
