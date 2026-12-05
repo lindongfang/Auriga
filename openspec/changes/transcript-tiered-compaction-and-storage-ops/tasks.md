@@ -24,7 +24,7 @@
 
 ## 5. 集成交付门禁（WP5）
 
-- [ ] 5.1 WP5 固定本地功能分支干净的集成 `commit SHA`，交由不继承开发对话的独立 `tester` 执行全部 `tests.md` 必需验收项与全工程检查，并与双视角独立 `reviewer` 针对同一 `commit SHA` 并行完成交付检视与问题收敛闭环；完成判据：`Plan` `## Code Review` 两道门禁均标 `passed`、全部有效高危闭环、`Verification Results` 摘要真实回填且 `npm run check:spec` 全绿通过
+- [x] 5.1 WP5 固定本地功能分支干净的集成 `commit SHA`，交由不继承开发对话的独立 `tester` 执行全部 `tests.md` 必需验收项与全工程检查，并与双视角独立 `reviewer` 针对同一 `commit SHA` 并行完成交付检视与问题收敛闭环；完成判据：`Plan` `## Code Review` 两道门禁均标 `passed`、全部有效高危闭环、`Verification Results` 摘要真实回填且 `npm run check:spec` 全绿通过
 
 ## Workflow follow-up
 

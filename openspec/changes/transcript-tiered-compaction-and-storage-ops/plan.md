@@ -51,7 +51,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（6 份规划产物与用例靶向审阅） | 独立双视角 `reviewer`（Tech/Sec + Spec/QA） | `[Lens-Platform]`（`GetDiskFreeSpaceExW`/`statvfs`/符号链接防循环）、`[Lens-Contract]`（纯加法 JSON/`Unknown` 兜底/`ts-rs`）、`[Lens-Security]`（`ADR-0006` 放宽边界、`RemoteClient` 脱敏、`RemoteNotifier` 拒绝、`host.lock` 并发安全）、`[Lens-Frontend]`（本机/远程权限隔离、`ConfirmDialog`、双内核防溢出、零 `innerHTML`）、以及 `proposal ↔ specs ↔ design ↔ tests ↔ plan ↔ tasks` 一致性与防假阳性 | `verify-suite.mjs` 与 `npm run check:spec` 全绿，且 Tech/Sec 与 Spec/QA 达成受控两步收敛（0 有效 `blocker`/`major`） | passed | `R1 -> R2 (clean-pass)`：R1 双视角发现 `F-PRE-01..07` 已全量修复并经原 R1 审阅者核验关闭；全新独立 R2 冷启动收敛审（出口 ①）确认 `0 blocker, 0 major` 放行 |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立双视角 `reviewer`（Tech/Sec + Spec/QA，不继承开发对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`、`[Lens-Frontend]`；重点核查实际 `git diff`、v1/v2/v3→v4 迁移原子性、L0/图像豁免、共享 `tz-*` 引用保护、离线 `host.lock` 防竞态、Red Check 证据、E2E 与单元测试防假阳性及 `Verification Results` 真实性 | 同一受测 `commit SHA` 经 `tester` 全部必需项验证通过，且 `reviewer` 达成两步收敛零有效高危遗留 | pending | 编码前门禁标 `passed` 并完成 WP0–WP4 后交接同一干净 `commit SHA` |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立双视角 `reviewer`（Tech/Sec + Spec/QA，不继承开发对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`、`[Lens-Frontend]`；重点核查实际 `git diff`、v1/v2/v3→v4 迁移原子性、L0/图像豁免、共享 `tz-*` 引用保护、离线 `host.lock` 防竞态、Red Check 证据、E2E 与单元测试防假阳性及 `Verification Results` 真实性 | 同一受测 `commit SHA` 经 `tester` 全部必需项验证通过，且 `reviewer` 达成两步收敛零有效高危遗留 | passed | 受测集成 `commit SHA` `322c0bde`：R1 Tech/Sec（`0 blocker, 0 major, 0 minor`）与 R1 Spec/QA（`0 blocker, 0 major`）双视角一轮直通 `passed`（`R1 (clean-pass)`），且独立 `tester` 全部 9 例实测通过 |
 
 ## Main E2E
 
@@ -72,7 +72,7 @@ mode: required
 
 ## Handoff
 
-- **当前阶段交接（编码前门禁已放行）**：6 份规划产物已于隔离 worktree `.worktrees/transcript-tiered-compaction-and-storage-ops` 通过 `verify-suite.mjs`、`openspec validate --all --strict` 及双视角 `R1 -> R2 (clean-pass)` 编码前门禁（`Status: passed`）；等待用户确认后，请在全新 `coder` 会话中启动 `openspec-apply-change` 依次落地 `WP0`–`WP4` 并停手提交干净集成 `commit SHA` 交 `WP5` 独立验收与检视。
+- **当前阶段交接（集成交付门禁已放行）**：受测集成 `commit SHA` `322c0bde0a25d36446f6d8f1249936b225351bc7` 已通过独立 `tester` 全部 9 项用例实测及独立双视角 `reviewer` 集成交付检视（`0 blocker, 0 major`）；纯文档收尾并完成原子归档后即可提交 PR 合并以关闭 Issue #268。
 
 ## Findings
 
@@ -88,21 +88,21 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待进入 `apply` 并提交干净集成 `commit SHA` 后回填
-- 执行者与环境：待定
-- 验证命令及退出码：待定
+- 受测版本：`322c0bde0a25d36446f6d8f1249936b225351bc7`（`322c0bde`，工作区干净）
+- 执行者与环境：独立 `openspec-tester` 与独立双视角 `reviewer`（Windows x86_64，原始日志存入被忽略目录 `testing/runs/transcript-tiered-compaction-and-storage-ops/`）
+- 验证命令及退出码：`npm run check:spec`（0）、`cargo test -p auriga-platform --locked`（0，31 passed / 1 ignored TPM 硬件探针）、`cargo test -p auriga-transcript --locked`（0，28 passed）、`cargo test -p auriga-contract --locked`（0，20 passed）、`cargo test -p auriga-control-plane --locked`（0，61 passed）、`cargo test -p auriga-host --all-features --locked`（0，116 passed / 10 既有基线/外部适配器 ignored）、`npm run check:web`（0，静态/边界 10/10 + Vitest 40/40 + Playwright Chromium+WebKit 24/24）、`cargo fmt --all --check`（0）、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`（0）、`cargo test --workspace --doc --locked`（0，14 passed）、`cargo deny check`（0）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| TRNS-019 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| TRNS-020 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| TRNS-021 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| PLAT-021 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| PROT-018 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| DAEM-021 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| DAEM-022 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| DAEM-023 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
-| WKBN-014 | pending | pending | not-run | 待进入 `apply` 实施后由独立 `tester` 实测回填 |
+| TRNS-019 | independent tester | `322c0bde` | passed | `trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection` 通过：v4 建库、v1/v2/v3→v4 单事务无损迁移、`user_version=5/99` 只读零字节拒启（SHA-256/`mtime`/无 `-wal`/`-shm`）及静态零 `prepare_cached` |
+| TRNS-020 | independent tester | `322c0bde` | passed | `trns_020_cold_compaction_exempts_l0_skips_dirty_cleans_exclusive_tz_and_is_idempotent` 通过：跳过活跃脏/内存批、L0 与 `cm-*`/附件 100% 保留、独享 `tz-*` 删盘共享保留、有界 `incremental_vacuum` 与二次幂等 |
+| TRNS-021 | independent tester | `322c0bde` | passed | `trns_021_readonly_storage_stats_empty_dir_and_exact_page_blob_breakdown` 通过：空目录零建库、v5 拒启零改写、复杂库在线/只读账单与页占用/分类 Blob 精确一致 |
+| PLAT-021 | independent tester | `322c0bde` | passed | `plat_021_available_disk_space_bytes_handles_existing_ancestor_and_invalid_paths` 与 `workspace_dependency_rules` 通过（Windows `GetDiskFreeSpaceExW` 实测；Unix `statvfs` 待三平台 CI 验证） |
+| PROT-018 | independent tester | `322c0bde` | passed | `prot_018_*`、`wire_samples.json`、`ts_bindings` 零漂移及 `contract-types.test.ts` 正反双向（含 `// @ts-expect-error`）与 `npm run check:web` 全绿 |
+| DAEM-021 | independent tester | `322c0bde` | passed | `daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects_session_cmds` 通过：离线缺失库零建库、在线/离线账单与 `low_disk_gib=1000000` 软水位、秘文零泄漏、非管理子命令退出码 2 |
+| DAEM-022 | independent tester | `322c0bde` | passed | `daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_when_enabled` 通过：默认关闭静默、开启后仅空闲归零折叠超期目标且 `shutdown()` 确定性释放 `host.lock` |
+| DAEM-023 | independent tester | `322c0bde` | passed | `daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_boundaries` 通过：防符号链接环路与深度/条目截断、`RemoteNotifier` 拒绝、`RemoteClient` 路径脱敏及 `auri storage` 在线/离线锁互斥 |
+| WKBN-014 | independent tester | `322c0bde` | passed | `storage-helpers.test.ts`（6 tests）+ Playwright Chromium & WebKit 双内核 `1280×800`/`900×700` 全绿：本机/远程账单与二次确认瘦身、`remote_client` 零暴露本机面板、零 `<select>`/零 `innerHTML`/零溢出（Linux/macOS 真机桌面待 CI 矩阵验证） |
 
-- 未执行项与已知限制：本变更尚处于编码前规划与门禁审阅阶段，所有业务实现与测试均尚未执行。
-- 问题关闭依据：none
+- 未执行项与已知限制：9 项变更用例均已实测通过；跨平台限制为 Linux/macOS 原生 `libc::statvfs` 与真机桌面容器表现需由三平台 CI 矩阵完成最终实测；既有 `1` 项硬件 TPM 探针与 `10` 项 Release 基线/真实 Codex·Pi 探针保持仓库原 `ignored` 标记。
+- 问题关闭依据：R1 集成交付门禁双视角审阅（Tech/Sec 与 Spec/QA）均为 `0 blocker, 0 major`，无新增未闭环问题；编码前问题 `F-PRE-01..07` 已于受测 `commit SHA` 前全部闭环。
