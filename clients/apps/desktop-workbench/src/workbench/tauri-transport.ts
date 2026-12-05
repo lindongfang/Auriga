@@ -127,3 +127,78 @@ export function createTauriFrameTransport(
     },
   };
 }
+
+/**
+ * 为指定远程节点构造绑定到 `DesktopBridgePort` 进程内事件通道的 `RawFrameChannel`：
+ * - 复用 Rust `RemoteNodePool` 完成后的预握手身份快照（`preAuthorizedWelcome`）；
+ * - 上行经 `desktop_remote_send_frame` 定向路由至目标 `nodeId`；
+ * - 下行按 `nodeId` 过滤 `auriga://remote-server-frame` 并实时反映断线事件。
+ */
+export function createTauriRemoteNodeChannel(
+  bridge: DesktopBridgePort,
+  nodeId: string,
+  preAuthorizedWelcome: WelcomeFrame,
+): RawFrameChannel {
+  const frameListeners = new Set<(frame: ServerFrame) => void>();
+  const disconnectListeners = new Set<(reason: string) => void>();
+  let unlistenFrame: (() => void) | null = null;
+  let unlistenNodeState: (() => void) | null = null;
+  let mounted = false;
+
+  const ensureSubscribed = async () => {
+    if (mounted) return;
+    mounted = true;
+    unlistenFrame = await bridge.onRemoteServerFrame((event) => {
+      if (event.nodeId !== nodeId) return;
+      for (const listener of frameListeners) {
+        listener(event.frame);
+      }
+    });
+    unlistenNodeState = await bridge.onRemoteNodeState((snap) => {
+      if (snap.nodeId !== nodeId) return;
+      if (snap.status === "disconnected") {
+        const prefix = snap.disconnectCategory ? `${snap.disconnectCategory}: ` : "";
+        const msg = `${prefix}${snap.errorMessage ?? "远程节点连接已断开"}`;
+        for (const listener of disconnectListeners) {
+          listener(msg);
+        }
+      }
+    });
+  };
+
+  const detachIfUnused = () => {
+    if (frameListeners.size === 0 && disconnectListeners.size === 0) {
+      unlistenFrame?.();
+      unlistenFrame = null;
+      unlistenNodeState?.();
+      unlistenNodeState = null;
+      mounted = false;
+    }
+  };
+
+  return {
+    async send(frame) {
+      await bridge.sendRemoteFrame(nodeId, frame);
+    },
+    onFrame(handler) {
+      frameListeners.add(handler);
+      void ensureSubscribed();
+      return () => {
+        frameListeners.delete(handler);
+        detachIfUnused();
+      };
+    },
+    onDisconnect(handler) {
+      disconnectListeners.add(handler);
+      void ensureSubscribed();
+      return () => {
+        disconnectListeners.delete(handler);
+        detachIfUnused();
+      };
+    },
+    preAuthorizedWelcome: async () => {
+      await ensureSubscribed();
+      return preAuthorizedWelcome;
+    },
+  };
+}

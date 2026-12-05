@@ -808,6 +808,18 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
         "desktop_pick_directory",
         "desktop_confirm_close_window",
         "desktop_reconnect_host",
+        "desktop_select_startup_mode",
+        "desktop_enable_local_host",
+        "desktop_remote_send_frame",
+        "desktop_remote_nodes_list",
+        "desktop_preview_pairing_code",
+        "desktop_submit_pairing",
+        "desktop_poll_pairing",
+        "desktop_connect_remote_node",
+        "desktop_disconnect_remote_node",
+        "desktop_remove_remote_node",
+        "desktop_probe_remote_connections",
+        "desktop_inspect_tls_cert",
     ] {
         assert!(
             build_rs_raw.contains(cmd_name),
@@ -841,10 +853,11 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
         )
         .is_err()
     );
+    let all_perms = r#""core:event:allow-listen","core:event:allow-unlisten","allow-desktop-bootstrap-state","allow-desktop-send-frame","allow-desktop-stage-ephemeral-blob","allow-desktop-query-close-guard","allow-desktop-pick-directory","allow-desktop-confirm-close-window","allow-desktop-reconnect-host","allow-desktop-select-startup-mode","allow-desktop-enable-local-host","allow-desktop-remote-send-frame","allow-desktop-remote-nodes-list","allow-desktop-preview-pairing-code","allow-desktop-submit-pairing","allow-desktop-poll-pairing","allow-desktop-connect-remote-node","allow-desktop-disconnect-remote-node","allow-desktop-remove-remote-node","allow-desktop-probe-remote-connections","allow-desktop-inspect-tls-cert""#;
     assert!(
-        validate_capabilities_json(
-            r#"{"windows":["main"],"permissions":["core:event:allow-listen","core:event:allow-unlisten","allow-desktop-bootstrap-state","allow-desktop-send-frame","allow-desktop-stage-ephemeral-blob","allow-desktop-query-close-guard","allow-desktop-pick-directory","allow-desktop-confirm-close-window","allow-desktop-reconnect-host","dialog:allow-open"]}"#
-        )
+        validate_capabilities_json(&format!(
+            r#"{{"windows":["main"],"permissions":[{all_perms},"dialog:allow-open"]}}"#
+        ))
         .is_err()
     );
     assert!(
@@ -854,9 +867,9 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
         .is_err()
     );
     assert!(
-        validate_capabilities_json(
-            r#"{"windows":["main","extra"],"permissions":["core:event:allow-listen","core:event:allow-unlisten","allow-desktop-bootstrap-state","allow-desktop-send-frame","allow-desktop-stage-ephemeral-blob","allow-desktop-query-close-guard","allow-desktop-pick-directory","allow-desktop-confirm-close-window","allow-desktop-reconnect-host"]}"#
-        )
+        validate_capabilities_json(&format!(
+            r#"{{"windows":["main","extra"],"permissions":[{all_perms}]}}"#
+        ))
         .is_err()
     );
 

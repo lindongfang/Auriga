@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -10,7 +10,7 @@
   - `@auriga/contract-client` 单元测试与 `@auriga/desktop-workbench` 组件/工作台纯 `.ts` 模型单测在 Vitest `environment: "node"` 下执行（`contract-client` 严格锁定 `"lib": ["ES2023"]`、`exactOptionalPropertyTypes: true` 与零浏览器 DOM / 零 `@tauri-apps/*` 耦合）；
   - `@auriga/desktop-workbench` `.tsx` 组件与工作台真实 DOM 渲染及交互回归在本地 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核下运行，由受控内存 Mock 传输层与可注入 `HostPlatformPort` / `DesktopBridgePort`（将大载荷 `Range` 读取映射至同源 HTTP 桩 `/__mock_blobs/<blobId>` 交 `page.route` 返回 `206`）驱动确定性状态，脱离真实后端即可全量断言交互与安全渲染；同时在 `clients/` 下运行全量静态门禁（`tsc`、`eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`）及 `/?smoke=1` 路径的既有 `desktop-smoke.spec.ts` 回归以确认零退化。
 - **物理设备与三平台真机真实边界**：当前仅拥有 Windows 物理设备，Windows 本地负责完整桌面前端双内核（`chromium` + `webkit`）及 Rust 本机校验，Linux（`ubuntu-latest` 配合 `xvfb-run`）与 macOS（`macos-latest`）编译、无头/桌面特征分离测试与双内核 CI 门禁依赖 GitHub Actions 三平台矩阵执行；Linux/macOS 真机桌面视觉外观与商用代码签名在缺乏物理设备或签名凭据时于 `plan.md` 如实记为 `not-run`，严禁降级为 `LX` 或凭推断代签。
-- **产物存储边界**：原始测试运行日志、耗时采样与双内核失败截图统一保存于被 `.gitignore` 忽略的 `testing/runs/m3-client-kernel-and-workbench/` 与 `testing/runs/m3-workbench-ops-and-verification/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或执行结果）。
+- **产物存储边界**：原始测试运行日志、耗时采样与双内核失败截图统一保存于被 `.gitignore` 忽略的 `testing/runs/m3-client-kernel-and-workbench/`、`testing/runs/m3-workbench-ops-and-verification/` 与 `testing/runs/m4-desktop-multinode-and-remote-mode/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或执行结果）。
 
 ## 需求关联
 
@@ -22,6 +22,10 @@
 | openspec/specs/desktop-workbench/spec.md | 外部原生会话零落库浏览、只读预览与一键登记恢复 | 外部原生会话分页列举、不支持降级提示、防 XSS 只读预览与登记切入主会话 | WKBN-007 |
 | openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 宿主运维面板权限裁剪、脱敏诊断、一致性备份向导、停机确认与 `RawInspector` | WKBN-008 |
 | openspec/specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 关窗活跃确认弹窗、异常断连显式重连与双内核新面板防溢出零退化 | WKBN-009 |
+| openspec/specs/desktop-workbench/spec.md | 纯协议多节点连接内核、状态按节点隔离与断线分类提示 | 多节点内核隔离调度、独立重连与错误分类上报 | WKBN-010 |
+| openspec/specs/desktop-workbench/spec.md | 桌面首次启动二选一引导、纯远程无本机视图与多节点会话工作台 | 首次引导选择纯远程、启用本机与多节点分组侧栏在双内核下无溢出渲染 | WKBN-011 |
+| openspec/specs/desktop-workbench/spec.md | 桌面端发起远程配对连接与断开重连及权限范围视图裁剪 | 粘贴配对码验证指纹提交 2A 配对、状态轮询反馈与重连删除 | WKBN-012 |
+| openspec/specs/desktop-workbench/spec.md | 本机宿主远程网关热开关、配对码签发、2A 待审审批与已配对设备撤销界面 | 宿主运维面板热启远程网关、签发配对码、核对指纹审批 2A 请求与撤销设备 | WKBN-013 |
 
 ## Cases
 
@@ -78,3 +82,27 @@
 - 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
 - 操作步骤：在 `clients/` 下运行 Vitest Node 断连重连状态机单测（`npm --prefix clients run test:unit`）、全量前端静态门禁（`npm --prefix clients run check:static`）及 Playwright `chromium`（Blink）+ `webkit`（WebKit）双内核测试（`npm --prefix clients run test:e2e`，通过 `MockHostTestHandle` 冻结测试桩驱动）：① **关窗活跃拦截弹窗交互闭环**：经 `triggerCloseGuardWarning({ activeRuns: 1, pendingApprovals: 1, shouldWarn: true })` 触发 `auriga://close-guard-active` 唤起 `@kobalte/core` 关窗确认弹窗，核对活跃计数文案后先点击“取消”确认弹窗关闭且 `getConfirmCloseWindowCalls() === 0`；再次触发关窗事件并点击“仍要关闭”验证触发一次 `DesktopBridgePort.confirmCloseWindow()`（`getConfirmCloseWindowCalls() === 1`）；② **异常断连与显式重连（含失败保持断开可重试与成功恢复重建）**：经 `triggerHostDisconnect` 注入 `auriga://host-disconnected` 事件验证顶部徽标切换为断连态并显示显式“重新连接宿主”横幅；先经 `setNextReconnectOutcome({ ok: false, message: ... })` 模拟 `host.lock` 占位错误并点击重连，核对横幅保留断开状态、展示可读错误信息且解除按钮防重锁允许重试；随后切回成功结果再次点击“重新连接宿主”，验证前端严格先清理旧 `CursorStream` 与旧传输实例、触发一次 `reconnectHost()` 并保留原 `selectedSessionId` 以新 `DesktopBootstrapState` 完成 `FrameSessionTransport` 重建（非 Tauri 模式经 `MockHostTestHandle.createTransport()` 复用同一Mock 状态与计数而不覆写 `window.__aurigaMockHost`，零重复发送 `Hello`）、按权限重建 `Watch` 订阅与恢复当前已选会话流，顶部状态恢复已连接；③ **双内核窄视口防溢出、安全区与无报错校验**：在 `390×600` 窄视口与 `1280×800` 标准视口下分别切入外部原生会话面板（含超宽不可换行路径）、宿主运维面板（含超长备份路径/SHA-256 指纹）与打开 `RawInspectorDrawer`（含超长连续 JSON 串），切换三平台 `data-platform` 并测量根文档 `document.documentElement` 与外层壳 `[data-testid="desktop-shell"]` 满足 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`（且内部 `.scroll-region` 保持 `scrollWidth <= clientWidth` 零水平外溢），确认无原生 `<select>`、无 `innerHTML`、无 `console.error` 与 `pageerror`；④ **静态门禁与既有回归零退化**：运行 `npm --prefix clients run check:static`（含 `tsc`、`eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`）以及 Playwright 中的 `/?smoke=1` `desktop-smoke.spec.ts` 与 `/` 既有 `WKBN-003`~`WKBN-006`（含 `/?scope=local_admin` 校验 `[data-testid="readonly-scope-notice"]` 可见）。
 - 预期结果：① 关窗确认弹窗准确响应取消保活与确认放行；② 异常断连后失败重连不丢失断连提示并可重试，成功重连后旧订阅/传输彻底清理且新状态与流订阅完全恢复；③ 双内核窄视口与多栏下根文档、外层壳与全部受限面板均无未约束溢出，三平台安全区生效且全程零控制台报错或脚本异常；④ 全量静态门禁、`/?smoke=1` 与既有 `/` 核心回归保持全绿零退化。
+
+### WKBN-010 `@auriga/contract-client` `MultiNodeSessionManager` 并发隔离、独立重连与零 DOM/Tauri 边界
+
+- 用例级别：L1/L2/L4
+- 操作步骤：在 `clients/` 下运行 Vitest Node 单测与静态边界测试（`npm --prefix clients run build && npm --prefix clients run check:static && npm --prefix clients run test:unit`）：① **三节点并发调度与 `(nodeId, sessionId)` 严格隔离**：在 `environment: "node"` 于 `clients/tests/unit/multinode-client.test.ts` 驱动 `MultiNodeSessionManager` 同时挂载 `"local"`、`remote-a`、`remote-b` 三个模拟 `RawFrameChannel` 节点，向三节点同一逻辑名称 `"sess-shared"` 交错发指令（含乱序响应）与订阅 `CursorStream`；② **单节点断连重连与错误分类相互绝缘**：对 `remote-a` 注入 2 个在途请求后触发 `network_unreachable` 断线并恢复重连；向 `remote-b` 分别注入 `tls_spki_mismatch` 与 `auth_rejected`（`DeviceRevoked`）；期间持续向 `"local"` 节点推送高频 `StreamDelta` 增量帧；③ **零 DOM 与零 `@tauri-apps/*` 静态守卫**：运行 `npm --prefix clients run check:static` 核实 `packages/contract-client/tsconfig.json` 保持 `"lib": ["ES2023"]` 与严格模式，且 `security-boundaries.test.mjs` / `workspace-boundaries.test.mjs` / ESLint 校验 `multinode.ts` 零 DOM 与零 Tauri 绑定。
+- 预期结果：① `"local"`、`remote-a`、`remote-b` 即使复用同名会话也维持各自独立状态、游标与响应映射；② `remote-a` 断线仅拒斥其自身 2 个在途请求并在重连后恢复；`remote-b` 错误精确归类而绝不波及 `"local"` 与 `remote-a`；`"local"` 实时流全程零掉帧与零中断；③ `@auriga/contract-client` 纯 Node 与零 DOM/Tauri 静态门禁全绿。
+
+### WKBN-011 桌面工作台首次二选一引导、纯远程无本机视图、多节点分组侧栏与双内核零回归
+
+- 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 Vitest Store 单测及 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核（`npm --prefix clients run check`）下验证：① **首次引导与纯远程态**：以 `mode = "pending_mode_choice"` 初始化工作台，校验居中二选一引导弹窗（「本机 + 远程宿主」与「纯远程客户端」），选「纯远程客户端」后验证进入 `remote_only` 空态：隐藏 `HostOpsPanel` Tab、展示添加远程节点空态指引与「开启本机宿主」快捷按钮；点击「开启本机宿主」恢复本机节点与运维面板；并同步验证 `mode = "local_host"` 时绝不弹窗阻断；② **多节点分组侧栏、跨节点 `auriga-blob` 单段兼容参数与权限裁剪**：同时挂载 1 个本机节点（`local_owner`）与 2 台远程节点（在线 `remote_client` 与 `remote_notifier`/断连节点），验证分组侧栏切换与各自新建会话；触发跨节点 `loadBlobRange` 验证非 Tauri 模拟测试请求发送 `/__mock_blobs/<blobId>?nodeId=<nodeId>`（单段路径兼容）；验证远程节点隐藏宿主运维入口、`remote_notifier` 隐藏会话写入口；③ **双内核防溢出、零原语违规与全面回归**：在 `390×600` 窄视口与 `1280×800` 视口注入超长节点名/标题，检验 `chromium` 与 `webkit` 下无水平/垂直溢出、零原生 `<select>`、零 `innerHTML`、零控制台报错，并复跑既有 `/?smoke=1` 与 `WKBN-003`~`WKBN-009`（核对 `WKBN-003` `**/__mock_blobs/*` 路由拦截全绿）。
+- 预期结果：① 引导、纯远程切本机与自动跳过逻辑准确且不触发本机断连错误横幅；② 多节点分组侧栏、`(nodeId, sessionId)` 切换、`/ __mock_blobs/<id>?nodeId=` 参数透传及权限裁剪均严格生效；③ `chromium` 与 `webkit` 双内核窄/宽视口零溢出、零 `<select>`、零 `innerHTML`、零 `console.error`/`pageerror`，`/?smoke=1` 与既有 `WKBN-003`~`WKBN-009` 全绿零回归。
+
+### WKBN-012 工作台添加与配对远程节点向导、2A 轮询反馈、节点操作与双内核无溢出
+
+- 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 Playwright `chromium` 与 `webkit` 双内核（含 `390×600` 窄视口与 `1280×800` 视口）及 Vitest 下驱动「添加远程节点」向导与探活交互：① **无效输入前端立即拦截**：分别粘贴空串、非 `auriga-pair:v1:` 前缀、畸形 Base64、明文 `http://`、`ws://` URL 与非 64 位 hex `spkiSha256`，核验前端报错阻断且 `submitPairing` 调用次数保持 `0`；② **有效配对码指纹展示、脱敏与 2A 轮询**：先后粘贴合法 `https://` 与 `wss://` 配对码，确认面板回显目标地址、`nodeId` 与 4 字符分组 SPKI 指纹并扫描弹窗全部 DOM 文本及属性确认零出现 `pairingToken`/`auriga-pair:v1:` 原文；提交后轮询观测 `pending` → `approved` 自动出现在左侧在线分组，并另测 `rejected` 与 `expired` 错误反馈；③ **断连分类、重连移除与高并发系统事件节流断言**：分别注入 `network_unreachable`、`tls_spki_mismatch`、`auth_rejected`、`self_loopback` 核对区分文案，测试手动断开/重连/移除节点，并在 `300ms` 内连续派发 `5` 次 `window` `online` + `focus` + `visibilitychange` 事件，断言测试桩 `probeRemoteConnections` 被节流钳制仅触发 `=== 1` 次；④ 测量双内核窄视口零溢出与零报错。
+- 预期结果：① 非法前缀/`http://`/`ws://`/非 64-hex SPKI 均在前端零发请求拦截；② `https://` 与 `wss://` 有效配对码均精准展示目标地址与分段 SPKI 且 DOM 零泄漏 `pairingToken`；2A 轮询状态流转准确；③ 四类断连提示明确区分，连续多事件派发严格节流至 `1` 次探测调用，节点操作无误；④ 双内核零 `<select>`、零 `innerHTML`、零溢出与零控制台报错。
+
+### WKBN-013 `HostOpsPanel` 本机远程网关热开关、配对码签发、2A 审批与设备撤销界面
+
+- 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 Playwright `chromium` 与 `webkit` 双内核（含 `390×600` 窄视口与 `1280×800` 视口）及 Vitest 单元测试下验证宿主远程运维 UI：① **权限隐藏对照**：以 `grantedScope = "remote_client"`（及 `"remote_notifier"`）加载，确认彻底隐藏整个 `HostOpsPanel` 及全部远程开关、配对码、2A 审批与设备撤销按钮；② **热开关默认地址 `127.0.0.1:0` 与自定义证书预检弹窗**：以 `local_owner`（对照 `local_admin`）进入运维面板远程区，留空监听地址以自签名点击「开启远程网关」确认弹窗回显默认 `127.0.0.1:0`、`SelfSignedSpkiPinned` 与 `hostStatus.identityFingerprint` 分组 SPKI；再填写自定义监听地址与模拟 PEM 路径，验证通过 `inspectTlsCert` 预检返回真实叶证书 SPKI 指纹后再弹出 `ConfirmDialog`（先点取消零发送 `remote_enable`，再确认后发送 `remote_enable` 并显示 `listenAddr` 与「关闭远程网关」）；点击关闭验证 `remote_disable`；③ **短期配对码生成与安全复制**：输入可选通告地址（校验页面存在无中继、需自行保障网络可达性的提示文案）与 TTL（测 `<30` / `>600` 前端与校验拦截），生成后观测倒计时、调用受控剪贴板复制并核验不显示永久私钥；④ **2A 轮询队列真实契约审批/拒绝**：通过 `pairing_requests_list` 轮询获取真实字段（`requestId`、`deviceId`、`role`、4 字符分组 `publicKeyFingerprint`、`createdAtMs`、`expiresAtMs`，无虚构设备名），经 `ConfirmDialog` 批准第一条触发 `pairing_request_decide(Approve)`，拒绝第二条触发 `Reject`；⑤ **已配对设备清单与二次确认撤销**：合并 `WatchTopic::PairedDevices` 与 `device_list`（展示 `deviceId`、`role`、`revoked`、`authGeneration`、`publicKeyFingerprint`、`tamperedRecordCount`），点击撤销先测弹窗取消再确认触发 `device_revoke` 并核验列表刷新为 `revoked: true`；全程检验零 `<select>`、零 `innerHTML`、窄视口无溢出与零报错。
+- 预期结果：① `remote_client`/`remote_notifier` 下远程运维彻底不可见；② 开启默认回退 `127.0.0.1:0`，自签名与自定义 PEM 均经受控 `ConfirmDialog` 展示真实监听地址、模式与叶证书 SPKI 指纹后才执行；③ 短期配对码显示倒计时与无中继提示、边界拦截有效且可复制；④ 2A 队列字段完全对齐 `auriga-contract`，审批与拒绝即时更新列表；⑤ 设备撤销经二次确认生效；双内核零原生 `<select>`、零 `innerHTML`、窄/宽视口零溢出及零 `console.error`/`pageerror`。

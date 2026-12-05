@@ -863,3 +863,362 @@ test.describe("WKBN-007~009: 外部原生会话、宿主运维、原始载荷检
     guards.assertZeroErrors();
   });
 });
+
+function buildTestPairingCode(payload: Record<string, unknown>): string {
+  const json = JSON.stringify(payload);
+  const b64 = Buffer.from(json, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+  return `auriga-pair:v1:${b64}`;
+}
+
+test.describe("WKBN-011~013: M4 多节点、纯远程引导与宿主远程运维双内核验证", () => {
+  test("WKBN-011: 首次启动引导、纯远程切回本机、多节点分组权限裁剪与 Blob 参数兼容", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    const requestedUrls: string[] = [];
+
+    await page.route("**/__mock_blobs/*", async (route) => {
+      requestedUrls.push(route.request().url());
+      const body = "REMOTE_NODE_BLOB_RANGE_OK\nline-2";
+      await route.fulfill({
+        status: 206,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Range": `bytes 0-${body.length - 1}/${body.length}`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+        body,
+      });
+    });
+
+    // 1. 首次启动 pending_mode_choice 弹窗 -> 选择纯远程 -> 点击开启本机宿主
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?mode=pending_mode_choice");
+    await expect(page.getByTestId("startup-mode-dialog")).toBeVisible();
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
+
+    await page.getByTestId("startup-choose-remote-only-btn").click();
+    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
+    await expect(page.getByTestId("remote-only-empty-view")).toBeVisible();
+    await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+    await expect(page.getByTestId("nav-tab-external")).toHaveCount(0);
+    await expect(page.getByTestId("enable-local-host-btn")).toBeVisible();
+
+    await page.getByTestId("enable-local-host-btn").click();
+    await expect(page.getByTestId("remote-only-empty-view")).toHaveCount(0);
+    await expect(page.getByTestId("nav-tab-ops")).toBeVisible();
+    await expect(page.getByTestId("host-status-badge")).toHaveAttribute("data-state", "connected");
+
+    // 对照 mode=local_host 不弹窗
+    await page.goto("/?mode=local_host");
+    await expect(page.getByTestId("startup-mode-dialog")).toHaveCount(0);
+
+    // 2. 多节点分组侧栏、权限裁剪与单段 /__mock_blobs/<id>?nodeId= 兼容验证
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("node-group-auriga-preview")).toBeVisible();
+    await expect(page.getByTestId("node-group-remote-gpu-1")).toBeVisible();
+    await expect(page.getByTestId("node-group-remote-notify-2")).toBeVisible();
+
+    await page.getByTestId("node-select-remote-gpu-1").click();
+    await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+    await expect(page.getByTestId("active-session-header")).toContainText("远端多节点训练会话");
+
+    // 触发远程节点 Blob 分片读取并核验单段兼容 URL + nodeId 参数
+    await page.getByTestId("tool-expand-remote-tool-remote-gpu-1").click();
+    const blobBtn = page.getByTestId("tool-load-blob-blob-remote-demo-1");
+    await expect(blobBtn).toBeVisible();
+    await blobBtn.click();
+    expect(requestedUrls.some((u) => u.includes("/__mock_blobs/blob-remote-demo-1?nodeId=remote-gpu-1"))).toBe(
+      true,
+    );
+
+    // 切换至 remote_notifier 节点：禁止读写会话且无运维入口
+    await page.getByTestId("node-select-remote-notify-2").click();
+    await expect(page.getByTestId("workbench-prompt-input")).toHaveCount(0);
+    await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+
+    // 3. 窄视口 (390x600) 防溢出与零 select
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-012: 远程配对码防泄露预检、2A 轮询状态、四类断连分类与高频系统事件节流", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?mode=remote_only");
+
+    await page.getByTestId("open-add-remote-node-btn").click();
+    await expect(page.getByTestId("remote-pairing-modal")).toBeVisible();
+
+    // 1. 非法输入与明文 http/ws、非 64-hex SPKI 全部前端拦截（submit 调用次数 === 0）
+    await page.getByTestId("pairing-submit-btn").click();
+    await expect(page.getByTestId("pairing-validation-error")).toBeVisible();
+
+    const validSpki = "0123456789abcdef".repeat(4);
+    const badSamples = [
+      "http://127.0.0.1:8443",
+      "auriga-pair:v1:not_valid_base64!!!",
+      buildTestPairingCode({
+        v: 1,
+        url: "http://10.0.0.2:8080",
+        nodeId: "node_plain_http",
+        spkiSha256: validSpki,
+        pairingToken: "tok_bad_http",
+        expiresAtMs: Date.now() + 60_000,
+      }),
+      buildTestPairingCode({
+        v: 1,
+        url: "ws://10.0.0.2:8080",
+        nodeId: "node_plain_ws",
+        spkiSha256: validSpki,
+        pairingToken: "tok_bad_ws",
+        expiresAtMs: Date.now() + 60_000,
+      }),
+      buildTestPairingCode({
+        v: 1,
+        url: "https://10.0.0.2:8443",
+        nodeId: "node_bad_spki",
+        spkiSha256: "deadbeef",
+        pairingToken: "tok_bad_spki",
+        expiresAtMs: Date.now() + 60_000,
+      }),
+    ];
+    for (const bad of badSamples) {
+      await page.getByTestId("pairing-code-input").fill(bad);
+      await expect(page.getByTestId("pairing-validation-error")).toBeVisible();
+    }
+    expect(await page.evaluate(() => window.__aurigaMockHost?.getPairingSubmitCalls() ?? -1)).toBe(
+      0,
+    );
+
+    // 2. 粘贴 wss:// 与 https:// 配对码，校验分段 SPKI 展示及弹窗 DOM 零出现 pairingToken / auriga-pair:v1:
+    const secretTokWss = "ultra_secret_wss_token_9911";
+    const validWssCode = buildTestPairingCode({
+      v: 1,
+      url: "wss://10.8.0.12:8443",
+      nodeId: "node-wss-check",
+      spkiSha256: validSpki,
+      pairingToken: secretTokWss,
+      expiresAtMs: Date.now() + 180_000,
+    });
+    await page.getByTestId("pairing-code-input").fill(validWssCode);
+    await expect(page.getByTestId("pairing-preview-url")).toContainText("wss://10.8.0.12:8443");
+    await expect(page.getByTestId("pairing-preview-spki")).toContainText("0123 4567 89ab cdef");
+
+    const secretTokHttps = "ultra_secret_https_token_7744";
+    const validHttpsCode = buildTestPairingCode({
+      v: 1,
+      url: "https://10.8.0.15:8443",
+      nodeId: "node-remote-paired",
+      spkiSha256: validSpki,
+      pairingToken: secretTokHttps,
+      expiresAtMs: Date.now() + 180_000,
+    });
+    await page.getByTestId("pairing-code-input").fill(validHttpsCode);
+    await page.getByTestId("pairing-label-input").fill("北京集群主机");
+    await expect(page.getByTestId("pairing-preview-url")).toContainText("https://10.8.0.15:8443");
+
+    const domSecretsExposed = await page.evaluate(
+      ([tok1, tok2]) => {
+        const modal = document.querySelector('[data-testid="remote-pairing-modal"]');
+        if (!modal) return "missing_modal";
+        const chunks: string[] = [modal.textContent ?? ""];
+        modal.querySelectorAll("*").forEach((el) => {
+          for (const attr of Array.from(el.attributes)) {
+            chunks.push(attr.value);
+          }
+          if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+            chunks.push(el.value);
+          }
+        });
+        const joined = chunks.join("\n");
+        if (joined.includes("auriga-pair:v1:")) return "leaked_prefix";
+        if (joined.includes(tok1 ?? "") || joined.includes(tok2 ?? "")) return "leaked_token";
+        return "clean";
+      },
+      [secretTokWss, secretTokHttps],
+    );
+    expect(domSecretsExposed).toBe("clean");
+
+    // 提交配对并等待 2A 轮询批准入列
+    await page.getByTestId("pairing-submit-btn").click();
+    await expect(page.getByTestId("node-group-node-remote-paired")).toBeVisible({ timeout: 5000 });
+
+    // 测试 rejected / expired 负向轮询反馈
+    for (const outcome of ["rejected", "expired"] as const) {
+      await page.evaluate((nextOut) => {
+        window.__aurigaMockHost?.setNextPairingOutcome(nextOut);
+      }, outcome);
+      await page.getByTestId("open-add-remote-node-btn").click();
+      await page.getByTestId("pairing-code-input").fill(
+        buildTestPairingCode({
+          v: 1,
+          url: "https://10.8.0.99:8443",
+          nodeId: `node-${outcome}`,
+          spkiSha256: validSpki,
+          pairingToken: `tok_${outcome}`,
+          expiresAtMs: Date.now() + 120_000,
+        }),
+      );
+      await page.getByTestId("pairing-submit-btn").click();
+      await expect(page.getByTestId("pairing-poll-error")).toBeVisible({ timeout: 5000 });
+      await page.getByTestId("pairing-modal-cancel-btn").click();
+    }
+
+    // 3. 四类断连分类提示 + 手动断开/重连/移除
+    for (const [cat, expectedKeyword] of [
+      ["network_unreachable", "network_unreachable"],
+      ["tls_spki_mismatch", "tls_spki_mismatch"],
+      ["auth_rejected", "auth_rejected"],
+      ["self_loopback", "self_loopback"],
+    ] as const) {
+      await page.evaluate((category) => {
+        window.__aurigaMockHost?.injectRemoteNodeState({
+          nodeId: "node-remote-paired",
+          status: "disconnected",
+          disconnectCategory: category,
+          errorMessage: category,
+        });
+      }, cat);
+      await expect(page.getByTestId("node-disconnect-category-node-remote-paired")).toContainText(
+        expectedKeyword,
+      );
+    }
+
+    await page.getByTestId("node-reconnect-node-remote-paired").click();
+    await expect(page.getByTestId("node-disconnect-category-node-remote-paired")).toHaveCount(0);
+    await page.getByTestId("node-disconnect-node-remote-paired").click();
+    await expect(page.getByTestId("node-reconnect-node-remote-paired")).toBeVisible();
+
+    // 4. 300ms 内连续派发 5 次系统唤醒事件，节流断言仅触发 1 次探活调用
+    const baselineProbes = await page.evaluate(
+      () => window.__aurigaMockHost?.getProbeRemoteConnectionsCalls() ?? 0,
+    );
+    await page.evaluate(async () => {
+      for (let i = 0; i < 5; i += 1) {
+        window.dispatchEvent(new Event("online"));
+        window.dispatchEvent(new Event("focus"));
+        document.dispatchEvent(new Event("visibilitychange"));
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    });
+    const afterProbes = await page.evaluate(
+      () => window.__aurigaMockHost?.getProbeRemoteConnectionsCalls() ?? 0,
+    );
+    expect(afterProbes - baselineProbes).toBe(1);
+
+    // 窄视口防溢出并测移除节点
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await page.getByTestId("node-remove-node-remote-paired").click();
+    await expect(page.getByTestId("node-group-node-remote-paired")).toHaveCount(0);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-013: HostOpsPanel 远程网关热开关、配对码签发、2A 审批与设备撤销交互", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+
+    // 1. 权限裁剪对照：remote_client 与 remote_notifier 彻底隐藏远程运维；local_admin 默认进入 ops 且可见远程运维
+    for (const scope of ["remote_client", "remote_notifier"]) {
+      await page.goto(`/?scope=${scope}`);
+      await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+      await expect(page.getByTestId("host-ops-remote-card")).toHaveCount(0);
+    }
+
+    await page.goto("/?scope=local_admin");
+    await expect(page.getByTestId("host-ops-remote-card")).toBeVisible();
+
+    // 2. local_owner 下进入 ops 面板测试远程网关热开关
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scope=local_owner");
+    await page.getByTestId("nav-tab-ops").click();
+    await expect(page.getByTestId("host-ops-remote-card")).toBeVisible();
+
+    // 留空监听地址以自签名开启 -> 确认弹窗展示默认 127.0.0.1:0、SelfSignedSpkiPinned 与 SPKI，点取消零调用
+    await page.getByTestId("remote-enable-btn").click();
+    const enableDialog = page.getByTestId("remote-enable-confirm-dialog");
+    await expect(enableDialog).toContainText("127.0.0.1:0");
+    await expect(enableDialog).toContainText("SelfSignedSpkiPinned");
+    await expect(enableDialog).toContainText("1234 5678 90ab cdef");
+    await page.getByTestId("remote-enable-confirm-dialog-cancel").click();
+    expect(
+      await page.evaluate(() => window.__aurigaMockHost?.getRemoteGatewayEnableCalls() ?? -1),
+    ).toBe(0);
+
+    // 切换自定义 PEM -> 先预检叶证书 SPKI 再确认开启
+    await page.getByTestId("remote-tls-mode-select-trigger").click();
+    await page.getByRole("option", { name: /自定义 PEM/ }).click();
+    await page.getByTestId("remote-listen-addr-input").fill("127.0.0.1:9443");
+    await page.getByTestId("remote-cert-pem-input").fill("D:/Certs/server.crt");
+    await page.getByTestId("remote-key-pem-input").fill("D:/Certs/server.key");
+    await page.getByTestId("remote-enable-btn").click();
+    await expect(enableDialog).toContainText("fedc ba98 7654 3210");
+    await expect(enableDialog).toContainText("127.0.0.1:9443");
+    await page.getByTestId("remote-enable-confirm-dialog-confirm").click();
+
+    await expect(page.getByTestId("remote-gateway-listen-addr")).toContainText("127.0.0.1:9443");
+    await expect(page.getByTestId("remote-disable-btn")).toBeVisible();
+
+    // 3. 短期配对码签发：TTL 越界前端拦截 -> 合法签发显示倒计时与无中继提示及安全复制
+    await expect(page.getByTestId("remote-pairing-issue-section")).toContainText("无中心中继");
+    await page.getByTestId("remote-pairing-ttl-input").fill("15");
+    await page.getByTestId("remote-issue-pairing-code-btn").click();
+    await expect(page.getByTestId("remote-ops-error")).toBeVisible();
+
+    await page.getByTestId("remote-pairing-ttl-input").fill("601");
+    await page.getByTestId("remote-issue-pairing-code-btn").click();
+    await expect(page.getByTestId("remote-ops-error")).toBeVisible();
+
+    await page.getByTestId("remote-pairing-ttl-input").fill("300");
+    await page.getByTestId("remote-issue-pairing-code-btn").click();
+    await expect(page.getByTestId("remote-issued-pairing-card")).toBeVisible();
+    await expect(page.getByTestId("remote-pairing-countdown")).toContainText("秒");
+    await page.getByTestId("remote-copy-pairing-code-btn").click();
+    await expect(page.getByTestId("remote-copy-feedback")).toBeVisible();
+
+    // 4. 2A 待审队列按真实字段展示并完成批准与拒绝
+    const reqAlpha = page.getByTestId("pending-pairing-req-pair-alpha");
+    await expect(reqAlpha).toContainText("dev_mobile_alpha");
+    await expect(reqAlpha).toContainText("aaaa 1111 bbbb 2222");
+
+    await page.getByTestId("pairing-approve-btn-req-pair-alpha").click();
+    const approveDialog = page.getByTestId("pairing-approve-confirm-dialog");
+    await expect(approveDialog).toContainText("dev_mobile_alpha");
+    await page.getByTestId("pairing-approve-confirm-dialog-confirm").click();
+    await expect(page.getByTestId("pending-pairing-req-pair-alpha")).toHaveCount(0);
+
+    await page.getByTestId("pairing-reject-btn-req-pair-beta").click();
+    await expect(page.getByTestId("pending-pairing-req-pair-beta")).toHaveCount(0);
+
+    // 5. 已配对设备列表二次确认撤销并检验窄视口无溢出
+    await expect(page.getByTestId("paired-device-dev_mobile_alpha")).toBeVisible();
+    await page.getByTestId("device-revoke-btn-dev_mobile_alpha").click();
+    await page.getByTestId("device-revoke-confirm-dialog-cancel").click();
+    await expect(page.getByTestId("device-status-pill-dev_mobile_alpha")).toContainText("已授权");
+
+    await page.getByTestId("device-revoke-btn-dev_mobile_alpha").click();
+    await page.getByTestId("device-revoke-confirm-dialog-confirm").click();
+    await expect(page.getByTestId("device-status-pill-dev_mobile_alpha")).toContainText("已撤销");
+
+    // 关闭远程网关 + 窄视口 390x600 防溢出检查
+    await page.getByTestId("remote-disable-btn").click();
+    await expect(page.getByTestId("remote-enable-btn")).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+});

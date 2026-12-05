@@ -8,10 +8,21 @@
  * - 按 `WelcomeFrame.grantedScope` 精准裁剪写入口与审批按钮。
  */
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+  untrack,
+} from "solid-js";
+import {
+  FrameSessionTransport,
   createStreamWithRecovery,
   makeSessionKey,
+  type AccessScope,
   type ManagedStreamSubscription,
   type PermissionDecisionInput,
   type ProjectedTimelineItem,
@@ -30,6 +41,9 @@ import {
 } from "../styles/theme.js";
 import { ExternalSessionsPanel } from "./ExternalSessionsPanel.js";
 import { HostOpsPanel } from "./HostOpsPanel.js";
+import { RemotePairingModal } from "./RemotePairingModal.js";
+import { StartupModeDialog } from "./StartupModeDialog.js";
+import { formatDisconnectCategoryLabel } from "./pairing-helpers.js";
 import {
   loadWorkspacePresets,
   saveWorkspacePresets,
@@ -41,9 +55,19 @@ import {
   detectBrowserDefaultPlatform,
   isDesktopTauriRuntime,
   type CloseGuardSummary,
+  type DesktopBootstrapState,
+  type RemoteNodeSnapshot,
 } from "./platform-port.js";
-import { createMockWorkbenchTransport, parseMockScopeFromSearch } from "./mock-transport.js";
-import { createTauriFrameTransport } from "./tauri-transport.js";
+import {
+  createMockWorkbenchTransport,
+  parseMockBootOptionsFromSearch,
+  parseMockScopeFromSearch,
+} from "./mock-transport.js";
+import {
+  bootstrapStateToWelcome,
+  createTauriFrameTransport,
+  createTauriRemoteNodeChannel,
+} from "./tauri-transport.js";
 import {
   canManageHost,
   canReadSessions,
@@ -87,6 +111,11 @@ export function DesktopWorkbenchApp() {
   const [externalWorkspacePath, setExternalWorkspacePath] = createSignal("D:/Workspace/Auriga");
   const [externalHarnessId, setExternalHarnessId] = createSignal("codex");
 
+  const [startupBusy, setStartupBusy] = createSignal(false);
+  const [startupErr, setStartupErr] = createSignal<string | null>(null);
+  const [pairingModalOpen, setPairingModalOpen] = createSignal(false);
+  const [remoteActionBusyNode, setRemoteActionBusyNode] = createSignal<string | null>(null);
+
   const storagePort = typeof window !== "undefined" ? window.localStorage : null;
   const [presets, setPresets] = createSignal<readonly WorkspacePreset[]>(
     loadWorkspacePresets(storagePort),
@@ -98,7 +127,11 @@ export function DesktopWorkbenchApp() {
     !tauriEnv && typeof window !== "undefined"
       ? parseMockScopeFromSearch(window.location.search)
       : "local_owner";
-  const mockSession = !tauriEnv ? createMockWorkbenchTransport(mockScope) : null;
+  const mockBootOpts =
+    !tauriEnv && typeof window !== "undefined"
+      ? parseMockBootOptionsFromSearch(window.location.search)
+      : {};
+  const mockSession = !tauriEnv ? createMockWorkbenchTransport(mockScope, mockBootOpts) : null;
   const bridge = createDesktopBridgePort(
     platform,
     mockSession ? mockSession.host.createBridgeTestControl() : undefined,
@@ -109,10 +142,35 @@ export function DesktopWorkbenchApp() {
   let sessionLoadSeq = 0;
   let mounted = true;
   let fileInputRef: HTMLInputElement | undefined;
-  const [transport, setTransport] = createSignal<SessionTransportPort | null>(null);
+  let lastProbeTriggerMs = 0;
+  const [localTransport, setLocalTransport] = createSignal<SessionTransportPort | null>(null);
+  const [remoteTransportVersion, setRemoteTransportVersion] = createSignal(0);
+
+  interface RemoteRuntimeHandle {
+    readonly transport: SessionTransportPort;
+    readonly scope: AccessScope;
+    unsubSessions?: () => void;
+    dispose: () => void;
+  }
+  const remoteRuntimes = new Map<string, RemoteRuntimeHandle>();
+
+  const activeTransport = createMemo<SessionTransportPort | null>(() => {
+    remoteTransportVersion();
+    const activeId = store.state.activeNodeId;
+    if (!activeId) return localTransport();
+    if (store.state.localNodeId && activeId === store.state.localNodeId) {
+      return localTransport();
+    }
+    return remoteRuntimes.get(activeId)?.transport ?? null;
+  });
+
+  // 兼容旧代码局部引用名
+  const transport = activeTransport;
+
   let unsubSessionsWatch: (() => void) | null = null;
   let unsubHostWatch: (() => void) | null = null;
   let unsubCloseGuard: (() => void) | null = null;
+  let unsubRemoteNodeState: (() => void) | null = null;
   let activeStream: ManagedStreamSubscription | null = null;
   let disposeTransportHandle: (() => void) | null = null;
 
@@ -134,10 +192,21 @@ export function DesktopWorkbenchApp() {
     }
   });
 
+  const activeNodeEntry = createMemo(() =>
+    store.state.activeNodeId ? (store.state.nodesById[store.state.activeNodeId] ?? null) : null,
+  );
+
   const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
   const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
-  const canManage = createMemo(() => canManageHost(store.state.grantedScope));
+  const canManage = createMemo(
+    () => store.state.startupMode !== "remote_only" && canManageHost(store.state.grantedScope),
+  );
   const hasSelectedSession = createMemo(() => store.state.selectedSessionId !== null);
+
+  const localHostTransport = createMemo(() => localTransport());
+  const localHostEntry = createMemo(() =>
+    store.state.localNodeId ? (store.state.nodesById[store.state.localNodeId] ?? null) : null,
+  );
 
   const selectedSummary = createMemo(
     () =>
@@ -153,9 +222,17 @@ export function DesktopWorkbenchApp() {
     return store.state.timelinesByKey[makeSessionKey(nid, sid)] ?? null;
   });
 
-  const loadSessionFirstScreenAndSubscribe = async (sessionId: string) => {
-    const t = transport();
-    const nid = store.state.nodeId;
+  const loadSessionFirstScreenAndSubscribe = async (
+    sessionId: string,
+    targetNodeIdOverride?: string,
+  ) => {
+    const nid = targetNodeIdOverride ?? store.state.nodeId;
+    const t =
+      nid && store.state.localNodeId && nid === store.state.localNodeId
+        ? localTransport()
+        : nid
+          ? (remoteRuntimes.get(nid)?.transport ?? activeTransport())
+          : activeTransport();
     if (!t || !nid || !mounted) {
       return;
     }
@@ -181,7 +258,8 @@ export function DesktopWorkbenchApp() {
       if (
         !mounted ||
         loadSeq !== sessionLoadSeq ||
-        store.state.selectedSessionId !== sessionId
+        store.state.selectedSessionId !== sessionId ||
+        store.state.nodeId !== nid
       ) {
         return;
       }
@@ -252,20 +330,138 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleSelectSession = (sessionId: string) => {
-    if (store.state.selectedSessionId === sessionId) {
+  const handleSelectSession = (sessionId: string, nodeIdOverride?: string) => {
+    const targetNodeId = nodeIdOverride ?? store.state.nodeId;
+    const isSameNode = !targetNodeId || targetNodeId === store.state.nodeId;
+    if (isSameNode && store.state.selectedSessionId === sessionId) {
       return;
     }
-    store.selectSession(sessionId);
-    void loadSessionFirstScreenAndSubscribe(sessionId);
+    if (targetNodeId && targetNodeId !== store.state.nodeId) {
+      store.selectNodeAndSession(targetNodeId, sessionId);
+      if (activeView() !== "chat" && !canManage()) {
+        setActiveView("chat");
+      }
+      void loadSessionFirstScreenAndSubscribe(sessionId, targetNodeId);
+      return;
+    }
+    store.selectSession(sessionId, targetNodeId);
+    void loadSessionFirstScreenAndSubscribe(sessionId, targetNodeId);
+  };
+
+  const handleSwitchActiveNode = (targetNodeId: string) => {
+    if (store.state.activeNodeId === targetNodeId) {
+      return;
+    }
+    stopActiveStream();
+    store.switchActiveNode(targetNodeId);
+    if (activeView() !== "chat" && !canManage()) {
+      setActiveView("chat");
+    }
+    const sid = store.state.selectedSessionId;
+    if (sid && store.state.connected) {
+      void loadSessionFirstScreenAndSubscribe(sid, targetNodeId);
+    }
+  };
+
+  const teardownRemoteRuntime = (targetNodeId: string) => {
+    const existing = remoteRuntimes.get(targetNodeId);
+    if (!existing) return;
+    existing.unsubSessions?.();
+    existing.dispose();
+    remoteRuntimes.delete(targetNodeId);
+    setRemoteTransportVersion((v) => v + 1);
+  };
+
+  const syncRemoteNodeConnection = async (snap: RemoteNodeSnapshot) => {
+    store.upsertRemoteNodeSnapshot(snap);
+    if (snap.status !== "connected") {
+      if (store.state.activeNodeId === snap.nodeId) {
+        stopActiveStream();
+      }
+      teardownRemoteRuntime(snap.nodeId);
+      return;
+    }
+
+    if (remoteRuntimes.has(snap.nodeId)) {
+      return;
+    }
+
+    const scopeStr = snap.grantedScope ?? "remote_client";
+    const remoteScope: AccessScope =
+      scopeStr === "local_owner" ||
+      scopeStr === "local_admin" ||
+      scopeStr === "remote_client" ||
+      scopeStr === "remote_notifier"
+        ? scopeStr
+        : "unknown";
+    const welcome = bootstrapStateToWelcome({
+      connected: true,
+      backing: "remote_only",
+      nodeId: snap.nodeId,
+      grantedScope: remoteScope,
+      platform: untrack(() => platform()),
+      protocolVersion: 1,
+      productVersion: "0.1.0",
+      acceptedFeatures: snap.acceptedFeatures,
+    });
+    const channel = createTauriRemoteNodeChannel(bridge, snap.nodeId, welcome);
+    const rTransport = new FrameSessionTransport(channel);
+    const runtimeEntry: RemoteRuntimeHandle = {
+      transport: rTransport,
+      scope: remoteScope,
+      dispose: () => rTransport.dispose("远程节点传输释放"),
+    };
+    remoteRuntimes.set(snap.nodeId, runtimeEntry);
+    setRemoteTransportVersion((v) => v + 1);
+
+    try {
+      await rTransport.handshake({
+        protocolVersion: 1,
+        productVersion: "0.1.0",
+        clientKind: "remote_session_client",
+        features: ["cursor_stream", "sessions_summary"],
+      });
+      if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+
+      if (canReadSessions(remoteScope)) {
+        runtimeEntry.unsubSessions = rTransport.subscribeWatch("sessions_summary", (frame) => {
+          store.setSessions(frame.state, snap.nodeId);
+        });
+        const list = await rTransport.sendCommand(nextRequestId(), "session_list", {
+          includeArchived: store.state.includeArchived,
+        });
+        if (!mounted || !remoteRuntimes.has(snap.nodeId)) return;
+        store.setSessions(list.sessions, snap.nodeId);
+        const existingNode = store.state.nodesById[snap.nodeId];
+        const chosen =
+          existingNode?.selectedSessionId &&
+          list.sessions.some((s) => s.sessionId === existingNode.selectedSessionId)
+            ? existingNode.selectedSessionId
+            : (list.sessions.find((s) => !s.archived) ?? list.sessions[0])?.sessionId ?? null;
+        if (chosen) {
+          store.selectSession(chosen, snap.nodeId);
+          if (store.state.activeNodeId === snap.nodeId) {
+            await loadSessionFirstScreenAndSubscribe(chosen, snap.nodeId);
+          }
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        store.setStatusBanner(
+          `远程节点 ${snap.label || snap.nodeId} 同步会话失败：${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
   };
 
   const connectAndBootstrap = async (
-    activeTransport: SessionTransportPort,
+    activeLocalTransport: SessionTransportPort,
     isReconnect: boolean,
   ) => {
-    setTransport(activeTransport);
-    const welcome = await activeTransport.handshake({
+    setLocalTransport(activeLocalTransport);
+    const welcome = await activeLocalTransport.handshake({
       protocolVersion: 1,
       productVersion: "0.1.0",
       clientKind: "local_workbench",
@@ -281,15 +477,15 @@ export function DesktopWorkbenchApp() {
     }
 
     if (canReadSessions(scope) || canManageHost(scope)) {
-      unsubHostWatch = activeTransport.subscribeWatch("host_status", (frame) => {
-        store.setHostStatus(frame.state);
+      unsubHostWatch = activeLocalTransport.subscribeWatch("host_status", (frame) => {
+        store.setHostStatus(frame.state, welcome.nodeId);
       });
     }
     if (canManageHost(scope)) {
       try {
-        const snap = await activeTransport.sendCommand(nextRequestId(), "host_status", {});
+        const snap = await activeLocalTransport.sendCommand(nextRequestId(), "host_status", {});
         if (mounted) {
-          store.setHostStatus(snap);
+          store.setHostStatus(snap, welcome.nodeId);
         }
       } catch (err) {
         if (mounted) {
@@ -299,16 +495,16 @@ export function DesktopWorkbenchApp() {
     }
 
     if (canReadSessions(scope)) {
-      unsubSessionsWatch = activeTransport.subscribeWatch("sessions_summary", (frame) => {
-        store.setSessions(frame.state);
+      unsubSessionsWatch = activeLocalTransport.subscribeWatch("sessions_summary", (frame) => {
+        store.setSessions(frame.state, welcome.nodeId);
       });
-      const initialList = await activeTransport.sendCommand(
+      const initialList = await activeLocalTransport.sendCommand(
         nextRequestId(),
         "session_list",
         { includeArchived: store.state.includeArchived },
       );
       if (!mounted) return;
-      store.setSessions(initialList.sessions);
+      store.setSessions(initialList.sessions, welcome.nodeId);
       const preserved =
         store.state.selectedSessionId &&
         initialList.sessions.some((s) => s.sessionId === store.state.selectedSessionId)
@@ -316,8 +512,8 @@ export function DesktopWorkbenchApp() {
           : (initialList.sessions.find((s) => !s.archived) ?? initialList.sessions[0])?.sessionId ??
             null;
       if (preserved) {
-        store.selectSession(preserved);
-        await loadSessionFirstScreenAndSubscribe(preserved);
+        store.selectSession(preserved, welcome.nodeId);
+        await loadSessionFirstScreenAndSubscribe(preserved, welcome.nodeId);
       }
     }
   };
@@ -327,22 +523,80 @@ export function DesktopWorkbenchApp() {
       const handle = createTauriFrameTransport(bridge);
       disposeTransportHandle = () => handle.dispose();
       handle.transport.onDisconnected((reason) => {
-        store.setDisconnected(reason);
+        store.setDisconnected(reason, store.state.localNodeId ?? undefined);
       });
       return handle.transport;
     }
     const rebuilt = mockSession
       ? mockSession.host.createTransport()
-      : createMockWorkbenchTransport(mockScope).transport;
+      : createMockWorkbenchTransport(mockScope, mockBootOpts).transport;
     disposeTransportHandle = () => rebuilt.dispose();
     rebuilt.onDisconnected((reason) => {
-      store.setDisconnected(reason);
+      store.setDisconnected(reason, store.state.localNodeId ?? undefined);
     });
     return rebuilt;
   };
 
+  const applyBootstrapResult = async (boot: DesktopBootstrapState, isReconnect: boolean) => {
+    const mode = boot.mode ?? "local_host";
+    store.setStartupMeta({
+      startupMode: mode,
+      desktopDeviceId: boot.desktopDeviceId,
+      desktopKeyProtectionLevel: boot.desktopKeyProtectionLevel,
+      desktopKeyError: boot.desktopKeyError,
+    });
+    if (boot.desktopKeyError) {
+      store.setStatusBanner(`桌面设备密钥提示：${boot.desktopKeyError}`);
+    }
+
+    if (mode === "pending_mode_choice") {
+      return;
+    }
+
+    const remoteList = boot.remoteNodes ?? [];
+    for (const remoteSnap of remoteList) {
+      await syncRemoteNodeConnection(remoteSnap);
+    }
+
+    if (mode === "local_host") {
+      const activeLocal = buildTransportFromRuntime();
+      await connectAndBootstrap(activeLocal, isReconnect);
+    } else if (remoteList.length > 0 && !store.state.activeNodeId) {
+      const firstReady = remoteList.find((r) => r.status === "connected") ?? remoteList[0];
+      if (firstReady) {
+        store.switchActiveNode(firstReady.nodeId);
+      }
+    }
+  };
+
+  const triggerThrottledRemoteProbe = () => {
+    if (store.state.startupMode === "pending_mode_choice") return;
+    const now = Date.now();
+    if (now - lastProbeTriggerMs < 1000) {
+      return;
+    }
+    lastProbeTriggerMs = now;
+    void bridge.probeRemoteConnections().catch(() => {});
+  };
+
   onMount(() => {
     let alive = true;
+    const onWindowOnline = () => triggerThrottledRemoteProbe();
+    const onWindowFocus = () => triggerThrottledRemoteProbe();
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        triggerThrottledRemoteProbe();
+      }
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", onWindowOnline);
+      window.addEventListener("focus", onWindowFocus);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
     const init = async () => {
       try {
         unsubCloseGuard = await bridge.onCloseGuardActive((summary) => {
@@ -350,13 +604,23 @@ export function DesktopWorkbenchApp() {
             setCloseGuardSummary(summary);
           }
         });
+        unsubRemoteNodeState = await bridge.onRemoteNodeState((snap) => {
+          if (alive) {
+            untrack(() => {
+              void syncRemoteNodeConnection(snap);
+            });
+          }
+        });
         if (!alive) {
           unsubCloseGuard?.();
           unsubCloseGuard = null;
+          unsubRemoteNodeState?.();
+          unsubRemoteNodeState = null;
           return;
         }
-        const activeTransport = buildTransportFromRuntime();
-        await connectAndBootstrap(activeTransport, false);
+        const boot = await bridge.bootstrap();
+        if (!alive) return;
+        await applyBootstrapResult(boot, false);
       } catch (err) {
         if (!alive) return;
         store.setDisconnected(err instanceof Error ? err.message : String(err));
@@ -367,14 +631,55 @@ export function DesktopWorkbenchApp() {
     onCleanup(() => {
       alive = false;
       mounted = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onWindowOnline);
+        window.removeEventListener("focus", onWindowFocus);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       activeStream?.stop();
       activeStream = null;
       unsubSessionsWatch?.();
       unsubHostWatch?.();
       unsubCloseGuard?.();
+      unsubRemoteNodeState?.();
       disposeTransportHandle?.();
+      for (const rId of [...remoteRuntimes.keys()]) {
+        teardownRemoteRuntime(rId);
+      }
     });
   });
+
+  const handleSelectStartupMode = async (mode: "local_host" | "remote_only") => {
+    if (startupBusy()) return;
+    setStartupBusy(true);
+    setStartupErr(null);
+    try {
+      const boot = await bridge.selectStartupMode(mode);
+      await applyBootstrapResult(boot, false);
+    } catch (err) {
+      setStartupErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStartupBusy(false);
+    }
+  };
+
+  const handleEnableLocalHost = async () => {
+    if (startupBusy()) return;
+    setStartupBusy(true);
+    store.setStatusBanner(null);
+    try {
+      const boot = await bridge.enableLocalHost();
+      await applyBootstrapResult(boot, false);
+    } catch (err) {
+      store.setStatusBanner(
+        `开启本机宿主失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setStartupBusy(false);
+    }
+  };
 
   const handleReconnectHost = async () => {
     if (reconnecting()) return;
@@ -387,7 +692,7 @@ export function DesktopWorkbenchApp() {
       unsubHostWatch = null;
       disposeTransportHandle?.();
       disposeTransportHandle = null;
-      setTransport(null);
+      setLocalTransport(null);
       store.resetForReconnect();
 
       const boot = await bridge.reconnectHost();
@@ -398,10 +703,65 @@ export function DesktopWorkbenchApp() {
       await connectAndBootstrap(rebuilt, true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      store.setDisconnected(msg);
+      store.setDisconnected(msg, store.state.localNodeId ?? undefined);
       store.setStatusBanner(`宿主重连失败：${msg}`);
     } finally {
       setReconnecting(false);
+    }
+  };
+
+  const handleReconnectRemoteNode = async (targetNodeId: string) => {
+    if (remoteActionBusyNode()) return;
+    setRemoteActionBusyNode(targetNodeId);
+    try {
+      const snap = await bridge.connectRemoteNode(targetNodeId);
+      await syncRemoteNodeConnection(snap);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      store.setStatusBanner(`远程节点重连失败：${msg}`);
+      try {
+        const list = await bridge.listRemoteNodes();
+        for (const item of list) {
+          store.upsertRemoteNodeSnapshot(item);
+        }
+      } catch {
+        // ignore list refresh failure
+      }
+    } finally {
+      setRemoteActionBusyNode(null);
+    }
+  };
+
+  const handleDisconnectRemoteNode = async (targetNodeId: string) => {
+    if (remoteActionBusyNode()) return;
+    setRemoteActionBusyNode(targetNodeId);
+    try {
+      await bridge.disconnectRemoteNode(targetNodeId);
+      teardownRemoteRuntime(targetNodeId);
+      const list = await bridge.listRemoteNodes();
+      for (const item of list) {
+        if (item.nodeId === targetNodeId) {
+          store.upsertRemoteNodeSnapshot(item);
+        }
+      }
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemoteActionBusyNode(null);
+    }
+  };
+
+  const handleRemoveRemoteNode = async (targetNodeId: string) => {
+    if (remoteActionBusyNode()) return;
+    setRemoteActionBusyNode(targetNodeId);
+    try {
+      await bridge.removeRemoteNode(targetNodeId);
+      teardownRemoteRuntime(targetNodeId);
+      store.removeRemoteNode(targetNodeId);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemoteActionBusyNode(null);
     }
   };
 
@@ -624,6 +984,7 @@ export function DesktopWorkbenchApp() {
           mediaType: file.type || "application/octet-stream",
           bytes: buf,
           ttlSeconds: 600,
+          nodeId: store.state.nodeId || undefined,
         });
         store.addPendingAttachment({
           blobId: staged.blobId,
@@ -694,14 +1055,45 @@ export function DesktopWorkbenchApp() {
           <span
             class="desktop-status-badge"
             data-testid="host-status-badge"
-            data-state={store.state.connected ? "connected" : "disconnected"}
+            data-state={
+              store.state.startupMode === "pending_mode_choice"
+                ? "pending"
+                : store.state.connected
+                  ? "connected"
+                  : "disconnected"
+            }
           >
-            {store.state.connected
-              ? `Connected (${store.state.grantedScope})`
-              : `Disconnected: ${store.state.disconnectReason ?? "pending"}`}
+            {store.state.startupMode === "pending_mode_choice"
+              ? "等待选择启动模式"
+              : store.state.startupMode === "remote_only" && !store.state.activeNodeId
+                ? "纯远程模式（未接入节点）"
+                : store.state.connected
+                  ? `Connected (${store.state.grantedScope})`
+                  : `Disconnected: ${store.state.disconnectReason ?? "pending"}`}
           </span>
         </div>
         <div class="desktop-toolbar">
+          <Show when={store.state.startupMode !== "pending_mode_choice"}>
+            <button
+              type="button"
+              class="desktop-button tl-btn-compact"
+              data-testid="open-add-remote-node-btn"
+              onClick={() => setPairingModalOpen(true)}
+            >
+              + 添加远程节点
+            </button>
+          </Show>
+          <Show when={store.state.startupMode === "remote_only"}>
+            <button
+              type="button"
+              class="desktop-button desktop-button-primary tl-btn-compact"
+              data-testid="enable-local-host-btn"
+              disabled={startupBusy()}
+              onClick={() => void handleEnableLocalHost()}
+            >
+              {startupBusy() ? "启动本机中…" : "开启本机宿主"}
+            </button>
+          </Show>
           <nav class="wb-nav-tabs" aria-label="工作台视图切换" data-testid="workbench-nav">
             <button
               type="button"
@@ -765,10 +1157,17 @@ export function DesktopWorkbenchApp() {
         </div>
       </header>
 
-      <Show when={!store.state.connected && store.state.disconnectReason !== null}>
+      <Show
+        when={
+          store.state.startupMode === "local_host" &&
+          localHostEntry() !== null &&
+          !localHostEntry()!.connected &&
+          localHostEntry()!.disconnectReason !== null
+        }
+      >
         <div class="wb-error-banner wb-disconnect-banner" data-testid="host-disconnect-banner">
           <span>
-            后台宿主连接已断开：{store.state.disconnectReason}
+            后台宿主连接已断开：{localHostEntry()?.disconnectReason}
           </span>
           <button
             type="button"
@@ -782,7 +1181,31 @@ export function DesktopWorkbenchApp() {
         </div>
       </Show>
 
-      <Show when={!canWrite()}>
+      <Show
+        when={
+          activeNodeEntry()?.kind === "remote" &&
+          activeNodeEntry()?.status === "disconnected"
+        }
+      >
+        <div class="wb-error-banner wb-disconnect-banner" data-testid="remote-disconnect-banner">
+          <span>
+            {formatDisconnectCategoryLabel(activeNodeEntry()?.disconnectCategory)}
+          </span>
+          <button
+            type="button"
+            class="desktop-button desktop-button-primary tl-btn-compact"
+            data-testid="reconnect-active-remote-btn"
+            disabled={remoteActionBusyNode() === activeNodeEntry()?.nodeId}
+            onClick={() =>
+              activeNodeEntry() && void handleReconnectRemoteNode(activeNodeEntry()!.nodeId)
+            }
+          >
+            重新连接远程节点
+          </button>
+        </div>
+      </Show>
+
+      <Show when={store.state.startupMode !== "pending_mode_choice" && store.state.activeNodeId && !canWrite()}>
         <div class="wb-readonly-banner wb-global-readonly" data-testid="readonly-scope-notice">
           当前授权范围（{store.state.grantedScope}）已禁用会话写入与审批交互
           {canManage() ? "（仅开放宿主运维管理）" : "（只读/受限模式）"}。
@@ -821,14 +1244,15 @@ export function DesktopWorkbenchApp() {
 
       <Show when={activeView() === "ops" && canManage()}>
         <HostOpsPanel
-          transport={transport()}
-          hostStatus={store.state.hostStatus}
+          transport={localHostTransport()}
+          hostStatus={localHostEntry()?.hostStatus ?? store.state.hostStatus}
           presets={presets()}
           nextRequestId={nextRequestId}
           queryCloseGuard={() => bridge.queryCloseGuard()}
+          inspectTlsCert={(cert, key) => bridge.inspectTlsCert(cert, key)}
           onUpdatePresets={handleUpdatePresets}
           onApplyPreset={handleApplyPreset}
-          onHostStatusUpdated={(snap) => store.setHostStatus(snap)}
+          onHostStatusUpdated={(snap) => store.setHostStatus(snap, store.state.localNodeId ?? undefined)}
           onReportBanner={(msg) => store.setStatusBanner(msg)}
         />
       </Show>
@@ -910,78 +1334,214 @@ export function DesktopWorkbenchApp() {
           </Show>
 
           <div class="wb-session-list scroll-region" data-testid="session-list">
-            <For each={store.state.sessions}>
-              {(sess) => (
-                <div
-                  class={
-                    sess.sessionId === store.state.selectedSessionId
-                      ? "wb-session-item wb-session-item-active"
-                      : "wb-session-item"
-                  }
-                  data-testid={`session-item-${sess.sessionId}`}
-                >
-                  <button
-                    type="button"
-                    class="wb-session-select-btn"
-                    data-testid={`session-select-${sess.sessionId}`}
-                    onClick={() => handleSelectSession(sess.sessionId)}
-                  >
-                    <div class="wb-session-title">
-                      {sess.title ?? sess.sessionId}
-                    </div>
-                    <div class="wb-session-meta">
-                      <span>{sess.harnessId}</span>
-                      <Show when={sess.isRunning}>
-                        <span class="wb-pill wb-pill-run">运行中</span>
-                      </Show>
-                      <Show when={sess.queuedInputs > 0}>
-                        <span
-                          class="wb-pill wb-pill-queue"
-                          data-testid={`session-queue-badge-${sess.sessionId}`}
+            <Show
+              when={store.state.nodeOrder.length > 0}
+              fallback={
+                <div class="tl-meta-muted" data-testid="sidebar-no-nodes-hint">
+                  当前尚未连接任何节点，可点击顶栏「+ 添加远程节点」或开启本机宿主。
+                </div>
+              }
+            >
+              <For each={store.state.nodeOrder}>
+                {(nid) => {
+                  const nodeEntry = () => store.state.nodesById[nid];
+                  const nodeVisibleSessions = () => {
+                    const entry = nodeEntry();
+                    if (!entry) return [];
+                    return store.state.includeArchived
+                      ? entry.sessions
+                      : entry.sessions.filter((s) => !s.archived);
+                  };
+                  const isActiveNode = () => store.state.activeNodeId === nid;
+                  const nodeReadable = () =>
+                    canReadSessions(nodeEntry()?.grantedScope ?? "unknown");
+                  const nodeWritable = () =>
+                    canWriteSessions(nodeEntry()?.grantedScope ?? "unknown");
+                  return (
+                    <div
+                      class={
+                        isActiveNode()
+                          ? "wb-node-group wb-node-group-active"
+                          : "wb-node-group"
+                      }
+                      data-testid={`node-group-${nid}`}
+                    >
+                      <div class="wb-node-group-header">
+                        <button
+                          type="button"
+                          class="wb-node-select-btn"
+                          data-testid={`node-select-${nid}`}
+                          onClick={() => handleSwitchActiveNode(nid)}
                         >
-                          排队 {sess.queuedInputs}
-                        </span>
-                      </Show>
-                      <Show when={sess.pendingApprovals > 0}>
-                        <span class="wb-pill wb-pill-warn">
-                          审批 {sess.pendingApprovals}
-                        </span>
-                      </Show>
-                      <Show when={sess.archived}>
-                        <span class="wb-pill">已归档</span>
-                      </Show>
-                    </div>
-                  </button>
+                          <strong class="wb-node-label">
+                            {nodeEntry()?.kind === "local" ? "本机" : "远程"} ·{" "}
+                            {nodeEntry()?.label ?? nid}
+                          </strong>
+                          <span class="wb-node-submeta">
+                            <span class="wb-pill">{nodeEntry()?.status ?? "disconnected"}</span>
+                            <span class="wb-pill">{nodeEntry()?.grantedScope ?? "unknown"}</span>
+                          </span>
+                        </button>
+                        <Show when={nodeEntry()?.kind === "remote"}>
+                          <div class="wb-node-actions">
+                            <Show
+                              when={nodeEntry()?.status === "connected"}
+                              fallback={
+                                <button
+                                  type="button"
+                                  class="desktop-button tl-btn-compact"
+                                  data-testid={`node-reconnect-${nid}`}
+                                  disabled={remoteActionBusyNode() === nid}
+                                  onClick={() => void handleReconnectRemoteNode(nid)}
+                                >
+                                  重连
+                                </button>
+                              }
+                            >
+                              <button
+                                type="button"
+                                class="desktop-button tl-btn-compact"
+                                data-testid={`node-disconnect-${nid}`}
+                                disabled={remoteActionBusyNode() === nid}
+                                onClick={() => void handleDisconnectRemoteNode(nid)}
+                              >
+                                断开
+                              </button>
+                            </Show>
+                            <button
+                              type="button"
+                              class="desktop-button desktop-button-danger tl-btn-compact"
+                              data-testid={`node-remove-${nid}`}
+                              disabled={remoteActionBusyNode() === nid}
+                              onClick={() => void handleRemoveRemoteNode(nid)}
+                            >
+                              移除
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
 
-                  <Show when={canWrite()}>
-                    <div class="wb-session-item-actions">
-                      <button
-                        type="button"
-                        class="desktop-button tl-btn-compact"
-                        data-testid={`session-archive-btn-${sess.sessionId}`}
-                        onClick={() =>
-                          void handleToggleArchiveSession(sess.sessionId, !sess.archived)
+                      <Show
+                        when={
+                          nodeEntry()?.status === "disconnected" &&
+                          Boolean(nodeEntry()?.disconnectCategory)
                         }
                       >
-                        {sess.archived ? "取消归档" : "归档"}
-                      </button>
-                      <button
-                        type="button"
-                        class="desktop-button desktop-button-danger tl-btn-compact"
-                        data-testid={`session-delete-btn-${sess.sessionId}`}
-                        onClick={() => setDeleteTargetId(sess.sessionId)}
+                        <div
+                          class="tl-error-note"
+                          data-testid={`node-disconnect-category-${nid}`}
+                        >
+                          {formatDisconnectCategoryLabel(nodeEntry()?.disconnectCategory)}
+                        </div>
+                      </Show>
+
+                      <Show
+                        when={nodeReadable()}
+                        fallback={
+                          <div class="tl-meta-muted">
+                            {nodeEntry()?.grantedScope === "remote_notifier"
+                              ? "通知端授权（remote_notifier），不开放会话读取"
+                              : `当前节点状态：${nodeEntry()?.status ?? "disconnected"}`}
+                          </div>
+                        }
                       >
-                        彻底删除
-                      </button>
+                        <For each={nodeVisibleSessions()}>
+                          {(sess) => (
+                            <div
+                              class={
+                                isActiveNode() &&
+                                sess.sessionId === store.state.selectedSessionId
+                                  ? "wb-session-item wb-session-item-active"
+                                  : "wb-session-item"
+                              }
+                              data-testid={`session-item-${sess.sessionId}`}
+                            >
+                              <button
+                                type="button"
+                                class="wb-session-select-btn"
+                                data-testid={`session-select-${sess.sessionId}`}
+                                onClick={() => handleSelectSession(sess.sessionId, nid)}
+                              >
+                                <div class="wb-session-title">
+                                  {sess.title ?? sess.sessionId}
+                                </div>
+                                <div class="wb-session-meta">
+                                  <span>{sess.harnessId}</span>
+                                  <Show when={sess.isRunning}>
+                                    <span class="wb-pill wb-pill-run">运行中</span>
+                                  </Show>
+                                  <Show when={sess.queuedInputs > 0}>
+                                    <span
+                                      class="wb-pill wb-pill-queue"
+                                      data-testid={`session-queue-badge-${sess.sessionId}`}
+                                    >
+                                      排队 {sess.queuedInputs}
+                                    </span>
+                                  </Show>
+                                  <Show when={sess.pendingApprovals > 0}>
+                                    <span class="wb-pill wb-pill-warn">
+                                      审批 {sess.pendingApprovals}
+                                    </span>
+                                  </Show>
+                                  <Show when={sess.archived}>
+                                    <span class="wb-pill">已归档</span>
+                                  </Show>
+                                </div>
+                              </button>
+
+                              <Show when={nodeWritable() && isActiveNode()}>
+                                <div class="wb-session-item-actions">
+                                  <button
+                                    type="button"
+                                    class="desktop-button tl-btn-compact"
+                                    data-testid={`session-archive-btn-${sess.sessionId}`}
+                                    onClick={() =>
+                                      void handleToggleArchiveSession(sess.sessionId, !sess.archived)
+                                    }
+                                  >
+                                    {sess.archived ? "取消归档" : "归档"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="desktop-button desktop-button-danger tl-btn-compact"
+                                    data-testid={`session-delete-btn-${sess.sessionId}`}
+                                    onClick={() => setDeleteTargetId(sess.sessionId)}
+                                  >
+                                    彻底删除
+                                  </button>
+                                </div>
+                              </Show>
+                            </div>
+                          )}
+                        </For>
+                      </Show>
                     </div>
-                  </Show>
-                </div>
-              )}
-            </For>
+                  );
+                }}
+              </For>
+            </Show>
           </div>
         </aside>
 
         <main class="wb-main">
+          <Show when={store.state.startupMode === "remote_only" && !store.state.activeNodeId}>
+            <section class="wb-remote-empty-view" data-testid="remote-only-empty-view">
+              <h3>纯远程客户端工作模式</h3>
+              <p class="tl-meta-muted">
+                当前未创建或启动任何本机数据库（control.db / transcript.db）、本机文件锁或后台守护进程。请添加远程宿主或按需在顶栏开启本机宿主。
+              </p>
+              <button
+                type="button"
+                class="desktop-button desktop-button-primary"
+                data-testid="empty-open-pairing-btn"
+                onClick={() => setPairingModalOpen(true)}
+              >
+                配对并接入第一台远程节点
+              </button>
+            </section>
+          </Show>
+
+          <Show when={store.state.startupMode !== "remote_only" || store.state.activeNodeId}>
           <div class="wb-session-header" data-testid="active-session-header">
             <div class="wb-session-header-title">
               <strong>
@@ -1124,6 +1684,7 @@ export function DesktopWorkbenchApp() {
               </div>
             </footer>
           </Show>
+          </Show>
         </main>
       </div>
       </Show>
@@ -1158,6 +1719,24 @@ export function DesktopWorkbenchApp() {
         open={inspectedItem() !== null}
         item={inspectedItem()}
         onClose={() => setInspectedItem(null)}
+      />
+
+      <StartupModeDialog
+        open={store.state.startupMode === "pending_mode_choice"}
+        busy={startupBusy()}
+        errorMessage={startupErr()}
+        onSelectMode={(mode) => void handleSelectStartupMode(mode)}
+      />
+
+      <RemotePairingModal
+        open={pairingModalOpen()}
+        onClose={() => setPairingModalOpen(false)}
+        onSubmitPairing={(rawCode, label) => bridge.submitPairing(rawCode, label)}
+        onPollPairing={(pairingSessionId) => bridge.pollPairing(pairingSessionId)}
+        onPairingApproved={(node) => {
+          void syncRemoteNodeConnection(node);
+          store.switchActiveNode(node.nodeId);
+        }}
       />
     </div>
   );

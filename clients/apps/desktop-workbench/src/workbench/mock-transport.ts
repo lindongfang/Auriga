@@ -16,7 +16,11 @@ import {
   type CommandResponse,
   type ExternalNativeSessionSummary,
   type ExternalPreviewItem,
+  type PairedDeviceSummary,
+  type PendingPairingRequestSummary,
   type RawFrameChannel,
+  type RemoteGatewayStatusResult,
+  type RemoteTlsProvisioningModeWire,
   type ServerFrame,
   type SessionSummary,
   type SubagentIndexEntry,
@@ -25,7 +29,16 @@ import {
   type TimelineHistoryItem,
   type WelcomeFrame,
 } from "@auriga/contract-client";
-import type { CloseGuardSummary, NonTauriBridgeTestControl } from "./platform-port.js";
+import type {
+  CloseGuardSummary,
+  DesktopBootstrapState,
+  DesktopStartupMode,
+  NonTauriBridgeTestControl,
+  PairingPollView,
+  RemoteNodeSnapshot,
+  RemoteServerFrameEvent,
+} from "./platform-port.js";
+import { formatSpkiGrouped, parsePairingCodeClientSide } from "./pairing-helpers.js";
 
 export interface RecordedCommandCall {
   readonly requestId: string;
@@ -65,6 +78,15 @@ export interface MockHostTestHandle {
   getConfirmCloseWindowCalls(): number;
   getReconnectHostCalls(): number;
   setExternalListUnsupported(flag: boolean): void;
+  getProbeRemoteConnectionsCalls(): number;
+  getPairingSubmitCalls(): number;
+  getRemoteGatewayEnableCalls(): number;
+  setNextPairingOutcome(outcome: "approved" | "rejected" | "expired"): void;
+  setTamperedRecordCount(count: number): void;
+  injectRemoteNodeState(
+    patch: Partial<RemoteNodeSnapshot> & { readonly nodeId: string },
+  ): void;
+  addMockRemoteNode(snap: RemoteNodeSnapshot, sessions?: readonly SessionSummary[]): void;
   createBridgeTestControl(): NonTauriBridgeTestControl;
   createTransport(): FrameSessionTransport;
 }
@@ -182,14 +204,54 @@ export function parseMockScopeFromSearch(search: string): AccessScope {
   }
 }
 
+export interface MockWorkbenchOptions {
+  readonly startupMode?: DesktopStartupMode | undefined;
+  readonly multinode?: boolean | undefined;
+  readonly tamperedRecordCount?: number | undefined;
+}
+
+export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOptions {
+  const params = new URLSearchParams(search);
+  const rawMode = params.get("mode");
+  let startupMode: DesktopStartupMode = "local_host";
+  if (rawMode === "pending_mode_choice" || rawMode === "remote_only" || rawMode === "local_host") {
+    startupMode = rawMode;
+  }
+  const multinode = params.get("multinode") === "1";
+  const rawTamper = Number(params.get("tamperCount") ?? "0");
+  const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
+  return { startupMode, multinode, tamperedRecordCount };
+}
+
+function encodeBase64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i] ?? 0);
+  }
+  if (typeof globalThis.btoa !== "function") {
+    throw new Error("当前运行时缺少 Base64 编码器");
+  }
+  return globalThis
+    .btoa(bin)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
 export function createMockWorkbenchTransport(
   grantedScope: AccessScope = "local_owner",
+  options: MockWorkbenchOptions = {},
 ): { readonly transport: FrameSessionTransport; readonly host: MockHostTestHandle } {
   const nodeId = "auriga-preview";
+  const mockIdentityFp = "1234567890abcdef".repeat(4);
+  const mockCustomCertSpki = "fedcba9876543210".repeat(4);
   const frameListeners = new Set<(frame: ServerFrame) => void>();
   const disconnectListeners = new Set<(reason: string) => void>();
   const closeGuardListeners = new Set<(summary: CloseGuardSummary) => void>();
   const bridgeDisconnectListeners = new Set<(reason: string) => void>();
+  const remoteFrameListeners = new Set<(event: RemoteServerFrameEvent) => void>();
+  const remoteNodeStateListeners = new Set<(snapshot: RemoteNodeSnapshot) => void>();
   const commandCalls: RecordedCommandCall[] = [];
   const releasedBlobIds: string[] = [];
   let approvalDelayMs = 0;
@@ -203,6 +265,116 @@ export function createMockWorkbenchTransport(
   let reconnectHostCalls = 0;
   let externalListUnsupported = false;
   let nextReconnectOutcome: MockReconnectOutcome = { ok: true };
+  let startupMode: DesktopStartupMode = options.startupMode ?? "local_host";
+  let probeRemoteConnectionsCalls = 0;
+  let pairingSubmitCalls = 0;
+  let remoteGatewayEnableCalls = 0;
+  let nextPairingOutcome: "approved" | "rejected" | "expired" = "approved";
+
+  // 远程网关与 2A 审批模拟状态
+  let remoteGatewayEnabled = false;
+  let remoteListenAddr: string | null = null;
+  let remoteTlsMode: RemoteTlsProvisioningModeWire | null = null;
+  let remoteTlsSpki: string | null = null;
+  let activePairingWindows = 0;
+  let tamperedRecordCount = options.tamperedRecordCount ?? 0;
+
+  let pendingPairingRequests: PendingPairingRequestSummary[] = [
+    {
+      requestId: "req-pair-alpha",
+      deviceId: "dev_mobile_alpha",
+      role: "client",
+      publicKeyFingerprint: "aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff66661111222233334444",
+      status: "pending",
+      createdAtMs: 1_764_900_001_000,
+      expiresAtMs: 1_764_900_301_000,
+    },
+    {
+      requestId: "req-pair-beta",
+      deviceId: "dev_notifier_beta",
+      role: "notifier",
+      publicKeyFingerprint: "9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff",
+      status: "pending",
+      createdAtMs: 1_764_900_002_000,
+      expiresAtMs: 1_764_900_302_000,
+    },
+  ];
+
+  let pairedDevices: PairedDeviceSummary[] = [
+    {
+      deviceId: "dev_existing_workstation",
+      role: "client",
+      revoked: false,
+      authGeneration: 1,
+      publicKeyFingerprint: "abcdef0123456789".repeat(4),
+    },
+  ];
+
+  interface MockPairingWindowRecord {
+    readonly nodeId: string;
+    readonly url: string;
+    readonly spkiSha256: string;
+    readonly label: string;
+    readonly requestId: string;
+    readonly expiresAtMs: number;
+    pollCount: number;
+  }
+  const pairingSessions = new Map<string, MockPairingWindowRecord>();
+
+  const remoteNodesMap = new Map<string, RemoteNodeSnapshot>();
+  const remoteSessionsByNode = new Map<string, SessionSummary[]>();
+  const remoteWatchSubs = new Map<string, Set<{ subId: string; topic: string }>>();
+
+  if (options.multinode) {
+    const gpuSpki = "0011223344556677".repeat(4);
+    const notifySpki = "8899aabbccddeeff".repeat(4);
+    remoteNodesMap.set("remote-gpu-1", {
+      nodeId: "remote-gpu-1",
+      label: "GPU 算力节点",
+      url: "https://10.20.0.18:8443",
+      spkiSha256: gpuSpki,
+      spkiGroupedFingerprint: formatSpkiGrouped(gpuSpki),
+      status: "connected",
+      disconnectCategory: null,
+      errorMessage: null,
+      grantedScope: "remote_client",
+      acceptedFeatures: ["cursor_stream", "sessions_summary"],
+      addedAtMs: 1_764_900_000_000,
+      autoReconnectAttempts: 0,
+      connectionGeneration: 1,
+      pingSentCount: 0,
+    });
+    remoteSessionsByNode.set("remote-gpu-1", [
+      {
+        sessionId: "sess-gpu-1",
+        harnessId: "codex",
+        workspacePath: "/srv/gpu-train",
+        title: "远端多节点训练会话",
+        isRunning: false,
+        queuedInputs: 0,
+        pendingApprovals: 0,
+        archived: false,
+        generation: GEN_BETA,
+      },
+    ]);
+    remoteNodesMap.set("remote-notify-2", {
+      nodeId: "remote-notify-2",
+      label: "告警只读哨兵节点-超长名称验证换行防溢出样式表现",
+      url: "wss://10.20.0.19:8443",
+      spkiSha256: notifySpki,
+      spkiGroupedFingerprint: formatSpkiGrouped(notifySpki),
+      status: "connected",
+      disconnectCategory: null,
+      errorMessage: null,
+      grantedScope: "remote_notifier",
+      acceptedFeatures: ["attention_digest"],
+      addedAtMs: 1_764_900_010_000,
+      autoReconnectAttempts: 0,
+      connectionGeneration: 1,
+      pingSentCount: 0,
+    });
+    remoteSessionsByNode.set("remote-notify-2", []);
+  }
 
   const watchSubscriptions = new Map<string, string>();
   const streamSubscriptions = new Map<string, string>();
@@ -619,13 +791,56 @@ export function createMockWorkbenchTransport(
               protocolVersion: PROTOCOL_VERSION,
               productVersion: "0.1.0-preview",
               activeSessions: sessions.filter((s) => !s.archived).length,
-              remoteGatewayEnabled: false,
+              remoteGatewayEnabled,
+              remoteListenAddr,
+              remoteTlsSpkiFingerprint: remoteTlsSpki,
+              identityFingerprint: mockIdentityFp,
               keyProtection: "os_protected_user_store",
-              trustTamperedCount: 0,
+              trustTamperedCount: tamperedRecordCount,
             },
           },
         });
       }
+    }
+  };
+
+  const broadcastPairedDevices = () => {
+    watchRevision += 1;
+    for (const [subId, topic] of watchSubscriptions) {
+      if (topic === "paired_devices") {
+        emitFrame({
+          type: "watch_update",
+          subscriptionId: subId,
+          revision: watchRevision,
+          state: {
+            topic: "paired_devices",
+            snapshot: pairedDevices.map((d) => ({ ...d })),
+          },
+        });
+      }
+    }
+  };
+
+  const buildRemoteGatewayStatus = (): RemoteGatewayStatusResult => ({
+    enabled: remoteGatewayEnabled,
+    listenAddr: remoteListenAddr,
+    tlsMode: remoteTlsMode,
+    tlsSpkiFingerprint: remoteTlsSpki,
+    activeRemoteConnections: [...remoteNodesMap.values()].filter(
+      (n) => n.status === "connected",
+    ).length,
+    activePairingWindows,
+  });
+
+  const emitRemoteNodeState = (snap: RemoteNodeSnapshot) => {
+    for (const listener of remoteNodeStateListeners) {
+      listener(snap);
+    }
+  };
+
+  const emitRemoteFrame = (targetNodeId: string, frame: ServerFrame) => {
+    for (const listener of remoteFrameListeners) {
+      listener({ nodeId: targetNodeId, frame });
     }
   };
 
@@ -720,9 +935,12 @@ export function createMockWorkbenchTransport(
             protocolVersion: PROTOCOL_VERSION,
             productVersion: "0.1.0-preview",
             activeSessions: sessions.filter((s) => !s.archived).length,
-            remoteGatewayEnabled: false,
+            remoteGatewayEnabled,
+            remoteListenAddr,
+            remoteTlsSpkiFingerprint: remoteTlsSpki,
+            identityFingerprint: mockIdentityFp,
             keyProtection: "os_protected_user_store",
-            trustTamperedCount: 0,
+            trustTamperedCount: tamperedRecordCount,
           },
         });
         return;
@@ -1234,6 +1452,199 @@ export function createMockWorkbenchTransport(
         return;
       }
 
+      case "remote_status": {
+        if (!requireAdmin()) return;
+        respondOk(requestId, {
+          action: "remote_status",
+          data: buildRemoteGatewayStatus(),
+        });
+        return;
+      }
+
+      case "remote_enable": {
+        if (!requireAdmin()) return;
+        remoteGatewayEnableCalls += 1;
+        const p = command.payload;
+        const requestedAddr = p.listenAddr?.trim() || "127.0.0.1:0";
+        const resolvedAddr = requestedAddr.endsWith(":0")
+          ? requestedAddr.replace(/:0$/, ":48443")
+          : requestedAddr;
+        const isCustom = Boolean(p.tlsCertPemPath?.trim() && p.tlsKeyPemPath?.trim());
+        remoteGatewayEnabled = true;
+        remoteListenAddr = resolvedAddr;
+        remoteTlsMode = isCustom ? "custom_certificate" : "self_signed_spki_pinned";
+        remoteTlsSpki = isCustom ? mockCustomCertSpki : mockIdentityFp;
+        broadcastHostStatus();
+        respondOk(requestId, {
+          action: "remote_enable",
+          data: buildRemoteGatewayStatus(),
+        });
+        return;
+      }
+
+      case "remote_disable": {
+        if (!requireAdmin()) return;
+        remoteGatewayEnabled = false;
+        remoteListenAddr = null;
+        remoteTlsMode = null;
+        remoteTlsSpki = null;
+        activePairingWindows = 0;
+        broadcastHostStatus();
+        respondOk(requestId, {
+          action: "remote_disable",
+          data: buildRemoteGatewayStatus(),
+        });
+        return;
+      }
+
+      case "remote_pairing_code": {
+        if (!requireAdmin()) return;
+        if (!remoteGatewayEnabled || !remoteListenAddr || !remoteTlsSpki) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: "请先开启远程网关后再签发短期配对码",
+            },
+          });
+          return;
+        }
+        const p = command.payload;
+        const ttlSec = p.ttlSeconds ?? 300;
+        if (ttlSec < 30 || ttlSec > 600) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: "TTL 须在 30 至 600 秒之间",
+            },
+          });
+          return;
+        }
+        const advertiseUrl = p.advertiseUrl?.trim() || `https://${remoteListenAddr}`;
+        const expiresAtMs = Date.now() + ttlSec * 1000;
+        const mockTok = `mock_tok_${Date.now().toString(36)}`;
+        const payloadJson = JSON.stringify({
+          v: 1,
+          url: advertiseUrl,
+          nodeId,
+          spkiSha256: remoteTlsSpki,
+          pairingToken: mockTok,
+          expiresAtMs,
+        });
+        const pairingCode = `auriga-pair:v1:${encodeBase64UrlUtf8(payloadJson)}`;
+        activePairingWindows += 1;
+        respondOk(requestId, {
+          action: "remote_pairing_code",
+          data: {
+            pairingCode,
+            pairingToken: mockTok,
+            advertiseUrl,
+            nodeId,
+            tlsSpkiFingerprint: remoteTlsSpki,
+            expiresAtMs,
+          },
+        });
+        return;
+      }
+
+      case "pairing_requests_list": {
+        if (!requireAdmin()) return;
+        respondOk(requestId, {
+          action: "pairing_requests_list",
+          data: {
+            requests: pendingPairingRequests.map((r) => ({ ...r })),
+          },
+        });
+        return;
+      }
+
+      case "pairing_request_decide": {
+        if (!requireAdmin()) return;
+        const p = command.payload;
+        const target = pendingPairingRequests.find((r) => r.requestId === p.requestId);
+        if (!target) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: `未找到待审配对请求：${p.requestId}`,
+            },
+          });
+          return;
+        }
+        pendingPairingRequests = pendingPairingRequests.filter(
+          (r) => r.requestId !== p.requestId,
+        );
+        let approvedDevice: PairedDeviceSummary | null = null;
+        if (p.approve) {
+          approvedDevice = {
+            deviceId: target.deviceId,
+            role: target.role,
+            revoked: false,
+            authGeneration: 1,
+            publicKeyFingerprint: target.publicKeyFingerprint,
+          };
+          pairedDevices = [
+            ...pairedDevices.filter((d) => d.deviceId !== target.deviceId),
+            approvedDevice,
+          ];
+          broadcastPairedDevices();
+        }
+        respondOk(requestId, {
+          action: "pairing_request_decide",
+          data: {
+            requestId: p.requestId,
+            status: p.approve ? "approved" : "rejected",
+            approvedDevice,
+          },
+        });
+        return;
+      }
+
+      case "device_list": {
+        if (!requireAdmin()) return;
+        respondOk(requestId, {
+          action: "device_list",
+          data: {
+            devices: pairedDevices.map((d) => ({ ...d })),
+            tamperedRecordCount,
+          },
+        });
+        return;
+      }
+
+      case "device_revoke": {
+        if (!requireAdmin()) return;
+        const p = command.payload;
+        let updatedGen: number | null = null;
+        let revokedAny = false;
+        pairedDevices = pairedDevices.map((d) => {
+          if (d.deviceId === p.deviceId && !d.revoked) {
+            revokedAny = true;
+            updatedGen = d.authGeneration + 1;
+            return { ...d, revoked: true, authGeneration: updatedGen };
+          }
+          return d;
+        });
+        broadcastPairedDevices();
+        respondOk(requestId, {
+          action: "device_revoke",
+          data: {
+            deviceId: p.deviceId,
+            revoked: revokedAny,
+            authGeneration: updatedGen,
+          },
+        });
+        return;
+      }
+
       default: {
         const fallbackAction = (command as { readonly action: string }).action;
         emitFrame({
@@ -1286,6 +1697,8 @@ export function createMockWorkbenchTransport(
                 broadcastSessionsSummary();
               } else if (topic === "host_status") {
                 broadcastHostStatus();
+              } else if (topic === "paired_devices") {
+                broadcastPairedDevices();
               }
             });
           } else {
@@ -1568,32 +1981,73 @@ export function createMockWorkbenchTransport(
     setExternalListUnsupported: (flag) => {
       externalListUnsupported = flag;
     },
-    createBridgeTestControl: () => ({
-      subscribeCloseGuard: (handler) => {
-        closeGuardListeners.add(handler);
-        return () => {
-          closeGuardListeners.delete(handler);
-        };
-      },
-      subscribeHostDisconnected: (handler) => {
-        bridgeDisconnectListeners.add(handler);
-        return () => {
-          bridgeDisconnectListeners.delete(handler);
-        };
-      },
-      onConfirmCloseWindow: () => {
-        confirmCloseWindowCalls += 1;
-      },
-      onReconnectHost: async () => {
-        reconnectHostCalls += 1;
-        if (!nextReconnectOutcome.ok) {
-          throw new Error(nextReconnectOutcome.message);
+    getProbeRemoteConnectionsCalls: () => probeRemoteConnectionsCalls,
+    getPairingSubmitCalls: () => pairingSubmitCalls,
+    getRemoteGatewayEnableCalls: () => remoteGatewayEnableCalls,
+    setNextPairingOutcome: (outcome) => {
+      nextPairingOutcome = outcome;
+    },
+    setTamperedRecordCount: (count) => {
+      tamperedRecordCount = count;
+    },
+    injectRemoteNodeState: (patch) => {
+      const existing = remoteNodesMap.get(patch.nodeId);
+      if (!existing) return;
+      const updated: RemoteNodeSnapshot = { ...existing, ...patch };
+      remoteNodesMap.set(patch.nodeId, updated);
+      emitRemoteNodeState(updated);
+    },
+    addMockRemoteNode: (snap, nodeSessions = []) => {
+      remoteNodesMap.set(snap.nodeId, snap);
+      remoteSessionsByNode.set(snap.nodeId, [...nodeSessions]);
+      emitRemoteNodeState(snap);
+    },
+    createBridgeTestControl: () => {
+      const buildBootstrapSnapshot = (): DesktopBootstrapState => {
+        const remoteNodes = [...remoteNodesMap.values()];
+        if (startupMode === "pending_mode_choice") {
+          return {
+            connected: false,
+            backing: "pending_mode_choice",
+            mode: "pending_mode_choice",
+            nodeId: "",
+            grantedScope: "unknown",
+            platform: "tauri-windows",
+            protocolVersion: PROTOCOL_VERSION,
+            productVersion: "0.1.0-preview",
+            acceptedFeatures: [],
+            remoteNodes,
+          };
         }
-        watchSubscriptions.clear();
-        streamSubscriptions.clear();
+        if (startupMode === "remote_only") {
+          return {
+            connected: false,
+            backing: "remote_only",
+            mode: "remote_only",
+            nodeId: "",
+            grantedScope: "unknown",
+            platform: "tauri-windows",
+            protocolVersion: PROTOCOL_VERSION,
+            productVersion: "0.1.0-preview",
+            acceptedFeatures: [],
+            desktopDeviceId: "dev_desktop_preview",
+            desktopKeyProtectionLevel: "os_protected_user_store",
+            remoteNodes,
+          };
+        }
         return {
           connected: true,
           backing: "standalone_preview",
+          mode: "local_host",
+          localHost: {
+            connected: true,
+            nodeId,
+            grantedScope,
+            backing: "standalone_preview",
+          },
+          desktopDeviceId: "dev_desktop_preview",
+          desktopKeyProtectionLevel: "os_protected_user_store",
+          remoteNodes,
           nodeId,
           grantedScope,
           platform: "tauri-windows",
@@ -1601,8 +2055,374 @@ export function createMockWorkbenchTransport(
           productVersion: "0.1.0-preview",
           acceptedFeatures: ["cursor_stream", "sessions_summary"],
         };
-      },
-    }),
+      };
+
+      const handleRemoteNodeFrame = (targetNodeId: string, frame: ClientFrame) => {
+        const snap = remoteNodesMap.get(targetNodeId);
+        if (!snap || snap.status !== "connected") return;
+        const scope = snap.grantedScope ?? "remote_client";
+        const canReadRemote = scope === "remote_client" || scope === "local_owner";
+        const canWriteRemote = scope === "remote_client" || scope === "local_owner";
+        let nodeSessions = remoteSessionsByNode.get(targetNodeId) ?? [];
+
+        if (frame.type === "subscribe") {
+          if (frame.target.kind === "watch" && frame.target.topic === "sessions_summary") {
+            if (!canReadRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "subscription_rejected",
+                subscriptionId: frame.subscriptionId,
+                category: "unauthorized",
+                message: "远程设备无会话列表订阅权限",
+              });
+              return;
+            }
+            const subs = remoteWatchSubs.get(targetNodeId) ?? new Set();
+            subs.add({ subId: frame.subscriptionId, topic: "sessions_summary" });
+            remoteWatchSubs.set(targetNodeId, subs);
+            emitRemoteFrame(targetNodeId, {
+              type: "watch_update",
+              subscriptionId: frame.subscriptionId,
+              revision: ++watchRevision,
+              state: { topic: "sessions_summary", snapshot: [...nodeSessions] },
+            });
+          }
+          return;
+        }
+
+        if (frame.type !== "command") return;
+        const { requestId, command } = frame;
+        commandCalls.push({ requestId, action: command.action, payload: command.payload });
+
+        switch (command.action) {
+          case "session_list":
+            if (!canReadRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: { status: "err", category: "unauthorized", message: "无读取权限" },
+              });
+              return;
+            }
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "session_list",
+                  data: { sessions: [...nodeSessions] },
+                },
+              },
+            });
+            return;
+
+          case "session_create": {
+            if (!canWriteRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: { status: "err", category: "unauthorized", message: "无创建权限" },
+              });
+              return;
+            }
+            sessionSeq += 1;
+            const createdId = `remote-${targetNodeId}-sess-${sessionSeq}`;
+            const createdSummary: SessionSummary = {
+              sessionId: createdId,
+              harnessId: command.payload.harnessId,
+              workspacePath: command.payload.workspacePath,
+              title: command.payload.title ?? `远程会话 ${sessionSeq}`,
+              isRunning: false,
+              queuedInputs: 0,
+              pendingApprovals: 0,
+              archived: false,
+              generation: GEN_BETA,
+            };
+            nodeSessions = [createdSummary, ...nodeSessions];
+            remoteSessionsByNode.set(targetNodeId, nodeSessions);
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "session_create",
+                  data: { sessionId: createdId, generation: GEN_BETA },
+                },
+              },
+            });
+            return;
+          }
+
+          case "session_history_page":
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "session_history_page",
+                  data: {
+                    sessionId: command.payload.sessionId,
+                    subagentSessionId: command.payload.subagentSessionId ?? null,
+                    generation: GEN_BETA,
+                    persistedWatermarkSeq: 2,
+                    hasWriteGap: false,
+                    items: [
+                      {
+                        stamp: { generation: GEN_BETA, eventSeq: 1, anchorSeq: 1 },
+                        turnIndex: 0,
+                        itemKey: `remote-tool-${targetNodeId}`,
+                        kind: "tool_call",
+                        mergeMode: "replace",
+                        isComplete: true,
+                        text: [
+                          `[bash] remote inspect (${targetNodeId})`,
+                          ...Array.from(
+                            { length: 24 },
+                            (_, idx) => `remote stdout line ${idx + 1}: healthy`,
+                          ),
+                          "完整日志已保存：auriga-blob://localhost/blob-remote-demo-1",
+                        ].join("\n"),
+                        subagentSessionId: null,
+                      },
+                    ],
+                    nextCursorTurn: null,
+                  },
+                },
+              },
+            });
+            return;
+
+          case "session_subagents_list":
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "session_subagents_list",
+                  data: {
+                    sessionId: command.payload.sessionId,
+                    generation: GEN_BETA,
+                    subagents: [],
+                  },
+                },
+              },
+            });
+            return;
+
+          default:
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "unauthorized",
+                message: `远程节点无权或暂不支持指令：${command.action}`,
+              },
+            });
+        }
+      };
+
+      return {
+        onBootstrap: () => buildBootstrapSnapshot(),
+        onSelectStartupMode: async (mode) => {
+          startupMode = mode;
+          return buildBootstrapSnapshot();
+        },
+        onEnableLocalHost: async () => {
+          startupMode = "local_host";
+          return buildBootstrapSnapshot();
+        },
+        subscribeCloseGuard: (handler) => {
+          closeGuardListeners.add(handler);
+          return () => {
+            closeGuardListeners.delete(handler);
+          };
+        },
+        subscribeHostDisconnected: (handler) => {
+          bridgeDisconnectListeners.add(handler);
+          return () => {
+            bridgeDisconnectListeners.delete(handler);
+          };
+        },
+        onConfirmCloseWindow: () => {
+          confirmCloseWindowCalls += 1;
+        },
+        onReconnectHost: async () => {
+          reconnectHostCalls += 1;
+          if (!nextReconnectOutcome.ok) {
+            throw new Error(nextReconnectOutcome.message);
+          }
+          watchSubscriptions.clear();
+          streamSubscriptions.clear();
+          return buildBootstrapSnapshot();
+        },
+        onSendRemoteFrame: async (targetNodeId, frame) => {
+          queueMicrotask(() => handleRemoteNodeFrame(targetNodeId, frame));
+        },
+        subscribeRemoteServerFrame: (handler) => {
+          remoteFrameListeners.add(handler);
+          return () => {
+            remoteFrameListeners.delete(handler);
+          };
+        },
+        subscribeRemoteNodeState: (handler) => {
+          remoteNodeStateListeners.add(handler);
+          return () => {
+            remoteNodeStateListeners.delete(handler);
+          };
+        },
+        onListRemoteNodes: async () => [...remoteNodesMap.values()],
+        onPreviewPairingCode: async (rawCode) => {
+          const parsed = parsePairingCodeClientSide(rawCode);
+          if (!parsed.ok) {
+            throw new Error(parsed.message);
+          }
+          return parsed.preview;
+        },
+        onSubmitPairing: async (rawCode, label) => {
+          pairingSubmitCalls += 1;
+          const parsed = parsePairingCodeClientSide(rawCode);
+          if (!parsed.ok) {
+            throw new Error(parsed.message);
+          }
+          const sid = `pair-sess-${pairingSubmitCalls}`;
+          const reqId = `req-2a-${pairingSubmitCalls}`;
+          pairingSessions.set(sid, {
+            nodeId: parsed.preview.nodeId,
+            url: parsed.preview.url,
+            spkiSha256: parsed.preview.spkiSha256,
+            label: label?.trim() || parsed.preview.nodeId,
+            requestId: reqId,
+            expiresAtMs: parsed.preview.expiresAtMs || Date.now() + 300_000,
+            pollCount: 0,
+          });
+          return {
+            pairingSessionId: sid,
+            nodeId: parsed.preview.nodeId,
+            requestId: reqId,
+            status: "pending",
+            expiresAtMs: parsed.preview.expiresAtMs || Date.now() + 300_000,
+          };
+        },
+        onPollPairing: async (pairingSessionId): Promise<PairingPollView> => {
+          const rec = pairingSessions.get(pairingSessionId);
+          if (!rec) {
+            throw new Error("配对会话不存在或已清理");
+          }
+          rec.pollCount += 1;
+          if (rec.pollCount === 1) {
+            return {
+              pairingSessionId,
+              nodeId: rec.nodeId,
+              requestId: rec.requestId,
+              status: "pending",
+              expiresAtMs: rec.expiresAtMs,
+              node: null,
+            };
+          }
+          pairingSessions.delete(pairingSessionId);
+          if (nextPairingOutcome !== "approved") {
+            return {
+              pairingSessionId,
+              nodeId: rec.nodeId,
+              requestId: rec.requestId,
+              status: nextPairingOutcome,
+              expiresAtMs: rec.expiresAtMs,
+              node: null,
+            };
+          }
+          const newNode: RemoteNodeSnapshot = {
+            nodeId: rec.nodeId,
+            label: rec.label,
+            url: rec.url,
+            spkiSha256: rec.spkiSha256,
+            spkiGroupedFingerprint: formatSpkiGrouped(rec.spkiSha256),
+            status: "connected",
+            disconnectCategory: null,
+            errorMessage: null,
+            grantedScope: "remote_client",
+            acceptedFeatures: ["cursor_stream", "sessions_summary"],
+            addedAtMs: Date.now(),
+            autoReconnectAttempts: 0,
+            connectionGeneration: 1,
+            pingSentCount: 0,
+          };
+          remoteNodesMap.set(rec.nodeId, newNode);
+          if (!remoteSessionsByNode.has(rec.nodeId)) {
+            remoteSessionsByNode.set(rec.nodeId, [
+              {
+                sessionId: `sess-${rec.nodeId}-1`,
+                harnessId: "codex",
+                workspacePath: "/srv/remote-ws",
+                title: `${rec.label} 默认会话`,
+                isRunning: false,
+                queuedInputs: 0,
+                pendingApprovals: 0,
+                archived: false,
+                generation: GEN_BETA,
+              },
+            ]);
+          }
+          emitRemoteNodeState(newNode);
+          return {
+            pairingSessionId,
+            nodeId: rec.nodeId,
+            requestId: rec.requestId,
+            status: "approved",
+            expiresAtMs: rec.expiresAtMs,
+            node: newNode,
+          };
+        },
+        onConnectRemoteNode: async (targetId) => {
+          const existing = remoteNodesMap.get(targetId);
+          if (!existing) {
+            throw new Error(`未知远程节点：${targetId}`);
+          }
+          const updated: RemoteNodeSnapshot = {
+            ...existing,
+            status: "connected",
+            disconnectCategory: null,
+            errorMessage: null,
+            connectionGeneration: existing.connectionGeneration + 1,
+          };
+          remoteNodesMap.set(targetId, updated);
+          emitRemoteNodeState(updated);
+          return updated;
+        },
+        onDisconnectRemoteNode: async (targetId) => {
+          const existing = remoteNodesMap.get(targetId);
+          if (!existing) return;
+          const updated: RemoteNodeSnapshot = {
+            ...existing,
+            status: "disconnected",
+            disconnectCategory: "user_disconnected",
+            errorMessage: "user_disconnected: 已由用户手动断开连接",
+          };
+          remoteNodesMap.set(targetId, updated);
+          emitRemoteNodeState(updated);
+        },
+        onRemoveRemoteNode: async (targetId) => {
+          remoteNodesMap.delete(targetId);
+          remoteSessionsByNode.delete(targetId);
+        },
+        onProbeRemoteConnections: async () => {
+          probeRemoteConnectionsCalls += 1;
+        },
+        onInspectTlsCert: async (certPath, keyPath) => {
+          if (!certPath.trim() || !keyPath.trim()) {
+            throw new Error("证书与私钥路径不能为空");
+          }
+          return {
+            mode: "custom_certificate",
+            spkiFingerprintHex: mockCustomCertSpki,
+            spkiGroupedFingerprint: formatSpkiGrouped(mockCustomCertSpki),
+          };
+        },
+      };
+    },
     createTransport: () => createChannelTransport(),
   };
 

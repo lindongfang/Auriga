@@ -1,8 +1,8 @@
 # desktop-shell 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-shell/spec.md
-- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007, DESK-008, DESK-009
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md
+- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007, DESK-008, DESK-009, DESK-010, DESK-011, DESK-012, DESK-013
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -11,6 +11,7 @@
 - **跨平台验证与物理硬件真实边界**：自动化闭环在 Windows 物理机本地与 GitHub Actions 三平台（`windows-latest`、`ubuntu-latest` 配合 `xvfb-run`、`macos-latest`）分别验证 Rust 跨平台原语、桌面特性隔离编译、双内核 Playwright（`chromium` + `webkit`）及受控模拟桌面/守护探针；由于当前仅拥有 Windows 物理设备，**Linux / macOS 真实物理屏幕人工视觉观感与真实 Apple/Windows 商业代码签名链在缺乏物理硬件或签名凭据时于 `plan.md` 中如实记为 `not-run`**，严禁降级为 `LX` 或凭推断代签。
 - **Release 串行基准与运行日志存储边界**：`DESK-003`（冷启动 `≤ 1.5 s`、热附着 `≤ 300 ms`）为独立 `#[ignore]` Release 串行基准测试，仅在 `cargo build --release -p auriga-host --features desktop-shell --locked` 后串行执行，不混入 Debug 并行测试集；原始日志、基准耗时采样序列及浏览器报错截图均保存至被 `.gitignore` 忽略的 `testing/runs/m3-desktop-shell-and-foundation/` 与 `testing/runs/m3-workbench-ops-and-verification/` 目录（本文档仅以行内反引号文本提及，禁止写入 Markdown 超链接或用例执行结果）。
 - **L6 真实 Codex/Pi 桌面管道探针边界**：`DESK-009`（真实 Codex `AURIGA_CODEX_ACP_CMD` 与真实 Pi `AURIGA_PI_ACP_CMD`）与确定性模拟测试完全隔离，独立标注 `#[ignore]` 并在测试体首行校验对应环境变量及凭据存在（缺失即显式 `panic!` 拒绝假阳性）；本机或 CI 未配置对应外部适配器/凭据时不触发运行并如实记 `not-run`，不转 `LX`、不以模拟替身冒充通过。
+- **多节点 Direct TLS 1.3 与半开断连模拟边界**：`DESK-010`~`DESK-013` 使用正式编译的 `auri-desktop`、`HeadlessHost` 与真实 Direct TLS 1.3 + `auriga-remote-gateway` 环回无头远程节点运行端到端校验（半开丢包探测通过本机受控 TCP 中继丢包桩与显式时钟跳变/IPC 探活接口组合复现确定性超时），运行日志与脱敏采样统一存放在被 `.gitignore` 忽略的 `testing/runs/m4-desktop-multinode-and-remote-mode/` 下，禁止向日志或磁盘持久化私钥、`auriga-pair:v1:`、`pairingToken`、`pollToken` 与 ES256 JWS 原文。
 
 ## 需求关联
 
@@ -22,6 +23,10 @@
 | openspec/specs/desktop-shell/spec.md | 桌面前端 SolidJS 工具链、五道样式防线与双内核自动化门禁 | 静态安全边界、五道样式防线与 Playwright 双内核回归通过 | DESK-006 |
 | openspec/specs/desktop-shell/spec.md | 主窗口活跃任务关窗拦截确认、异常断连受控重连与桌面管道联合验收 | 活跃任务关窗拦截保留后台运行与断连受控重连不删锁 | DESK-008 |
 | openspec/specs/desktop-shell/spec.md | 主窗口活跃任务关窗拦截确认、异常断连受控重连与桌面管道联合验收 | 经桌面附着管道的外部会话运维全链路与真实 Codex/Pi 联合验收 | DESK-008、DESK-009 |
+| openspec/specs/desktop-shell/spec.md | 桌面首次启动模式引导、纯远程零本机状态与按需切回本机 | 全新首次启动二选一、纯远程零本机痕迹、切回本机及老用户自动附着 | DESK-010 |
+| openspec/specs/desktop-shell/spec.md | 桌面端独立设备身份、2A 配对客户端与多节点 SPKI 固定接入及自连拦截 | 桌面同时接入多远程节点并存、2A 在线配对、撤销实时踢出与自连拦截 | DESK-011 |
+| openspec/specs/desktop-shell/spec.md | 桌面多节点 `auriga-blob` 安全代理下行与上行附件按节点分流 | 跨本机与远程节点的 `auriga-blob` Range 代理、主动载荷降级与上行分流 | DESK-012 |
+| openspec/specs/desktop-shell/spec.md | 桌面多节点休眠时钟跳变与网络路由变动快速探活重连 | 半开死连接探活触发秒级重连而健康连接零中断复用 | DESK-013 |
 
 ## Cases
 
@@ -78,3 +83,27 @@
 - 用例级别：L6（Windows/macOS/Linux）
 - 操作步骤：在 `crates/host/tests/` 中交付与确定性测试完全隔离的两个独立 `#[ignore]` 联合验收用例（分别覆盖真实 Codex 与真实 Pi，执行命令 `cargo test -p auriga-host --features desktop-shell --locked --test m3_desktop_shell -- --ignored desk_009_ --test-threads=1 --nocapture`）：① **前置环境显式拒绝假阳性**：Codex 用例体首行即校验 `AURIGA_CODEX_ACP_CMD` 环境变量与认证文件就绪，Pi 用例体首行即校验 `AURIGA_PI_ACP_CMD` 环境变量存在且可执行——任一前提缺失时立即 `panic!` 失败（严禁静默 `return`）；② **经真实 `AttachedOwnerPipe` 全链路执行**：在独立隔离临时 `--data-dir`、`--log-dir` 与临时工作区启动真实 `HeadlessHost`（开启 `trusted_desktop_executables`），通过 `AttachedOwnerClient::connect_or_spawn` 获取 `LocalOwner` 授权并绑定 `ServerFrameCallback`；经管道调用 `session_create`、`Subscribe(CursorStream)` 与 `session_prompt` 发送无工具副作用只读提示词（如 `"Reply with OK only."`）；③ **实时推帧至唯一回合结束与停机清零**：等待异步推帧回调接收 `StreamDelta` 直至唯一回合完成态，随后执行宿主停机并核查本次启动的真实 Codex / Pi OS 进程树彻底清零、临时目录清理，以及扫描日志目录确认零凭据/敏感字段（如 `sk-`、`Bearer `）泄漏。
 - 预期结果：① 具备有效适配器与凭据时，真实 Codex 与真实 Pi 均能经 `HeadlessHost` + `AttachedOwnerClient(LocalOwner)` 完成会话建连、实时接收流式增量直至回合结束，停机后无残留 OS 进程且日志完全脱敏；② 缺少对应适配器或凭据时在未配置环境下不触发运行并如实记 `not-run`（若误触发则因首行 `panic!` 拦截而绝不产生假绿通过）。
+
+### DESK-010 首次启动模式引导、纯远程零本机痕迹、按需切回本机与老用户自动附着
+
+- 用例级别：L5（Windows/macOS/Linux）
+- 操作步骤：在独立隔离临时 `--data-dir`、`--log-dir` 中使用正式编译的 `auri-desktop` 及 `crates/host/tests` 桌面壳集成测试（`cargo test -p auriga-host --features desktop-shell --locked`）依次验证六组路径：① **全新交互式首次冷启动（不提前初始化密钥文件）**：在空 `data_dir`（无 `desktop_client.json`、无 `control.db`、不传 `--mode` 与 `--smoke-exit-after-ready`）启动状态机读取 `DesktopBootstrapState`，确认处于 `pending_mode_choice` 且 `data_dir` 下零生成 `host.lock`、`control.db`、`transcript.db`、`blobs/`、`keys/` 及后台 `auri daemon`；另测 Linux 无密钥环下 `PendingModeChoice` 不阻断引导；② **选择纯远程、CLI `--mode` 覆盖与不覆写既有偏好**：先测试 `--mode remote-only --smoke-exit-after-ready` 在空目录正常退出且零创建本机文件/锁；测试先写 `startupMode: "local_host"` 再传 `--mode remote-only` 验证 CLI `--mode` 不覆写持久化配置；测试传入非法 `--mode invalid` 退出码 `2`；在交互态调用 `desktop_select_startup_mode("remote_only")` 后校验 `desktop_client.json` 与零本机库/锁/进程；③ **纯远程运行期按需切回并无缝附着本机宿主（含回调遗传与后置同 `nodeId` 自连踢出）**：在纯远程态且预先连入一个对应同目录 CLI 启动之本机守护的远端连接后，绑定主窗口 `ServerFrameCallback` 并调用 `desktop_enable_local_host`（与 `desktop_select_startup_mode("local_host")`），校验回调零丢帧遗传、自动拉起/附着取得 `LocalOwner`、`auriga-blob` 动态切至本机 `blobs_dir`，且先前的同 `nodeId` 远程连接被立即踢断为 `self_loopback`（停止自动重连）；④ **老用户历史 `control.db` 默认自动附着本机**：在仅预置 `control.db` 目录默认启动状态机，校验直接入 `local_host`；⑤ **既有 `--smoke-exit-after-ready` 空目录 CI 回归**：不带 `--mode` 执行 `auri-desktop --data-dir <empty> --log-dir <log> --smoke-exit-after-ready` 验证退出 0 随后清理停机。
+- 预期结果：① 全新空目录首次启动 `mode == "pending_mode_choice"`（`connected == false`、`nodeId == ""`、`grantedScope == "unknown"`），零创建 `host.lock`/`control.db`/`transcript.db`/`blobs/`/`keys/` 与守护进程，Linux 无密钥环亦不阻塞引导；② `--mode remote-only` 与交互切纯远程保持零本机痕迹且 CLI `--mode` 不篡改已有 `desktop_client.json`，非法 `--mode` 返退出码 `2`；③ 运行期切回本机后零丢帧挂载 `LocalOwner`、`auriga-blob` 立即可读本地分片且自动踢除预先存在的同 `nodeId` 远程连接；④ 老库默认自动附着；⑤ 既有 `--smoke-exit-after-ready` 无回归退出 `0`。
+
+### DESK-011 独立桌面设备身份、2A 在线配对、多节点 Direct TLS 1.3 SPKI 固定接入、自连拦截与全链路脱敏
+
+- 用例级别：L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录运行 `cargo test -p auriga-host --features desktop-shell --locked` 多节点端到端测试：启动 1 个本机宿主（`local_host`）与 2 台独立无头远程节点（`HeadlessHost` A 与 B，分别开启 `remote_enable` 于 `127.0.0.1:0` Direct TLS 1.3 Only 并分别导出默认 **`https://` 配对码**与 **`wss://` 兼容配对码**）：① **独立桌面设备身份与 2A 在线配对全正负向**：核对 `KeyPurpose::DesktopDevice` 派生的 `desktopDeviceId` 与本机 `NodeIdentity` 相互独立；调用 `desktop_preview_pairing_code` 解析节点 A（`https://` 默认格式，含 IPv6 `[::1]` 解析对照测试）与节点 B（`wss://` 格式）配对码，并验证畸形/`http://`/`ws://`/非 64 位 hex SPKI/含 query 的配对码全部被拒；调用 `desktop_submit_pairing`（仅返回不透明 `pairingSessionId`，确认 `pollToken` 不透出到 IPC 返回值）发起严格符合 `RemotePairingSubmitInput` 契约的请求并经 `desktop_poll_pairing` 观测 `pending`，同时构造格式合法但错误 `pairingToken` 的提交请求确认远端返回 `401` 拒绝；分别在节点 A、B 执行 `pairing_request_decide(Approve)`（另测 `Reject` 与过期 `401`/`404`），观测轮询收敛为 `approved` 并仅持久非敏感元数据进 `desktop_client.json`；② **多节点并发接入与 `256 KiB` 帧限制**：同步接入本机宿主与远程节点 A、B（各自 TLS 1.3 Only + SPKI 恒定时间比对 + `sign_jws_es256` 现签 `scope = "ws"` JWS 单次 `Hello(RemoteSessionClient)`），核对 `Welcome.nodeId` 并向节点 A、B 分别创建同名工作区会话确认 `auriga://remote-server-frame` 按 `nodeId` 严格隔离，且验证客户端 WSS 拒绝 `> 256 KiB` 下行帧；③ **异常分类与停止自动重连计数断言**：分别验证 a) 篡改期望 SPKI 指纹拒连报告 `tls_spki_mismatch`；b) 将本机宿主自身配对码传入 `desktop_preview_pairing_code`/`desktop_submit_pairing` 及强行注入 `Welcome.nodeId == local_node_id` 验证拦截并发 WS Close 帧断开报告 `self_loopback`；c) 关闭节点 B 监听端口报告 `network_unreachable`；d) 节点 A 调用 `device_revoke` 踢出桌面设备转态 `auth_rejected`；对 `tls_spki_mismatch`、`self_loopback` 与 `auth_rejected` 连续等待若干退避周期断言后台自动重连尝试计数 **严格等于 `0`**，随后移除节点核对 `desktop_client.json` 清除；④ **全链路脱敏扫描（含 JSON 冒号形式）**：对桌面日志（含构造包含 `"pairingToken":"..."`、`pairingToken=...`、`"pollToken":"..."`、`"compactJws":"..."`、`auriga-pair:v1:...` 的模拟错误文本过 `redact_sensitive_text`）、`desktop_client.json` 与错误输出扫描验证零泄漏。
+- 预期结果：① 桌面设备身份与本机 `NodeIdentity` 严格隔离；`https://` 与 `wss://` 配对码均正常解析，明文与格式错误被拒绝；错 `pairingToken` 被远端返 `401`，`pollToken` 绝不跨 IPC 返回；② 本机与两台远程节点同时在线隔离协同，WSS 帧严格限制 `256 KiB`；③ 错 SPKI、自连、不可达与撤销四类断连精准区分，`tls_spki_mismatch`、`self_loopback`、`auth_rejected` 后自动重连次数恒为 `0`；④ 全链路日志、`desktop_client.json` 与 JSON 冒号形式错误扫描均零泄漏私钥、`auriga-pair:v1:`、`pairingToken`、`pollToken` 与 JWS。
+
+### DESK-012 多节点 `auriga-blob` 下行代理、主动载荷降级、上行按节点分流与最小权限白名单
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在同时挂载本机宿主与远程无头节点 R（及纯远程无本机宿主对照环境）的隔离测试集（`cargo test -p auriga-host --features desktop-shell --locked`）执行校验：① **`auriga-blob` 兼容路径、本地别名与远端 `Range` 代理**：以主窗口（`"main"` + 平台 `MAIN_ORIGIN`）依次请求 `/<local_blob_id>`、`/nodes/<local_node_id>/<local_blob_id>`、远端全量 `/nodes/<remote_node_id>/<remote_png_id>`、起始偏移 0 分片（`Range: bytes=0-63`）、**非 0 偏移分片（`Range: bytes=8-127`，确认不被魔数嗅探误降级）**，以及故意构造返回 `> 2 MiB` 的远端流式超限载荷（含超大 `Content-Length` 与无头流式超 `2 MiB`）与越界 `Range`；② **远端主动载荷强降级与 `Content-Type` 白名单过滤**：在远端预置无扩展名 `<svg>` 与 `<html>` 载荷，以及伪装返回非法 MIME 的文本流，验证桌面本地 `sniff_safe_content_type_bytes` 与 MIME 白名单均强制降级为 `text/plain; charset=utf-8` 并附三项安全响应头；③ **`Origin` / 非法节点 / 穿越拦截及撤销断连即时拒拉**：测试缺失/多值/伪造 `Origin`、非 `"main"` 窗口、`..` 路径穿越（返 `400`）、未知或未配对 `<nodeId>`（返 `404`/`403`）、以及节点 R 断连或被撤销后重拉返 `503`/`403` 且桌面 `data_dir`/`log_dir` 下零落盘远端 `Blob` 明文文件；④ **上行附件按 `x-auriga-node-id` 分流**：分别向本机节点（含省略头、本机节点 ID 及纯远程缺节点头被拒）与远程节点 R 上传合法 PNG 及超 `16 MiB` 载荷（被拒），核实对应节点 `blobs/` 与租约状态；⑤ **白名单联动与回归同步检查**：验证所有新增白名单命令（含 `desktop_inspect_tls_cert` 预检合法与坏 PEM 报错）均强制检验 `window.label() == "main"` 并同步登记 `build.rs`、`permissions/autogenerated/`、`capabilities/main.json`、`desktop/security.rs` 与 `m3_desktop_shell.rs` `desk_004` 测试夹具样本。
+- 预期结果：① 本机兼容路径、`/nodes/<local_node_id>/<id>`、远端全量、offset-0 `Range` 与非 0 offset `206` PNG 分片均返回准确状态与保留正确 `image/png`；远端响应超 `2 MiB` 在流式读取中止返 `413`、越界返 `416`；② 伪装 `<svg>`、`<html>` 与非白名单 MIME 全被降级 `text/plain; charset=utf-8` 且含完整三项安全头与精确 `Access-Control-Allow-Origin`；③ 错 `Origin`/非主窗口返 `403`，穿越返 `400`，未知节点与断连撤销及时拒拉且本地零缓存；④ 上行按节点准确分流并在纯远程缺头或超 `16 MiB` 时拒绝；⑤ 全套桌面命令白名单与 `desk_004` 负向拦截测试全绿通过。
+
+### DESK-013 方案 A+ 四源单飞探活、半开死连接秒级重连、健康连接复用与降级容错
+
+- 用例级别：L5（Windows/macOS/Linux）
+- 操作步骤：在隔离测试集（`cargo test -p auriga-host --features desktop-shell --locked`）启动桌面 `RemoteNodePool` 并同时经 Direct TLS 1.3 SPKI 固定连接 2 台真实无头远程节点（节点 A 经受控 TCP 中继代理转发以便静默切断流量制造真实半开连接；节点 B 直连无头节点保持健康并挂活跃流）：① **三路触发源各自独立校验与单飞节流防风暴**：在保持节点 B 正常收发、静默切断节点 A 代理流量形成半开死连接下，依次独立验证：a) 注入 `> 5s` 墙钟前进跳变探测（并对照注入 `SystemTime` 向后回拨 `10s` 验证不误踢也不下溢 panic），待恢复/重置后在距上次探测超过 `1s` 抑制窗外独立验证；b) 调用 `desktop_probe_remote_connections`（并在 `200ms` 窗口内连续高频调用 `5` 次，断言对节点 B 仅实际下发 `1` 次 WebSocket `Ping`）；c) 在超过抑制窗且重建单侧半开态下经 `NetworkChangeSink` 触发路由变更脉冲；② **半开秒级断连快连与健康零中断**：观测节点 B 连接代数/流句柄保持不变且零断连，节点 A 在 `2s` 单飞 Ping 超时后立即触发 `network_unreachable` 并闭合旧 TLS/TCP 句柄，恢复代理后有界指数退避自动重连；③ **路由监听初始化失败静默降级**：注入失败版 `NetworkChangeWatcher` 测试桩构造桌面连接管理器与状态，校验记脱敏 `WARN` 日志而其余探活与连接功能正常。
+- 预期结果：① 墙钟前进跳变、IPC 主动探测与路由变动脉冲三路各自独立验证均可在 `~2s` 内准确识别半开死连接，而墙钟回拨绝不引发下溢或误踢；② 高频重复调用与并发在途请求受 single-flight 严格钳制（5 次连调仅发 `1` 次 Ping）；健康节点 B 全程零中断复用，半开节点 A 超时断开并在恢复后自动重连；③ 路由监听失败降级输出脱敏警告而不阻塞启动与其余探活通路。

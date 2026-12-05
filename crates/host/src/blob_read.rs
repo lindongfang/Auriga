@@ -119,26 +119,32 @@ pub fn sniff_safe_content_type(file: &mut File) -> io::Result<&'static str> {
     file.seek(SeekFrom::Start(0))?;
     let mut head = [0_u8; 4096];
     let n = file.read(&mut head)?;
-    let sample = &head[..n];
+    Ok(sniff_safe_content_type_bytes(&head[..n]))
+}
+
+/// 基于内存字节样本魔数安全白名单判定响应 `Content-Type`（可供本地读取与远端 `auriga-blob` 代理共用）。
+#[must_use]
+pub fn sniff_safe_content_type_bytes(sample: &[u8]) -> &'static str {
+    let sample = &sample[..sample.len().min(4096)];
 
     if sample.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Ok("image/png");
+        return "image/png";
     }
     if sample.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Ok("image/jpeg");
+        return "image/jpeg";
     }
     if sample.starts_with(b"GIF87a") || sample.starts_with(b"GIF89a") {
-        return Ok("image/gif");
+        return "image/gif";
     }
     if sample.len() >= 12 && &sample[0..4] == b"RIFF" && &sample[8..12] == b"WEBP" {
-        return Ok("image/webp");
+        return "image/webp";
     }
 
     if is_valid_utf8_prefix(sample) {
-        return Ok("text/plain; charset=utf-8");
+        return "text/plain; charset=utf-8";
     }
 
-    Ok("application/octet-stream")
+    "application/octet-stream"
 }
 
 /// 判断字节样本是否为合法 UTF-8 文本前缀。

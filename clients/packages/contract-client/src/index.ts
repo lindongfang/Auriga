@@ -26,6 +26,7 @@ export * from "./generated/contract.js";
 export * from "./transport.js";
 export * from "./timeline.js";
 export * from "./recovery.js";
+export * from "./multinode.js";
 
 /** 已定义的可执行强类型指令名称联合。 */
 export type CommandAction = CommandPayload["action"];

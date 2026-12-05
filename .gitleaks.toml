@@ -233,3 +233,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']
 paths = ['''^crates/remote-gateway/src/server\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试占位串；DESK-011 IPv6 配对码解析单测使用的假 pairingToken 样本，2026-12-05 核对，来源 2738890b；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^tok_ipv6_secret_1234$''']
+paths = ['''^crates/host/tests/m4_desktop_multinode_and_remote_mode\.rs$''']

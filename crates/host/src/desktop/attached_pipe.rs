@@ -22,6 +22,7 @@ use auriga_transcript::{DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, validate_blob_id};
 use serde::Serialize;
 
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress};
+use crate::desktop::client_config::{DesktopStartupMode, RemoteNodeSnapshot};
 
 /// 桌面壳主窗口标签常量。
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -80,17 +81,35 @@ impl AttachedClientConfig {
     }
 }
 
-/// 桌面壳启动后回传给前端的状态摘要。
+/// 已附着本机宿主的摘要快照。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalBootstrapSummary {
+    /// 是否已完成 `LocalOwner` 附着握手。
+    pub connected: bool,
+    /// 附着节点权威标识。
+    pub node_id: String,
+    /// 宿主授予的权限范围（`local_owner`）。
+    pub granted_scope: String,
+    /// 宿主实际采用的共享通信协议主版本号。
+    pub protocol_version: u32,
+    /// 宿主产品语义版本号。
+    pub product_version: String,
+    /// 宿主接受的可选协议能力标识。
+    pub accepted_features: Vec<String>,
+}
+
+/// 桌面壳启动后回传给前端的状态摘要（向后兼容既有顶层字段，同时承载纯远程/多节点扩展信息）。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBootstrapState {
     /// 是否已完成 `LocalOwner` 附着握手。
     pub connected: bool,
-    /// 承载模式标识。
+    /// 承载模式标识（`attached_owner_pipe` | `remote_only` | `pending_mode_choice`）。
     pub backing: &'static str,
-    /// 附着节点权威标识。
+    /// 附着节点权威标识（无本机宿主时为空串）。
     pub node_id: String,
-    /// 宿主授予的权限范围（`local_owner`）。
+    /// 宿主授予的权限范围（`local_owner` | `unknown`）。
     pub granted_scope: String,
     /// 当前桌面宿主平台标识（`tauri-windows` | `tauri-macos` | `tauri-linux`）。
     pub platform: &'static str,
@@ -100,6 +119,26 @@ pub struct DesktopBootstrapState {
     pub product_version: String,
     /// 宿主接受的可选协议能力标识。
     pub accepted_features: Vec<String>,
+    /// 当前桌面启动模式状态（`pending_mode_choice` | `remote_only` | `local_host`）。
+    pub mode: DesktopStartupMode,
+    /// 已开启且连通的本机宿主摘要（纯远程或待选模式时为 `None`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_host: Option<LocalBootstrapSummary>,
+    /// 桌面独立设备身份标识（`PendingModeChoice` 阶段延迟初始化，为 `None`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_device_id: Option<String>,
+    /// 桌面独立设备 P-256 SPKI 公钥 Base64。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_device_public_key_b64: Option<String>,
+    /// 桌面设备私钥保护级别。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_key_protection_level: Option<String>,
+    /// 桌面设备密钥初始化失败时的脱敏提示（如 Linux 无可用密钥环）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_key_error: Option<String>,
+    /// 当前已保存的远程节点状态快照列表。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_nodes: Option<Vec<RemoteNodeSnapshot>>,
 }
 
 /// 桌面壳主窗口事件发射器抽象（用于解耦 `tauri::AppHandle::emit_to` 并支持双窗口隔离测试）。
@@ -344,21 +383,37 @@ impl AttachedOwnerClient {
     #[must_use]
     pub fn bootstrap_state(&self) -> DesktopBootstrapState {
         let connected = !self.disconnected.load(Ordering::Acquire);
+        let granted_scope = match self.granted_scope {
+            AccessScope::LocalOwner => "local_owner".to_owned(),
+            AccessScope::LocalAdmin => "local_admin".to_owned(),
+            AccessScope::RemoteClient => "remote_client".to_owned(),
+            AccessScope::RemoteNotifier => "remote_notifier".to_owned(),
+            AccessScope::Unknown => "unknown".to_owned(),
+        };
+        let local_host = connected.then(|| LocalBootstrapSummary {
+            connected: true,
+            node_id: self.node_id.clone(),
+            granted_scope: granted_scope.clone(),
+            protocol_version: self.protocol_version,
+            product_version: self.product_version.clone(),
+            accepted_features: self.accepted_features.clone(),
+        });
         DesktopBootstrapState {
             connected,
             backing: "attached_owner_pipe",
             node_id: self.node_id.clone(),
-            granted_scope: match self.granted_scope {
-                AccessScope::LocalOwner => "local_owner".to_owned(),
-                AccessScope::LocalAdmin => "local_admin".to_owned(),
-                AccessScope::RemoteClient => "remote_client".to_owned(),
-                AccessScope::RemoteNotifier => "remote_notifier".to_owned(),
-                AccessScope::Unknown => "unknown".to_owned(),
-            },
+            granted_scope,
             platform: Self::current_platform_tag(),
             protocol_version: self.protocol_version,
             product_version: self.product_version.clone(),
             accepted_features: self.accepted_features.clone(),
+            mode: DesktopStartupMode::LocalHost,
+            local_host,
+            desktop_device_id: None,
+            desktop_device_public_key_b64: None,
+            desktop_key_protection_level: None,
+            desktop_key_error: None,
+            remote_nodes: None,
         }
     }
 
@@ -684,6 +739,213 @@ impl DesktopClientSlot {
     /// 断开当前在槽客户端（仅关闭桌面端通道，绝不向宿主发送 `HostShutdown`）。
     pub fn close_current(&self) {
         self.current().close_client();
+    }
+}
+
+/// 支持纯远程与延迟按需开启本机宿主的桌面本地客户端容器。
+///
+/// 在 `PendingModeChoice` 或 `RemoteOnly` 阶段不持有本机槽位且绝不触碰 `blobs_dir`/`host.lock`；
+/// 预先注册的主窗口 `ServerFrameCallback` 会在运行期首次激活本机宿主时零丢帧遗传挂载。
+pub struct OptionalLocalClientSlot {
+    attach_cfg: AttachedClientConfig,
+    on_disconnect: Option<DisconnectCallback>,
+    slot: RwLock<Option<Arc<DesktopClientSlot>>>,
+    frame_callback: Mutex<Option<ServerFrameCallback>>,
+    activate_lock: Mutex<()>,
+}
+
+impl OptionalLocalClientSlot {
+    /// 构建初始未附着本机的延迟激活容器（适用于 `PendingModeChoice` 与 `RemoteOnly`）。
+    #[must_use]
+    pub fn empty(
+        attach_cfg: AttachedClientConfig,
+        on_disconnect: Option<DisconnectCallback>,
+    ) -> Self {
+        Self {
+            attach_cfg,
+            on_disconnect,
+            slot: RwLock::new(None),
+            frame_callback: Mutex::new(None),
+            activate_lock: Mutex::new(()),
+        }
+    }
+
+    /// 基于已有 `DesktopClientSlot` 构建已激活容器（适用于默认 `LocalHost` 冷启动）。
+    #[must_use]
+    pub fn with_slot(
+        attach_cfg: AttachedClientConfig,
+        slot: Arc<DesktopClientSlot>,
+        on_disconnect: Option<DisconnectCallback>,
+    ) -> Self {
+        Self {
+            attach_cfg,
+            on_disconnect,
+            slot: RwLock::new(Some(slot)),
+            frame_callback: Mutex::new(None),
+            activate_lock: Mutex::new(()),
+        }
+    }
+
+    /// 构造非本机模式下的基础 `DesktopBootstrapState`。
+    #[must_use]
+    pub fn non_local_bootstrap_state(mode: DesktopStartupMode) -> DesktopBootstrapState {
+        let backing = match mode {
+            DesktopStartupMode::PendingModeChoice => "pending_mode_choice",
+            DesktopStartupMode::RemoteOnly | DesktopStartupMode::LocalHost => "remote_only",
+        };
+        DesktopBootstrapState {
+            connected: false,
+            backing,
+            node_id: String::new(),
+            granted_scope: "unknown".to_owned(),
+            platform: AttachedOwnerClient::current_platform_tag(),
+            protocol_version: auriga_contract::PROTOCOL_VERSION,
+            product_version: auriga_contract::product_version().to_owned(),
+            accepted_features: Vec::new(),
+            mode,
+            local_host: None,
+            desktop_device_id: None,
+            desktop_device_public_key_b64: None,
+            desktop_key_protection_level: None,
+            desktop_key_error: None,
+            remote_nodes: None,
+        }
+    }
+
+    /// 返回当前已激活的本机客户端槽位（未启用本机时为 `None`）。
+    #[must_use]
+    pub fn current_slot(&self) -> Option<Arc<DesktopClientSlot>> {
+        self.slot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 返回当前已激活的本机附着客户端句柄（未启用本机时为 `None`）。
+    #[must_use]
+    pub fn current_client(&self) -> Option<Arc<AttachedOwnerClient>> {
+        self.current_slot().map(|s| s.current())
+    }
+
+    /// 返回当前已激活的本机权威 `nodeId`（未启用本机时为 `None`）。
+    #[must_use]
+    pub fn current_local_node_id(&self) -> Option<String> {
+        self.current_client().map(|c| c.node_id.clone())
+    }
+
+    /// 返回当前可用于 `auriga-blob` 本地读取的 `blobs_dir`（仅当已启用本机时返回 `Some`）。
+    #[must_use]
+    pub fn current_blobs_dir(&self) -> Option<PathBuf> {
+        self.current_slot()
+            .map(|_| self.attach_cfg.paths.blobs_dir.clone())
+    }
+
+    /// 幂等记录主窗口下行帧转发回调；若本机槽位已存在则立刻绑定排空，否则在运行期激活时遗传绑定。
+    pub fn attach_frame_callback_once(&self, cb: ServerFrameCallback) {
+        {
+            let mut guard = self
+                .frame_callback
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.is_none() {
+                *guard = Some(Arc::clone(&cb));
+            }
+        }
+        if let Some(slot) = self.current_slot() {
+            slot.attach_frame_callback_once(cb);
+        }
+    }
+
+    /// 读取当前本机引导状态（未启用本机时返回对应模式空态，绝不触发本机拉起）。
+    #[must_use]
+    pub fn bootstrap_state(&self, mode: DesktopStartupMode) -> DesktopBootstrapState {
+        if let Some(slot) = self.current_slot() {
+            let mut state = slot.current().bootstrap_state();
+            state.mode = DesktopStartupMode::LocalHost;
+            return state;
+        }
+        Self::non_local_bootstrap_state(mode)
+    }
+
+    /// 运行期按需启用并附着本机宿主（幂等防重；入槽前先绑定持久化回调防止丢帧）。
+    ///
+    /// # Errors
+    ///
+    /// 存储目录准备失败、拉起守护失败或握手未授予 `LocalOwner` 时返回错误。
+    pub fn activate_local_host(&self) -> Result<(DesktopBootstrapState, String), String> {
+        let _guard = self
+            .activate_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        if let Some(existing) = self.current_slot() {
+            let client = existing.current();
+            if !client.is_disconnected() {
+                let mut state = client.bootstrap_state();
+                state.mode = DesktopStartupMode::LocalHost;
+                return Ok((state, client.node_id.clone()));
+            }
+            let state = existing.reconnect()?;
+            let local_id = existing.current().node_id.clone();
+            return Ok((state, local_id));
+        }
+
+        self.attach_cfg
+            .paths
+            .prepare_storage_dirs()
+            .map_err(|err| format!("初始化本机存储目录失败：{err}"))?;
+
+        let client = Arc::new(AttachedOwnerClient::connect_or_spawn(
+            &self.attach_cfg,
+            self.on_disconnect.clone(),
+        )?);
+        let local_node_id = client.node_id.clone();
+
+        let new_slot = Arc::new(DesktopClientSlot::new(
+            self.attach_cfg.clone(),
+            client,
+            self.on_disconnect.clone(),
+        ));
+        let saved_cb = self
+            .frame_callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = saved_cb {
+            new_slot.attach_frame_callback_once(cb);
+        }
+
+        let mut state = new_slot.current().bootstrap_state();
+        state.mode = DesktopStartupMode::LocalHost;
+
+        let mut slot_guard = self
+            .slot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot_guard = Some(new_slot);
+        Ok((state, local_node_id))
+    }
+
+    /// 触发已激活本机槽位的受控重连；若尚未启用则直接执行激活。
+    ///
+    /// # Errors
+    ///
+    /// 重连或激活失败时返回错误描述。
+    pub fn reconnect(&self) -> Result<(DesktopBootstrapState, String), String> {
+        if let Some(slot) = self.current_slot() {
+            let mut state = slot.reconnect()?;
+            state.mode = DesktopStartupMode::LocalHost;
+            let local_id = slot.current().node_id.clone();
+            return Ok((state, local_id));
+        }
+        self.activate_local_host()
+    }
+
+    /// 关闭当前在槽本机客户端连接（未启用时安全空转）。
+    pub fn close_current(&self) {
+        if let Some(slot) = self.current_slot() {
+            slot.close_current();
+        }
     }
 }
 

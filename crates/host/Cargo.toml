@@ -41,8 +41,28 @@ name = "m3_desktop_shell"
 path = "tests/m3_desktop_shell.rs"
 required-features = ["desktop-shell"]
 
+[[test]]
+name = "m4_desktop_multinode_and_remote_mode"
+path = "tests/m4_desktop_multinode_and_remote_mode.rs"
+required-features = ["desktop-shell"]
+
 [features]
-desktop-shell = ["dep:tauri", "dep:tauri-build"]
+desktop-shell = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:bytes",
+    "dep:futures-util",
+    "dep:http",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:ring",
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:tokio-rustls",
+    "dep:tokio-tungstenite",
+    "dep:tungstenite",
+]
 
 [dependencies]
 auriga-contract.workspace = true
@@ -52,16 +72,28 @@ auriga-transcript.workspace = true
 auriga-control-plane.workspace = true
 auriga-remote-gateway.workspace = true
 base64.workspace = true
+bytes = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, features = ["client", "http1"], optional = true }
+hyper-util = { workspace = true, optional = true }
 p256.workspace = true
+ring = { workspace = true, optional = true }
 rusqlite.workspace = true
+rustls = { workspace = true, optional = true }
+rustls-pki-types = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol", "x11"], optional = true }
 tokio.workspace = true
+tokio-rustls = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+tungstenite = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [build-dependencies]
