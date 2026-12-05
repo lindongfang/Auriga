@@ -16,6 +16,8 @@
   --prim-blue-700: #2c47b8;
   --prim-green-600: #128a4e;
   --prim-green-50: #edf8f1;
+  --prim-amber-700: #9a5b00;
+  --prim-amber-50: #fff8eb;
   --prim-red-600: #b42332;
   --prim-red-50: #fff0f1;
 
@@ -35,6 +37,8 @@
   --accent-primary-hover: var(--prim-blue-700);
   --status-ok: var(--prim-green-600);
   --status-ok-bg: var(--prim-green-50);
+  --status-warn: var(--prim-amber-700);
+  --status-warn-bg: var(--prim-amber-50);
   --status-danger: var(--prim-red-600);
   --status-danger-bg: var(--prim-red-50);
   --bg-overlay: rgba(15, 23, 42, 0.48);
@@ -66,6 +70,8 @@
   --accent-primary-hover: #a5b4fc;
   --status-ok: #4ade80;
   --status-ok-bg: #14291e;
+  --status-warn: #fbbf24;
+  --status-warn-bg: #2b2110;
   --status-danger: #fda4af;
   --status-danger-bg: #321c23;
   --bg-overlay: rgba(2, 6, 23, 0.68);
@@ -1378,4 +1384,189 @@ textarea {
   .ops-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* WP4 多节点存储账单、纯提示软水位与一键瘦身防溢出样式 */
+.ops-card-wide {
+  grid-column: 1 / -1;
+}
+
+.storage-view-panel {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 14px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.storage-panel-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.storage-panel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-panel);
+  min-width: 0;
+}
+
+.storage-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.storage-header-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.storage-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.storage-soft-warning-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--status-warn);
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.storage-soft-warning-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.storage-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.storage-stat-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  min-width: 0;
+}
+
+.storage-stat-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.storage-stat-value {
+  font-size: 14px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.storage-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.storage-section-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  min-width: 0;
+}
+
+.storage-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.storage-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-native-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.storage-native-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.storage-compact-result {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--status-ok);
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-storage-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--status-warn);
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  cursor: pointer;
+  white-space: nowrap;
 }

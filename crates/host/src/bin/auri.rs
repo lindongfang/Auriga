@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use auriga_contract::{
     CommandPayload, CommandResponse, EmptyCommandParams, HarnessCircuitStateWire,
     HarnessDoctorEntry, HostBackupCreateParams, KeyProtectionLevel, RemotePeerRole,
+    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult,
 };
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
@@ -28,8 +29,11 @@ use auriga_host::{
         build_keyvault_policy, is_keyring_available, map_key_protection_level,
         resolve_allow_linux_keyfile_fallback,
     },
-    logging::{RotatingLogConfig, init_host_logging},
+    logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text},
     remote_cli::{self, format_tls_mode},
+    storage_ops::{
+        collect_storage_stats_readonly, compact_offline_locked, load_storage_ops_config,
+    },
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
@@ -53,6 +57,8 @@ struct CliOptions {
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     ttl: Option<u32>,
+    archived_days: Option<u32>,
+    subagent_days: Option<u32>,
     advertise_url: Option<String>,
     foreground: bool,
     json: bool,
@@ -70,6 +76,8 @@ enum CliAction {
     Status(CliOptions),
     Stop(CliOptions),
     Doctor(CliOptions),
+    StorageStats(CliOptions),
+    StorageCompact(CliOptions),
     BackupCreate(CliOptions),
     BackupVerify(CliOptions),
     BackupRestore(CliOptions),
@@ -112,7 +120,8 @@ where
             "--probe-acp" => opts.probe_acp = true,
             "--data-dir" | "--log-dir" | "--output" | "--input" | "--device-id" | "--role"
             | "--pubkey" | "--pubkey-b64" | "--request-id" | "--listen" | "--tls-cert"
-            | "--tls-key" | "--ttl" | "--advertise-url" | "--harness" => {
+            | "--tls-key" | "--ttl" | "--archived-days" | "--subagent-days" | "--advertise-url"
+            | "--harness" => {
                 i += 1;
                 if let Err(msg) = parse_value_option(arg, raw.get(i), &mut opts) {
                     return CliAction::InvalidUsage(msg);
@@ -156,6 +165,18 @@ fn parse_value_option(
                 return Err(format!("--ttl '{val}' 不是有效的非负整数秒数"));
             };
             opts.ttl = Some(parsed);
+        }
+        "--archived-days" => {
+            let Ok(parsed) = val.parse::<u32>() else {
+                return Err(format!("--archived-days '{val}' 不是有效的非负整数天数"));
+            };
+            opts.archived_days = Some(parsed);
+        }
+        "--subagent-days" => {
+            let Ok(parsed) = val.parse::<u32>() else {
+                return Err(format!("--subagent-days '{val}' 不是有效的非负整数天数"));
+            };
+            opts.subagent_days = Some(parsed);
         }
         "--advertise-url" => opts.advertise_url = Some(val.clone()),
         "--harness" => opts.harness_bins.push(val.clone()),
@@ -215,7 +236,17 @@ fn dispatch_positionals(positionals: &[String], opts: CliOptions) -> CliAction {
         },
         "device" => dispatch_device_subcommand(positionals.get(1).map(String::as_str), opts),
         "remote" => dispatch_remote_subcommand(positionals.get(1).map(String::as_str), opts),
+        "storage" => dispatch_storage_subcommand(positionals.get(1).map(String::as_str), opts),
         other => CliAction::UnknownCommand(other.to_owned()),
+    }
+}
+
+fn dispatch_storage_subcommand(sub: Option<&str>, opts: CliOptions) -> CliAction {
+    match sub {
+        Some("stats") => CliAction::StorageStats(opts),
+        Some("compact") => CliAction::StorageCompact(opts),
+        Some(other) => CliAction::InvalidUsage(format!("未知 storage 子命令 '{other}'")),
+        None => CliAction::InvalidUsage("storage 缺少子命令（支持: stats | compact）".to_owned()),
     }
 }
 
@@ -542,27 +573,30 @@ struct DoctorReportJson {
     trust_tampered_count: u32,
     harness_probes: BTreeMap<String, HarnessProbeJson>,
     harnesses: Vec<HarnessDoctorEntry>,
+    storage: StorageStatsResult,
 }
 
-type DoctorKeyStatus = (
-    bool,
-    bool,
-    KeyProtectionLevel,
-    bool,
-    Option<String>,
-    u32,
-    Option<Vec<HarnessDoctorEntry>>,
-);
+struct DoctorStatusProbe {
+    lock_active: bool,
+    keyring_available: bool,
+    key_protection: KeyProtectionLevel,
+    key_degraded: bool,
+    identity_fingerprint: Option<String>,
+    trust_tampered_count: u32,
+    online_harnesses: Option<Vec<HarnessDoctorEntry>>,
+    storage: StorageStatsResult,
+}
 
-fn probe_doctor_key_status(
+fn probe_doctor_status(
     paths: &HostPaths,
     cli_allow_linux_keyfile_fallback: bool,
-) -> DoctorKeyStatus {
-    let online_doctor = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
-        .ok()
+) -> DoctorStatusProbe {
+    let endpoint_opt = LocalOwnerEndpoint::for_data_dir(&paths.data_dir).ok();
+    let online_doctor = endpoint_opt
+        .as_ref()
         .and_then(|ep| {
             execute_local_admin_rpc(
-                &ep,
+                ep,
                 CommandPayload::HostDoctor(EmptyCommandParams {}),
                 Duration::from_secs(3),
             )
@@ -575,16 +609,35 @@ fn probe_doctor_key_status(
     let lock_active = online_doctor.is_some();
 
     if let Some(online) = online_doctor {
-        return (
+        let storage = endpoint_opt
+            .as_ref()
+            .and_then(|ep| {
+                execute_local_admin_rpc(
+                    ep,
+                    CommandPayload::StorageStats(EmptyCommandParams {}),
+                    Duration::from_secs(5),
+                )
+                .ok()
+            })
+            .and_then(|resp| match resp {
+                CommandResponse::StorageStats(stats) => Some(stats),
+                _ => None,
+            })
+            .unwrap_or_default();
+        return DoctorStatusProbe {
             lock_active,
-            online.keyring_available,
-            online.key_protection,
-            online.key_degraded,
-            online.identity_fingerprint,
-            online.trust_tampered_count,
-            Some(online.harnesses),
-        );
+            keyring_available: online.keyring_available,
+            key_protection: online.key_protection,
+            key_degraded: online.key_degraded,
+            identity_fingerprint: online.identity_fingerprint,
+            trust_tampered_count: online.trust_tampered_count,
+            online_harnesses: Some(online.harnesses),
+            storage,
+        };
     }
+
+    let storage_policy = load_storage_ops_config(&paths.data_dir);
+    let storage = collect_storage_stats_readonly(paths, &storage_policy).unwrap_or_default();
 
     let allow_fallback =
         resolve_allow_linux_keyfile_fallback(&paths.data_dir, cli_allow_linux_keyfile_fallback);
@@ -594,25 +647,27 @@ fn probe_doctor_key_status(
             let level = map_key_protection_level(key.metadata().protection_level);
             let tampered = device_cli::inspect_offline_trust_tampered_count(&paths.data_dir, &key)
                 .unwrap_or(0);
-            (
+            DoctorStatusProbe {
                 lock_active,
-                is_keyring_available(level),
-                level,
-                matches!(level, KeyProtectionLevel::DegradedKeyFile),
-                Some(key.metadata().fingerprint_sha256.clone()),
-                tampered,
-                None,
-            )
+                keyring_available: is_keyring_available(level),
+                key_protection: level,
+                key_degraded: matches!(level, KeyProtectionLevel::DegradedKeyFile),
+                identity_fingerprint: Some(key.metadata().fingerprint_sha256.clone()),
+                trust_tampered_count: tampered,
+                online_harnesses: None,
+                storage,
+            }
         }
-        _ => (
+        _ => DoctorStatusProbe {
             lock_active,
-            false,
-            KeyProtectionLevel::Unknown,
-            false,
-            None,
-            0,
-            None,
-        ),
+            keyring_available: false,
+            key_protection: KeyProtectionLevel::Unknown,
+            key_degraded: false,
+            identity_fingerprint: None,
+            trust_tampered_count: 0,
+            online_harnesses: None,
+            storage,
+        },
     }
 }
 
@@ -681,7 +736,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
     };
     let endpoint_str = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
         .map_or_else(|_| String::new(), |ep| ep.as_display_path());
-    let (
+    let DoctorStatusProbe {
         lock_active,
         keyring_available,
         key_protection,
@@ -689,7 +744,8 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         identity_fingerprint,
         trust_tampered_count,
         online_harnesses,
-    ) = probe_doctor_key_status(&paths, opts.allow_linux_keyfile_fallback);
+        storage,
+    } = probe_doctor_status(&paths, opts.allow_linux_keyfile_fallback);
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
     let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
@@ -728,6 +784,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         trust_tampered_count,
         harness_probes,
         harnesses,
+        storage,
     };
 
     if opts.json {
@@ -736,7 +793,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         }
     } else {
         println!(
-            "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} endpoint={} pathEntries={}",
+            "os={} arch={} dataDirOk={} lockActive={} keyringAvailable={} keyProtection={:?} keyDegraded={} tamperedCount={} endpoint={} pathEntries={} storageManagedBytes={} diskAvailableBytes={} softWarnings={}",
             report.os,
             report.arch,
             report.data_dir_ok,
@@ -746,7 +803,13 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
             report.key_degraded,
             report.trust_tampered_count,
             report.local_endpoint,
-            report.path_entries_count
+            report.path_entries_count,
+            report.storage.auriga_managed_total_bytes,
+            report
+                .storage
+                .disk_available_bytes
+                .map_or_else(|| "none".to_owned(), |v| v.to_string()),
+            report.storage.soft_warnings.len()
         );
         for item in &report.harnesses {
             println!(
@@ -762,8 +825,151 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
                 item.deployment_advisory
             );
         }
+        for w in &report.storage.soft_warnings {
+            println!("softWarning[{:?}]: {}", w.kind, w.message);
+        }
     }
     ExitCode::SUCCESS
+}
+
+fn print_storage_stats_text(res: &StorageStatsResult) {
+    println!(
+        "managedTotalBytes={} controlDbBytes={} transcriptDbBytes={} transcriptWalBytes={} transcriptUsedBytes={} transcriptFreelistBytes={} transcriptFreelistPages={} subagentEventsBytes={} subagentShareBps={} blobsTotalBytes={} diskAvailableBytes={} eligibleArchived={} eligibleSubagents={} alreadyCompacted={} autoCompactEnabled={}",
+        res.auriga_managed_total_bytes,
+        res.control_db_bytes,
+        res.transcript_db_bytes,
+        res.transcript_wal_bytes,
+        res.transcript_used_bytes,
+        res.transcript_freelist_bytes,
+        res.transcript_freelist_pages,
+        res.subagent_events_bytes,
+        res.subagent_share_bps,
+        res.blobs_total_bytes,
+        res.disk_available_bytes
+            .map_or_else(|| "none".to_owned(), |v| v.to_string()),
+        res.eligible_archived_sessions,
+        res.eligible_settled_subagents,
+        res.already_compacted_items,
+        res.auto_compact_enabled
+    );
+    for native in &res.native_harness_dirs {
+        println!(
+            "nativeHarness[{}] path={} bytes={} files={} truncated={}",
+            native.harness_id,
+            native.display_path.as_deref().unwrap_or("-"),
+            native.byte_len,
+            native.file_count,
+            native.truncated
+        );
+    }
+    for w in &res.soft_warnings {
+        println!("softWarning[{:?}]: {}", w.kind, w.message);
+    }
+}
+
+fn run_storage_stats(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let Ok(endpoint) = LocalOwnerEndpoint::for_data_dir(&paths.data_dir) else {
+        eprintln!("{CLI_NAME}: 无法计算本机通道端点");
+        return ExitCode::from(1);
+    };
+
+    let result = match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::StorageStats(EmptyCommandParams {}),
+        Duration::from_secs(10),
+    ) {
+        Ok(CommandResponse::StorageStats(res)) => Ok(res),
+        Ok(other) => Err(format!("收到非预期存储账单响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => Err(redact_sensitive_text(&msg)),
+        Err(LocalAdminRpcError::Connect(_)) => {
+            let policy = load_storage_ops_config(&paths.data_dir);
+            collect_storage_stats_readonly(&paths, &policy)
+        }
+    };
+
+    match result {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                print_storage_stats_text(&res);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn print_storage_compact_text(res: &StorageCompactColdResult) {
+    println!(
+        "compactedItems={} compactedSessions={} compactedSubagents={} freedLogicalBytes={} freedBlobBytes={} freedBlobFiles={} skippedActiveSessions={} vacuumReclaimedPages={}",
+        res.compacted_items,
+        res.compacted_sessions,
+        res.compacted_subagents,
+        res.freed_logical_bytes,
+        res.freed_blob_bytes,
+        res.freed_blob_files,
+        res.skipped_active_sessions,
+        res.vacuum_reclaimed_pages
+    );
+}
+
+fn run_storage_compact(opts: &CliOptions) -> ExitCode {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+    let Ok(endpoint) = LocalOwnerEndpoint::for_data_dir(&paths.data_dir) else {
+        eprintln!("{CLI_NAME}: 无法计算本机通道端点");
+        return ExitCode::from(1);
+    };
+    let params = StorageCompactColdParams {
+        archived_min_age_days: opts.archived_days,
+        subagent_min_age_days: opts.subagent_days,
+    };
+
+    let result = match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::StorageCompactCold(params),
+        Duration::from_secs(30),
+    ) {
+        Ok(CommandResponse::StorageCompactCold(res)) => Ok(res),
+        Ok(other) => Err(format!("收到非预期冷态瘦身响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => Err(redact_sensitive_text(&msg)),
+        Err(LocalAdminRpcError::Connect(_)) => compact_offline_locked(&paths, params),
+    };
+
+    match result {
+        Ok(res) => {
+            if opts.json {
+                if let Ok(text) = serde_json::to_string_pretty(&res) {
+                    println!("{text}");
+                }
+            } else {
+                print_storage_compact_text(&res);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_backup_create(opts: &CliOptions) -> ExitCode {
@@ -1299,7 +1505,8 @@ fn help_text() -> String {
            daemon    无头守护生命周期管理：start [--foreground] [--allow-linux-keyfile-fallback] | status | stop（默认配置 {DEFAULT_CONFIG_FILE}）\n  \
            status    通过本机 Owner 通道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
            stop      请求运行中宿主按确定性五步顺序收敛子进程组与双轨存储后退出\n  \
-           doctor    离线/在线本机环境、密钥保管与 Harness 可执行探测摘要（支持 --json）\n  \
+           doctor    离线/在线本机环境、密钥保管、只读存储账单与 Harness 可执行探测摘要（支持 --json）\n  \
+           storage   存储拆解账单与无损 L1 冷态瘦身：stats | compact [--archived-days <N>] [--subagent-days <N>]\n  \
            backup    control.db 一致性备份与恢复校验：create --output <P> | verify --input <P> | restore --input <P>\n  \
            device    本机配对设备治理：list | pending | approve (--request-id <ID> | --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>) | revoke --device-id <ID>\n  \
            remote    远程 Direct TLS 1.3 网关管理：status | enable [--listen <HOST:PORT>] [--tls-cert <P> --tls-key <P>] | disable | pairing-code [--ttl <SEC>] [--advertise-url <URL>]\n\n\
@@ -1316,7 +1523,9 @@ fn help_text() -> String {
            --tls-cert <PATH>               配合 remote enable 指定自定义 PEM 证书链路径（须与 --tls-key 成对）\n  \
            --tls-key <PATH>                配合 remote enable 指定自定义 PEM 私钥路径（须与 --tls-cert 成对）\n  \
            --ttl <SEC>                     配合 remote pairing-code 指定短期配对窗口有效秒数\n  \
-           --advertise-url <URL>           配合 remote pairing-code 指定对外通告的 HTTPS 地址\n  \
+           --archived-days <N>             配合 storage compact 指定已归档会话最小留存天数（默认 0）\n  \
+           --subagent-days <N>             配合 storage compact 指定已完结子代理最小留存天数（默认 0）\n  \
+           --advertise-url <URL>           配合 remote pairing-code 指定对外通告的 HTTPS 地址\n  \\
            --harness <BIN>                 配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
            --probe-acp                     配合 doctor 执行有界单次 ACP initialize 握手探针（熔断开启态跳过）\n  \
            --foreground                    配合 daemon start 在前台阻塞运行\n  \
@@ -1346,6 +1555,8 @@ fn main() -> ExitCode {
         CliAction::Status(ref opts) => run_status(opts),
         CliAction::Stop(ref opts) => run_stop(opts),
         CliAction::Doctor(ref opts) => run_doctor(opts),
+        CliAction::StorageStats(ref opts) => run_storage_stats(opts),
+        CliAction::StorageCompact(ref opts) => run_storage_compact(opts),
         CliAction::BackupCreate(ref opts) => run_backup_create(opts),
         CliAction::BackupVerify(ref opts) => run_backup_verify(opts),
         CliAction::BackupRestore(ref opts) => run_backup_restore(opts),
@@ -1560,5 +1771,45 @@ mod tests {
         assert!(help.contains("pairing-code"));
         assert!(help.contains("--request-id"));
         assert!(help.contains("pending"));
+        assert!(help.contains("storage"));
+        assert!(help.contains("--archived-days"));
+        assert!(help.contains("--subagent-days"));
+    }
+
+    #[test]
+    fn parses_storage_subcommands_with_strict_guards() {
+        assert!(matches!(
+            parse_args(["storage", "stats", "--json"]),
+            CliAction::StorageStats(o) if o.json
+        ));
+        assert!(matches!(
+            parse_args([
+                "storage",
+                "compact",
+                "--archived-days",
+                "10",
+                "--subagent-days",
+                "3",
+                "--json"
+            ]),
+            CliAction::StorageCompact(o)
+                if o.archived_days == Some(10) && o.subagent_days == Some(3) && o.json
+        ));
+        assert!(matches!(
+            parse_args(["storage"]),
+            CliAction::InvalidUsage(_)
+        ));
+        assert!(matches!(
+            parse_args(["storage", "purge"]),
+            CliAction::InvalidUsage(_)
+        ));
+        assert!(matches!(
+            parse_args(["storage", "compact", "--archived-days", "abc"]),
+            CliAction::InvalidUsage(_)
+        ));
+        assert_eq!(
+            parse_args(["storage", "compact", "--yes"]),
+            CliAction::UnknownFlag("--yes".to_owned())
+        );
     }
 }

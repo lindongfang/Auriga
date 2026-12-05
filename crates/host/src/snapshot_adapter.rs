@@ -221,6 +221,9 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
                     subagent_session_id: item.subagent_session_id,
                     delegation: item.delegation,
                     approval_card: item.approval_card,
+                    compacted_at_ms: item.compacted_at_ms,
+                    payload_raw_bytes: (item.payload_raw_bytes > 0)
+                        .then_some(item.payload_raw_bytes),
                 })
             })
             .collect::<Result<Vec<_>, ContractErrorCategory>>()?;

@@ -110,7 +110,11 @@ impl Fixture {
         }
         config.harness_request_timeout = request_timeout;
         config.harness_turn_idle_timeout = turn_idle_timeout;
-        config.harness_suspend_timeout_during_approval = suspend_timeout_during_approval;
+        config.harness_approval_timeout = if suspend_timeout_during_approval {
+            None
+        } else {
+            Some(turn_idle_timeout)
+        };
         let host = HeadlessHost::start(config).expect("start host");
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
         let CommandResponse::SessionCreate(created) = client
@@ -1478,17 +1482,34 @@ async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
     let tmp = TempTestDir::new("acp025-4a");
     let workspace = tmp.sub("ws space 中文");
     let blobs_dir = tmp.sub("blobs space 中文");
+    let db_path = tmp.sub("transcript.db");
     std::fs::create_dir_all(&workspace).expect("mkdir ws");
     std::fs::create_dir_all(&blobs_dir).expect("mkdir blobs");
 
     let env = BTreeMap::from([("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned())]);
     let reg = mock_harness_registry(env);
-    let launch_spec = HarnessLaunchSpec {
+    let launch_spec_no_root = HarnessLaunchSpec {
         harness_id: "mock".to_owned(),
         workspace_path: workspace.to_string_lossy().into_owned(),
+        root_session_id: None,
     };
 
-    // 1) 未注入 blobs_dir（None）时，非空 attachment_blob_ids 返回 InternalUnavailable 且保持健康连接。
+    verify_acp025_4a_unconfigured_store_rejects(&reg, &blobs_dir, &launch_spec_no_root).await;
+    verify_acp025_4a_store_guard_and_overbudget(
+        &reg,
+        &workspace,
+        &blobs_dir,
+        &db_path,
+        launch_spec_no_root,
+    )
+    .await;
+}
+
+async fn verify_acp025_4a_unconfigured_store_rejects(
+    reg: &auriga_host::harness_adapter::HarnessRegistryConfig,
+    blobs_dir: &std::path::Path,
+    launch_spec_no_root: &HarnessLaunchSpec,
+) {
     let adapter_no_blobs = HostHarnessAdapter::with_env_and_timeout(
         ManagedProcessRegistry::new(),
         reg.clone(),
@@ -1496,7 +1517,7 @@ async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
         Duration::from_secs(4),
     );
     let mut opened_none = adapter_no_blobs
-        .start_session(launch_spec.clone())
+        .start_session(launch_spec_no_root.clone())
         .await
         .expect("start without blobs_dir");
     assert_eq!(
@@ -1525,26 +1546,104 @@ async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
     assert!(saw_end);
     opened_none.handle.shutdown().await.expect("shutdown none");
 
-    // 2) 注入 blobs_dir 后直调绕过控制面，拦截 ../、tz-*、缺失 blob_id 以及纯降级超 3.75 MiB 预算，
-    //    每次拒绝后同一健康连接仍可继续完成正常回合。
-    let small_blob_id = "ab1234567890ok01";
-    let small_path = auriga_transcript::blob_file_path(&blobs_dir, small_blob_id).expect("path");
-    std::fs::create_dir_all(small_path.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&small_path, b"tiny-binary-\x00\xff").expect("write small blob");
-
-    let adapter = HostHarnessAdapter::with_env_and_timeout(
+    let adapter_no_store = HostHarnessAdapter::with_env_and_timeout(
         ManagedProcessRegistry::new(),
-        reg,
+        reg.clone(),
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
         Duration::from_secs(4),
     )
-    .with_blobs_dir(blobs_dir);
-    let mut opened = adapter
-        .start_session(launch_spec)
+    .with_blobs_dir(blobs_dir.to_path_buf());
+    let opened_no_store = adapter_no_store
+        .start_session(launch_spec_no_root.clone())
         .await
-        .expect("start with blobs_dir");
+        .expect("start without transcript_store");
+    assert_eq!(
+        opened_no_store
+            .handle
+            .prompt("reject-no-store", &["ab1234567890cdef".to_owned()])
+            .await
+            .err(),
+        Some(ContractErrorCategory::InternalUnavailable)
+    );
+    opened_no_store
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown no_store");
+}
 
-    for bad_id in ["../escape", "tz-1234567890abcdef", "ab1234567890missing"] {
+async fn verify_acp025_4a_store_guard_and_overbudget(
+    reg: &auriga_host::harness_adapter::HarnessRegistryConfig,
+    workspace: &std::path::Path,
+    blobs_dir: &std::path::Path,
+    db_path: &std::path::Path,
+    launch_spec_no_root: HarnessLaunchSpec,
+) {
+    let store = std::sync::Arc::new(
+        auriga_transcript::TranscriptStore::open(
+            db_path,
+            blobs_dir,
+            auriga_transcript::TranscriptStoreConfig::default(),
+        )
+        .expect("open transcript store"),
+    );
+    let small_blob_id = "ab1234567890ok01";
+    store
+        .stage_ephemeral_blob(
+            small_blob_id,
+            "cli-4a",
+            "application/octet-stream",
+            b"tiny-binary-\x00\xff",
+            i64::MAX / 2,
+        )
+        .expect("stage small blob");
+    store
+        .claim_for_session(&[small_blob_id.to_owned()], "sess-4a", "cli-4a", 1000)
+        .expect("claim small blob for sess-4a");
+
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        reg.clone(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(4),
+    )
+    .with_blobs_dir(blobs_dir.to_path_buf())
+    .with_transcript_store(std::sync::Arc::clone(&store));
+
+    let opened_missing_root = adapter
+        .start_session(launch_spec_no_root)
+        .await
+        .expect("start missing root_session_id");
+    assert_eq!(
+        opened_missing_root
+            .handle
+            .prompt("reject-missing-root", &[small_blob_id.to_owned()])
+            .await
+            .err(),
+        Some(ContractErrorCategory::InvalidRequest)
+    );
+    opened_missing_root
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown missing root");
+
+    let launch_spec_with_root = HarnessLaunchSpec {
+        harness_id: "mock".to_owned(),
+        workspace_path: workspace.to_string_lossy().into_owned(),
+        root_session_id: Some("sess-4a".to_owned()),
+    };
+    let mut opened = adapter
+        .start_session(launch_spec_with_root)
+        .await
+        .expect("start with blobs_dir and transcript_store");
+
+    for bad_id in [
+        "../escape",
+        "tz-1234567890abcdef",
+        "cm-1234567890abcdef",
+        "ab1234567890missing",
+    ] {
         assert_eq!(
             opened
                 .handle
@@ -1556,7 +1655,6 @@ async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
         );
     }
 
-    // 即使全部附件降级为 resource_link，总出站帧超过 3.75 MiB 预算时也必须在写入下行前返回 InvalidRequest。
     let huge_text = "A".repeat(MAX_ACP_LINE_BYTES - 256 * 1024 - 128);
     assert_eq!(
         opened
@@ -1584,6 +1682,7 @@ async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
     }
     assert!(saw_end);
     opened.handle.shutdown().await.expect("shutdown 4a");
+    let _ = store.shutdown();
 }
 
 struct AttachmentHostHarness {
@@ -1907,41 +2006,96 @@ async fn verify_acp025_degrade_and_overbudget_cases(
     assert_eq!(p2[6]["type"], "resource_link");
     assert_eq!(p2[6]["mimeType"], "image/png");
 
+    verify_acp025_inline_budget_and_overframe(h_all, text_secret).await;
+}
+
+async fn verify_acp025_inline_budget_and_overframe(
+    h_all: &mut AttachmentHostHarness,
+    text_secret: &str,
+) {
     let mut big_txt = "T".repeat(1_310_000);
     big_txt.push_str(text_secret);
-    let mut over_ids = vec![
-        h_all
-            .stage_blob(
-                "image/png",
-                b"\x89PNG\r\n\x1a\n"
-                    .iter()
-                    .copied()
-                    .chain(std::iter::repeat_n(0x41, 1_950_000))
-                    .collect(),
-            )
-            .await,
-        h_all.stage_blob("text/plain", big_txt.into_bytes()).await,
-    ];
-    for _ in 0..160 {
+    let id_big_png_2 = h_all
+        .stage_blob(
+            "image/png",
+            b"\x89PNG\r\n\x1a\n"
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_n(0x41, 1_950_000))
+                .collect(),
+        )
+        .await;
+    let id_big_txt_2 = h_all.stage_blob("text/plain", big_txt.into_bytes()).await;
+    h_all
+        .send_prompt_with_blobs(
+            "total inline budget degrade",
+            vec![id_big_png_2.clone(), id_big_txt_2.clone()],
+        )
+        .await
+        .expect("send total inline budget degrade");
+    h_all.wait_turn_finished().await;
+    let cap_degrade = h_all.read_captured_prompts();
+    assert_eq!(cap_degrade.len(), 3);
+    let p3 = cap_degrade[2].1["params"]["prompt"]
+        .as_array()
+        .expect("prompt 3");
+    assert_eq!(p3[1]["type"], "image");
+    assert_eq!(p3[2]["type"], "resource_link");
+    assert_eq!(p3[2]["name"], id_big_txt_2);
+
+    // 即使全部附件均已降级为 resource_link，总帧仍超 3.75 MiB 上限时必须在写入下行前返回 InvalidRequest。
+    // 因上行控制面受 MAX_CONTROL_FRAME_BYTES (256 KiB) 限制，此处通过宿主 Adapter 句柄直接注入超长文本演练下行 3.75 MiB 守卫。
+    let mut over_ids = Vec::new();
+    for _ in 0..4 {
         over_ids.push(
             h_all
                 .stage_blob("application/octet-stream", vec![0x00, 0x01])
                 .await,
         );
     }
+    let store = h_all.host.transcript_store().expect("transcript store");
+    store
+        .claim_for_session(
+            &over_ids,
+            &h_all.session_id,
+            h_all.owner_grant.client_id(),
+            2000,
+        )
+        .expect("claim over_ids for session");
+    let huge_prompt_text = "B".repeat(MAX_ACP_LINE_BYTES - 256 * 1024 - 160);
+    let direct_over = h_all
+        .host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "mock".to_owned(),
+            workspace_path: h_all
+                .tmp
+                .sub("ws space 中文")
+                .to_string_lossy()
+                .into_owned(),
+            root_session_id: Some(h_all.session_id.clone()),
+        })
+        .await
+        .expect("open direct session for 3.75 MiB check");
     assert_eq!(
-        h_all
-            .send_prompt_with_blobs("budget overflow", over_ids)
+        direct_over
+            .handle
+            .prompt(&huge_prompt_text, &over_ids)
             .await
             .err(),
         Some(ContractErrorCategory::InvalidRequest)
     );
+    direct_over
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown direct_over");
     h_all
         .send_prompt_with_blobs("still healthy after overbudget", Vec::new())
         .await
         .expect("healthy after overbudget");
     h_all.wait_turn_finished().await;
-    assert_eq!(h_all.read_captured_prompts().len(), 3);
+    assert_eq!(h_all.read_captured_prompts().len(), 4);
 
     let log_text = std::fs::read_to_string(h_all.tmp.sub("logs space 中文").join("auriga.log"))
         .expect("read log");
@@ -2062,4 +2216,408 @@ async fn verify_acp025_img_only_unsupported(svg_secret: &str) {
     h_img_only.wait_turn_finished().await;
     assert_eq!(h_img_only.read_captured_prompts().len(), 1);
     h_img_only.stop().await;
+}
+
+#[tokio::test]
+async fn acp_028_finite_approval_timeout_and_nonblocking_two_phase_soft_cancel() {
+    verify_acp028_finite_approval_timeout().await;
+    verify_acp028_nonblocking_two_phase_soft_cancel().await;
+}
+
+async fn verify_acp028_finite_approval_timeout() {
+    let tmp = TempTestDir::new("acp028-app-timeout");
+    let workspace = tmp.sub("ws");
+    std::fs::create_dir_all(&workspace).expect("mkdir ws");
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("paths");
+    let env = BTreeMap::from([
+        ("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned()),
+        (
+            "AURIGA_MOCK_ACP_GATE_DIR".to_owned(),
+            tmp.path.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_COUNTERS_FILE".to_owned(),
+            tmp.sub("counters").to_string_lossy().into_owned(),
+        ),
+    ]);
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    cfg.harness_registry = mock_harness_registry(env);
+    cfg.harness_request_timeout = Duration::from_secs(2);
+    cfg.harness_turn_idle_timeout = Duration::from_secs(3);
+    cfg.harness_approval_timeout = Some(Duration::from_millis(250));
+    let host = HeadlessHost::start(cfg).expect("start finite approval host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: None,
+        }))
+        .await
+        .expect("create session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let sid = created.session_id;
+    assert!(
+        client
+            .subscribe_cursor(SUBSCRIPTION, &sid, None)
+            .await
+            .is_none()
+    );
+    let t_start = Instant::now();
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "approval-timeout".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt approval-timeout");
+    let mut saw_failed_timeout = false;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let frame = client.next_frame(WAIT).await.expect("frame timeout");
+        if let ServerFrame::StreamDelta { frame, .. } = frame
+            && frame.delta.item_key.ends_with(":error")
+        {
+            let reason = frame.delta.text_delta.as_deref().unwrap_or_default();
+            assert!(reason.contains("超时"), "reason={reason}");
+            saw_failed_timeout = true;
+            break;
+        }
+    }
+    assert!(saw_failed_timeout);
+    assert!(
+        t_start.elapsed() < Duration::from_millis(1500),
+        "finite approval_timeout must trigger well before turn_idle_timeout (3s)"
+    );
+    drop(client);
+    host.shutdown().await;
+}
+
+async fn verify_acp028_nonblocking_two_phase_soft_cancel() {
+    let tmp_hang = TempTestDir::new("acp028-soft-cancel-hang");
+    let ws_hang = tmp_hang.sub("ws");
+    std::fs::create_dir_all(&ws_hang).expect("mkdir ws_hang");
+    let paths_hang =
+        HostPaths::from_data_dir(tmp_hang.sub("data"), tmp_hang.sub("logs")).expect("paths_hang");
+    let env_hang = BTreeMap::from([
+        ("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned()),
+        (
+            "AURIGA_MOCK_ACP_GATE_DIR".to_owned(),
+            tmp_hang.path.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_COUNTERS_FILE".to_owned(),
+            tmp_hang.sub("counters").to_string_lossy().into_owned(),
+        ),
+    ]);
+    let mut cfg_hang = HeadlessHostConfig::for_paths(paths_hang);
+    cfg_hang.keyvault_prefer_hardware = false;
+    cfg_hang.harness_registry = mock_harness_registry(env_hang);
+    cfg_hang.harness_request_timeout = Duration::from_secs(2);
+    cfg_hang.harness_turn_idle_timeout = Duration::from_secs(10);
+    cfg_hang.harness_soft_cancel_grace_timeout = Duration::from_millis(250);
+    let host_hang = HeadlessHost::start(cfg_hang).expect("start hang host");
+    let mut client_hang = InProcessProtocolClient::connect_local_owner(&host_hang).await;
+    let CommandResponse::SessionCreate(created_h) = client_hang
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws_hang.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: None,
+        }))
+        .await
+        .expect("create hang session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let sid_h = created_h.session_id;
+    assert!(
+        client_hang
+            .subscribe_cursor(SUBSCRIPTION, &sid_h, None)
+            .await
+            .is_none()
+    );
+    client_hang
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_h.clone(),
+            text: "soft-cancel-hang".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("prompt soft-cancel-hang");
+
+    let (old_pid, grandchild_pid) =
+        wait_acp028_hang_pids(&host_hang, &mut client_hang, &sid_h, &tmp_hang).await;
+    verify_acp028_cancel_kill_and_recover(
+        &host_hang,
+        &mut client_hang,
+        &sid_h,
+        old_pid,
+        grandchild_pid,
+    )
+    .await;
+    drop(client_hang);
+    host_hang.shutdown().await;
+}
+
+async fn wait_acp028_hang_pids(
+    host_hang: &HeadlessHost,
+    client_hang: &mut InProcessProtocolClient,
+    sid_h: &str,
+    tmp_hang: &TempTestDir,
+) -> (u32, u32) {
+    let mut native_pid = None;
+    let dl_start = Instant::now() + WAIT;
+    while Instant::now() < dl_start {
+        if let ServerFrame::StreamDelta { frame, .. } =
+            client_hang.next_frame(WAIT).await.expect("frame timeout")
+            && frame.delta.text_delta.as_deref() == Some("hanging-turn-started")
+        {
+            let info = host_hang
+                .control_store()
+                .get_session(sid_h)
+                .expect("get session")
+                .expect("session row");
+            let nat = info.native_session_id.expect("native id");
+            native_pid = nat.split('-').nth(2).and_then(|p| p.parse::<u32>().ok());
+            break;
+        }
+    }
+    let old_pid = native_pid.expect("mock pid");
+    let gc_pid_file = tmp_hang.sub("grandchild.pid");
+    let gc_dl = Instant::now() + WAIT;
+    let grandchild_pid = loop {
+        if let Ok(raw) = std::fs::read_to_string(&gc_pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < gc_dl, "grandchild.pid not written");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(host_hang.process_registry().is_pid_managed(old_pid));
+    assert!(host_hang.process_registry().is_pid_managed(grandchild_pid));
+    (old_pid, grandchild_pid)
+}
+
+async fn verify_acp028_cancel_kill_and_recover(
+    host_hang: &HeadlessHost,
+    client_hang: &mut InProcessProtocolClient,
+    sid_h: &str,
+    old_pid: u32,
+    grandchild_pid: u32,
+) {
+    let cancel_t0 = Instant::now();
+    client_hang
+        .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: sid_h.to_owned(),
+        }))
+        .await
+        .expect("nonblocking cancel succeeds");
+    assert!(
+        cancel_t0.elapsed() < Duration::from_millis(150),
+        "cancel() must not block on grace period: elapsed={:?}",
+        cancel_t0.elapsed()
+    );
+
+    let mut saw_hang_failed = false;
+    let dl_end = Instant::now() + WAIT;
+    while Instant::now() < dl_end {
+        if let ServerFrame::StreamDelta { frame, .. } =
+            client_hang.next_frame(WAIT).await.expect("frame timeout")
+            && frame.delta.item_key.ends_with(":error")
+        {
+            saw_hang_failed = true;
+            break;
+        }
+    }
+    assert!(saw_hang_failed);
+    assert!(!host_hang.process_registry().is_pid_managed(old_pid));
+    assert!(!host_hang.process_registry().is_pid_managed(grandchild_pid));
+
+    client_hang
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_h.to_owned(),
+            text: "recovered-after-hang".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("recover new turn after force kill");
+    let mut saw_recovered = false;
+    let dl_rec = Instant::now() + WAIT;
+    while Instant::now() < dl_rec {
+        if let ServerFrame::StreamDelta { frame, .. } =
+            client_hang.next_frame(WAIT).await.expect("frame timeout")
+            && frame.delta.item_key.ends_with(":turn_end")
+        {
+            saw_recovered = true;
+            break;
+        }
+    }
+    assert!(saw_recovered);
+}
+
+#[tokio::test]
+async fn acp_029_ansi_prefilter_and_duplicate_escaped_delegation_e2e() {
+    let mut f = Fixture::v2().await;
+    f.prompt("acp029-ansi-dup-delegation").await;
+    let deadline = Instant::now() + WAIT;
+    let mut saw_child_text = false;
+    let mut saw_child_end = false;
+    let mut saw_root_text = false;
+    loop {
+        let delta = f.delta(deadline).await.delta;
+        if delta.kind == TimelineItemKind::AssistantMessage
+            && delta.subagent_session_id.as_deref() == Some("ansi-dup-child")
+            && delta.text_delta.as_deref() == Some("ansi-dup-child-ok")
+        {
+            saw_child_text = true;
+        } else if delta.kind == TimelineItemKind::AssistantMessage
+            && delta.subagent_session_id.is_none()
+            && delta.text_delta.as_deref() == Some("ansi-dup-root-ok")
+        {
+            saw_root_text = true;
+        } else if delta.item_key.ends_with(":turn_end") {
+            if delta.subagent_session_id.as_deref() == Some("ansi-dup-child") {
+                saw_child_end = true;
+            } else if delta.subagent_session_id.is_none() {
+                break;
+            }
+        }
+    }
+    assert!(saw_child_text && saw_child_end && saw_root_text);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_030_cross_session_attachment_guard_e2e() {
+    let mut h_all = AttachmentHostHarness::open(Some(
+        r#"{"image":true,"embeddedContext":true,"resourceLink":true}"#,
+    ))
+    .await;
+
+    // 在同一个 HeadlessHost 中创建第二个会话 B，并在会话 B 下转正敏感附件 blob_B。
+    let ws_b = h_all.tmp.sub("ws-b");
+    std::fs::create_dir_all(&ws_b).expect("mkdir ws-b");
+    let CommandResponse::SessionCreate(created_b) = h_all
+        .client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws_b.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: None,
+        }))
+        .await
+        .expect("create session B")
+    else {
+        panic!("expected SessionCreate B");
+    };
+    let sid_b = created_b.session_id;
+    let blob_b = "b99999999999990001";
+    h_all
+        .host
+        .stage_ephemeral_blob_for_grant(
+            &h_all.owner_grant,
+            blob_b.to_owned(),
+            "text/plain".to_owned(),
+            b"CROSS_SESSION_SECRET_B".to_vec(),
+            i64::MAX / 2,
+        )
+        .await
+        .expect("stage blob_b");
+    let store = h_all.host.transcript_store().expect("transcript store");
+    store
+        .claim_for_session(
+            &[blob_b.to_owned()],
+            &sid_b,
+            h_all.owner_grant.client_id(),
+            2000,
+        )
+        .expect("claim blob_b for session B");
+
+    // 会话 A 还有未转正的临时 Blob。
+    let temp_a = "b99999999999990002";
+    h_all
+        .host
+        .stage_ephemeral_blob_for_grant(
+            &h_all.owner_grant,
+            temp_a.to_owned(),
+            "text/plain".to_owned(),
+            b"TEMP_UNCLAIMED_SECRET".to_vec(),
+            i64::MAX / 2,
+        )
+        .await
+        .expect("stage temp_a");
+
+    // 注意：此处控制面 claim_for_session 自身会拦截他人会话已认领或临时 Blob，
+    // 为真实演练下行 Adapter 门面第二道纵深防线，我们测试：① 控制面直接透传已由他人占有的 blob_b；
+    // ② 通过 HostHarnessAdapter 直接使用会话 A 的 root_session_id 发起包含 blob_b / temp_a / tz-* / cm-* 的请求均被拦截。
+    assert_eq!(
+        h_all
+            .client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: h_all.session_id.clone(),
+                text: "cross-session-via-control-plane".to_owned(),
+                attachment_blob_ids: vec![blob_b.to_owned()],
+            }))
+            .await
+            .err()
+            .map(|(cat, _)| cat),
+        Some(ContractErrorCategory::InvalidRequest)
+    );
+    assert_eq!(h_all.read_captured_prompts().len(), 0);
+
+    verify_acp030_direct_adapter_guard(&h_all, &[blob_b, temp_a]).await;
+
+    // 原会话 A 仍保持健康，后续正常回合成功完成且日志零泄漏。
+    h_all
+        .send_prompt_with_blobs("healthy after cross-session reject", Vec::new())
+        .await
+        .expect("healthy after cross-session reject");
+    h_all.wait_turn_finished().await;
+    assert_eq!(h_all.read_captured_prompts().len(), 1);
+    let log_text =
+        std::fs::read_to_string(h_all.tmp.sub("logs space 中文").join("auriga.log")).expect("log");
+    assert!(!log_text.contains("CROSS_SESSION_SECRET_B"));
+    assert!(!log_text.contains("TEMP_UNCLAIMED_SECRET"));
+    h_all.stop().await;
+}
+
+async fn verify_acp030_direct_adapter_guard(h_all: &AttachmentHostHarness, extra_ids: &[&str]) {
+    let opened_a = h_all
+        .host
+        .harness_adapter()
+        .start_session(HarnessLaunchSpec {
+            harness_id: "mock".to_owned(),
+            workspace_path: h_all
+                .tmp
+                .sub("ws space 中文")
+                .to_string_lossy()
+                .into_owned(),
+            root_session_id: Some(h_all.session_id.clone()),
+        })
+        .await
+        .expect("start direct session A");
+    for forbidden in extra_ids
+        .iter()
+        .copied()
+        .chain(["tz-1234567890abcdef", "cm-1234567890abcdef"])
+    {
+        assert_eq!(
+            opened_a
+                .handle
+                .prompt("cross-session-direct", &[forbidden.to_owned()])
+                .await
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest),
+            "forbidden={forbidden}"
+        );
+    }
+    opened_a
+        .handle
+        .shutdown()
+        .await
+        .expect("shutdown direct session A");
 }

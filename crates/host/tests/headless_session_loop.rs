@@ -1691,8 +1691,8 @@ async fn acp_009_real_codex_subagent_tree() {
 }
 
 #[tokio::test]
-#[ignore = "DAEM-022: real Antigravity (agy) ACP E2E; requires installed official agy CLI"]
-async fn daem_022_real_agy_acp_e2e() {
+#[ignore = "DAEM-025: real Antigravity (agy) ACP E2E; requires installed official agy CLI"]
+async fn daem_025_real_agy_acp_e2e() {
     const PROMPT: &str = "Do not use any tools. Reply with exactly OK and no other text.";
     let cmd = std::env::var("AURIGA_AGY_ACP_CMD").expect("需要配置 AURIGA_AGY_ACP_CMD");
     let agy_path = Path::new(cmd.trim());

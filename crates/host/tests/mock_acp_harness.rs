@@ -1283,8 +1283,82 @@ fn v2_initial_response(
             let _ = stdout.flush();
             Some(true)
         }
+        "soft-cancel-hang" => v2_run_soft_cancel_hang(stdout, sid, message_id),
+        "acp029-ansi-dup-delegation" => {
+            Some(v2_run_acp029_ansi_dup_delegation(stdout, sid, message_id))
+        }
         _ => None,
     }
+}
+
+fn v2_run_soft_cancel_hang(stdout: &mut impl Write, sid: &str, message_id: &str) -> Option<bool> {
+    v2_user(stdout, sid, message_id, false);
+    v2_state(stdout, sid, "running", None);
+    if let Ok(exe) = env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--role=grandchild-sleep")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Some(gate_dir) = env::var_os("AURIGA_MOCK_ACP_GATE_DIR") {
+            let pid_file = PathBuf::from(gate_dir).join("grandchild.pid");
+            cmd.env("AURIGA_GRANDCHILD_PID_FILE", pid_file);
+        }
+        let _ = cmd.spawn();
+    }
+    v2_text(stdout, sid, "hanging-turn-started");
+    // 故意忽略后续所有 stdin 通知（含 session/cancel）并阻塞保持进程树存活，验证后台泵宽限强杀。
+    loop {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+fn v2_run_acp029_ansi_dup_delegation(stdout: &mut impl Write, sid: &str, message_id: &str) -> bool {
+    v2_user(stdout, sid, message_id, false);
+    v2_state(stdout, sid, "running", None);
+    let huge_ansi = format!(
+        r#"{{"sessionUpdate":"tool_call_update","toolCallId":"tc-ansi","content":{{"text":"\u001b[38;5;196m{}\u4e2d\u001b[0m"}}}}"#,
+        "A".repeat(64 * 1024)
+    );
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": serde_json::value::RawValue::from_string(huge_ansi).expect("raw huge ansi"),
+            }
+        }),
+    );
+    let dup_subagent = format!(
+        r#"{{"sessionUpdate":"agent_message_chunk","meta":{{"sessionUpdate":"tool_call"}},"content":{{"text":"\u001b[32m{}\u001b[0m"}},"\u0073essionUpdate":"\u0073ubagent_update","sessionId":"ansi-dup-child","title":"ANSI Dup Child","state":{{"state":"running"}}}}"#,
+        "B".repeat(32 * 1024)
+    );
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": serde_json::value::RawValue::from_string(dup_subagent).expect("raw dup subagent"),
+            }
+        }),
+    );
+    v2_text(stdout, "ansi-dup-child", "ansi-dup-child-ok");
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "ansi-dup-child",
+            "state": { "state": "idle", "stopReason": "end_turn" }
+        }),
+    );
+    v2_text(stdout, sid, "ansi-dup-root-ok");
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+    true
 }
 
 fn v2_handle_approvals(
@@ -1678,6 +1752,11 @@ fn v2_cancelled_reply(id: &Value) -> Value {
 }
 
 fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl Write) {
+    if let Ok(ms_str) = env::var("AURIGA_MOCK_EXTERNAL_TIMEOUT_MS")
+        && let Ok(ms) = ms_str.parse::<u64>()
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     if let Ok(delay_raw) = env::var("MOCK_ACP_LIST_DELAY_MS")
         && let Ok(delay_ms) = delay_raw.trim().parse::<u64>()
         && delay_ms > 0
@@ -1706,6 +1785,17 @@ fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl W
                 "jsonrpc": "2.0",
                 "id": id,
                 "error": { "code": -32601, "message": "Method not found: session/list" }
+            }),
+        );
+        return;
+    }
+    if env::var("AURIGA_MOCK_EXTERNAL_RPC_ERROR").as_deref() == Ok("1") {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "Simulated external RPC failure" }
             }),
         );
         return;
@@ -1755,6 +1845,98 @@ fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl W
     );
 }
 
+fn emit_mock_cross_scope_noise(active_session: &str, stdout: &mut impl Write) {
+    // 混入前次会话 A、未声明第三方 sessionId、纯空白、以及自环/非法父节点委派噪声。
+    for (noise_sid, update_val) in [
+        (
+            "ext-nat-1",
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "LEAK_FROM_SESSION_A" }
+            }),
+        ),
+        (
+            "ext-undeclared-99",
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "LEAK_FROM_UNDECLARED" }
+            }),
+        ),
+        (
+            "   ",
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "LEAK_FROM_BLANK" }
+            }),
+        ),
+        (
+            active_session,
+            serde_json::json!({
+                "sessionUpdate": "subagent_delegated",
+                "subagentSessionId": active_session,
+                "parentSessionId": active_session,
+                "title": "SELF_LOOP_ROOT"
+            }),
+        ),
+        (
+            active_session,
+            serde_json::json!({
+                "sessionUpdate": "subagent_delegated",
+                "subagentSessionId": "ext-bad-child",
+                "parentSessionId": "nonexistent-parent",
+                "title": "FORGED_PARENT"
+            }),
+        ),
+    ] {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": noise_sid,
+                    "update": update_val
+                }
+            }),
+        );
+    }
+    // 发送合法委派及其子会话增量。
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": active_session,
+                "update": {
+                    "sessionUpdate": "subagent_delegated",
+                    "delegationId": "ext-del-1",
+                    "subagentSessionId": "ext-sub-1",
+                    "parentSessionId": active_session,
+                    "title": "Valid External Child",
+                    "status": "completed"
+                }
+            }
+        }),
+    );
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "ext-sub-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "itemKey": "sub_msg_1",
+                    "isComplete": true,
+                    "content": { "type": "text", "text": "valid-child-output" }
+                }
+            }
+        }),
+    );
+}
+
 fn handle_mock_session_load(
     msg: &Value,
     id: Option<&Value>,
@@ -1766,6 +1948,11 @@ fn handle_mock_session_load(
         loop {
             std::thread::sleep(Duration::from_secs(30));
         }
+    }
+    if let Ok(ms_str) = env::var("AURIGA_MOCK_EXTERNAL_TIMEOUT_MS")
+        && let Ok(ms) = ms_str.parse::<u64>()
+    {
+        std::thread::sleep(Duration::from_millis(ms));
     }
     if let Ok(delay_raw) = env::var("MOCK_ACP_PREVIEW_DELAY_MS")
         && let Ok(delay_ms) = delay_raw.trim().parse::<u64>()
@@ -1786,6 +1973,17 @@ fn handle_mock_session_load(
         );
         return;
     }
+    if env::var("AURIGA_MOCK_EXTERNAL_RPC_ERROR").as_deref() == Ok("1") {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "Simulated load RPC failure" }
+            }),
+        );
+        return;
+    }
     record_counter_event("session_load");
     let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
     req_sid.clone_into(active_session);
@@ -1798,6 +1996,11 @@ fn handle_mock_session_load(
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2);
+    let inject_cross_scope = env::var("AURIGA_MOCK_LOAD_CROSS_SCOPE_NOISE").as_deref() == Ok("1")
+        && active_session == "ext-nat-2";
+    if inject_cross_scope {
+        emit_mock_cross_scope_noise(active_session, stdout);
+    }
     for idx in 0..update_count {
         let update_kind = if idx == 0 {
             "user_message_chunk"
@@ -1832,6 +2035,35 @@ fn handle_mock_session_load(
             "result": { "sessionId": active_session }
         }),
     );
+    emit_trailing_self_b_after_a(active_session, stdout);
+}
+
+fn emit_trailing_self_b_after_a(active_session: &str, stdout: &mut impl Write) {
+    if env::var("AURIGA_MOCK_TRAIL_SELF_B_AFTER_A").as_deref() == Ok("1")
+        && active_session == "ext-nat-1"
+    {
+        // 在 A 的 session/load 返回、连接归还入池之后延迟推入携带 B 自身 ID 的滞留尾通知。
+        std::thread::sleep(Duration::from_millis(20));
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ext-nat-2",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "itemKey": "stale_self_b",
+                        "isComplete": true,
+                        "content": { "type": "text", "text": "STALE_SELF_B_TRAIL" }
+                    }
+                }
+            }),
+        );
+        if let Some(marker_path) = env::var_os("AURIGA_MOCK_TRAIL_MARKER_PATH") {
+            let _ = std::fs::write(marker_path, b"sent\n");
+        }
+    }
 }
 
 fn handle_mock_session_delete(msg: &Value, id: Option<&Value>, stdout: &mut impl Write) {

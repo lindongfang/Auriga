@@ -262,3 +262,64 @@ export function buildTerminalRestoreCommand(bundlePath: string): string {
   const escaped = clean.replace(/"/g, '\\"');
   return `auri backup restore --input "${escaped}"`;
 }
+
+export type SessionPrewarmTrigger = "post_create" | "composer_focus" | "composer_first_input";
+
+export const DEFAULT_PREWARM_COOLDOWN_MS = 30_000;
+
+export interface SessionPrewarmGateInput {
+  readonly nodeId: string | null | undefined;
+  readonly sessionId: string | null | undefined;
+  readonly connected: boolean;
+  readonly canWrite: boolean;
+  readonly isRunning: boolean;
+  readonly trigger: SessionPrewarmTrigger;
+  readonly isUserInitiatedFocus: boolean;
+  readonly suppressFocusPrewarm: boolean;
+  readonly prevDraftText: string;
+  readonly nextDraftText: string;
+  readonly inFlightKeys: ReadonlySet<string>;
+  readonly warmedAtByKey: ReadonlyMap<string, number>;
+  readonly nowMs: number;
+  readonly cooldownMs?: number | undefined;
+}
+
+/** 构造按 `(nodeId, sessionId)` 隔离的预热防重与冷却作用域键。 */
+export function buildPrewarmScopeKey(
+  nodeId: string | null | undefined,
+  sessionId: string | null | undefined,
+): string | null {
+  const nid = nodeId?.trim();
+  const sid = sessionId?.trim();
+  if (!nid || !sid) {
+    return null;
+  }
+  return `${nid}\u0000${sid}`;
+}
+
+/** 纯逻辑判定当前是否应当异步触发 `session_prewarm`（严格拦截纯浏览自动聚焦、空白首字、在途并发与冷却期重复请求）。 */
+export function shouldTriggerSessionPrewarm(input: SessionPrewarmGateInput): boolean {
+  if (!input.connected || !input.canWrite || input.isRunning) {
+    return false;
+  }
+  const key = buildPrewarmScopeKey(input.nodeId, input.sessionId);
+  if (!key) {
+    return false;
+  }
+  if (input.inFlightKeys.has(key)) {
+    return false;
+  }
+  const cooldownMs = input.cooldownMs ?? DEFAULT_PREWARM_COOLDOWN_MS;
+  const lastWarmedAt = input.warmedAtByKey.get(key);
+  if (lastWarmedAt !== undefined && input.nowMs - lastWarmedAt < cooldownMs) {
+    return false;
+  }
+  switch (input.trigger) {
+    case "post_create":
+      return true;
+    case "composer_focus":
+      return input.isUserInitiatedFocus && !input.suppressFocusPrewarm;
+    case "composer_first_input":
+      return input.prevDraftText.trim().length === 0 && input.nextDraftText.trim().length > 0;
+  }
+}

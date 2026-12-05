@@ -1,29 +1,29 @@
-//! 标准 ACP（Agent Client Protocol）下行协议驱动与受管进程树运行时边界。
+//! 多协议下行驱动与受管进程树运行时边界（L1 传输底座 + L2 协议方言引擎）。
 //!
-//! 本模块仅依赖 `auriga-platform` 与异步 JSON-RPC 传输原语，不耦合上行客户端契约
+//! 本模块仅依赖 `auriga-platform` 与异步 JSONL 传输原语，不耦合上行客户端契约
 //! （`auriga-contract`）或控制面数据库：负责以常驻监督线程无 Shell 拉起受管子进程组、
-//! 协商 ACP v1/v2、通过有界 `4 MiB` 单行硬上限读取防 OOM、双向透传权限审批请求、
-//! 完整保真未知扩展字段与超 `2^53` 大整数词法，以及在停机或异常时确定性回收整棵进程树。
+//! 提供严格 `\n` 有界 `4 MiB` 单行硬上限读取防 OOM 与方言级空行策略、泛化请求关联与分级超时、
+//! 读线程同步完成钩子、标准 ACP v1/v2 协商与双向审批透传，以及确定性回收整棵进程树。
 
-pub mod connection;
+pub mod engines;
 pub mod error;
-pub mod protocol;
-mod spawner;
+pub mod transport;
 
-pub use connection::{
+pub use engines::acp::connection::{
     AcpConnection, AcpLaunchConfig, PermissionCallback, PermissionRouter,
     SessionEstablishedObserver, UpdateObserver, connect_acp,
 };
-pub use error::{AcpDriverError, AcpRiskSignal};
-pub use protocol::{
+pub use engines::acp::protocol::{
     AcpListedSession, AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams,
     AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration,
     AcpUpdateEvent, AgentInfo, ClientInfo, InitializeParams, InitializeResult, JsonRpcId,
     MAX_ACP_LINE_BYTES, PermissionDecisionOutcome, PromptAccepted, PromptOutcome,
     SessionCancelParams, SessionDeleteParams, SessionDeleteResult, SessionListParams,
     SessionListResult, SessionLoadParams, SessionNewParams, SessionPromptParams,
-    SessionResumeParams, SessionResumed, clone_extra_map,
+    SessionResumeParams, SessionResumed, StandardAcpCodec, clone_extra_map,
 };
+pub use engines::acp::{connection, protocol};
+pub use error::{AcpDriverError, AcpRiskSignal, DriverError, DriverErrorHint};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

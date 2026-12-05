@@ -27,6 +27,8 @@ import {
   type RemoteTlsProvisioningModeWire,
   type ServerFrame,
   type SessionSummary,
+  type StorageCompactColdResult,
+  type StorageStatsResult,
   type SubagentIndexEntry,
   type TimelineDelta,
   type TimelineGenerationToken,
@@ -48,17 +50,27 @@ export interface RecordedCommandCall {
   readonly requestId: string;
   readonly action: CommandAction;
   readonly payload: unknown;
+  readonly nodeId?: string | undefined;
 }
 
 export type MockReconnectOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
+export interface MockPrewarmOptions {
+  readonly delayMs?: number | undefined;
+  readonly failNext?: boolean | undefined;
+  readonly failAll?: boolean | undefined;
+  readonly alreadyWarm?: boolean | undefined;
+}
+
 export interface MockHostTestHandle {
   getCommandCalls(): readonly RecordedCommandCall[];
+  getFrameTrace(): readonly string[];
   getReleasedBlobIds(): readonly string[];
   getSpawnedProcessCount(): number;
   setApprovalDelayMs(delayMs: number): void;
+  setPrewarmOptions(opts: MockPrewarmOptions): void;
   injectXssSamples(sessionId?: string): void;
   injectWideOverflowSamples(sessionId?: string): void;
   pushDeltaItem(
@@ -264,8 +276,13 @@ export function createMockWorkbenchTransport(
   const remoteFrameListeners = new Set<(event: RemoteServerFrameEvent) => void>();
   const remoteNodeStateListeners = new Set<(snapshot: RemoteNodeSnapshot) => void>();
   const commandCalls: RecordedCommandCall[] = [];
+  const frameTrace: string[] = [];
   const releasedBlobIds: string[] = [];
   let approvalDelayMs = 0;
+  let prewarmDelayMs = 0;
+  let prewarmFailNext = false;
+  let prewarmFailAll = false;
+  let prewarmAlreadyWarm = false;
   let watchRevision = 1;
   let eventSeqCounter = 200;
   let nextAnchorSeq = 200;
@@ -455,6 +472,183 @@ export function createMockWorkbenchTransport(
   const remoteNodesMap = new Map<string, RemoteNodeSnapshot>();
   const remoteSessionsByNode = new Map<string, SessionSummary[]>();
   const remoteWatchSubs = new Map<string, Set<{ subId: string; topic: string }>>();
+  const remoteStorageByNode = new Map<string, StorageStatsResult>();
+
+  const buildInitialLocalStorageStats = (): StorageStatsResult => ({
+    controlDbBytes: 131_072,
+    transcriptDbBytes: 6_291_456,
+    transcriptWalBytes: 524_288,
+    transcriptUsedBytes: 6_029_312,
+    transcriptFreelistBytes: 262_144,
+    transcriptFreelistPages: 64,
+    transcriptPageCount: 1536,
+    transcriptPageSize: 4096,
+    subagentEventsBytes: 1_572_864,
+    subagentShareBps: 2450,
+    blobsTotalBytes: 6_422_528,
+    blobsAttachmentsBytes: 1_048_576,
+    blobsInlineMediaBytes: 2_097_152,
+    blobsOffloadedTextBytes: 3_145_728,
+    blobsEphemeralBytes: 131_072,
+    aurigaManagedTotalBytes: 13_369_344,
+    diskAvailableBytes: 2_147_483_648,
+    nativeHarnessDirs: [
+      {
+        harnessId: "codex",
+        displayPath: "C:\\Users\\demo\\.codex",
+        byteLen: 4_194_304,
+        fileCount: 42,
+        truncated: false,
+      },
+      {
+        harnessId: "pi",
+        displayPath: "C:\\Users\\demo\\.pi",
+        byteLen: 1_048_576,
+        fileCount: 15,
+        truncated: false,
+      },
+    ],
+    softWarnings: [
+      {
+        kind: "disk_low_space",
+        thresholdBytes: 5 * 1024 * 1024 * 1024,
+        actualBytes: 2_147_483_648,
+        message: "数据目录所在卷可用空间低于 5 GiB 软水位阈值（仅提示，不阻塞操作）",
+      },
+    ],
+    eligibleArchivedSessions: 2,
+    eligibleSettledSubagents: 3,
+    alreadyCompactedItems: 4,
+    autoCompactEnabled: false,
+  });
+
+  const buildInitialRemoteStorageStats = (): StorageStatsResult => ({
+    controlDbBytes: 262_144,
+    transcriptDbBytes: 10_485_760,
+    transcriptWalBytes: 1_048_576,
+    transcriptUsedBytes: 9_961_472,
+    transcriptFreelistBytes: 524_288,
+    transcriptFreelistPages: 128,
+    transcriptPageCount: 2560,
+    transcriptPageSize: 4096,
+    subagentEventsBytes: 3_145_728,
+    subagentShareBps: 3125,
+    blobsTotalBytes: 8_650_752,
+    blobsAttachmentsBytes: 1_572_864,
+    blobsInlineMediaBytes: 2_621_440,
+    blobsOffloadedTextBytes: 4_194_304,
+    blobsEphemeralBytes: 262_144,
+    aurigaManagedTotalBytes: 20_447_232,
+    diskAvailableBytes: 10_737_418_240,
+    nativeHarnessDirs: [
+      {
+        harnessId: "codex",
+        displayPath: null,
+        byteLen: 8_388_608,
+        fileCount: 120,
+        truncated: false,
+      },
+      {
+        harnessId: "pi",
+        displayPath: null,
+        byteLen: 524_288,
+        fileCount: 9,
+        truncated: true,
+      },
+    ],
+    softWarnings: [
+      {
+        kind: "snapshot_exceeds_soft_limit",
+        thresholdBytes: 10 * 1024 * 1024,
+        actualBytes: 20_447_232,
+        message: "远程节点快照与附件总占用超出 10 MiB 软水位（仅提示）",
+      },
+    ],
+    eligibleArchivedSessions: 3,
+    eligibleSettledSubagents: 5,
+    alreadyCompactedItems: 2,
+    autoCompactEnabled: true,
+  });
+
+  const applyMockColdCompaction = (
+    current: StorageStatsResult,
+  ): { readonly next: StorageStatsResult; readonly report: StorageCompactColdResult } => {
+    if (current.eligibleArchivedSessions === 0 && current.eligibleSettledSubagents === 0) {
+      return {
+        next: current,
+        report: {
+          compactedItems: 0,
+          compactedSessions: 0,
+          compactedSubagents: 0,
+          freedLogicalBytes: 0,
+          freedBlobBytes: 0,
+          freedBlobFiles: 0,
+          skippedActiveSessions: 0,
+          vacuumReclaimedPages: 0,
+        },
+      };
+    }
+    const compactedSessions = current.eligibleArchivedSessions;
+    const compactedSubagents = current.eligibleSettledSubagents;
+    const compactedItems = compactedSessions * 4 + compactedSubagents * 2;
+    const freedBlobBytes = Math.floor(current.blobsOffloadedTextBytes * 0.75);
+    const freedLogicalBytes = freedBlobBytes * 2;
+    const freedBlobFiles = compactedSessions * 2 + compactedSubagents;
+    const vacuumReclaimedPages = Math.min(current.transcriptFreelistPages, 48);
+    const reclaimedBytes = vacuumReclaimedPages * current.transcriptPageSize;
+
+    const nextOffloaded = Math.max(0, current.blobsOffloadedTextBytes - freedBlobBytes);
+    const nextBlobsTotal =
+      current.blobsAttachmentsBytes +
+      current.blobsInlineMediaBytes +
+      nextOffloaded +
+      current.blobsEphemeralBytes;
+    const nextFreelistPages = Math.max(0, current.transcriptFreelistPages - vacuumReclaimedPages);
+    const nextFreelistBytes = nextFreelistPages * current.transcriptPageSize;
+    const nextPageCount = Math.max(0, current.transcriptPageCount - vacuumReclaimedPages);
+    const nextTranscriptDbBytes = Math.max(0, current.transcriptDbBytes - reclaimedBytes);
+    const nextManagedTotal =
+      current.controlDbBytes + nextTranscriptDbBytes + current.transcriptWalBytes + nextBlobsTotal;
+
+    const nextWarnings = current.softWarnings
+      .map((w) =>
+        w.kind === "snapshot_exceeds_soft_limit"
+          ? { ...w, actualBytes: nextManagedTotal }
+          : w,
+      )
+      .filter((w) =>
+        w.kind === "snapshot_exceeds_soft_limit" ? w.actualBytes > w.thresholdBytes : true,
+      );
+
+    return {
+      next: {
+        ...current,
+        transcriptDbBytes: nextTranscriptDbBytes,
+        transcriptFreelistBytes: nextFreelistBytes,
+        transcriptFreelistPages: nextFreelistPages,
+        transcriptPageCount: nextPageCount,
+        blobsOffloadedTextBytes: nextOffloaded,
+        blobsTotalBytes: nextBlobsTotal,
+        aurigaManagedTotalBytes: nextManagedTotal,
+        softWarnings: nextWarnings,
+        eligibleArchivedSessions: 0,
+        eligibleSettledSubagents: 0,
+        alreadyCompactedItems: current.alreadyCompactedItems + compactedItems,
+      },
+      report: {
+        compactedItems,
+        compactedSessions,
+        compactedSubagents,
+        freedLogicalBytes,
+        freedBlobBytes,
+        freedBlobFiles,
+        skippedActiveSessions: 0,
+        vacuumReclaimedPages,
+      },
+    };
+  };
+
+  let localStorageStats: StorageStatsResult = buildInitialLocalStorageStats();
 
   if (options.multinode) {
     const gpuSpki = "0011223344556677".repeat(4);
@@ -475,6 +669,7 @@ export function createMockWorkbenchTransport(
       connectionGeneration: 1,
       pingSentCount: 0,
     });
+    remoteStorageByNode.set("remote-gpu-1", buildInitialRemoteStorageStats());
     remoteSessionsByNode.set("remote-gpu-1", [
       {
         sessionId: "sess-gpu-1",
@@ -849,10 +1044,23 @@ export function createMockWorkbenchTransport(
     },
   ];
 
-  const betaItems: TimelineHistoryItem[] = [
+  const betaOlderItems: TimelineHistoryItem[] = [
     {
       stamp: { generation: GEN_BETA, eventSeq: 1, anchorSeq: 1 },
       turnIndex: 0,
+      itemKey: "beta-older-0",
+      kind: "user_prompt",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "Beta 第 1 页更早冷历史提示词（零进程翻页验证）。",
+      subagentSessionId: null,
+    },
+  ];
+
+  const betaItems: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_BETA, eventSeq: 2, anchorSeq: 2 },
+      turnIndex: 1,
       itemKey: "beta-msg-1",
       kind: "assistant_message",
       mergeMode: "replace",
@@ -864,7 +1072,7 @@ export function createMockWorkbenchTransport(
 
   const mainHistoryBySession = new Map<string, TimelineHistoryItem[][]>([
     ["sess-alpha", [alphaOlderItems, alphaLatestItems]],
-    ["sess-beta", [betaItems]],
+    ["sess-beta", [betaOlderItems, betaItems]],
     ["sess-archived", []],
   ]);
 
@@ -1018,6 +1226,7 @@ export function createMockWorkbenchTransport(
       requestId,
       action: command.action,
       payload: command.payload,
+      nodeId,
     });
 
     const rejectUnauthorized = (message: string) => {
@@ -1167,6 +1376,58 @@ export function createMockWorkbenchTransport(
           data: { sessionId: newId, generation: newGen },
         });
         broadcastSessionsSummary();
+        return;
+      }
+
+      case "session_prewarm": {
+        if (!requireWrite()) return;
+        const p = command.payload;
+        const sid = p.sessionId.trim();
+        const sess = sessions.find((s) => s.sessionId === sid);
+        if (!sid || !sess) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: `未找到会话：${p.sessionId}`,
+            },
+          });
+          return;
+        }
+        const finishPrewarm = () => {
+          const shouldFail = prewarmFailAll || prewarmFailNext;
+          prewarmFailNext = false;
+          if (shouldFail) {
+            emitFrame({
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "internal_unavailable",
+                message: "模拟预热唤醒失败",
+              },
+            });
+            return;
+          }
+          if (!prewarmAlreadyWarm) {
+            spawnedProcessCount += 1;
+          }
+          respondOk(requestId, {
+            action: "session_prewarm",
+            data: {
+              sessionId: sid,
+              generation: sess.generation,
+              alreadyWarm: prewarmAlreadyWarm,
+            },
+          });
+        };
+        if (prewarmDelayMs > 0) {
+          setTimeout(finishPrewarm, prewarmDelayMs);
+        } else {
+          finishPrewarm();
+        }
         return;
       }
 
@@ -1862,6 +2123,39 @@ export function createMockWorkbenchTransport(
         return;
       }
 
+      case "storage_stats": {
+        if (!hasReadScope() && !hasAdminScope()) {
+          rejectUnauthorized("当前连接范围无存储账单查看权限");
+          return;
+        }
+        const sanitizedDirs = localStorageStats.nativeHarnessDirs.map((dir) =>
+          grantedScope === "remote_client" ? { ...dir, displayPath: null } : { ...dir },
+        );
+        respondOk(requestId, {
+          action: "storage_stats",
+          data: {
+            ...localStorageStats,
+            nativeHarnessDirs: sanitizedDirs,
+            softWarnings: localStorageStats.softWarnings.map((w) => ({ ...w })),
+          },
+        });
+        return;
+      }
+
+      case "storage_compact_cold": {
+        if (!hasWriteScope() && !hasAdminScope()) {
+          rejectUnauthorized("当前连接范围无冷态存储瘦身权限");
+          return;
+        }
+        const compacted = applyMockColdCompaction(localStorageStats);
+        localStorageStats = compacted.next;
+        respondOk(requestId, {
+          action: "storage_compact_cold",
+          data: compacted.report,
+        });
+        return;
+      }
+
       default: {
         const fallbackAction = (command as { readonly action: string }).action;
         emitFrame({
@@ -1931,6 +2225,7 @@ export function createMockWorkbenchTransport(
               return;
             }
             streamSubscriptions.set(frame.subscriptionId, frame.target.streamId);
+            frameTrace.push(`subscribe:cursor_stream:${frame.target.streamId}`);
           }
           return;
         }
@@ -1940,6 +2235,7 @@ export function createMockWorkbenchTransport(
           return;
         }
         if (frame.type === "command") {
+          frameTrace.push(`command:${frame.command.action}`);
           queueMicrotask(() => {
             handleCommand(frame.requestId, frame.command);
           });
@@ -1965,10 +2261,17 @@ export function createMockWorkbenchTransport(
 
   const host: MockHostTestHandle = {
     getCommandCalls: () => [...commandCalls],
+    getFrameTrace: () => [...frameTrace],
     getReleasedBlobIds: () => [...releasedBlobIds],
     getSpawnedProcessCount: () => spawnedProcessCount,
     setApprovalDelayMs: (delayMs) => {
       approvalDelayMs = delayMs;
+    },
+    setPrewarmOptions: (opts) => {
+      if (opts.delayMs !== undefined) prewarmDelayMs = opts.delayMs;
+      if (opts.failNext !== undefined) prewarmFailNext = opts.failNext;
+      if (opts.failAll !== undefined) prewarmFailAll = opts.failAll;
+      if (opts.alreadyWarm !== undefined) prewarmAlreadyWarm = opts.alreadyWarm;
     },
     injectXssSamples: (sessionId = "sess-alpha") => {
       sessions = sessions.map((s) =>
@@ -2319,7 +2622,12 @@ export function createMockWorkbenchTransport(
 
         if (frame.type !== "command") return;
         const { requestId, command } = frame;
-        commandCalls.push({ requestId, action: command.action, payload: command.payload });
+        commandCalls.push({
+          requestId,
+          action: command.action,
+          payload: command.payload,
+          nodeId: targetNodeId,
+        });
 
         switch (command.action) {
           case "session_list":
@@ -2440,6 +2748,110 @@ export function createMockWorkbenchTransport(
             });
             return;
 
+          case "session_prewarm": {
+            if (!canWriteRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: { status: "err", category: "unauthorized", message: "无会话预热权限" },
+              });
+              return;
+            }
+            const sid = command.payload.sessionId.trim();
+            const targetSess = nodeSessions.find((s) => s.sessionId === sid);
+            if (!sid || !targetSess) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: { status: "err", category: "invalid_request", message: "未找到会话" },
+              });
+              return;
+            }
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "session_prewarm",
+                  data: {
+                    sessionId: sid,
+                    generation: targetSess.generation,
+                    alreadyWarm: prewarmAlreadyWarm,
+                  },
+                },
+              },
+            });
+            return;
+          }
+
+          case "storage_stats": {
+            if (!canReadRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: {
+                  status: "err",
+                  category: "unauthorized",
+                  message: "remote_notifier 无权查询存储账单",
+                },
+              });
+              return;
+            }
+            const currentStats =
+              remoteStorageByNode.get(targetNodeId) ?? buildInitialRemoteStorageStats();
+            remoteStorageByNode.set(targetNodeId, currentStats);
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "storage_stats",
+                  data: {
+                    ...currentStats,
+                    nativeHarnessDirs: currentStats.nativeHarnessDirs.map((dir) => ({
+                      ...dir,
+                      displayPath: null,
+                    })),
+                    softWarnings: currentStats.softWarnings.map((w) => ({ ...w })),
+                  },
+                },
+              },
+            });
+            return;
+          }
+
+          case "storage_compact_cold": {
+            if (!canWriteRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: {
+                  status: "err",
+                  category: "unauthorized",
+                  message: "remote_notifier 无权执行冷态瘦身",
+                },
+              });
+              return;
+            }
+            const currentStats =
+              remoteStorageByNode.get(targetNodeId) ?? buildInitialRemoteStorageStats();
+            const compacted = applyMockColdCompaction(currentStats);
+            remoteStorageByNode.set(targetNodeId, compacted.next);
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "storage_compact_cold",
+                  data: compacted.report,
+                },
+              },
+            });
+            return;
+          }
           default:
             emitRemoteFrame(targetNodeId, {
               type: "command_result",

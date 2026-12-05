@@ -33,6 +33,8 @@ pub struct HarnessLaunchSpec {
     pub harness_id: String,
     /// 规范化后的工作区物理路径。
     pub workspace_path: String,
+    /// 可选关联的控制面根会话标识（由 `SessionActor` 填入用于附件归属强校验；外部只读操作填 `None`）。
+    pub root_session_id: Option<String>,
 }
 
 /// 领域中性的下行权限审批候选项（完整保留 ACP 原始 `optionId` 词法与原始 JSON）。

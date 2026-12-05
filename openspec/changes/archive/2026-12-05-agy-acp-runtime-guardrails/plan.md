@@ -16,11 +16,11 @@
 
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
-| WP1 | 扩展协议错误分类、风控枚举、`HostDoctorSummary` 与本机 Harness 管理指令，同步 TS 契约与 `@auriga/contract-client`（覆盖 `PROT-018`、`PROT-019`） | none | coder | `crates/contract/src/lib.rs`, `crates/contract/tests/fixtures/v1/wire_samples.json`, `clients/packages/contract-client/src/`, `clients/tests/contract-types.test.ts` | 新增风控分类/枚举/DTO/指令、更新线上样本并刷新 `contract.ts` 与前端强类型命令映射 | `$env:AURIGA_UPDATE_TS_BINDINGS="1"; cargo test -p auriga-contract --locked; cargo test -p auriga-contract ts_bindings --locked; npm --prefix clients run check:static` |
-| WP2 | 扩展 `HarnessPort`、配置指令 `LocalAdminToken` 授权裁剪与 `SessionHub`/外部会话熔断前置短路（覆盖 `PROT-018`、`ACP-028`） | WP1 | coder | `crates/control-plane/src/ports/harness.rs`, `crates/control-plane/src/domain/ops.rs`, `crates/control-plane/src/app/mod.rs`, `crates/control-plane/src/domain/session_hub.rs`, `crates/control-plane/src/tests.rs` | `HarnessPort` 新方法、控制面授权路由、熔断短路检查及单元测试 | `cargo test -p auriga-control-plane --locked` |
-| WP3 | 落地内置 `agy` 注册探测、零凭证/环境净化、按 `harness_id` 并发信号量、只读 Singleflight、风控熔断器及子代理深度/速率护栏（覆盖 `ACP-026`、`ACP-027`、`ACP-028`） | WP1, WP2 | coder | `crates/harness-driver/src/`, `crates/harness-driver/tests/`, `crates/host/src/harness_guardrails.rs`, `crates/host/src/harness_adapter.rs`, `crates/host/src/lib.rs` | `harness_guardrails` 模块（`HarnessRuntimeStore`、`HarnessCircuitBreaker`、`HarnessConcurrencyGate`、`ReadOnlySingleflight`）、`HostHarnessAdapter` 接入与驱动/单测 | `cargo test -p auriga-harness-driver --locked; cargo test -p auriga-host --lib --locked` |
-| WP4 | 串联宿主运行时、`auri doctor` 诊断与合规建议输出、预留真实 `agy` L6 探针及全链路集成测试（覆盖 `ACP-026..028`、`DAEM-021`、`DAEM-022`） | WP2, WP3 | coder | `crates/host/src/runtime.rs`, `crates/host/src/bin/auri.rs`, `crates/host/tests/agy_acp_guardrails.rs`, `crates/host/tests/headless_session_loop.rs`, `crates/host/tests/mock_acp_harness.rs` | `HeadlessHost` 装配、扩展 `auri doctor --probe-acp`、集成测试套件与 `#[ignore]` L6 探针 | `cargo test -p auriga-host --test agy_acp_guardrails --locked; cargo test -p auriga-host --test workspace_dependency_rules --locked` |
-| WP5 | 桌面工作台接入 `Antigravity (agy)` 预设、本地 Harness 配置卡片、风控熔断横幅/手动重置、扩展 Doctor 展示与双内核回归（覆盖 `WKBN-014`） | WP1, WP4 | coder | `clients/apps/desktop-workbench/src/`, `clients/tests/` | `DesktopWorkbenchApp`/`ExternalSessionsPanel`/`HostOpsPanel` 改造、`mock-transport` 夹具、单测与 Playwright 双内核 E2E | `npm --prefix clients run check` |
+| WP1 | 扩展协议错误分类、风控枚举、`HostDoctorSummary` 与本机 Harness 管理指令，同步 TS 契约与 `@auriga/contract-client`（覆盖 `PROT-020`、`PROT-021`） | none | coder | `crates/contract/src/lib.rs`, `crates/contract/tests/fixtures/v1/wire_samples.json`, `clients/packages/contract-client/src/`, `clients/tests/contract-types.test.ts` | 新增风控分类/枚举/DTO/指令、更新线上样本并刷新 `contract.ts` 与前端强类型命令映射 | `$env:AURIGA_UPDATE_TS_BINDINGS="1"; cargo test -p auriga-contract --locked; cargo test -p auriga-contract ts_bindings --locked; npm --prefix clients run check:static` |
+| WP2 | 扩展 `HarnessPort`、配置指令 `LocalAdminToken` 授权裁剪与 `SessionHub`/外部会话熔断前置短路（覆盖 `PROT-020`、`ACP-033`） | WP1 | coder | `crates/control-plane/src/ports/harness.rs`, `crates/control-plane/src/domain/ops.rs`, `crates/control-plane/src/app/mod.rs`, `crates/control-plane/src/domain/session_hub.rs`, `crates/control-plane/src/tests.rs` | `HarnessPort` 新方法、控制面授权路由、熔断短路检查及单元测试 | `cargo test -p auriga-control-plane --locked` |
+| WP3 | 落地内置 `agy` 注册探测、零凭证/环境净化、按 `harness_id` 并发信号量、只读 Singleflight、风控熔断器及子代理深度/速率护栏（覆盖 `ACP-031`、`ACP-032`、`ACP-033`） | WP1, WP2 | coder | `crates/harness-driver/src/`, `crates/harness-driver/tests/`, `crates/host/src/harness_guardrails.rs`, `crates/host/src/harness_adapter.rs`, `crates/host/src/lib.rs` | `harness_guardrails` 模块（`HarnessRuntimeStore`、`HarnessCircuitBreaker`、`HarnessConcurrencyGate`、`ReadOnlySingleflight`）、`HostHarnessAdapter` 接入与驱动/单测 | `cargo test -p auriga-harness-driver --locked; cargo test -p auriga-host --lib --locked` |
+| WP4 | 串联宿主运行时、`auri doctor` 诊断与合规建议输出、预留真实 `agy` L6 探针及全链路集成测试（覆盖 `ACP-031..033`、`DAEM-024`、`DAEM-025`） | WP2, WP3 | coder | `crates/host/src/runtime.rs`, `crates/host/src/bin/auri.rs`, `crates/host/tests/agy_acp_guardrails.rs`, `crates/host/tests/headless_session_loop.rs`, `crates/host/tests/mock_acp_harness.rs` | `HeadlessHost` 装配、扩展 `auri doctor --probe-acp`、集成测试套件与 `#[ignore]` L6 探针 | `cargo test -p auriga-host --test agy_acp_guardrails --locked; cargo test -p auriga-host --test workspace_dependency_rules --locked` |
+| WP5 | 桌面工作台接入 `Antigravity (agy)` 预设、本地 Harness 配置卡片、风控熔断横幅/手动重置、扩展 Doctor 展示与双内核回归（覆盖 `WKBN-016`） | WP1, WP4 | coder | `clients/apps/desktop-workbench/src/`, `clients/tests/` | `DesktopWorkbenchApp`/`ExternalSessionsPanel`/`HostOpsPanel` 改造、`mock-transport` 夹具、单测与 Playwright 双内核 E2E | `npm --prefix clients run check` |
 
 ## Merge Order
 
@@ -37,10 +37,10 @@
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
 | PV1 | `npm run check:spec`（worktree 根目录） | 校验 `openspec/changes/agy-acp-runtime-guardrails` 6 产物结构、链接与 100% 需求覆盖率，退出码 `0` |
-| PV2 | `cargo test -p auriga-contract --locked && cargo test -p auriga-control-plane --locked && cargo test -p auriga-harness-driver --locked`（worktree 根目录） | 验证 `PROT-018`、`PROT-019` 契约端、控制面权限裁剪及驱动边界全绿 |
-| PV3 | `cargo test -p auriga-host --test agy_acp_guardrails --locked && cargo test -p auriga-host --test workspace_dependency_rules --locked`（worktree 根目录） | 验证 `ACP-026`、`ACP-027`、`ACP-028`、`DAEM-021` 集成端到端闭环与 7-Crate 依赖门禁全绿 |
-| PV4 | `npm run check`（worktree 根目录，含 `check:web` 的 Vitest 与 Playwright `chromium` + `webkit` 及 `check:rust`） | 验证 `PROT-019`、`WKBN-014` 与全工作区 `fmt`/`clippy -D warnings`/全量测试及文档测试全绿 |
-| PV5 | `cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_022_real_agy_acp_e2e`（worktree 根目录） | 对应 `DAEM-022`；仅当本机存在已登录官方 `agy` CLI 与 `AURIGA_AGY_ACP_CMD` 时运行，当前环境缺二进制按规范如实记 `not-run` |
+| PV2 | `cargo test -p auriga-contract --locked && cargo test -p auriga-control-plane --locked && cargo test -p auriga-harness-driver --locked`（worktree 根目录） | 验证 `PROT-020`、`PROT-021` 契约端、控制面权限裁剪及驱动边界全绿 |
+| PV3 | `cargo test -p auriga-host --test agy_acp_guardrails --locked && cargo test -p auriga-host --test workspace_dependency_rules --locked`（worktree 根目录） | 验证 `ACP-031`、`ACP-032`、`ACP-033`、`DAEM-024` 集成端到端闭环与 7-Crate 依赖门禁全绿 |
+| PV4 | `npm run check`（worktree 根目录，含 `check:web` 的 Vitest 与 Playwright `chromium` + `webkit` 及 `check:rust`） | 验证 `PROT-021`、`WKBN-016` 与全工作区 `fmt`/`clippy -D warnings`/全量测试及文档测试全绿 |
+| PV5 | `cargo test -p auriga-host --locked --test headless_session_loop -- --ignored --exact daem_025_real_agy_acp_e2e`（worktree 根目录） | 对应 `DAEM-025`；仅当本机存在已登录官方 `agy` CLI 与 `AURIGA_AGY_ACP_CMD` 时运行，当前环境缺二进制按规范如实记 `not-run` |
 
 ## Code Review
 
@@ -55,12 +55,12 @@
 mode: required
 ```
 
-- 端到端链路与隔离边界：后端经 `crates/host/tests/agy_acp_guardrails.rs` 启动隔离临时 `--data-dir`、`--log-dir` 的真实 `HeadlessHost` 与确定性模拟 `agy` ACP stdio 子进程桩，贯通 `LocalOwner`/`LocalAdmin`/`RemoteClient` 通道下的对话回合、子代理护栏、并发信号量、Singleflight、风控熔断/重置与 `auri doctor` 诊断，停机后核查 OS 进程表无残留；前端经 Playwright `chromium` 与 `webkit` 双内核以受控 `mock-transport.ts` 验证新建/外部 `agy` 预设、`HostOpsPanel` 配置、扩展诊断、熔断告警重置及窄视口零溢出。真实官方 `agy acp` L6 探针（`DAEM-022`）受限于本机未安装 `agy` CLI 按规范记 `not-run`。
+- 端到端链路与隔离边界：后端经 `crates/host/tests/agy_acp_guardrails.rs` 启动隔离临时 `--data-dir`、`--log-dir` 的真实 `HeadlessHost` 与确定性模拟 `agy` ACP stdio 子进程桩，贯通 `LocalOwner`/`LocalAdmin`/`RemoteClient` 通道下的对话回合、子代理护栏、并发信号量、Singleflight、风控熔断/重置与 `auri doctor` 诊断，停机后核查 OS 进程表无残留；前端经 Playwright `chromium` 与 `webkit` 双内核以受控 `mock-transport.ts` 验证新建/外部 `agy` 预设、`HostOpsPanel` 配置、扩展诊断、熔断告警重置及窄视口零溢出。真实官方 `agy acp` L6 探针（`DAEM-025`）受限于本机未安装 `agy` CLI 按规范记 `not-run`。
 
 ## Risks
 
 - **本机无真实 `agy` CLI 导致协议细节未真机实测**：以标准 ACP v2/v1（无损保留 `Box<RawValue>` 扩展与能力摘要）与脱敏模拟桩完成实现及门禁，并将真实 `agy` 实测绑定到 `#[ignore]` L6 探针，验收报告如实标注 `not-run`。
-- **并发门控与只读 Singleflight 取消竞态**：需通过单门控状态下的 RAII `ConcurrencyPermit` 与 Leader `Drop` 广播守卫保证异常/取消/停机不永久阻塞等待方或泄漏计数，并在 `ACP-027` 显式压测取消、动态调限与失败路径。
+- **并发门控与只读 Singleflight 取消竞态**：需通过单门控状态下的 RAII `ConcurrencyPermit` 与 Leader `Drop` 广播守卫保证异常/取消/停机不永久阻塞等待方或泄漏计数，并在 `ACP-032` 显式压测取消、动态调限与失败路径。
 - **桌面工作台窄视口溢出**：`HostOpsPanel` 新增 Harness 卡片后需严格遵守样式防线并通过 Playwright `390×600` 双内核像素溢出检测。
 
 ## Handoff
@@ -93,14 +93,15 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-026 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `acp_driver_integration` + `workspace_dependency_rules` 8 项全绿（基于确定性 Mock ACP stdio 桩） |
-| ACP-027 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness_guardrails` 单测全绿（`1..=3` 钳制、动态调限、`ReadOnlySingleflight`、停机归零，Mock 桩） |
-| ACP-028 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness-driver` + `control-plane` 单测全绿（`401/403/429` 分类熔断、四处短路、仅本机重置与双层脱敏） |
-| PROT-018 | Delivery Gate Tester | 1c27028b | passed | `auriga-contract` 20 passed + `auriga-control-plane` 47 passed + `workspace_dependency_rules` 8 passed（协议帧与授权裁剪） |
-| PROT-019 | Delivery Gate Tester | 1c27028b | passed | `ts_bindings` 无更新环境变量校验通过 + `contract-types.test.ts` 正负断言 + `npm run check:web` 全绿 |
-| DAEM-021 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness_guardrails` 单测全绿（`auri doctor` 离线/在线/`--probe-acp`/BYOK 提示与零泄漏） |
-| DAEM-022 | Delivery Gate Tester | 1c27028b | not-run | 已核查 `headless_session_loop.rs` `#[ignore] daem_022_real_agy_acp_e2e` 断言完整；因本机缺失已登录官方 `agy` CLI 按规范记 `not-run` |
-| WKBN-014 | Delivery Gate Tester | 1c27028b | passed | Playwright `chromium` + `webkit` 双内核 24 passed + Vitest 35 passed + `check:static` 10/10（基于受控 `mock-transport.ts`） |
+| ACP-031 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `acp_driver_integration` + `workspace_dependency_rules` 8 项全绿（基于确定性 Mock ACP stdio 桩；原编号 `ACP-026`） |
+| ACP-032 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness_guardrails` 单测全绿（`1..=3` 钳制、动态调限、`ReadOnlySingleflight`、停机归零，Mock 桩；原编号 `ACP-027`） |
+| ACP-033 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness-driver` + `control-plane` 单测全绿（`401/403/429` 分类熔断、四处短路、仅本机重置与双层脱敏；原编号 `ACP-028`） |
+| PROT-020 | Delivery Gate Tester | 1c27028b | passed | `auriga-contract` 20 passed + `auriga-control-plane` 47 passed + `workspace_dependency_rules` 8 passed（协议帧与授权裁剪；原编号 `PROT-018`） |
+| PROT-021 | Delivery Gate Tester | 1c27028b | passed | `ts_bindings` 无更新环境变量校验通过 + `contract-types.test.ts` 正负断言 + `npm run check:web` 全绿（原编号 `PROT-019`） |
+| DAEM-024 | Delivery Gate Tester | 1c27028b | passed | `agy_acp_guardrails` + `harness_guardrails` 单测全绿（`auri doctor` 离线/在线/`--probe-acp`/BYOK 提示与零泄漏；原编号 `DAEM-021`） |
+| DAEM-025 | Delivery Gate Tester | 1c27028b | not-run | 已核查 `headless_session_loop.rs` `#[ignore] daem_025_real_agy_acp_e2e` 断言完整；因本机缺失已登录官方 `agy` CLI 按规范记 `not-run`（原编号 `DAEM-022`） |
+| WKBN-016 | Delivery Gate Tester | 1c27028b | passed | Playwright `chromium` + `webkit` 双内核 24 passed + Vitest 35 passed + `check:static` 10/10（基于受控 `mock-transport.ts`；原编号 `WKBN-014`） |
 
-- 未执行项与已知限制：`DAEM-022` 因本机未安装官方 `agy` CLI 可执行文件且未设 `AURIGA_AGY_ACP_CMD` 按 L6 规范严格记为 `not-run`；可执行自动化用例均在隔离目录使用仓库确定性 Mock ACP stdio 桩与 `mock-transport.ts` 验证，未启动 Tauri 原生壳窗口。
-- 问题关闭依据：`tester` 7/7 可执行用例 `passed`（`DAEM-022` `not-run`）；`reviewer` R1 零 `blocker`/零 `major`（`REL-001` 非阻断 `minor` 登记闭环），集成交付门禁正式通过。
+- 未执行项与已知限制：`DAEM-025` 因本机未安装官方 `agy` CLI 可执行文件且未设 `AURIGA_AGY_ACP_CMD` 按 L6 规范严格记为 `not-run`；可执行自动化用例均在隔离目录使用仓库确定性 Mock ACP stdio 桩与 `mock-transport.ts` 验证，未启动 Tauri 原生壳窗口。
+- 合并顺延说明：合入 `origin/main`（`188bb0bb`）后因 `ACP-026..030`、`PROT-018..019`、`DAEM-021..023`、`WKBN-014..015` 已被主干既有变更占用，#273 用例统一顺延重编号为 `ACP-031..033`、`PROT-020..021`、`DAEM-024..025`、`WKBN-016`。
+- 问题关闭依据：`tester` 7/7 可执行用例 `passed`（`DAEM-025` `not-run`）；`reviewer` R1 零 `blocker`/零 `major`（`REL-001` 非阻断 `minor` 登记闭环），集成交付门禁正式通过。

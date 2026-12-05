@@ -1222,7 +1222,377 @@ test.describe("WKBN-011~013: M4 多节点、纯远程引导与宿主远程运维
     guards.assertZeroErrors();
   });
 
-  test("WKBN-014: Antigravity (agy) 全入口预设、HostOpsPanel 护栏配置、BYOK 推荐、熔断重置及权限裁剪双内核回归", async ({
+  test("WKBN-014: 多节点存储拆解账单、软水位提醒、二次确认瘦身与远程权限严格裁剪", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+
+    // 1. 本机 local_owner：先在 1280x800 下加载多节点工作台，核验顶栏软水位徽标、HostOpsPanel 存储账单与二次确认瘦身
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?multinode=1");
+    await expect(page.getByTestId("host-status-badge")).toContainText("Connected (local_owner)");
+    await expect(page.getByTestId("node-storage-warning-pill")).toBeVisible();
+    await expect(page.locator("select")).toHaveCount(0);
+
+    await page.getByTestId("nav-tab-ops").click();
+    await expect(page.getByTestId("host-ops-panel")).toBeVisible();
+    await expect(page.getByTestId("host-ops-storage-card")).toBeVisible();
+    await expect(page.getByTestId("node-storage-panel")).toBeVisible();
+
+    // 校验存储拆解核心指标、Freelist、子代理万分比占比、blobs 四分类、本机参考目录路径与纯提示软水位横幅
+    await expect(page.getByTestId("storage-managed-total")).toContainText("MiB");
+    await expect(page.getByTestId("storage-disk-available")).toContainText("2 GiB");
+    await expect(page.getByTestId("storage-control-db-bytes")).toContainText("128 KiB");
+    await expect(page.getByTestId("storage-transcript-db-bytes")).toContainText("6 MiB");
+    await expect(page.getByTestId("storage-transcript-wal-bytes")).toContainText("512 KiB");
+    await expect(page.getByTestId("storage-transcript-pages-summary")).toContainText("空闲 64 页");
+    await expect(page.getByTestId("storage-subagent-share")).toContainText("24.50%");
+    await expect(page.getByTestId("storage-blobs-attachments")).toContainText("1 MiB");
+    await expect(page.getByTestId("storage-blobs-inline-media")).toContainText("2 MiB");
+    await expect(page.getByTestId("storage-blobs-offloaded-text")).toContainText("3 MiB");
+    await expect(page.getByTestId("storage-blobs-ephemeral")).toContainText("128 KiB");
+    await expect(page.getByTestId("storage-native-path-codex")).toContainText("C:\\Users\\demo\\.codex");
+    await expect(page.getByTestId("storage-native-path-codex")).toHaveAttribute("data-redacted", "false");
+    await expect(page.getByTestId("storage-soft-warning-banner")).toBeVisible();
+
+    // 窄视口 900x700 核验 HostOpsPanel + NodeStoragePanel 无溢出
+    await page.setViewportSize({ width: 900, height: 700 });
+    await assertZeroOverflow(page);
+
+    // 点击一键瘦身先取消（零派发 storage_compact_cold），再确认执行瘦身并刷新账单
+    const compactBeforeCancel = await page.evaluate(
+      () =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "storage_compact_cold",
+        ).length,
+    );
+    expect(compactBeforeCancel).toBe(0);
+
+    await page.getByTestId("storage-compact-btn").click();
+    const compactDialog = page.getByTestId("storage-compact-confirm-dialog");
+    await expect(compactDialog).toBeVisible();
+    await expect(compactDialog).toContainText(
+      "仅折叠已归档会话与已完结子代理过程输出，永久保留全部主对话与图像附件",
+    );
+    await page.getByTestId("storage-compact-confirm-dialog-cancel").click();
+    await expect(compactDialog).toHaveCount(0);
+
+    const compactAfterCancel = await page.evaluate(
+      () =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "storage_compact_cold",
+        ).length,
+    );
+    expect(compactAfterCancel).toBe(0);
+
+    const statsCountBeforeCompact = await page.evaluate(
+      () =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "storage_stats" && c.nodeId === "auriga-preview",
+        ).length,
+    );
+
+    await page.getByTestId("storage-compact-btn").click();
+    await page.getByTestId("storage-compact-confirm-dialog-confirm").click();
+    await expect(compactDialog).toHaveCount(0);
+    await expect(page.getByTestId("storage-compact-result")).toContainText("已完成冷态瘦身");
+    await expect(page.getByTestId("storage-compact-result")).toContainText("释放逻辑正文");
+    await expect(page.getByTestId("storage-compaction-counts")).toContainText("0 会话 · 0 子代理");
+    // 确认 cm-* 图像附件体积永久保留不被扣减
+    await expect(page.getByTestId("storage-blobs-inline-media")).toContainText("2 MiB");
+
+    const statsCountAfterCompact = await page.evaluate(
+      () =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "storage_stats" && c.nodeId === "auriga-preview",
+        ).length,
+    );
+    expect(statsCountAfterCompact).toBeGreaterThan(statsCountBeforeCompact);
+
+    // 2. 切换至 remote_client 远程节点 (remote-gpu-1)：进入独立节点存储视图、验证路径脱敏与本机运维零渲染
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByTestId("nav-tab-chat").click();
+    await page.getByTestId("node-select-remote-gpu-1").click();
+
+    await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+    await expect(page.getByTestId("host-ops-panel")).toHaveCount(0);
+    await expect(page.getByTestId("nav-tab-storage")).toBeVisible();
+    await expect(page.getByTestId("node-storage-warning-pill")).toBeVisible();
+
+    await page.getByTestId("nav-tab-storage").click();
+    await expect(page.getByTestId("remote-storage-view")).toBeVisible();
+    await expect(page.getByTestId("node-storage-panel")).toBeVisible();
+    await expect(page.getByTestId("storage-soft-warning-banner")).toBeVisible();
+    await expect(page.getByTestId("storage-subagent-share")).toContainText("31.25%");
+    await expect(page.getByTestId("storage-native-path-codex")).toHaveAttribute("data-redacted", "true");
+    await expect(page.getByTestId("storage-native-path-codex")).toContainText("已脱敏隐藏宿主机路径");
+    await expect(page.getByTestId("storage-native-path-pi")).toHaveAttribute("data-redacted", "true");
+
+    // 严禁在 remote_client 视图 DOM 全文出现任何宿主机绝对路径或本机专属运维入口/按钮
+    const remoteDomAudit = await page.evaluate(() => {
+      const bodyText = document.body.innerText ?? "";
+      const hostOnlyTestIds = [
+        "host-ops-panel",
+        "host-ops-remote-card",
+        "remote-enable-btn",
+        "remote-disable-btn",
+        "remote-issue-pairing-code-btn",
+        "remote-pending-requests-section",
+        "remote-paired-devices-section",
+        "host-ops-backup-card",
+        "host-backup-create-btn",
+        "host-ops-shutdown-card",
+        "host-shutdown-btn",
+        "host-doctor-btn",
+      ];
+      const leakedCounts = Object.fromEntries(
+        hostOnlyTestIds.map((id) => [id, document.querySelectorAll(`[data-testid="${id}"]`).length]),
+      );
+      return {
+        hasWindowsAbsPath: /[A-Za-z]:\\Users\\/i.test(bodyText),
+        hasPosixAbsPath: /\/(?:home|Users)\//i.test(bodyText),
+        leakedCounts,
+      };
+    });
+    expect(remoteDomAudit.hasWindowsAbsPath).toBe(false);
+    expect(remoteDomAudit.hasPosixAbsPath).toBe(false);
+    for (const [id, count] of Object.entries(remoteDomAudit.leakedCounts)) {
+      expect(count, `remote_client 下禁止渲染本机专属元素 ${id}`).toBe(0);
+    }
+
+    // 900x700 窄视口验证 remote-storage-view 零溢出，并执行一次远程节点二次确认瘦身
+    await page.setViewportSize({ width: 900, height: 700 });
+    await assertZeroOverflow(page);
+
+    await page.getByTestId("storage-compact-btn").click();
+    await expect(page.getByTestId("storage-compact-confirm-dialog")).toBeVisible();
+    await page.getByTestId("storage-compact-confirm-dialog-confirm").click();
+    await expect(page.getByTestId("storage-compact-result")).toContainText("已完成冷态瘦身");
+    await expect(page.getByTestId("storage-compaction-counts")).toContainText("0 会话 · 0 子代理");
+    await page.getByTestId("storage-refresh-btn").click();
+    await expect(page.getByTestId("remote-storage-view")).toBeVisible();
+
+    const remoteCalls = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.nodeId === "remote-gpu-1",
+      ),
+    );
+    expect(remoteCalls.some((c) => c.action === "storage_compact_cold")).toBe(true);
+    expect(remoteCalls.filter((c) => c.action === "storage_stats").length).toBeGreaterThanOrEqual(2);
+
+    // 3. 切换至 remote_notifier 节点：自动回退安全视图，无存储入口、无软水位徽标、零存储指令请求
+    await page.getByTestId("nav-tab-chat").click();
+    await page.getByTestId("node-select-remote-notify-2").click();
+    await expect(page.getByTestId("nav-tab-storage")).toHaveCount(0);
+    await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+    await expect(page.getByTestId("node-storage-panel")).toHaveCount(0);
+    await expect(page.getByTestId("node-storage-warning-pill")).toHaveCount(0);
+
+    const notifierStorageCalls = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) =>
+          c.nodeId === "remote-notify-2" &&
+          (c.action === "storage_stats" || c.action === "storage_compact_cold"),
+      ),
+    );
+    expect(notifierStorageCalls).toHaveLength(0);
+
+    // 4. 窄视口 900x700 & 标准视口 1280x800 最终溢出、零 select 与零错误守卫
+    await assertZeroOverflow(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+});
+
+test.describe("WKBN-015: 桌面工作台无阻塞后台预热、纯浏览零拉起与双内核验证", () => {
+  test("WKBN-015: 新建挂流后异步预热、冷历史零预热、手势聚焦/首字防抖、静默降级与防溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 1. 只读与管理态（local_admin / remote_notifier）零预热与零写入口。
+    for (const scope of ["local_admin", "remote_notifier"]) {
+      await page.goto(`/?scope=${scope}`);
+      await expect(page.getByTestId("workbench-prompt-input")).toHaveCount(0);
+      const prewarmCalls = await page.evaluate(() =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "session_prewarm",
+        ),
+      );
+      expect(prewarmCalls).toHaveLength(0);
+    }
+
+    // 2. 新建会话：注入 300ms session_prewarm 延迟，验证 session_create -> Subscribe(CursorStream) -> session_prewarm 序且不阻塞实时流。
+    await page.goto("/?scope=local_owner");
+    await expect(page.getByTestId("host-status-badge")).toHaveAttribute("data-state", "connected");
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setPrewarmOptions({ delayMs: 300 });
+    });
+    await page.getByTestId("open-create-session-btn").click();
+    await page.getByTestId("create-title-input").fill("预热挂流顺序验证");
+    await page.getByTestId("submit-create-session-btn").click();
+    await expect(page.getByTestId("active-session-header")).toContainText("预热挂流顺序验证");
+
+    const createFlowInfo = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      const createdCall = calls.find((c) => c.action === "session_create");
+      const trace = window.__aurigaMockHost?.getFrameTrace() ?? [];
+      const createIdx = trace.indexOf("command:session_create");
+      const subIdx = trace.findIndex((t) => t.startsWith("subscribe:cursor_stream:sess-created-"));
+      const prewarmIdx = trace.lastIndexOf("command:session_prewarm");
+      const streamTarget = subIdx >= 0 ? trace[subIdx]?.replace("subscribe:cursor_stream:", "") : "";
+      if (streamTarget) {
+        window.__aurigaMockHost?.pushDeltaItem(
+          streamTarget,
+          "live-during-prewarm-delay",
+          "预热延迟期间首屏增量实时抵达",
+        );
+      }
+      return {
+        createdCount: createdCall ? 1 : 0,
+        createIdx,
+        subIdx,
+        prewarmIdx,
+        streamTarget,
+      };
+    });
+    expect(createFlowInfo.createdCount).toBe(1);
+    expect(createFlowInfo.createIdx).toBeGreaterThanOrEqual(0);
+    expect(createFlowInfo.subIdx).toBeGreaterThan(createFlowInfo.createIdx);
+    expect(createFlowInfo.prewarmIdx).toBeGreaterThan(createFlowInfo.subIdx);
+    // 在 prewarm 尚未返回期间，CursorStream 增量必须已经立即渲染。
+    await expect(page.getByTestId("timeline-item-live-during-prewarm-delay")).toBeVisible();
+    await page.waitForTimeout(350);
+
+    // 3. 点击侧栏既有冷会话 sess-beta 纯浏览多页历史并等待自动聚焦抑制窗口经过：零触发 session_prewarm 与零进程拉起。
+    const beforeColdBrowse = await page.evaluate(() => ({
+      spawned: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
+      prewarms: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    }));
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("timeline-item-beta-msg-1")).toBeVisible();
+    await page.getByTestId("load-older-turns-btn").click();
+    await expect(page.getByTestId("timeline-item-beta-older-0")).toBeVisible();
+    await page.waitForTimeout(320);
+
+    const afterColdBrowse = await page.evaluate(() => ({
+      spawned: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
+      prewarms: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    }));
+    expect(afterColdBrowse).toEqual(beforeColdBrowse);
+
+    // 4. 程序性聚焦（无手势 el.focus()）与空白字符输入均零触发；随后输入首个非空字符触发单次预热；运行态不触发。
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="workbench-prompt-input"]');
+      if (el instanceof HTMLInputElement) {
+        el.focus();
+      }
+    });
+    await page.keyboard.type("   ");
+    await page.waitForTimeout(50);
+    const afterProgFocusAndSpaces = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    );
+    expect(afterProgFocusAndSpaces).toBe(beforeColdBrowse.prewarms);
+
+    await page.keyboard.type("a");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_prewarm",
+          ).length,
+        ),
+      )
+      .toBe(beforeColdBrowse.prewarms + 1);
+
+    // 冷却窗内继续输入多个字符绝不重复发送。
+    await page.keyboard.type("bcde");
+    await page.waitForTimeout(50);
+    const afterMoreChars = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    );
+    expect(afterMoreChars).toBe(beforeColdBrowse.prewarms + 1);
+
+    // 5. 全新页面：冷会话通过真实用户点击主动聚焦触发单次预热，且切换至运行态会话后零触发预热。
+    await page.goto("/?scope=local_owner");
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("timeline-item-beta-msg-1")).toBeVisible();
+    await page.waitForTimeout(300);
+
+    await page.getByTestId("workbench-prompt-input").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_prewarm",
+          ).length,
+        ),
+      )
+      .toBe(1);
+
+    // 通过 session_prompt 进入运行态，确认运行态下再次聚焦/输入不发送 session_prewarm。
+    await page.getByTestId("workbench-prompt-input").fill("进入运行态");
+    await page.getByTestId("workbench-send-btn").click();
+    await expect(page.getByTestId("active-running-indicator")).toBeVisible();
+
+    await page.getByTestId("workbench-prompt-input").click();
+    await page.getByTestId("workbench-prompt-input").fill("运行中排队输入");
+    await page.waitForTimeout(60);
+    const prewarmsDuringRunning = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    );
+    expect(prewarmsDuringRunning).toBe(1);
+
+    // 6. 全新页面：通过 Tab 键盘手势聚焦冷会话并注入预热失败，验证静默降级（无 banner/断连）且后续可正常发送。
+    await page.goto("/?scope=local_owner");
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("timeline-item-beta-msg-1")).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setPrewarmOptions({ failNext: true });
+    });
+    await page.getByTestId("attach-file-btn").focus();
+    await page.keyboard.press("Tab");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_prewarm",
+          ).length,
+        ),
+      )
+      .toBe(1);
+    await page.waitForTimeout(80);
+    await expect(page.getByTestId("workbench-banner")).toHaveCount(0);
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
+
+    await page.getByTestId("workbench-prompt-input").fill("预热失败降级后继续发送");
+    await page.getByTestId("workbench-send-btn").click();
+    await expect(page.getByTestId("timeline-scroll-region")).toContainText("预热失败降级后继续发送");
+
+    // 7. 窄视口 (390x600) 与宽视口 (1280x800) 零溢出与零原生 select 核验。
+    await assertZeroOverflow(page);
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-016: Antigravity (agy) 全入口预设、HostOpsPanel 护栏配置、BYOK 推荐、熔断重置及权限裁剪双内核回归", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);

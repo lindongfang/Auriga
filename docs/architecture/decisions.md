@@ -69,18 +69,18 @@
 ## ADR-0006 桌面工作台同时作为多节点远程客户端
 
 - **状态**：已采纳（2026-12-02）
-- **修订**：其中关于单会话控制权接管与 `controlEpoch` 的表述由 ADR-0017 修订（取消 `controlEpoch` 显式顶号锁，远程端保持零本地会话数据库）；关于 `ClientKind` 远程握手机制的遗留命名由 ADR-0018 提前收敛。
+- **修订**：其中关于单会话控制权接管与 `controlEpoch` 的表述由 ADR-0017 修订（取消 `controlEpoch` 显式顶号锁，远程端保持零本地会话数据库）；关于 `ClientKind` 远程握手机制的遗留命名由 ADR-0018 提前收敛；局部权限放宽修订（2026-12-05，见 `transcript-tiered-compaction-and-storage-ops`）：在保持“远程节点禁止执行网关、配对、设备、备份、停机等本机专属运维”总原则不变的前提下，允许持有 `RemoteClient` 授权的客户端（含桌面多节点模式与外部合规客户端）查询目标节点**本地绝对路径脱敏后**的存储拆解账单（`storage_stats`）并触发无损 L1 冷态瘦身（`storage_compact_cold`）。
 - **背景**：ADR-0004 支持无图形界面服务器部署后，无头服务器在远程接入落地前没有会话界面；而原远程接入只面向外部原生客户端。需要桌面工作台既能管理本机节点，又能远程连接其他节点（无头服务器，或开启远程访问的其他电脑），并与外部移动端同时接入同一节点。
 - **决策**：
   1. 桌面工作台同时承担两种角色：本机节点的宿主或附着客户端（`LocalOwner`，机制不变），以及远程节点的协同客户端。
-  2. 远程连接与外部移动端使用同一套公开协议和同一配对流程：每个桌面安装实例拥有独立设备密钥，在目标节点登记为 `Client` 类型设备，获得 `RemoteClient` 范围，只做会话交互、审批与控制权接管；目标节点的配对、远程开关、备份等管理操作仍只能在该节点本机完成（无头服务器用 CLI）。
+  2. 远程连接与外部移动端使用同一套公开协议和同一配对流程：每个桌面安装实例拥有独立设备密钥，在目标节点登记为 `Client` 类型设备，获得 `RemoteClient` 范围，只做会话交互、审批与控制权接管（以及局部放宽后对本地绝对路径脱敏存储账单的查询 `storage_stats` 与无损 L1 冷态瘦身 `storage_compact_cold`）；目标节点的网关、配对、设备、备份、停机等本机专属运维操作仍严格禁止远程执行，只能在该节点本机完成（无头服务器用 CLI）。
   3. 远程连接在 Tauri 的 Rust 侧建立（TLS 公钥指纹固定、设备签名、断线重连），经进程内通道按 `nodeId` 多路转给界面；WebView 不直接发起网络连接，严格 CSP 不放开外部 `connect-src`。远程节点的 `Blob` 由 Rust 侧经 `/blobs` 拉取，再通过 `auriga-blob` 协议提供给界面。
   4. 一个桌面工作台可以同时连接多个节点，在同一界面内汇总展示各节点会话；各节点连接相互隔离，单个节点断线或降级不影响其他节点。
   5. 移动端仍是外部独立项目，与桌面工作台平等接入同一节点。
   6. 修订 ADR-0002：Milestone 4（远程接入与桌面多节点）在 Milestone 3 之后推进，不再等待外部项目启动；推送中继、对外 JSON Schema 与协议探针宿主拆为 Milestone 5，仍在外部项目启动时触发。
 - **影响**：
-  - 桌面工作台成为仓库内第一个远程协议消费方，远程协议必须覆盖桌面所需的完整会话能力（历史分页、子 Agent 展开、审批、控制权接管）。
-  - 前端状态按 `(nodeId, sessionId)` 命名空间组织，会话标识、时间线游标与 `controlEpoch` 不跨节点比较；界面按 `Welcome.grantedScope` 决定可用功能，远程节点不显示管理入口。
+  - 桌面工作台成为仓库内第一个远程协议消费方，远程协议必须覆盖桌面所需的完整会话能力（历史分页、子 Agent 展开、审批、控制权接管）及经局部放宽授权的脱敏存储账单与无损 L1 冷态瘦身。
+  - 前端状态按 `(nodeId, sessionId)` 命名空间组织，会话标识、时间线游标与 `controlEpoch` 不跨节点比较；界面按 `Welcome.grantedScope` 决定可用功能，远程节点不显示本机专属管理入口（网关、配对、设备、备份、停机），仅在 `RemoteClient` 权限下允许挂载权限裁剪的脱敏存储账单与冷态瘦身界面（`RemoteNotifier` 仍严格禁止）。
   - 远程客户端传输放在 `host` 中，不新增工作区成员；与 `remote-gateway` 的共享代码增多后再评估拆分。
   - 桌面远程连接目前只能以 `ClientKind::ExternalClient` 形态握手（`DesktopWorkbench` 被限定为本机专属形态），命名在 Milestone 4 收敛。
   - 桌面设备私钥应尽量不可导出（如 Windows CNG / TPM、macOS Keychain 访问控制）。否则本机同用户进程（包括受管 Harness）可能窃取私钥，冒充桌面到远程节点上审批；该风险并入 ADR-0005 的威胁模型。
@@ -305,3 +305,16 @@
 - **影响**：
   - `auriga-contract` 线上契约与 `auriga-remote-gateway` 零改动；默认无头 `auri` 仍保持零 GUI 与零客户端传输依赖；
   - 全链路新增命令均绑定 `"main"` 窗口最小权限白名单并纳入 Playwright `chromium` + `webkit` 双内核自动化门禁，完成 Milestone 4 全部三纵向切片闭环。
+
+## ADR-0023 非对称混合双轨控制面与多方言驱动底座
+
+- **状态**：已接受（2026-12-05，随 `harness-transport-and-multi-driver-spi` 实施）
+- **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/host/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
+- **决策**：
+  1. **保持 7-Crate 单向依赖铁律，纵向切分四层职责**：不新增任何 Crate。L1 进程与 JSONL 传输底座（`crates/harness-driver/src/transport/{spawner,framing,router}`）与 L2 横向平铺协议方言引擎（`crates/harness-driver/src/engines/acp/` 等）仅依赖 `auriga-platform` 且零依赖 `auriga-contract`；错误模型去 ACP 命名化为 `DriverError`（附风控/鉴权提示 `DriverErrorHint`，保留 `AcpDriverError` 兼容别名）。
+  2. **L1 严格分帧、方言开关与读线程原子钩子**：`transport/framing.rs` 严格仅按 `b'\n'` 切分（仅剥离紧邻单个 `b'\r'`，禁切 `U+2028`/`U+2029`）并在缓冲追加前执行 `4 MiB` 硬上限；`WireEnvelopeCodec::ALLOW_BLANK_LINES` 按方言显式开关（标准 JSON-RPC 2.0 设为 `false` 拒收空行）；`transport/router.rs` 泛化 `RpcCorrelationId::{U64, Str}`、`RpcTimeout::{Bounded, Unbounded}`、同锁在途审批计数 `watch` 与读线程同步钩子 `OnResponseSync`，保证 `ACP-INT-03` 与 `ACP-011` 原子语义。
+  3. **L3 宿主多驱动三段式门面、静态定轨与跨轨隔离**：将 `crates/host/src/harness_adapter.rs` 拆分为 `harness_adapter/{mod.rs, spi.rs, read_pool.rs, watchdog.rs, blob_bridge.rs, drivers/acp_backend.rs}`；门面按「统一守卫槽位（风控熔断/并发信号量/`Singleflight` 预留）→ `DriverTrack` 静态选路 → `HarnessDriverBackend`」流水线组织并在 `HeadlessHost::shutdown()` Step 3 排空资源；`DriverTrack::Auto` 仅在建连前静态定轨，严禁运行期报错静默跨轨回退并显式拦截跨轨原生会话标识；`ShortTtlReadPool<C>` 作为可选泛型池按需内部组合。
+  4. **标准 ACP 与原生方言双轨分流准则及安全闭环**：官方二进制第一方内置且能力完整者优先复用 `StandardAcp` 轨（如 `agy`、`gemini`、`opencode`、`goose`、`cursor`），依赖第三方桥接转译或原生控制面独占高阶能力者平铺接入 `Native` 轨（如 `codex app-server`、`pi --mode rpc`、`claude stream-json`）；同步落地 `TurnIdleWatchdog` 三元组超时（`harness_approval_timeout: Option<Duration>`）、两阶段非阻塞软取消后台强杀兜底、ANSI `\u001b` 免疫字节预筛 + last-wins `Visitor` 以及通过内部 `HarnessLaunchSpec.root_session_id` 与 `TranscriptStore` 强校验 `session_blob_refs` 归属。
+- **影响**：
+  - `auriga-contract`、`auriga-platform`、`auriga-remote-gateway` 与前端工作台零改动，7-Crate 单向依赖图保持不变；
+  - 为后续 #269 Batch 2、#271 与 #273 提供解耦、可增量平铺的多驱动底座。

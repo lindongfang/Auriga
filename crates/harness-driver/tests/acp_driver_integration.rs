@@ -84,7 +84,7 @@ fn main() {
             test_wp1_timeout_split_permissions_and_prompt_caps,
         ),
         (
-            "ACP-026_driver_risk_signal_stderr_drain_and_redaction",
+            "ACP-031_driver_risk_signal_stderr_drain_and_redaction",
             test_driver_risk_signal_stderr_drain_and_redaction,
         ),
     ];

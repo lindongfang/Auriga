@@ -42,12 +42,18 @@ import {
 } from "../styles/theme.js";
 import { ExternalSessionsPanel } from "./ExternalSessionsPanel.js";
 import { HostOpsPanel } from "./HostOpsPanel.js";
+import { NodeStoragePanel } from "./NodeStoragePanel.js";
 import { RemotePairingModal } from "./RemotePairingModal.js";
 import { StartupModeDialog } from "./StartupModeDialog.js";
 import { formatDisconnectCategoryLabel } from "./pairing-helpers.js";
+import { canAccessNodeStorage, summarizeSoftWarnings } from "./storage-helpers.js";
 import {
+  DEFAULT_PREWARM_COOLDOWN_MS,
+  buildPrewarmScopeKey,
   loadWorkspacePresets,
   saveWorkspacePresets,
+  shouldTriggerSessionPrewarm,
+  type SessionPrewarmTrigger,
   type WorkspacePreset,
 } from "./ops-helpers.js";
 import {
@@ -76,7 +82,7 @@ import {
   createWorkbenchStore,
 } from "./workbench-store.js";
 
-type WorkbenchView = "chat" | "external" | "ops";
+type WorkbenchView = "chat" | "external" | "ops" | "storage";
 
 const PRESET_HARNESS_OPTIONS: readonly SelectFieldOption[] = [
   { value: "codex", label: "Codex (内置预设)" },
@@ -145,6 +151,11 @@ export function DesktopWorkbenchApp() {
   let mounted = true;
   let fileInputRef: HTMLInputElement | undefined;
   let lastProbeTriggerMs = 0;
+  const prewarmInFlightKeys = new Set<string>();
+  const prewarmedAtByKey = new Map<string, number>();
+  let suppressFocusPrewarmUntilMs = 0;
+  let lastComposerPointerGestureMs = 0;
+  let lastGlobalTabGestureMs = 0;
   const [localTransport, setLocalTransport] = createSignal<SessionTransportPort | null>(null);
   const [remoteTransportVersion, setRemoteTransportVersion] = createSignal(0);
 
@@ -183,6 +194,100 @@ export function DesktopWorkbenchApp() {
     }
   };
 
+  const clearSessionPrewarmState = (
+    nodeId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ) => {
+    const key = buildPrewarmScopeKey(nodeId, sessionId);
+    if (!key) return;
+    prewarmInFlightKeys.delete(key);
+    prewarmedAtByKey.delete(key);
+  };
+
+  const clearNodePrewarmState = (nodeId: string | null | undefined) => {
+    const nid = nodeId?.trim();
+    if (!nid) return;
+    const prefix = `${nid}\u0000`;
+    for (const k of [...prewarmInFlightKeys]) {
+      if (k.startsWith(prefix)) prewarmInFlightKeys.delete(k);
+    }
+    for (const k of [...prewarmedAtByKey.keys()]) {
+      if (k.startsWith(prefix)) prewarmedAtByKey.delete(k);
+    }
+  };
+
+  const triggerSessionPrewarm = (
+    trigger: SessionPrewarmTrigger,
+    opts?: {
+      readonly nodeId?: string | null | undefined;
+      readonly sessionId?: string | null | undefined;
+      readonly isUserInitiatedFocus?: boolean | undefined;
+      readonly suppressFocusPrewarm?: boolean | undefined;
+      readonly prevDraftText?: string | undefined;
+      readonly nextDraftText?: string | undefined;
+    },
+  ) => {
+    const nid = opts?.nodeId ?? store.state.nodeId;
+    const sid = opts?.sessionId ?? store.state.selectedSessionId;
+    const nodeEntry = nid ? (store.state.nodesById[nid] ?? null) : null;
+    const t =
+      nid && store.state.localNodeId && nid === store.state.localNodeId
+        ? localTransport()
+        : nid
+          ? (remoteRuntimes.get(nid)?.transport ?? activeTransport())
+          : activeTransport();
+    if (!t || !nid || !sid || !nodeEntry) {
+      return;
+    }
+    const sess = nodeEntry.sessions.find((s) => s.sessionId === sid) ?? null;
+    const shouldPrewarm = shouldTriggerSessionPrewarm({
+      nodeId: nid,
+      sessionId: sid,
+      connected: nodeEntry.connected,
+      canWrite: canWriteSessions(nodeEntry.grantedScope),
+      isRunning: sess?.isRunning ?? false,
+      trigger,
+      isUserInitiatedFocus: opts?.isUserInitiatedFocus ?? false,
+      suppressFocusPrewarm: opts?.suppressFocusPrewarm ?? false,
+      prevDraftText: opts?.prevDraftText ?? "",
+      nextDraftText: opts?.nextDraftText ?? "",
+      inFlightKeys: prewarmInFlightKeys,
+      warmedAtByKey: prewarmedAtByKey,
+      nowMs: Date.now(),
+      cooldownMs: DEFAULT_PREWARM_COOLDOWN_MS,
+    });
+    if (!shouldPrewarm) {
+      return;
+    }
+    const key = buildPrewarmScopeKey(nid, sid);
+    if (!key) {
+      return;
+    }
+    prewarmInFlightKeys.add(key);
+    void t
+      .sendCommand(nextRequestId(), "session_prewarm", { sessionId: sid })
+      .then(() => {
+        prewarmInFlightKeys.delete(key);
+        if (!mounted) return;
+        const latestNode = store.state.nodesById[nid];
+        const stillExists = Boolean(
+          latestNode &&
+            latestNode.connected &&
+            latestNode.sessions.some((s) => s.sessionId === sid),
+        );
+        if (stillExists) {
+          prewarmedAtByKey.set(key, Date.now());
+        } else {
+          prewarmedAtByKey.delete(key);
+        }
+      })
+      .catch(() => {
+        // 预热失败静默降级：清理在途与冷却标记允许后续重试，严禁弹出 statusBanner 或阻塞发送。
+        prewarmInFlightKeys.delete(key);
+        prewarmedAtByKey.delete(key);
+      });
+  };
+
   const nextRequestId = () => {
     reqCounter += 1;
     return `wb-${reqCounter}`;
@@ -203,7 +308,41 @@ export function DesktopWorkbenchApp() {
   const canManage = createMemo(
     () => store.state.startupMode !== "remote_only" && canManageHost(store.state.grantedScope),
   );
+  const canViewRemoteStorage = createMemo(() => {
+    const entry = activeNodeEntry();
+    return entry?.kind === "remote" && entry.grantedScope === "remote_client";
+  });
+  const activeStorageWarningSummary = createMemo(() => {
+    const entry = activeNodeEntry();
+    if (!entry || !canAccessNodeStorage(entry.grantedScope) || !entry.storageStats) {
+      return null;
+    }
+    // 仅对本机管理员入口或远程 remote_client 节点展示软水位徽标，杜绝无入口节点误显。
+    const hasEntry =
+      (entry.kind === "local" && canManage()) ||
+      (entry.kind === "remote" && entry.grantedScope === "remote_client");
+    if (!hasEntry) {
+      return null;
+    }
+    const summary = summarizeSoftWarnings(entry.storageStats);
+    return summary.hasWarnings ? summary : null;
+  });
   const hasSelectedSession = createMemo(() => store.state.selectedSessionId !== null);
+
+  const reconcileActiveViewForCurrentNode = () => {
+    const view = activeView();
+    if (view === "ops" && !canManage()) {
+      setActiveView("chat");
+    } else if (view === "storage" && !canViewRemoteStorage()) {
+      setActiveView("chat");
+    } else if (view === "external" && !canRead()) {
+      setActiveView("chat");
+    }
+  };
+
+  createEffect(() => {
+    reconcileActiveViewForCurrentNode();
+  });
 
   const localHostTransport = createMemo(() => localTransport());
   const localHostEntry = createMemo(() =>
@@ -387,11 +526,10 @@ export function DesktopWorkbenchApp() {
     if (isSameNode && store.state.selectedSessionId === sessionId) {
       return;
     }
+    suppressFocusPrewarmUntilMs = Date.now() + 250;
     if (targetNodeId && targetNodeId !== store.state.nodeId) {
       store.selectNodeAndSession(targetNodeId, sessionId);
-      if (activeView() !== "chat" && !canManage()) {
-        setActiveView("chat");
-      }
+      reconcileActiveViewForCurrentNode();
       void loadSessionFirstScreenAndSubscribe(sessionId, targetNodeId);
       return;
     }
@@ -403,11 +541,10 @@ export function DesktopWorkbenchApp() {
     if (store.state.activeNodeId === targetNodeId) {
       return;
     }
+    suppressFocusPrewarmUntilMs = Date.now() + 250;
     stopActiveStream();
     store.switchActiveNode(targetNodeId);
-    if (activeView() !== "chat" && !canManage()) {
-      setActiveView("chat");
-    }
+    reconcileActiveViewForCurrentNode();
     const sid = store.state.selectedSessionId;
     if (sid && store.state.connected) {
       void loadSessionFirstScreenAndSubscribe(sid, targetNodeId);
@@ -415,6 +552,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const teardownRemoteRuntime = (targetNodeId: string) => {
+    clearNodePrewarmState(targetNodeId);
     const existing = remoteRuntimes.get(targetNodeId);
     if (!existing) return;
     existing.unsubSessions?.();
@@ -496,6 +634,17 @@ export function DesktopWorkbenchApp() {
           }
         }
       }
+      // 仅对 remote_client 预探一次脱敏存储账单以驱动顶栏软水位提示；remote_notifier 严禁发出存储指令。
+      if (remoteScope === "remote_client") {
+        void rTransport
+          .sendCommand(nextRequestId(), "storage_stats", {})
+          .then((stats) => {
+            if (mounted && remoteRuntimes.has(snap.nodeId)) {
+              store.setNodeStorageStats(snap.nodeId, stats);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       if (mounted) {
         store.setStatusBanner(
@@ -551,6 +700,14 @@ export function DesktopWorkbenchApp() {
           store.setStatusBanner(err instanceof Error ? err.message : String(err));
         }
       }
+      void activeLocalTransport
+        .sendCommand(nextRequestId(), "storage_stats", {})
+        .then((stats) => {
+          if (mounted) {
+            store.setNodeStorageStats(welcome.nodeId, stats);
+          }
+        })
+        .catch(() => {});
     }
 
     if (canReadSessions(scope)) {
@@ -582,6 +739,7 @@ export function DesktopWorkbenchApp() {
       const handle = createTauriFrameTransport(bridge);
       disposeTransportHandle = () => handle.dispose();
       handle.transport.onDisconnected((reason) => {
+        clearNodePrewarmState(store.state.localNodeId);
         store.setDisconnected(reason, store.state.localNodeId ?? undefined);
       });
       return handle.transport;
@@ -591,6 +749,7 @@ export function DesktopWorkbenchApp() {
       : createMockWorkbenchTransport(mockScope, mockBootOpts).transport;
     disposeTransportHandle = () => rebuilt.dispose();
     rebuilt.onDisconnected((reason) => {
+      clearNodePrewarmState(store.state.localNodeId);
       store.setDisconnected(reason, store.state.localNodeId ?? undefined);
     });
     return rebuilt;
@@ -642,6 +801,11 @@ export function DesktopWorkbenchApp() {
     let alive = true;
     const onWindowOnline = () => triggerThrottledRemoteProbe();
     const onWindowFocus = () => triggerThrottledRemoteProbe();
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        lastGlobalTabGestureMs = Date.now();
+      }
+    };
     const onVisibilityChange = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         triggerThrottledRemoteProbe();
@@ -651,6 +815,7 @@ export function DesktopWorkbenchApp() {
     if (typeof window !== "undefined") {
       window.addEventListener("online", onWindowOnline);
       window.addEventListener("focus", onWindowFocus);
+      window.addEventListener("keydown", onWindowKeyDown, true);
     }
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
@@ -693,6 +858,7 @@ export function DesktopWorkbenchApp() {
       if (typeof window !== "undefined") {
         window.removeEventListener("online", onWindowOnline);
         window.removeEventListener("focus", onWindowFocus);
+        window.removeEventListener("keydown", onWindowKeyDown, true);
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -752,6 +918,7 @@ export function DesktopWorkbenchApp() {
       disposeTransportHandle?.();
       disposeTransportHandle = null;
       setLocalTransport(null);
+      clearNodePrewarmState(store.state.localNodeId);
       store.resetForReconnect();
 
       const boot = await bridge.reconnectHost();
@@ -911,6 +1078,10 @@ export function DesktopWorkbenchApp() {
       setShowCreateForm(false);
       setNewSessionTitle("");
       await loadSessionFirstScreenAndSubscribe(created.sessionId);
+      triggerSessionPrewarm("post_create", {
+        nodeId: store.state.nodeId,
+        sessionId: created.sessionId,
+      });
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -943,6 +1114,7 @@ export function DesktopWorkbenchApp() {
         activeStream?.stop();
         activeStream = null;
       }
+      clearSessionPrewarmState(store.state.nodeId, targetId);
       store.removeSessionLocally(store.state.nodeId, targetId);
       setDeleteTargetId(null);
       if (store.state.selectedSessionId) {
@@ -1130,6 +1302,25 @@ export function DesktopWorkbenchApp() {
                   ? `Connected (${store.state.grantedScope})`
                   : `Disconnected: ${store.state.disconnectReason ?? "pending"}`}
           </span>
+          <Show when={activeStorageWarningSummary()}>
+            {(summary) => (
+              <button
+                type="button"
+                class="wb-storage-warn-pill"
+                data-testid="node-storage-warning-pill"
+                onClick={() => {
+                  setViewTouchedByUser(true);
+                  if (canManage()) {
+                    setActiveView("ops");
+                  } else if (canViewRemoteStorage()) {
+                    setActiveView("storage");
+                  }
+                }}
+              >
+                {summary().pillLabel}
+              </button>
+            )}
+          </Show>
         </div>
         <div class="desktop-toolbar">
           <Show when={store.state.startupMode !== "pending_mode_choice"}>
@@ -1201,6 +1392,23 @@ export function DesktopWorkbenchApp() {
                 }}
               >
                 宿主运维
+              </button>
+            </Show>
+            <Show when={canViewRemoteStorage()}>
+              <button
+                type="button"
+                class={
+                  activeView() === "storage"
+                    ? "desktop-button desktop-button-primary tl-btn-compact"
+                    : "desktop-button tl-btn-compact"
+                }
+                data-testid="nav-tab-storage"
+                onClick={() => {
+                  setViewTouchedByUser(true);
+                  setActiveView("storage");
+                }}
+              >
+                节点存储
               </button>
             </Show>
           </nav>
@@ -1330,6 +1538,8 @@ export function DesktopWorkbenchApp() {
 
       <Show when={activeView() === "ops" && canManage()}>
         <HostOpsPanel
+          nodeId={localHostEntry()?.nodeId ?? store.state.localNodeId ?? store.state.nodeId}
+          grantedScope={localHostEntry()?.grantedScope ?? store.state.grantedScope}
           transport={localHostTransport()}
           hostStatus={localHostEntry()?.hostStatus ?? store.state.hostStatus}
           presets={presets()}
@@ -1350,8 +1560,25 @@ export function DesktopWorkbenchApp() {
             )
           }
           onResetHarnessCircuit={handleResetHarnessCircuit}
+          onStorageStatsLoaded={(nid, stats) => store.setNodeStorageStats(nid, stats)}
           onReportBanner={(msg) => store.setStatusBanner(msg)}
         />
+      </Show>
+
+      <Show when={activeView() === "storage" && canViewRemoteStorage() && activeNodeEntry()}>
+        {(entry) => (
+          <div class="storage-view-panel scroll-region" data-testid="remote-storage-view">
+            <NodeStoragePanel
+              nodeId={entry().nodeId}
+              nodeKind="remote"
+              grantedScope={entry().grantedScope}
+              transport={transport()}
+              nextRequestId={nextRequestId}
+              onStatsLoaded={(nid, stats) => store.setNodeStorageStats(nid, stats)}
+              onReportBanner={(msg) => store.setStatusBanner(msg)}
+            />
+          </div>
+        )}
       </Show>
 
       <Show when={activeView() === "chat"}>
@@ -1752,7 +1979,32 @@ export function DesktopWorkbenchApp() {
                   data-testid="workbench-prompt-input"
                   placeholder="输入提示词（运行中自动入队，绝不顶号）…"
                   value={draftText()}
-                  onInput={(e) => setDraftText(e.currentTarget.value)}
+                  onPointerDown={() => {
+                    lastComposerPointerGestureMs = Date.now();
+                  }}
+                  onMouseDown={() => {
+                    lastComposerPointerGestureMs = Date.now();
+                  }}
+                  onFocus={() => {
+                    const now = Date.now();
+                    const isUserInitiatedFocus =
+                      now - lastComposerPointerGestureMs <= 250 ||
+                      now - lastGlobalTabGestureMs <= 250;
+                    const suppressFocusPrewarm = now < suppressFocusPrewarmUntilMs;
+                    triggerSessionPrewarm("composer_focus", {
+                      isUserInitiatedFocus,
+                      suppressFocusPrewarm,
+                    });
+                  }}
+                  onInput={(e) => {
+                    const prev = draftText();
+                    const next = e.currentTarget.value;
+                    setDraftText(next);
+                    triggerSessionPrewarm("composer_first_input", {
+                      prevDraftText: prev,
+                      nextDraftText: next,
+                    });
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();

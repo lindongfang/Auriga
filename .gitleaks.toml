@@ -241,3 +241,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^tok_ipv6_secret_1234$''']
 paths = ['''^crates/host/tests/m4_desktop_multinode_and_remote_mode\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；DAEM-021 auri doctor 脱敏与零泄漏回归测试使用的占位字符串，2026-12-05 核对，来源 322c0bde；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_DOCTOR_PROMPT_SECRET_8899$''']
+paths = ['''^crates/host/tests/storage_tiering_and_cli\.rs$''', '''^openspec/changes/transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests\.md$''', '''^testing/suites/host-daemon/tests\.md$''']

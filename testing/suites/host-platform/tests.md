@@ -1,8 +1,8 @@
 # host-platform 长期验收套件
 
 - 对应长期规格：openspec/specs/host-platform/spec.md
-- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014, PLAT-015, PLAT-016, PLAT-017, PLAT-018, PLAT-019, PLAT-020
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md
+- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014, PLAT-015, PLAT-016, PLAT-017, PLAT-018, PLAT-019, PLAT-020, PLAT-021
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md
 
 ## 需求关联
 
@@ -27,6 +27,7 @@
 | openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | Linux 无桌面密钥环默认拒启与显式 0600 文件安全校验 | PLAT-018 |
 | openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | 密钥保护级别报告与私钥零泄漏包装 | PLAT-017、PLAT-018 |
 | openspec/specs/host-platform/spec.md | 三平台本地网络接口与路由变动只读监听与优雅降级 | 三平台路由变动监听句柄初始化、事件唤醒、安全关闭与受限失败返回 | PLAT-020 |
+| openspec/specs/host-platform/spec.md | 三平台数据目录所在卷可用磁盘空间探测 | 三平台可用磁盘空间探测、未建子目录回溯与非法路径报错 | PLAT-021 |
 
 ## Cases
 
@@ -149,3 +150,9 @@
 - 用例级别：L3/L4（Windows/macOS/Linux）
 - 操作步骤：在普通操作系统用户下执行 `cargo test -p auriga-platform --locked`、供应链合规与依赖隔离门禁校验：① **三平台非特权监听初始化、事件防抖合并与幂等顺序注销**：调用 `NetworkChangeWatcher::start(Duration::from_millis(300), sink)`（Windows 使用 `NotifyIpInterfaceChange` + `NotifyRouteChange2`；Linux 使用 `AF_NETLINK` + `pipe2` + `poll`；macOS 使用 `PF_ROUTE` + `pipe` + `fcntl(O_NONBLOCK/FD_CLOEXEC)`），通过可控测试唤醒桩连续注入高频变动脉冲验证 `300 ms` 防抖合并次数；随后在高频事件并发在途期间连续启停多轮并验证幂等 `shutdown(self)` / `Drop` 严格遵循“先撤销系统注册 / 写自管道等待回调与 `join()` 线程退出 → 再释放上下文”，另测试 Windows 半初始化（首个句柄成功、第二个句柄失败）先 `CancelMibChangeNotify2` 再释放上下文不泄漏；② **受限操作系统失败降级返回**：通过 `start_with_backend_for_test`（模拟禁用 `AF_NETLINK` / 系统注册报错）触发初始化失败，校验返回结构化 `PlatformError` 且无 panic/泄漏；③ **供应链合规与工作区隔离门禁**：检查根 `Cargo.toml`（仅 `windows-sys` 补充 `Win32_NetworkManagement_IpHelper`/`Ndis`/`WinSock` 同版本特性，零新增外部 crate）与 `crates/host/Cargo.toml`（客户端网络栈仅 `optional = true` 挂载于 `desktop-shell`），运行 `cargo test -p auriga-host --test workspace_dependency_rules --locked`、`cargo test -p auriga-host --features desktop-shell --test workspace_dependency_rules --locked`、`cargo deny check --locked`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`，并对全部 6 个桌面目标运行 `cargo tree --locked --offline --target <triple> --edges normal,no-proc-macro` 对照无头 `auri` 与 `--features desktop-shell`。
 - 预期结果：① 三平台非特权用户下均安全初始化，Windows/Unix 句柄严格带 `FD_CLOEXEC`/`O_NONBLOCK` 且防抖合并有效；并发启停及半初始化失败零悬空回调、零 UAF 与零句柄泄漏；② 受限底层错误精确返回结构化 `PlatformError` 供降级；③ `workspace_dependency_rules`、`cargo deny check --locked` 与 `clippy` 全绿通过，仅 `auriga-platform` 直接依赖 `windows-sys`/`libc`、`auriga-remote-gateway` 仍仅依赖 `auriga-contract`、无头 `auri` 零 GUI/远程客户端传递依赖，全部 6 个桌面目标零 `option-ext` 与运行时 `MPL-2.0` 依赖。
+
+### PLAT-021 三平台 `available_disk_space_bytes` 卷可用空间探测、未建子目录回溯与非法路径报错
+
+- 用例级别：L4（Windows/macOS/Linux）
+- 操作步骤：在普通操作系统用户下运行 `cargo test -p auriga-platform --locked`，针对 `auriga_platform::fs::available_disk_space_bytes(path)` 执行四项验证：① **已存在目录探测**：传入隔离临时已存在目录 `&existing_dir`，检查返回值；② **未建叶子子目录沿祖先回溯**：构造尚未落盘的多级子目录路径 `existing_dir.join("uncreated-level-1").join("uncreated-level-2")`，确保其磁盘路径不存在，调用 `available_disk_space_bytes` 后检查返回值及文件系统是否意外新建了该路径；③ **非法与无可达祖先路径负向验证**：分别传入空路径 `Path::new("")`、Unix 下含 `\0` 空字节路径（若适用）以及无存在根前缀的孤立路径（如 Windows 上确定未挂载的不存在盘符 `Z:\auriga-missing-vol\sub` 或跨平台不存在的孤立不可达路径）调用 `available_disk_space_bytes`；④ **零新依赖与边界检查**：核查 `crates/platform/Cargo.toml` 未新增任何第三方磁盘探测依赖（仅使用既有 Windows `windows-sys` `Win32_Storage_FileSystem` `GetDiskFreeSpaceExW` 与 Unix `libc::statvfs`），并运行 `cargo test -p auriga-host --test workspace_dependency_rules --locked`，最后清理临时目录。
+- 预期结果：① 已存在目录返回 `Ok(bytes)` 且 `bytes > 0`，与所在卷当前可用空间量级吻合；② 未创建叶子子目录经 `ancestors()` 自动回溯至存在的父目录并返回与步骤①同卷量级的非零 `Ok(bytes)`，且未在磁盘上创建多余空目录；③ 空路径及无任何可达存在祖先的路径均确定返回结构化 `Err(PlatformError)`（不 panic、不返回伪造 `Ok(0)`）；④ `auriga-platform` 保持零新增外部依赖且工作区单向依赖门禁全绿。

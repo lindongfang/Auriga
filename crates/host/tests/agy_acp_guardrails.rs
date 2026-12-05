@@ -1,5 +1,5 @@
 //! `auriga-host` Google Antigravity (`agy`) 官方 ACP 运行时及防封号风控护栏端到端集成测试
-//! （`ACP-026`、`ACP-027`、`ACP-028`、`DAEM-021`）。
+//! （`ACP-031`、`ACP-032`、`ACP-033`、`DAEM-024`）。
 
 #![allow(clippy::too_many_lines, clippy::similar_names)]
 
@@ -256,7 +256,7 @@ async fn run_prompt_until_terminal(
 }
 
 #[tokio::test]
-async fn acp_026_agy_env_sanitization_zero_credentials_agent_loop_and_subagent_guardrails() {
+async fn acp_031_agy_env_sanitization_zero_credentials_agent_loop_and_subagent_guardrails() {
     // 1. 验证命令解析优先级与 AURIGA_AGY_ACP_CMD/ARGS 规格
     let reg_default = HarnessRegistryConfig::from_lookup(|k| match k {
         "AURIGA_AGY_ACP_CMD" => Some(" /usr/local/bin/agy ".to_owned()),
@@ -521,7 +521,7 @@ async fn acp_026_agy_env_sanitization_zero_credentials_agent_loop_and_subagent_g
 }
 
 #[tokio::test]
-async fn acp_027_concurrency_gate_dynamic_resize_singleflight_and_shutdown_cleanup() {
+async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_cleanup() {
     let tmp = TempTestDir::new("acp027-concurrency");
     let spawn_file = tmp.sub("spawns.log");
     let mut agy_env = BTreeMap::new();
@@ -875,7 +875,7 @@ async fn acp_027_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
 }
 
 #[tokio::test]
-async fn acp_028_circuit_breaker_classification_short_circuit_immunity_and_manual_reset() {
+async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manual_reset() {
     let tmp = TempTestDir::new("acp028-circuit");
     let log_dir = tmp.sub("logs");
     fs::create_dir_all(&log_dir).expect("log_dir");
@@ -1369,7 +1369,7 @@ async fn acp_028_circuit_breaker_classification_short_circuit_immunity_and_manua
 }
 
 #[tokio::test]
-async fn daem_021_doctor_online_offline_probe_acp_byok_and_backup_isolation() {
+async fn daem_024_doctor_online_offline_probe_acp_byok_and_backup_isolation() {
     let tmp = TempTestDir::new("daem021-doctor");
     let data_dir = tmp.sub("data");
     let log_dir = tmp.sub("logs");

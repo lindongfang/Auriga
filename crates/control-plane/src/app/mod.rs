@@ -9,22 +9,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use auriga_contract::{
-    ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, CommandOutcome,
-    CommandPayload, CommandResponse, ContractErrorCategory, DeviceApproveParams, DeviceListResult,
-    DeviceRevokeParams, DeviceRevokeResult, EmptyCommandAck, ExternalNativeSessionSummary,
-    ExternalPreviewItem, ExternalSessionPreviewParams, ExternalSessionPreviewResult,
-    ExternalSessionPromptParams, ExternalSessionPromptResult, ExternalSessionsListParams,
-    ExternalSessionsListResult, HarnessCircuitResetParams, HarnessConfigListResult,
-    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, HostBackupCreateParams,
-    HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel,
-    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
-    PairingRequestDecidedResult, PairingRequestsListResult, RemoteEnableParams,
-    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
-    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionCreateParams,
-    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionHistoryPageParams,
-    SessionHistoryPageResult, SessionListParams, SessionListResult, SessionPromptAcceptedResult,
+    AccessScope, ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams,
+    CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory, DeviceApproveParams,
+    DeviceListResult, DeviceRevokeParams, DeviceRevokeResult, EmptyCommandAck,
+    ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
+    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
+    ExternalSessionsListParams, ExternalSessionsListResult, HarnessCircuitResetParams,
+    HarnessConfigListResult, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
+    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot,
+    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
+    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
+    SessionCancelParams, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
+    SessionDeletedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
+    SessionListResult, SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult,
     SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    StreamResumeCursor, TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
+    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
+    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -53,7 +55,8 @@ use crate::ports::remote_gateway::{
     DisabledRemoteGatewayPort, RemoteEnableRequest, RemoteGatewayPort, RemoteGatewayStatusSnapshot,
 };
 use crate::ports::snapshot::{
-    NoopSnapshotReadSource, SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
+    NoopSnapshotReadSource, NoopStorageMaintenancePort, SnapshotReadSource, SnapshotRecoverySource,
+    SnapshotWriteSink, StorageMaintenancePort,
 };
 
 /// 单连接待发流合并缓冲区默认硬上限（`4 MiB`）。
@@ -74,6 +77,8 @@ pub struct AppConfig {
     pub policy: SessionResourcePolicy,
     /// 测试或宿主可控的空闲卸载周期覆写（`None` 时按 `policy.idle_reclaim_seconds`）。
     pub idle_reclaim_override: Option<Duration>,
+    /// 测试或宿主可控的空预热短 TTL 空闲卸载周期覆写（`None` 时按 `policy.prewarm_idle_reclaim_seconds`）。
+    pub prewarm_idle_reclaim_override: Option<Duration>,
     /// 工作区路径规范化回调（默认采用纯词法归一，宿主装配时注入跨平台物理路径规范化）。
     pub workspace_canonicalizer: WorkspaceCanonicalizer,
     /// 在线一致性备份封包宿主窄端口（默认占位拒绝，宿主装配时注入真实 `backup::create_online_backup`）。
@@ -98,6 +103,8 @@ pub struct AppConfig {
     pub doctor_probe: AsyncDoctorProbe,
     /// 可选节点身份密钥签名端口（宿主装配时注入真实平台密钥；未注入时设备写操作失败关闭）。
     pub node_key_signer: Option<Arc<dyn NodeKeySigner>>,
+    /// 宿主机存储拆解账单与 L1 冷态瘦身维护端口（默认空降级，宿主装配时注入真实适配器）。
+    pub storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
 }
 
 impl AppConfig {
@@ -108,6 +115,7 @@ impl AppConfig {
             node_id: node_id.into(),
             policy: SessionResourcePolicy::standard(),
             idle_reclaim_override: None,
+            prewarm_idle_reclaim_override: None,
             workspace_canonicalizer: default_workspace_canonicalizer(),
             host_backup_port: Arc::new(NoopHostBackupPort),
             replay_ring_capacity: DEFAULT_REPLAY_RING_CAPACITY,
@@ -135,6 +143,7 @@ impl AppConfig {
                 })
             }),
             node_key_signer: None,
+            storage_maintenance_port: Arc::new(NoopStorageMaintenancePort),
         }
     }
 }
@@ -225,6 +234,7 @@ impl ControlPlaneApp {
                 Arc::clone(&harness_port),
             )
             .with_idle_reclaim_override(config.idle_reclaim_override)
+            .with_prewarm_idle_reclaim_override(config.prewarm_idle_reclaim_override)
             .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer)),
         );
         Self {
@@ -263,6 +273,16 @@ impl ControlPlaneApp {
         self
     }
 
+    /// 注入节点存储拆解账单与 L1 冷态瘦身维护端口。
+    #[must_use]
+    pub fn with_storage_maintenance(
+        mut self,
+        storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
+    ) -> Self {
+        self.config.storage_maintenance_port = storage_maintenance_port;
+        self
+    }
+
     /// 返回当前应用配置引用。
     #[must_use]
     pub const fn config(&self) -> &AppConfig {
@@ -273,6 +293,11 @@ impl ControlPlaneApp {
     #[must_use]
     pub fn trust(&self) -> &TrustGate {
         &self.trust
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prewarm_actor_closed_retries(&self) -> u64 {
+        self.session_hub.prewarm_actor_closed_retries()
     }
 
     /// 克隆返回唯一信任闸门共享句柄（供连接注册表等后台任务订阅撤销事件）。
@@ -347,61 +372,101 @@ impl ControlPlaneApp {
             | CommandPayload::HarnessCircuitReset(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
-            CommandPayload::SessionCreate(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无会话写入权限");
-                };
-                map_outcome(
-                    self.session_create(write, params).await,
-                    CommandResponse::SessionCreate,
-                    "创建会话失败",
-                )
-            }
-            CommandPayload::SessionPrompt(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无会话写入权限");
-                };
-                map_outcome(
-                    self.session_prompt(grant, write, params).await,
-                    CommandResponse::SessionPrompt,
-                    "提交提示词失败",
-                )
-            }
-            CommandPayload::SessionCancel(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无会话写入权限");
-                };
-                map_outcome(
-                    self.session_cancel(write, params).await,
-                    CommandResponse::SessionCancel,
-                    "取消会话失败",
-                )
-            }
-            CommandPayload::ApprovalDecide(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无权限审批裁决资格");
-                };
-                map_outcome(
-                    self.approval_decide(grant, write, params).await,
-                    CommandResponse::ApprovalDecide,
-                    "权限审批裁决被拒绝",
-                )
-            }
-            CommandPayload::BlobLeaseRelease(params) => {
-                let Some(write) = grant.write_token() else {
-                    return unauthorized_outcome("当前连接范围无附件租约释放权限");
-                };
-                map_outcome(
-                    self.release_ephemeral_blob(grant, write, params).await,
-                    CommandResponse::BlobLeaseRelease,
-                    "释放临时附件租约失败",
-                )
+            CommandPayload::SessionCreate(_)
+            | CommandPayload::SessionPrewarm(_)
+            | CommandPayload::SessionPrompt(_)
+            | CommandPayload::SessionCancel(_)
+            | CommandPayload::ApprovalDecide(_)
+            | CommandPayload::BlobLeaseRelease(_) => {
+                self.dispatch_session_write_command(grant, command).await
             }
             CommandPayload::SessionArchive(_)
             | CommandPayload::SessionDeleteHard(_)
             | CommandPayload::ExternalSessionPrompt(_) => {
                 self.dispatch_lifecycle_write_command(grant, command).await
             }
+            CommandPayload::StorageStats(_) | CommandPayload::StorageCompactCold(_) => {
+                self.dispatch_storage_command(grant, command).await
+            }
+        }
+    }
+
+    async fn dispatch_session_write_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(write) = grant.write_token() else {
+            let msg = match command {
+                CommandPayload::SessionPrewarm(_) => "当前连接范围无会话预热权限",
+                CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
+                CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
+                _ => "当前连接范围无会话写入权限",
+            };
+            return unauthorized_outcome(msg);
+        };
+        match command {
+            CommandPayload::SessionCreate(params) => map_outcome(
+                self.session_create(write, params).await,
+                CommandResponse::SessionCreate,
+                "创建会话失败",
+            ),
+            CommandPayload::SessionPrewarm(params) => map_outcome(
+                self.session_prewarm(write, params).await,
+                CommandResponse::SessionPrewarm,
+                "预热会话失败",
+            ),
+            CommandPayload::SessionPrompt(params) => map_outcome(
+                self.session_prompt(grant, write, params).await,
+                CommandResponse::SessionPrompt,
+                "提交提示词失败",
+            ),
+            CommandPayload::SessionCancel(params) => map_outcome(
+                self.session_cancel(write, params).await,
+                CommandResponse::SessionCancel,
+                "取消会话失败",
+            ),
+            CommandPayload::ApprovalDecide(params) => map_outcome(
+                self.approval_decide(grant, write, params).await,
+                CommandResponse::ApprovalDecide,
+                "权限审批裁决被拒绝",
+            ),
+            CommandPayload::BlobLeaseRelease(params) => map_outcome(
+                self.release_ephemeral_blob(grant, write, params).await,
+                CommandResponse::BlobLeaseRelease,
+                "释放临时附件租约失败",
+            ),
+            _ => unreachable!("仅会话写入与审批/租约指令应分发到此路由"),
+        }
+    }
+
+    async fn dispatch_storage_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        match command {
+            CommandPayload::StorageStats(_) => {
+                if grant.read_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无存储账单查看权限");
+                }
+                map_outcome(
+                    self.storage_stats(grant).await,
+                    CommandResponse::StorageStats,
+                    "查询节点存储账单失败",
+                )
+            }
+            CommandPayload::StorageCompactCold(params) => {
+                if grant.write_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无冷态存储瘦身权限");
+                }
+                map_outcome(
+                    self.storage_compact_cold(grant, params).await,
+                    CommandResponse::StorageCompactCold,
+                    "执行冷态存储瘦身失败",
+                )
+            }
+            _ => unreachable!("仅存储账单与冷态瘦身指令应分发到存储维护路由"),
         }
     }
 
@@ -1132,6 +1197,27 @@ impl ControlPlaneApp {
             .await
     }
 
+    /// 非阻塞后台预热已登记会话底层进程（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 会话标识空白、会话不存在或底层驱动就绪失败时返回 [`ContractErrorCategory`]。
+    pub async fn session_prewarm(
+        &self,
+        _write: &SessionWriteToken,
+        params: SessionPrewarmParams,
+    ) -> Result<SessionPrewarmResult, ContractErrorCategory> {
+        let sid = params.session_id.trim();
+        if sid.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let harness_id = self.session_hub.session_harness_id(sid).await?;
+        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
+            return Err(err);
+        }
+        self.session_hub.prewarm_session(sid).await
+    }
+
     /// 向目标会话提交用户输入并校验转正携带的临时附件（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。
     ///
     /// # Errors
@@ -1497,6 +1583,7 @@ impl ControlPlaneApp {
                 let spec = HarnessLaunchSpec {
                     harness_id,
                     workspace_path,
+                    root_session_id: None,
                 };
                 match self
                     .harness_port
@@ -1542,6 +1629,7 @@ impl ControlPlaneApp {
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id.clone(),
             workspace_path: canonical_ws,
+            root_session_id: None,
         };
         let page = self
             .harness_port
@@ -1606,6 +1694,7 @@ impl ControlPlaneApp {
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id,
             workspace_path: canonical_ws,
+            root_session_id: None,
         };
         let raw_items = self
             .harness_port
@@ -1743,6 +1832,81 @@ impl ControlPlaneApp {
         spawn_blocking(move || port.create_consistent_backup(&output_path))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    /// 只读查询节点存储拆解账单与软水位提示（对 `RemoteClient` 强制脱敏隐匿宿主机本地绝对路径）。
+    ///
+    /// # Errors
+    ///
+    /// 权限不足或底层存储不可用时返回对应 [`ContractErrorCategory`]。
+    pub async fn storage_stats(
+        &self,
+        grant: &ConnectionGrant,
+    ) -> Result<StorageStatsResult, ContractErrorCategory> {
+        if grant.read_token().is_none() && grant.admin_token().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let store = Arc::clone(&self.control_store);
+        let port = Arc::clone(&self.config.storage_maintenance_port);
+        let redact_paths = grant.admin_token().is_none()
+            && matches!(grant.access_scope(), AccessScope::RemoteClient);
+        let mut res = spawn_blocking(move || {
+            let archived_ids: Vec<String> = store
+                .list_sessions(true)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .into_iter()
+                .filter(|record| record.archived)
+                .map(|record| record.session_id)
+                .collect();
+            port.query_storage_stats(&archived_ids)
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+        if redact_paths {
+            for entry in &mut res.native_harness_dirs {
+                entry.display_path = None;
+            }
+        }
+        Ok(res)
+    }
+
+    /// 触发无损 L1 冷态过程条目折叠（根据 `archived_min_age_days` 从控制库筛选已归档会话范围）。
+    ///
+    /// # Errors
+    ///
+    /// 权限不足、参数非法或底层存储维护失败时返回对应 [`ContractErrorCategory`]。
+    pub async fn storage_compact_cold(
+        &self,
+        grant: &ConnectionGrant,
+        params: StorageCompactColdParams,
+    ) -> Result<StorageCompactColdResult, ContractErrorCategory> {
+        if grant.write_token().is_none() && grant.admin_token().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let store = Arc::clone(&self.control_store);
+        let port = Arc::clone(&self.config.storage_maintenance_port);
+        let days = params.archived_min_age_days.unwrap_or(0);
+        let cutoff_ms = if days == 0 {
+            None
+        } else {
+            let age_ms = i64::from(days).saturating_mul(86_400_000);
+            Some(current_unix_ms().saturating_sub(age_ms))
+        };
+        spawn_blocking(move || {
+            let archived_ids: Vec<String> = store
+                .list_sessions(true)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .into_iter()
+                .filter(|record| {
+                    record.archived && cutoff_ms.is_none_or(|cutoff| record.updated_at_ms <= cutoff)
+                })
+                .map(|record| record.session_id)
+                .collect();
+            port.compact_cold_history(&archived_ids, params)
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
     async fn load_session_summaries(

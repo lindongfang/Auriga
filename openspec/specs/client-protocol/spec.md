@@ -112,6 +112,29 @@
 - **WHEN** 执行跨端 TypeScript 契约漂移检测与 `@auriga/contract-client` 类型测试时
 - **THEN** 自动生成的 `contract.ts` MUST 与 Rust 真源逐字一致，且前端强类型传输端口 MUST 精确推导六类新指令的参数与同名响应类型并在负向断言下准确捕获参数或响应类型错误
 
+### Requirement: 节点存储账单查询与冷态瘦身强类型指令契约
+
+共享通信协议 MUST 以纯加法方式新增以 `action` 为判别字段的强类型指令 `storage_stats` 与 `storage_compact_cold` 及各自强类型响应模型（`StorageStats` 与 `StorageCompactCold`），新增携带前向兼容兜底分支 `Unknown` 的存储软水位告警类型枚举 `StorageSoftWarningKind`，并在 `TimelineHistoryItem` 上向后兼容扩展可选的 `compactedAtMs` 与 `payloadRawBytes` 字段；全部新增协议结构 MUST 同步导出至 TypeScript 契约、保持与既有 `v1` 线上 JSON 样本零破坏兼容，且前端 `@auriga/contract-client` 强类型命令映射须准确推导参数与响应类型。
+
+#### Scenario: 存储账单与瘦身指令往返编解码、旧样本兼容及未知软水位枚举兜底
+
+- **WHEN** 构造并编解码 `storage_stats`、`storage_compact_cold` 请求与响应载荷，反序列化省略 `compactedAtMs`/`payloadRawBytes` 的旧版 `TimelineHistoryItem` 样本，以及解析包含未知未来软水位类型的 `StorageSoftWarning` JSON 样本时
+- **THEN** 新指令与响应 MUST 严格按 `snake_case` `action` 判别字段与 `camelCase` 属性键无损往返序列化；旧版 `TimelineHistoryItem` MUST 正常反序列化为缺省 `None`；未知软水位告警类型字符串 MUST 安全解析至 `Unknown` 兜底分支而不触发整帧解析失败
+
+#### Scenario: TypeScript 契约逐字同步与前端存储指令强类型推导校验
+
+- **WHEN** 执行跨端 TypeScript 契约漂移检测与 `@auriga/contract-client` 类型检查及单元测试时
+- **THEN** 自动生成的 `contract.ts` MUST 与 Rust 真源逐字一致，且前端强类型传输与多节点客户端接口 MUST 精确推导 `storage_stats` 与 `storage_compact_cold` 的入参及响应类型
+
+### Requirement: 会话后台预热强类型指令契约与跨端同步
+
+共享通信协议 MUST 新增以 `action: "session_prewarm"` 为判别字段的强类型单会话指令 `CommandPayload::SessionPrewarm`（携带 `camelCase` 字段 `sessionId`）与对应强类型响应 `CommandResponse::SessionPrewarm`（返回 `sessionId`、`generation` 与 `alreadyWarm` 布尔标识）；该指令 MUST 不向线上暴露 `durability` 或内部调度参数，保持既有 `v1` 线上 JSON 消息样本零破坏兼容，并 MUST 同步导出至 TypeScript 契约且在前端 `SessionTransportPort` 正负向编译期类型断言下严格校验通过。
+
+#### Scenario: `session_prewarm` 指令往返编解码、旧版兼容与 TypeScript 契约逐字同步
+
+- **WHEN** 构造并编解码 `CommandPayload::SessionPrewarm` 与 `CommandResponse::SessionPrewarm`（分别覆盖 `alreadyWarm: false` 与 `alreadyWarm: true`）、回归解析全量 `v1` 线上消息样本，并执行 `ts_bindings` 漂移检测与前端强类型传输端口正负向类型检查时
+- **THEN** 线上 JSON MUST 精确携带 `action: "session_prewarm"` 与 `camelCase` 属性键（`sessionId`、`generation`、`alreadyWarm`）并无损往返；既有 `v1` 样本 MUST 100% 保持兼容；生成的 `contract.ts` MUST 与 Rust 真源逐字一致且前端错误参数或响应类型误配 MUST 触发编译期报错
+
 ### Requirement: Harness 运行时健康、风控熔断契约与本机管理指令
 
 共享通信协议 MUST 新增风控与熔断公开错误分类、带 `Unknown` 安全兜底的前向兼容熔断状态/原因/部署建议枚举，以及 Harness 诊断明细与运行时配置模型；`HostDoctorSummary` MUST 向后兼容扩展可选 `harnesses` 诊断明细列表；协议指令联合 MUST 新增仅限本机管理授权的 `harness_config_list`、`harness_config_update`、`harness_circuit_reset` 三条强类型指令及响应，并同步导出至 TypeScript 契约与客户端强类型传输映射。

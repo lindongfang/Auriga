@@ -344,9 +344,11 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
 
     let policy = session_hub::SessionResourcePolicy::default();
     assert_eq!(policy.idle_reclaim_seconds, 3600);
+    assert_eq!(policy.prewarm_idle_reclaim_seconds, 180);
     assert_eq!(
         session_hub::SessionResourcePolicy {
             idle_reclaim_seconds: 0,
+            prewarm_idle_reclaim_seconds: 0,
             max_queued_inputs_per_session: 0,
         }
         .sanitized()

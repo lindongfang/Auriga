@@ -33,7 +33,7 @@ use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
 use auriga_control_plane::ports::harness::HarnessPort;
 use auriga_control_plane::ports::remote_gateway::RemoteGatewayPort;
 use auriga_control_plane::ports::snapshot::{
-    SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
+    SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink, StorageMaintenancePort,
 };
 use auriga_platform::HostPaths;
 use auriga_platform::ipc::{
@@ -46,7 +46,7 @@ use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::random::generate_host_boot_id;
 use auriga_remote_gateway::RemoteGatewayConfig;
-use auriga_transcript::{TranscriptStore, TranscriptStoreConfig};
+use auriga_transcript::{ColdCompactionRequest, TranscriptStore, TranscriptStoreConfig};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -66,6 +66,10 @@ use crate::remote_gateway_adapter::HostRemoteGatewayController;
 use crate::snapshot_adapter::{
     HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
 };
+use crate::storage_ops::{
+    HostStorageMaintenanceAdapter, StorageOpsConfig, filter_expired_archived_sessions,
+    load_storage_ops_config,
+};
 
 /// 无头守护宿主启动配置。
 #[allow(clippy::struct_excessive_bools)]
@@ -83,8 +87,10 @@ pub struct HeadlessHostConfig {
     pub harness_request_timeout: Duration,
     /// 下行 ACP 回合流式空闲看门狗超时（无有效归属流式进展且无在途审批挂起时触发，默认 300 秒）。
     pub harness_turn_idle_timeout: Duration,
-    /// 是否在存在合法在途待决权限审批期间暂停回合看门狗计时（默认 `true`）。
-    pub harness_suspend_timeout_during_approval: bool,
+    /// 在途待决权限审批有限超时（`None` 表示审批期间挂起看门狗并在归零后重起算，默认 `None`）。
+    pub harness_approval_timeout: Option<Duration>,
+    /// 本地软取消后等待子进程收敛的后台异步强杀宽限期（默认 10 秒）。
+    pub harness_soft_cancel_grace_timeout: Duration,
     /// 是否监听本机 Owner IPC 端点（测试可关闭或开启）。
     pub bind_local_ipc: bool,
     /// 孤儿过期临时 `Blob` 周期回收间隔（默认 60 秒）。
@@ -95,6 +101,10 @@ pub struct HeadlessHostConfig {
     pub idle_maintenance_max_pages: u32,
     /// 测试可控的空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
     pub idle_reclaim_override: Option<Duration>,
+    /// 测试可控的空预热短 TTL 空闲自动卸载周期覆写（默认 `None` 按策略秒数计算）。
+    pub prewarm_idle_reclaim_override: Option<Duration>,
+    /// 外部原生会话短 TTL 只读连接池空闲回收超时（默认 `45s`，`Duration::ZERO` 禁用缓存）。
+    pub external_read_warmer_ttl: Duration,
     /// 受控桌面可执行程序白名单（`None` 时按生产规则自动发现同目录规范化 `auri-desktop`）。
     pub trusted_desktop_executables: Option<Vec<PathBuf>>,
     /// 测试可控登录环境异步预热提供器（默认 `None` 使用宿主托管后台采样）。
@@ -109,6 +119,12 @@ pub struct HeadlessHostConfig {
     pub remote_gateway_config: RemoteGatewayConfig,
     /// 可选 2A 在线配对窗口最小 TTL 秒数覆写（默认使用控制面 30 秒下限）。
     pub min_pairing_ttl_seconds: Option<u32>,
+    /// 存储拆解账单、软水位与可选后台自动冷态折叠策略（默认从 `<data_dir>/auriga.toml` `[storage]` 节解析）。
+    pub storage_policy: StorageOpsConfig,
+    /// 测试可控的后台自动冷态折叠周期覆写（默认 `None` 按 `storage_policy.auto_compact_interval_seconds` 计算）。
+    pub auto_compact_interval_override: Option<Duration>,
+    /// 测试可控的外部 Harness 原生目录路径覆写（`None` 时按 `$CODEX_HOME` / `$PI_CODING_AGENT_DIR` 默认探测）。
+    pub native_harness_dir_overrides: Option<Vec<(String, PathBuf)>>,
 }
 
 impl HeadlessHostConfig {
@@ -117,6 +133,7 @@ impl HeadlessHostConfig {
     pub fn for_paths(paths: HostPaths) -> Self {
         let allow_linux_keyfile_fallback =
             resolve_allow_linux_keyfile_fallback(&paths.data_dir, false);
+        let storage_policy = load_storage_ops_config(&paths.data_dir);
         Self {
             paths,
             node_id: String::new(),
@@ -124,12 +141,15 @@ impl HeadlessHostConfig {
             harness_registry: HarnessRegistryConfig::from_env(),
             harness_request_timeout: Duration::from_secs(30),
             harness_turn_idle_timeout: Duration::from_secs(300),
-            harness_suspend_timeout_during_approval: true,
+            harness_approval_timeout: None,
+            harness_soft_cancel_grace_timeout: Duration::from_secs(10),
             bind_local_ipc: true,
             ephemeral_blob_purge_interval: Duration::from_secs(60),
             idle_maintenance_interval: Duration::from_secs(300),
             idle_maintenance_max_pages: 256,
             idle_reclaim_override: None,
+            prewarm_idle_reclaim_override: None,
+            external_read_warmer_ttl: crate::harness_adapter::DEFAULT_EXTERNAL_READ_WARMER_TTL,
             trusted_desktop_executables: None,
             login_env_provider: None,
             keyvault_prefer_hardware: true,
@@ -137,6 +157,9 @@ impl HeadlessHostConfig {
             keyvault_isolated_namespace: None,
             remote_gateway_config: RemoteGatewayConfig::default(),
             min_pairing_ttl_seconds: None,
+            storage_policy,
+            auto_compact_interval_override: None,
+            native_harness_dir_overrides: None,
         }
     }
 }
@@ -242,35 +265,30 @@ impl HeadlessHost {
         let (trust, node_id, identity_fingerprint, key_protection_level, node_key_signer) =
             init_trust_and_signer(&config, &persist, verifier_override)?;
 
-        let assembly_inputs = HostRuntimeAssemblyInputs {
-            data_dir: &config.paths.data_dir,
-            blobs_dir: &config.paths.blobs_dir,
-            node_id: &node_id,
-            policy: config.policy,
-            idle_reclaim_override: config.idle_reclaim_override,
-            purge_interval: config.ephemeral_blob_purge_interval,
-            idle_maintenance_interval: config.idle_maintenance_interval,
-            idle_maintenance_max_pages: config.idle_maintenance_max_pages,
-            key_protection: key_protection_level,
-            identity_fingerprint: &identity_fingerprint,
-            min_pairing_ttl_seconds: config.min_pairing_ttl_seconds,
-        };
-
         let process_registry = ManagedProcessRegistry::new();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let env_cancel_flag = Arc::new(AtomicBool::new(false));
         let (login_env_provider, harness_adapter) = build_harness_and_env(
             &process_registry,
             &env_cancel_flag,
-            config.login_env_provider,
-            config.harness_registry,
+            config.login_env_provider.clone(),
+            config.harness_registry.clone(),
             config.harness_request_timeout,
             config.harness_turn_idle_timeout,
-            config.harness_suspend_timeout_during_approval,
+            config.harness_approval_timeout,
+            config.harness_soft_cancel_grace_timeout,
+            config.external_read_warmer_ttl,
             &config.paths.blobs_dir,
             &config.paths.data_dir,
+            persist.transcript_store.clone(),
         );
 
+        let assembly_inputs = HostRuntimeAssemblyInputs::from_config(
+            &config,
+            &node_id,
+            key_protection_level,
+            &identity_fingerprint,
+        );
         let (assembled, remote_gateway) = assemble_host_control_plane(
             assembly_inputs,
             config.remote_gateway_config,
@@ -570,8 +588,9 @@ impl HeadlessHost {
             .await;
         }
 
-        // Step 3: 收敛全部 SessionActor 并调用各自 HarnessSessionHandle::shutdown() 回收整树进程。
+        // Step 3: 收敛全部 SessionActor 并调用各自 HarnessSessionHandle::shutdown() 回收整树进程，同时排空外部只读连接池与多驱动后端缓存。
         self.app.shutdown_sessions().await;
+        self.harness_adapter.shutdown().await;
 
         // Step 4: 排空 SnapshotWriteAdapter FIFO 队列，并关闭 TranscriptStore 专用写线程。
         let sink = Arc::clone(&self.snapshot_write_adapter);
@@ -598,6 +617,7 @@ impl Drop for HeadlessHost {
     fn drop(&mut self) {
         if !self.shutdown_completed.swap(true, Ordering::AcqRel) {
             self.remote_gateway.cancel_now();
+            self.harness_adapter.cancel_read_warmer_now();
             self.stop_flag.store(true, Ordering::Release);
             self.env_cancel_flag.store(true, Ordering::Release);
             LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
@@ -1037,17 +1057,50 @@ fn bind_listeners_or_cleanup(
 
 #[derive(Clone, Copy)]
 struct HostRuntimeAssemblyInputs<'a> {
+    paths: &'a HostPaths,
     data_dir: &'a std::path::Path,
     blobs_dir: &'a std::path::Path,
     node_id: &'a str,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
+    prewarm_idle_reclaim_override: Option<Duration>,
     purge_interval: Duration,
     idle_maintenance_interval: Duration,
     idle_maintenance_max_pages: u32,
     key_protection: KeyProtectionLevel,
     identity_fingerprint: &'a str,
     min_pairing_ttl_seconds: Option<u32>,
+    storage_policy: StorageOpsConfig,
+    auto_compact_interval_override: Option<Duration>,
+    native_harness_dir_overrides: Option<&'a [(String, PathBuf)]>,
+}
+
+impl<'a> HostRuntimeAssemblyInputs<'a> {
+    fn from_config(
+        config: &'a HeadlessHostConfig,
+        node_id: &'a str,
+        key_protection: KeyProtectionLevel,
+        identity_fingerprint: &'a str,
+    ) -> Self {
+        Self {
+            paths: &config.paths,
+            data_dir: &config.paths.data_dir,
+            blobs_dir: &config.paths.blobs_dir,
+            node_id,
+            policy: config.policy,
+            idle_reclaim_override: config.idle_reclaim_override,
+            prewarm_idle_reclaim_override: config.prewarm_idle_reclaim_override,
+            purge_interval: config.ephemeral_blob_purge_interval,
+            idle_maintenance_interval: config.idle_maintenance_interval,
+            idle_maintenance_max_pages: config.idle_maintenance_max_pages,
+            key_protection,
+            identity_fingerprint,
+            min_pairing_ttl_seconds: config.min_pairing_ttl_seconds,
+            storage_policy: config.storage_policy.clamped(),
+            auto_compact_interval_override: config.auto_compact_interval_override,
+            native_harness_dir_overrides: config.native_harness_dir_overrides.as_deref(),
+        }
+    }
 }
 
 struct AssembledControlPlane {
@@ -1066,9 +1119,12 @@ fn build_harness_and_env(
     harness_registry: HarnessRegistryConfig,
     request_timeout: Duration,
     turn_idle_timeout: Duration,
-    suspend_timeout_during_approval: bool,
+    approval_timeout: Option<Duration>,
+    soft_cancel_grace_timeout: Duration,
+    external_read_warmer_ttl: Duration,
     blobs_dir: &Path,
     data_dir: &Path,
+    transcript_store: Option<Arc<TranscriptStore>>,
 ) -> (Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>) {
     let login_env_provider = login_env_override.unwrap_or_else(|| {
         Arc::new(LoginEnvProvider::managed(
@@ -1077,18 +1133,22 @@ fn build_harness_and_env(
             Duration::from_secs(3),
         ))
     });
-    let harness_adapter = Arc::new(
-        HostHarnessAdapter::with_env_provider_and_timeout(
-            Arc::clone(process_registry),
-            harness_registry,
-            Arc::clone(&login_env_provider),
-            request_timeout,
-        )
-        .with_data_dir(data_dir)
-        .with_turn_idle_timeout(turn_idle_timeout)
-        .with_suspend_timeout_during_approval(suspend_timeout_during_approval)
-        .with_blobs_dir(blobs_dir.to_path_buf()),
-    );
+    let mut adapter = HostHarnessAdapter::with_env_provider_and_timeout(
+        Arc::clone(process_registry),
+        harness_registry,
+        Arc::clone(&login_env_provider),
+        request_timeout,
+    )
+    .with_data_dir(data_dir)
+    .with_turn_idle_timeout(turn_idle_timeout)
+    .with_approval_timeout(approval_timeout)
+    .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
+    .with_external_read_warmer_ttl(external_read_warmer_ttl)
+    .with_blobs_dir(blobs_dir.to_path_buf());
+    if let Some(store) = transcript_store {
+        adapter = adapter.with_transcript_store(store);
+    }
+    let harness_adapter = Arc::new(adapter);
     (login_env_provider, harness_adapter)
 }
 
@@ -1164,11 +1224,23 @@ fn assemble_control_plane_runtime(
         inputs.data_dir.to_path_buf(),
         Arc::clone(&control_store),
     ));
+    let storage_policy = inputs.storage_policy.clamped();
+    let mut storage_adapter = HostStorageMaintenanceAdapter::new(
+        inputs.paths.clone(),
+        transcript_store.clone(),
+        storage_policy,
+    );
+    if let Some(overrides) = inputs.native_harness_dir_overrides {
+        storage_adapter = storage_adapter.with_native_harness_dir_overrides(overrides.to_vec());
+    }
+    let storage_maintenance_port: Arc<dyn StorageMaintenancePort> = Arc::new(storage_adapter);
     let app_cfg = build_app_config(
         inputs.node_id.to_owned(),
         inputs.policy,
         inputs.idle_reclaim_override,
+        inputs.prewarm_idle_reclaim_override,
         backup_port,
+        storage_maintenance_port,
         login_env_provider,
         node_key_signer,
         Arc::clone(&trust),
@@ -1193,6 +1265,7 @@ fn assemble_control_plane_runtime(
         shutdown_token.child_token(),
     );
     let blob_port: Arc<dyn BlobLeasePort> = blob_lease_adapter;
+    let control_store_for_compact = Arc::clone(&control_store);
     let app = Arc::new(
         ControlPlaneApp::with_blob_lease(
             app_cfg,
@@ -1209,11 +1282,24 @@ fn assemble_control_plane_runtime(
     if let Some(store) = transcript_store {
         task_handles.push(spawn_transcript_idle_maintenance_task(
             Arc::clone(&app),
-            store,
+            Arc::clone(&store),
             inputs.idle_maintenance_interval,
             inputs.idle_maintenance_max_pages,
             shutdown_token.child_token(),
         ));
+        if storage_policy.auto_compact_enabled {
+            let compact_interval = inputs.auto_compact_interval_override.unwrap_or_else(|| {
+                Duration::from_secs(storage_policy.auto_compact_interval_seconds)
+            });
+            task_handles.push(spawn_auto_cold_compaction_task(
+                Arc::clone(&app),
+                control_store_for_compact,
+                store,
+                storage_policy,
+                compact_interval,
+                shutdown_token.child_token(),
+            ));
+        }
     }
     let bg_tasks = Mutex::new(task_handles);
     AssembledControlPlane {
@@ -1230,7 +1316,9 @@ fn build_app_config(
     node_id: String,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
+    prewarm_idle_reclaim_override: Option<Duration>,
     host_backup_port: Arc<dyn HostBackupPort>,
+    storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
     login_env_provider: Arc<LoginEnvProvider>,
     node_key_signer: Arc<dyn NodeKeySigner>,
     trust_for_probe: Arc<TrustGate>,
@@ -1243,7 +1331,9 @@ fn build_app_config(
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
     app_cfg.idle_reclaim_override = idle_reclaim_override;
+    app_cfg.prewarm_idle_reclaim_override = prewarm_idle_reclaim_override;
     app_cfg.host_backup_port = host_backup_port;
+    app_cfg.storage_maintenance_port = storage_maintenance_port;
     app_cfg.node_key_signer = Some(node_key_signer);
     app_cfg.remote_gateway_port = remote_gateway_port;
     if let Some(min_ttl) = min_pairing_ttl_seconds {
@@ -1369,6 +1459,62 @@ fn spawn_transcript_idle_maintenance_task(
                     }
                     let store = Arc::clone(&transcript_store);
                     let _ = tokio::task::spawn_blocking(move || store.run_idle_maintenance(max_pages)).await;
+                }
+            }
+        }
+    })
+}
+
+fn spawn_auto_cold_compaction_task(
+    app: Arc<ControlPlaneApp>,
+    control_store: Arc<SqliteControlStore>,
+    transcript_store: Arc<TranscriptStore>,
+    policy: StorageOpsConfig,
+    interval: Duration,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let tick_interval = if interval.is_zero() {
+        Duration::from_millis(20)
+    } else {
+        interval
+    };
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(tick_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // 消耗首次立即触发的空 tick，等待实际调度窗口后再评估空闲与超期折叠。
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
+                _ = ticker.tick() => {
+                    if app.active_session_count().await > 0 {
+                        continue;
+                    }
+                    let cs = Arc::clone(&control_store);
+                    let ts = Arc::clone(&transcript_store);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let now_ms = current_unix_ms();
+                        let Some(archived_session_ids) = filter_expired_archived_sessions(
+                            &cs,
+                            policy.auto_compact_archived_after_days,
+                            now_ms,
+                        ) else {
+                            return;
+                        };
+                        let subagent_age_ms =
+                            i64::from(policy.auto_compact_subagent_after_days)
+                                .saturating_mul(86_400_000);
+                        let subagent_cutoff_ms = Some(now_ms.saturating_sub(subagent_age_ms));
+                        let _ = ts.compact_cold_history(ColdCompactionRequest {
+                            archived_session_ids,
+                            subagent_cutoff_ms,
+                            min_inline_bytes: policy.cold_compact_min_inline_bytes,
+                            max_vacuum_pages: policy.auto_compact_max_vacuum_pages,
+                            now_ms,
+                        });
+                    })
+                    .await;
                 }
             }
         }
@@ -1712,7 +1858,7 @@ mod tests {
             cfg_default.harness_turn_idle_timeout,
             std::time::Duration::from_secs(300)
         );
-        assert!(cfg_default.harness_suspend_timeout_during_approval);
+        assert!(cfg_default.harness_approval_timeout.is_none());
 
         // 校验 cleanup_failed_start 能完整取消后台令牌、置位退出标志并释放目录锁。
         let paths2 = HostPaths::from_data_dir(root.join("data2"), root.join("logs2"))
