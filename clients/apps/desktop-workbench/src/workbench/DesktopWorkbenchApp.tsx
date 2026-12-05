@@ -41,9 +41,11 @@ import {
 } from "../styles/theme.js";
 import { ExternalSessionsPanel } from "./ExternalSessionsPanel.js";
 import { HostOpsPanel } from "./HostOpsPanel.js";
+import { NodeStoragePanel } from "./NodeStoragePanel.js";
 import { RemotePairingModal } from "./RemotePairingModal.js";
 import { StartupModeDialog } from "./StartupModeDialog.js";
 import { formatDisconnectCategoryLabel } from "./pairing-helpers.js";
+import { canAccessNodeStorage, summarizeSoftWarnings } from "./storage-helpers.js";
 import {
   DEFAULT_PREWARM_COOLDOWN_MS,
   buildPrewarmScopeKey,
@@ -79,7 +81,7 @@ import {
   createWorkbenchStore,
 } from "./workbench-store.js";
 
-type WorkbenchView = "chat" | "external" | "ops";
+type WorkbenchView = "chat" | "external" | "ops" | "storage";
 
 const PRESET_HARNESS_OPTIONS: readonly SelectFieldOption[] = [
   { value: "codex", label: "Codex (内置预设)" },
@@ -304,7 +306,41 @@ export function DesktopWorkbenchApp() {
   const canManage = createMemo(
     () => store.state.startupMode !== "remote_only" && canManageHost(store.state.grantedScope),
   );
+  const canViewRemoteStorage = createMemo(() => {
+    const entry = activeNodeEntry();
+    return entry?.kind === "remote" && entry.grantedScope === "remote_client";
+  });
+  const activeStorageWarningSummary = createMemo(() => {
+    const entry = activeNodeEntry();
+    if (!entry || !canAccessNodeStorage(entry.grantedScope) || !entry.storageStats) {
+      return null;
+    }
+    // 仅对本机管理员入口或远程 remote_client 节点展示软水位徽标，杜绝无入口节点误显。
+    const hasEntry =
+      (entry.kind === "local" && canManage()) ||
+      (entry.kind === "remote" && entry.grantedScope === "remote_client");
+    if (!hasEntry) {
+      return null;
+    }
+    const summary = summarizeSoftWarnings(entry.storageStats);
+    return summary.hasWarnings ? summary : null;
+  });
   const hasSelectedSession = createMemo(() => store.state.selectedSessionId !== null);
+
+  const reconcileActiveViewForCurrentNode = () => {
+    const view = activeView();
+    if (view === "ops" && !canManage()) {
+      setActiveView("chat");
+    } else if (view === "storage" && !canViewRemoteStorage()) {
+      setActiveView("chat");
+    } else if (view === "external" && !canRead()) {
+      setActiveView("chat");
+    }
+  };
+
+  createEffect(() => {
+    reconcileActiveViewForCurrentNode();
+  });
 
   const localHostTransport = createMemo(() => localTransport());
   const localHostEntry = createMemo(() =>
@@ -442,9 +478,7 @@ export function DesktopWorkbenchApp() {
     suppressFocusPrewarmUntilMs = Date.now() + 250;
     if (targetNodeId && targetNodeId !== store.state.nodeId) {
       store.selectNodeAndSession(targetNodeId, sessionId);
-      if (activeView() !== "chat" && !canManage()) {
-        setActiveView("chat");
-      }
+      reconcileActiveViewForCurrentNode();
       void loadSessionFirstScreenAndSubscribe(sessionId, targetNodeId);
       return;
     }
@@ -459,9 +493,7 @@ export function DesktopWorkbenchApp() {
     suppressFocusPrewarmUntilMs = Date.now() + 250;
     stopActiveStream();
     store.switchActiveNode(targetNodeId);
-    if (activeView() !== "chat" && !canManage()) {
-      setActiveView("chat");
-    }
+    reconcileActiveViewForCurrentNode();
     const sid = store.state.selectedSessionId;
     if (sid && store.state.connected) {
       void loadSessionFirstScreenAndSubscribe(sid, targetNodeId);
@@ -551,6 +583,17 @@ export function DesktopWorkbenchApp() {
           }
         }
       }
+      // 仅对 remote_client 预探一次脱敏存储账单以驱动顶栏软水位提示；remote_notifier 严禁发出存储指令。
+      if (remoteScope === "remote_client") {
+        void rTransport
+          .sendCommand(nextRequestId(), "storage_stats", {})
+          .then((stats) => {
+            if (mounted && remoteRuntimes.has(snap.nodeId)) {
+              store.setNodeStorageStats(snap.nodeId, stats);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       if (mounted) {
         store.setStatusBanner(
@@ -598,6 +641,14 @@ export function DesktopWorkbenchApp() {
           store.setStatusBanner(err instanceof Error ? err.message : String(err));
         }
       }
+      void activeLocalTransport
+        .sendCommand(nextRequestId(), "storage_stats", {})
+        .then((stats) => {
+          if (mounted) {
+            store.setNodeStorageStats(welcome.nodeId, stats);
+          }
+        })
+        .catch(() => {});
     }
 
     if (canReadSessions(scope)) {
@@ -1192,6 +1243,25 @@ export function DesktopWorkbenchApp() {
                   ? `Connected (${store.state.grantedScope})`
                   : `Disconnected: ${store.state.disconnectReason ?? "pending"}`}
           </span>
+          <Show when={activeStorageWarningSummary()}>
+            {(summary) => (
+              <button
+                type="button"
+                class="wb-storage-warn-pill"
+                data-testid="node-storage-warning-pill"
+                onClick={() => {
+                  setViewTouchedByUser(true);
+                  if (canManage()) {
+                    setActiveView("ops");
+                  } else if (canViewRemoteStorage()) {
+                    setActiveView("storage");
+                  }
+                }}
+              >
+                {summary().pillLabel}
+              </button>
+            )}
+          </Show>
         </div>
         <div class="desktop-toolbar">
           <Show when={store.state.startupMode !== "pending_mode_choice"}>
@@ -1263,6 +1333,23 @@ export function DesktopWorkbenchApp() {
                 }}
               >
                 宿主运维
+              </button>
+            </Show>
+            <Show when={canViewRemoteStorage()}>
+              <button
+                type="button"
+                class={
+                  activeView() === "storage"
+                    ? "desktop-button desktop-button-primary tl-btn-compact"
+                    : "desktop-button tl-btn-compact"
+                }
+                data-testid="nav-tab-storage"
+                onClick={() => {
+                  setViewTouchedByUser(true);
+                  setActiveView("storage");
+                }}
+              >
+                节点存储
               </button>
             </Show>
           </nav>
@@ -1365,6 +1452,8 @@ export function DesktopWorkbenchApp() {
 
       <Show when={activeView() === "ops" && canManage()}>
         <HostOpsPanel
+          nodeId={localHostEntry()?.nodeId ?? store.state.localNodeId ?? store.state.nodeId}
+          grantedScope={localHostEntry()?.grantedScope ?? store.state.grantedScope}
           transport={localHostTransport()}
           hostStatus={localHostEntry()?.hostStatus ?? store.state.hostStatus}
           presets={presets()}
@@ -1374,8 +1463,25 @@ export function DesktopWorkbenchApp() {
           onUpdatePresets={handleUpdatePresets}
           onApplyPreset={handleApplyPreset}
           onHostStatusUpdated={(snap) => store.setHostStatus(snap, store.state.localNodeId ?? undefined)}
+          onStorageStatsLoaded={(nid, stats) => store.setNodeStorageStats(nid, stats)}
           onReportBanner={(msg) => store.setStatusBanner(msg)}
         />
+      </Show>
+
+      <Show when={activeView() === "storage" && canViewRemoteStorage() && activeNodeEntry()}>
+        {(entry) => (
+          <div class="storage-view-panel scroll-region" data-testid="remote-storage-view">
+            <NodeStoragePanel
+              nodeId={entry().nodeId}
+              nodeKind="remote"
+              grantedScope={entry().grantedScope}
+              transport={transport()}
+              nextRequestId={nextRequestId}
+              onStatsLoaded={(nid, stats) => store.setNodeStorageStats(nid, stats)}
+              onReportBanner={(msg) => store.setStatusBanner(msg)}
+            />
+          </div>
+        )}
       </Show>
 
       <Show when={activeView() === "chat"}>

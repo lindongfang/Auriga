@@ -24,6 +24,7 @@ pub mod remote_cli;
 pub mod remote_gateway_adapter;
 pub mod runtime;
 pub mod snapshot_adapter;
+pub mod storage_ops;
 
 pub use blob_adapter::HostBlobLeaseAdapter;
 pub use blob_read::{BlobReadOutcome, MAX_BLOB_RESPONSE_BYTES, read_blob_range_from_dir};
@@ -37,6 +38,7 @@ pub use runtime::{
 pub use snapshot_adapter::{
     HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
 };
+pub use storage_ops::{HostStorageMaintenanceAdapter, StorageOpsConfig, load_storage_ops_config};
 
 use auriga_contract::{AccessScope, product_version};
 pub use auriga_remote_gateway::{

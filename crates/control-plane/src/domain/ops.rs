@@ -63,7 +63,9 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::RemoteEnable(_)
         | CommandPayload::RemoteDisable(_)
         | CommandPayload::RemotePairingCode(_)
-        | CommandPayload::PairingRequestsList(_) => CommandDurability::Ephemeral,
+        | CommandPayload::PairingRequestsList(_)
+        | CommandPayload::StorageStats(_)
+        | CommandPayload::StorageCompactCold(_) => CommandDurability::Ephemeral,
     }
 }
 
@@ -92,7 +94,7 @@ pub enum IdempotencyLookup {
     /// 该 `request_id` 首次出现，允许继续执行。
     Fresh,
     /// 同键同参数重复请求：直接重放先前的命令结果。
-    Replay(CommandOutcome),
+    Replay(Box<CommandOutcome>),
     /// 同键但载荷摘要不匹配：违反幂等契约，必须拒绝。
     Conflict,
 }
@@ -134,7 +136,7 @@ impl ConnectionIdempotencyWindow {
         match self.entries.get(request_id) {
             None => IdempotencyLookup::Fresh,
             Some(entry) if entry.fingerprint == fingerprint => {
-                IdempotencyLookup::Replay(entry.outcome.clone())
+                IdempotencyLookup::Replay(Box::new(entry.outcome.clone()))
             }
             Some(_) => IdempotencyLookup::Conflict,
         }
@@ -504,7 +506,7 @@ impl TwoTierIdempotencyService {
         let window = windows.get(client_id)?;
         match window.check(request_id, fingerprint) {
             IdempotencyLookup::Fresh => None,
-            IdempotencyLookup::Replay(outcome) => Some(outcome),
+            IdempotencyLookup::Replay(outcome) => Some(*outcome),
             IdempotencyLookup::Conflict => Some(ConnectionIdempotencyWindow::conflict_outcome()),
         }
     }

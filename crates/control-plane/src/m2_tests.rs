@@ -2334,6 +2334,8 @@ impl SnapshotReadSource for StubSnapshotReadSource {
                 subagent_session_id: subagent_session_id.map(str::to_owned),
                 delegation: None,
                 approval_card: None,
+                compacted_at_ms: None,
+                payload_raw_bytes: None,
             }],
             next_cursor_turn: None,
             persisted_watermark_seq: 42,

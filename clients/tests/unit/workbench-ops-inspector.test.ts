@@ -225,7 +225,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     unsubDisc();
   });
 
-  it("WKBN-014 纯逻辑预热防抖、权限/运行态/程序聚焦门禁与冷却清理", () => {
+  it("WKBN-015 纯逻辑预热防抖、权限/运行态/程序聚焦门禁与冷却清理", () => {
     expect(buildPrewarmScopeKey("", "s1")).toBeNull();
     expect(buildPrewarmScopeKey("node-1", "   ")).toBeNull();
     const keyLocal = buildPrewarmScopeKey("node-local", "sess-beta");
@@ -338,7 +338,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     ).toBe(true);
   });
 
-  it("WKBN-014 mock-transport 支持 session_prewarm 鉴权、帧序追踪、alreadyWarm 与延迟/失败注入", async () => {
+  it("WKBN-015 mock-transport 支持 session_prewarm 鉴权、帧序追踪、alreadyWarm 与延迟/失败注入", async () => {
     const adminMock = createMockWorkbenchTransport("local_admin");
     await adminMock.transport.handshake(makeHello());
     await expect(

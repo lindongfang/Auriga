@@ -4,7 +4,7 @@
 
 - **分工模型**：
   - `coder`：在编码前门禁通过后按本地功能分支 `feat/acp-prewarm-and-read-warmer` 执行 `WP1` → `WP2`/`WP3` → `WP4` 开发与定向单测/文档注释同步，锁定干净受测集成 `commit SHA` 后在 `WP5`（集成门禁任务）保持 `- [ ]` 停手交接；
-  - `tester`（独立子会话，不继承 `coder` 对话）：已起草 `tests.md`，后续针对受测 `commit SHA` 执行 `PROT-018`、`SESS-019`、`SESS-016`（修订）与 `WKBN-014` 验收实测并将原始日志记录至被忽略目录 `testing/runs/acp-prewarm-and-read-warmer/`；
+  - `tester`（独立子会话，不继承 `coder` 对话）：已起草 `tests.md`，后续针对受测 `commit SHA` 执行 `PROT-019`、`SESS-019`、`SESS-016`（修订）与 `WKBN-015` 验收实测并将原始日志记录至被忽略目录 `testing/runs/acp-prewarm-and-read-warmer/`；
   - `reviewer`（独立子会话，不继承 `coder` 对话）：承担编码前门禁与集成交付门禁靶向收敛检视（`R1` → 必要时唯一一次 `R2` 冷启动收敛审）。
 - **基线状态**：当前处于规划与编码前门禁准备阶段（本分支基于同步后的 `origin/main` `ea3fb365`，未改动任何业务代码或依赖）；实施阶段在单一功能分支推进，前后端互不重叠写范围。
 - **门禁约束**：两道独立门禁——① 编码前门禁（`node testing/suites/verify-suite.mjs --change acp-prewarm-and-read-warmer` 与 `npm run check:spec` 通过，且独立 `reviewer` 达成收敛判据标 `passed` 后方允许编码）；② 集成交付门禁（绑定同一本地分支干净 `commit SHA`，并行执行独立 `tester` 验收与独立 `reviewer` 靶向检视）。
@@ -20,11 +20,11 @@
 
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
-| WP1 | 新增 `SessionPrewarmParams`、`SessionPrewarmResult`、`CommandPayload::SessionPrewarm` 与 `CommandResponse::SessionPrewarm`，更新 `wire_samples.json`、`contract.ts` 与前端强类型正负向断言（`PROT-018`） | none | coder | `crates/contract/src/lib.rs`, `crates/contract/tests/fixtures/v1/wire_samples.json`, `clients/packages/contract-client/src/generated/contract.ts`, `clients/tests/contract-types.test.ts` | `session_prewarm` Rust/TS 契约、样本与正负向编译期类型测试 | `cargo test -p auriga-contract --locked`、`npm --prefix clients run check:static` |
+| WP1 | 新增 `SessionPrewarmParams`、`SessionPrewarmResult`、`CommandPayload::SessionPrewarm` 与 `CommandResponse::SessionPrewarm`，更新 `wire_samples.json`、`contract.ts` 与前端强类型正负向断言（`PROT-019`） | none | coder | `crates/contract/src/lib.rs`, `crates/contract/tests/fixtures/v1/wire_samples.json`, `clients/packages/contract-client/src/generated/contract.ts`, `clients/tests/contract-types.test.ts` | `session_prewarm` Rust/TS 契约、样本与正负向编译期类型测试 | `cargo test -p auriga-contract --locked`、`npm --prefix clients run check:static` |
 | WP2 | 控制面落地 `SessionPrewarm` `SessionWriteToken` 鉴权、`Ephemeral` 幂等、`SessionResourcePolicy` 空预热 `180s` 短 TTL 与 `SessionActor` 升级/防降级/防 TOCTOU 状态机及全仓单测适配（`SESS-019` 控制面部分） | WP1 | coder | `crates/control-plane/src/app/mod.rs`, `crates/control-plane/src/domain/ops.rs`, `crates/control-plane/src/domain/session_hub.rs`, `crates/control-plane/src/m2_tests.rs`, `crates/control-plane/src/tests.rs` | `SessionPrewarm` 鉴权与 `Ephemeral` 去重、空预热 `180s` ↔ `3600s` 状态机与控制面单测 | `cargo test -p auriga-control-plane --locked` |
 | WP3 | 宿主接入 `prewarm_idle_reclaim_override` 与 `external_read_warmer_ttl`（默认 `45s`）、落地 `ExternalReadWarmer`、`PreviewScopeTracker` 跨会话隔离、写接管/删除驱逐与五步停机排空及集成测试（`SESS-019` 宿主集成 + `SESS-016` 修订） | WP1, WP2 | coder | `crates/host/src/harness_adapter.rs`, `crates/host/src/runtime.rs`, `crates/host/tests/m2_lifecycle_external_backup.rs`, `crates/host/tests/mock_acp_harness.rs` | `ExternalReadWarmer`、`PreviewScopeTracker`、驱逐与停机清理及 `SESS-016` / `SESS-019` 端到端宿主测试 | `cargo test -p auriga-host --test m2_lifecycle_external_backup --locked`、`cargo test -p auriga-host --locked`、`cargo test -p auriga-host --test workspace_dependency_rules --locked` |
-| WP4 | 桌面工作台实现新建挂流后异步预热、冷会话主动聚焦/首字输入防抖预热（纯浏览零触发、静默降级）及 Vitest Node 单测与 Playwright 双内核回归（`WKBN-014`） | WP1 | coder | `clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx`, `clients/apps/desktop-workbench/src/workbench/ops-helpers.ts`, `clients/apps/desktop-workbench/src/workbench/mock-transport.ts`, `clients/tests/unit/workbench-ops-inspector.test.ts`, `clients/tests/e2e/desktop-workbench.spec.ts` | 纯逻辑预热判定辅助、`DesktopWorkbenchApp` 预热集成、`mock-transport` 支持与 Node/双内核 E2E 用例 | `npm --prefix clients run check:static`、`npm --prefix clients run test:unit`、`npm --prefix clients run test:e2e` |
-| WP5 | 锁定前序全部代码与入库测试的单一干净集成 `commit SHA`，完成独立 `tester` 全套验收与独立 `reviewer` 交付收敛检视并更新文档状态 | WP1, WP2, WP3, WP4 | tester, reviewer | `openspec/changes/acp-prewarm-and-read-warmer/plan.md`, `openspec/changes/acp-prewarm-and-read-warmer/tasks.md` | `PROT-018`、`SESS-019`、`SESS-016`、`WKBN-014` 实测证据记录至 `testing/runs/acp-prewarm-and-read-warmer/` 且 `R1`/`R2` 门禁收敛 | `npm run check:spec`、`npm run check:rust`、`npm run check:web` |
+| WP4 | 桌面工作台实现新建挂流后异步预热、冷会话主动聚焦/首字输入防抖预热（纯浏览零触发、静默降级）及 Vitest Node 单测与 Playwright 双内核回归（`WKBN-015`） | WP1 | coder | `clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx`, `clients/apps/desktop-workbench/src/workbench/ops-helpers.ts`, `clients/apps/desktop-workbench/src/workbench/mock-transport.ts`, `clients/tests/unit/workbench-ops-inspector.test.ts`, `clients/tests/e2e/desktop-workbench.spec.ts` | 纯逻辑预热判定辅助、`DesktopWorkbenchApp` 预热集成、`mock-transport` 支持与 Node/双内核 E2E 用例 | `npm --prefix clients run check:static`、`npm --prefix clients run test:unit`、`npm --prefix clients run test:e2e` |
+| WP5 | 锁定前序全部代码与入库测试的单一干净集成 `commit SHA`，完成独立 `tester` 全套验收与独立 `reviewer` 交付收敛检视并更新文档状态 | WP1, WP2, WP3, WP4 | tester, reviewer | `openspec/changes/acp-prewarm-and-read-warmer/plan.md`, `openspec/changes/acp-prewarm-and-read-warmer/tasks.md` | `PROT-019`、`SESS-019`、`SESS-016`、`WKBN-015` 实测证据记录至 `testing/runs/acp-prewarm-and-read-warmer/` 且 `R1`/`R2` 门禁收敛 | `npm run check:spec`、`npm run check:rust`、`npm run check:web` |
 
 ## Merge Order
 
@@ -41,9 +41,9 @@
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
 | PV1 | `node testing/suites/verify-suite.mjs --change acp-prewarm-and-read-warmer` & `npm run check:spec`（仓库根目录） | 退出码 `0`：OpenSpec 结构、`tests.md` 四列 100% 映射、ID 唯一性/合法修订与 `plan`/`tasks` 双向绑定全部通过 |
-| PV2 | `cargo test -p auriga-contract --locked` & `cargo test -p auriga-control-plane --locked`（仓库根目录） | `PROT-018` 协议往返/`wire_samples`/`ts_bindings` 与 `SESS-019` 控制面鉴权/幂等/短 TTL 状态机/单向分层全部通过 |
+| PV2 | `cargo test -p auriga-contract --locked` & `cargo test -p auriga-control-plane --locked`（仓库根目录） | `PROT-019` 协议往返/`wire_samples`/`ts_bindings` 与 `SESS-019` 控制面鉴权/幂等/短 TTL 状态机/单向分层全部通过 |
 | PV3 | `cargo test -p auriga-host --locked` & `cargo test -p auriga-host --test workspace_dependency_rules --locked`（仓库根目录） | `SESS-016`（修订）、`SESS-019` 宿主集成、既有 `SESS-013`–`SESS-018` 与 7-Crate 单向依赖门禁全部通过 |
-| PV4 | `npm run check:web` & `npm --prefix clients run test:unit` & `npm --prefix clients run test:e2e`（仓库根目录） | `PROT-018` 正负向 TS 断言、`WKBN-014` 纯逻辑单测、Playwright `chromium` + `webkit` 双内核交互与 `WKBN-005`–`WKBN-007` / `/?smoke=1` 零退化 |
+| PV4 | `npm run check:web` & `npm --prefix clients run test:unit` & `npm --prefix clients run test:e2e`（仓库根目录） | `PROT-019` 正负向 TS 断言、`WKBN-015` 纯逻辑单测、Playwright `chromium` + `webkit` 双内核交互与 `WKBN-005`–`WKBN-007` / `/?smoke=1` 零退化 |
 | PV5 | `npm run check:rust`（仓库根目录） | 全工作区 `fmt`、`clippy -D warnings`、`--all-targets --all-features --locked` 与 `--doc` 全绿，且 `Cargo.toml` / `Cargo.lock` / `package.json` 零新增第三方依赖 |
 
 ## Code Review
@@ -59,7 +59,7 @@
 mode: required
 ```
 
-- **真实入口与边界**：后端端到端通过 `HeadlessHost`（`SqliteControlStore`、`TranscriptStore`、`HostHarnessAdapter`、`ExternalReadWarmer`）与跨进程确定性 ACP stdio 模拟桩 `mock_acp_harness` 验证 `SESS-016`、`SESS-019` 及 `SESS-013`–`SESS-018` 回归（隔离 `--data-dir` 与 `--log-dir`，停机核验受管进程树 PID 归零）；桌面工作台端到端在 Playwright `chromium` 与 `webkit` 双内核下验证 `WKBN-014` 及 `WKBN-005`–`WKBN-007`/`/?smoke=1` 零退化（由内存 `MockHostTestHandle` 驱动确定性时序与失败注入）。
+- **真实入口与边界**：后端端到端通过 `HeadlessHost`（`SqliteControlStore`、`TranscriptStore`、`HostHarnessAdapter`、`ExternalReadWarmer`）与跨进程确定性 ACP stdio 模拟桩 `mock_acp_harness` 验证 `SESS-016`、`SESS-019` 及 `SESS-013`–`SESS-018` 回归（隔离 `--data-dir` 与 `--log-dir`，停机核验受管进程树 PID 归零）；桌面工作台端到端在 Playwright `chromium` 与 `webkit` 双内核下验证 `WKBN-015` 及 `WKBN-005`–`WKBN-007`/`/?smoke=1` 零退化（由内存 `MockHostTestHandle` 驱动确定性时序与失败注入）。
 
 ## Risks
 
@@ -74,7 +74,7 @@ mode: required
 - **集成交付交接记录（`WP5` 已闭环）**：
   - 锁定受测集成提交：`7d2337292ad6fd769534296940d579c9314477f2`（分支 `feat/acp-prewarm-and-read-warmer`，基线 `main` `ea3fb3650a78e4f9ea2c637ccb08c1001b7ce3d1`）。
   - 变更代码与测试范围：`crates/contract/`、`crates/control-plane/`、`crates/host/` 与 `clients/` 共 27 个文件；`Cargo.toml`、`Cargo.lock`、`package.json`、`package-lock.json` 零改动。
-  - 交接结论：独立 `tester` 与独立 `reviewer` 已针对同一干净受测 SHA 完成 `PV1`–`PV5`、`PROT-018`、`SESS-019`、`SESS-016`（修订）、`WKBN-014` 验收及 R1 审查闭环，待后续归档收尾。
+  - 交接结论：独立 `tester` 与独立 `reviewer` 已针对同一干净受测 SHA 完成 `PV1`–`PV5`、`PROT-019`、`SESS-019`、`SESS-016`（修订）、`WKBN-015` 验收及 R1 审查闭环，待后续归档收尾。
 
 ## Findings
 
@@ -82,7 +82,7 @@ mode: required
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | PRE-F1 | R1 pre-code Tech/Sec (`TS-1`/`TS-3`/`TS-5`) | major | pre-code (planning-snapshot) | `ExternalReadWarmer` 未锁定全程槽锁、存在 `abort()` 截断/出锁关闭导致写接管/停机竞态死锁风险，且缺 `Drop` 取消与 `PreviewScopeTracker` 自环/父校及 `ts_rs` 品牌注解（`TS-2`） | planning-r1-fix | closed | R1 Tech/Sec 增量复核确认 `design.md` D1/D3 修订闭环且无副作用 |
 | PRE-F2 | R1 pre-code Spec/QA (`SQ-1`) | major | pre-code (planning-snapshot) | `m2_lifecycle_external_backup` 旧 `sess_016` 断言、`set_command` 热更缓存未失效，以及 `try_recv()` 借前排空与 `PreviewScopeTracker` 测试未解耦 | planning-r1-fix | closed | R1 Spec/QA 增量复核确认 `design.md` D3 与 `tests.md` `SESS-016` 修订闭环且无副作用 |
-| PRE-F3 | R1 pre-code Spec/QA + Tech/Sec (`SQ-2`/`TS-4`) | major | pre-code (planning-snapshot) | `WKBN-014` 缺少 DOM 用户手势识别程序聚焦与空白首字/在途断连清理规则 | planning-r1-fix | closed | R1 双视角复核确认 `design.md` D4 与 `tests.md` `WKBN-014` 修订闭环且无副作用 |
+| PRE-F3 | R1 pre-code Spec/QA + Tech/Sec (`SQ-2`/`TS-4`) | major | pre-code (planning-snapshot) | `WKBN-015` 缺少 DOM 用户手势识别程序聚焦与空白首字/在途断连清理规则 | planning-r1-fix | closed | R1 双视角复核确认 `design.md` D4 与 `tests.md` `WKBN-015` 修订闭环且无副作用 |
 | PRE-F4 | R1 pre-code Spec/QA (`SQ-3`/`SQ-4`) | major | pre-code (planning-snapshot) | `SESS-019` `ActorClosed` 重试缺底层计数跃迁断言；`mock-transport` 缺订阅帧序与多页冷历史夹具说明 | planning-r1-fix | closed | R1 Spec/QA 增量复核确认 `design.md` D2/D4 与 `tests.md` 修订闭环且无副作用 |
 
 ## Verification Results
@@ -98,10 +98,10 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PROT-018 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | `auriga-contract` `prot_018_session_prewarm_roundtrip_codec_and_validation`、`v1_wire_fixture_samples_regress_cleanly`、`generated_typescript_contract_is_up_to_date` 与 `clients/tests/contract-types.test.ts` 正负向（4 处 `// @ts-expect-error`）全通过 |
+| PROT-019 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | `auriga-contract` `prot_019_session_prewarm_roundtrip_codec_and_validation`、`v1_wire_fixture_samples_regress_cleanly`、`generated_typescript_contract_is_up_to_date` 与 `clients/tests/contract-types.test.ts` 正负向（4 处 `// @ts-expect-error`）全通过 |
 | SESS-019 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | `m2_tests::m2_3_tests::sess_019_prewarm_rbac_ephemeral_short_ttl_upgrade_and_actor_closed_retry`（断言 `prewarm_actor_closed_retries >= 1`）、`m2_lifecycle_external_backup::sess_019_prewarm_short_ttl_resume_upgrade_and_zero_history_e2e` 与 `workspace_dependency_rules`（`8 passed`）全通过 |
 | SESS-016 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | `sess_016_external_sessions_zero_side_effect_preview_and_rbac`、`harness_adapter::tests::sess_016_*`（跨会话/自环隔离、规范化与 `try_recv` 排空）与 `sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported_e2e` 全通过 |
-| WKBN-014 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | Vitest `workbench-ops-inspector.test.ts` 2 组纯逻辑/`mock-transport` 单测及 Playwright `chromium` + `webkit` `WKBN-014`（及 `WKBN-003`–`WKBN-013`、`desktop-smoke.spec.ts` 24/24）全通过 |
+| WKBN-015 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | Vitest `workbench-ops-inspector.test.ts` 2 组纯逻辑/`mock-transport` 单测及 Playwright `chromium` + `webkit` `WKBN-015`（及 `WKBN-003`–`WKBN-013`、`desktop-smoke.spec.ts` 24/24）全通过 |
 
 - 未执行项与已知限制：Linux（`ubuntu-latest` + `xvfb-run`）与 macOS（`macos-latest`）三平台编译与双内核 CI 门禁在当前 Windows 本机记为 `not-run`；既有 `#[ignore]` 真实外部 Agent 探针、Release 基线与物理 TPM 探测共 11 项（`auriga-host` 10 项、`auriga-platform` 1 项）按默认配置保持忽略（`not-run`）。
 - 问题关闭依据：编码前门禁 R1 关闭 `PRE-F1`–`PRE-F4` 并经独立冷启动 R2 清零；集成交付门禁经独立 `WP5 Delivery Reviewer` R1 审阅达成 `0 findings / passed`（见 `## Code Review`）。

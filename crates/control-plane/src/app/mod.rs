@@ -9,21 +9,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use auriga_contract::{
-    ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams, CommandOutcome,
-    CommandPayload, CommandResponse, ContractErrorCategory, DeviceApproveParams, DeviceListResult,
-    DeviceRevokeParams, DeviceRevokeResult, EmptyCommandAck, ExternalNativeSessionSummary,
-    ExternalPreviewItem, ExternalSessionPreviewParams, ExternalSessionPreviewResult,
-    ExternalSessionPromptParams, ExternalSessionPromptResult, ExternalSessionsListParams,
-    ExternalSessionsListResult, HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary,
-    HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
-    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
-    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
-    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
-    SessionCancelParams, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
-    SessionDeletedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
-    SessionListResult, SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult,
-    SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    StreamResumeCursor, TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
+    AccessScope, ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams,
+    CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory, DeviceApproveParams,
+    DeviceListResult, DeviceRevokeParams, DeviceRevokeResult, EmptyCommandAck,
+    ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
+    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
+    ExternalSessionsListParams, ExternalSessionsListResult, HostBackupCreateParams,
+    HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel,
+    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
+    PairingRequestDecidedResult, PairingRequestsListResult, RemoteEnableParams,
+    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
+    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionCreateParams,
+    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionHistoryPageParams,
+    SessionHistoryPageResult, SessionListParams, SessionListResult, SessionPrewarmParams,
+    SessionPrewarmResult, SessionPromptAcceptedResult, SessionPromptParams,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
+    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -52,7 +54,8 @@ use crate::ports::remote_gateway::{
     DisabledRemoteGatewayPort, RemoteEnableRequest, RemoteGatewayPort, RemoteGatewayStatusSnapshot,
 };
 use crate::ports::snapshot::{
-    NoopSnapshotReadSource, SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
+    NoopSnapshotReadSource, NoopStorageMaintenancePort, SnapshotReadSource, SnapshotRecoverySource,
+    SnapshotWriteSink, StorageMaintenancePort,
 };
 
 /// 单连接待发流合并缓冲区默认硬上限（`4 MiB`）。
@@ -99,6 +102,8 @@ pub struct AppConfig {
     pub doctor_probe: AsyncDoctorProbe,
     /// 可选节点身份密钥签名端口（宿主装配时注入真实平台密钥；未注入时设备写操作失败关闭）。
     pub node_key_signer: Option<Arc<dyn NodeKeySigner>>,
+    /// 宿主机存储拆解账单与 L1 冷态瘦身维护端口（默认空降级，宿主装配时注入真实适配器）。
+    pub storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
 }
 
 impl AppConfig {
@@ -136,6 +141,7 @@ impl AppConfig {
                 })
             }),
             node_key_signer: None,
+            storage_maintenance_port: Arc::new(NoopStorageMaintenancePort),
         }
     }
 }
@@ -262,6 +268,16 @@ impl ControlPlaneApp {
     #[must_use]
     pub fn with_snapshot_reader(mut self, snapshot_reader: Arc<dyn SnapshotReadSource>) -> Self {
         self.snapshot_reader = snapshot_reader;
+        self
+    }
+
+    /// 注入节点存储拆解账单与 L1 冷态瘦身维护端口。
+    #[must_use]
+    pub fn with_storage_maintenance(
+        mut self,
+        storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
+    ) -> Self {
+        self.config.storage_maintenance_port = storage_maintenance_port;
         self
     }
 
@@ -416,6 +432,39 @@ impl ControlPlaneApp {
             | CommandPayload::ExternalSessionPrompt(_) => {
                 self.dispatch_lifecycle_write_command(grant, command).await
             }
+            CommandPayload::StorageStats(_) | CommandPayload::StorageCompactCold(_) => {
+                self.dispatch_storage_command(grant, command).await
+            }
+        }
+    }
+
+    async fn dispatch_storage_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        match command {
+            CommandPayload::StorageStats(_) => {
+                if grant.read_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无存储账单查看权限");
+                }
+                map_outcome(
+                    self.storage_stats(grant).await,
+                    CommandResponse::StorageStats,
+                    "查询节点存储账单失败",
+                )
+            }
+            CommandPayload::StorageCompactCold(params) => {
+                if grant.write_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无冷态存储瘦身权限");
+                }
+                map_outcome(
+                    self.storage_compact_cold(grant, params).await,
+                    CommandResponse::StorageCompactCold,
+                    "执行冷态存储瘦身失败",
+                )
+            }
+            _ => unreachable!("仅存储账单与冷态瘦身指令应分发到存储维护路由"),
         }
     }
 
@@ -1699,6 +1748,81 @@ impl ControlPlaneApp {
         spawn_blocking(move || port.create_consistent_backup(&output_path))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+
+    /// 只读查询节点存储拆解账单与软水位提示（对 `RemoteClient` 强制脱敏隐匿宿主机本地绝对路径）。
+    ///
+    /// # Errors
+    ///
+    /// 权限不足或底层存储不可用时返回对应 [`ContractErrorCategory`]。
+    pub async fn storage_stats(
+        &self,
+        grant: &ConnectionGrant,
+    ) -> Result<StorageStatsResult, ContractErrorCategory> {
+        if grant.read_token().is_none() && grant.admin_token().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let store = Arc::clone(&self.control_store);
+        let port = Arc::clone(&self.config.storage_maintenance_port);
+        let redact_paths = grant.admin_token().is_none()
+            && matches!(grant.access_scope(), AccessScope::RemoteClient);
+        let mut res = spawn_blocking(move || {
+            let archived_ids: Vec<String> = store
+                .list_sessions(true)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .into_iter()
+                .filter(|record| record.archived)
+                .map(|record| record.session_id)
+                .collect();
+            port.query_storage_stats(&archived_ids)
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+        if redact_paths {
+            for entry in &mut res.native_harness_dirs {
+                entry.display_path = None;
+            }
+        }
+        Ok(res)
+    }
+
+    /// 触发无损 L1 冷态过程条目折叠（根据 `archived_min_age_days` 从控制库筛选已归档会话范围）。
+    ///
+    /// # Errors
+    ///
+    /// 权限不足、参数非法或底层存储维护失败时返回对应 [`ContractErrorCategory`]。
+    pub async fn storage_compact_cold(
+        &self,
+        grant: &ConnectionGrant,
+        params: StorageCompactColdParams,
+    ) -> Result<StorageCompactColdResult, ContractErrorCategory> {
+        if grant.write_token().is_none() && grant.admin_token().is_none() {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let store = Arc::clone(&self.control_store);
+        let port = Arc::clone(&self.config.storage_maintenance_port);
+        let days = params.archived_min_age_days.unwrap_or(0);
+        let cutoff_ms = if days == 0 {
+            None
+        } else {
+            let age_ms = i64::from(days).saturating_mul(86_400_000);
+            Some(current_unix_ms().saturating_sub(age_ms))
+        };
+        spawn_blocking(move || {
+            let archived_ids: Vec<String> = store
+                .list_sessions(true)
+                .map_err(|err| ContractErrorCategory::from(&err))?
+                .into_iter()
+                .filter(|record| {
+                    record.archived && cutoff_ms.is_none_or(|cutoff| record.updated_at_ms <= cutoff)
+                })
+                .map(|record| record.session_id)
+                .collect();
+            port.compact_cold_history(&archived_ids, params)
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
     async fn load_session_summaries(

@@ -910,6 +910,12 @@ pub struct TimelineHistoryItem {
     /// 可选严格权限审批卡片载荷（仅 `ApprovalCard` 条目携带）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_card: Option<ApprovalCardPayload>,
+    /// L1 冷态过程条目折叠时间戳（Unix 毫秒；未折叠或旧版样本为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacted_at_ms: Option<i64>,
+    /// 外置或冷态折叠前的原始未压缩正文逻辑字节数（未触发或旧版样本为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_raw_bytes: Option<u64>,
 }
 
 /// `session_history_page` 只读历史分页查询参数（零进程拉起）。
@@ -1103,6 +1109,143 @@ pub struct PairingRequestDecideParams {
     pub approve: bool,
 }
 
+/// `storage_compact_cold` 显式无损 L1 冷态过程条目瘦身指令参数。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StorageCompactColdParams {
+    /// 已归档会话的最小归档留存天数（省略或 `0` 表示立即折叠全部符合条件已归档会话）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_min_age_days: Option<u32>,
+    /// 已完结子代理的最小完结留存天数（省略或 `0` 表示立即折叠全部已完结子代理过程条目）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_min_age_days: Option<u32>,
+}
+
+/// 存储软水位告警类型（纯提示，绝不触发自动淘汰；未知未来值安全收口至 `Unknown`）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum StorageSoftWarningKind {
+    /// Auriga 托管总占用超过配置的软水位阈值。
+    SnapshotExceedsSoftLimit,
+    /// 数据目录所在磁盘卷可用余量低于配置阈值。
+    DiskLowSpace,
+    /// 未知未来软水位告警类型（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 存储软水位纯提示性告警条目。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSoftWarning {
+    /// 告警分类。
+    pub kind: StorageSoftWarningKind,
+    /// 触发对比的配置阈值（字节）。
+    pub threshold_bytes: u64,
+    /// 当前实际观测值（字节）。
+    pub actual_bytes: u64,
+    /// 面向用户展示的脱敏提示文案。
+    pub message: String,
+}
+
+/// 已知外部 Harness 原生目录只读参考体积统计条目。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NativeHarnessStorageRef {
+    /// 外部 Harness 标识（如 `"codex"`、`"pi"`）。
+    pub harness_id: String,
+    /// 本机可读展示路径（`RemoteClient` 远程视角强制脱敏为 `None`）。
+    #[serde(default)]
+    pub display_path: Option<String>,
+    /// 统计得到的目录字节占用总和。
+    pub byte_len: u64,
+    /// 统计扫描到的文件总数。
+    pub file_count: u64,
+    /// 是否因触及深度或条目数安全上限而提前截断。
+    pub truncated: bool,
+}
+
+/// `storage_stats` 只读存储拆解账单响应载荷。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStatsResult {
+    /// `control.db` 主库文件字节数。
+    pub control_db_bytes: u64,
+    /// `transcript.db` 主库文件字节数。
+    pub transcript_db_bytes: u64,
+    /// `transcript.db-wal` 侧车文件字节数。
+    pub transcript_wal_bytes: u64,
+    /// SQLite 有效数据页字节总和。
+    pub transcript_used_bytes: u64,
+    /// SQLite Freelist 空闲页字节总和。
+    pub transcript_freelist_bytes: u64,
+    /// SQLite Freelist 空闲页数量。
+    pub transcript_freelist_pages: u64,
+    /// SQLite 总页数。
+    pub transcript_page_count: u64,
+    /// SQLite 单页大小（字节）。
+    pub transcript_page_size: u64,
+    /// 子代理时间线条目原始逻辑占用字节总和。
+    pub subagent_events_bytes: u64,
+    /// 子代理时间线条目占全库时间线比例（万分比 `0..=10000`）。
+    pub subagent_share_bps: u32,
+    /// `blobs/` 四分类记录字节总和。
+    pub blobs_total_bytes: u64,
+    /// 持久上行附件占用字节数。
+    pub blobs_attachments_bytes: u64,
+    /// 提取去重后的内联光栅图（`cm-*`）占用字节数。
+    pub blobs_inline_media_bytes: u64,
+    /// 外置 Zstd 压缩正文（`tz-*`）占用字节数。
+    pub blobs_offloaded_text_bytes: u64,
+    /// 未认领转正的临时附件占用字节数。
+    pub blobs_ephemeral_bytes: u64,
+    /// Auriga 托管总占用字节数。
+    pub auriga_managed_total_bytes: u64,
+    /// 数据目录所在磁盘卷当前可用剩余空间（字节；探测不可用时为 `None`）。
+    #[serde(default)]
+    pub disk_available_bytes: Option<u64>,
+    /// 已知外部 Harness 原生目录只读参考统计列表。
+    pub native_harness_dirs: Vec<NativeHarnessStorageRef>,
+    /// 当前触发的纯提示性软水位告警列表。
+    pub soft_warnings: Vec<StorageSoftWarning>,
+    /// 待冷态折叠的候选已归档会话数量。
+    pub eligible_archived_sessions: u64,
+    /// 待冷态折叠的候选已完结子代理作用域数量。
+    pub eligible_settled_subagents: u64,
+    /// 全库已完成 L1 冷态折叠的条目总数。
+    pub already_compacted_items: u64,
+    /// 当前是否开启后台自动冷态折叠。
+    pub auto_compact_enabled: bool,
+}
+
+/// `storage_compact_cold` L1 冷态无损瘦身响应载荷。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct StorageCompactColdResult {
+    /// 本轮被折叠的过程条目总数。
+    pub compacted_items: u64,
+    /// 本轮发生折叠的根会话总数。
+    pub compacted_sessions: u64,
+    /// 本轮被折叠的独立子代理作用域数量。
+    pub compacted_subagents: u64,
+    /// 逻辑文本折叠释放的字节差值累计。
+    pub freed_logical_bytes: u64,
+    /// 全局引用归零并从磁盘删除的 `tz-*` 物理字节总和。
+    pub freed_blob_bytes: u64,
+    /// 全局引用归零并从磁盘删除的 `tz-*` 文件个数。
+    pub freed_blob_files: u64,
+    /// 因仍处于活跃脏状态而被安全跳过的根会话数量。
+    pub skipped_active_sessions: u64,
+    /// 本轮有界增量真空回收释放的空闲页数。
+    pub vacuum_reclaimed_pages: u32,
+}
+
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1162,6 +1305,10 @@ pub enum CommandPayload {
     PairingRequestsList(EmptyCommandParams),
     /// 本机管理端核对指纹后批准或拒绝指定在线待审配对请求（仅本机管理/所有者授权可用）。
     PairingRequestDecide(PairingRequestDecideParams),
+    /// 只读查询节点存储拆解账单与软水位提示（对 `RemoteClient` 自动脱敏隐匿宿主机本地路径）。
+    StorageStats(EmptyCommandParams),
+    /// 触发无损 L1 冷态过程条目折叠与独占 `tz-*` 清理（豁免全部主对话与图像附件）。
+    StorageCompactCold(StorageCompactColdParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1638,6 +1785,10 @@ pub enum CommandResponse {
     PairingRequestsList(PairingRequestsListResult),
     /// `pairing_request_decide` 响应。
     PairingRequestDecide(PairingRequestDecidedResult),
+    /// `storage_stats` 存储拆解账单响应。
+    StorageStats(StorageStatsResult),
+    /// `storage_compact_cold` L1 冷态瘦身响应。
+    StorageCompactCold(StorageCompactColdResult),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -2603,6 +2754,8 @@ mod tests {
                     subagent_session_id: None,
                     delegation: Some(delegation),
                     approval_card: None,
+                    compacted_at_ms: None,
+                    payload_raw_bytes: None,
                 }],
                 next_cursor_turn: Some(1),
                 persisted_watermark_seq: 1,
@@ -3400,7 +3553,171 @@ mod tests {
     }
 
     #[test]
-    fn prot_018_session_prewarm_roundtrip_codec_and_validation() {
+    #[allow(clippy::too_many_lines)]
+    fn prot_018_storage_ops_contracts_roundtrip_compat_and_unknown_fallback() {
+        let commands = vec![
+            (
+                "storage_stats",
+                CommandPayload::StorageStats(EmptyCommandParams {}),
+            ),
+            (
+                "storage_compact_cold",
+                CommandPayload::StorageCompactCold(StorageCompactColdParams::default()),
+            ),
+            (
+                "storage_compact_cold",
+                CommandPayload::StorageCompactCold(StorageCompactColdParams {
+                    archived_min_age_days: Some(30),
+                    subagent_min_age_days: Some(7),
+                }),
+            ),
+        ];
+
+        for (expected_action, cmd) in &commands {
+            let frame = ClientFrame::Command {
+                request_id: "req-prot-018".to_owned(),
+                command: cmd.clone(),
+            };
+            let json_val = serde_json::to_value(&frame).unwrap_or_default();
+            assert_eq!(json_val["command"]["action"], *expected_action);
+            assert!(json_val.get("durability").is_none());
+            assert!(json_val.get("controlEpoch").is_none());
+
+            let encoded = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded);
+            let decoded: ClientFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+
+        // 全缺省 `{}` 反序列化
+        let min_compact: CommandPayload =
+            serde_json::from_str(r#"{"action":"storage_compact_cold","payload":{}}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            min_compact,
+            CommandPayload::StorageCompactCold(StorageCompactColdParams::default())
+        );
+
+        let stats_res = StorageStatsResult {
+            control_db_bytes: 1024,
+            transcript_db_bytes: 65536,
+            transcript_wal_bytes: 4096,
+            transcript_used_bytes: 49152,
+            transcript_freelist_bytes: 16384,
+            transcript_freelist_pages: 4,
+            transcript_page_count: 16,
+            transcript_page_size: 4096,
+            subagent_events_bytes: 20480,
+            subagent_share_bps: 3200,
+            blobs_total_bytes: 12000,
+            blobs_attachments_bytes: 2000,
+            blobs_inline_media_bytes: 4000,
+            blobs_offloaded_text_bytes: 5000,
+            blobs_ephemeral_bytes: 1000,
+            auriga_managed_total_bytes: 82656,
+            disk_available_bytes: Some(100_000_000_000),
+            native_harness_dirs: vec![
+                NativeHarnessStorageRef {
+                    harness_id: "codex".to_owned(),
+                    display_path: Some("~/.codex".to_owned()),
+                    byte_len: 10240,
+                    file_count: 12,
+                    truncated: false,
+                },
+                NativeHarnessStorageRef {
+                    harness_id: "pi".to_owned(),
+                    display_path: None,
+                    byte_len: 4096,
+                    file_count: 500,
+                    truncated: true,
+                },
+            ],
+            soft_warnings: vec![
+                StorageSoftWarning {
+                    kind: StorageSoftWarningKind::SnapshotExceedsSoftLimit,
+                    threshold_bytes: 10_737_418_240,
+                    actual_bytes: 12_000_000_000,
+                    message: "快照占用超出软水位".to_owned(),
+                },
+                StorageSoftWarning {
+                    kind: StorageSoftWarningKind::DiskLowSpace,
+                    threshold_bytes: 5_368_709_120,
+                    actual_bytes: 1_000_000_000,
+                    message: "磁盘剩余空间偏低".to_owned(),
+                },
+            ],
+            eligible_archived_sessions: 3,
+            eligible_settled_subagents: 5,
+            already_compacted_items: 42,
+            auto_compact_enabled: true,
+        };
+        let compact_res = StorageCompactColdResult {
+            compacted_items: 18,
+            compacted_sessions: 2,
+            compacted_subagents: 4,
+            freed_logical_bytes: 524_288,
+            freed_blob_bytes: 131_072,
+            freed_blob_files: 6,
+            skipped_active_sessions: 1,
+            vacuum_reclaimed_pages: 12,
+        };
+
+        for (expected_action, resp) in [
+            ("storage_stats", CommandResponse::StorageStats(stats_res)),
+            (
+                "storage_compact_cold",
+                CommandResponse::StorageCompactCold(compact_res),
+            ),
+        ] {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-prot-018".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let json_val = serde_json::to_value(&frame).unwrap_or_default();
+            assert_eq!(json_val["outcome"]["response"]["action"], expected_action);
+
+            let encoded = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded);
+            let decoded: ServerFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+
+        // 旧版省略 compactedAtMs / payloadRawBytes 的 TimelineHistoryItem 兼容解码
+        let legacy_hist_item: TimelineHistoryItem = serde_json::from_str(
+            r#"{
+              "stamp":{"generation":"tg1_00000000000000a1_0000000000000001","eventSeq":1,"anchorSeq":1},
+              "turnIndex":0,
+              "itemKey":"k1",
+              "kind":"tool_call",
+              "mergeMode":"append",
+              "isComplete":true,
+              "text":"legacy-item"
+            }"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_hist_item.compacted_at_ms, None);
+        assert_eq!(legacy_hist_item.payload_raw_bytes, None);
+
+        // 未知未来软水位枚举兜底
+        let future_warning: StorageSoftWarning = serde_json::from_str(
+            r#"{"kind":"future_storage_warning","thresholdBytes":100,"actualBytes":200,"message":"future"}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_warning.kind, StorageSoftWarningKind::Unknown);
+
+        // 零新增外部运行时依赖守卫
+        let cargo_toml =
+            std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .unwrap_or_default();
+        assert!(!cargo_toml.contains("rusqlite"));
+        assert!(!cargo_toml.contains("tokio"));
+        assert!(!cargo_toml.contains("zstd"));
+    }
+
+    #[test]
+    fn prot_019_session_prewarm_roundtrip_codec_and_validation() {
         let cmd = CommandPayload::SessionPrewarm(SessionPrewarmParams {
             session_id: "sess-prewarm-01".to_owned(),
         });
@@ -3606,6 +3923,10 @@ mod ts_bindings {
         push_decl::<RemoteEnableParams>(cfg, out);
         push_decl::<RemotePairingCodeParams>(cfg, out);
         push_decl::<PairingRequestDecideParams>(cfg, out);
+        push_decl::<StorageCompactColdParams>(cfg, out);
+        push_decl::<StorageSoftWarningKind>(cfg, out);
+        push_decl::<StorageSoftWarning>(cfg, out);
+        push_decl::<NativeHarnessStorageRef>(cfg, out);
         push_decl::<CommandPayload>(cfg, out);
         push_decl::<HostStatusSnapshot>(cfg, out);
         push_decl::<EmptyCommandAck>(cfg, out);
@@ -3617,6 +3938,8 @@ mod ts_bindings {
         push_decl::<PendingPairingRequestSummary>(cfg, out);
         push_decl::<PairingRequestsListResult>(cfg, out);
         push_decl::<PairingRequestDecidedResult>(cfg, out);
+        push_decl::<StorageStatsResult>(cfg, out);
+        push_decl::<StorageCompactColdResult>(cfg, out);
         push_decl::<SessionCreatedResult>(cfg, out);
         push_decl::<SessionPrewarmResult>(cfg, out);
         push_decl::<SessionPromptAcceptedResult>(cfg, out);

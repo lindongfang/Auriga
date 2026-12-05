@@ -9,7 +9,8 @@
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, SessionHistoryPageResult, SessionSubagentsListResult,
-    TimelineDelta, TimelineEventStamp, TimelineGeneration, TurnPageDirectionWire,
+    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TurnPageDirectionWire,
 };
 
 /// 单个主会话在 `transcript.db` `active_dirty_sessions` 表中的持久化排空状态。
@@ -242,4 +243,49 @@ impl SnapshotWriteSink for NoopSnapshotWriteSink {
     }
 
     fn flush_session_clean(&self, _root_session_id: &str) {}
+}
+
+/// 宿主机存储拆解账单与 L1 冷态无损瘦身运维端口（由 `auriga-host` 实现注入）。
+pub trait StorageMaintenancePort: Send + Sync {
+    /// 只读查询宿主存储拆解账单与软水位提示（由控制面按连接授权执行后置路径脱敏）。
+    ///
+    /// # Errors
+    ///
+    /// 底层快照库或文件系统探测失败时返回对应 [`ContractErrorCategory`]。
+    fn query_storage_stats(
+        &self,
+        archived_session_ids: &[String],
+    ) -> Result<StorageStatsResult, ContractErrorCategory>;
+
+    /// 对目标已归档会话及完结子代理执行无损 L1 冷态过程条目折叠。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法或底层快照存储维护失败时返回对应 [`ContractErrorCategory`]。
+    fn compact_cold_history(
+        &self,
+        archived_session_ids: &[String],
+        params: StorageCompactColdParams,
+    ) -> Result<StorageCompactColdResult, ContractErrorCategory>;
+}
+
+/// 默认空存储维护端口（供纯内存控制面测试与降级场景使用）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopStorageMaintenancePort;
+
+impl StorageMaintenancePort for NoopStorageMaintenancePort {
+    fn query_storage_stats(
+        &self,
+        _archived_session_ids: &[String],
+    ) -> Result<StorageStatsResult, ContractErrorCategory> {
+        Ok(StorageStatsResult::default())
+    }
+
+    fn compact_cold_history(
+        &self,
+        _archived_session_ids: &[String],
+        _params: StorageCompactColdParams,
+    ) -> Result<StorageCompactColdResult, ContractErrorCategory> {
+        Ok(StorageCompactColdResult::default())
+    }
 }

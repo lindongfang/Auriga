@@ -17,6 +17,7 @@ import type {
   HostDoctorSummary,
   HostStatusSnapshot,
   KeyProtectionLevel,
+  NativeHarnessStorageRef,
   PairedDeviceSummary,
   PairingRequestDecidedResult,
   PairingRequestsListResult,
@@ -35,6 +36,10 @@ import type {
   SessionSubagentsListResult,
   SessionSummary,
   SessionTransportPort,
+  StorageCompactColdResult,
+  StorageSoftWarning,
+  StorageSoftWarningKind,
+  StorageStatsResult,
   SubagentDelegationPayload,
   SubagentIndexEntry,
   SubagentStatus,
@@ -243,10 +248,40 @@ export async function verifyStrongCommandAndWatchTypes(
   const entryStatus: SubagentStatus | undefined = firstEntry?.status;
   const firstHistItem: TimelineHistoryItem | undefined = histPageMinimal.items[0];
   const histDelegation: SubagentDelegationPayload | null | undefined = firstHistItem?.delegation;
+  const histCompactedAt: number | null | undefined = firstHistItem?.compactedAtMs;
+  const histRawBytes: number | null | undefined = firstHistItem?.payloadRawBytes;
+  const storageStats: StorageStatsResult = await port.sendCommand(
+    "req-storage-stats",
+    "storage_stats",
+    {},
+  );
+  const storageCompactDef: StorageCompactColdResult = await port.sendCommand(
+    "req-storage-compact-def",
+    "storage_compact_cold",
+    {},
+  );
+  const storageCompactAged: StorageCompactColdResult = await port.sendCommand(
+    "req-storage-compact-aged",
+    "storage_compact_cold",
+    {
+      archivedMinAgeDays: 30,
+      subagentMinAgeDays: 7,
+    },
+  );
+  const firstNativeDir: NativeHarnessStorageRef | undefined = storageStats.nativeHarnessDirs[0];
+  const nativeDisplayPath: string | null | undefined = firstNativeDir?.displayPath;
+  const firstWarning: StorageSoftWarning | undefined = storageStats.softWarnings[0];
+  const warningKind: StorageSoftWarningKind = firstWarning?.kind ?? "unknown";
   const watermarkSeq: number = histPageFull.persistedWatermarkSeq;
   const isFirstSessArchived: boolean | undefined = sessList.sessions[0]?.archived;
   void hostStatus;
   void prewarmed;
+  void histCompactedAt;
+  void histRawBytes;
+  void storageCompactDef;
+  void storageCompactAged;
+  void nativeDisplayPath;
+  void warningKind;
   void canceled;
   void decided;
   void decidedCancelled;
@@ -411,7 +446,20 @@ export async function verifyStrongCommandAndWatchTypes(
     approve: "yes",
   });
 
-  // 负向断言 10（PROT-018）：session_prewarm 缺少 sessionId、传多余错误字段或返回值类型错配必须在编译期报错。
+  // 负向断言 10（PROT-018）：storage_stats 与 storage_compact_cold 参数及返回类型错配必须在编译期报错。
+  await port.sendCommand("req-bad-storage-compact", "storage_compact_cold", {
+    // @ts-expect-error storage_compact_cold 的 archivedMinAgeDays 必须为 number | null | undefined
+    archivedMinAgeDays: "bad",
+  });
+  // @ts-expect-error storage_stats 响应为 StorageStatsResult，不能赋值给 StorageCompactColdResult
+  const wrongStorageRes: StorageCompactColdResult = await port.sendCommand(
+    "req-bad-storage-res",
+    "storage_stats",
+    {},
+  );
+  void wrongStorageRes;
+
+  // 负向断言 11（PROT-019）：session_prewarm 缺少 sessionId、传多余错误字段或返回值类型错配必须在编译期报错。
   // @ts-expect-error session_prewarm 必须提供 sessionId
   await port.sendCommand("req-bad-prewarm-missing", "session_prewarm", {});
   await port.sendCommand("req-bad-prewarm-extra", "session_prewarm", {

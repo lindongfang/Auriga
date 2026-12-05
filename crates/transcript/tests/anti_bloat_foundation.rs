@@ -310,8 +310,8 @@ fn verify_fresh_v3_db(root: &Path) {
         .unwrap_or(0);
     assert_eq!(auto_vacuum, 2);
     assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-    assert_eq!(user_ver, 3);
-    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 3);
+    assert_eq!(user_ver, 4);
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 4);
 
     for col in ["compression", "raw_byte_len", "storage_kind"] {
         assert!(table_columns(&ro, "blobs").contains(col));
@@ -321,6 +321,7 @@ fn verify_fresh_v3_db(root: &Path) {
         "payload_raw_bytes",
         "truncated_bytes",
         "extracted_blobs_json",
+        "compacted_at_ms",
     ] {
         assert!(table_columns(&ro, "transcript_events").contains(col));
     }
@@ -338,8 +339,16 @@ fn verify_fresh_v3_db(root: &Path) {
             |r| r.get(0),
         )
         .unwrap_or(0);
+    let has_compact_idx: i64 = ro
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_transcript_events_compacted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     assert_eq!(has_refs, 1);
     assert_eq!(has_idx, 1);
+    assert_eq!(has_compact_idx, 1);
 }
 
 fn verify_v1_and_v2_migrations(root: &Path) {
@@ -349,7 +358,7 @@ fn verify_v1_and_v2_migrations(root: &Path) {
     seed_v1_db_for_migration(&v1_db, &gen_v1.encode_token());
 
     let store_v1 = TranscriptStore::open(&v1_db, &v1_blobs, TranscriptStoreConfig::default())
-        .unwrap_or_else(|e| panic!("v1 -> v3 迁移失败：{e}"));
+        .unwrap_or_else(|e| panic!("v1 -> v4 迁移失败：{e}"));
     let v1_page = store_v1
         .query_turns_page(
             "s-v1",
@@ -360,6 +369,7 @@ fn verify_v1_and_v2_migrations(root: &Path) {
         )
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(v1_page.items[0].text, "legacy-v1-content");
+    assert_eq!(v1_page.items[0].compacted_at_ms, None);
     store_v1.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
     // 二次重开幂等检查
@@ -373,7 +383,7 @@ fn verify_v1_and_v2_migrations(root: &Path) {
     let ver1: u32 = ro1
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(ver1, 3);
+    assert_eq!(ver1, 4);
     let raw_len: i64 = ro1
         .query_row(
             "SELECT raw_byte_len FROM blobs WHERE blob_id = 'v1persist0123456789'",
@@ -392,7 +402,7 @@ fn verify_v1_and_v2_migrations(root: &Path) {
     let gen_v2 = TimelineGeneration::new(0x1102, 1);
     seed_v2_db_for_migration(&v2_db, &gen_v2.encode_token());
     let store_v2 = TranscriptStore::open(&v2_db, &v2_blobs, TranscriptStoreConfig::default())
-        .unwrap_or_else(|e| panic!("v2 -> v3 迁移失败：{e}"));
+        .unwrap_or_else(|e| panic!("v2 -> v4 迁移失败：{e}"));
     let subs = store_v2
         .list_subagents("s-v2", gen_v2, None)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -409,6 +419,7 @@ fn verify_v1_and_v2_migrations(root: &Path) {
         )
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(sub_page.items[0].text, "v2-sub-msg");
+    assert_eq!(sub_page.items[0].compacted_at_ms, None);
     store_v2.shutdown().unwrap_or_else(|e| panic!("{e}"));
 }
 
@@ -420,7 +431,7 @@ fn trns_011_v3_fresh_v1_v2_migration_and_newer_schema_protection() {
     verify_fresh_v3_db(&root);
     verify_v1_and_v2_migrations(&root);
 
-    for newer_ver in [4_u32, 99_u32] {
+    for newer_ver in [5_u32, 99_u32] {
         let newer_dir = root.join(format!("newer_v{newer_ver}"));
         fs::create_dir_all(&newer_dir).unwrap_or_else(|e| panic!("{e}"));
         let newer_db = newer_dir.join("transcript.db");
@@ -445,7 +456,7 @@ fn trns_011_v3_fresh_v1_v2_migration_and_newer_schema_protection() {
             err,
             TranscriptError::IncompatibleNewerSchema {
                 found,
-                supported: 3
+                supported: 4
             } if found == newer_ver
         ));
         assert_eq!(before_sha, sha256_file(&newer_db));

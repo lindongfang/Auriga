@@ -7,6 +7,7 @@
 
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import type {
+  AccessScope,
   HostBackupCreatedResult,
   HostDoctorSummary,
   HostStatusSnapshot,
@@ -15,9 +16,11 @@ import type {
   RemoteGatewayStatusResult,
   RemotePairingCodeResult,
   SessionTransportPort,
+  StorageStatsResult,
 } from "@auriga/contract-client";
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { SelectField, type SelectFieldOption } from "../components/SelectField.js";
+import { NodeStoragePanel } from "./NodeStoragePanel.js";
 import type { CloseGuardSummary, TlsCertInspectResult } from "./platform-port.js";
 import {
   formatSpkiGrouped,
@@ -53,6 +56,8 @@ interface PendingRemoteEnableConfirm {
 }
 
 export interface HostOpsPanelProps {
+  readonly nodeId: string;
+  readonly grantedScope: AccessScope;
   readonly transport: SessionTransportPort | null;
   readonly hostStatus: HostStatusSnapshot | null;
   readonly presets: readonly WorkspacePreset[];
@@ -64,6 +69,7 @@ export interface HostOpsPanelProps {
   readonly onUpdatePresets: (next: readonly WorkspacePreset[]) => void;
   readonly onApplyPreset: (preset: WorkspacePreset) => void;
   readonly onHostStatusUpdated: (snapshot: HostStatusSnapshot) => void;
+  readonly onStorageStatsLoaded?: ((nodeId: string, stats: StorageStatsResult) => void) | undefined;
   readonly onReportBanner: (msg: string | null) => void;
 }
 
@@ -992,6 +998,20 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
             </Show>
           </div>
         </article>
+
+        <Show when={props.grantedScope === "local_owner" || props.grantedScope === "local_admin"}>
+          <div class="ops-card-wide" data-testid="host-ops-storage-card">
+            <NodeStoragePanel
+              nodeId={props.hostStatus?.nodeId || props.nodeId}
+              nodeKind="local"
+              grantedScope={props.grantedScope}
+              transport={props.transport}
+              nextRequestId={props.nextRequestId}
+              onStatsLoaded={props.onStorageStatsLoaded}
+              onReportBanner={props.onReportBanner}
+            />
+          </div>
+        </Show>
 
         <article class="ops-card ops-card-danger" data-testid="host-ops-shutdown-card">
           <div class="ops-card-header">
