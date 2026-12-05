@@ -464,7 +464,7 @@ fn run_mock_codex_app_server() {
                                 }
                             }),
                         );
-                        std::thread::sleep(Duration::from_millis(60));
+                        std::thread::sleep(Duration::from_millis(250));
                         write_frame(
                             &mut stdout,
                             &json!({

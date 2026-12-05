@@ -895,6 +895,8 @@ async fn verify_acp036_approval_matrix() {
             if card.tool_call_id == "fc-real" && card.status == ApprovalCardStatus::Pending {
                 assert_eq!(card.options.len(), 4);
                 second_approval_id = Some(card.approval_id.clone());
+            }
+            if saw_resolved_cancel && second_approval_id.is_some() {
                 break;
             }
         }
@@ -979,14 +981,18 @@ async fn verify_acp036_collab_suspend() {
             if d.delta.subagent_session_id.as_deref() == Some("codex-child-thread-1")
                 && d.delta.text_delta.as_deref() == Some("child-output")
             {
+                assert!(saw_delegation);
                 saw_child_delta = true;
             }
             if let Some(card) = &d.delta.approval_card {
+                assert!(saw_delegation);
                 assert_eq!(
                     card.subagent_session_id.as_deref(),
                     Some("codex-child-thread-1")
                 );
                 child_card_id = Some(card.approval_id.clone());
+            }
+            if saw_delegation && saw_child_delta && child_card_id.is_some() {
                 break;
             }
         }
