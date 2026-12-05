@@ -8,8 +8,8 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 WP3 锁定隔离功能分支干净的受测集成 `commit SHA`，运行全量 `npm run check:spec`、`npm run check:web`、`npm run check:rust` 并交独立 `tester` 与独立 `reviewer` 并行验收与检视收敛；完成判据：必需用例全部通过、高危问题全部闭环且精简验证摘要写入 `plan.md`
+- [x] 2.1 WP1 WP2 WP3 锁定隔离功能分支干净的受测集成 `commit SHA`，运行全量 `npm run check:spec`、`npm run check:web`、`npm run check:rust` 并交独立 `tester` 与独立 `reviewer` 并行验收与检视收敛；完成判据：必需用例全部通过、高危问题全部闭环且精简验证摘要写入 `plan.md`
 
 ## Workflow follow-up
 
-- 按 `openspec/config.yaml` 归档原子四步在同一本地纯文档提交内完成收尾（严禁使用任务复选框）：① 将 `specs/client-protocol/spec.md`、`specs/session-execution/spec.md`、`specs/desktop-workbench/spec.md` 增量同步合并至 `openspec/specs/` 对应主规格 → ② 将变更目录移至 `openspec/changes/archive/2026-12-05-fix-queued-prompt-lifecycle/` 并补齐内部指向外部相对链接的一层 `../` → ③ 将 `PROT-025`、`SESS-020`、`SESS-021`、`WKBN-018` 合入对应主能力 `testing/suites/<capability>/tests.md` 并追加 `Source definitions`、更新 `Stable IDs` 与四列 `## 需求关联` 表 → ④ 运行 `npm run check:spec` 校验全绿（不执行 `git push`）。
+- 按 `openspec/config.yaml` 归档原子四步在同一本地纯文档提交内完成收尾（严禁使用任务复选框）：① 将 `specs/client-protocol/spec.md`、`specs/session-execution/spec.md`、`specs/desktop-workbench/spec.md` 增量同步合并至 `openspec/specs/` 对应主规格 → ② 将变更目录移至 `openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/` 并补齐内部指向外部相对链接的一层 `../` → ③ 将 `PROT-025`、`SESS-020`、`SESS-021`、`WKBN-018` 合入对应主能力 `testing/suites/<capability>/tests.md` 并追加 `Source definitions`、更新 `Stable IDs` 与四列 `## 需求关联` 表 → ④ 运行 `npm run check:spec` 校验全绿（不执行 `git push`）。

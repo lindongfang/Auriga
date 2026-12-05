@@ -91,7 +91,7 @@
 - `historyItemToProjected` 与 `mergeDeltaIntoList` 从 `TimelineHistoryItem` / `TimelineDelta` 透传 `promptStatus ?? null`（原位更新时遵循 `mergeMode === "replace"` 覆盖、否则保留/更新）。
 - `MessageCard.tsx`：当 `props.item.kind === "user_prompt" && props.item.promptStatus === "cancelled_queued"` 时：
   - 外层 `<article>` 附加 `data-prompt-status={props.item.promptStatus}` 与条件类 `tl-card-cancelled-queued`；
-  - 头部 `<header class="tl-card-header">` 渲染受控状态徽章 `<span class="tl-status-badge tl-status-cancelled-queued" data-testid={`prompt-status-${props.item.itemKey}`}>已取消（未派发）</span>`；
+  - 头部 `<header class="tl-card-header">` 渲染受控状态徽章 `<span class="tl-status-cancelled-queued" data-testid={`timeline-prompt-status-${props.item.itemKey}`}>已取消（未派发）</span>`；
   - 原文 `<div class="tl-card-body">` 完整保留 `parseMessageBlocks(props.item.text)` 安全渲染，零 `innerHTML`。
 - `mock-transport.ts` 在 `session_prompt` 时若当前会话处于运行态（`wasRunning === true`）仅将条目压入模拟排队缓冲（不提前 `emitStreamDelta`），仅在 `session_cancel` 时按 FIFO 为模拟排队缓冲补发对应 `UserPrompt`（`promptStatus: "cancelled_queued"`, `isComplete: true`）增量帧并清零 `queuedInputs`。
 

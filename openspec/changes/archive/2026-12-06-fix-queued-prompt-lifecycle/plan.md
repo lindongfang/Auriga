@@ -40,7 +40,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：协议向后兼容与开放枚举、`SessionActor` 串行定序与 `BlobLeasePort` 边界、`turn_index` 与 `reserved_turns_after_active` 状态机不变量、SolidJS 零 `innerHTML` 与测试覆盖真伪 | `verify-suite.mjs --change fix-queued-prompt-lifecycle` 与 `npm run check:spec` 通过，且 R1/R2 无未闭环 `blocker`/`major` | passed | `R1 -> R2 (clean-pass)`：R1 `F-PRE-01`–`F-PRE-04` 已修复并由 R1 销单关闭；R2 冷启动收敛审零新增有效高危，放行进入编码（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查 `origin/main..<tested-sha>` 全量改动、无 `unwrap`/`expect`、依赖单向门禁、跨端 TS/Schema 零漂移、前端防 XSS/双内核边界及测试真实性 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待锁定干净 `commit SHA` 后与独立 `tester` 并行执行 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Frontend]`：核查 `origin/main..<tested-sha>` 全量改动、无 `unwrap`/`expect`、依赖单向门禁、跨端 TS/Schema 零漂移、前端防 XSS/双内核边界及测试真实性 | 全部有效高危问题达成受控两步收敛闭环 | passed | 基于受测提交 `9b2dce63d1fef5d4b3927fd76771ad51163a3f64` 冷启动三视角审计 `passed`：0 `blocker`、0 `major`、1 条 `minor` 文档对齐建议 `F-INT-01`（纯文档归档阶段同步关闭） |
 
 ## Main E2E
 
@@ -71,25 +71,30 @@ mode: required
 | F-PRE-02 | R1 pre-code reviewer | major | working-tree | `tests.md` `SESS-020` 预期结果 ④ 中 `payload_json` 字段名误写为 snake_case `"prompt_status"`，实际 `TimelineDelta` 为 camelCase `"promptStatus"` | working-tree (pre-code) | closed | R1 reviewer 复核通过并销单 |
 | F-PRE-03 | R1 pre-code reviewer | minor | working-tree | `design.md` 未明确 `mock-transport.ts` 在 `wasRunning === true` 时应压入模拟排队缓冲而不提前 `emitStreamDelta` | working-tree (pre-code) | closed | R1 reviewer 复核通过并销单 |
 | F-PRE-04 | R1 pre-code reviewer | minor | working-tree | `design.md` Decision 2 需补全 `merge_into_batch` 与 `resolve_merged_anchor_payload` 对 `prompt_status` 的透传合并规则 | working-tree (pre-code) | closed | R1 reviewer 复核通过并销单 |
+| F-INT-01 | integration reviewer (`[Lens-Frontend]`) | minor | `9b2dce63d1fef5d4b3927fd76771ad51163a3f64` | `design.md:94` 与 `tests.md:85` 徽章选择器写作 `prompt-status-...` / `tl-status-badge tl-status-cancelled-queued`，实际组件与 E2E 为 `timeline-prompt-status-...` / `.tl-status-cancelled-queued` | archive pure-docs commit | closed | 纯文档归档提交同步 `design.md`、`tests.md` 与 `testing/suites/desktop-workbench/tests.md` 对齐闭合 |
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待执行（Windows 11 / PowerShell 5.1）
-- 验证命令及退出码：待执行
+- 受测版本：`9b2dce63d1fef5d4b3927fd76771ad51163a3f64`（隔离分支 `fix/queued-prompt-lifecycle`）
+- 执行者与环境：独立 `tester`（冷启动，仅只读隔离执行）+ 编码阶段收口复核；Windows 11 / PowerShell 5.1，Cargo 隔离目标目录 `D:\Project\Auriga\.target-wt\fix-queued-prompt-lifecycle`，原始日志存 `testing/runs/fix-queued-prompt-lifecycle/`（被 `.gitignore` 忽略）
+- 验证命令及退出码：
+  - `npm run check:spec`：退出码 `0`（13 项规范 + 22 项归档 + `spec-driven` + 12 套件 / 210 cases / 164/164 scenarios 通过）
+  - `node testing/suites/verify-suite.mjs --change fix-queued-prompt-lifecycle`：退出码 `0`（10 cases 映射与结构通过）
+  - `npm run check:rust`：退出码 `0`（`build:web`、`cargo fmt --check`、`clippy -D warnings`、全工作区单测/集成测试含 `workspace_dependency_rules` 与 `doctest` 全通过，仓库既有 `#[ignore]` 真机外部探针/基准除外）
+  - `npm run check:web`（`tester` 16 workers 默认并发首轮 & 复跑）：均退出码 `1`，`check:static`（10/10）与 `test:unit`（11 文件 47/47）与 `vite build` 均通过，Playwright 16 workers 下既往未改动用例 `[webkit] WKBN-004` 于 `desktop-workbench.spec.ts:195`（`setApprovalDelayMs(250)` 先于点击卸载按钮）超时（首轮另有 `[webkit] WKBN-012` 超时，复跑已通过）；同提交降并发复核 `npx playwright test --workers=4`（32/32 双内核通过，退出码 `0`）、`npx playwright test -g "WKBN-004" --project=webkit --workers=1`（退出码 `0`），且编码提交前同逻辑在 `task-606` 执行 `npm run check:web` 曾 `32/32` 通过（退出码 `0`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| PROT-004 | - | - | not-run | 待执行 |
-| PROT-005 | - | - | not-run | 待执行 |
-| PROT-025 | - | - | not-run | 待执行 |
-| SESS-009 | - | - | not-run | 待执行 |
-| SESS-010 | - | - | not-run | 待执行 |
-| SESS-020 | - | - | not-run | 待执行 |
-| SESS-021 | - | - | not-run | 待执行 |
-| WKBN-003 | - | - | not-run | 待执行 |
-| WKBN-004 | - | - | not-run | 待执行 |
-| WKBN-018 | - | - | not-run | 待执行 |
+| PROT-004 | tester (Win11) | `9b2dce63d1` | passed | `auriga-contract` `forward_compatible_unknown_fields_and_unknown_enum_variants_parse_cleanly` 通过（`check-rust.log`） |
+| PROT-005 | tester (Win11) | `9b2dce63d1` | passed | `auriga-contract`、`auriga-control-plane` 与 `auriga-remote-gateway` 未知角色/客户端形态失败关闭通过 |
+| PROT-025 | tester (Win11) | `9b2dce63d1` | passed | `prot_025_user_prompt_status_compat_and_roundtrip`、`ts_bindings`、`json_schema` 零漂移校验、TS 正反类型与 `vitest` 全通过 |
+| SESS-009 | tester (Win11) | `9b2dce63d1` | passed | `auriga-control-plane` `sess_009_multi_client_shared_input_queue_and_monotonic_watch_updates` 通过 |
+| SESS-010 | tester (Win11) | `9b2dce63d1` | passed | `auriga-control-plane` `sess_010_blob_lease_port_validation_claim_and_zero_conn_cleanup` 通过；`control-plane` 零依赖 `auriga-transcript` |
+| SESS-020 | tester (Win11) | `9b2dce63d1` | passed（Linux/macOS `not-run`） | `sess_020_control_plane_queue_drain_paths_and_turn_indices`、`queued_prompt_dispatch_failure_clears_remaining_queue_and_syncs_attention` 与 `crates/host/tests/queued_prompt_lifecycle.rs` + `workspace_dependency_rules` 全通过 |
+| SESS-021 | tester (Win11) | `9b2dce63d1` | passed（Linux/macOS `not-run`） | `sess_021_control_plane_actor_blob_claim_and_negative_paths`、`queued_prompt_lifecycle.rs` 及对齐后的 `m2_lifecycle_external_backup` `sess_017` 全通过 |
+| WKBN-003 | tester (Win11) | `9b2dce63d1` | passed（Linux/macOS `not-run`） | Vitest（47/47）与 Playwright Chromium + WebKit 双内核（16 workers 两次与 `--workers=4`）均通过 |
+| WKBN-004 | tester (Win11) | `9b2dce63d1` | conditional-pass（16w 超时 / 4w 与 1w 通过；Linux/macOS `not-run`） | Chromium 两次通过；WebKit 在 16-worker 高并发下于未改动的 `WKBN-004` 第 195 行 250ms 竞态超时，`--workers=4`（32/32）与 `--workers=1`（6.5s）稳定通过 |
+| WKBN-018 | tester (Win11) | `9b2dce63d1` | passed（Linux/macOS `not-run`） | `check:static`（10/10）、Vitest（含 `PROT-025` 投影与 `MOCK-282`）与 Playwright Chromium + WebKit（16 workers 与 `--workers=4`）均通过 |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：① 物理环境仅为 Windows 11，Linux（`ubuntu-latest`）与 macOS（`macos-latest`）三平台编译与双内核 CI 矩阵本机未执行（`not-run`）；② `check:rust` 中仓库既有的真实外部 CLI 探针 / TPM 硬件 / Release 基准 `#[ignore]` 用例按基线约定未强制执行；③ 既有未改动用例 `[webkit] WKBN-004` 在 Windows 16-worker 默认高并发下存在 `250ms` 审批模拟延迟竞态抖动，`--workers=4` 全量双内核通过。
+- 问题关闭依据：`F-PRE-01`–`F-PRE-04` 于编码前门禁 R1->R2 关闭；`F-INT-01` 于纯文档归档提交同步关闭；独立 `reviewer` 对 `9b2dce63` 给出 `passed`。
