@@ -3406,8 +3406,8 @@ mod m2_3_tests {
         StoreReadiness, WorkspaceRecord,
     };
     use crate::ports::harness::{
-        BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
-        HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
+        BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
+        ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
         HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
         HarnessStreamEvent, OpenedHarnessSession,
     };
@@ -3829,7 +3829,7 @@ mod m2_3_tests {
             &self,
             _spec: HarnessLaunchSpec,
             native_session_id: String,
-        ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+        ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
             if self.state.external_unsupported.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
             }
@@ -3840,7 +3840,12 @@ mod m2_3_tests {
                 .ok()
                 .and_then(|g| g.get(&native_session_id).cloned())
                 .unwrap_or_default();
-            Box::pin(async move { Ok(items) })
+            Box::pin(async move {
+                Ok(ExternalPreviewResult {
+                    items,
+                    truncated: false,
+                })
+            })
         }
 
         fn delete_native_session(

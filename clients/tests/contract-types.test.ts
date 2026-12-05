@@ -166,6 +166,8 @@ export async function verifyStrongCommandAndWatchTypes(
       nativeSessionId: "nat-1",
     },
   );
+  const extPreviewTruncated: boolean = extPreview.truncated;
+  void extPreviewTruncated;
   const extPrompt: ExternalSessionPromptResult = await port.sendCommand(
     "req-ext-prompt",
     "external_session_prompt",
