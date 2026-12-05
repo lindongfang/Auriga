@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, HarnessCircuitReasonWire, HarnessCircuitStateWire,
-    HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire, HarnessRuntimeConfigItem,
-    SubagentStatus, TimelineItemKind,
+    ContractErrorCategory, DeltaMergeMode, HarnessCapabilities, HarnessCircuitReasonWire,
+    HarnessCircuitStateWire, HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire,
+    HarnessRuntimeConfigItem, SubagentStatus, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
@@ -81,6 +81,7 @@ impl ProbeHarnessPort {
                 circuit_opened_at_ms: None,
                 circuit_detail: None,
                 deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
+                capabilities: HarnessCapabilities::default(),
             },
             HarnessRuntimeConfigItem {
                 harness_id: "pi".to_owned(),
@@ -96,6 +97,7 @@ impl ProbeHarnessPort {
                 circuit_opened_at_ms: None,
                 circuit_detail: None,
                 deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
+                capabilities: HarnessCapabilities::default(),
             },
         ]
     }

@@ -164,6 +164,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
                 session_id: session_id.clone(),
                 text: "[SLOW_CANCEL] guard active check".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
             Duration::from_secs(5),
         )
@@ -328,6 +329,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
                 session_id: session_id.clone(),
                 text: "[PERM_ASK] approval-guard".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
             Duration::from_secs(5),
         )
@@ -433,6 +435,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
             session_id,
             text: "attach released blob".to_owned(),
             attachment_blob_ids: vec!["desk002-blob-000001".to_owned()],
+            effort: None,
         }),
         Duration::from_secs(5),
     );
@@ -1421,6 +1424,8 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                     prompt_status: None,
                 },
             },
@@ -1666,6 +1671,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                 session_id: created_session_id.clone(),
                 text: "desk007 hello".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         })
         .expect("send async SessionPrompt");
@@ -2099,6 +2105,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
                 title: Some("Desktop External Resume".to_owned()),
                 text: Some("continue from desktop".to_owned()),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
             Duration::from_secs(5),
         )
@@ -2243,6 +2250,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
                 session_id: slow_created.session_id.clone(),
                 text: "[SLOW_CANCEL] close guard test".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
             Duration::from_secs(5),
         )
@@ -2336,6 +2344,7 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
                 session_id: slow_created.session_id.clone(),
                 text: "[PERM_ASK] desk8 approval guard".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
             Duration::from_secs(5),
         )
@@ -2561,6 +2570,7 @@ async fn run_desk_009_real_attached_pipe_e2e(harness_id: &str, env_key: &str, cm
                 session_id: created.session_id,
                 text: "Reply with OK only.".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
             Duration::from_secs(10),
         )

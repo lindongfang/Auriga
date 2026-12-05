@@ -8,9 +8,10 @@ use std::time::Duration;
 use auriga_contract::{
     ApprovalCardPayload, AttentionUrgency, ClientFrame, CommandOutcome, CommandPayload,
     ContractErrorCategory, CursorStreamFrame, DisconnectReason, FEATURE_ATTENTION_DIGEST_HPKE_V1,
-    FEATURE_PUSH_TARGET_BINDING_V1, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION, ServerFrame,
-    StreamResumeCursor, SubagentDelegationPayload, SubscriptionCloseReason, SubscriptionTarget,
-    TimelineDelta, TimelineItemKind, WatchState, WatchTopic, WelcomeFrame,
+    FEATURE_PUSH_TARGET_BINDING_V1, FileDiffPayload, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION,
+    ServerFrame, StreamResumeCursor, SubagentDelegationPayload, SubscriptionCloseReason,
+    SubscriptionTarget, TimelineDelta, TimelineItemKind, TurnUsagePayload, WatchState, WatchTopic,
+    WelcomeFrame,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -1119,6 +1120,8 @@ struct AnchorMeta {
     subagent_session_id: Option<String>,
     delegation: Option<SubagentDelegationPayload>,
     approval_card: Option<ApprovalCardPayload>,
+    file_diff: Option<FileDiffPayload>,
+    turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<auriga_contract::UserPromptStatus>,
 }
 
@@ -1141,6 +1144,8 @@ fn pop_and_build_stream_delta_frame(
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
             prompt_status: None,
         });
     if meta.is_complete {
@@ -1162,6 +1167,8 @@ fn pop_and_build_stream_delta_frame(
                 subagent_session_id: meta.subagent_session_id,
                 delegation: meta.delegation,
                 approval_card: meta.approval_card,
+                file_diff: meta.file_diff,
+                turn_usage: meta.turn_usage,
                 prompt_status: meta.prompt_status,
             },
         },
@@ -1182,6 +1189,8 @@ async fn handle_cursor_stream_delta(
         .filter(|s| !s.trim().is_empty());
     let delta_del = frame.delta.delegation;
     let delta_card = frame.delta.approval_card;
+    let delta_diff = frame.delta.file_diff;
+    let delta_usage = frame.delta.turn_usage;
     let delta_prompt_status = frame.delta.prompt_status;
     let payload = frame.delta.text_delta.unwrap_or_default();
     let generation = frame.stamp.generation();
@@ -1194,6 +1203,8 @@ async fn handle_cursor_stream_delta(
     let prev_sub = prev.as_ref().and_then(|m| m.subagent_session_id.clone());
     let prev_del = prev.as_ref().and_then(|m| m.delegation.clone());
     let prev_card = prev.as_ref().and_then(|m| m.approval_card.clone());
+    let prev_diff = prev.as_ref().and_then(|m| m.file_diff.clone());
+    let prev_usage = prev.as_ref().and_then(|m| m.turn_usage);
     let prev_prompt_status = prev.and_then(|m| m.prompt_status);
     let next_prompt_status = if frame.merge_mode == auriga_contract::DeltaMergeMode::Replace {
         delta_prompt_status
@@ -1210,6 +1221,8 @@ async fn handle_cursor_stream_delta(
             subagent_session_id: norm_sub.or(prev_sub),
             delegation: delta_del.or(prev_del),
             approval_card: delta_card.or(prev_card),
+            file_diff: delta_diff.or(prev_diff),
+            turn_usage: delta_usage.or(prev_usage),
             prompt_status: next_prompt_status,
         },
     );
@@ -1301,6 +1314,7 @@ async fn run_cursor_subscription_task(
                         }
                     }
                     Some(SessionStreamEvent::Reset(generation)) => {
+                        coalescer.clear();
                         meta_by_anchor.clear();
                         let _ = tx_frames.send(ServerFrame::StreamReset {
                             subscription_id: subscription_id.clone(),

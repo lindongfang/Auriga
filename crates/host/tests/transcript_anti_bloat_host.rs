@@ -249,6 +249,8 @@ fn seed_transcript_media_and_tz(
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         })
@@ -268,6 +270,8 @@ fn seed_transcript_media_and_tz(
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         })
@@ -555,6 +559,8 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                     prompt_status: None,
                 },
             })
@@ -581,6 +587,8 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                     prompt_status: None,
                 },
             })
@@ -617,6 +625,7 @@ async fn create_active_mock_session(owner: &mut InProcessProtocolClient, ws: &Pa
             session_id: sid.clone(),
             text: "hello idle maintenance".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt")

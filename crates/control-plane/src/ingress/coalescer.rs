@@ -89,6 +89,12 @@ impl IndexedStreamCoalescer {
         self.buffered_bytes = 0;
     }
 
+    /// 同步清空全部待发槽位与活跃代际状态（供 `SessionStreamEvent::Reset` 调用）。
+    pub fn clear(&mut self) {
+        self.clear_all();
+        self.active_generation = None;
+    }
+
     /// 推入一条新定序的流增量帧并执行跨交错帧索引合并及字节硬上限核验。
     ///
     /// 合并语义：

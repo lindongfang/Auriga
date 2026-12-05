@@ -437,6 +437,8 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
             prompt_status: None,
         },
     });
@@ -471,12 +473,15 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
             prompt_status: None,
         },
     });
-    store
-        .flush_pending_keep_dirty("sess-dirty-gap")
-        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        store.flush_pending_keep_dirty("sess-dirty-gap").is_err(),
+        "写盘故障时 flush_pending_keep_dirty 必须真实上抛错误，同时保留脏标与写缺口"
+    );
     let dirty_state = adapter.recovery_state("sess-dirty-gap");
     assert_eq!(dirty_state.dirty, SessionDirtyState::DirtyUnclosed);
     assert!(dirty_state.watermark.is_some_and(|w| w.has_write_gap()));

@@ -24,10 +24,12 @@ use crate::engines::codex_app_server::protocol::{
     CodexServerNotification, CommandApprovalParamsWire, FileChangeApprovalParamsWire,
     IncomingCodexMessage, JSONRPC_METHOD_NOT_FOUND, MAX_CODEX_LINE_BYTES,
     OutgoingCodexEmptyNotification, OutgoingCodexErrorBody, OutgoingCodexErrorResponse,
-    OutgoingCodexRequest, OutgoingCodexResponse, ThreadArchiveParams, ThreadDeleteParams,
-    ThreadListParams, ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams,
-    ThreadResumeResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
-    TurnStartResult, sanitize_codex_rpc_error,
+    OutgoingCodexRequest, OutgoingCodexResponse, ReviewStartParams, ReviewStartResult,
+    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
+    ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams, ThreadResumeResult,
+    ThreadRevertParams, ThreadRevertResult, ThreadStartParams, ThreadStartResult,
+    TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams, TurnSteerResult,
+    sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
 };
 use crate::error::DriverError;
 use crate::transport::framing::read_jsonl_stream;
@@ -442,6 +444,90 @@ impl CodexAppServerConnection {
             .send_fire_and_forget_request("turn/interrupt", params)
     }
 
+    /// 在活跃回合执行中发送 `turn/steer` 实时插话纠偏指令并等待确认。
+    ///
+    /// # Errors
+    ///
+    /// 当帧超限、活跃回合不可插话（`activeTurnNotSteerable`）或请求超时时返回 [`DriverError`]。
+    pub async fn turn_steer(
+        &self,
+        params: &TurnSteerParams,
+    ) -> Result<TurnSteerResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "turn/steer",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
+    /// 调用 `thread/fork` 从指定原生线程派生独立子分支线程。
+    ///
+    /// # Errors
+    ///
+    /// 对端不支持（`-32601`）、拒绝或超时时返回 [`DriverError`]。
+    pub async fn thread_fork(
+        &self,
+        params: &ThreadForkParams,
+    ) -> Result<ThreadForkResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "thread/fork",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
+    /// 调用 `thread/revert` 回退原生线程历史（仅逻辑回退，遇 `-32601` 严禁降级 `thread/rollback`）。
+    ///
+    /// # Errors
+    ///
+    /// 对端不支持 `thread/revert`（`-32601`）、拒绝或超时时返回 [`DriverError`]。
+    pub async fn thread_revert(
+        &self,
+        params: &ThreadRevertParams,
+    ) -> Result<ThreadRevertResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "thread/revert",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
+    /// 调用 `review/start` 在原线程内联启动代码审查回合。
+    ///
+    /// # Errors
+    ///
+    /// 帧超限、对端不支持/拒绝或超时时返回 [`DriverError`]。
+    pub async fn review_start(
+        &self,
+        params: &ReviewStartParams,
+    ) -> Result<ReviewStartResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "review/start",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
     /// 优雅关闭标准输入并等待进程退出；超期则强杀整棵受管进程组并回收所有 I/O 线程。
     ///
     /// # Errors
@@ -707,11 +793,14 @@ fn dispatch_incoming_message(msg: IncomingCodexMessage, ctx: &mut StdoutDispatch
             );
         }
         IncomingCodexMessage::ErrorResponse { id, error } => {
+            let error_data = error.data;
             ctx.router.complete_response(
                 &id,
                 Err((error.code, error.message, "codex_rpc")),
                 Some(&mut ctx.sync_state),
-                |code, msg, op| sanitize_codex_rpc_error(code, &msg, op),
+                move |code, msg, op| {
+                    sanitize_codex_rpc_error_with_data(code, &msg, error_data.as_deref(), op)
+                },
             );
         }
         IncomingCodexMessage::Notification { method, params } => {
@@ -1100,5 +1189,181 @@ mod tests {
 
         let rate = sanitize_codex_rpc_error(429, "rate limit exceeded", "turn/start");
         assert_eq!(rate.risk_hint(), DriverErrorHint::RateLimited);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn acp_039_superset_wire_notifications_redaction_and_error_mapping() {
+        use std::collections::BTreeMap;
+
+        use crate::engines::codex_app_server::protocol::{
+            CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget,
+        };
+        use crate::error::ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE;
+
+        // 1. 请求与响应编解码覆盖 effort / turn/steer / thread/fork / thread/revert / review/start
+        let steer_req = TurnSteerParams {
+            thread_id: "thr-1".to_owned(),
+            expected_turn_id: "turn-1".to_owned(),
+            input: vec![
+                RawValue::from_string("{\"type\":\"text\",\"text\":\"pivot\"}".to_owned())
+                    .expect("raw"),
+            ],
+            client_user_message_id: Some("msg-9".to_owned()),
+            extra: BTreeMap::new(),
+        };
+        let steer_json = serde_json::to_value(&steer_req).expect("steer req json");
+        assert_eq!(steer_json["expectedTurnId"], "turn-1");
+        assert_eq!(steer_json["clientUserMessageId"], "msg-9");
+
+        let fork_res: ThreadForkResult =
+            serde_json::from_str(r#"{"thread":{"id":"thr-fork-2","turns":[]}}"#).expect("fork res");
+        assert_eq!(fork_res.thread.id, "thr-fork-2");
+
+        let revert_res: ThreadRevertResult = serde_json::from_str(
+            r#"{"thread":{"id":"thr-1","turns":[]},"turnsBackwardsCursor":"cur-1"}"#,
+        )
+        .expect("revert res");
+        assert_eq!(revert_res.turns_backwards_cursor.as_deref(), Some("cur-1"));
+
+        let custom_target = CodexReviewTarget::Custom {
+            instructions: "secret-review-instructions".to_owned(),
+        };
+        let target_dbg = format!("{custom_target:?}");
+        assert!(!target_dbg.contains("secret-review-instructions"));
+        assert!(target_dbg.contains("[REDACTED]"));
+
+        let rev_req = ReviewStartParams {
+            thread_id: "thr-1".to_owned(),
+            target: CodexReviewTarget::BaseBranch {
+                branch: "main".to_owned(),
+            },
+            delivery: Some("inline".to_owned()),
+            extra: BTreeMap::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&rev_req).expect("rev")["target"]["type"],
+            "baseBranch"
+        );
+
+        // 2. 四类增量通知解析 + 脱敏 Debug + cacheWriteInputTokens 省略兼容 + 负值钳位
+        let diff_notif = CodexServerNotification::parse(
+            "turn/diff/updated",
+            Some(
+                RawValue::from_string(
+                    r#"{"threadId":"thr-1","turnId":"turn-1","diff":"@@ -1 +1 @@\n-old\n+new"}"#
+                        .to_owned(),
+                )
+                .expect("raw")
+                .as_ref(),
+            ),
+        )
+        .expect("turn/diff/updated");
+        assert!(matches!(
+            diff_notif,
+            CodexServerNotification::TurnDiffUpdated { ref diff, .. } if diff.contains("+new")
+        ));
+
+        let patch_notif = CodexServerNotification::parse(
+            "item/fileChange/patchUpdated",
+            Some(
+                RawValue::from_string(
+                    r#"{"threadId":"thr-1","turnId":"turn-1","itemId":"it-1","changes":[{"path":"src/old.rs","kind":{"type":"update","move_path":"src/new.rs"},"diff":"@@ secret-diff @@"}]}"#
+                        .to_owned(),
+                )
+                .expect("raw")
+                .as_ref(),
+            ),
+        )
+        .expect("item/fileChange/patchUpdated");
+        match patch_notif {
+            CodexServerNotification::FileChangePatchUpdated { changes, .. } => {
+                assert_eq!(changes.len(), 1);
+                assert_eq!(
+                    changes[0],
+                    CodexFilePatchChange {
+                        path: "src/old.rs".to_owned(),
+                        kind: CodexPatchChangeKind::Update {
+                            move_path: Some("src/new.rs".to_owned())
+                        },
+                        diff: "@@ secret-diff @@".to_owned(),
+                    }
+                );
+                let dbg = format!("{:?}", changes[0]);
+                assert!(!dbg.contains("src/old.rs"));
+                assert!(!dbg.contains("src/new.rs"));
+                assert!(!dbg.contains("secret-diff"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let usage_notif = CodexServerNotification::parse(
+            "thread/tokenUsage/updated",
+            Some(
+                RawValue::from_string(
+                    r#"{"threadId":"thr-1","turnId":"turn-1","tokenUsage":{"last":{"inputTokens":100,"cachedInputTokens":-5,"outputTokens":40,"reasoningOutputTokens":10,"totalTokens":150},"total":{"inputTokens":500,"cachedInputTokens":120,"cacheWriteInputTokens":25,"outputTokens":200,"reasoningOutputTokens":30,"totalTokens":850},"modelContextWindow":258400}}"#
+                        .to_owned(),
+                )
+                .expect("raw")
+                .as_ref(),
+            ),
+        )
+        .expect("thread/tokenUsage/updated");
+        match usage_notif {
+            CodexServerNotification::ThreadTokenUsageUpdated { token_usage, .. } => {
+                assert_eq!(token_usage.last.cache_write_input_tokens, 0);
+                assert_eq!(token_usage.last.cached_input_tokens, 0);
+                assert_eq!(token_usage.total.cache_write_input_tokens, 25);
+                assert_eq!(token_usage.model_context_window, Some(258_400));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let reverted_notif = CodexServerNotification::parse(
+            "thread/reverted",
+            Some(
+                RawValue::from_string(r#"{"threadId":"thr-1"}"#.to_owned())
+                    .expect("raw")
+                    .as_ref(),
+            ),
+        )
+        .expect("thread/reverted");
+        assert!(matches!(
+            reverted_notif,
+            CodexServerNotification::ThreadReverted { ref thread_id, thread: None } if thread_id == "thr-1"
+        ));
+
+        // 3. activeTurnNotSteerable 白名单识别 + 自由文本零泄漏 + thread/revert -32601 禁降级
+        let raw_err_data = RawValue::from_string(
+            r#"{"activeTurnNotSteerable":{"turnKind":"regular","secretPath":"/Users/bob/repo"}}"#
+                .to_owned(),
+        )
+        .expect("raw");
+        let steerable_err = sanitize_codex_rpc_error_with_data(
+            -32000,
+            "cannot steer active turn because secret prompt foo",
+            Some(raw_err_data.as_ref()),
+            "turn/steer",
+        );
+        assert!(steerable_err.is_active_turn_not_steerable());
+        assert_eq!(
+            steerable_err,
+            DriverError::JsonRpcError {
+                code: -32000,
+                message: ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE.to_owned()
+            }
+        );
+        let rendered = format!("{steerable_err:?}");
+        assert!(!rendered.contains("/Users/bob"));
+        assert!(!rendered.contains("secret prompt foo"));
+
+        let revert_unsupported =
+            sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "thread/revert");
+        assert_eq!(
+            revert_unsupported,
+            DriverError::CapabilityUnsupported {
+                capability: "thread/revert".to_owned()
+            }
+        );
     }
 }

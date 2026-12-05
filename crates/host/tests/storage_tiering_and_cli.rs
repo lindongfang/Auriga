@@ -89,6 +89,8 @@ fn write_heavy_tool_call(
                 subagent_session_id: subagent_session_id.map(str::to_owned),
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         })
@@ -242,6 +244,7 @@ async fn daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects
             session_id: sid.clone(),
             text: format!("请处理秘文 {prompt_secret}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt session");
@@ -614,6 +617,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         })
@@ -632,6 +637,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         })
@@ -664,6 +671,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                     status: SubagentStatus::Completed,
                 }),
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         })
@@ -707,6 +716,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             session_id: live_sid.clone(),
             text: "keep active".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt live");

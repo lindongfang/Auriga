@@ -14,10 +14,15 @@ import {
   type ContractErrorCategory,
   type DeviceListResult,
   type DeviceRevokeResult,
+  type DriverTrackWire,
   type EmptyCommandAck,
   type ExternalSessionPreviewResult,
   type ExternalSessionPromptResult,
   type ExternalSessionsListResult,
+  type FileDiffChangeKind,
+  type FileDiffEntry,
+  type FileDiffPayload,
+  type HarnessCapabilities,
   type HarnessCircuitReasonWire,
   type HarnessCircuitStateWire,
   type HarnessConfigListResult,
@@ -40,12 +45,17 @@ import {
   type RemoteGatewayStatusResult,
   type RemotePairingCodeResult,
   type RemoteTlsProvisioningModeWire,
+  type ReviewTargetWire,
   type SessionArchivedResult,
   type SessionCreatedResult,
   type SessionDeletedResult,
+  type SessionForkedResult,
   type SessionHistoryPageResult,
   type SessionListResult,
   type SessionPrewarmResult,
+  type SessionRevertedResult,
+  type SessionReviewStartedResult,
+  type SessionSteeredResult,
   type SessionSubagentsListResult,
   type SessionSummary,
   type SessionTransportPort,
@@ -58,7 +68,9 @@ import {
   type SubagentStatus,
   type TimelineDelta,
   type TimelineHistoryItem,
+  type TokenUsageBreakdownWire,
   type TurnPageDirectionWire,
+  type TurnUsagePayload,
   type UserPromptStatus,
 } from "@auriga/contract-client";
 
@@ -639,4 +651,114 @@ export async function verifyStrongCommandAndWatchTypes(
   // @ts-expect-error UserPromptStatus 不允许未知任意字符串字面量
   const invalidPromptStatus: UserPromptStatus = "dropped_silently";
   void invalidPromptStatus;
+
+  // 正向与负向断言 15（PROT-028）：Codex 原生超集控制面强类型契约验证。
+  const track: DriverTrackWire = created.capabilities.driverTrack;
+  const caps: HarnessCapabilities = created.capabilities;
+  void track;
+  void caps;
+
+  await port.sendCommand("req-prompt-effort", "session_prompt", {
+    sessionId: created.sessionId,
+    text: "按高强度推理检查边界",
+    attachmentBlobIds: [],
+    effort: "high",
+  });
+  const steered: SessionSteeredResult = await port.sendCommand("req-steer", "session_steer", {
+    sessionId: created.sessionId,
+    text: "请聚焦鉴权路径",
+    attachmentBlobIds: [],
+  });
+  const forked: SessionForkedResult = await port.sendCommand("req-fork", "session_fork", {
+    sessionId: created.sessionId,
+  });
+  const reverted: SessionRevertedResult = await port.sendCommand("req-revert", "session_revert", {
+    sessionId: created.sessionId,
+    beforeTurnIndex: 1,
+  });
+  const reviewTarget: ReviewTargetWire = { type: "baseBranch", branch: "main" };
+  const reviewed: SessionReviewStartedResult = await port.sendCommand("req-review", "session_review", {
+    sessionId: created.sessionId,
+    target: reviewTarget,
+  });
+  void steered;
+  void forked;
+  void reverted;
+  void reviewed;
+
+  const diffKind: FileDiffChangeKind = "update";
+  const diffEntry: FileDiffEntry = {
+    path: "src/lib.rs",
+    kind: diffKind,
+    movePath: null,
+    byteLen: 128,
+    preview: "+pub fn ok() {}",
+    truncated: false,
+    diffBlobId: null,
+  };
+  const diffPayload: FileDiffPayload = {
+    itemId: "diff-1",
+    files: [diffEntry],
+    totalRawBytes: 128,
+  };
+  const usageBreakdown: TokenUsageBreakdownWire = {
+    inputTokens: 100,
+    cachedInputTokens: 20,
+    cacheWriteInputTokens: 10,
+    outputTokens: 30,
+    reasoningOutputTokens: 5,
+    totalTokens: 130,
+  };
+  const turnUsage: TurnUsagePayload = {
+    last: usageBreakdown,
+    total: usageBreakdown,
+    modelContextWindow: 200000,
+  };
+  const diffDelta: TimelineDelta = {
+    itemKey: "t0:diff-1",
+    kind: "file_diff",
+    turnIndex: 0,
+    isComplete: true,
+    textDelta: null,
+    fileDiff: diffPayload,
+    turnUsage: null,
+  };
+  const usageHist: TimelineHistoryItem = {
+    stamp: {
+      generation: created.generation,
+      eventSeq: 1,
+      anchorSeq: 1,
+    },
+    turnIndex: 0,
+    itemKey: "t0:usage",
+    kind: "turn_usage",
+    mergeMode: "replace",
+    isComplete: true,
+    text: "",
+    fileDiff: null,
+    turnUsage,
+  };
+  void diffDelta;
+  void usageHist;
+
+  // @ts-expect-error PROT-028：session_steer 必须提供 attachmentBlobIds 数组
+  await port.sendCommand("req-bad-steer", "session_steer", {
+    sessionId: created.sessionId,
+    text: "missing attachments",
+  });
+  await port.sendCommand("req-bad-revert-turn", "session_revert", {
+    sessionId: created.sessionId,
+    // @ts-expect-error PROT-028：session_revert 的 beforeTurnIndex 必须为 number
+    beforeTurnIndex: "0",
+  });
+  // @ts-expect-error PROT-028：session_fork 响应为 SessionForkedResult，不能赋值给 SessionRevertedResult
+  const wrongForkRes: SessionRevertedResult = await port.sendCommand("req-bad-fork-res", "session_fork", {
+    sessionId: created.sessionId,
+  });
+  void wrongForkRes;
+  await port.sendCommand("req-bad-review-target", "session_review", {
+    sessionId: created.sessionId,
+    // @ts-expect-error PROT-028：ReviewTargetWire::BaseBranch 必须提供 branch 字段
+    target: { type: "baseBranch" },
+  });
 }

@@ -3307,6 +3307,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
             session_id: sess1.session_id.clone(),
             text: "AURIGA_SECRET_PROMPT_DO_NOT_LEAK".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         },
     )
     .await
@@ -3348,6 +3349,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
             session_id: sess1.session_id.clone(),
             text: "trigger approvals".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         },
     )
     .await

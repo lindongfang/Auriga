@@ -250,6 +250,7 @@ async fn daem_008_multi_client_queue_strict_approval_audit_and_restart_idempoten
         session_id: sid.clone(),
         text: format!("[PERM_ASK] please inspect {prompt_secret}"),
         attachment_blob_ids: Vec::new(),
+        effort: None,
     };
     let prompt_1_ack: SessionPromptAcceptedResult = match local_owner
         .send_command_with_id(
@@ -276,6 +277,7 @@ async fn daem_008_multi_client_queue_strict_approval_audit_and_restart_idempoten
         session_id: sid.clone(),
         text: format!("queued second turn {prompt_secret}"),
         attachment_blob_ids: Vec::new(),
+        effort: None,
     };
     let prompt_2_ack: SessionPromptAcceptedResult = match remote_client
         .send_command_with_id(
@@ -386,6 +388,7 @@ async fn daem_008_multi_client_queue_strict_approval_audit_and_restart_idempoten
             session_id: sid.clone(),
             text: "[PERM_ASK] cancel check".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("cancel-check prompt accepted");
@@ -710,6 +713,7 @@ async fn daem_009_blob_lease_claim_disconnect_cleanup_and_periodic_purge() {
             session_id: sid.clone(),
             text: "prompt with attachment".to_owned(),
             attachment_blob_ids: vec![keep_id.to_owned()],
+            effort: None,
         }))
         .await
         .expect("prompt with attachment");
@@ -805,6 +809,7 @@ async fn daem_008_host_shutdown_fail_closes_pending_approval() {
             session_id: sid,
             text: "[PERM_ASK] shutdown fail close check".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt accepted");

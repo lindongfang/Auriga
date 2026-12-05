@@ -263,6 +263,7 @@ async fn send_prompt_rpc(
             session_id: sid.to_owned(),
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
     })
     .await

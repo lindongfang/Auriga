@@ -125,6 +125,15 @@ pub trait SnapshotRecoverySource: Send + Sync {
     fn recovery_state(&self, root_session_id: &str) -> SnapshotRecoveryState;
 }
 
+/// 展示快照回退历史前缀迁移后返回给 `SessionActor` 的新水位与保留轮次锚点清单。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevertSnapshotResult {
+    /// 新代际内保留的最大事件序号（全量回退至 0 时为 `0`）。
+    pub last_event_seq: u64,
+    /// 按 `turn_index` 升序排列的保留 `(turn_index, native_turn_id)` 锚点列表。
+    pub preserved_anchors: Vec<(u32, String)>,
+}
+
 /// 展示快照库非阻塞写入端口（由 `auriga-host` 以单一 FIFO 有界队列适配 `auriga-transcript`）。
 ///
 /// 遵循 ADR-0012 / ADR-0013：所有方法绝不反向阻塞上游 `SessionActor` 事件派发。
@@ -144,8 +153,44 @@ pub trait SnapshotWriteSink: Send + Sync {
     /// 排空目标会话缓冲并移除 `active_dirty_sessions` 脏标记（按 FIFO 顺序在激活之后执行）。
     fn flush_session_clean(&self, root_session_id: &str);
 
-    /// 排空待写合并缓冲区但**保留** `active_dirty_sessions` 脏标记（用于运行中 `StreamLagged` 恢复查库前对齐）。
-    fn flush_pending_keep_dirty(&self, _root_session_id: &str) {}
+    /// 排空待写合并缓冲区但**保留** `active_dirty_sessions` 脏标记，并将当次真实写盘错误上抛。
+    ///
+    /// # Errors
+    ///
+    /// 若排空批写入或落盘失败，返回 [`ContractErrorCategory::InternalUnavailable`]。
+    fn flush_pending_keep_dirty(
+        &self,
+        _root_session_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        Ok(())
+    }
+
+    /// 持久化指定代际下逻辑轮次索引与原生回合 `native_turn_id` 的锚点映射。
+    fn record_turn_anchor(
+        &self,
+        _root_session_id: &str,
+        _generation: TimelineGeneration,
+        _turn_index: u32,
+        _native_turn_id: &str,
+    ) {
+    }
+
+    /// 单事务裁剪历史至 `< before_turn_index` 并推进新代际，同时清理孤儿 Blob 与写缺口标。
+    ///
+    /// # Errors
+    ///
+    /// 写盘失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    fn revert_session_turns(
+        &self,
+        _root_session_id: &str,
+        _new_generation: TimelineGeneration,
+        _before_turn_index: u32,
+    ) -> Result<RevertSnapshotResult, ContractErrorCategory> {
+        Ok(RevertSnapshotResult {
+            last_event_seq: 0,
+            preserved_anchors: Vec::new(),
+        })
+    }
 
     /// 排空目标会话前序异步写请求后，彻底硬删除其展示快照明细、子表记录与关联磁盘 `Blob` 并触发增量空间回收。
     ///
@@ -185,6 +230,19 @@ pub trait SnapshotReadSource: Send + Sync {
         generation: Option<TimelineGeneration>,
         parent_session_id: Option<&str>,
     ) -> Result<SessionSubagentsListResult, ContractErrorCategory>;
+
+    /// 只读检索目标会话在指定代际下的 `(turn_index, native_turn_id)` 轮次锚点清单。
+    ///
+    /// # Errors
+    ///
+    /// 底层数据库不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    fn list_turn_anchors(
+        &self,
+        _root_session_id: &str,
+        _generation: TimelineGeneration,
+    ) -> Result<Vec<(u32, String)>, ContractErrorCategory> {
+        Ok(Vec::new())
+    }
 }
 
 /// 空快照只读端口（默认用于无需持久化的纯内存控制面单元测试）。

@@ -685,6 +685,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             session_id: created.session_id.clone(),
             text: "hello probe world".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
         &mut buf,
     )
@@ -706,6 +707,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             session_id: created.session_id.clone(),
             text: format!("run {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
         &mut buf,
     )
@@ -740,6 +742,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             session_id: created.session_id.clone(),
             text: format!("reject check {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
         &mut buf,
     )
@@ -775,6 +778,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             session_id: created.session_id.clone(),
             text: format!("cancel check {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
         &mut buf,
     )
@@ -802,6 +806,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             session_id: created.session_id.clone(),
             text: format!("trigger {PROBE_TRIGGER_FAIL}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
         &mut buf,
     )
@@ -857,6 +862,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             session_id: created.session_id.clone(),
             text: format!("trigger {PROBE_TRIGGER_LAG}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
     )
     .await
@@ -969,6 +975,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             session_id: created.session_id.clone(),
             text: "after lag catchup ok".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
         &mut buf_post_lag,
     )
@@ -1046,6 +1053,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             title: Some("Resumed Probe External".to_owned()),
             text: Some("continue external".to_owned()),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
     )
     .await
@@ -1289,6 +1297,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             session_id: created.session_id.clone(),
             text: owner_secret_prompt.to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("owner prompt");
@@ -1299,6 +1308,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             session_id: created.session_id.clone(),
             text: client_secret_prompt.to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
     )
     .await
@@ -1326,6 +1336,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             session_id: created.session_id.clone(),
             text: format!("need review {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("subagent prompt");
@@ -1428,6 +1439,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             session_id: created.session_id.clone(),
             text: format!("daem029 lag {PROBE_TRIGGER_LAG}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("daem029 lag prompt");
@@ -1519,6 +1531,7 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             session_id: created.session_id.clone(),
             text: format!("trigger {PROBE_TRIGGER_FAIL}"),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }),
     )
     .await

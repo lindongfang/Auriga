@@ -98,6 +98,7 @@ async fn send_prompt_ok(client: &mut InProcessProtocolClient, sid: &str, text: &
             session_id: sid.to_owned(),
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("session_prompt ok");
@@ -896,6 +897,8 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                         subagent_session_id: None,
                         delegation: None,
                         approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
                         prompt_status: None,
                     },
                 });
@@ -923,6 +926,8 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                     status: SubagentStatus::Completed,
                 }),
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         });
@@ -941,6 +946,8 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                 subagent_session_id: Some("sub-pv6".to_owned()),
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
         });

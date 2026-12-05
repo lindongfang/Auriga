@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, HarnessCircuitReasonWire, HarnessCircuitStateWire,
-    SubagentStatus, TimelineItemKind,
+    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessCapabilities,
+    HarnessCircuitReasonWire, HarnessCircuitStateWire, SubagentStatus, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
@@ -488,6 +488,13 @@ impl NativeSessionRoute {
 impl HarnessDriverBackend for AcpBackend {
     fn track(&self) -> DriverTrack {
         DriverTrack::StandardAcp
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            ..HarnessCapabilities::default()
+        }
     }
 
     fn connection_health(

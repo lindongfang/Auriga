@@ -811,6 +811,7 @@ async fn assert_daem027_silent_burst(peers: &mut Daem027Sessions<'_>, ws_dir: &P
             session_id: s1.session_id.clone(),
             text: "[BURST:20]AURIGA_M5_PROMPT_SECRET_991122".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("burst prompt");
@@ -892,6 +893,7 @@ async fn assert_daem027_perm_ask_race_and_fail_run(
             session_id: session_id.to_owned(),
             text: "[PERM_ASK]".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("perm ask prompt");
@@ -975,6 +977,7 @@ async fn assert_daem027_perm_ask_race_and_fail_run(
             session_id: s2.session_id.clone(),
             text: "[FAIL_RUN]".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await;
     let envs_fail = recv_attention_envelopes(peers.ws_primary_relay, Duration::from_secs(5)).await;
@@ -1003,6 +1006,7 @@ async fn assert_daem027_cascade_revoke_and_goodbye(
             session_id: session_id.to_owned(),
             text: "[PERM_ASK]".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("perm ask after revoke client-a");

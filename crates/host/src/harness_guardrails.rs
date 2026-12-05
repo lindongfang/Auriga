@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
-    ContractErrorCategory, HarnessCircuitReasonWire, HarnessCircuitStateWire,
+    ContractErrorCategory, HarnessCapabilities, HarnessCircuitReasonWire, HarnessCircuitStateWire,
     HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire, HarnessRuntimeConfigItem,
 };
 use auriga_harness_driver::AcpRiskSignal;
@@ -789,6 +789,7 @@ pub fn build_runtime_config_item(
     active_processes: u32,
     circuit: CircuitBreakerSnapshot,
     advisory: HarnessDeploymentAdvisoryWire,
+    capabilities: HarnessCapabilities,
 ) -> HarnessRuntimeConfigItem {
     let (_, min_limit, max_limit) = concurrency_bounds_for(harness_id);
     HarnessRuntimeConfigItem {
@@ -808,6 +809,7 @@ pub fn build_runtime_config_item(
         circuit_opened_at_ms: circuit.opened_at_ms,
         circuit_detail: safe_circuit_detail(circuit.state, circuit.reason).map(str::to_owned),
         deployment_advisory: advisory,
+        capabilities,
     }
 }
 

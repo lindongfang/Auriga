@@ -27,17 +27,23 @@ pub use engines::codex_app_server::{
     CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec, CodexAppServerConnection,
     CodexAppServerLaunchConfig, CodexApprovalCallback, CodexApprovalDecision, CodexApprovalKind,
     CodexApprovalMeta, CodexApprovalRequest, CodexApprovalRouter, CodexClientInfo,
-    CodexFileUpdateChange, CodexInitializeCapabilities, CodexInitializeParams,
-    CodexInitializeResult, CodexNotificationObserver, CodexServerNotification, CodexThread,
-    CodexThreadEstablishedObserver, CodexThreadItem, CodexTurn, CodexTurnError, CodexTurnStatus,
-    CollabAgentState, CollabAgentStatus, CollabAgentTool, CollabAgentToolCallStatus,
-    IncomingCodexMessage, MAX_CODEX_LINE_BYTES, ThreadArchiveParams, ThreadDeleteParams,
-    ThreadListParams, ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams,
-    ThreadResumeResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
-    TurnStartResult, connect_codex_app_server, sanitize_codex_rpc_error,
-    sanitize_turn_error_message,
+    CodexFilePatchChange, CodexFileUpdateChange, CodexInitializeCapabilities,
+    CodexInitializeParams, CodexInitializeResult, CodexNotificationObserver, CodexPatchChangeKind,
+    CodexReviewTarget, CodexRpcErrorObject, CodexServerNotification, CodexThread,
+    CodexThreadEstablishedObserver, CodexThreadItem, CodexThreadTokenUsage,
+    CodexTokenUsageBreakdown, CodexTurn, CodexTurnError, CodexTurnStatus, CollabAgentState,
+    CollabAgentStatus, CollabAgentTool, CollabAgentToolCallStatus, IncomingCodexMessage,
+    MAX_CODEX_LINE_BYTES, ReviewStartParams, ReviewStartResult, ThreadArchiveParams,
+    ThreadDeleteParams, ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult,
+    ThreadReadParams, ThreadReadResult, ThreadResumeParams, ThreadResumeResult, ThreadRevertParams,
+    ThreadRevertResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
+    TurnStartResult, TurnSteerParams, TurnSteerResult, connect_codex_app_server,
+    sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
 };
-pub use error::{AcpDriverError, AcpRiskSignal, DriverError, DriverErrorHint};
+pub use error::{
+    ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, AcpDriverError, AcpRiskSignal, DriverError,
+    DriverErrorHint,
+};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

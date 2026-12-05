@@ -296,3 +296,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_M52_PROMPT_SECRET_887766$''']
 paths = ['''^crates/host/tests/m5_probe_and_cross_client_e2e\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；ACP-041 codex_app_server_interop.rs 日志与审计零泄漏回归测试使用的假提示词哨兵占位字符串，2026-12-06 核对，来源 1aa5d123；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_ACP041_SECRET_SENTINEL_777$''']
+paths = ['''^crates/host/tests/codex_app_server_interop\.rs$''']

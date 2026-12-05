@@ -340,6 +340,10 @@ fn run_mock_codex_app_server() {
                     .unwrap_or("codex-raw-root-1")
                     .to_owned();
                 let turn_id = format!("turn-{turn_seq}");
+                let effort = msg["params"]["effort"].as_str().unwrap_or("");
+                if !effort.is_empty() {
+                    append_log(log_path.as_ref(), &format!("OBSERVED_EFFORT={effort}"));
+                }
                 if mode == "turn_start_hang" {
                     std::thread::sleep(Duration::from_secs(10));
                     continue;
@@ -558,7 +562,136 @@ fn run_mock_codex_app_server() {
                     "adjacent_approval" => {
                         // 等待 9901 紧邻审批决策回包后再完成回合，消除并发竞态。
                     }
+                    "superset_e2e" => {
+                        if turn_seq == 1 {
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/diff/updated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "diff": "--- a/x.txt\n+++ b/x.txt\n+preview"
+                                    }
+                                }),
+                            );
+                            let huge_patch = "+".to_owned() + &"x".repeat(20_000);
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "item/fileChange/patchUpdated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": "patch-item-1",
+                                        "changes": [
+                                            {
+                                                "path": "src/main.rs",
+                                                "kind": { "type": "update", "move_path": "src/app.rs" },
+                                                "diff": huge_patch
+                                            }
+                                        ]
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "thread/tokenUsage/updated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "tokenUsage": {
+                                            "last": {
+                                                "inputTokens": 50,
+                                                "cachedInputTokens": 10,
+                                                "outputTokens": 20,
+                                                "reasoningOutputTokens": 5,
+                                                "totalTokens": 70
+                                            },
+                                            "total": {
+                                                "inputTokens": 150,
+                                                "cachedInputTokens": 40,
+                                                "cacheWriteInputTokens": 12,
+                                                "outputTokens": 60,
+                                                "reasoningOutputTokens": 15,
+                                                "totalTokens": 210
+                                            },
+                                            "modelContextWindow": 200_000
+                                        }
+                                    }
+                                }),
+                            );
+                            // 等待 turn/steer 到来后才结束第一回合！
+                        } else {
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "item/agentMessage/delta",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": "msg-2",
+                                        "delta": "after-turn-two"
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": { "id": turn_id, "status": "completed" }
+                                    }
+                                }),
+                            );
+                        }
+                    }
+                    "steer_not_steerable" => {
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": tid,
+                                    "turnId": turn_id,
+                                    "itemId": "msg-pre-steer",
+                                    "delta": "before-bad-steer"
+                                }
+                            }),
+                        );
+                        // 等待 turn/steer 返回 activeTurnNotSteerable 后再继续输出并完成回合。
+                    }
                     _ => {
+                        // 可选按轮次注入超大 Diff 用于触发 df- CAS 落盘与回退清理测试。
+                        let emit_big_diff = env::var("AURIGA_MOCK_EMIT_BIG_DIFF_ON_TURN")
+                            .is_ok_and(|v| {
+                                v.split(',')
+                                    .filter_map(|s| s.trim().parse::<u64>().ok())
+                                    .any(|n| n == turn_seq)
+                            });
+                        if emit_big_diff {
+                            let huge_patch = "+".to_owned() + &"y".repeat(20_000);
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "item/fileChange/patchUpdated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": format!("patch-big-{turn_seq}"),
+                                        "changes": [
+                                            {
+                                                "path": "src/generated_big.rs",
+                                                "kind": { "type": "update", "move_path": null },
+                                                "diff": huge_patch
+                                            }
+                                        ]
+                                    }
+                                }),
+                            );
+                        }
                         // 默认发射未知通知、未知 ThreadItem、U+2028/U+2029 与正常增量后结束。
                         write_frame(
                             &mut stdout,
@@ -629,6 +762,172 @@ fn run_mock_codex_app_server() {
                         "params": {
                             "threadId": tid,
                             "turn": { "id": turn_id, "status": "interrupted" }
+                        }
+                    }),
+                );
+            }
+            "turn/steer" => {
+                let tid = msg["params"]["threadId"]
+                    .as_str()
+                    .unwrap_or("codex-raw-root-1")
+                    .to_owned();
+                let expected = msg["params"]["expectedTurnId"]
+                    .as_str()
+                    .unwrap_or("turn-1")
+                    .to_owned();
+                if mode == "steer_not_steerable" {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": {
+                                "code": -32000,
+                                "message": "cannot steer inactive turn",
+                                "data": { "codexErrorInfo": "activeTurnNotSteerable" }
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": tid,
+                                "turnId": expected,
+                                "itemId": "msg-after-bad-steer",
+                                "delta": "continued-after-rejected-steer"
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": tid,
+                                "turn": { "id": expected, "status": "completed" }
+                            }
+                        }),
+                    );
+                } else {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "result": { "turnId": expected }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": tid,
+                                "turnId": expected,
+                                "itemId": "msg-steered",
+                                "delta": "steered-ok"
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": tid,
+                                "turn": { "id": expected, "status": "completed" }
+                            }
+                        }),
+                    );
+                }
+            }
+            "thread/fork" => {
+                write_frame(
+                    &mut stdout,
+                    &json!({
+                        "id": req_id,
+                        "result": {
+                            "thread": {
+                                "id": "codex-raw-fork-1",
+                                "cwd": msg["params"]["cwd"]
+                            }
+                        }
+                    }),
+                );
+            }
+            "thread/revert" => {
+                if mode == "revert_unsupported"
+                    || env::var("AURIGA_MOCK_REVERT_UNSUPPORTED").as_deref() == Ok("1")
+                {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": { "code": -32601, "message": "method not found: thread/revert" }
+                        }),
+                    );
+                } else {
+                    let tid = msg["params"]["threadId"]
+                        .as_str()
+                        .unwrap_or("codex-raw-root-1")
+                        .to_owned();
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "result": {
+                                "thread": { "id": tid }
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "thread/reverted",
+                            "params": {
+                                "threadId": tid,
+                                "thread": { "id": tid }
+                            }
+                        }),
+                    );
+                }
+            }
+            "review/start" => {
+                turn_seq += 1;
+                let tid = msg["params"]["threadId"]
+                    .as_str()
+                    .unwrap_or("codex-raw-root-1")
+                    .to_owned();
+                let turn_id = format!("review-turn-{turn_seq}");
+                write_frame(
+                    &mut stdout,
+                    &json!({
+                        "id": req_id,
+                        "result": {
+                            "reviewThreadId": tid,
+                            "turn": { "id": turn_id, "status": "inProgress" }
+                        }
+                    }),
+                );
+                write_frame(
+                    &mut stdout,
+                    &json!({
+                        "method": "item/agentMessage/delta",
+                        "params": {
+                            "threadId": tid,
+                            "turnId": turn_id,
+                            "itemId": "rev-msg-1",
+                            "delta": "inline-review-ok"
+                        }
+                    }),
+                );
+                write_frame(
+                    &mut stdout,
+                    &json!({
+                        "method": "turn/completed",
+                        "params": {
+                            "threadId": tid,
+                            "turn": { "id": turn_id, "status": "completed" }
                         }
                     }),
                 );

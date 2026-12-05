@@ -186,7 +186,7 @@ test.describe("WKBN-003~006: 多栏桌面工作台双内核端到端回归", () 
 
     // 2. 设置模拟审批延迟，点击第 2 项并校验提交期间全部按钮禁用、防重只发 1 次且载荷精确匹配。
     await page.evaluate(() => {
-      window.__aurigaMockHost?.setApprovalDelayMs(250);
+      window.__aurigaMockHost?.setApprovalDelayMs(800);
     });
     const allowAlwaysBtn = page.getByTestId("approval-option-appr-main-4-allow_always");
     await allowAlwaysBtn.click();

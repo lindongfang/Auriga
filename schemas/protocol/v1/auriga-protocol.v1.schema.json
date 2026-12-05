@@ -979,6 +979,74 @@
             "payload"
           ],
           "type": "object"
+        },
+        {
+          "description": "向活跃执行中的原生回合发送实时插话纠偏。",
+          "properties": {
+            "action": {
+              "const": "session_steer",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionSteerParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "从现有会话的原生线程派生独立新逻辑与原生会话。",
+          "properties": {
+            "action": {
+              "const": "session_fork",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionForkParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "回退指定会话持久化对话历史至指定轮次边界（不修改本地工作区磁盘文件）。",
+          "properties": {
+            "action": {
+              "const": "session_revert",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionRevertParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "启动原生内联代码审查回合。",
+          "properties": {
+            "action": {
+              "const": "session_review",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionReviewParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1562,6 +1630,74 @@
             "data"
           ],
           "type": "object"
+        },
+        {
+          "description": "`session_steer` 活跃插话成功响应。",
+          "properties": {
+            "action": {
+              "const": "session_steer",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionSteeredResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_fork` 派生独立会话成功响应。",
+          "properties": {
+            "action": {
+              "const": "session_fork",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionForkedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_revert` 回退换代成功响应。",
+          "properties": {
+            "action": {
+              "const": "session_revert",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionRevertedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_review` 启动代码审查回合响应。",
+          "properties": {
+            "action": {
+              "const": "session_review",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionReviewStartedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1755,6 +1891,21 @@
         }
       ]
     },
+    "DriverTrackWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "standard_acp",
+            "native"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "EmptyCommandAck": {
       "description": "简单受理型指令统一确认载荷。",
       "properties": {
@@ -1906,6 +2057,13 @@
           },
           "type": "array"
         },
+        "effort": {
+          "description": "可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "harnessId": {
           "description": "目标下行 Harness 配置标识。",
           "type": "string"
@@ -2016,6 +2174,152 @@
       "required": [
         "sessions"
       ],
+      "type": "object"
+    },
+    "FileDiffChangeKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "add",
+            "delete",
+            "update"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FileDiffEntry": {
+      "description": "结构化文件变更 Diff 单文件条目（控制流只携带受限预览与只读 `diffBlobId` 指针）。\n\n自定义 `Debug` 隐匿文件物理/相对路径与补丁预览正文，防止工作区文件与代码泄露至日志。",
+      "properties": {
+        "byteLen": {
+          "description": "完整原始 Unified Diff 字节长度。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "diffBlobId": {
+          "description": "关联的只读受管 Diff Blob 标识（`df-*` 前缀，经 `auriga-blob` / 远程 `/blobs` 鉴权读取）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/FileDiffChangeKind",
+          "default": "unknown",
+          "description": "文件变更类型。"
+        },
+        "movePath": {
+          "description": "若涉及文件重命名/搬移时的目标路径。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "文件相对路径（回合级聚合条目时可为空串）。",
+          "type": "string"
+        },
+        "preview": {
+          "description": "控制流内联预览（受单文件与单帧字节硬上限安全截断）。",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "是否因超出内联预算而被截断（为 `true` 时可通过 `diffBlobId` 按需读取全文）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "byteLen",
+        "preview",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "FileDiffPayload": {
+      "description": "回合或工具条目级结构化文件 Diff 载荷。",
+      "properties": {
+        "files": {
+          "description": "文件变更明细列表。",
+          "items": {
+            "$ref": "#/$defs/FileDiffEntry"
+          },
+          "type": "array"
+        },
+        "itemId": {
+          "description": "关联的原生条目标识（回合级聚合固定为 `\"turn-diff\"`）。",
+          "type": "string"
+        },
+        "totalRawBytes": {
+          "description": "本载荷对应的完整原始补丁总字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "itemId",
+        "files",
+        "totalRawBytes"
+      ],
+      "type": "object"
+    },
+    "HarnessCapabilities": {
+      "description": "协议中立的 Harness 与会话高阶能力声明清单。",
+      "properties": {
+        "driverTrack": {
+          "$ref": "#/$defs/DriverTrackWire",
+          "default": "unknown",
+          "description": "当前或目标会话实际使用的驱动协议轨道。"
+        },
+        "supportedEfforts": {
+          "default": [],
+          "description": "声明支持的 `effort` 取值清单。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "supportsEffort": {
+          "default": false,
+          "description": "是否支持在提问时显式传递推理强度档位 `effort`。",
+          "type": "boolean"
+        },
+        "supportsFork": {
+          "default": false,
+          "description": "是否支持从既有原生线程派生独立子分支会话 `session_fork`。",
+          "type": "boolean"
+        },
+        "supportsRevert": {
+          "default": false,
+          "description": "是否支持回退到指定历史轮次 `session_revert`。",
+          "type": "boolean"
+        },
+        "supportsReview": {
+          "default": false,
+          "description": "是否支持内联原生代码审查 `session_review`。",
+          "type": "boolean"
+        },
+        "supportsSteer": {
+          "default": false,
+          "description": "是否支持在活跃回合执行中注入 `session_steer` 插话纠偏。",
+          "type": "boolean"
+        },
+        "supportsStructuredDiff": {
+          "default": false,
+          "description": "是否支持原生结构化文件变更 `FileDiff` 增量。",
+          "type": "boolean"
+        },
+        "supportsUsageTelemetry": {
+          "default": false,
+          "description": "是否支持 Token 与 Prompt Cache 遥测 `TurnUsage` 增量。",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "HarnessCircuitReasonWire": {
@@ -2150,6 +2454,21 @@
             "null"
           ]
         },
+        "capabilities": {
+          "$ref": "#/$defs/HarnessCapabilities",
+          "default": {
+            "driverTrack": "unknown",
+            "supportedEfforts": [],
+            "supportsEffort": false,
+            "supportsFork": false,
+            "supportsRevert": false,
+            "supportsReview": false,
+            "supportsSteer": false,
+            "supportsStructuredDiff": false,
+            "supportsUsageTelemetry": false
+          },
+          "description": "当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。"
+        },
         "circuitOpenedAtMs": {
           "description": "熔断器打开时的 Unix 毫秒时间戳。",
           "format": "int64",
@@ -2217,6 +2536,21 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/HarnessCapabilities",
+          "default": {
+            "driverTrack": "unknown",
+            "supportedEfforts": [],
+            "supportsEffort": false,
+            "supportsFork": false,
+            "supportsRevert": false,
+            "supportsReview": false,
+            "supportsSteer": false,
+            "supportsStructuredDiff": false,
+            "supportsUsageTelemetry": false
+          },
+          "description": "当前节点按静态选路暴露的实际驱动能力声明（向后兼容旧版样本）。"
         },
         "circuitDetail": {
           "description": "归一化白名单安全熔断详情文案（严禁包含原始错误自由文本或凭证）。",
@@ -3081,6 +3415,85 @@
         }
       ]
     },
+    "ReviewTargetWire": {
+      "description": "`session_review` 内联原生代码审查目标定义。\n\n自定义 `Debug` 隐匿自定义提示 `instructions`，防止敏感内容写入日志。",
+      "oneOf": [
+        {
+          "description": "审查当前工作树未提交改动（暂存、未暂存与未跟踪文件）。",
+          "properties": {
+            "type": {
+              "const": "uncommittedChanges",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "审查当前分支相对基准分支的改动。",
+          "properties": {
+            "branch": {
+              "description": "基准分支名称。",
+              "type": "string"
+            },
+            "type": {
+              "const": "baseBranch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "branch"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "审查指定提交引入的改动。",
+          "properties": {
+            "sha": {
+              "description": "提交哈希。",
+              "type": "string"
+            },
+            "title": {
+              "description": "可选展示标题。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "commit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sha"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "按自定义提示指令执行审查。",
+          "properties": {
+            "instructions": {
+              "description": "审查提示指令。",
+              "type": "string"
+            },
+            "type": {
+              "const": "custom",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "instructions"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ServerFrame": {
       "description": "宿主 → 客户端 统一下行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。",
       "oneOf": [
@@ -3372,6 +3785,21 @@
     "SessionCreatedResult": {
       "description": "`session_create` 成功响应载荷。",
       "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/HarnessCapabilities",
+          "default": {
+            "driverTrack": "unknown",
+            "supportedEfforts": [],
+            "supportsEffort": false,
+            "supportsFork": false,
+            "supportsRevert": false,
+            "supportsReview": false,
+            "supportsSteer": false,
+            "supportsStructuredDiff": false,
+            "supportsUsageTelemetry": false
+          },
+          "description": "该会话所绑定驱动的实时能力声明（向后兼容旧版样本）。"
+        },
         "generation": {
           "$ref": "#/$defs/TimelineGeneration",
           "description": "会话初始时间线代际令牌。"
@@ -3425,6 +3853,42 @@
         "deleted",
         "nativeDeleteAttempted",
         "nativeDeleteSucceeded"
+      ],
+      "type": "object"
+    },
+    "SessionForkParams": {
+      "description": "`session_fork` 从现有原生线程派生独立新会话参数。",
+      "properties": {
+        "sessionId": {
+          "description": "源逻辑会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionForkedResult": {
+      "description": "`session_fork` 成功响应载荷。",
+      "properties": {
+        "forkedSessionId": {
+          "description": "新建派生逻辑会话标识。",
+          "type": "string"
+        },
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "派生新会话初始时间线代际令牌。"
+        },
+        "sourceSessionId": {
+          "description": "源逻辑会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceSessionId",
+        "forkedSessionId",
+        "generation"
       ],
       "type": "object"
     },
@@ -3640,6 +4104,13 @@
           },
           "type": "array"
         },
+        "effort": {
+          "description": "可选推理强度档位覆写（不支持该能力的轨道将显式拒绝而非静默丢弃）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessionId": {
           "description": "目标会话标识。",
           "type": "string"
@@ -3653,6 +4124,146 @@
         "sessionId",
         "text",
         "attachmentBlobIds"
+      ],
+      "type": "object"
+    },
+    "SessionRevertParams": {
+      "description": "`session_revert` 回退会话对话历史参数（仅回退对话历史，不修改本地工作区磁盘文件）。",
+      "properties": {
+        "beforeTurnIndex": {
+          "description": "目标回退保留边界轮次索引（保留 `< before_turn_index` 全部历史）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "beforeTurnIndex"
+      ],
+      "type": "object"
+    },
+    "SessionRevertedResult": {
+      "description": "`session_revert` 成功响应载荷。",
+      "properties": {
+        "filesystemUnchanged": {
+          "description": "明确声明本地工作区磁盘文件保持原样未改动。",
+          "type": "boolean"
+        },
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "回退后同步推进的新时间线代际令牌。"
+        },
+        "revertedToTurnIndex": {
+          "description": "已回退保留边界轮次索引（`< reverted_to_turn_index` 均保留）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "generation",
+        "revertedToTurnIndex",
+        "filesystemUnchanged"
+      ],
+      "type": "object"
+    },
+    "SessionReviewParams": {
+      "description": "`session_review` 启动原生内联代码审查回合参数。",
+      "properties": {
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/ReviewTargetWire",
+          "description": "代码审查目标。"
+        }
+      },
+      "required": [
+        "sessionId",
+        "target"
+      ],
+      "type": "object"
+    },
+    "SessionReviewStartedResult": {
+      "description": "`session_review` 成功响应载荷。",
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "会话当前时间线代际令牌。"
+        },
+        "runId": {
+          "description": "为本次审查回合分配的平台 `Run` 标识。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "runId",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "SessionSteerParams": {
+      "description": "`session_steer` 活跃回合实时插话纠偏参数。\n\n自定义 `Debug` 隐匿 `text` 正文，严禁写入日志或错误文本。",
+      "properties": {
+        "attachmentBlobIds": {
+          "default": [],
+          "description": "经大载荷旁路预先上传的临时 Blob 标识列表。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        },
+        "text": {
+          "description": "插话提示词正文。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SessionSteeredResult": {
+      "description": "`session_steer` 成功响应载荷。",
+      "properties": {
+        "runId": {
+          "description": "当前活跃平台 `Run` 标识。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        },
+        "turnId": {
+          "description": "接受本次插话的原生回合标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "runId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -3726,6 +4337,21 @@
           "default": false,
           "description": "会话是否已归档（兼容旧版缺失时默认为 `false`）。",
           "type": "boolean"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/HarnessCapabilities",
+          "default": {
+            "driverTrack": "unknown",
+            "supportedEfforts": [],
+            "supportsEffort": false,
+            "supportsFork": false,
+            "supportsRevert": false,
+            "supportsReview": false,
+            "supportsSteer": false,
+            "supportsStructuredDiff": false,
+            "supportsUsageTelemetry": false
+          },
+          "description": "该会话所绑定驱动的实际能力声明（向后兼容旧版样本）。"
         },
         "generation": {
           "$ref": "#/$defs/TimelineGeneration",
@@ -4332,6 +4958,17 @@
           ],
           "description": "可选派生子 Agent 委派元数据载荷（仅 `SubagentDelegation` 条目携带，兼容旧版省略）。"
         },
+        "fileDiff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileDiffPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选结构化文件变更 Diff 载荷（非 Diff 条目省略序列化）。"
+        },
         "isComplete": {
           "description": "该条目是否已结束流式输出并定稿。",
           "type": "boolean"
@@ -4374,6 +5011,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "turnUsage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnUsagePayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选 Token 与 Prompt Cache 遥测载荷（非用量条目省略序列化）。"
         }
       },
       "required": [
@@ -4446,6 +5094,17 @@
           ],
           "description": "可选委派卡片载荷（仅 `SubagentDelegation` 条目携带）。"
         },
+        "fileDiff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileDiffPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选结构化文件变更 Diff 载荷（仅 `FileDiff` 条目携带）。"
+        },
         "isComplete": {
           "description": "是否已完成输出定稿。",
           "type": "boolean"
@@ -4502,6 +5161,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "turnUsage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnUsagePayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选 Token 与 Prompt Cache 遥测载荷（仅 `TurnUsage` 条目携带）。"
         }
       },
       "required": [
@@ -4524,7 +5194,9 @@
             "reasoning_block",
             "tool_call",
             "subagent_delegation",
-            "approval_card"
+            "approval_card",
+            "file_diff",
+            "turn_usage"
           ],
           "type": "string"
         },
@@ -4532,6 +5204,56 @@
           "type": "string"
         }
       ]
+    },
+    "TokenUsageBreakdownWire": {
+      "description": "单轮或累计 Token 与缓存命中明细（契约层统一钳位为非负 `u64`）。",
+      "properties": {
+        "cacheWriteInputTokens": {
+          "default": 0,
+          "description": "写入 Prompt Cache 的输入 Token 数（协议省略时默认 `0`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cachedInputTokens": {
+          "description": "命中 Prompt Cache 的输入 Token 数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputTokens": {
+          "description": "总输入 Token 数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputTokens": {
+          "description": "输出 Token 数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reasoningOutputTokens": {
+          "description": "推理输出 Token 数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalTokens": {
+          "description": "合计总 Token 数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "inputTokens",
+        "cachedInputTokens",
+        "outputTokens",
+        "reasoningOutputTokens",
+        "totalTokens"
+      ],
+      "type": "object"
     },
     "TurnPageDirectionWire": {
       "anyOf": [
@@ -4546,6 +5268,33 @@
           "type": "string"
         }
       ]
+    },
+    "TurnUsagePayload": {
+      "description": "单轮与会话累计 Token / Prompt Cache 遥测载荷。",
+      "properties": {
+        "last": {
+          "$ref": "#/$defs/TokenUsageBreakdownWire",
+          "description": "最近一轮采样用量。"
+        },
+        "modelContextWindow": {
+          "description": "模型上下文窗口总容量（可选）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total": {
+          "$ref": "#/$defs/TokenUsageBreakdownWire",
+          "description": "当前原生线程累计用量。"
+        }
+      },
+      "required": [
+        "last",
+        "total"
+      ],
+      "type": "object"
     },
     "UserPromptStatus": {
       "anyOf": [

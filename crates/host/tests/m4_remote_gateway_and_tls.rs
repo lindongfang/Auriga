@@ -841,6 +841,7 @@ async fn rmtg_002_wss_context_auth_role_caps_heartbeat_and_mock_acp_e2e() {
                 session_id: session_id.clone(),
                 text: "please run [PERM_ASK]".to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         },
     )
@@ -1039,6 +1040,80 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
         hdr_svg.get("cache-control").and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
+
+    // 2b. df- 只读 Diff Blob：合法 RemoteClient + Range 返回 206 + UTF-8 纯文本，无证 401，RemoteNotifier 403
+    let df_id = "df-deadbeef0123456789abcdef01234567";
+    let df_path = blob_file_path(&host.paths().blobs_dir, df_id).expect("df path");
+    fs::create_dir_all(df_path.parent().expect("df parent")).expect("mkdir df");
+    let df_payload =
+        b"--- a/src/lib.rs\n+++ b/src/lib.rs\n+pub fn verified_diff() -> bool { true }\n"
+            .repeat(40);
+    fs::write(&df_path, &df_payload).expect("write df blob");
+
+    let (st_df_unauth, _, _) = http_remote_call(
+        addr,
+        &spki,
+        Method::GET,
+        &format!("/api/access/v1/blobs/{df_id}"),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(st_df_unauth, 401);
+
+    let jws_df_notif = sign_device_es256_jws(
+        &notif_sign,
+        "blob-notif",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-blob-df-notif-01",
+        "blob",
+    );
+    let (st_df_notif, _, _) = http_remote_call(
+        addr,
+        &spki,
+        Method::GET,
+        &format!("/api/access/v1/blobs/{df_id}"),
+        &[
+            ("Authorization", &format!("Bearer {jws_df_notif}")),
+            ("X-Auriga-Device-Id", "blob-notif"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(st_df_notif, 403);
+
+    let jws_df_cli = sign_device_es256_jws(
+        &client_sign,
+        "blob-cli",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-blob-df-cli-0001",
+        "blob",
+    );
+    let (st_df_rng, hdr_df_rng, body_df_rng) = http_remote_call(
+        addr,
+        &spki,
+        Method::GET,
+        &format!("/api/access/v1/blobs/{df_id}"),
+        &[
+            ("Authorization", &format!("Bearer {jws_df_cli}")),
+            ("X-Auriga-Device-Id", "blob-cli"),
+            ("Range", "bytes=0-63"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(st_df_rng, 206);
+    assert_eq!(
+        hdr_df_rng.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(body_df_rng.as_slice(), &df_payload[..64]);
 
     // 3. 大文件无 Range -> 413；有 Range -> 206 Content-Range
     let jws_big_full = sign_device_es256_jws(
@@ -1261,6 +1336,7 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
                 session_id: sid,
                 text: "describe image".to_owned(),
                 attachment_blob_ids: vec![up_id.to_owned()],
+                effort: None,
             }),
         },
     )

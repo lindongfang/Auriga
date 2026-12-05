@@ -3,6 +3,7 @@
 //! 严格遵循四层单向目录约束：`ingress → app → domain → ports`（严禁引用 `crate::ingress`）。
 //! 对外所有用例操作均强制要求由 `domain::trust` 唯一签发的不可伪造能力令牌。
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -15,17 +16,20 @@ use auriga_contract::{
     DeviceRevokeResult, EmptyCommandAck, ExternalNativeSessionSummary, ExternalPreviewItem,
     ExternalSessionPreviewParams, ExternalSessionPreviewResult, ExternalSessionPromptParams,
     ExternalSessionPromptResult, ExternalSessionsListParams, ExternalSessionsListResult,
-    HarnessCircuitResetParams, HarnessConfigListResult, HarnessConfigUpdateParams,
-    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary,
-    HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
-    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
-    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
-    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
-    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
-    SessionCancelParams, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
-    SessionDeletedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
+    HarnessCapabilities, HarnessCircuitResetParams, HarnessConfigListResult,
+    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, HostBackupCreateParams,
+    HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel,
+    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
+    PairingRequestDecidedResult, PairingRequestsListResult, PushTargetRegisterParams,
+    PushTargetRegisteredResult, PushTargetUnregisteredResult, RemoteEnableParams,
+    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
+    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionCreateParams,
+    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionForkParams,
+    SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
     SessionListResult, SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult,
-    SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    SessionPromptParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
+    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
     TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
 };
@@ -274,6 +278,8 @@ impl ControlPlaneApp {
     /// 注入持久化快照零进程只读端口（由 `auriga-host` 运行时装配调用）。
     #[must_use]
     pub fn with_snapshot_reader(mut self, snapshot_reader: Arc<dyn SnapshotReadSource>) -> Self {
+        self.session_hub
+            .set_snapshot_read(Arc::clone(&snapshot_reader));
         self.snapshot_reader = snapshot_reader;
         self
     }
@@ -381,6 +387,10 @@ impl ControlPlaneApp {
             | CommandPayload::SessionPrewarm(_)
             | CommandPayload::SessionPrompt(_)
             | CommandPayload::SessionCancel(_)
+            | CommandPayload::SessionSteer(_)
+            | CommandPayload::SessionFork(_)
+            | CommandPayload::SessionRevert(_)
+            | CommandPayload::SessionReview(_)
             | CommandPayload::ApprovalDecide(_)
             | CommandPayload::BlobLeaseRelease(_) => {
                 self.dispatch_session_write_command(grant, command).await
@@ -440,6 +450,26 @@ impl ControlPlaneApp {
                 self.session_cancel(write, params).await,
                 CommandResponse::SessionCancel,
                 "取消会话失败",
+            ),
+            CommandPayload::SessionSteer(params) => map_outcome(
+                self.session_steer(grant, write, params).await,
+                CommandResponse::SessionSteer,
+                "活跃回合实时插话失败",
+            ),
+            CommandPayload::SessionFork(params) => map_outcome(
+                self.session_fork(write, params).await,
+                CommandResponse::SessionFork,
+                "派生分支会话失败",
+            ),
+            CommandPayload::SessionRevert(params) => map_outcome(
+                self.session_revert(write, params).await,
+                CommandResponse::SessionRevert,
+                "回退会话历史失败",
+            ),
+            CommandPayload::SessionReview(params) => map_outcome(
+                self.session_review(write, params).await,
+                CommandResponse::SessionReview,
+                "启动原生代码审查失败",
             ),
             CommandPayload::ApprovalDecide(params) => map_outcome(
                 self.approval_decide(grant, write, params).await,
@@ -1343,12 +1373,97 @@ impl ControlPlaneApp {
         }
         // 临时 Blob 认领统一收口至 SessionActor 串行边界内，避免队满或唤醒失败产生孤儿转正。
         self.session_hub
-            .prompt_session(
+            .prompt_session_with_effort(
                 &params.session_id,
                 params.text,
                 params.attachment_blob_ids,
+                params.effort,
                 grant.client_id().to_owned(),
             )
+            .await
+    }
+
+    /// 向处于活跃执行中的原生回合发送实时插话纠偏（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。
+    ///
+    /// 复用与 `session_prompt` 一致的附件租约转正机制（严格校验权威 `grant.client_id()`），随后并发注入活跃连接。
+    ///
+    /// # Errors
+    ///
+    /// 会话无活跃可插话回合、引擎不支持、附件非法/越权或对端业务拒绝时返回对应错误。
+    pub async fn session_steer(
+        &self,
+        grant: &ConnectionGrant,
+        _write: &SessionWriteToken,
+        params: SessionSteerParams,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        if params.text.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let harness_id = self
+            .session_hub
+            .session_harness_id(&params.session_id)
+            .await?;
+        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
+            return Err(err);
+        }
+        if !params.attachment_blob_ids.is_empty() {
+            self.session_hub
+                .ensure_session_ready(&params.session_id)
+                .await?;
+            let blob_lease = Arc::clone(&self.blob_lease);
+            let blob_ids = params.attachment_blob_ids.clone();
+            let sid = params.session_id.clone();
+            let owner = grant.client_id().to_owned();
+            let now_ms = current_unix_ms();
+            spawn_blocking(move || blob_lease.claim_for_session(&blob_ids, &sid, &owner, now_ms))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        }
+        self.session_hub
+            .steer_session(&params.session_id, params.text, params.attachment_blob_ids)
+            .await
+    }
+
+    /// 从既有原生会话派生独立分支新会话（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 源会话忙碌、未绑定原生会话、不支持分支派生或落库失败时返回对应错误。
+    pub async fn session_fork(
+        &self,
+        _write: &SessionWriteToken,
+        params: SessionForkParams,
+    ) -> Result<SessionForkedResult, ContractErrorCategory> {
+        self.session_hub.fork_session(&params.session_id).await
+    }
+
+    /// 在空闲态回退指定会话历史至指定轮次边界，同步推进时间线代际且绝不改写磁盘文件（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 会话忙碌、目标轮次无效、不支持或回退失败时返回对应错误。
+    pub async fn session_revert(
+        &self,
+        _write: &SessionWriteToken,
+        params: SessionRevertParams,
+    ) -> Result<SessionRevertedResult, ContractErrorCategory> {
+        self.session_hub
+            .revert_session(&params.session_id, params.before_turn_index)
+            .await
+    }
+
+    /// 在空闲态发起原生内联代码审查回合（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 会话忙碌、目标参数非法、引擎不支持或驱动失败时返回对应错误。
+    pub async fn session_review(
+        &self,
+        _write: &SessionWriteToken,
+        params: SessionReviewParams,
+    ) -> Result<SessionReviewStartedResult, ContractErrorCategory> {
+        self.session_hub
+            .review_session(&params.session_id, params.target)
             .await
     }
 
@@ -1513,7 +1628,7 @@ impl ControlPlaneApp {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
             // 运行期若存在滞后写批，在不移除 active_dirty_sessions 脏标的前提下对齐至最新落盘水位。
-            sink.flush_pending_keep_dirty(&root_sid);
+            let _ = sink.flush_pending_keep_dirty(&root_sid);
             reader.query_history_page(
                 &root_sid,
                 gen_opt,
@@ -1561,7 +1676,7 @@ impl ControlPlaneApp {
             if !exists {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
-            sink.flush_pending_keep_dirty(&root_sid);
+            let _ = sink.flush_pending_keep_dirty(&root_sid);
             reader.list_subagents(&root_sid, gen_opt, parent_sid.as_deref())
         })
         .await
@@ -1865,10 +1980,11 @@ impl ControlPlaneApp {
                         // 临时 Blob 认领统一交由 SessionActor 在唤醒就绪与队列校验后串行执行。
                         let accepted = self
                             .session_hub
-                            .prompt_session(
+                            .prompt_session_with_effort(
                                 &sid,
                                 text,
                                 params.attachment_blob_ids,
+                                params.effort,
                                 grant.client_id().to_owned(),
                             )
                             .await?;
@@ -2014,6 +2130,13 @@ impl ControlPlaneApp {
             .map_err(|err| ContractErrorCategory::from(&err))?;
         let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
         let live_map = self.session_hub.live_summaries();
+        let mut cap_cache: HashMap<String, HarnessCapabilities> = HashMap::new();
+        for s in &sessions {
+            if !cap_cache.contains_key(&s.harness_id) {
+                let caps = self.harness_port.capabilities(&s.harness_id).await;
+                cap_cache.insert(s.harness_id.clone(), caps);
+            }
+        }
         let summaries = sessions
             .into_iter()
             .map(|s| {
@@ -2022,6 +2145,7 @@ impl ControlPlaneApp {
                     .find(|w| w.workspace_id == s.workspace_id)
                     .map_or_else(String::new, |w| w.canonical_path.clone());
                 let live = live_map.get(&s.session_id).copied();
+                let capabilities = cap_cache.get(&s.harness_id).cloned().unwrap_or_default();
                 SessionSummary {
                     session_id: s.session_id,
                     workspace_path: ws_path,
@@ -2032,6 +2156,7 @@ impl ControlPlaneApp {
                     is_running: live.is_some_and(|l| l.is_running),
                     pending_approvals: live.map_or(0, |l| l.pending_approvals),
                     queued_inputs: live.map_or(0, |l| l.queued_inputs),
+                    capabilities,
                 }
             })
             .collect();

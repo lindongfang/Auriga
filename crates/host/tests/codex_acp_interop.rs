@@ -155,6 +155,7 @@ impl Fixture {
             session_id: self.session_id.clone(),
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         });
         self.client
             .send_command(command)
@@ -536,6 +537,7 @@ async fn acp_int_02_autonomous_cancel_cannot_finish_the_next_local_turn() {
                 session_id: f.session_id.clone(),
                 text: NEXT_PROMPT.to_owned(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         })
         .await;
@@ -1802,6 +1804,7 @@ impl AttachmentHostHarness {
                 session_id: self.session_id.clone(),
                 text: text.to_owned(),
                 attachment_blob_ids: blob_ids,
+                effort: None,
             }))
             .await;
         match res {
@@ -2272,6 +2275,7 @@ async fn verify_acp028_finite_approval_timeout() {
             session_id: sid.clone(),
             text: "approval-timeout".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt approval-timeout");
@@ -2345,6 +2349,7 @@ async fn verify_acp028_nonblocking_two_phase_soft_cancel() {
             session_id: sid_h.clone(),
             text: "soft-cancel-hang".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("prompt soft-cancel-hang");
@@ -2443,6 +2448,7 @@ async fn verify_acp028_cancel_kill_and_recover(
             session_id: sid_h.to_owned(),
             text: "recovered-after-hang".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("recover new turn after force kill");
@@ -2561,6 +2567,7 @@ async fn acp_030_cross_session_attachment_guard_e2e() {
                 session_id: h_all.session_id.clone(),
                 text: "cross-session-via-control-plane".to_owned(),
                 attachment_blob_ids: vec![blob_b.to_owned()],
+                effort: None,
             }))
             .await
             .err()

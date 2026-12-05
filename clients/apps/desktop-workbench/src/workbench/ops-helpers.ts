@@ -168,6 +168,19 @@ const ALLOWED_HARNESS_DOCTOR_KEYS = new Set<string>([
   "circuitOpenedAtMs",
   "deploymentAdvisory",
   "guardrailNotice",
+  "capabilities",
+]);
+
+const ALLOWED_HARNESS_CAPABILITY_KEYS = new Set<string>([
+  "driverTrack",
+  "supportsEffort",
+  "supportedEfforts",
+  "supportsSteer",
+  "supportsFork",
+  "supportsRevert",
+  "supportsReview",
+  "supportsStructuredDiff",
+  "supportsUsageTelemetry",
 ]);
 
 const SENSITIVE_DOCTOR_PATTERN = /(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]+|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----)/i;
@@ -211,6 +224,24 @@ export function validateDoctorRedaction(summary: HostDoctorSummary): readonly st
           const val = entryRec[key];
           if (typeof val === "string" && SENSITIVE_DOCTOR_PATTERN.test(val)) {
             issues.push(`Harness 诊断字段 harnesses[${idx}].${key} 疑似包含未脱敏凭据`);
+          }
+          if (key === "capabilities" && val !== undefined) {
+            if (!val || typeof val !== "object" || Array.isArray(val)) {
+              issues.push(`Harness 诊断字段 harnesses[${idx}].capabilities 必须为对象`);
+            } else {
+              for (const [capKey, capVal] of Object.entries(val as Record<string, unknown>)) {
+                if (!ALLOWED_HARNESS_CAPABILITY_KEYS.has(capKey)) {
+                  issues.push(
+                    `发现未列入脱敏白名单的 Harness 能力字段：harnesses[${idx}].capabilities.${capKey}`,
+                  );
+                }
+                if (typeof capVal === "string" && SENSITIVE_DOCTOR_PATTERN.test(capVal)) {
+                  issues.push(
+                    `Harness 能力字段 harnesses[${idx}].capabilities.${capKey} 疑似包含未脱敏凭据`,
+                  );
+                }
+              }
+            }
           }
         }
       });

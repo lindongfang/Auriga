@@ -182,6 +182,7 @@ async fn run_prompt_until_terminal(
             session_id: session_id.to_owned(),
             text: text.to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await?;
 
@@ -719,6 +720,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             session_id: s3.clone(),
             text: "blocked-by-gate".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect_err("超过上限 2 时第 3 个 SessionPrompt 应超时受阻");
@@ -754,6 +756,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             session_id: s3.clone(),
             text: "still-blocked-by-limit-1".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect_err("动态降限为 1 且仍有 1 个活跃时不应超发第 2 个");
@@ -772,6 +775,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             session_id: s3.clone(),
             text: "released-ok".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect("归零后立即恢复放行");
@@ -1075,6 +1079,7 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             session_id: cancel_agy.session_id.clone(),
             text: "[SLOW_CANCEL]".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await;
     let _ = owner
@@ -1159,6 +1164,7 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             session_id: kept_agy.session_id.clone(),
             text: "should short circuit".to_owned(),
             attachment_blob_ids: vec!["acp028-open-blob-1".to_owned()],
+            effort: None,
         }))
         .await
         .expect_err("blocked prompt with blob");
@@ -1214,6 +1220,7 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
                 title: None,
                 text: Some("blocked takeover".to_owned()),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             },
         ))
         .await
@@ -1360,6 +1367,7 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             session_id: s_boot.session_id,
             text: "trigger boot stderr".to_owned(),
             attachment_blob_ids: Vec::new(),
+            effort: None,
         }))
         .await
         .expect_err("启动瞬态 stderr 必须直接返回 HarnessTosRestricted");

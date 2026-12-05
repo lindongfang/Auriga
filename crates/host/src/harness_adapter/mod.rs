@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use auriga_contract::{
-    ContractErrorCategory, HarnessCircuitStateWire, HarnessConfigUpdateParams, HarnessDoctorEntry,
-    HarnessRuntimeConfigItem,
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, HarnessCircuitStateWire,
+    HarnessConfigUpdateParams, HarnessDoctorEntry, HarnessRuntimeConfigItem, ReviewTargetWire,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
@@ -668,14 +668,10 @@ impl HostHarnessAdapter {
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
             let entry = self.runtime_store.get_or_default(&id);
-            let detected = self
-                .acp_backend
-                .detect_registered_or_path_spec(&id, &env_snap)
-                .ok()
-                .flatten()
-                .map(|c| c.program.to_string_lossy().into_owned());
+            let detected = self.detect_program_for_inspect(&id, &env_snap).await;
             let circuit = self.circuit_breaker.snapshot(&id);
             let advisory = evaluate_deployment_advisory(&id, remote_enabled, env_snap.as_env_map());
+            let capabilities = self.inspect_capabilities(&id).await;
             items.push(build_runtime_config_item(
                 &id,
                 &entry,
@@ -683,6 +679,7 @@ impl HostHarnessAdapter {
                 self.concurrency_gate.active_count(&id),
                 circuit,
                 advisory,
+                capabilities,
             ));
         }
         items
@@ -696,13 +693,7 @@ impl HostHarnessAdapter {
         let mut out = Vec::with_capacity(ids.len());
         for &id in ids {
             let entry = self.runtime_store.get_or_default(id);
-            let resolved =
-                self.acp_backend
-                    .resolve_command_spec(id, &env_snap, &self.runtime_store);
-            let (binary_found, binary_path) = match &resolved {
-                Ok(cmd) => (true, Some(cmd.program.to_string_lossy().into_owned())),
-                Err(_) => (false, None),
-            };
+            let (binary_found, binary_path) = self.resolve_binary_for_doctor(id, &env_snap).await;
             let mut circuit = self.circuit_breaker.snapshot(id);
             let mut acp_probe_ok = None;
             let mut version_summary = None;
@@ -724,6 +715,7 @@ impl HostHarnessAdapter {
             let advisory = evaluate_deployment_advisory(id, remote_enabled, env_snap.as_env_map());
             let guardrail_notice =
                 guardrail_notice_for(id, advisory, circuit.state, circuit.reason);
+            let capabilities = self.inspect_capabilities(id).await;
             out.push(HarnessDoctorEntry {
                 harness_id: id.to_owned(),
                 enabled: entry.enabled,
@@ -738,6 +730,7 @@ impl HostHarnessAdapter {
                 circuit_opened_at_ms: circuit.opened_at_ms,
                 deployment_advisory: advisory,
                 guardrail_notice,
+                capabilities,
             });
         }
         out
@@ -759,14 +752,73 @@ impl HostHarnessAdapter {
         &self,
         harness_id: &str,
     ) -> Result<Option<String>, ContractErrorCategory> {
+        let track = self.resolve_selected_track(harness_id).await;
         let permit = self.acquire_launch_permit(harness_id).await?;
         let runtime = self.runtime_config();
-        let outcome = self
-            .acp_backend
-            .probe_single_acp_handshake(harness_id, &runtime)
-            .await;
+        let outcome = match track {
+            DriverTrack::Native => {
+                self.codex_backend
+                    .probe_single_initialize_handshake(harness_id, &runtime)
+                    .await
+            }
+            DriverTrack::StandardAcp | DriverTrack::Auto => {
+                self.acp_backend
+                    .probe_single_acp_handshake(harness_id, &runtime)
+                    .await
+            }
+        };
         drop(permit);
         outcome
+    }
+
+    async fn resolve_selected_track(&self, harness_id: &str) -> DriverTrack {
+        if let Ok(backend) = self.select_backend(harness_id).await {
+            backend.track()
+        } else {
+            self.resolve_track(harness_id)
+        }
+    }
+
+    async fn detect_program_for_inspect(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> Option<String> {
+        let spec = match self.resolve_selected_track(harness_id).await {
+            DriverTrack::Native => self
+                .codex_backend
+                .detect_native_spec(harness_id, env_snap)
+                .ok()
+                .flatten(),
+            DriverTrack::StandardAcp | DriverTrack::Auto => self
+                .acp_backend
+                .detect_registered_or_path_spec(harness_id, env_snap)
+                .ok()
+                .flatten(),
+        };
+        spec.map(|cmd| cmd.program.to_string_lossy().into_owned())
+    }
+
+    async fn resolve_binary_for_doctor(
+        &self,
+        harness_id: &str,
+        env_snap: &LoginEnvSnapshot,
+    ) -> (bool, Option<String>) {
+        let resolved = match self.resolve_selected_track(harness_id).await {
+            DriverTrack::Native => self.codex_backend.resolve_native_command_spec(
+                harness_id,
+                env_snap,
+                &self.runtime_store,
+            ),
+            DriverTrack::StandardAcp | DriverTrack::Auto => {
+                self.acp_backend
+                    .resolve_command_spec(harness_id, env_snap, &self.runtime_store)
+            }
+        };
+        match resolved {
+            Ok(cmd) => (true, Some(cmd.program.to_string_lossy().into_owned())),
+            Err(_) => (false, None),
+        }
     }
 
     fn resolve_track(&self, harness_id: &str) -> DriverTrack {
@@ -781,6 +833,21 @@ impl HostHarnessAdapter {
             return hint;
         }
         self.default_track
+    }
+
+    async fn inspect_capabilities(&self, harness_id: &str) -> HarnessCapabilities {
+        if let Ok(backend) = self.select_backend(harness_id).await {
+            backend.capabilities()
+        } else {
+            let driver_track = match self.resolve_track(harness_id) {
+                DriverTrack::Native => DriverTrackWire::Native,
+                DriverTrack::StandardAcp | DriverTrack::Auto => DriverTrackWire::StandardAcp,
+            };
+            HarnessCapabilities {
+                driver_track,
+                ..HarnessCapabilities::default()
+            }
+        }
     }
 
     /// 第二阶段：静态选路——严禁在运行期出错后静默切换轨道重试。
@@ -875,18 +942,14 @@ impl HarnessPort for HostHarnessAdapter {
             self.acp_backend.bump_harness_generation(&hid);
             self.codex_backend.bump_harness_generation(&hid);
             let env_snap = self.login_env.get_or_capture().await;
-            let detected = self
-                .acp_backend
-                .detect_registered_or_path_spec(&hid, &env_snap)
-                .ok()
-                .flatten()
-                .map(|c| c.program.to_string_lossy().into_owned());
+            let detected = self.detect_program_for_inspect(&hid, &env_snap).await;
             let circuit = self.circuit_breaker.snapshot(&hid);
             let advisory = evaluate_deployment_advisory(
                 &hid,
                 self.is_remote_gateway_enabled(),
                 env_snap.as_env_map(),
             );
+            let capabilities = self.inspect_capabilities(&hid).await;
             Ok(build_runtime_config_item(
                 &hid,
                 &entry,
@@ -894,6 +957,7 @@ impl HarnessPort for HostHarnessAdapter {
                 self.concurrency_gate.active_count(&hid),
                 circuit,
                 advisory,
+                capabilities,
             ))
         })
     }
@@ -910,17 +974,13 @@ impl HarnessPort for HostHarnessAdapter {
             let circuit = self.circuit_breaker.reset(hid);
             let entry = self.runtime_store.get_or_default(hid);
             let env_snap = self.login_env.get_or_capture().await;
-            let detected = self
-                .acp_backend
-                .detect_registered_or_path_spec(hid, &env_snap)
-                .ok()
-                .flatten()
-                .map(|c| c.program.to_string_lossy().into_owned());
+            let detected = self.detect_program_for_inspect(hid, &env_snap).await;
             let advisory = evaluate_deployment_advisory(
                 hid,
                 self.is_remote_gateway_enabled(),
                 env_snap.as_env_map(),
             );
+            let capabilities = self.inspect_capabilities(hid).await;
             Ok(build_runtime_config_item(
                 hid,
                 &entry,
@@ -928,6 +988,7 @@ impl HarnessPort for HostHarnessAdapter {
                 self.concurrency_gate.active_count(hid),
                 circuit,
                 advisory,
+                capabilities,
             ))
         })
     }
@@ -1054,6 +1115,62 @@ impl HarnessPort for HostHarnessAdapter {
             res
         })
     }
+
+    fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+        let harness_id = harness_id.to_owned();
+        Box::pin(async move { self.inspect_capabilities(&harness_id).await })
+    }
+
+    fn fork_thread(
+        &self,
+        spec: HarnessLaunchSpec,
+        source_native_session_id: String,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        Box::pin(async move {
+            if source_native_session_id.trim().is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            self.check_circuit_allowed(&spec.harness_id)?;
+            if !self.runtime_store.get_or_default(&spec.harness_id).enabled {
+                return Err(ContractErrorCategory::CapabilityUnsupported);
+            }
+            let backend = self.select_backend(&spec.harness_id).await?;
+            validate_native_session_track_isolation(backend.track(), &source_native_session_id)?;
+            let permit = self.acquire_launch_permit(&spec.harness_id).await?;
+            let runtime = self.runtime_config();
+            let res = backend
+                .fork_thread(spec, source_native_session_id, runtime)
+                .await;
+            drop(permit);
+            res
+        })
+    }
+
+    fn revert_thread(
+        &self,
+        spec: HarnessLaunchSpec,
+        native_session_id: String,
+        before_native_turn_id: String,
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        Box::pin(async move {
+            if native_session_id.trim().is_empty() || before_native_turn_id.trim().is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            self.check_circuit_allowed(&spec.harness_id)?;
+            if !self.runtime_store.get_or_default(&spec.harness_id).enabled {
+                return Err(ContractErrorCategory::CapabilityUnsupported);
+            }
+            let backend = self.select_backend(&spec.harness_id).await?;
+            validate_native_session_track_isolation(backend.track(), &native_session_id)?;
+            let permit = self.acquire_launch_permit(&spec.harness_id).await?;
+            let runtime = self.runtime_config();
+            let res = backend
+                .revert_thread(spec, native_session_id, before_native_turn_id, runtime)
+                .await;
+            drop(permit);
+            res
+        })
+    }
 }
 
 struct PermittedSessionHandle {
@@ -1076,6 +1193,40 @@ impl HarnessSessionHandle for PermittedSessionHandle {
         attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         self.inner.prompt(text, attachment_blob_ids)
+    }
+
+    fn prompt_with_effort<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        self.inner
+            .prompt_with_effort(text, attachment_blob_ids, effort)
+    }
+
+    fn steer<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        expected_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        self.inner
+            .steer(text, attachment_blob_ids, expected_native_turn_id)
+    }
+
+    fn revert_thread<'a>(
+        &'a self,
+        before_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        self.inner.revert_thread(before_native_turn_id)
+    }
+
+    fn start_review(
+        &self,
+        target: ReviewTargetWire,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        self.inner.start_review(target)
     }
 
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {

@@ -154,6 +154,7 @@ mod tests {
                 session_id: "s1".to_owned(),
                 text: String::new(),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         };
         let base_len = serde_json::to_vec(&probe).map_or(0, |v| v.len());
@@ -164,6 +165,7 @@ mod tests {
                 session_id: "s1".to_owned(),
                 text: "a".repeat(padding_len),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         };
         let encoded = encode_frame_bytes(&max_frame);
@@ -181,6 +183,7 @@ mod tests {
                 session_id: "s1".to_owned(),
                 text: "a".repeat(padding_len + 1),
                 attachment_blob_ids: Vec::new(),
+                effort: None,
             }),
         };
         assert!(matches!(

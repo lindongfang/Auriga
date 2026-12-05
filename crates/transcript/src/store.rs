@@ -9,8 +9,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use auriga_contract::{
-    ApprovalCardPayload, DeltaMergeMode, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind, UserPromptStatus,
+    ApprovalCardPayload, DeltaMergeMode, FileDiffPayload, SubagentDelegationPayload,
+    SubagentStatus, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    TurnUsagePayload, UserPromptStatus,
 };
 use auriga_platform::paths::exclude_from_cloud_backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -180,6 +181,10 @@ pub struct StoredTimelineItem {
     pub delegation: Option<SubagentDelegationPayload>,
     /// 可选严格权限审批卡片载荷（当条目为 `ApprovalCard` 时保留并还原）。
     pub approval_card: Option<ApprovalCardPayload>,
+    /// 可选结构化文件 Diff 载荷（仅 `FileDiff` 条目携带，大补丁保留前缀截断与 `df-*` 引用）。
+    pub file_diff: Option<FileDiffPayload>,
+    /// 可选 Token 与 Prompt Cache 遥测载荷（仅 `TurnUsage` 条目携带）。
+    pub turn_usage: Option<TurnUsagePayload>,
     /// 可选用户提示词状态（常规已派发提示词为 `None`，取消排队项为 `CancelledQueued`）。
     pub prompt_status: Option<UserPromptStatus>,
     /// 因超出单条目落盘硬上限被截断丢弃的累计字节数（未截断为 `0`）。
@@ -192,6 +197,15 @@ pub struct StoredTimelineItem {
     pub payload_raw_bytes: u64,
     /// L1 冷态折叠完成时间戳（Unix 毫秒；未折叠时为 `None`）。
     pub compacted_at_ms: Option<i64>,
+}
+
+/// 展示历史回退裁剪事务提交后的结果报告。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RevertSnapshotReport {
+    /// 迁入新代际后保留的最大事件序号（若全部清空则为 `0`）。
+    pub last_event_seq: u64,
+    /// 保留代际中按 `turn_index` 升序排列的 `(turn_index, native_turn_id)` 轮次锚点清单。
+    pub preserved_anchors: Vec<(u32, String)>,
 }
 
 /// 存储在 `transcript.db` `session_subagents` 侧表中的子 Agent 委派索引记录。
@@ -401,6 +415,26 @@ enum WriteCmd {
     DeleteSessionHard {
         root_session_id: String,
         reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+    PutSessionReadonlyBlob {
+        blob_id: String,
+        root_session_id: String,
+        media_type: String,
+        bytes: Vec<u8>,
+        reply: mpsc::SyncSender<Result<StoredBlobMeta, TranscriptError>>,
+    },
+    RecordTurnAnchor {
+        root_session_id: String,
+        generation: TimelineGeneration,
+        turn_index: u32,
+        native_turn_id: String,
+        reply: mpsc::SyncSender<Result<(), TranscriptError>>,
+    },
+    RevertSessionTurns {
+        root_session_id: String,
+        new_generation: TimelineGeneration,
+        before_turn_index: u32,
+        reply: mpsc::SyncSender<Result<RevertSnapshotReport, TranscriptError>>,
     },
     IdleMaintenance {
         max_pages: u32,
@@ -631,6 +665,133 @@ impl TranscriptStore {
             });
         }
         self.send_sync_cmd(|reply| WriteCmd::FlushPendingKeepDirty { reply })
+    }
+
+    /// 记录并持久化指定代际下逻辑轮次到原生回合 `native_turn_id` 的锚点映射。
+    ///
+    /// # Errors
+    ///
+    /// 参数为空或写入 `session_turn_anchors` 失败时返回 [`TranscriptError`]。
+    pub fn record_turn_anchor(
+        &self,
+        root_session_id: &str,
+        generation: TimelineGeneration,
+        turn_index: u32,
+        native_turn_id: &str,
+    ) -> Result<(), TranscriptError> {
+        if root_session_id.trim().is_empty() || native_turn_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 与 native_turn_id 不能为空",
+            });
+        }
+        self.send_sync_cmd(|reply| WriteCmd::RecordTurnAnchor {
+            root_session_id: root_session_id.to_owned(),
+            generation,
+            turn_index,
+            native_turn_id: native_turn_id.to_owned(),
+            reply,
+        })
+    }
+
+    /// 只读查询目标会话指定时间线代际下已持久化的 `(turn_index, native_turn_id)` 锚点列表。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法或数据库只读查询失败时返回 [`TranscriptError`]。
+    pub fn list_turn_anchors(
+        &self,
+        root_session_id: &str,
+        generation: TimelineGeneration,
+    ) -> Result<Vec<(u32, String)>, TranscriptError> {
+        if root_session_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        if !self.db_path.exists() {
+            return Ok(Vec::new());
+        }
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|err| map_open_or_corrupt("只读打开轮次锚点查询", err))?;
+        let _ = conn.busy_timeout(Duration::from_millis(200));
+        let gen_token = generation.encode_token();
+        let mut stmt = conn
+            .prepare(
+                "SELECT turn_index, native_turn_id
+                 FROM session_turn_anchors
+                 WHERE root_session_id = ?1 AND generation = ?2
+                 ORDER BY turn_index ASC",
+            )
+            .map_err(|err| map_open_or_corrupt("准备轮次锚点查询", err))?;
+        let rows = stmt
+            .query_map(params![root_session_id, gen_token], |r| {
+                let idx_i64: i64 = r.get(0)?;
+                let native_id: String = r.get(1)?;
+                Ok((u32::try_from(idx_i64).unwrap_or(0), native_id))
+            })
+            .map_err(|err| map_open_or_corrupt("执行轮次锚点查询", err))?;
+        let mut anchors = Vec::new();
+        for row_res in rows {
+            anchors.push(row_res.map_err(|err| map_open_or_corrupt("读取轮次锚点行", err))?);
+        }
+        Ok(anchors)
+    }
+
+    /// 写入并绑定会话只读受管 Diff Blob（内容寻址 `df-*` 共享落盘 + 会话级引用登记）。
+    ///
+    /// # Errors
+    ///
+    /// `blob_id` 非合法 `df-*` 标识、参数非法或发生临时租约冲突时返回 [`TranscriptError`]。
+    pub fn put_session_readonly_blob(
+        &self,
+        blob_id: &str,
+        root_session_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<StoredBlobMeta, TranscriptError> {
+        validate_blob_id(blob_id)?;
+        if !blob_id.starts_with("df-") {
+            return Err(TranscriptError::InvalidBlobId);
+        }
+        if root_session_id.trim().is_empty() || media_type.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 与 media_type 不能为空",
+            });
+        }
+        self.send_sync_cmd(|reply| WriteCmd::PutSessionReadonlyBlob {
+            blob_id: blob_id.to_owned(),
+            root_session_id: root_session_id.to_owned(),
+            media_type: media_type.to_owned(),
+            bytes: bytes.to_vec(),
+            reply,
+        })
+    }
+
+    /// 单事务裁剪历史至 `< before_turn_index` 并迁移至新时间线代际 `new_generation`，同时回收孤儿 Blob。
+    ///
+    /// # Errors
+    ///
+    /// `root_session_id` 为空、写线程关闭或单事务落盘失败时返回 [`TranscriptError`]。
+    pub fn revert_session_turns(
+        &self,
+        root_session_id: &str,
+        new_generation: TimelineGeneration,
+        before_turn_index: u32,
+    ) -> Result<RevertSnapshotReport, TranscriptError> {
+        if root_session_id.trim().is_empty() {
+            return Err(TranscriptError::InvalidArgument {
+                context: "root_session_id 不能为空",
+            });
+        }
+        self.send_sync_cmd(|reply| WriteCmd::RevertSessionTurns {
+            root_session_id: root_session_id.to_owned(),
+            new_generation,
+            before_turn_index,
+            reply,
+        })
     }
 
     /// 只读查询目标会话的恢复依据（合并库内持久化与内存实时缺口状态，绝不拉起外部进程）。
@@ -1405,7 +1566,7 @@ fn load_turn_items(
             "SELECT te.anchor_seq, te.event_seq, te.turn_index, te.item_kind, te.merge_mode, te.is_complete,
                     te.payload_json, te.approval_card_json, te.subagent_session_id, te.delegation_json,
                     te.payload_blob_id, te.payload_raw_bytes, te.truncated_bytes, te.extracted_blobs_json,
-                    b.raw_byte_len, te.compacted_at_ms
+                    b.raw_byte_len, te.compacted_at_ms, te.file_diff_json, te.usage_json
              FROM transcript_events te
              LEFT JOIN blobs b ON b.blob_id = te.payload_blob_id
              WHERE te.root_session_id = ?1 AND te.generation = ?2
@@ -1462,6 +1623,8 @@ struct TurnRawRow {
     extracted_blobs_json: Option<String>,
     blob_raw_byte_len_i64: Option<i64>,
     compacted_at_ms: Option<i64>,
+    file_diff_json_opt: Option<String>,
+    usage_json_opt: Option<String>,
 }
 
 fn map_turn_raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRawRow> {
@@ -1482,6 +1645,8 @@ fn map_turn_raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRawRow> {
         extracted_blobs_json: row.get(13)?,
         blob_raw_byte_len_i64: row.get(14)?,
         compacted_at_ms: row.get(15)?,
+        file_diff_json_opt: row.get(16)?,
+        usage_json_opt: row.get(17)?,
     })
 }
 
@@ -1496,12 +1661,26 @@ fn decode_turn_row(
         serde_json::from_str(&raw.payload_str).map_err(|_| TranscriptError::CorruptDatabase {
             reason: "payload_json 解析失败".to_owned(),
         })?;
-    let approval_card = decode_stored_approval_card(
+    let approval_card = decode_optional_json_field(
         delta.approval_card,
         raw.card_json_opt.as_deref(),
         "approval_card_json 解析失败",
     )?;
-    let delegation = decode_stored_delegation(delta.delegation, raw.del_json_opt.as_deref())?;
+    let delegation = decode_optional_json_field(
+        delta.delegation,
+        raw.del_json_opt.as_deref(),
+        "delegation_json 解析失败",
+    )?;
+    let file_diff = decode_optional_json_field(
+        delta.file_diff,
+        raw.file_diff_json_opt.as_deref(),
+        "file_diff_json 解析失败",
+    )?;
+    let turn_usage = decode_optional_json_field(
+        delta.turn_usage,
+        raw.usage_json_opt.as_deref(),
+        "usage_json 解析失败",
+    )?;
     let subagent_session_id = normalize_opt_nonempty(if raw.sub_str.trim().is_empty() {
         delta.subagent_session_id
     } else {
@@ -1555,6 +1734,8 @@ fn decode_turn_row(
         subagent_session_id,
         delegation,
         approval_card,
+        file_diff,
+        turn_usage,
         prompt_status: delta.prompt_status,
         truncated_bytes: u64::try_from(raw.truncated_bytes_i64).unwrap_or(0),
         payload_blob_id: raw.payload_blob_id,
@@ -1614,6 +1795,8 @@ struct PendingAnchor {
     subagent_session_id: Option<String>,
     delegation: Option<SubagentDelegationPayload>,
     approval_card: Option<ApprovalCardPayload>,
+    file_diff: Option<FileDiffPayload>,
+    turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<UserPromptStatus>,
 }
 
@@ -1641,6 +1824,8 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
     let new_sub = normalize_opt_nonempty(entry.delta.subagent_session_id);
     let new_del = entry.delta.delegation;
     let new_card = entry.delta.approval_card;
+    let new_diff = entry.delta.file_diff;
+    let new_usage = entry.delta.turn_usage;
     let new_prompt_status = entry.delta.prompt_status;
 
     if let Some(existing) = batch.get_mut(&key) {
@@ -1657,6 +1842,12 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
         }
         if let Some(card) = new_card {
             existing.approval_card = Some(card);
+        }
+        if let Some(diff) = new_diff {
+            existing.file_diff = Some(diff);
+        }
+        if let Some(usage) = new_usage {
+            existing.turn_usage = Some(usage);
         }
         match entry.merge_mode {
             DeltaMergeMode::Replace => {
@@ -1689,6 +1880,8 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 subagent_session_id: new_sub,
                 delegation: new_del,
                 approval_card: new_card,
+                file_diff: new_diff,
+                turn_usage: new_usage,
                 prompt_status: new_prompt_status,
             },
         );
@@ -1711,9 +1904,14 @@ impl BatchAccumulator {
     }
 
     fn flush_into(&mut self, ctx: &mut WriterLoopContext) {
-        flush_batch(ctx, &mut self.batch);
+        let _ = self.flush_into_result(ctx);
+    }
+
+    fn flush_into_result(&mut self, ctx: &mut WriterLoopContext) -> Result<(), TranscriptError> {
+        let res = flush_batch(ctx, &mut self.batch);
         self.count = 0;
         self.window_start = None;
+        res
     }
 }
 
@@ -1755,6 +1953,7 @@ fn run_writer_loop(mut ctx: WriterLoopContext, rx: &mpsc::Receiver<WriteCmd>) {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn handle_writer_command(
     ctx: &mut WriterLoopContext,
     acc: &mut BatchAccumulator,
@@ -1789,9 +1988,9 @@ fn handle_writer_command(
             false
         }
         WriteCmd::FlushPendingKeepDirty { reply } => {
-            // 排空当前写线程合并批量窗口，但严禁移除 active_dirty_sessions 脏标记。
-            acc.flush_into(ctx);
-            let _ = reply.send(Ok(()));
+            // 排空当前写线程合并批量窗口且上抛本次真实写盘错误，严禁移除 active_dirty_sessions 脏标记。
+            let res = acc.flush_into_result(ctx);
+            let _ = reply.send(res);
             false
         }
         WriteCmd::DeleteSessionHard {
@@ -1801,6 +2000,54 @@ fn handle_writer_command(
             acc.batch.retain(|(sid, _, _), _| sid != &root_session_id);
             acc.flush_into(ctx);
             let _ = reply.send(exec_delete_session_hard(ctx, &root_session_id));
+            false
+        }
+        WriteCmd::PutSessionReadonlyBlob {
+            blob_id,
+            root_session_id,
+            media_type,
+            bytes,
+            reply,
+        } => {
+            let res = exec_put_session_readonly_blob(
+                ctx,
+                &blob_id,
+                &root_session_id,
+                &media_type,
+                &bytes,
+            );
+            let _ = reply.send(res);
+            false
+        }
+        WriteCmd::RecordTurnAnchor {
+            root_session_id,
+            generation,
+            turn_index,
+            native_turn_id,
+            reply,
+        } => {
+            acc.flush_into(ctx);
+            let res = exec_record_turn_anchor(
+                ctx,
+                &root_session_id,
+                generation,
+                turn_index,
+                &native_turn_id,
+            );
+            let _ = reply.send(res);
+            false
+        }
+        WriteCmd::RevertSessionTurns {
+            root_session_id,
+            new_generation,
+            before_turn_index,
+            reply,
+        } => {
+            acc.batch.retain(|(sid, _, _), _| sid != &root_session_id);
+            acc.flush_into(ctx);
+            let res =
+                exec_revert_session_turns(ctx, &root_session_id, new_generation, before_turn_index);
+            let _ = reply.send(res);
             false
         }
         WriteCmd::IdleMaintenance { max_pages, reply } => {
@@ -1899,32 +2146,40 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
         | WriteCmd::FlushSessionClean { .. }
         | WriteCmd::FlushPendingKeepDirty { .. }
         | WriteCmd::DeleteSessionHard { .. }
+        | WriteCmd::PutSessionReadonlyBlob { .. }
+        | WriteCmd::RecordTurnAnchor { .. }
+        | WriteCmd::RevertSessionTurns { .. }
         | WriteCmd::IdleMaintenance { .. }
         | WriteCmd::CompactColdHistory { .. }
         | WriteCmd::Shutdown { .. } => {}
     }
 }
 
-fn flush_batch(ctx: &mut WriterLoopContext, batch: &mut BTreeMap<BatchKey, PendingAnchor>) {
+fn flush_batch(
+    ctx: &mut WriterLoopContext,
+    batch: &mut BTreeMap<BatchKey, PendingAnchor>,
+) -> Result<(), TranscriptError> {
     if batch.is_empty() {
-        return;
+        return Ok(());
     }
     let items: Vec<PendingAnchor> = std::mem::take(batch).into_values().collect();
     if ctx.fail_next_write.swap(false, Ordering::SeqCst) {
         mark_batch_gap(ctx, &items);
-        return;
+        return Err(TranscriptError::CorruptDatabase {
+            reason: "模拟故障触发展示快照写盘失败".to_owned(),
+        });
     }
-    if apply_batch_tx(
+    if let Err(err) = apply_batch_tx(
         &mut ctx.conn,
         &ctx.blobs_dir,
         &ctx.config,
         &ctx.gap_sessions,
         &items,
-    )
-    .is_err()
-    {
+    ) {
         mark_batch_gap(ctx, &items);
+        return Err(err);
     }
+    Ok(())
 }
 
 fn mark_batch_gap(ctx: &mut WriterLoopContext, items: &[PendingAnchor]) {
@@ -2078,37 +2333,22 @@ fn cleanup_obsolete_tz_refs(
     Ok(files_to_remove)
 }
 
-fn decode_stored_approval_card(
-    delta_card: Option<ApprovalCardPayload>,
-    card_json: Option<&str>,
+fn decode_optional_json_field<T: serde::de::DeserializeOwned>(
+    delta_val: Option<T>,
+    col_json: Option<&str>,
     corrupt_reason: &'static str,
-) -> Result<Option<ApprovalCardPayload>, TranscriptError> {
-    if let Some(card) = delta_card {
-        return Ok(Some(card));
+) -> Result<Option<T>, TranscriptError> {
+    if let Some(val) = delta_val {
+        return Ok(Some(val));
     }
-    match card_json {
-        Some(raw_card) => serde_json::from_str::<ApprovalCardPayload>(raw_card)
-            .map(Some)
-            .map_err(|_| TranscriptError::CorruptDatabase {
-                reason: corrupt_reason.to_owned(),
-            }),
-        None => Ok(None),
-    }
-}
-
-fn decode_stored_delegation(
-    delta_delegation: Option<SubagentDelegationPayload>,
-    delegation_json: Option<&str>,
-) -> Result<Option<SubagentDelegationPayload>, TranscriptError> {
-    if let Some(del) = delta_delegation {
-        return Ok(Some(del));
-    }
-    match delegation_json {
-        Some(raw_del) => serde_json::from_str::<SubagentDelegationPayload>(raw_del)
-            .map(Some)
-            .map_err(|_| TranscriptError::CorruptDatabase {
-                reason: "delegation_json 解析失败".to_owned(),
-            }),
+    match col_json {
+        Some(raw) => {
+            serde_json::from_str::<T>(raw)
+                .map(Some)
+                .map_err(|_| TranscriptError::CorruptDatabase {
+                    reason: corrupt_reason.to_owned(),
+                })
+        }
         None => Ok(None),
     }
 }
@@ -2125,6 +2365,8 @@ struct ExistingAnchorRow {
     truncated_bytes: i64,
     extracted_blobs_json: Option<String>,
     blob_raw_byte_len: Option<i64>,
+    file_diff_json: Option<String>,
+    usage_json: Option<String>,
 }
 
 struct MergedAnchorPayload {
@@ -2137,6 +2379,8 @@ struct MergedAnchorPayload {
     subagent_session_id: Option<String>,
     delegation: Option<SubagentDelegationPayload>,
     approval_card: Option<ApprovalCardPayload>,
+    file_diff: Option<FileDiffPayload>,
+    turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<UserPromptStatus>,
 }
 
@@ -2283,10 +2527,13 @@ struct ExistingAnchorState {
     subagent_session_id: Option<String>,
     delegation: Option<SubagentDelegationPayload>,
     approval_card: Option<ApprovalCardPayload>,
+    file_diff: Option<FileDiffPayload>,
+    turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<UserPromptStatus>,
     old_payload_blob_id: Option<String>,
 }
 
+#[allow(clippy::too_many_lines)]
 fn load_existing_anchor_state(
     blobs_dir: &Path,
     config: &TranscriptStoreConfig,
@@ -2303,6 +2550,8 @@ fn load_existing_anchor_state(
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            file_diff: None,
+            turn_usage: None,
             prompt_status: None,
             old_payload_blob_id: None,
         });
@@ -2312,13 +2561,26 @@ fn load_existing_anchor_state(
         serde_json::from_str(&old.payload_json).map_err(|_| TranscriptError::CorruptDatabase {
             reason: "已有 payload_json 损坏".to_owned(),
         })?;
-    let approval_card = decode_stored_approval_card(
+    let approval_card = decode_optional_json_field(
         old_delta.approval_card,
         old.card_json.as_deref(),
         "已有 approval_card_json 损坏",
     )?;
-    let delegation =
-        decode_stored_delegation(old_delta.delegation, old.delegation_json.as_deref())?;
+    let delegation = decode_optional_json_field(
+        old_delta.delegation,
+        old.delegation_json.as_deref(),
+        "已有 delegation_json 损坏",
+    )?;
+    let file_diff = decode_optional_json_field(
+        old_delta.file_diff,
+        old.file_diff_json.as_deref(),
+        "已有 file_diff_json 损坏",
+    )?;
+    let turn_usage = decode_optional_json_field(
+        old_delta.turn_usage,
+        old.usage_json.as_deref(),
+        "已有 usage_json 损坏",
+    )?;
     let subagent_session_id = normalize_opt_nonempty(if old.subagent_str.trim().is_empty() {
         old_delta.subagent_session_id
     } else {
@@ -2334,6 +2596,8 @@ fn load_existing_anchor_state(
             subagent_session_id,
             delegation,
             approval_card,
+            file_diff,
+            turn_usage,
             prompt_status: None,
             old_payload_blob_id: old.payload_blob_id,
         });
@@ -2376,6 +2640,8 @@ fn load_existing_anchor_state(
         subagent_session_id,
         delegation,
         approval_card,
+        file_diff,
+        turn_usage,
         prompt_status: old_delta.prompt_status,
         old_payload_blob_id: old.payload_blob_id,
     })
@@ -2508,6 +2774,8 @@ fn resolve_merged_anchor_payload(
         subagent_session_id: state.subagent_session_id,
         delegation: state.delegation,
         approval_card: state.approval_card,
+        file_diff: state.file_diff,
+        turn_usage: state.turn_usage,
         prompt_status: state.prompt_status,
     })
 }
@@ -2520,7 +2788,8 @@ fn query_existing_anchor_row(
         "SELECT te.merge_mode, te.item_kind, te.payload_json, te.approval_card_json,
                 te.subagent_session_id, te.delegation_json,
                 te.payload_blob_id, te.payload_raw_bytes, te.truncated_bytes,
-                te.extracted_blobs_json, b.raw_byte_len
+                te.extracted_blobs_json, b.raw_byte_len,
+                te.file_diff_json, te.usage_json
          FROM transcript_events te
          LEFT JOIN blobs b ON b.blob_id = te.payload_blob_id
          WHERE te.root_session_id = ?1 AND te.generation = ?2 AND te.anchor_seq = ?3",
@@ -2542,6 +2811,8 @@ fn query_existing_anchor_row(
                 truncated_bytes: r.get(8)?,
                 extracted_blobs_json: r.get(9)?,
                 blob_raw_byte_len: r.get(10)?,
+                file_diff_json: r.get(11)?,
+                usage_json: r.get(12)?,
             })
         },
     )
@@ -2549,6 +2820,7 @@ fn query_existing_anchor_row(
     .map_err(|err| TranscriptError::sqlite("查询已有锚点事件", err))
 }
 
+#[allow(clippy::too_many_lines)]
 fn upsert_single_anchor_event(
     tx: &rusqlite::Transaction<'_>,
     blobs_dir: &Path,
@@ -2567,6 +2839,8 @@ fn upsert_single_anchor_event(
         .or_else(|| item.subagent_session_id.clone());
     let final_delegation = item.delegation.clone().or(merged.delegation);
     let final_card = item.approval_card.clone().or(merged.approval_card);
+    let final_file_diff = item.file_diff.clone().or(merged.file_diff);
+    let final_turn_usage = item.turn_usage.or(merged.turn_usage);
     let final_prompt_status = item.prompt_status.or(merged.prompt_status);
     let approval_card_json =
         serialize_optional_json(final_card.as_ref(), "序列化 ApprovalCardPayload 失败")?;
@@ -2574,6 +2848,10 @@ fn upsert_single_anchor_event(
         final_delegation.as_ref(),
         "序列化 SubagentDelegationPayload 失败",
     )?;
+    let file_diff_json =
+        serialize_optional_json(final_file_diff.as_ref(), "序列化 FileDiffPayload 失败")?;
+    let usage_json =
+        serialize_optional_json(final_turn_usage.as_ref(), "序列化 TurnUsagePayload 失败")?;
     let extracted_blobs_json = if merged.extracted_blobs.is_empty() {
         None
     } else {
@@ -2592,6 +2870,8 @@ fn upsert_single_anchor_event(
         subagent_session_id: final_subagent.clone(),
         delegation: final_delegation.clone(),
         approval_card: final_card,
+        file_diff: final_file_diff,
+        turn_usage: final_turn_usage,
         prompt_status: final_prompt_status,
     };
     let payload_json =
@@ -2607,8 +2887,8 @@ fn upsert_single_anchor_event(
             root_session_id, generation, anchor_seq, event_seq, turn_index,
             item_kind, merge_mode, is_complete, payload_json, approval_card_json,
             subagent_session_id, delegation_json, payload_blob_id, payload_raw_bytes,
-            truncated_bytes, extracted_blobs_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            truncated_bytes, extracted_blobs_json, file_diff_json, usage_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(root_session_id, generation, anchor_seq) DO UPDATE SET
             event_seq = MAX(transcript_events.event_seq, excluded.event_seq),
             turn_index = excluded.turn_index,
@@ -2625,7 +2905,9 @@ fn upsert_single_anchor_event(
             payload_blob_id = excluded.payload_blob_id,
             payload_raw_bytes = excluded.payload_raw_bytes,
             truncated_bytes = excluded.truncated_bytes,
-            extracted_blobs_json = excluded.extracted_blobs_json",
+            extracted_blobs_json = excluded.extracted_blobs_json,
+            file_diff_json = COALESCE(excluded.file_diff_json, transcript_events.file_diff_json),
+            usage_json = COALESCE(excluded.usage_json, transcript_events.usage_json)",
         params![
             item.root_session_id,
             item.generation_token,
@@ -2643,6 +2925,8 @@ fn upsert_single_anchor_event(
             payload_raw_bytes_i64,
             truncated_bytes_i64,
             extracted_blobs_json,
+            file_diff_json,
+            usage_json,
         ],
     )
     .map_err(|err| TranscriptError::sqlite("写入 transcript_events", err))?;
@@ -3226,6 +3510,437 @@ fn exec_purge_expired_blobs(
     Ok(deleted_count + tmp_removed)
 }
 
+fn exec_put_session_readonly_blob(
+    ctx: &mut WriterLoopContext,
+    blob_id: &str,
+    root_session_id: &str,
+    media_type: &str,
+    bytes: &[u8],
+) -> Result<StoredBlobMeta, TranscriptError> {
+    let calc_sha = sha256_hex(bytes);
+    let raw_len = u64::try_from(bytes.len()).map_err(|_| TranscriptError::InvalidArgument {
+        context: "Blob 长度超出 u64 范围",
+    })?;
+    let raw_len_i64 = i64::try_from(raw_len).unwrap_or(i64::MAX);
+    let now_ms = now_unix_ms();
+
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启只读受管 Diff Blob 事务", err))?;
+
+    let existing: Option<(i64, String, String, String, i64)> = tx
+        .query_row(
+            "SELECT is_ephemeral, storage_kind, compression, sha256_hex, raw_byte_len
+             FROM blobs WHERE blob_id = ?1",
+            params![blob_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|err| TranscriptError::sqlite("查询只读 Diff Blob 元数据", err))?;
+
+    let disk_path = blob_file_path(&ctx.blobs_dir, blob_id)?;
+    let existed_on_disk = disk_path.is_file();
+
+    let need_write = match existing {
+        Some((is_eph, sk, comp, sha, rlen)) => {
+            if is_eph != 0 || sk != "diff" || sha != calc_sha || rlen != raw_len_i64 {
+                return Err(TranscriptError::BlobConflict {
+                    blob_id: blob_id.to_owned(),
+                });
+            }
+            !(existed_on_disk && comp == "none")
+        }
+        None => true,
+    };
+
+    let mut wrote_new_file = false;
+    if need_write {
+        let (_, disk_len) = write_blob_atomic(&ctx.blobs_dir, blob_id, bytes)?;
+        wrote_new_file = !existed_on_disk;
+        let disk_len_i64 = i64::try_from(disk_len).unwrap_or(i64::MAX);
+        if let Err(err) = tx.execute(
+            "INSERT INTO blobs (
+                blob_id, root_session_id, media_type, byte_len, sha256_hex,
+                is_ephemeral, expires_at_ms, created_at_ms, owner_client_id,
+                compression, raw_byte_len, storage_kind
+             )
+             VALUES (?1, NULL, ?2, ?3, ?4, 0, NULL, ?5, NULL, 'none', ?6, 'diff')
+             ON CONFLICT(blob_id) DO UPDATE SET
+                root_session_id = NULL,
+                media_type = excluded.media_type,
+                byte_len = excluded.byte_len,
+                sha256_hex = excluded.sha256_hex,
+                is_ephemeral = 0,
+                expires_at_ms = NULL,
+                owner_client_id = NULL,
+                compression = 'none',
+                raw_byte_len = excluded.raw_byte_len,
+                storage_kind = 'diff'",
+            params![
+                blob_id,
+                media_type,
+                disk_len_i64,
+                calc_sha,
+                now_ms,
+                raw_len_i64,
+            ],
+        ) {
+            if wrote_new_file {
+                let _ = remove_blob_file(&ctx.blobs_dir, blob_id);
+            }
+            return Err(TranscriptError::sqlite("写入只读 Diff Blob 元数据", err));
+        }
+    }
+
+    if let Err(err) = tx.execute(
+        "INSERT OR IGNORE INTO session_blob_refs (root_session_id, blob_id, created_at_ms)
+         VALUES (?1, ?2, ?3)",
+        params![root_session_id, blob_id, now_ms],
+    ) {
+        if wrote_new_file {
+            let _ = remove_blob_file(&ctx.blobs_dir, blob_id);
+        }
+        return Err(TranscriptError::sqlite("登记只读 Diff Blob 会话引用", err));
+    }
+
+    if let Err(err) = tx.commit() {
+        if wrote_new_file {
+            let _ = remove_blob_file(&ctx.blobs_dir, blob_id);
+        }
+        return Err(TranscriptError::sqlite("提交只读 Diff Blob 事务", err));
+    }
+
+    Ok(StoredBlobMeta {
+        blob_id: blob_id.to_owned(),
+        root_session_id: None,
+        media_type: media_type.to_owned(),
+        byte_len: raw_len,
+        sha256_hex: calc_sha,
+        is_ephemeral: false,
+        expires_at_ms: None,
+        owner_client_id: None,
+    })
+}
+
+fn exec_record_turn_anchor(
+    ctx: &mut WriterLoopContext,
+    root_session_id: &str,
+    generation: TimelineGeneration,
+    turn_index: u32,
+    native_turn_id: &str,
+) -> Result<(), TranscriptError> {
+    let gen_token = generation.encode_token();
+    ctx.conn
+        .execute(
+            "INSERT INTO session_turn_anchors (
+                root_session_id, generation, turn_index, native_turn_id
+             ) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(root_session_id, generation, turn_index) DO UPDATE SET
+                native_turn_id = excluded.native_turn_id",
+            params![
+                root_session_id,
+                gen_token,
+                i64::from(turn_index),
+                native_turn_id
+            ],
+        )
+        .map_err(|err| TranscriptError::sqlite("写入 session_turn_anchors", err))?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn exec_revert_session_turns(
+    ctx: &mut WriterLoopContext,
+    root_session_id: &str,
+    new_generation: TimelineGeneration,
+    before_turn_index: u32,
+) -> Result<RevertSnapshotReport, TranscriptError> {
+    let new_gen_tok = new_generation.encode_token();
+    let cutoff = i64::from(before_turn_index);
+    let now_ms = now_unix_ms();
+
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启历史回退裁剪事务", err))?;
+
+    let old_gen_opt: Option<String> = tx
+        .query_row(
+            "SELECT generation FROM transcript_sessions WHERE root_session_id = ?1",
+            params![root_session_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|err| TranscriptError::sqlite("查询当前代际", err))?;
+
+    if let Some(old_gen) = old_gen_opt {
+        if old_gen == new_gen_tok {
+            tx.execute(
+                "DELETE FROM transcript_events
+                 WHERE root_session_id = ?1 AND generation = ?2 AND turn_index >= ?3",
+                params![root_session_id, old_gen, cutoff],
+            )
+            .map_err(|err| TranscriptError::sqlite("就地裁剪 transcript_events", err))?;
+            tx.execute(
+                "DELETE FROM session_subagents
+                 WHERE root_session_id = ?1 AND generation = ?2 AND parent_turn_index >= ?3",
+                params![root_session_id, old_gen, cutoff],
+            )
+            .map_err(|err| TranscriptError::sqlite("就地裁剪 session_subagents", err))?;
+            tx.execute(
+                "DELETE FROM session_turn_anchors
+                 WHERE root_session_id = ?1 AND generation = ?2 AND turn_index >= ?3",
+                params![root_session_id, old_gen, cutoff],
+            )
+            .map_err(|err| TranscriptError::sqlite("就地裁剪 session_turn_anchors", err))?;
+        } else {
+            tx.execute(
+                "INSERT INTO transcript_events (
+                    root_session_id, generation, anchor_seq, event_seq, turn_index,
+                    item_kind, merge_mode, is_complete, payload_json, approval_card_json,
+                    subagent_session_id, delegation_json, payload_blob_id, payload_raw_bytes,
+                    truncated_bytes, extracted_blobs_json, compacted_at_ms, file_diff_json, usage_json
+                 )
+                 SELECT root_session_id, ?3, anchor_seq, event_seq, turn_index,
+                        item_kind, merge_mode, is_complete, payload_json, approval_card_json,
+                        subagent_session_id, delegation_json, payload_blob_id, payload_raw_bytes,
+                        truncated_bytes, extracted_blobs_json, compacted_at_ms, file_diff_json, usage_json
+                 FROM transcript_events
+                 WHERE root_session_id = ?1 AND generation = ?2 AND turn_index < ?4",
+                params![root_session_id, old_gen, new_gen_tok, cutoff],
+            )
+            .map_err(|err| TranscriptError::sqlite("迁移前缀 transcript_events", err))?;
+
+            tx.execute(
+                "INSERT INTO session_subagents (
+                    root_session_id, generation, delegation_id, subagent_session_id,
+                    parent_session_id, parent_anchor_seq, parent_turn_index,
+                    parent_tool_call_id, title, status, updated_at_ms
+                 )
+                 SELECT root_session_id, ?3, delegation_id, subagent_session_id,
+                        parent_session_id, parent_anchor_seq, parent_turn_index,
+                        parent_tool_call_id, title, status, updated_at_ms
+                 FROM session_subagents
+                 WHERE root_session_id = ?1 AND generation = ?2 AND parent_turn_index < ?4",
+                params![root_session_id, old_gen, new_gen_tok, cutoff],
+            )
+            .map_err(|err| TranscriptError::sqlite("迁移前缀 session_subagents", err))?;
+
+            tx.execute(
+                "INSERT INTO session_turn_anchors (
+                    root_session_id, generation, turn_index, native_turn_id
+                 )
+                 SELECT root_session_id, ?3, turn_index, native_turn_id
+                 FROM session_turn_anchors
+                 WHERE root_session_id = ?1 AND generation = ?2 AND turn_index < ?4",
+                params![root_session_id, old_gen, new_gen_tok, cutoff],
+            )
+            .map_err(|err| TranscriptError::sqlite("迁移前缀 session_turn_anchors", err))?;
+
+            tx.execute(
+                "DELETE FROM transcript_events WHERE root_session_id = ?1 AND generation != ?2",
+                params![root_session_id, new_gen_tok],
+            )
+            .map_err(|err| TranscriptError::sqlite("清理旧代际 transcript_events", err))?;
+            tx.execute(
+                "DELETE FROM session_subagents WHERE root_session_id = ?1 AND generation != ?2",
+                params![root_session_id, new_gen_tok],
+            )
+            .map_err(|err| TranscriptError::sqlite("清理旧代际 session_subagents", err))?;
+            tx.execute(
+                "DELETE FROM session_turn_anchors WHERE root_session_id = ?1 AND generation != ?2",
+                params![root_session_id, new_gen_tok],
+            )
+            .map_err(|err| TranscriptError::sqlite("清理旧代际 session_turn_anchors", err))?;
+        }
+    }
+
+    let max_seq_i64: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(event_seq), 0) FROM transcript_events
+             WHERE root_session_id = ?1 AND generation = ?2",
+            params![root_session_id, new_gen_tok],
+            |r| r.get(0),
+        )
+        .map_err(|err| TranscriptError::sqlite("计算新代际水位", err))?;
+    let last_event_seq = u64::try_from(max_seq_i64).unwrap_or(0);
+
+    tx.execute(
+        "INSERT INTO transcript_sessions (
+            root_session_id, generation, last_event_seq, has_write_gap, updated_at_ms
+         ) VALUES (?1, ?2, ?3, 0, ?4)
+         ON CONFLICT(root_session_id) DO UPDATE SET
+            generation = excluded.generation,
+            last_event_seq = excluded.last_event_seq,
+            has_write_gap = 0,
+            updated_at_ms = excluded.updated_at_ms",
+        params![root_session_id, new_gen_tok, max_seq_i64, now_ms],
+    )
+    .map_err(|err| TranscriptError::sqlite("更新回退后会话水位", err))?;
+
+    tx.execute(
+        "DELETE FROM active_dirty_sessions WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("清理回退后活跃脏标记", err))?;
+
+    // 按精确并集重算该会话的 session_blob_refs，保留所有留存轮次外置对象与用户已认领上行附件。
+    let mut keep_ids: HashSet<String> = HashSet::new();
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT extracted_blobs_json, payload_blob_id, file_diff_json
+                 FROM transcript_events
+                 WHERE root_session_id = ?1 AND generation = ?2",
+            )
+            .map_err(|err| TranscriptError::sqlite("查询保留轮次 Blob 引用", err))?;
+        let mut rows = stmt
+            .query(params![root_session_id, new_gen_tok])
+            .map_err(|err| TranscriptError::sqlite("遍历保留轮次 Blob 引用", err))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|err| TranscriptError::sqlite("读取保留轮次 Blob 引用行", err))?
+        {
+            let ext_json: Option<String> = row
+                .get(0)
+                .map_err(|err| TranscriptError::sqlite("读取 extracted_blobs_json", err))?;
+            for r in decode_extracted_blobs(ext_json.as_deref()) {
+                keep_ids.insert(r.blob_id);
+            }
+            let payload_blob_id: Option<String> = row
+                .get(1)
+                .map_err(|err| TranscriptError::sqlite("读取 payload_blob_id", err))?;
+            if let Some(id) = payload_blob_id
+                && !id.trim().is_empty()
+            {
+                keep_ids.insert(id);
+            }
+            let diff_json: Option<String> = row
+                .get(2)
+                .map_err(|err| TranscriptError::sqlite("读取 file_diff_json", err))?;
+            if let Some(raw_diff) = diff_json
+                && let Ok(diff_payload) = serde_json::from_str::<FileDiffPayload>(&raw_diff)
+            {
+                for f in diff_payload.files {
+                    if let Some(id) = f.diff_blob_id
+                        && !id.trim().is_empty()
+                    {
+                        keep_ids.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT blob_id FROM blobs
+                 WHERE root_session_id = ?1 AND storage_kind = 'attachment' AND is_ephemeral = 0",
+            )
+            .map_err(|err| TranscriptError::sqlite("查询会话上行附件 Blob", err))?;
+        let rows = stmt
+            .query_map(params![root_session_id], |r| r.get::<_, String>(0))
+            .map_err(|err| TranscriptError::sqlite("遍历会话上行附件 Blob", err))?;
+        for row_res in rows {
+            keep_ids
+                .insert(row_res.map_err(|err| TranscriptError::sqlite("读取上行附件 ID", err))?);
+        }
+    }
+
+    let old_refs: Vec<String> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT blob_id FROM session_blob_refs WHERE root_session_id = ?1
+                 UNION
+                 SELECT blob_id FROM blobs WHERE root_session_id = ?1",
+            )
+            .map_err(|err| TranscriptError::sqlite("查询会话原有 Blob 引用", err))?;
+        let rows = stmt
+            .query_map(params![root_session_id], |r| r.get::<_, String>(0))
+            .map_err(|err| TranscriptError::sqlite("遍历会话原有 Blob 引用", err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| TranscriptError::sqlite("读取会话原有 Blob ID", err))?
+    };
+
+    for keep_id in &keep_ids {
+        tx.execute(
+            "INSERT OR IGNORE INTO session_blob_refs (root_session_id, blob_id, created_at_ms)
+             VALUES (?1, ?2, ?3)",
+            params![root_session_id, keep_id, now_ms],
+        )
+        .map_err(|err| TranscriptError::sqlite("补写保留 Blob 引用", err))?;
+    }
+
+    let mut files_to_remove = Vec::new();
+    for blob_id in old_refs {
+        if keep_ids.contains(&blob_id) {
+            continue;
+        }
+        tx.execute(
+            "DELETE FROM session_blob_refs WHERE root_session_id = ?1 AND blob_id = ?2",
+            params![root_session_id, blob_id],
+        )
+        .map_err(|err| TranscriptError::sqlite("摘除被裁剪轮次 Blob 引用", err))?;
+        tx.execute(
+            "UPDATE blobs SET root_session_id = NULL
+             WHERE blob_id = ?1 AND root_session_id = ?2 AND is_ephemeral = 0 AND storage_kind != 'attachment'",
+            params![blob_id, root_session_id],
+        )
+        .map_err(|err| TranscriptError::sqlite("解除被裁剪非附件 Blob 归属", err))?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM blobs
+                 WHERE blob_id = ?1
+                   AND is_ephemeral = 0
+                   AND NOT EXISTS (SELECT 1 FROM session_blob_refs r WHERE r.blob_id = blobs.blob_id)
+                   AND (root_session_id IS NULL OR root_session_id = ?2)",
+                params![blob_id, root_session_id],
+            )
+            .map_err(|err| TranscriptError::sqlite("清理孤儿非共享 Blob", err))?;
+        if deleted > 0 {
+            files_to_remove.push(blob_id);
+        }
+    }
+
+    let preserved_anchors: Vec<(u32, String)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT turn_index, native_turn_id
+                 FROM session_turn_anchors
+                 WHERE root_session_id = ?1 AND generation = ?2
+                 ORDER BY turn_index ASC",
+            )
+            .map_err(|err| TranscriptError::sqlite("查询保留轮次锚点", err))?;
+        let rows = stmt
+            .query_map(params![root_session_id, new_gen_tok], |r| {
+                let idx_i64: i64 = r.get(0)?;
+                let native_id: String = r.get(1)?;
+                Ok((u32::try_from(idx_i64).unwrap_or(0), native_id))
+            })
+            .map_err(|err| TranscriptError::sqlite("遍历保留轮次锚点", err))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| TranscriptError::sqlite("读取保留轮次锚点", err))?
+    };
+
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交历史回退裁剪事务", err))?;
+
+    if let Ok(mut g) = ctx.gap_sessions.lock() {
+        g.remove(root_session_id);
+    }
+    for id in &files_to_remove {
+        if validate_blob_id(id).is_ok() {
+            let _ = remove_blob_file(&ctx.blobs_dir, id);
+        }
+    }
+
+    Ok(RevertSnapshotReport {
+        last_event_seq,
+        preserved_anchors,
+    })
+}
+
 fn exec_delete_session_hard(
     ctx: &mut WriterLoopContext,
     root_session_id: &str,
@@ -3250,6 +3965,11 @@ fn exec_delete_session_hard(
         params![root_session_id],
     )
     .map_err(|err| TranscriptError::sqlite("删除 transcript_sessions", err))?;
+    tx.execute(
+        "DELETE FROM session_turn_anchors WHERE root_session_id = ?1",
+        params![root_session_id],
+    )
+    .map_err(|err| TranscriptError::sqlite("删除 session_turn_anchors", err))?;
     tx.execute(
         "DELETE FROM active_dirty_sessions WHERE root_session_id = ?1",
         params![root_session_id],
@@ -3834,7 +4554,10 @@ fn aggregate_blob_category_bytes(
             ephemeral = ephemeral.saturating_add(byte_len);
         } else if storage_kind == "inline_media" || blob_id.starts_with("cm-") {
             inline_media = inline_media.saturating_add(byte_len);
-        } else if storage_kind == "offload_text" || blob_id.starts_with("tz-") {
+        } else if matches!(storage_kind.as_str(), "offload_text" | "diff")
+            || blob_id.starts_with("tz-")
+            || blob_id.starts_with("df-")
+        {
             offloaded_text = offloaded_text.saturating_add(byte_len);
         } else {
             attachments = attachments.saturating_add(byte_len);
@@ -4183,6 +4906,8 @@ mod tests {
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                     prompt_status: None,
                 },
             })
@@ -4201,6 +4926,8 @@ mod tests {
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
                 },
             })

@@ -424,6 +424,66 @@
     {
       "type": "unsubscribe",
       "subscriptionId": "sub-2"
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-prompt-effort",
+      "command": {
+        "action": "session_prompt",
+        "payload": {
+          "sessionId": "sess-01",
+          "text": "请规划重构",
+          "attachmentBlobIds": [],
+          "effort": "high"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-steer",
+      "command": {
+        "action": "session_steer",
+        "payload": {
+          "sessionId": "sess-01",
+          "text": "补充检查边界",
+          "attachmentBlobIds": []
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-fork",
+      "command": {
+        "action": "session_fork",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-revert",
+      "command": {
+        "action": "session_revert",
+        "payload": {
+          "sessionId": "sess-01",
+          "beforeTurnIndex": 1
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-review",
+      "command": {
+        "action": "session_review",
+        "payload": {
+          "sessionId": "sess-01",
+          "target": {
+            "type": "baseBranch",
+            "branch": "main"
+          }
+        }
+      }
     }
   ],
   "serverFrames": [
@@ -1378,6 +1438,139 @@
             "freedBlobFiles": 1,
             "skippedActiveSessions": 0,
             "vacuumReclaimedPages": 2
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-steer",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_steer",
+          "data": {
+            "sessionId": "sess-01",
+            "runId": "run-01",
+            "turnId": "turn-01"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-fork",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_fork",
+          "data": {
+            "sourceSessionId": "sess-01",
+            "forkedSessionId": "sess-02",
+            "generation": "tg1_00000000000000a1_0000000000000001"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-revert",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_revert",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000002",
+            "revertedToTurnIndex": 1,
+            "filesystemUnchanged": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-review",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_review",
+          "data": {
+            "sessionId": "sess-01",
+            "runId": "rev-01",
+            "generation": "tg1_00000000000000a1_0000000000000001"
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 43,
+          "anchorSeq": 43
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "t1:diff:item-1",
+          "kind": "file_diff",
+          "turnIndex": 1,
+          "isComplete": true,
+          "fileDiff": {
+            "itemId": "item-1",
+            "files": [
+              {
+                "path": "src/lib.rs",
+                "kind": "update",
+                "byteLen": 16,
+                "preview": "@@ -1 +1 @@\n-a\n+b",
+                "truncated": false
+              }
+            ],
+            "totalRawBytes": 16
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 44,
+          "anchorSeq": 44
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "t1:usage",
+          "kind": "turn_usage",
+          "turnIndex": 1,
+          "isComplete": true,
+          "turnUsage": {
+            "last": {
+              "inputTokens": 100,
+              "cachedInputTokens": 20,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 50,
+              "reasoningOutputTokens": 10,
+              "totalTokens": 180
+            },
+            "total": {
+              "inputTokens": 200,
+              "cachedInputTokens": 40,
+              "cacheWriteInputTokens": 0,
+              "outputTokens": 90,
+              "reasoningOutputTokens": 20,
+              "totalTokens": 350
+            },
+            "modelContextWindow": 258400
           }
         }
       }

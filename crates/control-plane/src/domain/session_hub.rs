@@ -9,11 +9,14 @@ use std::time::Duration;
 
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
-    CursorStreamFrame, DeltaMergeMode, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
-    PermissionOptionWire, SessionCreatedResult, SessionPrewarmResult, SessionPromptAcceptedResult,
-    StreamLaggedNotice, StreamResumeCursor, SubagentDelegationPayload, SubagentStatus,
-    TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind, UserPromptStatus,
+    CursorStreamFrame, DeltaMergeMode, FileDiffEntry, FileDiffPayload, HarnessCapabilities,
+    MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire, ReviewTargetWire,
+    SessionCreatedResult, SessionForkedResult, SessionPrewarmResult, SessionPromptAcceptedResult,
+    SessionRevertedResult, SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice,
+    StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind, UserPromptStatus,
 };
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -25,13 +28,19 @@ use crate::ports::control_store::{
     ControlStoreError, SessionRecord, WorkspaceRecord,
 };
 use crate::ports::harness::{
-    HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
     HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
 };
 use crate::ports::snapshot::{
-    SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWatermark,
-    SnapshotWriteSink,
+    NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
+    SnapshotRecoveryState, SnapshotWatermark, SnapshotWriteSink,
 };
+
+/// 控制面单文件结构化 Diff 控制流内联预览预算上限（`16 KiB`）。
+pub const MAX_SINGLE_DIFF_PREVIEW_BYTES: usize = 16 * 1024;
+
+/// 控制面单帧结构化 Diff 所有文件内联预览合计预算上限（`64 KiB`）。
+pub const MAX_FRAME_DIFF_PREVIEW_BYTES: usize = 64 * 1024;
 
 /// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（1 小时，`0` 表示关闭自动空闲卸载）。
 pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 60 * 60;
@@ -303,6 +312,13 @@ impl SessionEventSequencer {
         Ok(next_gen)
     }
 
+    /// 回退裁剪后将定序器同步重置为新代际及迁移后保留水位，并清空旧条目锚点映射。
+    pub fn reset_to_generation(&mut self, generation: TimelineGeneration, last_event_seq: u64) {
+        self.generation = generation;
+        self.last_event_seq = last_event_seq.min(MAX_SAFE_TIMELINE_SEQ);
+        self.anchor_by_key.clear();
+    }
+
     /// 为无需后续原位更新的独立时间线条目分配新锚点编号（`anchor_seq == event_seq`）。
     ///
     /// # Errors
@@ -411,8 +427,25 @@ enum ActorCommand {
     Prompt {
         text: String,
         attachment_blob_ids: Vec<String>,
+        effort: Option<String>,
         submitted_by: String,
         reply: oneshot::Sender<Result<SessionPromptAcceptedResult, ContractErrorCategory>>,
+    },
+    Steer {
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        reply: oneshot::Sender<Result<SessionSteeredResult, ContractErrorCategory>>,
+    },
+    Revert {
+        before_turn_index: u32,
+        reply: oneshot::Sender<Result<SessionRevertedResult, ContractErrorCategory>>,
+    },
+    Review {
+        target: ReviewTargetWire,
+        reply: oneshot::Sender<Result<SessionReviewStartedResult, ContractErrorCategory>>,
+    },
+    InspectForFork {
+        reply: oneshot::Sender<Result<(String, HarnessCapabilities), ContractErrorCategory>>,
     },
     ApprovalDecide {
         approval_id: String,
@@ -458,6 +491,7 @@ impl SessionActorHandle {
         &self,
         text: String,
         attachment_blob_ids: Vec<String>,
+        effort: Option<String>,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -465,9 +499,82 @@ impl SessionActorHandle {
             .send(ActorCommand::Prompt {
                 text,
                 attachment_blob_ids,
+                effort,
                 submitted_by,
                 reply: reply_tx,
             })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn steer(
+        &self,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+    ) -> Result<SessionSteeredResult, ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::Steer {
+                text,
+                attachment_blob_ids,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn revert(
+        &self,
+        before_turn_index: u32,
+    ) -> Result<SessionRevertedResult, ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::Revert {
+                before_turn_index,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn review(
+        &self,
+        target: ReviewTargetWire,
+    ) -> Result<SessionReviewStartedResult, ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::Review {
+                target,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn inspect_for_fork(&self) -> Result<(String, HarnessCapabilities), ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::InspectForFork { reply: reply_tx })
             .await
             .map_err(|_| ActorCallError::ActorClosed)?;
         match reply_rx.await {
@@ -646,6 +753,20 @@ impl ReplayRing {
                 + d.title.len()
                 + 32
         });
+        let diff_bytes = frame.delta.file_diff.as_ref().map_or(0, |fd| {
+            fd.item_id.len()
+                + fd.files
+                    .iter()
+                    .map(|f| {
+                        f.path.len()
+                            + f.move_path.as_ref().map_or(0, String::len)
+                            + f.preview.len()
+                            + f.diff_blob_id.as_ref().map_or(0, String::len)
+                            + 64
+                    })
+                    .sum::<usize>()
+        });
+        let usage_bytes = usize::from(frame.delta.turn_usage.is_some()) * 128;
         frame.delta.item_key.len()
             + frame.delta.text_delta.as_ref().map_or(0, String::len)
             + frame
@@ -655,7 +776,14 @@ impl ReplayRing {
                 .map_or(0, String::len)
             + card_bytes
             + del_bytes
+            + diff_bytes
+            + usage_bytes
             + 64
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.total_bytes = 0;
     }
 
     fn push(&mut self, frame: CursorStreamFrame<TimelineDelta>) {
@@ -695,6 +823,7 @@ struct QueuedPrompt {
     run_id: String,
     text: String,
     attachment_blob_ids: Vec<String>,
+    effort: Option<String>,
     _submitted_by: String,
 }
 
@@ -725,13 +854,17 @@ struct ActorContext {
     workspace_path: String,
     harness_id: String,
     native_session_id: Option<String>,
+    capabilities: HarnessCapabilities,
     sequencer: SessionEventSequencer,
+    allocator: Arc<TimelineGenerationAllocator>,
     replay_ring: ReplayRing,
     next_sub_id: u64,
     subscribers: HashMap<u64, mpsc::Sender<SessionStreamEvent>>,
     harness: Option<Arc<dyn HarnessSessionHandle>>,
     harness_events: Option<mpsc::Receiver<HarnessStreamEvent>>,
     active_run_id: Option<String>,
+    current_turn_native_id: Option<String>,
+    turn_anchors: BTreeMap<u32, String>,
     max_queued_inputs: usize,
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_approvals: BTreeMap<String, PendingApproval>,
@@ -752,8 +885,8 @@ struct ActorContext {
     idle_tx: mpsc::Sender<(String, u64)>,
     control_store: Arc<dyn ControlStore>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
-    harness_port: Arc<dyn HarnessPort>,
     blob_lease: Arc<dyn BlobLeasePort>,
+    harness_port: Arc<dyn HarnessPort>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
     watch_tx: Arc<watch::Sender<u64>>,
     attention: Arc<AttentionTracker>,
@@ -1065,6 +1198,8 @@ impl ActorContext {
                     subagent_session_id: None,
                     delegation: None,
                     approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
                 },
                 DeltaMergeMode::Replace,
@@ -1076,12 +1211,32 @@ impl ActorContext {
         &mut self,
         text: String,
         attachment_blob_ids: Vec<String>,
+        effort: Option<String>,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         self.touch_activity();
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        if let Some(ref raw_effort) = effort {
+            let trimmed = raw_effort.trim();
+            if trimmed.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            if !self.capabilities.supports_effort {
+                return Err(ContractErrorCategory::CapabilityUnsupported);
+            }
+            if !self.capabilities.supported_efforts.is_empty()
+                && !self
+                    .capabilities
+                    .supported_efforts
+                    .iter()
+                    .any(|allowed| allowed == trimmed)
+            {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+        }
+        let norm_effort = effort.map(|s| s.trim().to_owned());
         if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
             return Err(err);
         }
@@ -1100,6 +1255,7 @@ impl ActorContext {
                 run_id: run_id.clone(),
                 text,
                 attachment_blob_ids,
+                effort: norm_effort,
                 _submitted_by: submitted_by,
             });
             self.sync_live_state_and_bump_watch();
@@ -1112,9 +1268,15 @@ impl ActorContext {
         self.touch_activity();
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
-        self.dispatch_prompt_now(&run_id, text, attachment_blob_ids, Some(&submitted_by))
-            .await
-            .map_err(DispatchPromptError::into_category)?;
+        self.dispatch_prompt_now(
+            &run_id,
+            text,
+            attachment_blob_ids,
+            norm_effort,
+            Some(&submitted_by),
+        )
+        .await
+        .map_err(DispatchPromptError::into_category)?;
         self.warmup_phase = ActorWarmupPhase::PromptActive;
 
         Ok(SessionPromptAcceptedResult {
@@ -1128,6 +1290,7 @@ impl ActorContext {
         run_id: &str,
         text: String,
         attachment_blob_ids: Vec<String>,
+        effort: Option<String>,
         claim_owner: Option<&str>,
     ) -> Result<(), DispatchPromptError> {
         if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
@@ -1163,6 +1326,8 @@ impl ActorContext {
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Replace,
@@ -1170,7 +1335,10 @@ impl ActorContext {
 
         self.active_run_id = Some(run_id.to_owned());
         self.sync_live_state_and_bump_watch();
-        if let Err(err) = handle.prompt(&text, &attachment_blob_ids).await {
+        if let Err(err) = handle
+            .prompt_with_effort(&text, &attachment_blob_ids, effort.as_deref())
+            .await
+        {
             self.active_run_id = None;
             self.sync_live_state_and_bump_watch();
             return Err(DispatchPromptError::AfterUserPrompt(err));
@@ -1179,6 +1347,229 @@ impl ActorContext {
         Ok(())
     }
 
+    async fn handle_steer(
+        &mut self,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        self.touch_activity();
+        if text.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if !self.capabilities.supports_steer {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        let Some(run_id) = self.active_run_id.clone() else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        let Some(expected_native_turn_id) = self.current_turn_native_id.clone() else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        let Some(handle) = self.harness.as_ref().map(Arc::clone) else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+
+        // 活跃期并发直发插话请求（绕开阻塞排队的提示词队列）；业务拒绝绝不终止既有流。
+        let accepted_turn_id = handle
+            .steer(&text, &attachment_blob_ids, &expected_native_turn_id)
+            .await?;
+
+        self.prompt_seq = self.prompt_seq.wrapping_add(1);
+        let user_item_key = format!("steer_{}", self.prompt_seq);
+        let turn_index = self.turn_index;
+        self.emit_delta(
+            Some(&user_item_key),
+            TimelineDelta {
+                item_key: user_item_key.clone(),
+                kind: TimelineItemKind::UserPrompt,
+                turn_index,
+                is_complete: true,
+                text_delta: Some(text),
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+            },
+            DeltaMergeMode::Replace,
+        );
+        self.sync_live_state_and_bump_watch();
+        Ok(SessionSteeredResult {
+            session_id: self.session_id.clone(),
+            run_id,
+            turn_id: accepted_turn_id,
+        })
+    }
+
+    async fn handle_revert(
+        &mut self,
+        before_turn_index: u32,
+    ) -> Result<SessionRevertedResult, ContractErrorCategory> {
+        self.touch_activity();
+        if self.active_run_id.is_some()
+            || !self.queued_prompts.is_empty()
+            || !self.pending_approvals.is_empty()
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if !self.capabilities.supports_revert {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        let Some(before_native_turn_id) = self.turn_anchors.get(&before_turn_index).cloned() else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        let Some(native_id) = self.native_session_id.clone() else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+
+        if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
+            handle.revert_thread(&before_native_turn_id).await?;
+        } else {
+            let spec = HarnessLaunchSpec {
+                harness_id: self.harness_id.clone(),
+                workspace_path: self.workspace_path.clone(),
+                root_session_id: Some(self.session_id.clone()),
+            };
+            self.harness_port
+                .revert_thread(spec, native_id, before_native_turn_id)
+                .await?;
+        }
+
+        // 先排空前序异步落盘并上抛真实写错，防写失败后伪造新代际；随后在单事务内裁剪并清理脏标记。
+        let sink_flush = Arc::clone(&self.snapshot_sink);
+        let sid_flush = self.session_id.clone();
+        let flush_res = tokio::time::timeout(
+            STORE_BRIDGE_TIMEOUT,
+            tokio::task::spawn_blocking(move || sink_flush.flush_pending_keep_dirty(&sid_flush)),
+        )
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if flush_res.is_err() {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+
+        let new_gen = self
+            .allocator
+            .allocate()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let sink_revert = Arc::clone(&self.snapshot_sink);
+        let sid_revert = self.session_id.clone();
+        let report = tokio::time::timeout(
+            STORE_BRIDGE_TIMEOUT,
+            tokio::task::spawn_blocking(move || {
+                sink_revert.revert_session_turns(&sid_revert, new_gen, before_turn_index)
+            }),
+        )
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+
+        self.is_dirty = false;
+        self.turn_index = before_turn_index;
+        self.reserved_turns_after_active = 0;
+        self.current_turn_native_id = None;
+        self.turn_anchors = report.preserved_anchors.into_iter().collect();
+        self.sequencer
+            .reset_to_generation(new_gen, report.last_event_seq);
+        self.replay_ring.clear();
+        self.broadcast_event(&SessionStreamEvent::Reset(new_gen));
+        self.sync_live_state_and_bump_watch();
+
+        Ok(SessionRevertedResult {
+            session_id: self.session_id.clone(),
+            generation: new_gen,
+            reverted_to_turn_index: before_turn_index,
+            filesystem_unchanged: true,
+        })
+    }
+
+    async fn handle_review(
+        &mut self,
+        target: ReviewTargetWire,
+    ) -> Result<SessionReviewStartedResult, ContractErrorCategory> {
+        self.touch_activity();
+        if !self.capabilities.supports_review {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        if self.active_run_id.is_some()
+            || !self.queued_prompts.is_empty()
+            || !self.pending_approvals.is_empty()
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        match &target {
+            ReviewTargetWire::BaseBranch { branch } if branch.trim().is_empty() => {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            ReviewTargetWire::Commit { sha, .. } if sha.trim().is_empty() => {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            ReviewTargetWire::Custom { instructions } if instructions.trim().is_empty() => {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            _ => {}
+        }
+        if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
+            return Err(err);
+        }
+        self.warmup_phase = ActorWarmupPhase::PromptActive;
+        let handle = self.ensure_harness_ready().await?;
+        if !self.is_dirty {
+            self.snapshot_sink.mark_session_active(&self.session_id);
+            self.is_dirty = true;
+        }
+        self.next_run_seq = self.next_run_seq.wrapping_add(1);
+        let run_id = format!("rev_{}_{}", self.session_id, self.next_run_seq);
+        self.active_run_id = Some(run_id.clone());
+        self.sync_live_state_and_bump_watch();
+        let review_summary = match &target {
+            ReviewTargetWire::UncommittedChanges => "[代码审查] 未提交工作区改动".to_owned(),
+            ReviewTargetWire::BaseBranch { branch } => {
+                format!("[代码审查] 基准分支：{branch}")
+            }
+            ReviewTargetWire::Commit { sha, .. } => {
+                let short_sha: String = sha.chars().take(12).collect();
+                format!("[代码审查] 提交：{short_sha}")
+            }
+            ReviewTargetWire::Custom { .. } => "[代码审查] 自定义审查指令".to_owned(),
+        };
+        if let Err(err) = handle.start_review(target).await {
+            self.active_run_id = None;
+            self.sync_live_state_and_bump_watch();
+            return Err(err);
+        }
+        self.prompt_seq = self.prompt_seq.wrapping_add(1);
+        let user_item_key = format!("review_{}", self.prompt_seq);
+        let turn_index = self.turn_index;
+        self.emit_delta(
+            Some(&user_item_key),
+            TimelineDelta {
+                item_key: user_item_key.clone(),
+                kind: TimelineItemKind::UserPrompt,
+                turn_index,
+                is_complete: true,
+                text_delta: Some(review_summary),
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+            },
+            DeltaMergeMode::Replace,
+        );
+        self.attention.clear_session_failed(&self.session_id);
+        Ok(SessionReviewStartedResult {
+            session_id: self.session_id.clone(),
+            run_id,
+            generation: self.sequencer.generation(),
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
     async fn handle_approval_decide(
         &mut self,
         approval_id: String,
@@ -1276,6 +1667,8 @@ impl ActorContext {
                 subagent_session_id: pending.subagent_session_id,
                 delegation: None,
                 approval_card: Some(card),
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Replace,
@@ -1316,6 +1709,8 @@ impl ActorContext {
                 subagent_session_id: pending.subagent_session_id,
                 delegation: None,
                 approval_card: Some(card),
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Replace,
@@ -1430,8 +1825,22 @@ impl ActorContext {
         handle.cancel().await
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn handle_harness_event(&mut self, event: HarnessStreamEvent) {
         match event {
+            HarnessStreamEvent::TurnStarted { native_turn_id } => {
+                if !native_turn_id.trim().is_empty() {
+                    self.current_turn_native_id = Some(native_turn_id.clone());
+                    self.turn_anchors
+                        .insert(self.turn_index, native_turn_id.clone());
+                    self.snapshot_sink.record_turn_anchor(
+                        &self.session_id,
+                        self.sequencer.generation(),
+                        self.turn_index,
+                        &native_turn_id,
+                    );
+                }
+            }
             HarnessStreamEvent::Delta {
                 item_key,
                 subagent_session_id,
@@ -1447,6 +1856,36 @@ impl ActorContext {
                     is_complete,
                     merge_mode,
                     text_delta,
+                );
+            }
+            HarnessStreamEvent::FileDiff {
+                item_key,
+                item_id,
+                files,
+                is_complete,
+            } => {
+                self.handle_harness_file_diff(item_key, item_id, files, is_complete)
+                    .await;
+            }
+            HarnessStreamEvent::TurnUsage { usage } => {
+                let turn_index = self.turn_index;
+                let scoped_key = format!("t{turn_index}:usage");
+                self.emit_delta(
+                    Some(&scoped_key),
+                    TimelineDelta {
+                        item_key: scoped_key.clone(),
+                        kind: TimelineItemKind::TurnUsage,
+                        turn_index,
+                        is_complete: true,
+                        text_delta: None,
+                        subagent_session_id: None,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: Some(usage),
+                        prompt_status: None,
+                    },
+                    DeltaMergeMode::Replace,
                 );
             }
             HarnessStreamEvent::SubagentDelegated {
@@ -1487,6 +1926,7 @@ impl ActorContext {
                 self.handle_harness_turn_finished(&stop_reason).await;
             }
             HarnessStreamEvent::Failed { category, message } => {
+                self.current_turn_native_id = None;
                 self.fail_close_pending_approvals_for_failure();
                 self.attention.transition_session_failed(&self.session_id);
                 self.emit_failed_delta(category, message);
@@ -1500,8 +1940,85 @@ impl ActorContext {
         self.touch_activity();
     }
 
+    async fn handle_harness_file_diff(
+        &mut self,
+        item_key: String,
+        item_id: String,
+        files: Vec<HarnessFileDiffItem>,
+        is_complete: bool,
+    ) {
+        let turn_index = self.turn_index;
+        let scoped_key = format!("t{turn_index}:{item_key}");
+        let mut remaining_frame_budget = MAX_FRAME_DIFF_PREVIEW_BYTES;
+        let mut total_raw_bytes = 0_u64;
+        let mut out_entries = Vec::with_capacity(files.len());
+
+        for item in files {
+            let raw_bytes = item.diff.as_bytes();
+            let raw_len = u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX);
+            total_raw_bytes = total_raw_bytes.saturating_add(raw_len);
+            let allowed = MAX_SINGLE_DIFF_PREVIEW_BYTES.min(remaining_frame_budget);
+            let (preview, truncated, diff_blob_id) = if raw_bytes.len() > allowed {
+                let preview = truncate_diff_utf8_prefix(&item.diff, allowed).to_owned();
+                let digest_hex = format!("{:x}", Sha256::digest(raw_bytes));
+                let df_id = format!("df-{}", &digest_hex[..32]);
+                let blob_lease = Arc::clone(&self.blob_lease);
+                let sid = self.session_id.clone();
+                let df_clone = df_id.clone();
+                let diff_bytes = raw_bytes.to_vec();
+                let persisted = tokio::task::spawn_blocking(move || {
+                    blob_lease.put_session_readonly_blob(
+                        &df_clone,
+                        &sid,
+                        "text/plain; charset=utf-8",
+                        &diff_bytes,
+                    )
+                })
+                .await
+                .is_ok_and(|res| res.is_ok());
+                (preview, true, persisted.then_some(df_id))
+            } else {
+                (item.diff, false, None)
+            };
+            remaining_frame_budget = remaining_frame_budget.saturating_sub(preview.len());
+            out_entries.push(FileDiffEntry {
+                path: item.path,
+                kind: item.kind,
+                move_path: item.move_path,
+                byte_len: raw_len,
+                preview,
+                truncated,
+                diff_blob_id,
+            });
+        }
+
+        let payload = FileDiffPayload {
+            item_id,
+            files: out_entries,
+            total_raw_bytes,
+        };
+        self.emit_delta(
+            Some(&scoped_key),
+            TimelineDelta {
+                item_key: scoped_key.clone(),
+                kind: TimelineItemKind::FileDiff,
+                turn_index,
+                is_complete,
+                text_delta: None,
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: Some(payload),
+                turn_usage: None,
+                prompt_status: None,
+            },
+            DeltaMergeMode::Replace,
+        );
+    }
+
     async fn handle_harness_turn_finished(&mut self, stop_reason: &str) {
         self.fail_close_pending_approvals();
+        self.current_turn_native_id = None;
         let turn_index = self.turn_index;
         let end_key = format!("t{turn_index}:turn_end");
         self.emit_delta(
@@ -1519,6 +2036,8 @@ impl ActorContext {
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Append,
@@ -1529,7 +2048,13 @@ impl ActorContext {
             // 排队提示词在入队时已完成原子认领，出队派发传入 claim_owner = None 跳过二次认领。
             let fallback = next.clone();
             if let Err(err) = self
-                .dispatch_prompt_now(&next.run_id, next.text, next.attachment_blob_ids, None)
+                .dispatch_prompt_now(
+                    &next.run_id,
+                    next.text,
+                    next.attachment_blob_ids,
+                    next.effort,
+                    None,
+                )
                 .await
             {
                 match err {
@@ -1582,6 +2107,8 @@ impl ActorContext {
                 subagent_session_id: norm_sub,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             merge_mode,
@@ -1642,6 +2169,8 @@ impl ActorContext {
                     status,
                 }),
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Replace,
@@ -1670,6 +2199,8 @@ impl ActorContext {
                 subagent_session_id: Some(subagent_session_id.to_owned()),
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Append,
@@ -1708,6 +2239,8 @@ impl ActorContext {
                 subagent_session_id: norm_sub.clone(),
                 delegation: None,
                 approval_card: Some(card),
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Replace,
@@ -1745,6 +2278,8 @@ impl ActorContext {
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                file_diff: None,
+                turn_usage: None,
                 prompt_status: None,
             },
             DeltaMergeMode::Replace,
@@ -1852,17 +2387,57 @@ fn to_wire_options(options: &[HarnessPermissionOption]) -> Vec<PermissionOptionW
         .collect()
 }
 
+#[allow(clippy::too_many_lines)]
 async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bool {
     match cmd {
         ActorCommand::Prompt {
             text,
             attachment_blob_ids,
+            effort,
             submitted_by,
             reply,
         } => {
             let res = ctx
-                .handle_prompt(text, attachment_blob_ids, submitted_by)
+                .handle_prompt(text, attachment_blob_ids, effort, submitted_by)
                 .await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::Steer {
+            text,
+            attachment_blob_ids,
+            reply,
+        } => {
+            let res = ctx.handle_steer(text, attachment_blob_ids).await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::Revert {
+            before_turn_index,
+            reply,
+        } => {
+            let res = ctx.handle_revert(before_turn_index).await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::Review { target, reply } => {
+            let res = ctx.handle_review(target).await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::InspectForFork { reply } => {
+            let res = if !ctx.capabilities.supports_fork {
+                Err(ContractErrorCategory::CapabilityUnsupported)
+            } else if ctx.active_run_id.is_some()
+                || !ctx.queued_prompts.is_empty()
+                || !ctx.pending_approvals.is_empty()
+            {
+                Err(ContractErrorCategory::InvalidRequest)
+            } else if let Some(native_id) = ctx.native_session_id.clone() {
+                Ok((native_id, ctx.capabilities.clone()))
+            } else {
+                Err(ContractErrorCategory::InvalidRequest)
+            };
             let _ = reply.send(res);
             true
         }
@@ -2099,8 +2674,9 @@ pub struct SessionHub {
     control_store: Arc<dyn ControlStore>,
     snapshot_recovery: Arc<dyn SnapshotRecoverySource>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
-    harness_port: Arc<dyn HarnessPort>,
+    snapshot_read: std::sync::RwLock<Arc<dyn SnapshotReadSource>>,
     blob_lease: Arc<dyn BlobLeasePort>,
+    harness_port: Arc<dyn HarnessPort>,
     next_session_seq: AtomicU64,
     next_actor_instance_id: AtomicU64,
     #[cfg(test)]
@@ -2145,8 +2721,9 @@ impl SessionHub {
             control_store,
             snapshot_recovery,
             snapshot_sink,
-            harness_port,
+            snapshot_read: std::sync::RwLock::new(Arc::new(NoopSnapshotReadSource)),
             blob_lease: Arc::new(NoopBlobLeasePort),
+            harness_port,
             next_session_seq: AtomicU64::new(1),
             next_actor_instance_id: AtomicU64::new(1),
             #[cfg(test)]
@@ -2178,6 +2755,13 @@ impl SessionHub {
         self
     }
 
+    /// 运行期装配或替换展示快照只读端口（供恢复制备锚点映射使用）。
+    pub fn set_snapshot_read(&self, snapshot_read: Arc<dyn SnapshotReadSource>) {
+        if let Ok(mut guard) = self.snapshot_read.write() {
+            *guard = snapshot_read;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn prewarm_actor_closed_retries(&self) -> u64 {
         self.prewarm_actor_closed_retries.load(Ordering::Relaxed)
@@ -2190,7 +2774,7 @@ impl SessionHub {
         self
     }
 
-    /// 注入临时上行 `Blob` 租约窄端口（由 `ControlPlaneApp` 在装配时注入，保证认领逻辑位于 `SessionActor` 内）。
+    /// 注入临时上行 `Blob` 租约与控制面只读受管 Diff Blob 存储窄端口。
     #[must_use]
     pub fn with_blob_lease(mut self, blob_lease: Arc<dyn BlobLeasePort>) -> Self {
         self.blob_lease = blob_lease;
@@ -2432,6 +3016,7 @@ impl SessionHub {
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))?;
 
+        let capabilities = self.harness_port.capabilities(&harness_id).await;
         let handle = self.ensure_actor_for_record(stored, canonical_ws).await?;
         let sub = handle
             .subscribe(None)
@@ -2441,6 +3026,7 @@ impl SessionHub {
         Ok(SessionCreatedResult {
             session_id,
             generation: sub.generation,
+            capabilities,
         })
     }
 
@@ -2608,11 +3194,29 @@ impl SessionHub {
         attachment_blob_ids: Vec<String>,
         submitted_by: String,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
+        self.prompt_session_with_effort(session_id, text, attachment_blob_ids, None, submitted_by)
+            .await
+    }
+
+    /// 带可选推理强度 `effort` 向指定主会话派发提示词及已认领附件列表。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在、参数或 `effort` 非法或下行驱动失败时返回 [`ContractErrorCategory`]。
+    pub async fn prompt_session_with_effort(
+        &self,
+        session_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        effort: Option<String>,
+        submitted_by: String,
+    ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
             .prompt(
                 text.clone(),
                 attachment_blob_ids.clone(),
+                effort.clone(),
                 submitted_by.clone(),
             )
             .await
@@ -2622,7 +3226,179 @@ impl SessionHub {
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(session_id).await?;
                 recovered
-                    .prompt(text, attachment_blob_ids, submitted_by)
+                    .prompt(text, attachment_blob_ids, effort, submitted_by)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
+    }
+
+    /// 在目标会话活跃回合中执行实时插话纠偏（`session_steer`）。
+    ///
+    /// # Errors
+    ///
+    /// 会话无活跃可插话回合、引擎不支持或对端业务拒收（如 `activeTurnNotSteerable`）时返回对应错误。
+    pub async fn steer_session(
+        &self,
+        session_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        let handle = self.get_or_recover_actor(session_id).await?;
+        match handle
+            .steer(text.clone(), attachment_blob_ids.clone())
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .steer(text, attachment_blob_ids)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
+    }
+
+    /// 从现有会话派生独立新逻辑与原生分支会话（`session_fork`）。
+    ///
+    /// # Errors
+    ///
+    /// 源会话忙碌、未绑定原生会话、不支持分支派生或存储失败时返回对应错误。
+    pub async fn fork_session(
+        &self,
+        source_session_id: &str,
+    ) -> Result<SessionForkedResult, ContractErrorCategory> {
+        if source_session_id.trim().is_empty() || self.is_deleting_session(source_session_id)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let handle = self.get_or_recover_actor(source_session_id).await?;
+        let (source_native_id, _caps) = handle
+            .inspect_for_fork()
+            .await
+            .map_err(ActorCallError::into_contract_error)?;
+
+        let store = Arc::clone(&self.control_store);
+        let src_id_for_store = source_session_id.to_owned();
+        let loaded = tokio::time::timeout(
+            STORE_BRIDGE_TIMEOUT,
+            tokio::task::spawn_blocking(
+                move || -> Result<Option<(SessionRecord, String)>, ControlStoreError> {
+                    let Some(sess) = store.get_session(&src_id_for_store)? else {
+                        return Ok(None);
+                    };
+                    let Some(ws) = store.get_workspace(&sess.workspace_id)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some((sess, ws.canonical_path)))
+                },
+            ),
+        )
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let Some((src_record, workspace_path)) = loaded else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        if let Some(err) = self.harness_port.circuit_open_error(&src_record.harness_id) {
+            return Err(err);
+        }
+
+        let new_native_id = self
+            .harness_port
+            .fork_thread(
+                HarnessLaunchSpec {
+                    harness_id: src_record.harness_id.clone(),
+                    workspace_path: workspace_path.clone(),
+                    root_session_id: Some(source_session_id.to_owned()),
+                },
+                source_native_id,
+            )
+            .await?;
+
+        let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
+        let now_ms = current_unix_ms();
+        let forked_session_id = format!("sess_{}_{seq}", self.allocator.host_boot_id);
+        let new_title = src_record.title.map(|t| format!("{t} (Fork)"));
+        let new_record = SessionRecord {
+            session_id: forked_session_id.clone(),
+            workspace_id: src_record.workspace_id,
+            harness_id: src_record.harness_id,
+            native_session_id: Some(new_native_id),
+            title: new_title,
+            archived: false,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+        let store_create = Arc::clone(&self.control_store);
+        let stored = tokio::time::timeout(
+            STORE_BRIDGE_TIMEOUT,
+            tokio::task::spawn_blocking(move || store_create.create_session(new_record)),
+        )
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let new_handle = self.ensure_actor_for_record(stored, workspace_path).await?;
+        let sub = new_handle
+            .subscribe(None)
+            .await
+            .map_err(ActorCallError::into_contract_error)?;
+        self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+
+        Ok(SessionForkedResult {
+            source_session_id: source_session_id.to_owned(),
+            forked_session_id,
+            generation: sub.generation,
+        })
+    }
+
+    /// 串行执行历史回退（`session_revert`：先原生后本地，绝不触碰磁盘文件）。
+    ///
+    /// # Errors
+    ///
+    /// 会话忙碌、目标轮次无效、不支持或回退失败时返回对应错误。
+    pub async fn revert_session(
+        &self,
+        session_id: &str,
+        before_turn_index: u32,
+    ) -> Result<SessionRevertedResult, ContractErrorCategory> {
+        let handle = self.get_or_recover_actor(session_id).await?;
+        match handle.revert(before_turn_index).await {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .revert(before_turn_index)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
+    }
+
+    /// 串行启动原生内联代码审查回合（`session_review`）。
+    ///
+    /// # Errors
+    ///
+    /// 会话忙碌、参数非法、引擎不支持或驱动失败时返回对应错误。
+    pub async fn review_session(
+        &self,
+        session_id: &str,
+        target: ReviewTargetWire,
+    ) -> Result<SessionReviewStartedResult, ContractErrorCategory> {
+        let handle = self.get_or_recover_actor(session_id).await?;
+        match handle.review(target.clone()).await {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .review(target)
                     .await
                     .map_err(ActorCallError::into_contract_error)
             }
@@ -2818,6 +3594,7 @@ impl SessionHub {
         Ok((recovered.sequencer, initial_gen, resumed_next_turn))
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn ensure_actor_for_record(
         &self,
         record: SessionRecord,
@@ -2845,6 +3622,24 @@ impl SessionHub {
 
         let (sequencer, initial_gen, resumed_next_turn) =
             self.load_recovery_for_record(&record.session_id).await?;
+        let capabilities = self.harness_port.capabilities(&record.harness_id).await;
+        let snapshot_read: Arc<dyn SnapshotReadSource> = self.snapshot_read.read().map_or_else(
+            |_| Arc::new(NoopSnapshotReadSource) as Arc<dyn SnapshotReadSource>,
+            |g| Arc::clone(&*g),
+        );
+        let sid_anchors = record.session_id.clone();
+        let loaded_anchors = tokio::time::timeout(
+            STORE_BRIDGE_TIMEOUT,
+            tokio::task::spawn_blocking(move || {
+                snapshot_read.list_turn_anchors(&sid_anchors, initial_gen)
+            }),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        let turn_anchors: BTreeMap<u32, String> = loaded_anchors.into_iter().collect();
 
         if self.is_deleting_session(&record.session_id)? {
             return Err(ContractErrorCategory::InvalidRequest);
@@ -2859,13 +3654,17 @@ impl SessionHub {
             workspace_path,
             harness_id: record.harness_id,
             native_session_id: record.native_session_id,
+            capabilities,
             sequencer,
+            allocator: Arc::clone(&self.allocator),
             replay_ring: ReplayRing::new(self.replay_ring_capacity, self.replay_ring_max_bytes),
             next_sub_id: 0,
             subscribers: HashMap::new(),
             harness: None,
             harness_events: None,
             active_run_id: None,
+            current_turn_native_id: None,
+            turn_anchors,
             max_queued_inputs: self.policy.max_queued_inputs_per_session,
             queued_prompts: VecDeque::new(),
             pending_approvals: BTreeMap::new(),
@@ -2891,8 +3690,8 @@ impl SessionHub {
             idle_tx: self.idle_tx.clone(),
             control_store: Arc::clone(&self.control_store),
             snapshot_sink: Arc::clone(&self.snapshot_sink),
-            harness_port: Arc::clone(&self.harness_port),
             blob_lease: Arc::clone(&self.blob_lease),
+            harness_port: Arc::clone(&self.harness_port),
             live_summaries: Arc::clone(&self.live_summaries),
             watch_tx: Arc::clone(&self.watch_tx),
             attention: Arc::clone(&self.attention),
@@ -2942,4 +3741,15 @@ const fn fnv1a_64(bytes: &[u8]) -> u64 {
         idx += 1;
     }
     hash
+}
+
+fn truncate_diff_utf8_prefix(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    &raw[..end]
 }
