@@ -105,3 +105,12 @@
 
 - **WHEN** 在非交互管道终端调用 `auri remote enable`（含喂入确认词的管道测试），随后在真实交互式终端执行 `auri remote enable` 并精确确认、运行 `auri remote status --json` 与 `auri remote pairing-code --json`，在线提交待审后通过 `auri device pending --json` 与交互式 `auri device approve --request-id <ID>` 批准（同时校验混传 `--request-id` 与 `--device-id` 参数、缺参、离线调用 `--request-id` 拒绝以及既有 `--device-id --role --pubkey` 手动审批模式正常），再执行 `auri remote disable` 与 `auri stop`（含存在活跃远程 WSS 会话与共存本机连接时的停机测试）时
 - **THEN** 非交互 `auri remote enable` MUST 立即失败退出且不监听任何外部端口，CLI 参数面 MUST 物理不包含 `--yes`/`--force`；`auri device approve` 混传两组参数、任一组参数不完整或离线使用 `--request-id` MUST 返回参数/状态错误并退出，同时既有 `--device-id` 手动审批在线与离线模式保持兼容；交互确认后网关 MUST 立即绑定端口开启服务且 `status`/`pairing-code` 输出准确指纹与配对信息；在线审批后配对设备可立即连入；`auri remote disable` 与宿主五步停机均 MUST 向所有活跃连接发送 `Goodbye(HostShutdown)` 并完整排空释放端口，且所有日志与诊断输出零泄漏密钥、JWS 与配对令牌
+
+### Requirement: 无头宿主空闲期周期性快照存储微步自愈与下行安全隔离
+
+无头守护宿主 MUST 在受生命周期取消令牌管理的后台维护调度中，按可配置冷却周期检查当前活跃会话状态；仅当控制面活跃会话计数归零时，宿主 SHALL 在不阻塞异步事件循环的前提下触发展示快照库的有界微步空闲维护（增量页回收与 WAL 截断），并在收到宿主停机信号时立即确定性取消退出而不遗留后台任务；同时宿主共享的 `Blob` 下行安全读取端点（服务桌面协议与远程附件旁路）MUST 放行未压缩的内联提取光栅图像附件切片读取，并对仅用于内部压缩正文存储的文本外置前缀予以隔离拒绝读取。
+
+#### Scenario: 活跃期间跳过、空闲归零自动触发自愈、停机取消及下行端点前缀隔离
+
+- **WHEN** 装配真实存储与控制面的无头宿主先后处于“存在活跃会话”与“会话卸载归零后等待一个短维护周期”两种运行状态（随后执行确定性停机），同时通过共享 `Blob` 下行读取入口分别请求提取落盘的 `cm-*` 图像字节区间与内部压缩存储的 `tz-*` 文本外置标识时
+- **THEN** 存在活跃会话期间宿主 MUST 跳过存储自愈维护；当活跃会话归零经过维护周期后宿主 SHALL 自动完成有界空间自愈且停机时维护任务按时退出零残留；共享 `Blob` 读取入口对 `cm-*` 图像 MUST 返回正确魔数 MIME 与 `206 Range` 字节切片，对内部 `tz-*` 标识 MUST 隔离拒绝返回未找到
