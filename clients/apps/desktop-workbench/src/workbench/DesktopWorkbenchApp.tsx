@@ -23,6 +23,7 @@ import {
   createStreamWithRecovery,
   makeSessionKey,
   type AccessScope,
+  type HarnessRuntimeConfigItem,
   type ManagedStreamSubscription,
   type PermissionDecisionInput,
   type ProjectedTimelineItem,
@@ -80,6 +81,7 @@ type WorkbenchView = "chat" | "external" | "ops";
 const PRESET_HARNESS_OPTIONS: readonly SelectFieldOption[] = [
   { value: "codex", label: "Codex (内置预设)" },
   { value: "pi", label: "Pi (内置预设)" },
+  { value: "agy", label: "Antigravity (agy)" },
   { value: "__custom__", label: "自定义 Harness ID…" },
 ];
 
@@ -207,6 +209,55 @@ export function DesktopWorkbenchApp() {
   const localHostEntry = createMemo(() =>
     store.state.localNodeId ? (store.state.nodesById[store.state.localNodeId] ?? null) : null,
   );
+  const [harnessConfigs, setHarnessConfigs] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
+  const [resettingHarnessId, setResettingHarnessId] = createSignal<string | null>(null);
+  const openCircuitHarnesses = createMemo(() =>
+    canManage() && localHostTransport() !== null
+      ? harnessConfigs().filter((item) => item.circuitState === "open")
+      : [],
+  );
+
+  const refreshHarnessConfigs = async () => {
+    const t = localHostTransport();
+    if (!t || !canManage()) {
+      setHarnessConfigs([]);
+      return;
+    }
+    try {
+      const res = await t.sendCommand(nextRequestId(), "harness_config_list", {});
+      if (mounted) {
+        setHarnessConfigs(res.harnesses);
+      }
+    } catch {
+      // 鉴权尚未就绪或通道断开时不阻塞主工作台。
+    }
+  };
+
+  const handleResetHarnessCircuit = async (harnessId: string) => {
+    const t = localHostTransport();
+    if (!t || !canManage() || resettingHarnessId()) return;
+    setResettingHarnessId(harnessId);
+    try {
+      const updated = await t.sendCommand(nextRequestId(), "harness_circuit_reset", {
+        harnessId,
+      });
+      if (mounted) {
+        setHarnessConfigs((prev) =>
+          prev.some((h) => h.harnessId === updated.harnessId)
+            ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
+            : [...prev, updated],
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mounted) {
+        setResettingHarnessId(null);
+      }
+    }
+  };
 
   const selectedSummary = createMemo(
     () =>
@@ -483,9 +534,17 @@ export function DesktopWorkbenchApp() {
     }
     if (canManageHost(scope)) {
       try {
-        const snap = await activeLocalTransport.sendCommand(nextRequestId(), "host_status", {});
+        const [snap, harnessList] = await Promise.all([
+          activeLocalTransport.sendCommand(nextRequestId(), "host_status", {}),
+          activeLocalTransport
+            .sendCommand(nextRequestId(), "harness_config_list", {})
+            .catch(() => null),
+        ]);
         if (mounted) {
           store.setHostStatus(snap, welcome.nodeId);
+          if (harnessList) {
+            setHarnessConfigs(harnessList.harnesses);
+          }
         }
       } catch (err) {
         if (mounted) {
@@ -786,7 +845,7 @@ export function DesktopWorkbenchApp() {
   const handleApplyPreset = (preset: WorkspacePreset) => {
     setNewWorkspacePath(preset.workspacePath);
     setExternalWorkspacePath(preset.workspacePath);
-    if (preset.harnessId === "codex" || preset.harnessId === "pi") {
+    if (preset.harnessId === "codex" || preset.harnessId === "pi" || preset.harnessId === "agy") {
       setNewHarnessSelect(preset.harnessId);
     } else {
       setNewHarnessSelect("__custom__");
@@ -1212,6 +1271,33 @@ export function DesktopWorkbenchApp() {
         </div>
       </Show>
 
+      <Show when={openCircuitHarnesses().length > 0}>
+        <div
+          class="wb-error-banner wb-global-readonly"
+          data-testid="topbar-harness-circuit-banner"
+        >
+          <For each={openCircuitHarnesses()}>
+            {(item) => (
+              <div class="ops-inline-row">
+                <span class="ext-path-text">
+                  {item.harnessId} 风控熔断开启 ({item.circuitReason})：
+                  {item.circuitDetail ?? "已保护性阻断新启动，请排查后手动重置。"}
+                </span>
+                <button
+                  type="button"
+                  class="desktop-button desktop-button-primary tl-btn-compact"
+                  data-testid={`topbar-reset-circuit-${item.harnessId}`}
+                  disabled={resettingHarnessId() === item.harnessId}
+                  onClick={() => void handleResetHarnessCircuit(item.harnessId)}
+                >
+                  {resettingHarnessId() === item.harnessId ? "重置中…" : "手动重置熔断"}
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+
       <Show when={store.state.statusBanner}>
         {(banner) => (
           <div class="wb-error-banner wb-global-readonly" data-testid="workbench-banner">
@@ -1247,12 +1333,23 @@ export function DesktopWorkbenchApp() {
           transport={localHostTransport()}
           hostStatus={localHostEntry()?.hostStatus ?? store.state.hostStatus}
           presets={presets()}
+          harnessConfigs={harnessConfigs()}
+          resettingHarnessId={resettingHarnessId()}
           nextRequestId={nextRequestId}
           queryCloseGuard={() => bridge.queryCloseGuard()}
           inspectTlsCert={(cert, key) => bridge.inspectTlsCert(cert, key)}
           onUpdatePresets={handleUpdatePresets}
           onApplyPreset={handleApplyPreset}
           onHostStatusUpdated={(snap) => store.setHostStatus(snap, store.state.localNodeId ?? undefined)}
+          onRefreshHarnessConfigs={refreshHarnessConfigs}
+          onHarnessConfigUpdated={(updated) =>
+            setHarnessConfigs((prev) =>
+              prev.some((h) => h.harnessId === updated.harnessId)
+                ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
+                : [...prev, updated],
+            )
+          }
+          onResetHarnessCircuit={handleResetHarnessCircuit}
           onReportBanner={(msg) => store.setStatusBanner(msg)}
         />
       </Show>

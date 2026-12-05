@@ -9,18 +9,21 @@ use std::ffi::OsString;
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    CommandPayload, CommandResponse, EmptyCommandParams, HostBackupCreateParams,
-    KeyProtectionLevel, RemotePeerRole,
+    CommandPayload, CommandResponse, EmptyCommandParams, HarnessCircuitStateWire,
+    HarnessDoctorEntry, HostBackupCreateParams, KeyProtectionLevel, RemotePeerRole,
 };
 use auriga_host::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
     backup::{self, RestoreIdentityMode},
     device_cli::{self, DeviceApproveRequest},
     execute_local_admin_rpc, execute_local_admin_rpc_detailed, format_cli_version,
+    harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter},
+    harness_guardrails::filter_detected_binary_path,
     keyvault_adapter::{
         build_keyvault_policy, is_keyring_available, map_key_protection_level,
         resolve_allow_linux_keyfile_fallback,
@@ -31,9 +34,11 @@ use auriga_host::{
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::load_node_key_if_exists;
+use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::{HostPaths, spawn_detached_daemon};
 use serde::Serialize;
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct CliOptions {
     data_dir: Option<PathBuf>,
@@ -52,6 +57,7 @@ struct CliOptions {
     foreground: bool,
     json: bool,
     allow_linux_keyfile_fallback: bool,
+    probe_acp: bool,
     harness_bins: Vec<String>,
 }
 
@@ -103,6 +109,7 @@ where
             "--foreground" => opts.foreground = true,
             "--json" => opts.json = true,
             "--allow-linux-keyfile-fallback" => opts.allow_linux_keyfile_fallback = true,
+            "--probe-acp" => opts.probe_acp = true,
             "--data-dir" | "--log-dir" | "--output" | "--input" | "--device-id" | "--role"
             | "--pubkey" | "--pubkey-b64" | "--request-id" | "--listen" | "--tls-cert"
             | "--tls-key" | "--ttl" | "--advertise-url" | "--harness" => {
@@ -534,12 +541,23 @@ struct DoctorReportJson {
     identity_fingerprint: Option<String>,
     trust_tampered_count: u32,
     harness_probes: BTreeMap<String, HarnessProbeJson>,
+    harnesses: Vec<HarnessDoctorEntry>,
 }
+
+type DoctorKeyStatus = (
+    bool,
+    bool,
+    KeyProtectionLevel,
+    bool,
+    Option<String>,
+    u32,
+    Option<Vec<HarnessDoctorEntry>>,
+);
 
 fn probe_doctor_key_status(
     paths: &HostPaths,
     cli_allow_linux_keyfile_fallback: bool,
-) -> (bool, bool, KeyProtectionLevel, bool, Option<String>, u32) {
+) -> DoctorKeyStatus {
     let online_doctor = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
         .ok()
         .and_then(|ep| {
@@ -564,6 +582,7 @@ fn probe_doctor_key_status(
             online.key_degraded,
             online.identity_fingerprint,
             online.trust_tampered_count,
+            Some(online.harnesses),
         );
     }
 
@@ -582,6 +601,7 @@ fn probe_doctor_key_status(
                 matches!(level, KeyProtectionLevel::DegradedKeyFile),
                 Some(key.metadata().fingerprint_sha256.clone()),
                 tampered,
+                None,
             )
         }
         _ => (
@@ -591,8 +611,64 @@ fn probe_doctor_key_status(
             false,
             None,
             0,
+            None,
         ),
     }
+}
+
+fn resolve_doctor_harnesses(
+    paths: &HostPaths,
+    env_snap: &LoginEnvSnapshot,
+    online_harnesses: Option<Vec<HarnessDoctorEntry>>,
+    probe_acp: bool,
+) -> Vec<HarnessDoctorEntry> {
+    if !probe_acp && let Some(online) = online_harnesses {
+        return online;
+    }
+
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return online_harnesses.unwrap_or_default();
+    };
+
+    let registry = ManagedProcessRegistry::new();
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&registry),
+        HarnessRegistryConfig::from_env(),
+        env_snap.clone(),
+        Duration::from_secs(5),
+    )
+    .with_data_dir(&paths.data_dir);
+
+    let out = match online_harnesses {
+        None => rt.block_on(adapter.inspect_harness_doctor_entries(probe_acp)),
+        Some(mut online) => {
+            if probe_acp {
+                for entry in &mut online {
+                    if entry.circuit_state == HarnessCircuitStateWire::Open {
+                        entry.acp_probe_ok = Some(false);
+                    } else if entry.enabled && entry.binary_found {
+                        match rt.block_on(
+                            adapter.probe_single_acp_handshake_for_doctor(&entry.harness_id),
+                        ) {
+                            Ok(ver) => {
+                                entry.acp_probe_ok = Some(true);
+                                entry.version_summary = ver;
+                            }
+                            Err(_) => {
+                                entry.acp_probe_ok = Some(false);
+                            }
+                        }
+                    }
+                }
+            }
+            online
+        }
+    };
+    drop(rt);
+    out
 }
 
 fn run_doctor(opts: &CliOptions) -> ExitCode {
@@ -612,26 +688,29 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         key_degraded,
         identity_fingerprint,
         trust_tampered_count,
+        online_harnesses,
     ) = probe_doctor_key_status(&paths, opts.allow_linux_keyfile_fallback);
 
     // 离线纯本地环境快照探测：仅检查 PATH 目录项和可执行文件存在性，绝不拉起外部进程且不输出环境变量值。
     let env_snap = LoginEnvSnapshot::from_filtered_map(env::vars().collect());
     let target_bins: Vec<&str> = if opts.harness_bins.is_empty() {
-        vec!["codex"]
+        vec!["codex", "pi", "agy"]
     } else {
         opts.harness_bins.iter().map(String::as_str).collect()
     };
     let probe = env_snap.probe_paths(&target_bins);
     let mut harness_probes = BTreeMap::new();
     for (bin, maybe_path) in probe.binaries {
+        let filtered = filter_detected_binary_path(maybe_path);
         harness_probes.insert(
             bin,
             HarnessProbeJson {
-                found: maybe_path.is_some(),
-                path: maybe_path.map(|p| p.to_string_lossy().into_owned()),
+                found: filtered.is_some(),
+                path: filtered.map(|p| p.to_string_lossy().into_owned()),
             },
         );
     }
+    let harnesses = resolve_doctor_harnesses(&paths, &env_snap, online_harnesses, opts.probe_acp);
 
     let report = DoctorReportJson {
         os: env::consts::OS,
@@ -648,6 +727,7 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
         identity_fingerprint,
         trust_tampered_count,
         harness_probes,
+        harnesses,
     };
 
     if opts.json {
@@ -668,6 +748,20 @@ fn run_doctor(opts: &CliOptions) -> ExitCode {
             report.local_endpoint,
             report.path_entries_count
         );
+        for item in &report.harnesses {
+            println!(
+                "harness={} enabled={} binaryFound={} acpProbeOk={} concurrency={}/{} circuit={:?} advisory={:?}",
+                item.harness_id,
+                item.enabled,
+                item.binary_found,
+                item.acp_probe_ok
+                    .map_or_else(|| "-".to_owned(), |v| v.to_string()),
+                item.active_processes,
+                item.max_concurrent_processes,
+                item.circuit_state,
+                item.deployment_advisory
+            );
+        }
     }
     ExitCode::SUCCESS
 }
@@ -1224,6 +1318,7 @@ fn help_text() -> String {
            --ttl <SEC>                     配合 remote pairing-code 指定短期配对窗口有效秒数\n  \
            --advertise-url <URL>           配合 remote pairing-code 指定对外通告的 HTTPS 地址\n  \
            --harness <BIN>                 配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
+           --probe-acp                     配合 doctor 执行有界单次 ACP initialize 握手探针（熔断开启态跳过）\n  \
            --foreground                    配合 daemon start 在前台阻塞运行\n  \
            --allow-linux-keyfile-fallback  Linux 无可用密钥环时显式允许降级为 0600 本地密钥文件\n  \
            --json                          以结构化 JSON 格式输出诊断、设备或状态\n  \
@@ -1302,8 +1397,9 @@ mod tests {
                 if opts.foreground && opts.data_dir == Some(PathBuf::from("D:/tmp/auri"))
         ));
         assert!(matches!(
-            parse_args(["doctor", "--json", "--harness", "codex"]),
-            CliAction::Doctor(opts) if opts.json && opts.harness_bins == vec!["codex"]
+            parse_args(["doctor", "--json", "--harness", "codex", "--probe-acp"]),
+            CliAction::Doctor(opts)
+                if opts.json && opts.probe_acp && opts.harness_bins == vec!["codex"]
         ));
         assert!(matches!(parse_args(["status"]), CliAction::Status(_)));
         assert!(matches!(parse_args(["stop"]), CliAction::Stop(_)));

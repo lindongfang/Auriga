@@ -19,7 +19,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::AcpDriverError;
+use crate::error::{AcpDriverError, classify_acp_risk_signal};
 use crate::protocol::{
     AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
     AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, ClientInfo,
@@ -36,6 +36,10 @@ use crate::spawner::spawn_managed_process_async;
 const STDIN_QUEUE_CAPACITY: usize = 256;
 /// `stdout` 每次系统读调用块大小（`16 KiB`）。
 const STDOUT_READ_CHUNK_BYTES: usize = 16 * 1024;
+/// 有界 `stderr` 尾缓冲最大保留字节数（`4 KiB`）。
+const MAX_STDERR_TAIL_BYTES: usize = 4096;
+/// `stdout` EOF 后等待 `stderr` 排空的有限最大窗口（`50 ms`）。
+const STDERR_DRAIN_WAIT_MAX: Duration = Duration::from_millis(50);
 
 /// 异步反向权限审批回调签名。
 pub type PermissionCallback = Arc<
@@ -378,18 +382,63 @@ struct Transport {
     session_established_observer: Option<SessionEstablishedObserver>,
     fatal_error: OnceLock<AcpDriverError>,
     stderr_seen: AtomicBool,
+    stderr_done: AtomicBool,
+    stderr_tail: Mutex<VecDeque<u8>>,
 }
 
 impl Transport {
+    fn push_stderr_chunk(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.stderr_seen.store(true, Ordering::Relaxed);
+        let Ok(mut tail) = self.stderr_tail.lock() else {
+            return;
+        };
+        if bytes.len() >= MAX_STDERR_TAIL_BYTES {
+            tail.clear();
+            tail.extend(&bytes[bytes.len() - MAX_STDERR_TAIL_BYTES..]);
+            return;
+        }
+        let overflow = (tail.len() + bytes.len()).saturating_sub(MAX_STDERR_TAIL_BYTES);
+        for _ in 0..overflow {
+            let _ = tail.pop_front();
+        }
+        tail.extend(bytes);
+    }
+
+    fn stderr_risk_summary(&self) -> Option<String> {
+        if !self.stderr_seen.load(Ordering::Relaxed) {
+            return None;
+        }
+        let text = self.stderr_tail.lock().ok().map(|tail| {
+            let bytes: Vec<u8> = tail.iter().copied().collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+        if let Some(raw) = text.as_deref()
+            && let Some(signal) = classify_acp_risk_signal(None, raw)
+        {
+            return Some(signal.safe_label().to_owned());
+        }
+        Some("Harness 在 stderr 上输出了诊断".to_owned())
+    }
+
+    fn wait_stderr_drained(&self) {
+        let deadline = std::time::Instant::now() + STDERR_DRAIN_WAIT_MAX;
+        while !self.stderr_done.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn error(&self) -> AcpDriverError {
         self.fatal_error
             .get()
             .cloned()
             .unwrap_or_else(|| AcpDriverError::TransportClosed {
-                stderr_summary: self
-                    .stderr_seen
-                    .load(Ordering::Relaxed)
-                    .then(|| "Harness 在 stderr 上输出了诊断".to_owned()),
+                stderr_summary: self.stderr_risk_summary(),
             })
     }
 
@@ -1075,11 +1124,12 @@ fn spawn_stderr_reader_thread(
             loop {
                 match stderr_file.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(_) => transport.stderr_seen.store(true, Ordering::Relaxed),
+                    Ok(n) => transport.push_stderr_chunk(&buf[..n]),
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
+            transport.stderr_done.store(true, Ordering::Release);
         })
         .map_err(|err| AcpDriverError::ProcessSpawnFailed {
             reason: format!("无法创建 stderr 读线程：{err}"),
@@ -1185,6 +1235,7 @@ fn spawn_stdout_reader_thread(
             }
             ctx.cancel.cancel();
             ctx.stdin_queue.close();
+            ctx.transport.wait_stderr_drained();
             ctx.transport.fail_pending();
         })
         .map_err(|err| AcpDriverError::ProcessSpawnFailed {
@@ -1206,7 +1257,8 @@ fn handle_incoming_line(ctx: &mut StdoutReaderContext, line: &[u8]) -> Result<()
                 map.remove(&num_id)
             };
             if let Some(sender) = sender {
-                let mapped = outcome.map_err(|error| map_rpc_error(error.code, sender.method));
+                let mapped = outcome
+                    .map_err(|error| map_rpc_error(error.code, sender.method, &error.message));
                 sender.response.complete(mapped, Some(ctx));
             }
         }
@@ -1391,16 +1443,16 @@ fn send_invalid_params(stdin_queue: &StdinWriterQueue, id: &JsonRpcId) {
     }
 }
 
-fn map_rpc_error(code: i64, method: &'static str) -> AcpDriverError {
+fn map_rpc_error(code: i64, method: &'static str, raw_message: &str) -> AcpDriverError {
     if code == JSONRPC_METHOD_NOT_FOUND {
         return AcpDriverError::CapabilityUnsupported {
             capability: method.to_owned(),
         };
     }
-    AcpDriverError::JsonRpcError {
-        code,
-        message: "对端拒绝请求".to_owned(),
-    }
+    let message = classify_acp_risk_signal(Some(code), raw_message)
+        .map_or("对端拒绝请求", |signal| signal.safe_label())
+        .to_owned();
+    AcpDriverError::JsonRpcError { code, message }
 }
 
 #[cfg(test)]

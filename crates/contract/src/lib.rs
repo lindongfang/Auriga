@@ -251,7 +251,64 @@ pub enum ContractErrorCategory {
     CapabilityUnsupported,
     /// 核心控制面存储或内部协调不可用。
     InternalUnavailable,
+    /// 官方 Harness 凭证未登录或返回 401 未认证。
+    HarnessAuthRequired,
+    /// 官方 Harness 触发 403 / 服务条款（ToS）或账号限制。
+    HarnessTosRestricted,
+    /// 官方 Harness 触发 429 / 配额或速率耗尽。
+    HarnessQuotaExhausted,
+    /// 目标 Harness 当前处于风控熔断开启态，需人工排查后显式重置。
+    HarnessCircuitOpen,
     /// 未知错误分类（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// Harness 风控熔断器状态（前向兼容兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessCircuitStateWire {
+    /// 熔断器闭合，允许正常派发受管会话与只读探测。
+    #[default]
+    Closed,
+    /// 熔断器开启，已阻断后续新建、恢复、外部探测与后台重试。
+    Open,
+    /// 未知状态（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 触发 Harness 风控熔断的归一化原因分类（前向兼容兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessCircuitReasonWire {
+    /// 无风控异常（熔断器闭合）。
+    #[default]
+    None,
+    /// 捕获 401 / 未认证 / 未登录语义错误。
+    AuthRequired,
+    /// 捕获 403 / Terms of Service / 账号受限语义错误。
+    TosRestricted,
+    /// 捕获 429 / 配额耗尽或速率上限语义错误。
+    QuotaExhausted,
+    /// 未知原因（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 本地单租户 vs 远程/无头节点下的 Harness 部署合规建议（前向兼容兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessDeploymentAdvisoryWire {
+    /// 本地单租户工作站环境，符合官方 BYO-CLI 个人使用边界。
+    #[default]
+    LocalSingleTenant,
+    /// 检测到开启远程网关或无头远程环境，建议个人订阅 BYO-CLI 仅限本地使用，远程自动化改用商业 API Key (BYOK)。
+    RemoteHeadlessByokRecommended,
+    /// 未知部署建议（前向兼容兜底）。
     #[serde(other)]
     Unknown,
 }
@@ -1094,6 +1151,31 @@ pub struct PairingRequestDecideParams {
     pub approve: bool,
 }
 
+/// `harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessConfigUpdateParams {
+    /// 目标 Harness 标识（如 `codex`、`pi`、`agy`）。
+    pub harness_id: String,
+    /// 是否允许在该节点启用该 Harness。
+    pub enabled: bool,
+    /// 可选自定义原生可执行文件路径（空字符串将被宿主归一化为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_program: Option<String>,
+    /// 该 Harness 在当前节点允许的最大并发受管 ACP 子进程数（`agy` 受 `1..=3` 硬钳制）。
+    pub max_concurrent_processes: u32,
+}
+
+/// `harness_circuit_reset` 手动重置指定 Harness 风控熔断器参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessCircuitResetParams {
+    /// 待重置的 Harness 标识。
+    pub harness_id: String,
+}
+
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1151,6 +1233,12 @@ pub enum CommandPayload {
     PairingRequestsList(EmptyCommandParams),
     /// 本机管理端核对指纹后批准或拒绝指定在线待审配对请求（仅本机管理/所有者授权可用）。
     PairingRequestDecide(PairingRequestDecideParams),
+    /// 查询本机节点内置 Harness 配置与风控熔断状态（仅本机管理/所有者授权可用）。
+    HarnessConfigList(EmptyCommandParams),
+    /// 更新本机节点指定 Harness 配置与并发上限（仅本机管理/所有者授权可用）。
+    HarnessConfigUpdate(HarnessConfigUpdateParams),
+    /// 手动重置本机节点指定 Harness 风控熔断器（仅本机管理/所有者授权可用）。
+    HarnessCircuitReset(HarnessCircuitResetParams),
 }
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1194,6 +1282,95 @@ pub struct EmptyCommandAck {
     pub accepted: bool,
 }
 
+/// 单个内置 Harness 的脱敏健康诊断明细。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessDoctorEntry {
+    /// Harness 标识（如 `codex`、`pi`、`agy`）。
+    pub harness_id: String,
+    /// 是否已在本地节点配置中启用。
+    pub enabled: bool,
+    /// 是否探测到可用的原生可执行程序。
+    pub binary_found: bool,
+    /// 探测到的可执行路径（不含任意环境变量值或密钥）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
+    /// 可选 ACP 握手探针结果（未执行探针时为 `None`，熔断开启跳过时为 `Some(false)`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_probe_ok: Option<bool>,
+    /// 可选脱敏版本或对端 `agentInfo` 摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_summary: Option<String>,
+    /// 当前配置的节点级最大并发 ACP 子进程上限。
+    pub max_concurrent_processes: u32,
+    /// 当前活跃占用的受管 ACP 子进程数。
+    pub active_processes: u32,
+    /// 当前风控熔断器状态。
+    #[serde(default)]
+    pub circuit_state: HarnessCircuitStateWire,
+    /// 触发熔断的归一化原因分类。
+    #[serde(default)]
+    pub circuit_reason: HarnessCircuitReasonWire,
+    /// 熔断器打开时的 Unix 毫秒时间戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_opened_at_ms: Option<i64>,
+    /// 本地单租户 vs 远程无头 BYOK 部署合规建议。
+    #[serde(default)]
+    pub deployment_advisory: HarnessDeploymentAdvisoryWire,
+    /// 面向运维人员的脱敏合规与风控提示文案。
+    pub guardrail_notice: String,
+}
+
+/// 单个 Harness 的本地运行配置、探测路径与熔断状态视图（用于本地节点运维面板）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessRuntimeConfigItem {
+    /// Harness 标识。
+    pub harness_id: String,
+    /// 是否启用。
+    pub enabled: bool,
+    /// 管理员显式配置的自定义原生可执行路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_program: Option<String>,
+    /// 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_program: Option<String>,
+    /// 当前生效的节点级并发进程上限。
+    pub max_concurrent_processes: u32,
+    /// 允许配置的并发上限最小值。
+    pub min_concurrent_processes: u32,
+    /// 允许配置的并发上限最大值（`agy` 固定为 `3`）。
+    pub max_concurrent_processes_limit: u32,
+    /// 当前正在运行/占用门控的活跃受管子进程数。
+    pub active_processes: u32,
+    /// 当前风控熔断状态。
+    #[serde(default)]
+    pub circuit_state: HarnessCircuitStateWire,
+    /// 当前熔断原因分类。
+    #[serde(default)]
+    pub circuit_reason: HarnessCircuitReasonWire,
+    /// 熔断器打开时的 Unix 毫秒时间戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_opened_at_ms: Option<i64>,
+    /// 归一化白名单安全熔断详情文案（严禁包含原始错误自由文本或凭证）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_detail: Option<String>,
+    /// 本地单租户 vs 远程无头 BYOK 部署合规建议。
+    #[serde(default)]
+    pub deployment_advisory: HarnessDeploymentAdvisoryWire,
+}
+
+/// `harness_config_list` 查询响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessConfigListResult {
+    /// 本机节点受管 Harness 运行配置与熔断状态列表。
+    pub harnesses: Vec<HarnessRuntimeConfigItem>,
+}
+
 /// `host_doctor` 返回的脱敏环境诊断概要。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1221,6 +1398,9 @@ pub struct HostDoctorSummary {
     /// 信任账本启动校验发现的篡改或无效签名记录计数。
     #[serde(default)]
     pub trust_tampered_count: u32,
+    /// 内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断、并发配额与熔断明细（向后兼容旧版样本）。
+    #[serde(default)]
+    pub harnesses: Vec<HarnessDoctorEntry>,
 }
 
 /// `session_create` 成功响应载荷。
@@ -1611,6 +1791,12 @@ pub enum CommandResponse {
     PairingRequestsList(PairingRequestsListResult),
     /// `pairing_request_decide` 响应。
     PairingRequestDecide(PairingRequestDecidedResult),
+    /// `harness_config_list` 响应。
+    HarnessConfigList(HarnessConfigListResult),
+    /// `harness_config_update` 响应。
+    HarnessConfigUpdate(HarnessRuntimeConfigItem),
+    /// `harness_circuit_reset` 响应。
+    HarnessCircuitReset(HarnessRuntimeConfigItem),
 }
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -2307,6 +2493,7 @@ mod tests {
                 key_degraded: false,
                 identity_fingerprint: None,
                 trust_tampered_count: 0,
+                harnesses: Vec::new(),
             }),
             CommandResponse::SessionCreate(SessionCreatedResult {
                 session_id: "s1".to_owned(),
@@ -3371,6 +3558,188 @@ mod tests {
         assert!(!cargo_toml.contains("rustls"));
         assert!(!cargo_toml.contains("tokio"));
     }
+
+    #[test]
+    fn prot_018_harness_guardrail_contracts_roundtrip_and_compat() {
+        assert_prot_018_commands();
+        assert_prot_018_responses();
+        assert_prot_018_error_categories();
+        assert_prot_018_enum_compat_and_legacy_doctor();
+    }
+
+    fn assert_prot_018_commands() {
+        let commands = vec![
+            (
+                "harness_config_list",
+                CommandPayload::HarnessConfigList(EmptyCommandParams {}),
+            ),
+            (
+                "harness_config_update",
+                CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
+                    harness_id: "agy".to_owned(),
+                    enabled: true,
+                    custom_program: Some("/opt/google/agy".to_owned()),
+                    max_concurrent_processes: 2,
+                }),
+            ),
+            (
+                "harness_circuit_reset",
+                CommandPayload::HarnessCircuitReset(HarnessCircuitResetParams {
+                    harness_id: "agy".to_owned(),
+                }),
+            ),
+        ];
+
+        for (expected_action, cmd) in &commands {
+            let frame = ClientFrame::Command {
+                request_id: "req-prot-018".to_owned(),
+                command: cmd.clone(),
+            };
+            let json_val = serde_json::to_value(&frame).unwrap_or_default();
+            assert_eq!(json_val["command"]["action"], *expected_action);
+
+            let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded_bytes);
+            let decoded: ClientFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+    }
+
+    fn assert_prot_018_responses() {
+        let item = HarnessRuntimeConfigItem {
+            harness_id: "agy".to_owned(),
+            enabled: true,
+            custom_program: Some("/opt/google/agy".to_owned()),
+            detected_program: Some("/usr/local/bin/agy".to_owned()),
+            max_concurrent_processes: 2,
+            min_concurrent_processes: 1,
+            max_concurrent_processes_limit: 3,
+            active_processes: 1,
+            circuit_state: HarnessCircuitStateWire::Open,
+            circuit_reason: HarnessCircuitReasonWire::TosRestricted,
+            circuit_opened_at_ms: Some(1_796_400_500_000),
+            circuit_detail: Some("检测到条款或账号限制 (403/ToS)，已开启风控熔断".to_owned()),
+            deployment_advisory: HarnessDeploymentAdvisoryWire::RemoteHeadlessByokRecommended,
+        };
+        let doctor = HostDoctorSummary {
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            data_dir_ok: true,
+            path_entries_count: 8,
+            keyring_available: true,
+            key_protection: KeyProtectionLevel::OsProtectedUserStore,
+            key_degraded: false,
+            identity_fingerprint: Some("ab".repeat(32)),
+            trust_tampered_count: 0,
+            harnesses: vec![HarnessDoctorEntry {
+                harness_id: "agy".to_owned(),
+                enabled: true,
+                binary_found: true,
+                binary_path: Some("/usr/local/bin/agy".to_owned()),
+                acp_probe_ok: Some(false),
+                version_summary: Some("agy 2.0".to_owned()),
+                max_concurrent_processes: 2,
+                active_processes: 0,
+                circuit_state: HarnessCircuitStateWire::Open,
+                circuit_reason: HarnessCircuitReasonWire::AuthRequired,
+                circuit_opened_at_ms: Some(1_796_400_500_000),
+                deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
+                guardrail_notice: "BYO-CLI 零凭证触碰".to_owned(),
+            }],
+        };
+        let responses = vec![
+            (
+                "harness_config_list",
+                CommandResponse::HarnessConfigList(HarnessConfigListResult {
+                    harnesses: vec![item.clone()],
+                }),
+            ),
+            (
+                "harness_config_update",
+                CommandResponse::HarnessConfigUpdate(item.clone()),
+            ),
+            (
+                "harness_circuit_reset",
+                CommandResponse::HarnessCircuitReset(HarnessRuntimeConfigItem {
+                    circuit_state: HarnessCircuitStateWire::Closed,
+                    circuit_reason: HarnessCircuitReasonWire::None,
+                    circuit_opened_at_ms: None,
+                    circuit_detail: None,
+                    ..item
+                }),
+            ),
+            ("host_doctor", CommandResponse::HostDoctor(doctor)),
+        ];
+        for (expected_action, resp) in responses {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-prot-018".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let json_val = serde_json::to_value(&frame).unwrap_or_default();
+            assert_eq!(json_val["outcome"]["response"]["action"], expected_action);
+
+            let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded_bytes);
+            let decoded: ServerFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+    }
+
+    fn assert_prot_018_error_categories() {
+        for cat in [
+            ContractErrorCategory::HarnessAuthRequired,
+            ContractErrorCategory::HarnessTosRestricted,
+            ContractErrorCategory::HarnessQuotaExhausted,
+            ContractErrorCategory::HarnessCircuitOpen,
+        ] {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-prot-018-err".to_owned(),
+                outcome: CommandOutcome::Err {
+                    category: cat,
+                    message: "guardrail".to_owned(),
+                },
+            };
+            let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded_bytes);
+            let decoded: ServerFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+    }
+
+    fn assert_prot_018_enum_compat_and_legacy_doctor() {
+        let legacy_doctor: HostDoctorSummary = serde_json::from_str(
+            r#"{"os":"windows","arch":"x86_64","dataDirOk":true,"pathEntriesCount":5,"keyringAvailable":true}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(legacy_doctor.harnesses.is_empty());
+
+        let min_update: HarnessConfigUpdateParams = serde_json::from_str(
+            r#"{"harnessId":"agy","enabled":true,"maxConcurrentProcesses":2}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(min_update.custom_program, None);
+
+        let future_item: HarnessRuntimeConfigItem = serde_json::from_str(
+            r#"{"harnessId":"agy","enabled":true,"maxConcurrentProcesses":2,"minConcurrentProcesses":1,"maxConcurrentProcessesLimit":3,"activeProcesses":0,"circuitState":"future_circuit_state","circuitReason":"future_circuit_reason","deploymentAdvisory":"future_advisory"}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_item.circuit_state, HarnessCircuitStateWire::Unknown);
+        assert_eq!(
+            future_item.circuit_reason,
+            HarnessCircuitReasonWire::Unknown
+        );
+        assert_eq!(
+            future_item.deployment_advisory,
+            HarnessDeploymentAdvisoryWire::Unknown
+        );
+
+        let future_cat: ContractErrorCategory =
+            serde_json::from_str(r#""future_harness_err""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_cat, ContractErrorCategory::Unknown);
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -3451,6 +3820,9 @@ mod ts_bindings {
         push_decl::<DeltaMergeMode>(cfg, out);
         push_decl::<AttentionUrgency>(cfg, out);
         push_decl::<ContractErrorCategory>(cfg, out);
+        push_decl::<HarnessCircuitStateWire>(cfg, out);
+        push_decl::<HarnessCircuitReasonWire>(cfg, out);
+        push_decl::<HarnessDeploymentAdvisoryWire>(cfg, out);
         push_decl::<DisconnectReason>(cfg, out);
         push_decl::<SubscriptionCloseReason>(cfg, out);
         push_decl::<WatchTopic>(cfg, out);
@@ -3495,9 +3867,14 @@ mod ts_bindings {
         push_decl::<RemoteEnableParams>(cfg, out);
         push_decl::<RemotePairingCodeParams>(cfg, out);
         push_decl::<PairingRequestDecideParams>(cfg, out);
+        push_decl::<HarnessConfigUpdateParams>(cfg, out);
+        push_decl::<HarnessCircuitResetParams>(cfg, out);
         push_decl::<CommandPayload>(cfg, out);
         push_decl::<HostStatusSnapshot>(cfg, out);
         push_decl::<EmptyCommandAck>(cfg, out);
+        push_decl::<HarnessDoctorEntry>(cfg, out);
+        push_decl::<HarnessRuntimeConfigItem>(cfg, out);
+        push_decl::<HarnessConfigListResult>(cfg, out);
         push_decl::<HostDoctorSummary>(cfg, out);
         push_decl::<DeviceListResult>(cfg, out);
         push_decl::<DeviceRevokeResult>(cfg, out);

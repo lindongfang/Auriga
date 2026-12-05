@@ -922,6 +922,9 @@ impl ActorContext {
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+        if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
+            return Err(err);
+        }
         if self.active_run_id.is_some() {
             if self.queued_prompts.len() >= self.max_queued_inputs {
                 return Err(ContractErrorCategory::InvalidRequest);
@@ -958,6 +961,9 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
     ) -> Result<(), ContractErrorCategory> {
+        if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
+            return Err(err);
+        }
         // 先确保驱动与原生会话就绪，防止握手失败回滚时向 transcript.db 写入孤儿脏标。
         let handle = self.ensure_harness_ready().await?;
         if !self.is_dirty {
@@ -1522,6 +1528,9 @@ impl ActorContext {
 
     async fn handle_resume_only(&mut self) -> Result<TimelineGeneration, ContractErrorCategory> {
         self.touch_activity();
+        if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
+            return Err(err);
+        }
         let _ = self.ensure_harness_ready().await?;
         Ok(self.sequencer.generation())
     }
@@ -2052,11 +2061,37 @@ impl SessionHub {
         Ok(())
     }
 
+    /// 只读查询已登记会话的 `harness_id`（不拉起或恢复执行体）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在返回 [`ContractErrorCategory::InvalidRequest`]；存储不可用返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub async fn session_harness_id(
+        &self,
+        session_id: &str,
+    ) -> Result<String, ContractErrorCategory> {
+        if session_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let store = Arc::clone(&self.control_store);
+        let sid = session_id.to_owned();
+        let bridge = tokio::task::spawn_blocking(move || store.get_session(&sid));
+        let rec = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+        let Some(rec) = rec else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        Ok(rec.harness_id)
+    }
+
     /// 在 `ControlStore` 登记工作区并创建主会话记录，同时分配首个时间线代际与监督 `SessionActor`。
     ///
     /// # Errors
     ///
-    /// 参数空白、存储不可用或代际计数耗尽时返回 [`ContractErrorCategory`]。
+    /// 参数空白、熔断开启、存储不可用或代际计数耗尽时返回 [`ContractErrorCategory`]。
     pub async fn create_session(
         &self,
         workspace_path: String,
@@ -2065,6 +2100,9 @@ impl SessionHub {
     ) -> Result<SessionCreatedResult, ContractErrorCategory> {
         if harness_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
+            return Err(err);
         }
         let canonical_ws = self.canonicalize_workspace(&workspace_path)?;
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);

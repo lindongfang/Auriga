@@ -62,7 +62,10 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::RemoteEnable(_)
         | CommandPayload::RemoteDisable(_)
         | CommandPayload::RemotePairingCode(_)
-        | CommandPayload::PairingRequestsList(_) => CommandDurability::Ephemeral,
+        | CommandPayload::PairingRequestsList(_)
+        | CommandPayload::HarnessConfigList(_)
+        | CommandPayload::HarnessConfigUpdate(_)
+        | CommandPayload::HarnessCircuitReset(_) => CommandDurability::Ephemeral,
     }
 }
 

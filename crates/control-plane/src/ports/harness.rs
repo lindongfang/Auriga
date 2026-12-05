@@ -8,7 +8,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use auriga_contract::{ContractErrorCategory, DeltaMergeMode, TimelineItemKind};
+use auriga_contract::{
+    ContractErrorCategory, DeltaMergeMode, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
+    TimelineItemKind,
+};
 use tokio::sync::{mpsc, oneshot};
 
 /// 对象安全的装箱异步返回类型（避免额外引入第三方宏依赖）。
@@ -249,6 +252,34 @@ pub trait HarnessPort: Send + Sync {
         _spec: HarnessLaunchSpec,
         _native_session_id: String,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 同步快速查询指定 `harness_id` 是否处于风控熔断开启态（开启时返回对应公开错误分类）。
+    fn circuit_open_error(&self, _harness_id: &str) -> Option<ContractErrorCategory> {
+        None
+    }
+
+    /// 列出本机节点内置 Harness 配置与风控熔断状态。
+    fn list_harness_configs(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 更新指定 Harness 本地配置（启用开关、自定义原生路径、并发上限）。
+    fn update_harness_config(
+        &self,
+        _params: HarnessConfigUpdateParams,
+    ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 手动重置指定 Harness 风控熔断器至闭合态。
+    fn reset_harness_circuit(
+        &self,
+        _harness_id: String,
+    ) -> BoxFuture<'_, Result<HarnessRuntimeConfigItem, ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 }

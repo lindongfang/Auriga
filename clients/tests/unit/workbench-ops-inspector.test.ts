@@ -129,6 +129,41 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     expect(buildTerminalRestoreCommand('D:/backups/my "node".auribak')).toBe(
       'auri backup restore --input "D:/backups/my \\"node\\".auribak"',
     );
+
+    const docWithHarnesses: HostDoctorSummary = {
+      ...cleanDoc,
+      harnesses: [
+        {
+          harnessId: "agy",
+          enabled: true,
+          binaryFound: true,
+          binaryPath: "C:/Program Files/Antigravity/agy.exe",
+          acpProbeOk: true,
+          versionSummary: "agy 2.4",
+          maxConcurrentProcesses: 2,
+          activeProcesses: 0,
+          circuitState: "closed",
+          circuitReason: "none",
+          circuitOpenedAtMs: null,
+          deploymentAdvisory: "local_single_tenant",
+          guardrailNotice: "本机单租户 BYO-CLI 正常模式",
+        },
+      ],
+    };
+    expect(validateDoctorRedaction(docWithHarnesses)).toEqual([]);
+    expect(formatDoctorReportText(docWithHarnesses)).toContain("Harness[agy]");
+
+    const dirtyNestedDoc = {
+      ...cleanDoc,
+      harnesses: [
+        {
+          ...(docWithHarnesses.harnesses ?? [])[0],
+          binaryPath: "Bearer secret_jwt_token_should_not_pass",
+          extraLeakField: "leak",
+        },
+      ],
+    } as unknown as HostDoctorSummary;
+    expect(validateDoctorRedaction(dirtyNestedDoc).length).toBe(2);
   });
 
   it("MockWorkbenchTransport 严格按 app/mod.rs 对齐四类 grantedScope 权限矩阵", async () => {
@@ -171,6 +206,36 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
     });
     await expect(
       notifierMock.transport.sendCommand("rn2", "session_list", { includeArchived: false }),
+    ).rejects.toMatchObject({ category: "unauthorized" });
+
+    // WKBN-014: 本地 Harness 配置与熔断重置仅限 local_owner/local_admin
+    const ownerMock = createMockWorkbenchTransport("local_owner");
+    await ownerMock.transport.handshake(makeHello());
+    const listed = await ownerMock.transport.sendCommand("lo1", "harness_config_list", {});
+    expect(listed.harnesses.map((h) => h.harnessId)).toEqual(["codex", "pi", "agy"]);
+    const clampedAgy = await ownerMock.transport.sendCommand("lo2", "harness_config_update", {
+      harnessId: "agy",
+      enabled: true,
+      customProgram: "D:/Custom/agy.exe",
+      maxConcurrentProcesses: 99,
+    });
+    expect(clampedAgy.maxConcurrentProcesses).toBe(3);
+    await expect(
+      ownerMock.transport.sendCommand("lo3", "harness_config_update", {
+        harnessId: "agy",
+        enabled: true,
+        customProgram: "D:/Custom/agy.cmd",
+        maxConcurrentProcesses: 2,
+      }),
+    ).rejects.toMatchObject({ category: "invalid_request" });
+    await expect(
+      adminMock.transport.sendCommand("ad-rst", "harness_circuit_reset", { harnessId: "agy" }),
+    ).resolves.toMatchObject({ harnessId: "agy", circuitState: "closed" });
+    await expect(
+      remoteMock.transport.sendCommand("rc-hc", "harness_config_list", {}),
+    ).rejects.toMatchObject({ category: "unauthorized" });
+    await expect(
+      notifierMock.transport.sendCommand("rn-hr", "harness_circuit_reset", { harnessId: "agy" }),
     ).rejects.toMatchObject({ category: "unauthorized" });
   });
 

@@ -1689,3 +1689,87 @@ async fn acp_009_real_codex_subagent_tree() {
         ],
     );
 }
+
+#[tokio::test]
+#[ignore = "DAEM-022: real Antigravity (agy) ACP E2E; requires installed official agy CLI"]
+async fn daem_022_real_agy_acp_e2e() {
+    const PROMPT: &str = "Do not use any tools. Reply with exactly OK and no other text.";
+    let cmd = std::env::var("AURIGA_AGY_ACP_CMD").expect("需要配置 AURIGA_AGY_ACP_CMD");
+    let agy_path = Path::new(cmd.trim());
+    assert!(
+        agy_path.is_absolute() && agy_path.is_file(),
+        "AURIGA_AGY_ACP_CMD 必须指向真实 agy CLI 的绝对可执行路径"
+    );
+
+    let tmp = TempTestDir::new("daem022-agy");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let workspace = tmp.sub("ws");
+    fs::create_dir_all(&data_dir).expect("data_dir");
+    fs::create_dir_all(&log_dir).expect("log_dir");
+    fs::create_dir_all(&workspace).expect("workspace");
+
+    // 1. 先运行 auri doctor --probe-acp --json 核验官方 agy acp 握手发现
+    let doc_out = Command::new(auri_bin_path())
+        .args([
+            "doctor",
+            "--data-dir",
+            &data_dir.to_string_lossy(),
+            "--log-dir",
+            &log_dir.to_string_lossy(),
+            "--probe-acp",
+            "--json",
+        ])
+        .output()
+        .expect("run auri doctor --probe-acp");
+    assert!(doc_out.status.success(), "auri doctor failed");
+    let doc_json: Value = serde_json::from_slice(&doc_out.stdout).expect("doctor json");
+    let agy_entry = doc_json["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["harnessId"] == "agy")
+        .expect("agy doctor entry");
+    assert_eq!(agy_entry["binaryFound"], Value::Bool(true));
+    assert_eq!(agy_entry["acpProbeOk"], Value::Bool(true));
+
+    // 2. 启动 HeadlessHost 跑通无工具单回合流式增量与唯一终态，并确认停机回收与零凭据泄漏
+    let _writer = init_host_logging(
+        RotatingLogConfig::for_dir(&log_dir),
+        false,
+        Some("info,auriga_host::harness_adapter=debug"),
+    );
+    let paths = HostPaths::from_data_dir(data_dir, &log_dir).expect("paths");
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    let host = HeadlessHost::start(cfg).expect("start host");
+
+    let (observation, cleanup) = observe_acp_and_shutdown(
+        &host,
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let (mut client, _) = start_acp_probe(&host, &workspace, "agy", PROMPT).await?;
+            let mut turn = AcpProbeTurn::default();
+            turn.observe(&mut client).await?;
+            if turn.assistant_text.trim().is_empty() {
+                return Err("真实 agy 未返回非空助手增量".to_owned());
+            }
+            Ok(())
+        }),
+    )
+    .await;
+    assert!(
+        matches!(observation, Ok(Ok(()))) && cleanup.is_ok(),
+        "真实 agy 回合观测：{observation:?}，进程树回收：{cleanup:?}"
+    );
+    assert_dir_zero_secret_occurrences(
+        &log_dir,
+        &[
+            PROMPT,
+            "access_token",
+            "refresh_token",
+            "id_token",
+            ".config/antigravity",
+            "antigravity-cli",
+        ],
+    );
+}

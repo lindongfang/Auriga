@@ -78,7 +78,22 @@ export type AttentionUrgency = "alert" | "silent" | "unknown";
 /**
  * 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
  */
-export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable" | "unknown";
+export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable" | "harness_auth_required" | "harness_tos_restricted" | "harness_quota_exhausted" | "harness_circuit_open" | "unknown";
+
+/**
+ * Harness 风控熔断器状态（前向兼容兜底）。
+ */
+export type HarnessCircuitStateWire = "closed" | "open" | "unknown";
+
+/**
+ * 触发 Harness 风控熔断的归一化原因分类（前向兼容兜底）。
+ */
+export type HarnessCircuitReasonWire = "none" | "auth_required" | "tos_restricted" | "quota_exhausted" | "unknown";
+
+/**
+ * 本地单租户 vs 远程/无头节点下的 Harness 部署合规建议（前向兼容兜底）。
+ */
+export type HarnessDeploymentAdvisoryWire = "local_single_tenant" | "remote_headless_byok_recommended" | "unknown";
 
 /**
  * 宿主下发 `Goodbye` 主动断开连接时的闭合原因枚举。
@@ -750,9 +765,39 @@ requestId: string,
 approve: boolean, };
 
 /**
+ * `harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。
+ */
+export type HarnessConfigUpdateParams = {
+/**
+ * 目标 Harness 标识（如 `codex`、`pi`、`agy`）。
+ */
+harnessId: string,
+/**
+ * 是否允许在该节点启用该 Harness。
+ */
+enabled: boolean,
+/**
+ * 可选自定义原生可执行文件路径（空字符串将被宿主归一化为 `None`）。
+ */
+customProgram?: string | null,
+/**
+ * 该 Harness 在当前节点允许的最大并发受管 ACP 子进程数（`agy` 受 `1..=3` 硬钳制）。
+ */
+maxConcurrentProcesses: number, };
+
+/**
+ * `harness_circuit_reset` 手动重置指定 Harness 风控熔断器参数（仅本机管理/所有者授权可用）。
+ */
+export type HarnessCircuitResetParams = {
+/**
+ * 待重置的 Harness 标识。
+ */
+harnessId: string, };
+
+/**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams } | { "action": "harness_config_list", "payload": EmptyCommandParams } | { "action": "harness_config_update", "payload": HarnessConfigUpdateParams } | { "action": "harness_circuit_reset", "payload": HarnessCircuitResetParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -809,6 +854,129 @@ export type EmptyCommandAck = {
 accepted: boolean, };
 
 /**
+ * 单个内置 Harness 的脱敏健康诊断明细。
+ */
+export type HarnessDoctorEntry = {
+/**
+ * Harness 标识（如 `codex`、`pi`、`agy`）。
+ */
+harnessId: string,
+/**
+ * 是否已在本地节点配置中启用。
+ */
+enabled: boolean,
+/**
+ * 是否探测到可用的原生可执行程序。
+ */
+binaryFound: boolean,
+/**
+ * 探测到的可执行路径（不含任意环境变量值或密钥）。
+ */
+binaryPath?: string | null,
+/**
+ * 可选 ACP 握手探针结果（未执行探针时为 `None`，熔断开启跳过时为 `Some(false)`）。
+ */
+acpProbeOk?: boolean | null,
+/**
+ * 可选脱敏版本或对端 `agentInfo` 摘要。
+ */
+versionSummary?: string | null,
+/**
+ * 当前配置的节点级最大并发 ACP 子进程上限。
+ */
+maxConcurrentProcesses: number,
+/**
+ * 当前活跃占用的受管 ACP 子进程数。
+ */
+activeProcesses: number,
+/**
+ * 当前风控熔断器状态。
+ */
+circuitState: HarnessCircuitStateWire,
+/**
+ * 触发熔断的归一化原因分类。
+ */
+circuitReason: HarnessCircuitReasonWire,
+/**
+ * 熔断器打开时的 Unix 毫秒时间戳。
+ */
+circuitOpenedAtMs?: number | null,
+/**
+ * 本地单租户 vs 远程无头 BYOK 部署合规建议。
+ */
+deploymentAdvisory: HarnessDeploymentAdvisoryWire,
+/**
+ * 面向运维人员的脱敏合规与风控提示文案。
+ */
+guardrailNotice: string, };
+
+/**
+ * 单个 Harness 的本地运行配置、探测路径与熔断状态视图（用于本地节点运维面板）。
+ */
+export type HarnessRuntimeConfigItem = {
+/**
+ * Harness 标识。
+ */
+harnessId: string,
+/**
+ * 是否启用。
+ */
+enabled: boolean,
+/**
+ * 管理员显式配置的自定义原生可执行路径。
+ */
+customProgram?: string | null,
+/**
+ * 自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。
+ */
+detectedProgram?: string | null,
+/**
+ * 当前生效的节点级并发进程上限。
+ */
+maxConcurrentProcesses: number,
+/**
+ * 允许配置的并发上限最小值。
+ */
+minConcurrentProcesses: number,
+/**
+ * 允许配置的并发上限最大值（`agy` 固定为 `3`）。
+ */
+maxConcurrentProcessesLimit: number,
+/**
+ * 当前正在运行/占用门控的活跃受管子进程数。
+ */
+activeProcesses: number,
+/**
+ * 当前风控熔断状态。
+ */
+circuitState: HarnessCircuitStateWire,
+/**
+ * 当前熔断原因分类。
+ */
+circuitReason: HarnessCircuitReasonWire,
+/**
+ * 熔断器打开时的 Unix 毫秒时间戳。
+ */
+circuitOpenedAtMs?: number | null,
+/**
+ * 归一化白名单安全熔断详情文案（严禁包含原始错误自由文本或凭证）。
+ */
+circuitDetail?: string | null,
+/**
+ * 本地单租户 vs 远程无头 BYOK 部署合规建议。
+ */
+deploymentAdvisory: HarnessDeploymentAdvisoryWire, };
+
+/**
+ * `harness_config_list` 查询响应载荷。
+ */
+export type HarnessConfigListResult = {
+/**
+ * 本机节点受管 Harness 运行配置与熔断状态列表。
+ */
+harnesses: Array<HarnessRuntimeConfigItem>, };
+
+/**
  * `host_doctor` 返回的脱敏环境诊断概要。
  */
 export type HostDoctorSummary = {
@@ -847,7 +1015,11 @@ identityFingerprint?: string | null,
 /**
  * 信任账本启动校验发现的篡改或无效签名记录计数。
  */
-trustTamperedCount: number, };
+trustTamperedCount: number,
+/**
+ * 内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断、并发配额与熔断明细（向后兼容旧版样本）。
+ */
+harnesses: Array<HarnessDoctorEntry>, };
 
 /**
  * `device_list` 查询已配对设备列表响应载荷。
@@ -1302,7 +1474,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "harness_config_list", "data": HarnessConfigListResult } | { "action": "harness_config_update", "data": HarnessRuntimeConfigItem } | { "action": "harness_circuit_reset", "data": HarnessRuntimeConfigItem };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。

@@ -14,7 +14,7 @@ pub use connection::{
     AcpConnection, AcpLaunchConfig, PermissionCallback, PermissionRouter,
     SessionEstablishedObserver, UpdateObserver, connect_acp,
 };
-pub use error::AcpDriverError;
+pub use error::{AcpDriverError, AcpRiskSignal};
 pub use protocol::{
     AcpListedSession, AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams,
     AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration,

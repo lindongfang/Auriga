@@ -16,6 +16,10 @@ import {
   type CommandResponse,
   type ExternalNativeSessionSummary,
   type ExternalPreviewItem,
+  type HarnessCircuitReasonWire,
+  type HarnessDeploymentAdvisoryWire,
+  type HarnessDoctorEntry,
+  type HarnessRuntimeConfigItem,
   type PairedDeviceSummary,
   type PendingPairingRequestSummary,
   type RawFrameChannel,
@@ -83,6 +87,11 @@ export interface MockHostTestHandle {
   getRemoteGatewayEnableCalls(): number;
   setNextPairingOutcome(outcome: "approved" | "rejected" | "expired"): void;
   setTamperedRecordCount(count: number): void;
+  setHarnessCircuitOpen(
+    harnessId: string,
+    reason?: HarnessCircuitReasonWire,
+    detail?: string | null,
+  ): void;
   injectRemoteNodeState(
     patch: Partial<RemoteNodeSnapshot> & { readonly nodeId: string },
   ): void;
@@ -208,6 +217,7 @@ export interface MockWorkbenchOptions {
   readonly startupMode?: DesktopStartupMode | undefined;
   readonly multinode?: boolean | undefined;
   readonly tamperedRecordCount?: number | undefined;
+  readonly circuitOpenHarness?: string | undefined;
 }
 
 export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOptions {
@@ -220,7 +230,8 @@ export function parseMockBootOptionsFromSearch(search: string): MockWorkbenchOpt
   const multinode = params.get("multinode") === "1";
   const rawTamper = Number(params.get("tamperCount") ?? "0");
   const tamperedRecordCount = Number.isFinite(rawTamper) && rawTamper > 0 ? Math.floor(rawTamper) : 0;
-  return { startupMode, multinode, tamperedRecordCount };
+  const circuitOpenHarness = params.get("circuitOpen")?.trim() || undefined;
+  return { startupMode, multinode, tamperedRecordCount, circuitOpenHarness };
 }
 
 function encodeBase64UrlUtf8(text: string): string {
@@ -278,6 +289,126 @@ export function createMockWorkbenchTransport(
   let remoteTlsSpki: string | null = null;
   let activePairingWindows = 0;
   let tamperedRecordCount = options.tamperedRecordCount ?? 0;
+
+  interface MockHarnessState {
+    enabled: boolean;
+    customProgram: string | null;
+    detectedProgram: string | null;
+    maxConcurrentProcesses: number;
+    readonly minConcurrentProcesses: number;
+    readonly maxConcurrentProcessesLimit: number;
+    circuitState: "closed" | "open";
+    circuitReason: HarnessCircuitReasonWire;
+    circuitOpenedAtMs: number | null;
+    circuitDetail: string | null;
+  }
+
+  const initialCircuitOpen = options.circuitOpenHarness;
+  const harnessStates = new Map<string, MockHarnessState>([
+    [
+      "codex",
+      {
+        enabled: true,
+        customProgram: null,
+        detectedProgram: "D:/Tools/codex.exe",
+        maxConcurrentProcesses: 8,
+        minConcurrentProcesses: 1,
+        maxConcurrentProcessesLimit: 16,
+        circuitState: initialCircuitOpen === "codex" ? "open" : "closed",
+        circuitReason: initialCircuitOpen === "codex" ? "quota_exhausted" : "none",
+        circuitOpenedAtMs: initialCircuitOpen === "codex" ? 1_764_900_120_000 : null,
+        circuitDetail:
+          initialCircuitOpen === "codex"
+            ? "检测到配额或速率限制 (429)，已开启风控熔断（请等待配额恢复后手动重置）"
+            : null,
+      },
+    ],
+    [
+      "pi",
+      {
+        enabled: true,
+        customProgram: null,
+        detectedProgram: "D:/Tools/pi.exe",
+        maxConcurrentProcesses: 8,
+        minConcurrentProcesses: 1,
+        maxConcurrentProcessesLimit: 16,
+        circuitState: initialCircuitOpen === "pi" ? "open" : "closed",
+        circuitReason: initialCircuitOpen === "pi" ? "quota_exhausted" : "none",
+        circuitOpenedAtMs: initialCircuitOpen === "pi" ? 1_764_900_120_000 : null,
+        circuitDetail:
+          initialCircuitOpen === "pi"
+            ? "检测到配额或速率限制 (429)，已开启风控熔断（请等待配额恢复后手动重置）"
+            : null,
+      },
+    ],
+    [
+      "agy",
+      {
+        enabled: true,
+        customProgram: null,
+        detectedProgram: "C:/Program Files/Antigravity/agy.exe",
+        maxConcurrentProcesses: 2,
+        minConcurrentProcesses: 1,
+        maxConcurrentProcessesLimit: 3,
+        circuitState: initialCircuitOpen === "agy" ? "open" : "closed",
+        circuitReason: initialCircuitOpen === "agy" ? "tos_restricted" : "none",
+        circuitOpenedAtMs: initialCircuitOpen === "agy" ? 1_764_900_120_000 : null,
+        circuitDetail:
+          initialCircuitOpen === "agy"
+            ? "检测到条款或账号限制 (403/ToS)，已开启风控熔断（请核查账号状态并避免高频并发）"
+            : null,
+      },
+    ],
+  ]);
+
+  const toAdvisory = (id: string): HarnessDeploymentAdvisoryWire =>
+    id === "agy" && remoteGatewayEnabled
+      ? "remote_headless_byok_recommended"
+      : "local_single_tenant";
+
+  const toRuntimeItem = (harnessId: string, st: MockHarnessState): HarnessRuntimeConfigItem => ({
+    harnessId,
+    enabled: st.enabled,
+    customProgram: st.customProgram,
+    detectedProgram: st.detectedProgram,
+    maxConcurrentProcesses: st.maxConcurrentProcesses,
+    minConcurrentProcesses: st.minConcurrentProcesses,
+    maxConcurrentProcessesLimit: st.maxConcurrentProcessesLimit,
+    activeProcesses: 0,
+    circuitState: st.circuitState,
+    circuitReason: st.circuitReason,
+    circuitOpenedAtMs: st.circuitOpenedAtMs,
+    circuitDetail: st.circuitDetail,
+    deploymentAdvisory: toAdvisory(harnessId),
+  });
+
+  const buildDoctorHarnesses = (): HarnessDoctorEntry[] =>
+    ["codex", "pi", "agy"].map((id) => {
+      const st = harnessStates.get(id)!;
+      const resolvedBin = st.customProgram ?? st.detectedProgram;
+      const advisory = toAdvisory(id);
+      const notice =
+        st.circuitState === "open"
+          ? (st.circuitDetail ?? "已开启风控熔断，请核查后手动重置")
+          : advisory === "remote_headless_byok_recommended"
+            ? "远程/无头部署建议改用商业 API Key (BYOK)"
+            : "本机单租户 BYO-CLI 正常模式（禁共享账号池）";
+      return {
+        harnessId: id,
+        enabled: st.enabled,
+        binaryFound: resolvedBin !== null,
+        binaryPath: resolvedBin,
+        acpProbeOk: null,
+        versionSummary: null,
+        maxConcurrentProcesses: st.maxConcurrentProcesses,
+        activeProcesses: 0,
+        circuitState: st.circuitState,
+        circuitReason: st.circuitReason,
+        circuitOpenedAtMs: st.circuitOpenedAtMs,
+        deploymentAdvisory: advisory,
+        guardrailNotice: notice,
+      };
+    });
 
   let pendingPairingRequests: PendingPairingRequestSummary[] = [
     {
@@ -958,6 +1089,7 @@ export function createMockWorkbenchTransport(
             keyProtection: "os_protected_user_store",
             keyDegraded: false,
             trustTamperedCount: 0,
+            harnesses: buildDoctorHarnesses(),
           },
         });
         return;
@@ -1645,6 +1777,91 @@ export function createMockWorkbenchTransport(
         return;
       }
 
+      case "harness_config_list": {
+        if (!requireAdmin()) return;
+        const harnesses = ["codex", "pi", "agy"]
+          .map((id) => {
+            const st = harnessStates.get(id);
+            return st ? toRuntimeItem(id, st) : null;
+          })
+          .filter((x): x is HarnessRuntimeConfigItem => x !== null);
+        respondOk(requestId, {
+          action: "harness_config_list",
+          data: { harnesses },
+        });
+        return;
+      }
+
+      case "harness_config_update": {
+        if (!requireAdmin()) return;
+        const p = command.payload;
+        const hid = p.harnessId.trim();
+        const existing = harnessStates.get(hid);
+        if (!existing) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: `未知 Harness：${hid}`,
+            },
+          });
+          return;
+        }
+        const customTrim = p.customProgram?.trim() || null;
+        if (customTrim && /\.(cmd|bat)$/i.test(customTrim)) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: "Windows 禁止配置 .cmd / .bat 批处理包装脚本，请使用原生 .exe",
+            },
+          });
+          return;
+        }
+        existing.enabled = p.enabled;
+        existing.customProgram = customTrim;
+        existing.maxConcurrentProcesses = Math.min(
+          existing.maxConcurrentProcessesLimit,
+          Math.max(existing.minConcurrentProcesses, Math.floor(p.maxConcurrentProcesses)),
+        );
+        respondOk(requestId, {
+          action: "harness_config_update",
+          data: toRuntimeItem(hid, existing),
+        });
+        return;
+      }
+
+      case "harness_circuit_reset": {
+        if (!requireAdmin()) return;
+        const hid = command.payload.harnessId.trim();
+        const existing = harnessStates.get(hid);
+        if (!existing) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: `未知 Harness：${hid}`,
+            },
+          });
+          return;
+        }
+        existing.circuitState = "closed";
+        existing.circuitReason = "none";
+        existing.circuitOpenedAtMs = null;
+        existing.circuitDetail = null;
+        respondOk(requestId, {
+          action: "harness_circuit_reset",
+          data: toRuntimeItem(hid, existing),
+        });
+        return;
+      }
+
       default: {
         const fallbackAction = (command as { readonly action: string }).action;
         emitFrame({
@@ -1989,6 +2206,17 @@ export function createMockWorkbenchTransport(
     },
     setTamperedRecordCount: (count) => {
       tamperedRecordCount = count;
+    },
+    setHarnessCircuitOpen: (harnessId, reason = "tos_restricted", detail) => {
+      const existing = harnessStates.get(harnessId);
+      if (!existing) return;
+      existing.circuitState = "open";
+      existing.circuitReason = reason;
+      existing.circuitOpenedAtMs = Date.now();
+      existing.circuitDetail =
+        detail === undefined
+          ? "检测到条款或账号限制 (403/ToS)，已开启风控熔断（请核查账号状态并避免高频并发）"
+          : detail;
     },
     injectRemoteNodeState: (patch) => {
       const existing = remoteNodesMap.get(patch.nodeId);

@@ -1221,4 +1221,104 @@ test.describe("WKBN-011~013: M4 多节点、纯远程引导与宿主远程运维
     await expect(page.locator("select")).toHaveCount(0);
     guards.assertZeroErrors();
   });
+
+  test("WKBN-014: Antigravity (agy) 全入口预设、HostOpsPanel 护栏配置、BYOK 推荐、熔断重置及权限裁剪双内核回归", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+
+    // 1. 权限裁剪对照：remote_client 与 remote_notifier 即便注入 circuitOpen=agy 也彻底隐藏所有运维与熔断入口
+    for (const scope of ["remote_client", "remote_notifier"]) {
+      await page.goto(`/?scope=${scope}&circuitOpen=agy`);
+      await expect(page.getByTestId("nav-tab-ops")).toHaveCount(0);
+      await expect(page.getByTestId("host-ops-harness-card")).toHaveCount(0);
+      await expect(page.getByTestId("topbar-harness-circuit-banner")).toHaveCount(0);
+    }
+
+    // 2. local_owner 下验证新建会话、外部原生会话与常用预设三处受控选择器均内置 Antigravity (agy)
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scope=local_owner");
+
+    await page.getByTestId("open-create-session-btn").click();
+    await page.getByTestId("create-harness-select-trigger").click();
+    await page.getByRole("option", { name: "Antigravity (agy)" }).click();
+    await page.getByTestId("create-workspace-input").fill("D:/Workspace/AgyApp");
+    await page.getByTestId("create-title-input").fill("Agy E2E 会话");
+    await page.getByTestId("submit-create-session-btn").click();
+    await expect(page.getByTestId("active-session-header")).toContainText("agy");
+
+    await page.getByTestId("nav-tab-external").click();
+    await page.getByTestId("external-harness-select-trigger").click();
+    await page.getByRole("option", { name: "Antigravity (agy)" }).click();
+    await page.getByTestId("external-workspace-input").fill("D:/Workspace/AgyApp");
+    await page.getByTestId("external-list-fetch-btn").click();
+    expect(
+      await page.evaluate(
+        () =>
+          window.__aurigaMockHost
+            ?.getCommandCalls()
+            .some(
+              (c) =>
+                c.action === "external_sessions_list" &&
+                (c.payload as { harnessId?: string }).harnessId === "agy",
+            ) ?? false,
+      ),
+    ).toBe(true);
+
+    // 3. 切回 ops 验证常用预设与本地 Harness 配置卡片（仅 1/2/3 受控选项）、扩展 Doctor 及远程 BYOK 提示
+    await page.getByTestId("nav-tab-ops").click();
+    await page.getByTestId("preset-harness-select-trigger").click();
+    await page.getByRole("option", { name: "Antigravity (agy)" }).click();
+    await page.getByTestId("preset-path-input").fill("D:/Workspace/AgyPreset");
+    await page.getByTestId("preset-add-btn").click();
+    await expect(page.getByTestId("host-ops-presets-card")).toContainText("agy");
+
+    const harnessCard = page.getByTestId("host-ops-harness-card");
+    await expect(harnessCard).toBeVisible();
+    await expect(page.getByTestId("harness-runtime-item-codex")).toBeVisible();
+    await expect(page.getByTestId("harness-runtime-item-pi")).toBeVisible();
+    await expect(page.getByTestId("harness-runtime-item-agy")).toBeVisible();
+
+    await page.getByTestId("harness-agy-concurrency-select-trigger").click();
+    await expect(page.getByRole("option")).toHaveCount(3);
+    await page.getByRole("option", { name: /3 进程/ }).click();
+
+    const longAgyPath = `C:/VeryLongDirectoryForOverflowVerification/${"SEGMENT_".repeat(16)}bin/agy.exe`;
+    await page.getByTestId("harness-agy-custom-path-input").fill(longAgyPath);
+    await page.getByTestId("harness-agy-save-btn").click();
+    await expect(page.getByTestId("harness-agy-save-note")).toBeVisible();
+    await expect(page.getByTestId("harness-runtime-item-agy")).toContainText("0/3");
+    await expect(page.getByTestId("harness-runtime-item-agy")).toContainText("VeryLongDirectory");
+
+    await page.getByTestId("host-doctor-btn").click();
+    await expect(page.getByTestId("doctor-harness-agy")).toBeVisible();
+    await expect(page.getByTestId("host-ops-doctor-card")).toContainText("脱敏核验通过");
+
+    // 开启远程网关后验证触发 BYOK 推荐引导
+    await page.getByTestId("remote-enable-btn").click();
+    await page.getByTestId("remote-enable-confirm-dialog-confirm").click();
+    await expect(page.getByTestId("harness-agy-byok-advisory")).toBeVisible();
+
+    // 4. 熔断开启联动（顶栏 + HostOpsPanel）及手动重置闭环
+    await page.goto("/?scope=local_owner&circuitOpen=agy");
+    await expect(page.getByTestId("topbar-harness-circuit-banner")).toContainText("tos_restricted");
+    await page.getByTestId("nav-tab-ops").click();
+    await expect(page.getByTestId("ops-harness-circuit-banner")).toContainText("tos_restricted");
+
+    // 点击面板（或顶栏）手动重置按钮后两处横幅同步消失，恢复 closed 态
+    await page.getByTestId("ops-reset-circuit-agy").click();
+    await expect(page.getByTestId("ops-harness-circuit-banner")).toHaveCount(0);
+    await expect(page.getByTestId("topbar-harness-circuit-banner")).toHaveCount(0);
+    await expect(page.getByTestId("harness-runtime-item-agy")).toContainText("closed");
+
+    // 5. 窄视口 390x600 在展开超长路径与诊断结果下零水平/垂直溢出、零 <select>、零脚本错误
+    await page.getByTestId("harness-agy-custom-path-input").fill(longAgyPath);
+    await page.getByTestId("harness-agy-save-btn").click();
+    await page.getByTestId("host-doctor-btn").click();
+    await expect(page.getByTestId("doctor-harness-agy")).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
 });

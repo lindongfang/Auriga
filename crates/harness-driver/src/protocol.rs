@@ -938,8 +938,8 @@ pub(crate) const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct IncomingRpcError {
     pub code: i64,
-    #[serde(rename = "message")]
-    _message: String,
+    #[serde(default)]
+    pub message: String,
 }
 
 /// 入站 JSON-RPC 2.0 原始帧中间结构体（仅识别顶层信封键）。

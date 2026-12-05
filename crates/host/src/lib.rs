@@ -17,6 +17,7 @@ pub mod control_store;
 pub mod desktop;
 pub mod device_cli;
 pub mod harness_adapter;
+pub mod harness_guardrails;
 pub mod keyvault_adapter;
 pub mod logging;
 pub mod login_env;

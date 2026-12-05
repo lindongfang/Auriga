@@ -315,6 +315,37 @@
       }
     },
     {
+      "type": "command",
+      "requestId": "req-harness-config-list",
+      "command": {
+        "action": "harness_config_list",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-config-update",
+      "command": {
+        "action": "harness_config_update",
+        "payload": {
+          "harnessId": "agy",
+          "enabled": true,
+          "customProgram": "/opt/google/agy",
+          "maxConcurrentProcesses": 2
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-circuit-reset",
+      "command": {
+        "action": "harness_circuit_reset",
+        "payload": {
+          "harnessId": "agy"
+        }
+      }
+    },
+    {
       "type": "subscribe",
       "subscriptionId": "sub-1",
       "target": {
@@ -827,6 +858,120 @@
             }
           }
         }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-config-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_list",
+          "data": {
+            "harnesses": [
+              {
+                "harnessId": "agy",
+                "enabled": true,
+                "customProgram": "/opt/google/agy",
+                "detectedProgram": "/usr/local/bin/agy",
+                "maxConcurrentProcesses": 2,
+                "minConcurrentProcesses": 1,
+                "maxConcurrentProcessesLimit": 3,
+                "activeProcesses": 0,
+                "circuitState": "closed",
+                "circuitReason": "none",
+                "deploymentAdvisory": "local_single_tenant"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-config-update",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_update",
+          "data": {
+            "harnessId": "agy",
+            "enabled": true,
+            "customProgram": "/opt/google/agy",
+            "detectedProgram": null,
+            "maxConcurrentProcesses": 2,
+            "minConcurrentProcesses": 1,
+            "maxConcurrentProcessesLimit": 3,
+            "activeProcesses": 0,
+            "circuitState": "closed",
+            "circuitReason": "none",
+            "deploymentAdvisory": "local_single_tenant"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-circuit-reset",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_circuit_reset",
+          "data": {
+            "harnessId": "agy",
+            "enabled": true,
+            "maxConcurrentProcesses": 2,
+            "minConcurrentProcesses": 1,
+            "maxConcurrentProcessesLimit": 3,
+            "activeProcesses": 0,
+            "circuitState": "closed",
+            "circuitReason": "none",
+            "deploymentAdvisory": "local_single_tenant"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor-v2",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "linux",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 8,
+            "keyringAvailable": true,
+            "harnesses": [
+              {
+                "harnessId": "agy",
+                "enabled": true,
+                "binaryFound": true,
+                "binaryPath": "/usr/local/bin/agy",
+                "acpProbeOk": true,
+                "versionSummary": "agy 2.0",
+                "maxConcurrentProcesses": 2,
+                "activeProcesses": 0,
+                "circuitState": "open",
+                "circuitReason": "tos_restricted",
+                "circuitOpenedAtMs": 1796400500000,
+                "deploymentAdvisory": "remote_headless_byok_recommended",
+                "guardrailNotice": "BYO-CLI"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-risk-err",
+      "outcome": {
+        "status": "err",
+        "category": "harness_tos_restricted",
+        "message": "tos restricted"
       }
     },
     {
