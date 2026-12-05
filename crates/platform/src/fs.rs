@@ -155,7 +155,7 @@ fn query_available_space_platform(dir: &Path) -> Result<u64, PlatformError> {
     avail_blocks.checked_mul(fragment_size).ok_or_else(|| {
         PlatformError::io(
             "计算可用磁盘字节总数",
-            io::Error::new(io::ErrorKind::ArithmeticOverflow, "可用字节数乘法溢出"),
+            io::Error::new(io::ErrorKind::InvalidData, "可用字节数乘法溢出"),
         )
     })
 }
