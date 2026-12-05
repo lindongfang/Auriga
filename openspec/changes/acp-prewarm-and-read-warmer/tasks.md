@@ -19,7 +19,7 @@
 
 ## 5. WP5 集成交付门禁与独立验收检视
 
-- [ ] 5.1 WP5 在开发任务（`1.1`–`4.1`）全部勾选并提交干净本地功能分支集成 `commit SHA` 后，交接独立 `tester` 与独立 `reviewer` 并行完成 `PROT-018`、`SESS-019`、`SESS-016`（修订）、`WKBN-014` 验收与 `R1`/`R2` 交付收敛检视；完成判据：全部必需测试与工程检查通过、有效高危问题闭环、精简摘要写入 `plan.md` `## Verification Results` 且 `## Code Review` 集成交付门禁标为 `passed`。
+- [x] 5.1 WP5 在开发任务（`1.1`–`4.1`）全部勾选并提交干净本地功能分支集成 `commit SHA` 后，交接独立 `tester` 与独立 `reviewer` 并行完成 `PROT-018`、`SESS-019`、`SESS-016`（修订）、`WKBN-014` 验收与 `R1`/`R2` 交付收敛检视；完成判据：全部必需测试与工程检查通过、有效高危问题闭环、精简摘要写入 `plan.md` `## Verification Results` 且 `## Code Review` 集成交付门禁标为 `passed`。
 
 ## Workflow follow-up
 

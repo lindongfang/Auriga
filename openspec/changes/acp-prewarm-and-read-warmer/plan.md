@@ -51,7 +51,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案、规格、用例与计划） | 独立 `reviewer`（R1 双视角 Tech/Sec + Spec/QA → 不继承 R1 的 R2 冷启动收敛审） | `[Lens-Contract]`（`session_prewarm` 线上 JSON 形态、`v1` 兼容、`ts-rs` 与正负向类型断言）；`[Lens-Security]`（`SessionWriteToken` 鉴权、`Ephemeral` 幂等、空预热 `180s` 防降级热会话、纯历史零拉起）；`[Lens-Platform]`（`ExternalReadWarmer` `canonicalize_workspace_path` 键规范化、单键串行排空、五步停机进程回收与跨平台一致性）；`[Lens-Frontend]`（挂流后异步顺序、主动聚焦与程序聚焦隔离、静默降级与双内核无溢出/XSS） | `verify-suite.mjs` 与 `npm run check:spec` 通过，且 R1（或 R1 -> R2）零未闭环 `blocker`/`major` | passed | `R1 -> R2 (clean-pass)`：R1 双视角关闭 `PRE-F1`–`PRE-F4`（冻结 `TimelineGenerationToken` `ts_rs` 标注、全程槽锁与无 `abort()` 回收/停机协议、`set_command` `command_generation` 失效、`try_recv()` 与 `PreviewScopeTracker` 解耦防假阳性、`ActorClosed` 底层重试计数、前端指针/`Tab` 手势聚焦隔离与空白首字边界）；独立冷启动 R2 复核达成 0 新增高危，放行编码（实施注记：`WP3` `PreviewScopeTracker` 对自环或非法父节点 `subagent_delegated` 直接丢弃返回 `None`） |
-| 集成交付门禁（受测 `commit SHA` 实装与验收） | 独立 `reviewer` | `[Lens-Contract]`、`[Lens-Security]`、`[Lens-Platform]`、`[Lens-Frontend]`：核查受测 `commit SHA` `git diff`、状态机边界与竞态、只读连接池异常销毁/驱逐/停机、前端防误触与双内核/集成测试断言真实性 | 全部必需验收用例通过且有效高危问题完成两步收敛闭环 | pending | 待 `WP1`–`WP4` 提交干净 `commit SHA` 后执行 |
+| 集成交付门禁（受测 `commit SHA` 实装与验收） | 独立 `reviewer`（不继承 `coder` 对话） | `[Lens-Contract]`、`[Lens-Security]`、`[Lens-Platform]`、`[Lens-Frontend]`：核查受测 `commit SHA` `git diff`、状态机边界与竞态、只读连接池异常销毁/驱逐/停机、前端防误触与双内核/集成测试断言真实性 | 全部必需验收用例通过且有效高危问题完成两步收敛闭环 | passed | `R1 (0 findings / passed)`：独立 `reviewer` 针对 `7d2337292ad6fd769534296940d579c9314477f2` 只读完成四靶点与测试防假阳性检视，达成 `0` `blocker`/`major`/`minor`；联合独立 `tester` `PV1`–`PV5` 全套实测闭环通过 |
 
 ## Main E2E
 
@@ -70,8 +70,11 @@ mode: required
 
 ## Handoff
 
-- **编码前交接约束**：本阶段完成后先经过独立 `reviewer` 编码前门禁达成 `passed` 再启动编码；实施必须由独立 `coder` 对话按 `WP1` → `WP2`/`WP3` → `WP4` 推进。
-- **集成交付交接约束**：开发任务（`1.x`–`4.x`）全部勾选并提交干净本地功能分支集成 `commit SHA` 后，`5.1`（`WP5`）保持 `- [ ]` 并停手交接独立 `tester` 与独立 `reviewer` 并行验收与检视。
+- **编码前交接约束**：本阶段已完成独立 `reviewer` 编码前门禁（`R1 -> R2 (clean-pass)`）并由独立 `coder` 完成 `WP1`–`WP4` 推进。
+- **集成交付交接记录（`WP5` 已闭环）**：
+  - 锁定受测集成提交：`7d2337292ad6fd769534296940d579c9314477f2`（分支 `feat/acp-prewarm-and-read-warmer`，基线 `main` `ea3fb3650a78e4f9ea2c637ccb08c1001b7ce3d1`）。
+  - 变更代码与测试范围：`crates/contract/`、`crates/control-plane/`、`crates/host/` 与 `clients/` 共 27 个文件；`Cargo.toml`、`Cargo.lock`、`package.json`、`package-lock.json` 零改动。
+  - 交接结论：独立 `tester` 与独立 `reviewer` 已针对同一干净受测 SHA 完成 `PV1`–`PV5`、`PROT-018`、`SESS-019`、`SESS-016`（修订）、`WKBN-014` 验收及 R1 审查闭环，待后续归档收尾。
 
 ## Findings
 
@@ -84,4 +87,21 @@ mode: required
 
 ## Verification Results
 
-- 待实施并锁定受测集成 `commit SHA` 后，由独立 `tester` 实测回填命令输出与逐例结果摘要（原始日志存至 `testing/runs/acp-prewarm-and-read-warmer/`）。
+- 受测版本：`7d2337292ad6fd769534296940d579c9314477f2`（分支 `feat/acp-prewarm-and-read-warmer`）
+- 执行者与环境：独立 `WP5 Delivery Tester` 与独立 `WP5 Delivery Reviewer`（均不继承 `coder` 对话；Windows 隔离 worktree `D:\Project\Auriga\.worktrees\acp-prewarm-and-read-warmer`，验收期间受跟踪工作区零修改干净）
+- 验证命令及退出码（原始日志位于本地被忽略目录 `testing/runs/acp-prewarm-and-read-warmer/`）：
+  - `PV1`：`node testing/suites/verify-suite.mjs --change acp-prewarm-and-read-warmer`（exit `0`，`4 cases`）与 `npm run check:spec`（exit `0`，`13` specs passed、`15` archived passed、`12 durable suite(s) / 169 cases / 126/126 scenarios mapped`），日志 `testing/runs/acp-prewarm-and-read-warmer/pv1-spec.log`
+  - `PV2`：`cargo test -p auriga-contract --locked`（exit `0`，`20 passed`）与 `cargo test -p auriga-control-plane --locked`（exit `0`，`47` unit + `14` doc-tests passed），日志 `testing/runs/acp-prewarm-and-read-warmer/pv2-contract-control.log`
+  - `PV3`：`cargo test -p auriga-host --locked`（exit `0`，`94 passed, 0 failed, 7 ignored`）与 `cargo test -p auriga-host --test workspace_dependency_rules --locked`（exit `0`，`8 passed`），日志 `testing/runs/acp-prewarm-and-read-warmer/pv3-host.log`
+  - `PV4`：`npm --prefix clients run test:unit`（exit `0`，`10 files / 36 passed`）、`$env:CI='1'; npm --prefix clients run test:e2e`（exit `0`，`21 passed + 3 flaky retry passed`，Chromium + WebKit 24/24 通过）及独立复跑 `npm run check:web`（exit `0`，`check:static` `10/10` + `test:unit` `36/36` + `vite build` + `test:e2e` `24 passed (29.8s)` 零重试一次全过；注：未设 `CI` 16-worker 首跑曾遇 1 例 `[chromium] WKBN-012` 并发抖动超时），日志 `testing/runs/acp-prewarm-and-read-warmer/pv4-web-e2e.log`、`testing/runs/acp-prewarm-and-read-warmer/pv4-check-web-rerun.log`
+  - `PV5`：`npm run check:rust`（exit `0`，含 `build:web`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`、`cargo test --workspace --all-targets --all-features --locked` `239 passed, 0 failed, 11 ignored` + `acp_driver_integration` `13 passed` 及 `cargo test --workspace --doc --locked` `14 passed`），日志 `testing/runs/acp-prewarm-and-read-warmer/pv5-check-rust.log`
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| PROT-018 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | `auriga-contract` `prot_018_session_prewarm_roundtrip_codec_and_validation`、`v1_wire_fixture_samples_regress_cleanly`、`generated_typescript_contract_is_up_to_date` 与 `clients/tests/contract-types.test.ts` 正负向（4 处 `// @ts-expect-error`）全通过 |
+| SESS-019 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | `m2_tests::m2_3_tests::sess_019_prewarm_rbac_ephemeral_short_ttl_upgrade_and_actor_closed_retry`（断言 `prewarm_actor_closed_retries >= 1`）、`m2_lifecycle_external_backup::sess_019_prewarm_short_ttl_resume_upgrade_and_zero_history_e2e` 与 `workspace_dependency_rules`（`8 passed`）全通过 |
+| SESS-016 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | `sess_016_external_sessions_zero_side_effect_preview_and_rbac`、`harness_adapter::tests::sess_016_*`（跨会话/自环隔离、规范化与 `try_recv` 排空）与 `sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported_e2e` 全通过 |
+| WKBN-014 | 独立 `WP5 Delivery Tester` | `7d2337292ad6fd769534296940d579c9314477f2` | passed | Vitest `workbench-ops-inspector.test.ts` 2 组纯逻辑/`mock-transport` 单测及 Playwright `chromium` + `webkit` `WKBN-014`（及 `WKBN-003`–`WKBN-013`、`desktop-smoke.spec.ts` 24/24）全通过 |
+
+- 未执行项与已知限制：Linux（`ubuntu-latest` + `xvfb-run`）与 macOS（`macos-latest`）三平台编译与双内核 CI 门禁在当前 Windows 本机记为 `not-run`；既有 `#[ignore]` 真实外部 Agent 探针、Release 基线与物理 TPM 探测共 11 项（`auriga-host` 10 项、`auriga-platform` 1 项）按默认配置保持忽略（`not-run`）。
+- 问题关闭依据：编码前门禁 R1 关闭 `PRE-F1`–`PRE-F4` 并经独立冷启动 R2 清零；集成交付门禁经独立 `WP5 Delivery Reviewer` R1 审阅达成 `0 findings / passed`（见 `## Code Review`）。
