@@ -137,20 +137,11 @@ fn query_available_space_platform(dir: &Path) -> Result<u64, PlatformError> {
         ));
     }
 
+    // macOS 上 `libc::fsblkcnt_t` 为 `u32`，Linux 上为 `u64`；`f_frsize` 为 `c_ulong`（无符号），均无损宽化为 `u64`。
     #[allow(clippy::useless_conversion)]
-    let avail_blocks = u64::try_from(stat.f_bavail).map_err(|_| {
-        PlatformError::io(
-            "转换 statvfs 可用块数",
-            io::Error::new(io::ErrorKind::InvalidData, "f_bavail 为负数或超出范围"),
-        )
-    })?;
+    let avail_blocks = u64::from(stat.f_bavail);
     #[allow(clippy::useless_conversion)]
-    let fragment_size = u64::try_from(stat.f_frsize).map_err(|_| {
-        PlatformError::io(
-            "转换 statvfs 分片字节大小",
-            io::Error::new(io::ErrorKind::InvalidData, "f_frsize 为负数或超出范围"),
-        )
-    })?;
+    let fragment_size = u64::from(stat.f_frsize);
 
     avail_blocks.checked_mul(fragment_size).ok_or_else(|| {
         PlatformError::io(
