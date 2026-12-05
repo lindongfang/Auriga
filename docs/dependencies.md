@@ -22,7 +22,7 @@
 | `serde` | `auriga-contract`（及需序列化的后端模块） | MIT OR Apache-2.0 | 关闭默认特性，显式启用 `derive`、`std`；定义跨端唯一线上 JSON 格式（枚举 `snake_case`、字段 `camelCase`），反序列化边界强制执行安全整数与不变量校验。 |
 | `serde_json` | `auriga-contract`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-transcript`、`auriga-host` 及 JSON-RPC / 传输适配模块 | MIT OR Apache-2.0 | 显式启用 `std` 与 `raw_value` 特性；承载 `auriga-contract` 帧同步编解码、`auriga-control-plane` 幂等载荷序列化与指纹编解码、`auriga-harness-driver` `Box<RawValue>` 扩展保真与大数词法保真、`auriga-transcript` 时间线增量载荷及依赖方向门禁测试。 |
 | `ts-rs` | `auriga-contract`（仅 `dev-dependencies`） | MIT | 仅启用 `serde-compat`，以 `cfg_attr(test, ...)` 挂载派生宏，在 `cargo test` 时生成并逐字校验 [contract.ts](../clients/packages/contract-client/src/generated/contract.ts) 防漂移（选用稳定版 `ts-rs` 而非预发布态 `specta` 2.x，且零产品构建依赖）。 |
-| `schemars`（`1.2.3`） | `auriga-contract`（仅 `dev-dependencies`） | MIT | 严格关闭默认特性，仅启用 `derive` 与 `std` 并以 `#[cfg_attr(test, ...)]` 挂载，仅在 `cargo test -p auriga-contract` 时生成并逐字校验 [auriga-protocol.v1.schema.json](../schemas/protocol/v1/auriga-protocol.v1.schema.json)（Draft 2020-12），零产品构建与 `auriga-remote-gateway` 传递依赖污染（见 [ADR-0025](architecture/decisions.md)）。 |
+| `schemars` | `auriga-contract`（仅 `dev-dependencies`） | MIT | 严格关闭默认特性，仅启用 `derive` 与 `std` 并以 `#[cfg_attr(test, ...)]` 挂载，仅在 `cargo test -p auriga-contract` 时生成并逐字校验 [auriga-protocol.v1.schema.json](../schemas/protocol/v1/auriga-protocol.v1.schema.json)（Draft 2020-12），零产品构建与 `auriga-remote-gateway` 传递依赖污染（见 [ADR-0025](architecture/decisions.md)）。 |
 
 ### 2.2 后端运行时、存储、密码学与宿主层
 

@@ -731,7 +731,42 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
     .expect("approval decide ok");
     let _ = wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
 
-    // 剧本 (b-cancel): 再次触发审批后取消收口
+    // 剧本 (b-cancelled): 合法提交 ApprovalDecide(Cancelled) 拒批 -> 必须返回 Ok(Cancelled) 而非 InvalidRequest
+    let mut buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-sub-reject-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("reject check {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
+            attachment_blob_ids: Vec::new(),
+        }),
+        &mut buf,
+    )
+    .await
+    .expect("subagent reject prompt");
+    let (_, _, apr_reject_id) =
+        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let apr_reject_id = apr_reject_id.expect("pending approval id for cancelled decision");
+    let mut buf = Vec::new();
+    let CommandResponse::ApprovalDecide(decided_cancel) = ws_send_command_collecting(
+        &mut ws,
+        "daem028-sub-decide-cancelled",
+        CommandPayload::ApprovalDecide(ApprovalDecideParams {
+            session_id: created.session_id.clone(),
+            approval_id: apr_reject_id,
+            decision: PermissionDecisionInput::Cancelled,
+        }),
+        &mut buf,
+    )
+    .await
+    .expect("approval decide Cancelled must commit cleanly") else {
+        panic!("expected ApprovalDecide response");
+    };
+    assert!(decided_cancel.applied, "合法 Cancelled 拒批裁决必须被应用");
+    let _ = wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+
+    // 剧本 (b-cancel): 再次触发审批后通过 session_cancel 取消收口
     let mut buf = Vec::new();
     let _ = ws_send_command_collecting(
         &mut ws,
@@ -758,7 +793,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
     .await
     .expect("cancel session");
 
-    // 剧本 (c): [PROBE_FAIL]
+    // 剧本 (c): [PROBE_FAIL] 校验故障文本增量与失败态收口
     let mut buf = Vec::new();
     let _ = ws_send_command_collecting(
         &mut ws,
@@ -773,6 +808,29 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
     .await
     .expect("fail prompt");
     let _ = wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let CommandResponse::SessionHistoryPage(fail_hist) = ws_send_command(
+        &mut ws,
+        "daem028-fail-hist",
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: created.session_id.clone(),
+            generation: None,
+            cursor_turn: None,
+            turns_per_page: Some(2),
+            subagent_session_id: None,
+            direction: Some(TurnPageDirectionWire::BackwardFromLatest),
+        }),
+    )
+    .await
+    .expect("fail history page") else {
+        panic!("expected SessionHistoryPage");
+    };
+    assert!(
+        fail_hist
+            .items
+            .iter()
+            .any(|it| it.text.contains("probe simulated deterministic failure")),
+        "[PROBE_FAIL] 必须记录受控故障文本增量"
+    );
 
     // 剧本 (d): [PROBE_LAG] -> 退订 -> 发射 560 帧独立 Delta 驱逐 512 重放环 -> 过期游标重续触发 StreamLagged
     ws_send_frame(
@@ -889,6 +947,42 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             .any(|it| it.text.contains("lag-frame-559")),
         "快照补齐必须包含最新 lag 增量"
     );
+    ws_send_frame(
+        &mut ws,
+        &ClientFrame::Subscribe {
+            subscription_id: "sub-lag-catchup-ok".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: Some(StreamResumeCursor {
+                    generation: created.generation,
+                    last_event_seq: page.persisted_watermark_seq,
+                }),
+            },
+        },
+    )
+    .await;
+    let mut buf_post_lag = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-post-lag-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: "after lag catchup ok".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+        &mut buf_post_lag,
+    )
+    .await
+    .expect("post lag prompt");
+    assert!(
+        !buf_post_lag
+            .iter()
+            .any(|f| matches!(f, ServerFrame::StreamLagged { .. })),
+        "按 persistedWatermarkSeq 重续不得再次触发 StreamLagged"
+    );
+    let (post_kinds, _, _) =
+        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf_post_lag).await;
+    assert!(post_kinds.contains(&TimelineItemKind::AssistantMessage));
 
     // 剧本 (e): 外部原生会话分页 / 预览 / 登记 + unsupported-harness -> CapabilityUnsupported
     let CommandResponse::ExternalSessionsList(ext_p1) = ws_send_command(
@@ -1276,10 +1370,16 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             }),
         )
     );
-    let ok_count = usize::from(owner_res.is_ok()) + usize::from(remote_res.is_ok());
-    let err_count = usize::from(owner_res.is_err()) + usize::from(remote_res.is_err());
-    assert_eq!(ok_count, 1, "并发抢批必须恰好一方成功");
-    assert_eq!(err_count, 1, "并发抢批后到一方必须明确失败");
+    match (owner_res, remote_res) {
+        (Ok(_), Err((cat, _))) | (Err((cat, _)), Ok(_)) => {
+            assert_eq!(
+                cat,
+                ContractErrorCategory::InvalidRequest,
+                "并发抢批被拒绝的一方必须明确返回 InvalidRequest"
+            );
+        }
+        other => panic!("并发抢批必须严格互斥（一方成功、一方 InvalidRequest），实际：{other:?}"),
+    }
 
     let silent_envs = recv_attention_envelopes(&mut ws_notifier, Duration::from_secs(4)).await;
     assert_eq!(silent_envs[0].urgency, AttentionUrgency::Silent);
@@ -1492,5 +1592,41 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             &client_jws,
             &notifier_jws,
         ],
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daem_028_unix_sigterm_graceful_cleanup() {
+    let (mut probe_guard, ready, _) = spawn_isolated_probe(&[]);
+    let auto_root = Path::new(&ready.data_dir)
+        .parent()
+        .expect("auto temp root")
+        .to_path_buf();
+    probe_guard.track_dir(auto_root.clone());
+
+    let pid = probe_guard
+        .child
+        .as_ref()
+        .expect("probe child")
+        .id()
+        .to_string();
+    let sig_status = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("send SIGTERM to probe child");
+    assert!(sig_status.success(), "kill -TERM 失败");
+
+    let exit_status = tokio::task::spawn_blocking(move || probe_guard.wait_exit())
+        .await
+        .expect("wait probe sigterm exit");
+    assert!(
+        exit_status.success(),
+        "Unix SIGTERM 优雅停机退出码必须为 0：{exit_status}"
+    );
+    assert!(
+        !auto_root.exists(),
+        "Unix SIGTERM 停机后隔离临时目录必须彻底清除：{}",
+        auto_root.display()
     );
 }

@@ -5200,7 +5200,7 @@ mod json_schema {
     fn assert_invalid_samples_rejected(root: &serde_json::Value) {
         let client_schema = serde_json::json!({ "$ref": "#/$defs/ClientFrame" });
         let invalid_missing_req = serde_json::json!({
-            "kind": "hello",
+            "type": "hello",
             "hello": {
                 "protocolVersion": 1,
                 "productVersion": "0.1.0"
@@ -5214,13 +5214,13 @@ mod json_schema {
                 "$.invalidMissing"
             )
             .is_err(),
-            "缺少 clientKind 必填字段时必须校验失败"
+            "缺少 HelloFrame.clientKind 必填字段时必须校验失败"
         );
 
         let invalid_command = serde_json::json!({
-            "kind": "command",
-            "clientRequestId": "req-invalid",
-            "payload": {
+            "type": "command",
+            "requestId": "req-invalid",
+            "command": {
                 "action": "nonexistent_action_v99",
                 "payload": {}
             }
@@ -5228,7 +5228,18 @@ mod json_schema {
         assert!(
             validate_schema_node(root, &client_schema, &invalid_command, "$.invalidCommand")
                 .is_err(),
-            "未知 CommandPayload action 必须被闭合 Schema 拒绝"
+            "未知 CommandPayload action 必须被闭合 ClientFrame Schema 拒绝"
+        );
+
+        let command_schema = serde_json::json!({ "$ref": "#/$defs/CommandPayload" });
+        let invalid_payload = serde_json::json!({
+            "action": "nonexistent_action_v99",
+            "payload": {}
+        });
+        assert!(
+            validate_schema_node(root, &command_schema, &invalid_payload, "$.invalidPayload")
+                .is_err(),
+            "未知 action 必须被闭合 CommandPayload Schema 直接拒绝"
         );
     }
 

@@ -36,7 +36,7 @@ flowchart TD
   M2 --> M3["Milestone 3：Tauri v2 桌面工作台"]
   S1 -.-> M3
   M3 --> M4["Milestone 4（已归档）：远程接入与桌面多节点"]
-  M4 -.-> M5["Milestone 5：外部移动端与推送中继对接（外部项目启动时触发）"]
+  M4 -.-> M5["Milestone 5（已完成）：外部移动端与推送中继对接"]
 ```
 
 ### Milestone 1：三平台无头宿主单会话端到端闭环（M1-1 / M1-2 / M1-3 已完成并归档）

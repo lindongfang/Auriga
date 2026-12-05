@@ -63,7 +63,7 @@
         "localOwnerEndpoint": "<ipc_endpoint>",
         "dataDir": "<isolated_data_dir>",
         "workspaceDir": "<isolated_workspace_dir>",
-        "scenarios": ["standard", "[PROBE_SUBAGENT_APPROVAL]", "[PROBE_FAIL]", "[PROBE_LAG]"]
+        "scenarios": ["standard", "subagent_approval", "fail", "lag", "external_sessions"]
       }
       ```
     - 安全保护与停机句柄/临时目录回收：强制 `keyvault_prefer_hardware = false`、`allow_linux_keyfile_fallback = true`、`keyvault_isolated_namespace = Some("auriga-probe-<unique>")`、`bind_local_ipc = true` 并注入空快照 `LoginEnvProvider`（严格禁用 Unix 登录 Shell 外部采样，保持零子进程派生）。为彻底解决 Windows 下全局 `'static` `RotatingLogWriter` 永久持有 `auriga.log` 句柄导致 `remove_dir_all` 失败的问题，在 `crates/host/src/logging.rs` 为 `RotatingLogWriter` 新增显式 `close_and_disable(&self)`（置关闭标记、`flush()` 并 `current_file.take()` 释放操作系统文件句柄，此后仅写 `stderr` 或静默忽略而绝不重开日志文件）；`auri probe` 监听本机 `host_shutdown`/`auri stop` 指令以及停机信号（Unix 监听 `SIGINT`/`SIGTERM`，Windows 监听 `tokio::signal::ctrl_c()`），在完成 `HeadlessHost::shutdown()` Step 5（释放目录锁、双轨 SQLite 与端口）后先调用 `close_and_disable()` 关闭日志句柄，再由 `ProbeTempDirGuard` 删除自建临时目录（删除失败显式记录错误而不以 `let _ =` 静默吞错）。跨平台测试分工：Windows 集成测试验证 `host_shutdown` + `auri stop` 优雅退出与零目录残留（不以 `TerminateProcess` 假冒信号停机），Unix CI 同步验证 `SIGTERM` 与 `host_shutdown` 优雅清理。
@@ -72,7 +72,7 @@
   - 提示词脚本触发规则（按前缀匹配且对常规输入确定性流式响应）：
     1. **常规文本**：发送 3 条有序 `StreamDelta` 增量（含 1 个只读工具调用块 + 文本块 + 只读摘要）后收尾 `TurnFinished`。
     2. **`[PROBE_SUBAGENT_APPROVAL]`**：先发主步骤增量 → `SubagentDelegated`（`probe-sub-1`）→ 子会话挂起触发 `PermissionRequested`（包含 3 个真实形态 `PermissionOptionWire`：`allow_once` / `allow_always` / `reject_once`，保留双轨词法与 `subagentSessionId`）；收到 `ApprovalDecide` 裁决后发射子代理完结步骤、`SubagentTurnFinished` 与主回合 `TurnFinished`（若裁决为取消或拒批则按规范发出对应终态结果）。
-    3. **`[PROBE_FAIL]`**：发射 1 条进度文本后立即发出 `HarnessStreamEvent::Failed { category: ContractErrorCategory::HarnessError, message: "模拟探针异常中断触发 [PROBE_FAIL]" }`（驱动 `AttentionTracker::transition_session_failed` 下发 `alert`）。
+    3. **`[PROBE_FAIL]`**：发射 1 条进度文本后立即发出 `HarnessStreamEvent::Failed { category: ContractErrorCategory::InternalUnavailable, message: "probe simulated deterministic failure" }`（驱动 `AttentionTracker::transition_session_failed` 下发 `alert`）。
     4. **`[PROBE_LAG]`**：短周期内连续发射 **`560` 条携带独立 `item_key`（如 `"probe-lag-001"`..`"probe-lag-560"`）的有序 `StreamDelta` 增量**并收尾 `TurnFinished`——故意超过 `session_hub.rs` 每个活跃会话 `DEFAULT_REPLAY_RING_CAPACITY = 512` 帧的回放环容量上限；当 `RemoteClient` 记录初始 `(generation, early_event_seq)` 后短暂退订（或等待该 `560` 条全部入环滚出最早帧），再携带过期 `early_event_seq` 重新发送 `Subscribe(CursorStream)` 时，确定性命中 `session_hub.rs:891` 过期水位判定，由服务端下发真实 `ServerFrame::StreamLagged` 与 `SubscriptionClosed(Lagged)`，进而验证客户端通过 `session_history_page` 倒序分页拉全缺失事件并按 `persistedWatermarkSeq` 重续订阅。
 
 ### 3. 桌面工作台 `RemoteNotifier` 审批与推送管理 UI 方案

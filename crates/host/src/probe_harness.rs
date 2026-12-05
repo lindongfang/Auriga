@@ -121,7 +121,7 @@ impl HarnessPort for ProbeHarnessPort {
             let (tx, rx) = mpsc::channel(PROBE_EVENT_CHANNEL_CAPACITY);
             let handle: Arc<dyn HarnessSessionHandle> = Arc::new(ProbeHarnessSession {
                 turn_counter: AtomicU64::new(0),
-                cancelled: Arc::new(AtomicBool::new(false)),
+                active_turn: Mutex::new(None),
                 shutdown: Arc::new(AtomicBool::new(false)),
                 events_tx: tx,
             });
@@ -145,7 +145,7 @@ impl HarnessPort for ProbeHarnessPort {
             let (tx, rx) = mpsc::channel(PROBE_EVENT_CHANNEL_CAPACITY);
             let handle: Arc<dyn HarnessSessionHandle> = Arc::new(ProbeHarnessSession {
                 turn_counter: AtomicU64::new(0),
-                cancelled: Arc::new(AtomicBool::new(false)),
+                active_turn: Mutex::new(None),
                 shutdown: Arc::new(AtomicBool::new(false)),
                 events_tx: tx,
             });
@@ -273,9 +273,41 @@ impl HarnessPort for ProbeHarnessPort {
     }
 }
 
+struct ActiveTurnState {
+    cancelled: AtomicBool,
+    finished_emitted: AtomicBool,
+}
+
+impl ActiveTurnState {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            finished_emitted: AtomicBool::new(false),
+        }
+    }
+
+    fn is_cancelled(&self, shutdown: &AtomicBool) -> bool {
+        self.cancelled.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire)
+    }
+
+    async fn emit_turn_finished_once(
+        &self,
+        tx: &mpsc::Sender<HarnessStreamEvent>,
+        stop_reason: &str,
+    ) {
+        if !self.finished_emitted.swap(true, Ordering::AcqRel) {
+            let _ = tx
+                .send(HarnessStreamEvent::TurnFinished {
+                    stop_reason: stop_reason.to_owned(),
+                })
+                .await;
+        }
+    }
+}
+
 struct ProbeHarnessSession {
     turn_counter: AtomicU64,
-    cancelled: Arc<AtomicBool>,
+    active_turn: Mutex<Option<Arc<ActiveTurnState>>>,
     shutdown: Arc<AtomicBool>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
 }
@@ -313,6 +345,7 @@ impl ProbeHarnessSession {
 
     async fn emit_subagent_approval_outcome(
         tx: &mpsc::Sender<HarnessStreamEvent>,
+        turn_state: &ActiveTurnState,
         sub_id: String,
         turn: u64,
         option_id_raw_json: &str,
@@ -326,11 +359,7 @@ impl ProbeHarnessSession {
                     stop_reason: "cancelled".to_owned(),
                 })
                 .await;
-            let _ = tx
-                .send(HarnessStreamEvent::TurnFinished {
-                    stop_reason: "cancelled".to_owned(),
-                })
-                .await;
+            turn_state.emit_turn_finished_once(tx, "cancelled").await;
             return;
         }
         let _ = tx
@@ -363,16 +392,12 @@ impl ProbeHarnessSession {
                 )),
             })
             .await;
-        let _ = tx
-            .send(HarnessStreamEvent::TurnFinished {
-                stop_reason: "end_turn".to_owned(),
-            })
-            .await;
+        turn_state.emit_turn_finished_once(tx, "end_turn").await;
     }
 
     async fn run_subagent_approval_turn(
         tx: mpsc::Sender<HarnessStreamEvent>,
-        cancelled: Arc<AtomicBool>,
+        turn_state: Arc<ActiveTurnState>,
         shutdown: Arc<AtomicBool>,
         turn: u64,
         attachment_count: usize,
@@ -425,10 +450,11 @@ impl ProbeHarnessSession {
 
         match resp_rx.await {
             Ok(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
-                let _ = commit_tx.send(true);
-                let aborted = cancelled.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire);
+                let aborted = turn_state.is_cancelled(&shutdown);
+                let _ = commit_tx.send(!aborted);
                 Self::emit_subagent_approval_outcome(
                     &tx,
+                    &turn_state,
                     sub_id,
                     turn,
                     &option_id_raw_json,
@@ -437,24 +463,52 @@ impl ProbeHarnessSession {
                 )
                 .await;
             }
-            Ok(HarnessPermissionDecision::Cancelled) | Err(_) => {
+            Ok(HarnessPermissionDecision::Cancelled) => {
+                // 当未被 session_cancel/shutdown 强中止时，合法 ApprovalDecide(Cancelled) 须回执 committed = true。
+                let aborted = turn_state.is_cancelled(&shutdown);
+                let _ = commit_tx.send(!aborted);
+                Self::emit_subagent_approval_outcome(
+                    &tx,
+                    &turn_state,
+                    sub_id,
+                    turn,
+                    "cancelled",
+                    attachment_count,
+                    true,
+                )
+                .await;
+            }
+            Err(_) => {
                 let _ = commit_tx.send(false);
                 let _ = tx
                     .send(HarnessStreamEvent::PermissionCancelled { approval_id })
                     .await;
-                Self::emit_subagent_approval_outcome(&tx, sub_id, turn, "", attachment_count, true)
-                    .await;
+                Self::emit_subagent_approval_outcome(
+                    &tx,
+                    &turn_state,
+                    sub_id,
+                    turn,
+                    "",
+                    attachment_count,
+                    true,
+                )
+                .await;
             }
         }
     }
 
     async fn run_standard_turn(
         tx: mpsc::Sender<HarnessStreamEvent>,
-        cancelled: Arc<AtomicBool>,
+        turn_state: Arc<ActiveTurnState>,
+        shutdown: Arc<AtomicBool>,
         turn: u64,
         prompt_summary: String,
         attachment_count: usize,
     ) {
+        if turn_state.is_cancelled(&shutdown) {
+            turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            return;
+        }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
                 item_key: format!("t{turn}:reason"),
@@ -465,12 +519,8 @@ impl ProbeHarnessSession {
                 text_delta: Some(format!("Probe analyzing turn {turn}.")),
             })
             .await;
-        if cancelled.load(Ordering::Acquire) {
-            let _ = tx
-                .send(HarnessStreamEvent::TurnFinished {
-                    stop_reason: "cancelled".to_owned(),
-                })
-                .await;
+        if turn_state.is_cancelled(&shutdown) {
+            turn_state.emit_turn_finished_once(&tx, "cancelled").await;
             return;
         }
         let _ = tx
@@ -483,6 +533,10 @@ impl ProbeHarnessSession {
                 text_delta: Some(format!("probe_echo_tool(attachments={attachment_count})")),
             })
             .await;
+        if turn_state.is_cancelled(&shutdown) {
+            turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            return;
+        }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
                 item_key: format!("t{turn}:msg"),
@@ -495,15 +549,20 @@ impl ProbeHarnessSession {
                 )),
             })
             .await;
-        let _ = tx
-            .send(HarnessStreamEvent::TurnFinished {
-                stop_reason: "end_turn".to_owned(),
-            })
-            .await;
+        turn_state.emit_turn_finished_once(&tx, "end_turn").await;
     }
 
-    async fn run_lag_turn(tx: mpsc::Sender<HarnessStreamEvent>, turn: u64) {
+    async fn run_lag_turn(
+        tx: mpsc::Sender<HarnessStreamEvent>,
+        turn_state: Arc<ActiveTurnState>,
+        shutdown: Arc<AtomicBool>,
+        turn: u64,
+    ) {
         for idx in 0..PROBE_LAG_DELTA_COUNT {
+            if turn_state.is_cancelled(&shutdown) {
+                turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+                return;
+            }
             if tx
                 .send(HarnessStreamEvent::Delta {
                     item_key: format!("t{turn}:lag:{idx:03}"),
@@ -519,11 +578,7 @@ impl ProbeHarnessSession {
                 return;
             }
         }
-        let _ = tx
-            .send(HarnessStreamEvent::TurnFinished {
-                stop_reason: "end_turn".to_owned(),
-            })
-            .await;
+        turn_state.emit_turn_finished_once(&tx, "end_turn").await;
     }
 }
 
@@ -536,17 +591,19 @@ impl HarnessSessionHandle for ProbeHarnessSession {
         if self.shutdown.load(Ordering::Acquire) {
             return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
         }
-        self.cancelled.store(false, Ordering::Release);
+        let turn_state = Arc::new(ActiveTurnState::new());
+        if let Ok(mut guard) = self.active_turn.lock() {
+            *guard = Some(Arc::clone(&turn_state));
+        }
         let turn = self.turn_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let tx = self.events_tx.clone();
-        let cancelled = Arc::clone(&self.cancelled);
         let shutdown = Arc::clone(&self.shutdown);
         let prompt_owned = text.to_owned();
         let attachment_count = attachment_blob_ids.len();
 
         tokio::spawn(async move {
             if prompt_owned.contains(PROBE_TRIGGER_SUBAGENT_APPROVAL) {
-                Self::run_subagent_approval_turn(tx, cancelled, shutdown, turn, attachment_count)
+                Self::run_subagent_approval_turn(tx, turn_state, shutdown, turn, attachment_count)
                     .await;
             } else if prompt_owned.contains(PROBE_TRIGGER_FAIL) {
                 let _ = tx
@@ -566,31 +623,124 @@ impl HarnessSessionHandle for ProbeHarnessSession {
                     })
                     .await;
             } else if prompt_owned.contains(PROBE_TRIGGER_LAG) {
-                Self::run_lag_turn(tx, turn).await;
+                Self::run_lag_turn(tx, turn_state, shutdown, turn).await;
             } else {
                 let summary: String = prompt_owned.chars().take(64).collect();
-                Self::run_standard_turn(tx, cancelled, turn, summary, attachment_count).await;
+                Self::run_standard_turn(tx, turn_state, shutdown, turn, summary, attachment_count)
+                    .await;
             }
         });
         Box::pin(async { Ok(()) })
     }
 
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        self.cancelled.store(true, Ordering::Release);
+        let active = self.active_turn.lock().ok().and_then(|guard| guard.clone());
         let tx = self.events_tx.clone();
         Box::pin(async move {
-            let _ = tx
-                .send(HarnessStreamEvent::TurnFinished {
-                    stop_reason: "cancelled".to_owned(),
-                })
-                .await;
+            if let Some(turn_state) = active {
+                turn_state.cancelled.store(true, Ordering::Release);
+                turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            }
             Ok(())
         })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         self.shutdown.store(true, Ordering::Release);
-        self.cancelled.store(true, Ordering::Release);
+        if let Ok(guard) = self.active_turn.lock()
+            && let Some(turn_state) = guard.as_ref()
+        {
+            turn_state.cancelled.store(true, Ordering::Release);
+        }
         Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn cancelled_decision_commits_true_and_cancel_emits_single_turn_finished() {
+        let port = ProbeHarnessPort::new();
+        let mut opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open probe session");
+
+        // 1. 合法提交 HarnessPermissionDecision::Cancelled 必须回传 committed = true 且仅发射一次 TurnFinished。
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_SUBAGENT_APPROVAL, &[])
+            .await
+            .expect("prompt");
+        let mut turn_finished_count = 0usize;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+            .await
+            .expect("recv event")
+        {
+            match ev {
+                HarnessStreamEvent::PermissionRequested(req) => {
+                    req.responder
+                        .send(HarnessPermissionDecision::Cancelled)
+                        .expect("send cancelled decision");
+                    let committed = req.response_committed.await.expect("committed recv");
+                    assert!(
+                        committed,
+                        "合法 Cancelled 拒批裁决必须回执 committed = true"
+                    );
+                }
+                HarnessStreamEvent::PermissionCancelled { .. } => {
+                    panic!("合法 Cancelled 裁决不得重复发送 PermissionCancelled");
+                }
+                HarnessStreamEvent::TurnFinished { stop_reason } => {
+                    assert_eq!(stop_reason, "cancelled");
+                    turn_finished_count += 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), opened.events.recv())
+                .await
+                .is_err(),
+            "Cancelled 裁决结束后不应有多余事件"
+        );
+        assert_eq!(turn_finished_count, 1);
+
+        // 2. 并发 session_cancel 场景：cancel() 与 fail-close Cancelled 只发射严格一次 TurnFinished。
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_SUBAGENT_APPROVAL, &[])
+            .await
+            .expect("prompt 2");
+        let req2 = loop {
+            if let HarnessStreamEvent::PermissionRequested(req) =
+                tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+                    .await
+                    .expect("recv")
+                    .expect("open")
+            {
+                break req;
+            }
+        };
+        let _ = req2.responder.send(HarnessPermissionDecision::Cancelled);
+        opened.handle.cancel().await.expect("cancel");
+
+        let mut finished2 = 0usize;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(120), opened.events.recv()).await
+        {
+            if matches!(ev, HarnessStreamEvent::TurnFinished { .. }) {
+                finished2 += 1;
+            }
+        }
+        assert_eq!(finished2, 1, "cancel() 竞态下只允许发射 1 份 TurnFinished");
     }
 }
