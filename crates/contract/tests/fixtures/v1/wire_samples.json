@@ -326,6 +326,56 @@
     },
     {
       "type": "command",
+      "requestId": "req-push-target-register",
+      "command": {
+        "action": "push_target_register",
+        "payload": {
+          "notifierDeviceId": "notifier-1",
+          "hpkePublicKeyB64": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-config-list",
+      "command": {
+        "action": "harness_config_list",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-config-update",
+      "command": {
+        "action": "harness_config_update",
+        "payload": {
+          "harnessId": "agy",
+          "enabled": true,
+          "customProgram": "/opt/google/agy",
+          "maxConcurrentProcesses": 2
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-push-target-unregister",
+      "command": {
+        "action": "push_target_unregister",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-circuit-reset",
+      "command": {
+        "action": "harness_circuit_reset",
+        "payload": {
+          "harnessId": "agy"
+        }
+      }
+    },
+    {
+      "type": "command",
       "requestId": "req-storage-stats",
       "command": {
         "action": "storage_stats",
@@ -879,6 +929,182 @@
             }
           }
         }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-push-target-register",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "push_target_register",
+          "data": {
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff",
+            "notifierDeviceId": "notifier-1",
+            "updatedAtMs": 1796400500000
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-config-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_list",
+          "data": {
+            "harnesses": [
+              {
+                "harnessId": "agy",
+                "enabled": true,
+                "customProgram": "/opt/google/agy",
+                "detectedProgram": "/usr/local/bin/agy",
+                "maxConcurrentProcesses": 2,
+                "minConcurrentProcesses": 1,
+                "maxConcurrentProcessesLimit": 3,
+                "activeProcesses": 0,
+                "circuitState": "closed",
+                "circuitReason": "none",
+                "deploymentAdvisory": "local_single_tenant"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-push-target-unregister",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "push_target_unregister",
+          "data": {
+            "removed": true,
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-config-update",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_update",
+          "data": {
+            "harnessId": "agy",
+            "enabled": true,
+            "customProgram": "/opt/google/agy",
+            "detectedProgram": null,
+            "maxConcurrentProcesses": 2,
+            "minConcurrentProcesses": 1,
+            "maxConcurrentProcessesLimit": 3,
+            "activeProcesses": 0,
+            "circuitState": "closed",
+            "circuitReason": "none",
+            "deploymentAdvisory": "local_single_tenant"
+          }
+        }
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ad-v1-compat",
+      "revision": 1,
+      "state": {
+        "topic": "attention_digest",
+        "snapshot": [
+          {
+            "pushTargetId": "pt_legacy",
+            "notificationId": "notif-legacy",
+            "urgency": "alert",
+            "ciphertext": "AAAA"
+          }
+        ]
+      }
+    },
+    {
+      "type": "watch_update",
+      "subscriptionId": "sub-ad-v1-hpke",
+      "revision": 2,
+      "state": {
+        "topic": "attention_digest",
+        "snapshot": [
+          {
+            "pushTargetId": "pt_00112233445566778899aabbccddeeff",
+            "notificationId": "notif-42",
+            "revision": 42,
+            "urgency": "silent",
+            "ciphertext": "BBBB"
+          }
+        ]
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-circuit-reset",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_circuit_reset",
+          "data": {
+            "harnessId": "agy",
+            "enabled": true,
+            "maxConcurrentProcesses": 2,
+            "minConcurrentProcesses": 1,
+            "maxConcurrentProcessesLimit": 3,
+            "activeProcesses": 0,
+            "circuitState": "closed",
+            "circuitReason": "none",
+            "deploymentAdvisory": "local_single_tenant"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-doctor-v2",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_doctor",
+          "data": {
+            "os": "linux",
+            "arch": "x86_64",
+            "dataDirOk": true,
+            "pathEntriesCount": 8,
+            "keyringAvailable": true,
+            "harnesses": [
+              {
+                "harnessId": "agy",
+                "enabled": true,
+                "binaryFound": true,
+                "binaryPath": "/usr/local/bin/agy",
+                "acpProbeOk": true,
+                "versionSummary": "agy 2.0",
+                "maxConcurrentProcesses": 2,
+                "activeProcesses": 0,
+                "circuitState": "open",
+                "circuitReason": "tos_restricted",
+                "circuitOpenedAtMs": 1796400500000,
+                "deploymentAdvisory": "remote_headless_byok_recommended",
+                "guardrailNotice": "BYO-CLI"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-risk-err",
+      "outcome": {
+        "status": "err",
+        "category": "harness_tos_restricted",
+        "message": "tos restricted"
       }
     },
     {

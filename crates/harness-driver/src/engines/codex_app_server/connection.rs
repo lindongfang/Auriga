@@ -654,11 +654,12 @@ fn spawn_stderr_reader_thread(
             loop {
                 match stderr_file.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(_) => router.mark_stderr_seen(),
+                    Ok(n) => router.push_stderr_chunk(&buf[..n]),
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
+            router.mark_stderr_done();
         })
         .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("创建 Codex App Server stderr 读线程失败：{err}"),
@@ -686,6 +687,7 @@ fn spawn_stdout_reader_thread(
             if let Err(err) = outcome {
                 ctx.router.set_fatal_error(err);
             }
+            ctx.router.wait_stderr_drained();
             ctx.router.stdin_queue().close();
             ctx.router.fail_pending();
         })

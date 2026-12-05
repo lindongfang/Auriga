@@ -47,14 +47,16 @@
 
 - 宿主保持“不主动外连中心服务器、不存储 APNs/FCM 平台推送令牌”；
 - 外部推送中继通过标准设备配对流程（声明客户端类型为 `notifier`，经本机 Owner 指纹审批）获取受限范围 **`AccessScope::RemoteNotifier`**，`ConnectionGrant` 在编译期枚举结构上物理不含会话读令牌，仅允许订阅 **`Watch<AttentionDigest>`**；
-- 移动端配对时额外登记独立的通知加密公钥、绑定所属 `notifier` 并生成独立于真实 `deviceId` 的随机不透明路由标识 `pushTargetId`（撤销移动设备时同事务级联擦除通知公钥并停发摘要）。每个 `RemoteNotifier` 仅能观测显式委托给它的目标条目信封 `{ pushTargetId, notificationId, urgency: "alert" | "silent", ciphertext }`：外层仅暴露不透明路由标识、去重标识与投递紧急度（新增待批或异常中断标 `alert` 响铃弹窗，桌面端已处理完毕需撤回先前未读提醒时标 `silent` 静默消角标，本身无需提醒时直接静默抑制不下发网络帧，防止电脑操作导致手机误震动或向中继泄漏活跃节拍）；内层摘要（仅含待批计数与不透明标识、运行终态，**严禁含提示词、参数、路径或正文**）统一填充（Padding）至固定块长度（如 `256B`）消除密文长度侧信道，采用标准 **HPKE（RFC 9180）** 加密并将 `(nodeId, pushTargetId, revision, urgency)` 绑定为关联认证数据（AAD）防止中继篡改紧急度或重放旧密文。客户端点开提醒后，必须经正常 `RemoteClient` 协议连接宿主获取权威状态方可执行审批。
+- 移动客户端经 `push_target_register` 指令自主登记 65 字节未压缩 P-256 SEC1 公钥、绑定目标活跃 `notifier` 设备，并由宿主签发独立于真实 `deviceId` 的 OS CSPRNG 不透明路由标识 `pushTargetId`（`pt_<32hex>`），`push_target_unregister`、设备撤销或 `notifier` 跨角色失效时于同一 `control.db` 事务内双向级联擦除通知公钥并停发摘要；
+- 宿主按 `attention_digest_hpke_v1` 与 `push_target_binding_v1` 能力标记（经首帧 `Hello.features` / `Welcome.acceptedFeatures` 协商）为每个 `RemoteNotifier` 仅过滤并投递显式委托给它的目标条目信封 `{ pushTargetId, notificationId, revision, urgency: "alert" | "silent", ciphertext }`：外层仅暴露不透明路由标识、去重标识、单调递增修订号 `revision` 与投递紧急度（新增待批或异常中断标 `alert` 响铃弹窗，待批/异常全部解决需撤回先前未读提醒时标 `silent` 静默消角标，未有提醒变动或未曾提醒时静默抑制不下发网络帧）；
+- 内层摘要（仅含 `pendingApprovalCount`、`failedRunCount`、截取边界内的不透明待批与失败会话标识，**严禁含提示词、参数、路径或正文**）统一采用 `[u16_be | UTF-8 JSON | 0x00*]` 填充至固定 `256 B` 明文块并启用 `Zeroizing` 清零，经标准 **HPKE Base 模式（RFC 9180：`DHKEM(P-256, HKDF-SHA256)` + `HKDF-SHA256` + `ChaCha20Poly1305`）** 加密为定长 `337 B` 密文（Base64url 固定 `450` 字符），并将定界长度前缀编码 `"auriga-attention-digest-aad-v1\0" || len32_be(nodeId) || len32_be(pushTargetId) || revision_be64 || len32_be(urgency)` 绑定为关联认证数据（AAD）防止中继篡改紧急度或跨节点/跨目标重放。客户端点开提醒后，必须经正常 `RemoteClient` 协议连接宿主获取权威状态方可执行审批。
 
 ## 5. 演进规则
 
-（决策背景见 [ADR-0007](decisions.md)。）
+（决策背景见 [ADR-0007](decisions.md) 与复评结论 `ADR-0024`。）
 
 - 第一个正式版本发布前，协议可以自由修改，`PROTOCOL_VERSION` 保持 1。
 - 发布后只做加法：新增字段可选且有默认值；不删除、不改名、不改类型、不改含义；新消息类型与新能力经 `features` 协商，对方未声明支持就不发送。
 - 接收方忽略未知字段；线上枚举为未知值提供兜底分支，安全相关枚举一律失败关闭。
-- 主版本保持严格相等（默认不引入多主版本区间协商），确需破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
+- 主版本保持严格相等（Milestone 5 复评已确认维持 `PROTOCOL_VERSION = 1` 严格相等与 `features` 协商，暂不引入多主版本区间协商），确需破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
 - CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息。

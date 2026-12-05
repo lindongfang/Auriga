@@ -1,7 +1,7 @@
 //! L3 宿主多驱动静态选路、跨轨原生会话隔离与异步后端服务接口（SPI）。
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use auriga_contract::ContractErrorCategory;
@@ -10,8 +10,10 @@ use auriga_control_plane::ports::harness::{
     HarnessLaunchSpec, OpenedHarnessSession,
 };
 use auriga_platform::process::ManagedProcessRegistry;
+use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::blob_bridge::{AttachmentAccessGuard, BlobPromptBudget};
+use crate::harness_guardrails::{ConcurrencyPermit, HarnessCircuitBreaker, HarnessRuntimeStore};
 use crate::login_env::LoginEnvProvider;
 
 /// 下行受管 Harness 运行轨道策略。
@@ -90,6 +92,14 @@ pub struct DriverRuntimeConfig {
     pub attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
     /// 单请求内联附件与出站帧字节预算。
     pub attachment_budget: BlobPromptBudget,
+    /// 节点级 Harness 运行配置与自定义路径持久化存储。
+    pub runtime_store: Arc<HarnessRuntimeStore>,
+    /// 按 `harness_id` 隔离的风控熔断器。
+    pub circuit_breaker: Arc<HarnessCircuitBreaker>,
+    /// 宿主停机取消令牌。
+    pub shutdown_token: CancellationToken,
+    /// 当前活跃会话持有的并发许可槽位（由后端在彻底回收进程树后释放）。
+    pub active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
 }
 
 /// 多协议下行驱动统一异步后端 SPI（由 `HostHarnessAdapter` 门面静态选路调度）。

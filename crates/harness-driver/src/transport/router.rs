@@ -11,8 +11,13 @@ use serde_json::value::RawValue;
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::DriverError;
+use crate::error::{DriverError, classify_acp_risk_signal};
 use crate::transport::framing::MAX_FRAME_BYTES;
+
+/// 有界 `stderr` 尾缓冲最大保留字节数（`4 KiB`）。
+const MAX_STDERR_TAIL_BYTES: usize = 4096;
+/// `stdout` EOF 后等待 `stderr` 排空的有限最大窗口（`50 ms`）。
+const STDERR_DRAIN_WAIT_MAX: Duration = Duration::from_millis(50);
 
 /// L1 传输支持的 JSONL 线格式方言策略类别。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -411,6 +416,8 @@ pub struct RpcRouter {
     pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
     fatal_error: OnceLock<DriverError>,
     stderr_seen: AtomicBool,
+    stderr_done: AtomicBool,
+    stderr_tail: Mutex<VecDeque<u8>>,
     stdin_queue: StdinWriterQueue,
     cancel: CancellationToken,
 }
@@ -425,6 +432,8 @@ impl RpcRouter {
             pending_permissions: Arc::new(PendingPermissionRegistry::default()),
             fatal_error: OnceLock::new(),
             stderr_seen: AtomicBool::new(false),
+            stderr_done: AtomicBool::new(false),
+            stderr_tail: Mutex::new(VecDeque::new()),
             stdin_queue: StdinWriterQueue::new(stdin_capacity),
             cancel,
         }
@@ -465,6 +474,59 @@ impl RpcRouter {
         self.stderr_seen.store(true, Ordering::Relaxed);
     }
 
+    /// 写入标准错误输出尾部有界缓冲区（最多保留末尾 4 KiB），用于脱敏风控信号识别。
+    pub fn push_stderr_chunk(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.stderr_seen.store(true, Ordering::Relaxed);
+        let Ok(mut tail) = self.stderr_tail.lock() else {
+            return;
+        };
+        if bytes.len() >= MAX_STDERR_TAIL_BYTES {
+            tail.clear();
+            tail.extend(&bytes[bytes.len() - MAX_STDERR_TAIL_BYTES..]);
+            return;
+        }
+        let overflow = (tail.len() + bytes.len()).saturating_sub(MAX_STDERR_TAIL_BYTES);
+        for _ in 0..overflow {
+            let _ = tail.pop_front();
+        }
+        tail.extend(bytes);
+    }
+
+    /// 标记 `stderr` 读线程已完成 EOF 排空。
+    pub fn mark_stderr_done(&self) {
+        self.stderr_done.store(true, Ordering::Release);
+    }
+
+    /// 在 `stdout` 读线程结束前按有界窗口等待 `stderr` 读线程排空，避免瞬态风控报文竞争丢失。
+    pub fn wait_stderr_drained(&self) {
+        let deadline = std::time::Instant::now() + STDERR_DRAIN_WAIT_MAX;
+        while !self.stderr_done.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn stderr_risk_summary(&self) -> Option<String> {
+        if !self.stderr_seen.load(Ordering::Relaxed) {
+            return None;
+        }
+        let text = self.stderr_tail.lock().ok().map(|tail| {
+            let bytes: Vec<u8> = tail.iter().copied().collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+        if let Some(raw) = text.as_deref()
+            && let Some(signal) = classify_acp_risk_signal(None, raw)
+        {
+            return Some(signal.safe_label().to_owned());
+        }
+        Some("Harness 在 stderr 上输出了诊断".to_owned())
+    }
+
     /// 锁存首个致命传输/分帧错误。
     pub fn set_fatal_error(&self, err: DriverError) {
         let _ = self.fatal_error.set(err);
@@ -477,10 +539,7 @@ impl RpcRouter {
             .get()
             .cloned()
             .unwrap_or_else(|| DriverError::TransportClosed {
-                stderr_summary: self
-                    .stderr_seen
-                    .load(Ordering::Relaxed)
-                    .then(|| "Harness 在 stderr 上输出了诊断".to_owned()),
+                stderr_summary: self.stderr_risk_summary(),
             })
     }
 

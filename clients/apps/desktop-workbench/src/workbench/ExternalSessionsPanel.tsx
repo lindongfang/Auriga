@@ -18,6 +18,7 @@ import type { WorkspacePreset } from "./ops-helpers.js";
 const HARNESS_OPTIONS: readonly SelectFieldOption[] = [
   { value: "codex", label: "Codex (内置预设)" },
   { value: "pi", label: "Pi (内置预设)" },
+  { value: "agy", label: "Antigravity (agy)" },
   { value: "__custom__", label: "自定义 Harness ID…" },
 ];
 
@@ -49,7 +50,7 @@ export function ExternalSessionsPanel(props: ExternalSessionsPanelProps) {
 
   createEffect(() => {
     const ext = props.harnessId;
-    if (ext === "codex" || ext === "pi") {
+    if (ext === "codex" || ext === "pi" || ext === "agy") {
       setHarnessSelect(ext);
     } else if (ext.trim().length > 0) {
       setHarnessSelect("__custom__");

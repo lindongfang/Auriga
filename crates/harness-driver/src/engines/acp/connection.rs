@@ -28,7 +28,7 @@ use crate::engines::acp::protocol::{
     SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
     StandardAcpCodec,
 };
-use crate::error::DriverError;
+use crate::error::{AcpRiskSignal, DriverError, classify_acp_risk_signal};
 use crate::transport::framing::read_jsonl_stream;
 use crate::transport::router::{
     OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, ReaderSyncState,
@@ -798,11 +798,12 @@ fn spawn_stderr_reader_thread(
             loop {
                 match stderr_file.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(_) => router.mark_stderr_seen(),
+                    Ok(n) => router.push_stderr_chunk(&buf[..n]),
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
+            router.mark_stderr_done();
         })
         .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("无法创建 stderr 读线程：{err}"),
@@ -840,6 +841,7 @@ fn spawn_stdout_reader_thread(
             }
             ctx.router.cancel_token().cancel();
             ctx.router.stdin_queue().close();
+            ctx.router.wait_stderr_drained();
             ctx.router.fail_pending();
         })
         .map_err(|err| DriverError::ProcessSpawnFailed {
@@ -857,7 +859,7 @@ fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<
                 &corr_id,
                 mapped_outcome,
                 Some(&mut ctx.sync_state),
-                |code, _msg, method| map_rpc_error(code, method),
+                |code, msg, method| map_rpc_error(code, method, &msg),
             );
         }
         IncomingRpcMessage::Notification { method, params } => {
@@ -1042,16 +1044,16 @@ fn send_invalid_params(stdin_queue: &StdinWriterQueue, id: &JsonRpcId) {
     }
 }
 
-fn map_rpc_error(code: i64, method: &'static str) -> DriverError {
+fn map_rpc_error(code: i64, method: &'static str, raw_message: &str) -> DriverError {
     if code == JSONRPC_METHOD_NOT_FOUND {
         return DriverError::CapabilityUnsupported {
             capability: method.to_owned(),
         };
     }
-    DriverError::JsonRpcError {
-        code,
-        message: "对端拒绝请求".to_owned(),
-    }
+    let message = classify_acp_risk_signal(Some(code), raw_message)
+        .map_or("对端拒绝请求", AcpRiskSignal::safe_label)
+        .to_owned();
+    DriverError::JsonRpcError { code, message }
 }
 
 #[cfg(test)]

@@ -845,7 +845,7 @@ fn in_memory_control_store_enforces_workspace_contracts() {
     };
 
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 4 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
 
     let ws1 = WorkspaceRecord {
         workspace_id: "ws-1".to_owned(),
@@ -2489,6 +2489,7 @@ mod runtime_tests {
                     key_degraded: false,
                     identity_fingerprint: None,
                     trust_tampered_count: 0,
+                    harnesses: Vec::new(),
                 }
             })
         });
@@ -2525,5 +2526,451 @@ mod runtime_tests {
             }
             other => unreachable!("异步 HostDoctor 必须返回更新后摘要：{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn harness_guardrail_commands_enforce_local_admin_and_circuit_short_circuit() {
+        use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
+        use crate::ports::harness::{
+            ExternalPreviewEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
+            HarnessPort, OpenedHarnessSession,
+        };
+        use auriga_contract::{
+            HarnessCircuitReasonWire, HarnessCircuitResetParams, HarnessCircuitStateWire,
+            HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire, HarnessRuntimeConfigItem,
+        };
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct CircuitMockPort {
+            inner: FakeHarnessPort,
+            agy_open: AtomicBool,
+            start_calls: AtomicUsize,
+            list_calls: AtomicUsize,
+        }
+
+        impl CircuitMockPort {
+            fn new() -> Self {
+                Self {
+                    inner: FakeHarnessPort::new(FakeMode::EmitAndFinish { count: 1 }),
+                    agy_open: AtomicBool::new(false),
+                    start_calls: AtomicUsize::new(0),
+                    list_calls: AtomicUsize::new(0),
+                }
+            }
+
+            fn item(&self) -> HarnessRuntimeConfigItem {
+                let open = self.agy_open.load(Ordering::SeqCst);
+                HarnessRuntimeConfigItem {
+                    harness_id: "agy".to_owned(),
+                    enabled: true,
+                    custom_program: None,
+                    detected_program: Some("/usr/local/bin/agy".to_owned()),
+                    max_concurrent_processes: 2,
+                    min_concurrent_processes: 1,
+                    max_concurrent_processes_limit: 3,
+                    active_processes: 0,
+                    circuit_state: if open {
+                        HarnessCircuitStateWire::Open
+                    } else {
+                        HarnessCircuitStateWire::Closed
+                    },
+                    circuit_reason: if open {
+                        HarnessCircuitReasonWire::TosRestricted
+                    } else {
+                        HarnessCircuitReasonWire::None
+                    },
+                    circuit_opened_at_ms: open.then_some(1_796_400_500_000),
+                    circuit_detail: open.then_some("tos restricted".to_owned()),
+                    deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
+                }
+            }
+        }
+
+        impl HarnessPort for CircuitMockPort {
+            fn connection_health(
+                &self,
+                connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                self.inner.connection_health(connection_id)
+            }
+
+            fn start_session(
+                &self,
+                spec: HarnessLaunchSpec,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                self.start_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.start_session(spec)
+            }
+
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                native_session_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                self.inner.resume_session(spec, native_session_id)
+            }
+
+            fn list_external_sessions(
+                &self,
+                _spec: HarnessLaunchSpec,
+                _cursor: Option<String>,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<ExternalSessionPage, ContractErrorCategory>,
+            > {
+                self.list_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(ExternalSessionPage {
+                        sessions: Vec::new(),
+                        next_cursor: None,
+                    })
+                })
+            }
+
+            fn preview_external_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>,
+            > {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn circuit_open_error(&self, harness_id: &str) -> Option<ContractErrorCategory> {
+                if harness_id == "agy" && self.agy_open.load(Ordering::SeqCst) {
+                    Some(ContractErrorCategory::HarnessTosRestricted)
+                } else {
+                    None
+                }
+            }
+
+            fn list_harness_configs(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>,
+            > {
+                let item = self.item();
+                Box::pin(async move { Ok(vec![item]) })
+            }
+
+            fn update_harness_config(
+                &self,
+                params: HarnessConfigUpdateParams,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<HarnessRuntimeConfigItem, ContractErrorCategory>,
+            > {
+                let mut item = self.item();
+                item.harness_id = params.harness_id;
+                item.enabled = params.enabled;
+                item.custom_program = params.custom_program;
+                item.max_concurrent_processes = params.max_concurrent_processes;
+                Box::pin(async move { Ok(item) })
+            }
+
+            fn reset_harness_circuit(
+                &self,
+                _harness_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<HarnessRuntimeConfigItem, ContractErrorCategory>,
+            > {
+                self.agy_open.store(false, Ordering::SeqCst);
+                let item = self.item();
+                Box::pin(async move { Ok(item) })
+            }
+        }
+
+        struct TrackingBlobPort {
+            claimed: AtomicUsize,
+        }
+
+        impl BlobLeasePort for TrackingBlobPort {
+            fn stage_ephemeral_blob(
+                &self,
+                _blob_id: &str,
+                _owner_client_id: &str,
+                _media_type: &str,
+                _bytes: &[u8],
+                _expires_at_ms: i64,
+            ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+                unreachable!()
+            }
+
+            fn claim_for_session(
+                &self,
+                _blob_ids: &[String],
+                _root_session_id: &str,
+                _owner_client_id: &str,
+                _now_ms: i64,
+            ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+                self.claimed.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            }
+
+            fn release_ephemeral(
+                &self,
+                _blob_id: &str,
+                _owner_client_id: &str,
+            ) -> Result<(), ContractErrorCategory> {
+                Ok(())
+            }
+
+            fn release_owner_leases(
+                &self,
+                _owner_client_id: &str,
+            ) -> Result<usize, ContractErrorCategory> {
+                Ok(0)
+            }
+
+            fn purge_expired(&self, _now_ms: i64) -> Result<usize, ContractErrorCategory> {
+                Ok(0)
+            }
+        }
+
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xD1,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let mock_port = Arc::new(CircuitMockPort::new());
+        let blob_port = Arc::new(TrackingBlobPort {
+            claimed: AtomicUsize::new(0),
+        });
+        let app = Arc::new(ControlPlaneApp::with_blob_lease(
+            AppConfig::new("cp-guardrails"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn crate::ports::control_store::ControlStore>,
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::clone(&mock_port) as Arc<dyn HarnessPort>,
+            Arc::clone(&blob_port) as Arc<dyn BlobLeasePort>,
+        ));
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        trust
+            .approve_pairing(
+                owner_grant.admin_token().unwrap_or_else(|| unreachable!()),
+                crate::domain::trust::PairedDevice {
+                    device_id: "dev-remote-1".to_owned(),
+                    kind: crate::domain::trust::PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_grant = trust
+            .admit_remote(
+                &HelloFrame::current(auriga_contract::ClientKind::RemoteSessionClient),
+                &super::assertion("dev-remote-1", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        // 1. 仅 LocalOwner / LocalAdmin 可调用 Harness 管理指令，RemoteClient 必须被拒绝。
+        for (idx, cmd) in [
+            CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+            CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
+                harness_id: "agy".to_owned(),
+                enabled: true,
+                custom_program: None,
+                max_concurrent_processes: 2,
+            }),
+            CommandPayload::HarnessCircuitReset(HarnessCircuitResetParams {
+                harness_id: "agy".to_owned(),
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let remote_out = app
+                .execute_idempotent_command(&remote_grant, &format!("rem-{idx}"), cmd.clone())
+                .await;
+            assert!(matches!(
+                remote_out,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+            let admin_out = app
+                .execute_idempotent_command(&admin_grant, &format!("adm-{idx}"), cmd)
+                .await;
+            assert!(matches!(admin_out, CommandOutcome::Ok { .. }));
+        }
+
+        // 2. 先创建一个正常 agy 会话并跑通第一轮，使旧句柄驻留内存。
+        let created = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "c-agy-1",
+                CommandPayload::SessionCreate(auriga_contract::SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "agy".to_owned(),
+                    title: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res,
+            other => unreachable!("{other:?}"),
+        };
+        let p1 = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "p-agy-1",
+                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: "hello".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(p1, CommandOutcome::Ok { .. }));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(mock_port.start_calls.load(Ordering::SeqCst), 1);
+
+        // 3. 打开熔断：所有写入/外部调用短路，旧句柄也不放行，临时 Blob 不被转正，且不登记外部会话；但只读订阅依然可用。
+        mock_port.agy_open.store(true, Ordering::SeqCst);
+        let p2 = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "p-agy-2",
+                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: "blocked".to_owned(),
+                    attachment_blob_ids: vec!["0123456789abcdef01234567".to_owned()],
+                }),
+            )
+            .await;
+        assert!(matches!(
+            p2,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::HarnessTosRestricted,
+                ..
+            }
+        ));
+        assert_eq!(blob_port.claimed.load(Ordering::SeqCst), 0);
+
+        let c2 = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "c-agy-2",
+                CommandPayload::SessionCreate(auriga_contract::SessionCreateParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "agy".to_owned(),
+                    title: None,
+                }),
+            )
+            .await;
+        assert!(matches!(
+            c2,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::HarnessTosRestricted,
+                ..
+            }
+        ));
+
+        let ext_l = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "ext-l",
+                CommandPayload::ExternalSessionsList(auriga_contract::ExternalSessionsListParams {
+                    workspace_path: "D:/repo".to_owned(),
+                    harness_id: "agy".to_owned(),
+                    cursor: None,
+                }),
+            )
+            .await;
+        assert!(matches!(
+            ext_l,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::HarnessTosRestricted,
+                ..
+            }
+        ));
+        assert_eq!(mock_port.list_calls.load(Ordering::SeqCst), 0);
+
+        let ext_p = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "ext-p",
+                CommandPayload::ExternalSessionPrompt(
+                    auriga_contract::ExternalSessionPromptParams {
+                        workspace_path: "D:/repo".to_owned(),
+                        harness_id: "agy".to_owned(),
+                        native_session_id: "nat-blocked".to_owned(),
+                        title: None,
+                        text: None,
+                        attachment_blob_ids: Vec::new(),
+                    },
+                ),
+            )
+            .await;
+        assert!(matches!(
+            ext_p,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::HarnessTosRestricted,
+                ..
+            }
+        ));
+        // 未写入孤儿会话登记。
+        assert_eq!(store.list_sessions(true).unwrap_or_default().len(), 1);
+
+        // 只读历史与订阅仍正常可用。
+        let read_token = owner_grant.read_token().unwrap_or_else(|| unreachable!());
+        let sub_res = app
+            .subscribe_cursor_stream(read_token, created.session_id.clone(), None)
+            .await;
+        assert!(sub_res.is_ok(), "熔断期只读 CursorStream 订阅必须仍可用");
+
+        // 4. 手动重置后恢复正常。
+        let reset_out = app
+            .execute_idempotent_command(
+                &admin_grant,
+                "reset-1",
+                CommandPayload::HarnessCircuitReset(HarnessCircuitResetParams {
+                    harness_id: "agy".to_owned(),
+                }),
+            )
+            .await;
+        assert!(matches!(reset_out, CommandOutcome::Ok { .. }));
+        let p3 = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "p-agy-3",
+                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
+                    session_id: created.session_id,
+                    text: "recovered".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        assert!(matches!(p3, CommandOutcome::Ok { .. }));
+        app.shutdown_sessions().await;
     }
 }

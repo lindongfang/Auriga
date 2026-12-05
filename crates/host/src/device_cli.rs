@@ -6,7 +6,7 @@
 //! - `device approve` 强制要求真实交互式终端（`stdin.is_terminal()`）回显设备 ID、角色与分组 SHA-256 公钥指纹，
 //!   由人工精确输入 `"APPROVE"` 后方可写入或推送（物理禁止 `--yes`/`--force` 绕过参数）。
 
-use std::fmt::Write as _;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -18,11 +18,12 @@ use auriga_contract::{
     PairingRequestsListResult, RemotePeerRole,
 };
 use auriga_control_plane::domain::trust::{
-    compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64, sign_trust_record,
-    verify_trust_record_signature,
+    compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64,
+    decode_and_validate_p256_hpke_public_key_b64, sign_trust_record,
+    verify_push_target_record_signature, verify_trust_record_signature,
 };
 use auriga_control_plane::ports::control_store::{
-    ControlStore, ControlStoreError, PairedDeviceWrite,
+    ControlStore, ControlStoreError, PairedDeviceWrite, validate_push_target_record,
 };
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_platform::keyvault::{
@@ -32,7 +33,6 @@ use auriga_platform::keyvault::{
 use auriga_platform::lock::DirectoryLock;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use sha2::{Digest, Sha256};
 
 use crate::control_store::{ControlStoreConfig, SqliteControlStore};
 use crate::keyvault_adapter::PlatformNodeKeySigner;
@@ -60,26 +60,12 @@ struct NormalizedApproveRequest {
     canonical_spki_b64: String,
     fingerprint_sha256: String,
     fingerprint_grouped: String,
-    push_target_id: Option<String>,
 }
 
 fn current_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0_i64, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-fn derive_notifier_push_target_id(device_id: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"push-target:");
-    hasher.update(device_id.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(27);
-    hex.push_str("pt_");
-    for b in &digest[..12] {
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
 }
 
 fn validate_and_normalize_approve_request(
@@ -103,11 +89,6 @@ fn validate_and_normalize_approve_request(
     let canonical_spki_b64 = STANDARD.encode(&spki_der);
     let fingerprint_sha256 = spki_fingerprint_sha256(&spki_der);
     let fingerprint_grouped = format_fingerprint_grouped(&fingerprint_sha256);
-    let push_target_id = if role == RemotePeerRole::Notifier {
-        Some(derive_notifier_push_target_id(device_id))
-    } else {
-        None
-    };
     Ok(NormalizedApproveRequest {
         device_id: device_id.to_owned(),
         role,
@@ -115,7 +96,6 @@ fn validate_and_normalize_approve_request(
         canonical_spki_b64,
         fingerprint_sha256,
         fingerprint_grouped,
-        push_target_id,
     })
 }
 
@@ -134,6 +114,9 @@ fn classify_offline_records_with_key(
     let records = store
         .list_paired_device_records()
         .map_err(|err| redact_sensitive_text(&format!("读取已配对设备列表失败：{err}")))?;
+    let push_records = store
+        .list_push_target_records()
+        .map_err(|err| redact_sensitive_text(&format!("读取推送目标绑定记录失败：{err}")))?;
     let identity = store
         .get_or_init_node_identity(
             &node_key.metadata().derived_node_id,
@@ -142,6 +125,7 @@ fn classify_offline_records_with_key(
         )
         .map_err(|err| redact_sensitive_text(&format!("读取节点身份记录失败：{err}")))?;
 
+    let mut valid_devices: HashMap<String, (RemotePeerRole, u64, bool)> = HashMap::new();
     let mut devices = Vec::new();
     let mut tampered: u32 = 0;
     for rec in records {
@@ -161,14 +145,71 @@ fn classify_offline_records_with_key(
             tampered = tampered.saturating_add(1);
             continue;
         }
+        valid_devices.insert(
+            rec.device_id.clone(),
+            (role, rec.auth_generation, rec.revoked),
+        );
         devices.push(PairedDeviceSummary {
             device_id: rec.device_id,
             role,
             revoked: rec.revoked,
             auth_generation: rec.auth_generation,
             public_key_fingerprint: Some(compute_spki_fingerprint_hex(&spki_der)),
+            push_target_configured: None,
+            push_binding_notifier_id: None,
+            bound_push_target_count: None,
         });
     }
+
+    let mut client_bindings: HashMap<String, String> = HashMap::new();
+    let mut notifier_counts: HashMap<String, u32> = HashMap::new();
+    let mut seen_push_ids: HashSet<String> = HashSet::new();
+    for pt in push_records {
+        let format_ok = validate_push_target_record(&pt).is_ok()
+            && decode_and_validate_p256_hpke_public_key_b64(&pt.hpke_public_key_b64).is_ok();
+        let sig_ok = verify_push_target_record_signature(
+            &identity.node_id,
+            &node_key.metadata().spki_der,
+            &pt,
+        );
+        let client_ok =
+            valid_devices
+                .get(&pt.client_device_id)
+                .is_some_and(|&(role, auth_gen, revoked)| {
+                    !revoked && role == RemotePeerRole::Client && auth_gen == pt.auth_generation
+                });
+        let notifier_ok = valid_devices
+            .get(&pt.notifier_device_id)
+            .is_some_and(|&(role, _, revoked)| !revoked && role == RemotePeerRole::Notifier);
+        let unique_ok = seen_push_ids.insert(pt.push_target_id.clone());
+        if !(format_ok && sig_ok && client_ok && notifier_ok && unique_ok) {
+            tampered = tampered.saturating_add(1);
+            continue;
+        }
+        client_bindings.insert(pt.client_device_id, pt.notifier_device_id.clone());
+        let cnt = notifier_counts.entry(pt.notifier_device_id).or_insert(0);
+        *cnt = cnt.saturating_add(1);
+    }
+
+    for dev in &mut devices {
+        match dev.role {
+            RemotePeerRole::Client => {
+                if let Some(notifier_id) = client_bindings.get(&dev.device_id) {
+                    dev.push_target_configured = Some(true);
+                    dev.push_binding_notifier_id = Some(notifier_id.clone());
+                } else {
+                    dev.push_target_configured = Some(false);
+                    dev.push_binding_notifier_id = None;
+                }
+            }
+            RemotePeerRole::Notifier => {
+                dev.bound_push_target_count =
+                    Some(notifier_counts.get(&dev.device_id).copied().unwrap_or(0));
+            }
+            RemotePeerRole::Unknown => {}
+        }
+    }
+
     devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
     Ok(DeviceListResult {
         devices,
@@ -510,7 +551,6 @@ fn approve_device_offline_locked_norm(
     let dev_id = norm.device_id.clone();
     let role_str = norm.role_str.to_owned();
     let pk_b64 = norm.canonical_spki_b64.clone();
-    let push_target = norm.push_target_id.clone();
 
     let persisted = store
         .approve_or_repair_device_record(
@@ -518,20 +558,12 @@ fn approve_device_offline_locked_norm(
                 device_id: norm.device_id.clone(),
                 role: norm.role_str.to_owned(),
                 public_key_b64: norm.canonical_spki_b64.clone(),
-                push_target_id: norm.push_target_id.clone(),
+                push_target_id: None,
                 updated_at_ms: now_ms,
             },
             Box::new(move |next_gen| {
-                sign_trust_record(
-                    &signer,
-                    &dev_id,
-                    &role_str,
-                    &pk_b64,
-                    next_gen,
-                    false,
-                    push_target.as_deref(),
-                )
-                .map_err(|_| ControlStoreError::Unavailable("节点密钥签名失败".to_owned()))
+                sign_trust_record(&signer, &dev_id, &role_str, &pk_b64, next_gen, false, None)
+                    .map_err(|_| ControlStoreError::Unavailable("节点密钥签名失败".to_owned()))
             }),
         )
         .map_err(|err| {
@@ -546,6 +578,9 @@ fn approve_device_offline_locked_norm(
         revoked: persisted.revoked,
         auth_generation: persisted.auth_generation,
         public_key_fingerprint: Some(norm.fingerprint_sha256.clone()),
+        push_target_configured: None,
+        push_binding_notifier_id: None,
+        bound_push_target_count: None,
     })
 }
 

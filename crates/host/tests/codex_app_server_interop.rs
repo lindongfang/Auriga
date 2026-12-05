@@ -1,4 +1,4 @@
-//! 原生 `codex app-server`（`stdio` v2）确定性集成验收套件与本机真实 L6 探针（覆盖 `ACP-031`..`ACP-035`）。
+//! 原生 `codex app-server`（`stdio` v2）确定性集成验收套件与本机真实 L6 探针（覆盖 `ACP-034`..`ACP-038`）。
 
 mod support;
 
@@ -197,14 +197,14 @@ async fn collect_until_turn_end(
 }
 
 #[tokio::test]
-async fn acp_031_handshake_headerless_oversize_and_reap_on_failure() {
-    verify_acp031_hang_reap_and_reject().await;
-    verify_acp031_oversize_and_headerless_roundtrip().await;
+async fn acp_034_handshake_headerless_oversize_and_reap_on_failure() {
+    verify_acp034_hang_reap_and_reject().await;
+    verify_acp034_oversize_and_headerless_roundtrip().await;
 }
 
-async fn verify_acp031_hang_reap_and_reject() {
+async fn verify_acp034_hang_reap_and_reject() {
     // 1) 握手挂起派生孙进程超时强杀回收。
-    let tmp_hang = TempTestDir::new("codex-031-hang");
+    let tmp_hang = TempTestDir::new("codex-034-hang");
     let pid_file = tmp_hang.sub("grandchild.pid");
     let _log_guard = install_test_logger(&tmp_hang);
     let env_hang = BTreeMap::from([
@@ -247,7 +247,7 @@ async fn verify_acp031_hang_reap_and_reject() {
     host_hang.shutdown().await;
 
     // 2) 握手被拒且返回敏感路径/密钥时严格脱敏。
-    let tmp_rej = TempTestDir::new("codex-031-reject");
+    let tmp_rej = TempTestDir::new("codex-034-reject");
     let _log_guard2 = install_test_logger(&tmp_rej);
     let (cfg_rej, ws_rej) = build_isolated_host_config(
         &tmp_rej,
@@ -278,11 +278,11 @@ async fn verify_acp031_hang_reap_and_reject() {
     assert_dir_zero_secret_occurrences(&tmp_rej.sub("logs"), &["sk-secret-xyz", "/etc/passwd"]);
 
     // 3) 超 4 MiB 单行防 OOM 拦截（直连 adapter 校验精确返回 InvalidRequest）。
-    verify_acp031_oversize_line().await;
+    verify_acp034_oversize_line().await;
 }
 
-async fn verify_acp031_oversize_line() {
-    let tmp_oom = TempTestDir::new("codex-031-oom");
+async fn verify_acp034_oversize_line() {
+    let tmp_oom = TempTestDir::new("codex-034-oom");
     let (cfg_oom, ws_oom) = build_isolated_host_config(
         &tmp_oom,
         mock_codex_registry(BTreeMap::from([(
@@ -308,9 +308,9 @@ async fn verify_acp031_oversize_line() {
     host_oom.shutdown().await;
 }
 
-async fn verify_acp031_oversize_and_headerless_roundtrip() {
+async fn verify_acp034_oversize_and_headerless_roundtrip() {
     // 4) 合规双阶段握手 + 无 jsonrpc 出站 + U+2028/U+2029 + 未知通知/未知 ThreadItem 容错。
-    let tmp_ok = TempTestDir::new("codex-031-ok");
+    let tmp_ok = TempTestDir::new("codex-034-ok");
     let wire_log = tmp_ok.sub("wire.jsonl");
     let (cfg_ok, ws_ok) = build_isolated_host_config(
         &tmp_ok,
@@ -370,12 +370,12 @@ async fn verify_acp031_oversize_and_headerless_roundtrip() {
 }
 
 #[tokio::test]
-async fn acp_032_native_lifecycle_sync_preview_delete_fallback_and_read_pool() {
-    verify_acp032_read_pool_sync_preview_and_delete().await;
-    verify_acp032_adjacent_approval_isolation().await;
+async fn acp_035_native_lifecycle_sync_preview_delete_fallback_and_read_pool() {
+    verify_acp035_read_pool_sync_preview_and_delete().await;
+    verify_acp035_adjacent_approval_isolation().await;
 }
 
-async fn verify_acp032_read_pool_sync_preview_and_delete() {
+async fn verify_acp035_read_pool_sync_preview_and_delete() {
     assert_eq!(encode_codex_native_id("thr-1"), "codex-thread:thr-1");
     assert_eq!(
         encode_codex_native_id("codex-thread:thr-1"),
@@ -384,7 +384,7 @@ async fn verify_acp032_read_pool_sync_preview_and_delete() {
     assert_eq!(decode_codex_native_id("codex-thread:thr-1"), "thr-1");
 
     // 1) 短 TTL 只读连接池复用、分页、thread/read 无重放同步预览、以及三模式 delete 降级矩阵。
-    let tmp = TempTestDir::new("codex-032-read");
+    let tmp = TempTestDir::new("codex-035-read");
     let wire_log = tmp.sub("read-wire.jsonl");
     let ws = tmp.sub("workspace");
     std::fs::create_dir_all(&ws).expect("ws");
@@ -444,11 +444,11 @@ async fn verify_acp032_read_pool_sync_preview_and_delete() {
         .count();
     assert_eq!(init_count, 1, "只读池应复用同一条热连接：{recorded}");
 
-    verify_acp032_direct_delete_and_resume(&adapter, &spec, &tmp).await;
-    verify_acp032_delete_fallback_matrix(&adapter, &spec, &wire_log, &tmp).await;
+    verify_acp035_direct_delete_and_resume(&adapter, &spec, &tmp).await;
+    verify_acp035_delete_fallback_matrix(&adapter, &spec, &wire_log, &tmp).await;
 }
 
-async fn verify_acp032_direct_delete_and_resume(
+async fn verify_acp035_direct_delete_and_resume(
     adapter: &HostHarnessAdapter,
     spec: &HarnessLaunchSpec,
     tmp: &TempTestDir,
@@ -519,7 +519,7 @@ async fn verify_acp032_direct_delete_and_resume(
         .expect("shutdown resumed handle");
 }
 
-async fn verify_acp032_delete_fallback_matrix(
+async fn verify_acp035_delete_fallback_matrix(
     adapter: &HostHarnessAdapter,
     spec: &HarnessLaunchSpec,
     wire_log: &Path,
@@ -607,8 +607,8 @@ async fn verify_acp032_delete_fallback_matrix(
     // 2) thread/start 紧邻到达的绑定根审批与未绑定越权审批原子分流。
 }
 
-async fn verify_acp032_adjacent_approval_isolation() {
-    let tmp_adj = TempTestDir::new("codex-032-adj");
+async fn verify_acp035_adjacent_approval_isolation() {
+    let tmp_adj = TempTestDir::new("codex-035-adj");
     let wire_adj = tmp_adj.sub("adj-wire.jsonl");
     let (cfg_adj, ws_adj) = build_isolated_host_config(
         &tmp_adj,
@@ -676,18 +676,18 @@ async fn verify_acp032_adjacent_approval_isolation() {
 }
 
 #[tokio::test]
-async fn acp_033_turn_watchdog_interrupt_keepalive_approvals_and_collab_tree() {
-    verify_acp033_interrupt_reuse().await;
-    verify_acp033_grace_kill().await;
-    verify_acp033_noise_rejection().await;
-    verify_acp033_approval_matrix().await;
-    verify_acp033_collab_suspend().await;
-    verify_acp033_finite_approval_timeout().await;
+async fn acp_036_turn_watchdog_interrupt_keepalive_approvals_and_collab_tree() {
+    verify_acp036_interrupt_reuse().await;
+    verify_acp036_grace_kill().await;
+    verify_acp036_noise_rejection().await;
+    verify_acp036_approval_matrix().await;
+    verify_acp036_collab_suspend().await;
+    verify_acp036_finite_approval_timeout().await;
 }
 
-async fn verify_acp033_interrupt_reuse() {
+async fn verify_acp036_interrupt_reuse() {
     // 1) turn/interrupt 保活复用（两轮同 PID）。
-    let tmp_reuse = TempTestDir::new("codex-033-reuse");
+    let tmp_reuse = TempTestDir::new("codex-036-reuse");
     let (cfg_reuse, ws_reuse) = build_isolated_host_config(
         &tmp_reuse,
         mock_codex_registry(BTreeMap::from([(
@@ -751,9 +751,9 @@ async fn verify_acp033_interrupt_reuse() {
     host_reuse.shutdown().await;
 }
 
-async fn verify_acp033_grace_kill() {
+async fn verify_acp036_grace_kill() {
     // 2) 软取消宽限期超期强杀受管进程树。
-    let tmp_kill = TempTestDir::new("codex-033-kill");
+    let tmp_kill = TempTestDir::new("codex-036-kill");
     let gc_pid_file = tmp_kill.sub("gc.pid");
     let (cfg_kill, ws_kill) = build_isolated_host_config(
         &tmp_kill,
@@ -817,8 +817,8 @@ async fn verify_acp033_grace_kill() {
     // 3) 未绑定外部噪声绝不重置看门狗。
 }
 
-async fn verify_acp033_noise_rejection() {
-    let tmp_noise = TempTestDir::new("codex-033-noise");
+async fn verify_acp036_noise_rejection() {
+    let tmp_noise = TempTestDir::new("codex-036-noise");
     let (cfg_noise, ws_noise) = build_isolated_host_config(
         &tmp_noise,
         mock_codex_registry(BTreeMap::from([(
@@ -846,9 +846,9 @@ async fn verify_acp033_noise_rejection() {
     host_noise.shutdown().await;
 }
 
-async fn verify_acp033_approval_matrix() {
+async fn verify_acp036_approval_matrix() {
     // 4) 四态审批矩阵 + serverRequest/resolved + 越权与未知请求隔离 + 两阶段审计。
-    let tmp_appr = TempTestDir::new("codex-033-appr");
+    let tmp_appr = TempTestDir::new("codex-036-appr");
     let wire_appr = tmp_appr.sub("appr.jsonl");
     let (cfg_appr, ws_appr) = build_isolated_host_config(
         &tmp_appr,
@@ -936,8 +936,8 @@ async fn verify_acp033_approval_matrix() {
     // 5) approval_timeout = None 审批期间挂起不误杀 + collabAgentToolCall 子智能体发布栅栏与终态隔离。
 }
 
-async fn verify_acp033_collab_suspend() {
-    let tmp_collab = TempTestDir::new("codex-033-collab");
+async fn verify_acp036_collab_suspend() {
+    let tmp_collab = TempTestDir::new("codex-036-collab");
     let (cfg_collab, ws_collab) = build_isolated_host_config(
         &tmp_collab,
         mock_codex_registry(BTreeMap::from([(
@@ -1017,9 +1017,9 @@ async fn verify_acp033_collab_suspend() {
     host_collab.shutdown().await;
 }
 
-async fn verify_acp033_finite_approval_timeout() {
+async fn verify_acp036_finite_approval_timeout() {
     // 6) approval_timeout = Some(250ms) 有限审批超时自动取消并上报错误终态。
-    let tmp_appr_to = TempTestDir::new("codex-033-appr-timeout");
+    let tmp_appr_to = TempTestDir::new("codex-036-appr-timeout");
     let wire_appr_to = tmp_appr_to.sub("appr-timeout.jsonl");
     let (cfg_appr_to, ws_appr_to) = build_isolated_host_config(
         &tmp_appr_to,
@@ -1065,8 +1065,8 @@ async fn verify_acp033_finite_approval_timeout() {
 }
 
 #[tokio::test]
-async fn acp_034_codex_attachments_inline_temp_local_image_and_guards_e2e() {
-    let tmp = TempTestDir::new("codex-034-att");
+async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
+    let tmp = TempTestDir::new("codex-037-att");
     let wire_log = tmp.sub("att-wire.jsonl");
     let _log_guard = install_test_logger(&tmp);
     let (cfg, ws_a) = build_isolated_host_config(
@@ -1104,7 +1104,7 @@ async fn acp_034_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     let sid_b = created_b.session_id;
 
     let (id_small, id_big, id_txt, id_svg) =
-        stage_and_verify_acp034_guards(&host, &mut client, &ws_a, &sid_a, &sid_b, &owner_grant)
+        stage_and_verify_acp037_guards(&host, &mut client, &ws_a, &sid_a, &sid_b, &owner_grant)
             .await;
 
     client
@@ -1159,11 +1159,11 @@ async fn acp_034_codex_attachments_inline_temp_local_image_and_guards_e2e() {
             "SECRET_SVG_34",
         ],
     );
-    verify_acp034_drop_cleans_readonly_temp_dir().await;
+    verify_acp037_drop_cleans_readonly_temp_dir().await;
 }
 
-async fn verify_acp034_drop_cleans_readonly_temp_dir() {
-    let tmp = TempTestDir::new("codex-034-drop");
+async fn verify_acp037_drop_cleans_readonly_temp_dir() {
+    let tmp = TempTestDir::new("codex-037-drop");
     let wire_drop = tmp.sub("drop-wire.jsonl");
     let (cfg, ws) = build_isolated_host_config(
         &tmp,
@@ -1261,7 +1261,7 @@ async fn verify_acp034_drop_cleans_readonly_temp_dir() {
     host.shutdown().await;
 }
 
-async fn stage_and_verify_acp034_guards(
+async fn stage_and_verify_acp037_guards(
     host: &HeadlessHost,
     client: &mut InProcessProtocolClient,
     ws_a: &Path,
@@ -1371,8 +1371,8 @@ async fn stage_and_verify_acp034_guards(
 }
 
 #[tokio::test]
-async fn acp_035_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() {
-    let tmp = TempTestDir::new("codex-035-route");
+async fn acp_038_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() {
+    let tmp = TempTestDir::new("codex-038-route");
     let ws = tmp.sub("ws");
     std::fs::create_dir_all(&ws).expect("ws");
     let reg = ManagedProcessRegistry::new();
@@ -1453,7 +1453,7 @@ async fn acp_035_dual_track_routing_no_fallback_and_cross_track_isolation_e2e() 
 
 #[tokio::test]
 #[ignore = "真实本机 codex app-server --stdio L6 生命周期探针，缺 codex 二进制时显式 panic 阻断假阳性"]
-async fn acp_035_real_codex_app_server_lifecycle_probe() {
+async fn acp_038_real_codex_app_server_lifecycle_probe() {
     let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
     let default_cfg = HarnessRegistryConfig::new();
     let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
@@ -1549,7 +1549,7 @@ async fn acp_035_real_codex_app_server_lifecycle_probe() {
 
 #[tokio::test]
 #[ignore = "真实本机 codex app-server --stdio L6 已认证模型回合探针，缺认证凭据时显式 panic 阻断假阳性"]
-async fn acp_035_real_codex_app_server_turn_probe() {
+async fn acp_038_real_codex_app_server_turn_probe() {
     let login_status = std::process::Command::new("codex")
         .args(["login", "status"])
         .output()

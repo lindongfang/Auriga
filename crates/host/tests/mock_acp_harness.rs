@@ -45,7 +45,7 @@ fn main() {
         run_ipc_workbench_probe();
         return;
     }
-    if env::var_os("AURIGA_HOST_TEST_MOCK_ACP").is_some() {
+    if args.iter().any(|a| a == "acp") || env::var_os("AURIGA_HOST_TEST_MOCK_ACP").is_some() {
         run_mock_acp_stdio(false);
         return;
     }
@@ -328,13 +328,26 @@ fn record_mock_pid_log() {
     {
         let _ = writeln!(f, "{}", std::process::id());
     }
+    if let Some(spawn_file) = env::var_os("MOCK_ACP_SPAWN_COUNT_FILE")
+        && let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(spawn_file)
+    {
+        let _ = writeln!(f, "spawn:{}", std::process::id());
+    }
     if let Some(dump_path) = env::var_os("AURIGA_MOCK_ENV_DUMP_FILE") {
         let path_val = env::var("PATH").unwrap_or_default();
         let marker = env::var("AURIGA_TEST_LOGIN_MARKER").unwrap_or_default();
+        let args: Vec<String> = env::args().skip(1).collect();
+        let mut env_keys: Vec<String> = env::vars().map(|(k, _)| k).collect();
+        env_keys.sort();
         let payload = serde_json::json!({
             "pid": std::process::id(),
             "path": path_val,
             "marker": marker,
+            "args": args,
+            "env_keys": env_keys,
         });
         let _ = fs::write(dump_path, serde_json::to_vec(&payload).unwrap_or_default());
     }
@@ -455,7 +468,9 @@ fn dispatch_mock_session_restore(
         "session/load"
             if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1")
                 || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
-                || env::var_os("AURIGA_MOCK_LOAD_UPDATE_COUNT").is_some() =>
+                || env::var_os("AURIGA_MOCK_LOAD_UPDATE_COUNT").is_some()
+                || env::var_os("MOCK_ACP_PREVIEW_DELAY_MS").is_some()
+                || env::var_os("MOCK_ACP_PREVIEW_HOLD").is_some() =>
         {
             handle_mock_session_load(msg, id, active_session, stdout);
             false
@@ -464,8 +479,20 @@ fn dispatch_mock_session_restore(
     }
 }
 
+fn maybe_exit_on_mock_stderr() {
+    if let Ok(stderr_msg) = env::var("MOCK_ACP_EXIT_STDERR")
+        && !stderr_msg.is_empty()
+    {
+        let mut stderr = std::io::stderr();
+        let _ = writeln!(stderr, "{stderr_msg}");
+        let _ = stderr.flush();
+        std::process::exit(1);
+    }
+}
+
 fn run_mock_acp_stdio(pi_compat_mode: bool) {
     record_mock_pid_log();
+    maybe_exit_on_mock_stderr();
     let line_rx = mock_stdin();
 
     let mut stdout = std::io::stdout();
@@ -590,6 +617,51 @@ fn dispatch_mock_session_prompt(
         let _ = writeln!(f, "{msg}");
     }
     let text = mock_prompt_text(msg);
+    if let Ok(stderr_msg) = env::var("MOCK_ACP_PROMPT_EXIT_STDERR")
+        && !stderr_msg.is_empty()
+    {
+        let mut stderr = std::io::stderr();
+        let _ = writeln!(stderr, "{stderr_msg}");
+        let _ = stderr.flush();
+        std::process::exit(1);
+    }
+    if let Some(rest) = text.strip_prefix("[STDERR_EXIT:")
+        && let Some(msg) = rest.strip_suffix(']')
+    {
+        let mut stderr = std::io::stderr();
+        let _ = writeln!(stderr, "{msg}");
+        let _ = stderr.flush();
+        std::process::exit(1);
+    }
+    if let Ok(code_raw) = env::var("MOCK_ACP_PROMPT_RPC_ERROR_CODE")
+        && let Ok(code) = code_raw.trim().parse::<i64>()
+    {
+        let err_msg = env::var("MOCK_ACP_PROMPT_RPC_ERROR_MSG")
+            .unwrap_or_else(|_| "mock rpc prompt error".to_owned());
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": code, "message": err_msg }
+            }),
+        );
+        return false;
+    }
+    if let Some(rest) = text.strip_prefix("[RPC_ERR:")
+        && let Some((code_str, err_msg)) = rest.strip_suffix(']').and_then(|s| s.split_once(':'))
+        && let Ok(code) = code_str.trim().parse::<i64>()
+    {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": code, "message": err_msg }
+            }),
+        );
+        return false;
+    }
     let sid = msg["params"]["sessionId"]
         .as_str()
         .unwrap_or(active_session);
@@ -931,7 +1003,9 @@ fn mock_result(stdout: &mut impl Write, id: Option<&Value>, result: &Value) {
 
 fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
     assert_eq!(params["protocolVersion"], 2);
-    let info = serde_json::json!({ "name": "mock-acp", "version": "1" });
+    let agent_name = env::var("AURIGA_MOCK_AGENT_NAME").unwrap_or_else(|_| "mock-acp".to_owned());
+    let agent_ver = env::var("AURIGA_MOCK_AGENT_VERSION").unwrap_or_else(|_| "1".to_owned());
+    let info = serde_json::json!({ "name": agent_name, "version": agent_ver });
     let custom_prompt_caps = env::var("AURIGA_MOCK_PROMPT_CAPS_JSON")
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
@@ -1108,6 +1182,9 @@ fn handle_v2_prompt(
         "approval-pair" | "approval-timeout" | "approval-cancel-wins"
     ) && !v2_handle_approvals(stdout, sid, line_rx, scenario)
     {
+        return true;
+    }
+    if handle_agy_guardrail_v2_scenario(stdout, sid, scenario) {
         return true;
     }
     if matches!(scenario, "cancel-before" | "cancel-after" | "cancel-early") {
@@ -1680,6 +1757,27 @@ fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl W
     {
         std::thread::sleep(Duration::from_millis(ms));
     }
+    if let Ok(delay_raw) = env::var("MOCK_ACP_LIST_DELAY_MS")
+        && let Ok(delay_ms) = delay_raw.trim().parse::<u64>()
+        && delay_ms > 0
+    {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+    }
+    if let Ok(code_raw) = env::var("MOCK_ACP_LIST_RPC_ERROR_CODE")
+        && let Ok(code) = code_raw.trim().parse::<i64>()
+    {
+        let err_msg = env::var("MOCK_ACP_LIST_RPC_ERROR_MSG")
+            .unwrap_or_else(|_| "mock list rpc error".to_owned());
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": code, "message": err_msg }
+            }),
+        );
+        return;
+    }
     if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1") {
         write_json(
             stdout,
@@ -1845,10 +1943,22 @@ fn handle_mock_session_load(
     active_session: &mut String,
     stdout: &mut impl Write,
 ) {
+    if env::var_os("MOCK_ACP_PREVIEW_HOLD").is_some() {
+        record_counter_event("session_load_hold");
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
     if let Ok(ms_str) = env::var("AURIGA_MOCK_EXTERNAL_TIMEOUT_MS")
         && let Ok(ms) = ms_str.parse::<u64>()
     {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+    if let Ok(delay_raw) = env::var("MOCK_ACP_PREVIEW_DELAY_MS")
+        && let Ok(delay_ms) = delay_raw.trim().parse::<u64>()
+        && delay_ms > 0
+    {
+        std::thread::sleep(Duration::from_millis(delay_ms));
     }
     if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1")
         || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
@@ -2097,6 +2207,19 @@ fn handle_mock_prompt(
         return;
     }
 
+    if text.starts_with("[FAIL_RUN]") {
+        emit_chunk(stdout, sid, "failing-turn ");
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "simulated_run_failure" }
+            }),
+        );
+        return;
+    }
+
     if text.contains("[SUBAGENT_TREE]") {
         handle_subagent_tree_prompt(sid, id, line_rx, stdout);
         return;
@@ -2112,7 +2235,9 @@ fn handle_mock_prompt(
         return;
     }
 
-    if handle_wp2_v1_scenario(sid, text, id, line_rx, stdout) {
+    if handle_wp2_v1_scenario(sid, text, id, line_rx, stdout)
+        || handle_agy_guardrail_v1_scenario(sid, text, id, stdout)
+    {
         return;
     }
 
@@ -2128,6 +2253,119 @@ fn handle_mock_prompt(
             "result": { "stopReason": "end_turn" }
         }),
     );
+}
+
+fn handle_agy_guardrail_v2_scenario(stdout: &mut impl Write, sid: &str, scenario: &str) -> bool {
+    if scenario == "[SUBAGENT_GUARDRAIL_BURST]" {
+        let mut parent = sid.to_owned();
+        for depth in 1..=4 {
+            let child = format!("v2-depth-{depth}");
+            v2_update(
+                stdout,
+                &parent,
+                &serde_json::json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": child,
+                    "title": format!("Depth {depth}"),
+                    "state": { "state": "running" }
+                }),
+            );
+            parent = format!("v2-depth-{depth}");
+        }
+        for idx in 0..20 {
+            let child = format!("v2-burst-{idx}");
+            v2_update(
+                stdout,
+                sid,
+                &serde_json::json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": child,
+                    "title": format!("Burst {idx}"),
+                    "state": { "state": "running" }
+                }),
+            );
+        }
+        v2_text(stdout, sid, "root-after-guardrail-ok");
+        v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+        return true;
+    }
+    if let Some(ms_str) = scenario
+        .strip_prefix("[HOLD_MS:")
+        .and_then(|s| s.strip_suffix(']'))
+        && let Ok(ms) = ms_str.trim().parse::<u64>()
+    {
+        v2_text(stdout, sid, "hold-started|");
+        std::thread::sleep(Duration::from_millis(ms));
+        v2_text(stdout, sid, "hold-done");
+        v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+        return true;
+    }
+    false
+}
+
+fn handle_agy_guardrail_v1_scenario(
+    sid: &str,
+    text: &str,
+    id: Option<&Value>,
+    stdout: &mut impl Write,
+) -> bool {
+    if text == "[SUBAGENT_GUARDRAIL_BURST]" {
+        let mut parent = sid.to_owned();
+        for depth in 1..=4 {
+            let child = format!("v1-depth-{depth}");
+            emit_delegation_update(
+                stdout,
+                sid,
+                &format!("del-d-{depth}"),
+                Some(&child),
+                Some(&parent),
+                &format!("Depth {depth}"),
+                "running",
+            );
+            parent = child;
+        }
+        for idx in 0..20 {
+            let child = format!("v1-burst-{idx}");
+            emit_delegation_update(
+                stdout,
+                sid,
+                &format!("del-b-{idx}"),
+                Some(&child),
+                Some(sid),
+                &format!("Burst {idx}"),
+                "running",
+            );
+        }
+        emit_chunk(stdout, sid, "root-after-guardrail-ok");
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return true;
+    }
+    if let Some(ms_str) = text
+        .strip_prefix("[HOLD_MS:")
+        .and_then(|s| s.strip_suffix(']'))
+        && let Ok(ms) = ms_str.trim().parse::<u64>()
+    {
+        emit_chunk(stdout, sid, "hold-started|");
+        std::thread::sleep(Duration::from_millis(ms));
+        emit_chunk(stdout, sid, "hold-done");
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return true;
+    }
+    false
 }
 
 fn handle_wp2_v1_scenario(

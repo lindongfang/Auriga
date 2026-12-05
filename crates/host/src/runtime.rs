@@ -279,6 +279,7 @@ impl HeadlessHost {
             config.harness_soft_cancel_grace_timeout,
             config.external_read_warmer_ttl,
             &config.paths.blobs_dir,
+            &config.paths.data_dir,
             persist.transcript_store.clone(),
         );
 
@@ -295,7 +296,7 @@ impl HeadlessHost {
             &trust,
             node_key_signer,
             Arc::clone(&login_env_provider),
-            Arc::clone(&harness_adapter),
+            &harness_adapter,
         );
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
         let listeners = bind_listeners_or_cleanup(
@@ -810,6 +811,36 @@ fn load_initial_trust_ledger(
             "检测到离线篡改或损坏的信任账本记录，已拒绝加载并保留原行供审计（请核查后重新配对批准）"
         );
     }
+
+    let stored_push_targets = match persist.control_store.list_push_target_records() {
+        Ok(records) => records,
+        Err(err) => {
+            cleanup_persist();
+            return Err(HostStartError::Runtime(format!(
+                "读取持久化推送绑定记录失败：{err}"
+            )));
+        }
+    };
+    let push_report = match trust.load_verified_push_targets(
+        &persist.node_id,
+        &persist.signing_key.metadata().spki_der,
+        &stored_push_targets,
+    ) {
+        Ok(report) => report,
+        Err(err) => {
+            cleanup_persist();
+            return Err(HostStartError::Runtime(format!(
+                "初始化内存推送绑定表失败：{err:?}"
+            )));
+        }
+    };
+    if !push_report.tampered_notices.is_empty() {
+        warn!(
+            tampered_count = push_report.tampered_notices.len(),
+            notices = ?push_report.tampered_notices,
+            "检测到离线篡改或孤立无效的推送目标绑定记录，已拒绝加载并保留原行供审计"
+        );
+    }
     Ok(())
 }
 
@@ -1122,6 +1153,7 @@ fn build_harness_and_env(
     soft_cancel_grace_timeout: Duration,
     external_read_warmer_ttl: Duration,
     blobs_dir: &Path,
+    data_dir: &Path,
     transcript_store: Option<Arc<TranscriptStore>>,
 ) -> (Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>) {
     let login_env_provider = login_env_override.unwrap_or_else(|| {
@@ -1137,6 +1169,7 @@ fn build_harness_and_env(
         Arc::clone(&login_env_provider),
         request_timeout,
     )
+    .with_data_dir(data_dir)
     .with_turn_idle_timeout(turn_idle_timeout)
     .with_approval_timeout(approval_timeout)
     .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
@@ -1157,7 +1190,7 @@ fn assemble_host_control_plane(
     trust: &Arc<TrustGate>,
     node_key_signer: Arc<dyn NodeKeySigner>,
     login_env_provider: Arc<LoginEnvProvider>,
-    harness_adapter: Arc<HostHarnessAdapter>,
+    harness_adapter: &Arc<HostHarnessAdapter>,
 ) -> (AssembledControlPlane, Arc<HostRemoteGatewayController>) {
     let remote_gateway = Arc::new(HostRemoteGatewayController::new(
         Arc::clone(&persist.signing_key),
@@ -1179,13 +1212,22 @@ fn assemble_host_control_plane(
             Arc::clone(&persist.snapshot_write_adapter),
         ),
         persist.transcript_store.clone(),
-        (harness_adapter, Arc::clone(&persist.blob_lease_adapter)),
+        (
+            Arc::clone(harness_adapter),
+            Arc::clone(&persist.blob_lease_adapter),
+        ),
     );
     remote_gateway.bind_runtime(
         Arc::downgrade(&assembled.app),
         Arc::clone(trust),
         Arc::clone(&assembled.registry),
         assembled.shutdown_token.child_token(),
+    );
+    let rg_probe: Arc<dyn RemoteGatewayPort> =
+        Arc::clone(&remote_gateway) as Arc<dyn RemoteGatewayPort>;
+    harness_adapter.bind_runtime_controls(
+        assembled.shutdown_token.child_token(),
+        Arc::new(move || rg_probe.current_status().enabled),
     );
     (assembled, remote_gateway)
 }
@@ -1236,6 +1278,7 @@ fn assemble_control_plane_runtime(
         inputs.identity_fingerprint.to_owned(),
         remote_gateway_port,
         inputs.min_pairing_ttl_seconds,
+        Arc::clone(&harness_adapter),
     );
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
     let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
@@ -1313,6 +1356,7 @@ fn build_app_config(
     identity_fingerprint: String,
     remote_gateway_port: Arc<dyn RemoteGatewayPort>,
     min_pairing_ttl_seconds: Option<u32>,
+    harness_adapter: Arc<HostHarnessAdapter>,
 ) -> AppConfig {
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
@@ -1340,9 +1384,11 @@ fn build_app_config(
         let provider = Arc::clone(&login_env_provider);
         let trust_gate = Arc::clone(&trust_for_probe);
         let fp = identity_fingerprint.clone();
+        let adapter = Arc::clone(&harness_adapter);
         Box::pin(async move {
             let env = provider.get_or_capture().await;
             let path_count_u32 = u32::try_from(env.path_entries().len()).unwrap_or(u32::MAX);
+            let harnesses = adapter.inspect_harness_doctor_entries(false).await;
             HostDoctorSummary {
                 os: std::env::consts::OS.to_owned(),
                 arch: std::env::consts::ARCH.to_owned(),
@@ -1353,6 +1399,7 @@ fn build_app_config(
                 key_degraded,
                 identity_fingerprint: Some(fp),
                 trust_tampered_count: trust_gate.tampered_record_count(),
+                harnesses,
             }
         })
     });

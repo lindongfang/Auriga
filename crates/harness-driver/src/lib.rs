@@ -37,7 +37,7 @@ pub use engines::codex_app_server::{
     TurnStartResult, connect_codex_app_server, sanitize_codex_rpc_error,
     sanitize_turn_error_message,
 };
-pub use error::{AcpDriverError, DriverError, DriverErrorHint};
+pub use error::{AcpDriverError, AcpRiskSignal, DriverError, DriverErrorHint};
 
 /// 受管子进程沙箱的隔离与回收约束配置。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1021,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn acp_034_codex_inputs_inline_image_temp_local_image_and_active_payload_guards() {
+    fn acp_037_codex_inputs_inline_image_temp_local_image_and_active_payload_guards() {
         let (root, blobs_dir, store, guard) = open_test_guard_store("codex-inputs");
         let small_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
         let mut large_png = Vec::from(&b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"[..]);

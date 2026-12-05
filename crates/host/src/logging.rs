@@ -107,6 +107,10 @@ pub fn redact_sensitive_text(input: &str) -> String {
         "\"compact_jws\":",
         "\"pairingCode\":",
         "\"pairing_code\":",
+        "\"hpkePublicKeyB64\":",
+        "\"hpke_public_key_b64\":",
+        "\"hpkePrivateKey\":",
+        "\"hpke_private_key\":",
         "pairingToken:",
         "pairing_token:",
         "pollToken:",
@@ -115,6 +119,14 @@ pub fn redact_sensitive_text(input: &str) -> String {
         "compact_jws:",
         "pairingCode:",
         "pairing_code:",
+        "hpkePublicKeyB64:",
+        "hpke_public_key_b64:",
+        "hpkePublicKeyB64=",
+        "hpke_public_key_b64=",
+        "hpkePrivateKey:",
+        "hpke_private_key:",
+        "hpkePrivateKey=",
+        "hpke_private_key=",
     ] {
         out = redact_kv_secret(&out, key_eq);
     }
@@ -501,6 +513,31 @@ mod tests {
         assert!(!redacted.contains("json_pcode_22"));
         assert!(!redacted.contains("RSASECRETKEYBODY"));
         assert!(!redacted.contains("SECRETKEYBODY"));
+    }
+
+    #[test]
+    fn redacts_hpke_public_and_private_keys_across_formats() {
+        let raw = r#"{"hpkePublicKeyB64":"BSECRET_HPKE_PUB_1122","hpke_public_key_b64":"BSECRET_HPKE_PUB_ALT"} \
+                    hpkePublicKeyB64=BSECRET_HPKE_PUB_2233 \
+                    hpke_public_key_b64=BSECRET_HPKE_PUB_3344 \
+                    hpke_public_key_b64: BSECRET_HPKE_PUB_4455 \
+                    hpkePrivateKey=BSECRET_HPKE_PRIV_5566 \
+                    "hpke_private_key": "BSECRET_HPKE_PRIV_7788""#;
+        let redacted = redact_sensitive_text(raw);
+        for leaked in [
+            "BSECRET_HPKE_PUB_1122",
+            "BSECRET_HPKE_PUB_ALT",
+            "BSECRET_HPKE_PUB_2233",
+            "BSECRET_HPKE_PUB_3344",
+            "BSECRET_HPKE_PUB_4455",
+            "BSECRET_HPKE_PRIV_5566",
+            "BSECRET_HPKE_PRIV_7788",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "must redact {leaked}: {redacted}"
+            );
+        }
     }
 
     #[test]

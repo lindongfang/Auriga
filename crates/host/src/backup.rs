@@ -1156,7 +1156,7 @@ mod tests {
             create_online_backup(data_dir, &store, &bak_path).unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(created.node_id, orig_node_id);
         assert_eq!(created.identity_fingerprint, orig_fp);
-        assert_eq!(created.control_schema_version, 4);
+        assert_eq!(created.control_schema_version, 5);
         store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
         (orig_node_id, orig_fp, bak_path, transcript_marker)

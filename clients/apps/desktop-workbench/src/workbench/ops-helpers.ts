@@ -151,6 +151,23 @@ const ALLOWED_DOCTOR_KEYS = new Set<string>([
   "keyDegraded",
   "identityFingerprint",
   "trustTamperedCount",
+  "harnesses",
+]);
+
+const ALLOWED_HARNESS_DOCTOR_KEYS = new Set<string>([
+  "harnessId",
+  "enabled",
+  "binaryFound",
+  "binaryPath",
+  "acpProbeOk",
+  "versionSummary",
+  "maxConcurrentProcesses",
+  "activeProcesses",
+  "circuitState",
+  "circuitReason",
+  "circuitOpenedAtMs",
+  "deploymentAdvisory",
+  "guardrailNotice",
 ]);
 
 const SENSITIVE_DOCTOR_PATTERN = /(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]+|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----)/i;
@@ -177,18 +194,47 @@ export function validateDoctorRedaction(summary: HostDoctorSummary): readonly st
   if (!Number.isInteger(summary.pathEntriesCount) || summary.pathEntriesCount < 0) {
     issues.push("诊断字段 pathEntriesCount 必须为非负整数");
   }
+  if (rawRecord.harnesses !== undefined) {
+    if (!Array.isArray(rawRecord.harnesses)) {
+      issues.push("诊断字段 harnesses 必须为数组");
+    } else {
+      rawRecord.harnesses.forEach((entryRaw, idx) => {
+        if (!entryRaw || typeof entryRaw !== "object" || Array.isArray(entryRaw)) {
+          issues.push(`诊断字段 harnesses[${idx}] 必须为对象`);
+          return;
+        }
+        const entryRec = entryRaw as Record<string, unknown>;
+        for (const key of Object.keys(entryRec)) {
+          if (!ALLOWED_HARNESS_DOCTOR_KEYS.has(key)) {
+            issues.push(`发现未列入脱敏白名单的 Harness 诊断字段：harnesses[${idx}].${key}`);
+          }
+          const val = entryRec[key];
+          if (typeof val === "string" && SENSITIVE_DOCTOR_PATTERN.test(val)) {
+            issues.push(`Harness 诊断字段 harnesses[${idx}].${key} 疑似包含未脱敏凭据`);
+          }
+        }
+      });
+    }
+  }
   return issues;
 }
 
 /** 将 `host_doctor` 诊断摘要格式化为可读脱敏文本。 */
 export function formatDoctorReportText(summary: HostDoctorSummary): string {
-  return [
+  const lines = [
     `OS: ${summary.os}`,
     `Arch: ${summary.arch}`,
     `DataDir: ${summary.dataDirOk ? "OK" : "Unavailable"}`,
     `PATH Entries: ${summary.pathEntriesCount}`,
     `Keyring: ${summary.keyringAvailable ? "Available" : "Unavailable"}`,
-  ].join("\n");
+  ];
+  const harnesses = summary.harnesses ?? [];
+  for (const h of harnesses) {
+    lines.push(
+      `Harness[${h.harnessId}]: enabled=${h.enabled} found=${h.binaryFound} concurrency=${h.activeProcesses}/${h.maxConcurrentProcesses} circuit=${h.circuitState}(${h.circuitReason}) advisory=${h.deploymentAdvisory}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 export type BackupOutputPathValidation =

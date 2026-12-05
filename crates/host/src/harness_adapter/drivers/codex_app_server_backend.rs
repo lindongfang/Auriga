@@ -43,6 +43,7 @@ use crate::harness_adapter::blob_bridge::{
 };
 use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
+use crate::harness_guardrails::ConcurrencyPermit;
 
 /// Codex 原生线程标识保留前缀（与 `spi::NATIVE_TRACK_PREFIXES` 严格对齐）。
 pub const CODEX_NATIVE_SESSION_PREFIX: &str = "codex-thread:";
@@ -1205,6 +1206,7 @@ struct CodexSessionPump {
     soft_cancel_grace_timeout: Duration,
     temp_dir: Arc<CodexAttachmentTempDir>,
     item_kinds: HashMap<String, TimelineItemKind>,
+    active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
 }
 
 struct CodexHarnessSessionHandle {
@@ -1221,6 +1223,7 @@ struct CodexHarnessSessionHandle {
     soft_cancel_tx: watch::Sender<u64>,
     stop: CancellationToken,
     pump_task: Mutex<Option<JoinHandle<()>>>,
+    active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1243,6 +1246,7 @@ fn wrap_opened_codex_session(
     let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
     let temp_dir = Arc::new(CodexAttachmentTempDir::new());
 
+    let active_permit = runtime.active_permit;
     let mut pump = CodexSessionPump {
         conn: Arc::clone(&conn),
         route,
@@ -1258,6 +1262,7 @@ fn wrap_opened_codex_session(
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
         temp_dir: Arc::clone(&temp_dir),
         item_kinds: HashMap::new(),
+        active_permit: active_permit.clone(),
     };
     let pump_stop = stop.clone();
     let pump_task = tokio::spawn(async move {
@@ -1280,6 +1285,7 @@ fn wrap_opened_codex_session(
             soft_cancel_tx,
             stop,
             pump_task: Mutex::new(Some(pump_task)),
+            active_permit,
         }),
         events: events_rx,
     }
@@ -1311,6 +1317,11 @@ impl CodexSessionPump {
         close_codex_connection(&self.conn).await;
         // 严格确保受管进程组彻底退出并释放句柄后，再清理只读临时附件目录（防 Windows 文件锁残留）。
         self.temp_dir.cleanup();
+        if let Some(slot) = &self.active_permit
+            && let Ok(mut guard) = slot.lock()
+        {
+            let _ = guard.take();
+        }
         if let Err(err) = outcome {
             let _ = self
                 .events_tx
@@ -2065,8 +2076,13 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 let _ = handle.await;
             }
             close_codex_connection(&self.conn).await;
-            // 二次幂等兜底：此时泵已退出且受管子进程组已彻底终止，安全清除只读临时文件与目录。
+            // 二次幂等兜底：此时泵已退出且受管子进程组已彻底终止，安全清除只读临时文件与目录并释放并发许可。
             self.temp_dir.cleanup();
+            if let Some(slot) = &self.active_permit
+                && let Ok(mut guard) = slot.lock()
+            {
+                let _ = guard.take();
+            }
             Ok(())
         })
     }

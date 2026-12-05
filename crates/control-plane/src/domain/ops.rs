@@ -46,7 +46,9 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::ExternalSessionPrompt(_)
         | CommandPayload::DeviceApprove(_)
         | CommandPayload::DeviceRevoke(_)
-        | CommandPayload::PairingRequestDecide(_) => CommandDurability::Persistent,
+        | CommandPayload::PairingRequestDecide(_)
+        | CommandPayload::PushTargetRegister(_)
+        | CommandPayload::PushTargetUnregister(_) => CommandDurability::Persistent,
         CommandPayload::HostStatus(_)
         | CommandPayload::HostShutdown(_)
         | CommandPayload::HostDoctor(_)
@@ -64,6 +66,9 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::RemoteDisable(_)
         | CommandPayload::RemotePairingCode(_)
         | CommandPayload::PairingRequestsList(_)
+        | CommandPayload::HarnessConfigList(_)
+        | CommandPayload::HarnessConfigUpdate(_)
+        | CommandPayload::HarnessCircuitReset(_)
         | CommandPayload::StorageStats(_)
         | CommandPayload::StorageCompactCold(_) => CommandDurability::Ephemeral,
     }

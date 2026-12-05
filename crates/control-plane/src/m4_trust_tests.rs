@@ -1870,6 +1870,26 @@ impl ControlStore for FailOnApproveStore {
     ) -> Result<crate::ports::control_store::ControlBackupMetadata, ControlStoreError> {
         self.inner.backup_online_to_path(dest_sqlite_path)
     }
+
+    fn upsert_push_target_record(
+        &self,
+        record: crate::ports::control_store::PushTargetRecord,
+    ) -> Result<crate::ports::control_store::PushTargetRecord, ControlStoreError> {
+        self.inner.upsert_push_target_record(record)
+    }
+
+    fn delete_push_target_for_client(
+        &self,
+        client_device_id: &str,
+    ) -> Result<Option<String>, ControlStoreError> {
+        self.inner.delete_push_target_for_client(client_device_id)
+    }
+
+    fn list_push_target_records(
+        &self,
+    ) -> Result<Vec<crate::ports::control_store::PushTargetRecord>, ControlStoreError> {
+        self.inner.list_push_target_records()
+    }
 }
 
 #[tokio::test]
@@ -2264,6 +2284,1294 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(race_poll.status, PairingRequestStatusWire::Approved);
 
+    shutdown.cancel();
+}
+
+#[tokio::test]
+#[allow(clippy::similar_names, clippy::too_many_lines)]
+async fn trst_007_push_target_self_binding_random_id_tamper_and_cascade() {
+    use auriga_contract::PushTargetRegisterParams;
+    use hpke::{Kem as _, Serializable as _, kem::DhP256HkdfSha256};
+
+    use crate::domain::ops::{CommandDurability, command_durability};
+    use crate::domain::trust::sign_push_target_record;
+    use crate::ports::control_store::PushTargetRecord;
+
+    fn make_hpke_pubkey_b64(seed_byte: u8) -> String {
+        let ikm = [seed_byte.max(1); 32];
+        let (_sk, pk) = DhP256HkdfSha256::derive_keypair(&ikm);
+        STANDARD.encode(pk.to_bytes())
+    }
+
+    fn is_valid_pt_id(id: &str) -> bool {
+        id.starts_with("pt_")
+            && id.len() == 35
+            && id[3..]
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
+    assert_eq!(
+        command_durability(&CommandPayload::PushTargetRegister(
+            PushTargetRegisterParams {
+                notifier_device_id: "n".to_owned(),
+                hpke_public_key_b64: "pk".to_owned(),
+            }
+        )),
+        CommandDurability::Persistent
+    );
+    assert_eq!(
+        command_durability(&CommandPayload::PushTargetUnregister(EmptyCommandParams {})),
+        CommandDurability::Persistent
+    );
+
+    let signer = node_signer(77);
+    let now_sec = Arc::new(AtomicI64::new(1_796_500_000));
+    let clock = {
+        let now_sec = Arc::clone(&now_sec);
+        Arc::new(move || now_sec.load(Ordering::Acquire))
+    };
+    let verifier =
+        P256DeviceSignatureVerifier::new(signer.node_id(), signer.identity_fingerprint())
+            .with_clock(clock);
+    let trust = Arc::new(TrustGate::new(7, test_owner(), Box::new(verifier)));
+    let store = Arc::new(InMemoryControlStore::new());
+    let mut cfg = AppConfig::new(signer.node_id());
+    cfg.node_key_signer = Some(Arc::clone(&signer) as Arc<dyn NodeKeySigner>);
+    let app = Arc::new(ControlPlaneApp::new(
+        cfg,
+        Arc::clone(&trust),
+        Arc::clone(&store) as Arc<dyn ControlStore>,
+        Arc::new(NoopRecovery),
+        Arc::new(NoopWriteSink),
+        Arc::new(DummyHarness),
+    ));
+    let registry = ConnectionRegistry::new();
+    let shutdown = CancellationToken::new();
+
+    let local_owner = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let local_admin = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalAdminCli),
+            &LocalPeerEvidence::OsPeerCredential(test_owner()),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let owner_admin = local_owner.admin_token().unwrap_or_else(|| unreachable!());
+
+    let k_client_a = TestDeviceKey::from_byte(11);
+    let k_client_b = TestDeviceKey::from_byte(12);
+    let k_notifier_1 = TestDeviceKey::from_byte(13);
+    let k_notifier_2 = TestDeviceKey::from_byte(14);
+    let k_notifier_rev = TestDeviceKey::from_byte(15);
+
+    for (dev, role, pk) in [
+        ("client-a", RemotePeerRole::Client, &k_client_a.spki_b64),
+        ("client-b", RemotePeerRole::Client, &k_client_b.spki_b64),
+        (
+            "notifier-1",
+            RemotePeerRole::Notifier,
+            &k_notifier_1.spki_b64,
+        ),
+        (
+            "notifier-2",
+            RemotePeerRole::Notifier,
+            &k_notifier_2.spki_b64,
+        ),
+        (
+            "notifier-revoked",
+            RemotePeerRole::Notifier,
+            &k_notifier_rev.spki_b64,
+        ),
+    ] {
+        let approved = app
+            .device_approve(
+                owner_admin,
+                DeviceApproveParams {
+                    device_id: dev.to_owned(),
+                    role,
+                    public_key_b64: pk.clone(),
+                },
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        match role {
+            RemotePeerRole::Client => {
+                assert_eq!(approved.push_target_configured, Some(false));
+                assert_eq!(approved.push_binding_notifier_id, None);
+            }
+            RemotePeerRole::Notifier => {
+                assert_eq!(approved.push_target_configured, None);
+                assert_eq!(approved.bound_push_target_count, Some(0));
+            }
+            RemotePeerRole::Unknown => {}
+        }
+    }
+    app.device_revoke(
+        owner_admin,
+        DeviceRevokeParams {
+            device_id: "notifier-revoked".to_owned(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+
+    // 核对新配对 notifier-1 的 paired_devices.push_target_id 恒为 None，且旧 v4 签名兼容通过。
+    let notifier1_rec = store
+        .list_paired_device_records()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r.device_id == "notifier-1")
+        .expect("notifier-1 persisted");
+    assert_eq!(notifier1_rec.push_target_id, None);
+    let legacy_sig = sign_trust_record(
+        signer.as_ref(),
+        "notifier-legacy",
+        "notifier",
+        &k_notifier_1.spki_b64,
+        1,
+        false,
+        Some("pt_legacy_placeholder_0001"),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(verify_trust_record_signature(
+        signer.node_id(),
+        signer.spki_der(),
+        &PairedDeviceRecord {
+            device_id: "notifier-legacy".to_owned(),
+            role: "notifier".to_owned(),
+            public_key_b64: k_notifier_1.spki_b64.clone(),
+            auth_generation: 1,
+            revoked: false,
+            push_target_id: Some("pt_legacy_placeholder_0001".to_owned()),
+            record_signature: Some(legacy_sig),
+            updated_at_ms: 100,
+        },
+    ));
+
+    let admit_ws = |dev: &str, kind: ClientKind, key: &TestDeviceKey, jti: &str| {
+        let now = now_sec.load(Ordering::Acquire);
+        let jws = key.sign_standard_jws(
+            dev,
+            signer.node_id(),
+            signer.identity_fingerprint(),
+            now,
+            now + 120,
+            jti,
+            "ws",
+        );
+        trust
+            .admit_remote_with_context(
+                &HelloFrame::current(kind),
+                &DeviceAssertion {
+                    device_id: dev.to_owned(),
+                    compact_jws: jws,
+                },
+                signer.identity_fingerprint(),
+                "ws",
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+
+    let grant_client_a = admit_ws(
+        "client-a",
+        ClientKind::RemoteSessionClient,
+        &k_client_a,
+        "jti-client-a-0001",
+    );
+    let grant_client_b = admit_ws(
+        "client-b",
+        ClientKind::RemoteSessionClient,
+        &k_client_b,
+        "jti-client-b-0001",
+    );
+    let grant_notifier_1 = admit_ws(
+        "notifier-1",
+        ClientKind::RemoteNotifierRelay,
+        &k_notifier_1,
+        "jti-notifier1-0001",
+    );
+    let _grant_notifier_2 = admit_ws(
+        "notifier-2",
+        ClientKind::RemoteNotifierRelay,
+        &k_notifier_2,
+        "jti-notifier2-0001",
+    );
+
+    let k_hpke_1 = make_hpke_pubkey_b64(41);
+    let k_hpke_2 = make_hpke_pubkey_b64(42);
+
+    // 1. 越权调用（LocalOwner / LocalAdmin / RemoteNotifier）与非法参数拒绝矩阵
+    for grant in [&local_owner, &local_admin, &grant_notifier_1] {
+        assert_eq!(
+            app.push_target_register(
+                grant,
+                PushTargetRegisterParams {
+                    notifier_device_id: "notifier-1".to_owned(),
+                    hpke_public_key_b64: k_hpke_1.clone(),
+                },
+            )
+            .await
+            .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+        assert_eq!(
+            app.push_target_unregister(grant).await.err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+    }
+
+    // 指向不存在 / 非 notifier / 已撤销中继
+    for bad_notifier in ["missing-notifier", "client-b", "notifier-revoked", "   "] {
+        assert_eq!(
+            app.push_target_register(
+                &grant_client_a,
+                PushTargetRegisterParams {
+                    notifier_device_id: bad_notifier.to_owned(),
+                    hpke_public_key_b64: k_hpke_1.clone(),
+                },
+            )
+            .await
+            .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+    }
+
+    // 非法 HPKE 公钥（非 Base64 / 33B 压缩点 / 64B 错误长度 / 全零 / [0x04;65] 非 P-256 曲线点）
+    let compressed_pk = STANDARD.encode([0x02_u8; 33]);
+    let wrong_len_pk = STANDARD.encode([0x04_u8; 64]);
+    let all_zero_pk = STANDARD.encode([0_u8; 65]);
+    let off_curve_pk = STANDARD.encode([0x04_u8; 65]);
+    for bad_pk in [
+        "",
+        "not!valid!base64",
+        &compressed_pk,
+        &wrong_len_pk,
+        &all_zero_pk,
+        &off_curve_pk,
+    ] {
+        assert_eq!(
+            app.push_target_register(
+                &grant_client_a,
+                PushTargetRegisterParams {
+                    notifier_device_id: "notifier-1".to_owned(),
+                    hpke_public_key_b64: bad_pk.to_owned(),
+                },
+            )
+            .await
+            .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+    }
+    assert!(
+        store
+            .list_push_target_records()
+            .unwrap_or_default()
+            .is_empty()
+    );
+
+    // 2. 自属绑定、随机非确定性 pt_<32hex>、重复覆盖与二次空注销
+    let reg1 = app
+        .push_target_register(
+            &grant_client_a,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-1".to_owned(),
+                hpke_public_key_b64: k_hpke_1.clone(),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(is_valid_pt_id(&reg1.push_target_id));
+    assert_eq!(reg1.notifier_device_id, "notifier-1");
+
+    let reg2 = app
+        .push_target_register(
+            &grant_client_a,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-1".to_owned(),
+                hpke_public_key_b64: k_hpke_2.clone(),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(is_valid_pt_id(&reg2.push_target_id));
+    assert_ne!(reg1.push_target_id, reg2.push_target_id);
+    assert_eq!(
+        store.list_push_target_records().unwrap_or_default().len(),
+        1
+    );
+
+    let unreg1 = app
+        .push_target_unregister(&grant_client_a)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(unreg1.removed);
+    assert_eq!(
+        unreg1.push_target_id.as_deref(),
+        Some(reg2.push_target_id.as_str())
+    );
+
+    let unreg2 = app
+        .push_target_unregister(&grant_client_a)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(!unreg2.removed);
+    assert_eq!(unreg2.push_target_id, None);
+
+    // 重新绑定 client-a -> notifier-1 (pt_3) 与 client-b -> notifier-2 (pt_4)
+    let reg3 = app
+        .push_target_register(
+            &grant_client_a,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-1".to_owned(),
+                hpke_public_key_b64: k_hpke_1.clone(),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let _reg4 = app
+        .push_target_register(
+            &grant_client_b,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-2".to_owned(),
+                hpke_public_key_b64: k_hpke_2.clone(),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_ne!(reg3.push_target_id, reg2.push_target_id);
+
+    // 3. 离线篡改签名与孤儿记录启动验签拦截（不删原行，累计 tampered_record_count）
+    {
+        let offline_store = InMemoryControlStore::new();
+        for rec in store.list_paired_device_records().unwrap_or_default() {
+            offline_store
+                .upsert_paired_device_record(rec)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        // a) 篡改 signature 的行（先合法写再替换为坏签名，使用构造好的离线孤儿与坏签名列表直接测试 TrustGate::load_verified_push_targets）
+        let mut pts = store.list_push_target_records().unwrap_or_default();
+        assert_eq!(pts.len(), 2);
+        // 破坏第一条 (client-a) 签名 1 字符
+        let mut tampered_sig = pts[0].record_signature.clone();
+        let replacement = if tampered_sig.starts_with('A') {
+            'B'
+        } else {
+            'A'
+        };
+        tampered_sig.replace_range(0..1, &replacement.to_string());
+        pts[0].record_signature = tampered_sig;
+        // 构造第三条孤儿行：签名有效但引用了已撤销的 notifier-revoked
+        let orphan_sig = sign_push_target_record(
+            signer.as_ref(),
+            "client-a",
+            "notifier-revoked",
+            "pt_deadbeefdeadbeefdeadbeefdeadbeef",
+            &k_hpke_1,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        pts.push(PushTargetRecord {
+            client_device_id: "client-orphan".to_owned(),
+            notifier_device_id: "notifier-revoked".to_owned(),
+            push_target_id: "pt_deadbeefdeadbeefdeadbeefdeadbeef".to_owned(),
+            hpke_public_key_b64: k_hpke_1.clone(),
+            auth_generation: 1,
+            record_signature: orphan_sig,
+            updated_at_ms: 999,
+        });
+        // 第四条：代际 mismatch 孤儿行
+        let stale_gen_sig = sign_push_target_record(
+            signer.as_ref(),
+            "client-b",
+            "notifier-2",
+            "pt_11112222333344445555666677778888",
+            &k_hpke_2,
+            999,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        pts.push(PushTargetRecord {
+            client_device_id: "client-b".to_owned(),
+            notifier_device_id: "notifier-2".to_owned(),
+            push_target_id: "pt_11112222333344445555666677778888".to_owned(),
+            hpke_public_key_b64: k_hpke_2.clone(),
+            auth_generation: 999,
+            record_signature: stale_gen_sig,
+            updated_at_ms: 999,
+        });
+
+        let trust_reload = TrustGate::new(7, test_owner(), Box::new(RejectAllDeviceSignatures));
+        trust_reload
+            .load_verified_records(
+                signer.node_id(),
+                signer.spki_der(),
+                &offline_store
+                    .list_paired_device_records()
+                    .unwrap_or_default(),
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let report = trust_reload
+            .load_verified_push_targets(signer.node_id(), signer.spki_der(), &pts)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(report.loaded_count, 1); // 仅原始 client-b -> notifier-2 合法
+        assert_eq!(report.tampered_notices.len(), 3);
+        assert_eq!(trust_reload.tampered_record_count(), 3);
+        // 确认未删篡改原始记录
+        assert_eq!(
+            store.list_push_target_records().unwrap_or_default().len(),
+            2
+        );
+    }
+
+    // 4. 运行期客户端撤销、并发竞态、跨角色重配对与中继撤销 Goodbye 级联
+    let grant_n1_ws = admit_ws(
+        "notifier-1",
+        ClientKind::RemoteNotifierRelay,
+        &k_notifier_1,
+        "jti-n1-live-00001",
+    );
+    let grant_n2_ws = admit_ws(
+        "notifier-2",
+        ClientKind::RemoteNotifierRelay,
+        &k_notifier_2,
+        "jti-n2-live-00001",
+    );
+    let (tx_n1, mut rx_n1) = open_pre_authorized_channel(
+        Arc::clone(&app),
+        Arc::clone(&registry),
+        grant_n1_ws,
+        shutdown.clone(),
+    );
+    let (tx_n2, mut rx_n2) = open_pre_authorized_channel(
+        Arc::clone(&app),
+        Arc::clone(&registry),
+        grant_n2_ws,
+        shutdown.clone(),
+    );
+    for (tx, rx, sub_id) in [
+        (&tx_n1, &mut rx_n1, "sub-n1"),
+        (&tx_n2, &mut rx_n2, "sub-n2"),
+    ] {
+        tx.send(ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            device_assertion: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        let welcome = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("welcome frame");
+        assert!(matches!(welcome, ServerFrame::Welcome { .. }));
+        tx.send(ClientFrame::Subscribe {
+            subscription_id: sub_id.to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::AttentionDigest,
+            },
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("initial watch frame");
+        assert!(matches!(first, ServerFrame::WatchUpdate { .. }));
+    }
+
+    // 撤销 client-a -> 仅 client-a 绑定被擦除，client-b 仍存在，notifier-1 不断连
+    app.device_revoke(
+        owner_admin,
+        DeviceRevokeParams {
+            device_id: "client-a".to_owned(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let remaining_pts = store.list_push_target_records().unwrap_or_default();
+    assert_eq!(remaining_pts.len(), 1);
+    assert_eq!(remaining_pts[0].client_device_id, "client-b");
+    assert!(rx_n1.try_recv().is_err());
+
+    // 并发撤销与绑定竞争：先重新配对 client-a 并获取 grant，随后 tokio::join! 竞争 revoke 与 register
+    app.device_approve(
+        owner_admin,
+        DeviceApproveParams {
+            device_id: "client-a".to_owned(),
+            role: RemotePeerRole::Client,
+            public_key_b64: k_client_a.spki_b64.clone(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let grant_ca_race = admit_ws(
+        "client-a",
+        ClientKind::RemoteSessionClient,
+        &k_client_a,
+        "jti-ca-race-00001",
+    );
+    let app_rev = Arc::clone(&app);
+    let app_reg = Arc::clone(&app);
+    let (_rev_res, _reg_res) = tokio::join!(
+        app_rev.device_revoke(
+            owner_admin,
+            DeviceRevokeParams {
+                device_id: "client-a".to_owned(),
+            },
+        ),
+        app_reg.push_target_register(
+            &grant_ca_race,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-1".to_owned(),
+                hpke_public_key_b64: k_hpke_1.clone(),
+            },
+        ),
+    );
+    // 无论谁先抢到 trust_write_lock，最终若 client-a 已撤销则绝不能有 client-a 残留绑定！
+    let ca_final_pts: Vec<_> = store
+        .list_push_target_records()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.client_device_id == "client-a")
+        .collect();
+    assert!(ca_final_pts.is_empty());
+
+    // 将 notifier-1 重配对转为 Client -> 收到 Goodbye(RepairingInvalidated) 且不波及 notifier-2
+    app.device_approve(
+        owner_admin,
+        DeviceApproveParams {
+            device_id: "notifier-1".to_owned(),
+            role: RemotePeerRole::Client,
+            public_key_b64: k_notifier_1.spki_b64.clone(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let mut saw_n1_repaired = false;
+    while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(2), rx_n1.recv()).await {
+        if let ServerFrame::Goodbye { reason } = frame {
+            assert_eq!(reason, DisconnectReason::RepairingInvalidated);
+            saw_n1_repaired = true;
+            break;
+        }
+    }
+    assert!(saw_n1_repaired);
+    assert!(rx_n2.try_recv().is_err());
+
+    // 撤销 notifier-2 -> 擦除 client-b 绑定且 notifier-2 收到 Goodbye(DeviceRevoked)
+    app.device_revoke(
+        owner_admin,
+        DeviceRevokeParams {
+            device_id: "notifier-2".to_owned(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        store
+            .list_push_target_records()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    let mut saw_n2_revoked = false;
+    while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(2), rx_n2.recv()).await {
+        if let ServerFrame::Goodbye { reason } = frame {
+            assert_eq!(reason, DisconnectReason::DeviceRevoked);
+            saw_n2_revoked = true;
+            break;
+        }
+    }
+    assert!(saw_n2_revoked);
+
+    drop(tx_n1);
+    drop(tx_n2);
+    shutdown.cancel();
+}
+
+#[tokio::test]
+#[allow(clippy::similar_names, clippy::too_many_lines)]
+async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
+    use auriga_contract::{
+        ApprovalDecideParams, AttentionUrgency, FEATURE_ATTENTION_DIGEST_HPKE_V1,
+        FEATURE_PUSH_TARGET_BINDING_V1, PermissionDecisionInput, PushTargetRegisterParams,
+        SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams, SessionPromptParams,
+        TimelineItemKind,
+    };
+    use hpke::{Kem as _, Serializable as _, kem::DhP256HkdfSha256};
+
+    use crate::domain::hpke_digest::{
+        ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
+    };
+    use crate::ports::harness::{
+        HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
+        HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    };
+
+    struct TestManualSession {
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+    }
+
+    impl HarnessSessionHandle for TestManualSession {
+        fn prompt(
+            &self,
+            _text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn cancel(
+            &self,
+        ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            let tx = self.events_tx.clone();
+            Box::pin(async move {
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnFinished {
+                        stop_reason: "cancelled".to_owned(),
+                    })
+                    .await;
+                Ok(())
+            })
+        }
+
+        fn shutdown(
+            &self,
+        ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct TestManualHarness {
+        senders: std::sync::Mutex<Vec<mpsc::Sender<HarnessStreamEvent>>>,
+    }
+
+    impl TestManualHarness {
+        fn new() -> Self {
+            Self {
+                senders: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn latest_sender(&self) -> mpsc::Sender<HarnessStreamEvent> {
+            self.senders
+                .lock()
+                .ok()
+                .and_then(|g| g.last().cloned())
+                .expect("harness session started")
+        }
+    }
+
+    impl HarnessPort for TestManualHarness {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> crate::ports::harness::BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>
+        {
+            let (tx, rx) = mpsc::channel(256);
+            if let Ok(mut g) = self.senders.lock() {
+                g.push(tx.clone());
+            }
+            Box::pin(async move {
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some("native-trst-008".to_owned()),
+                    handle: Arc::new(TestManualSession { events_tx: tx }),
+                    events: rx,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> crate::ports::harness::BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>
+        {
+            let fut = self.start_session(spec);
+            Box::pin(async move {
+                let mut opened = fut.await?;
+                opened.native_session_id = Some(native_session_id);
+                Ok(opened)
+            })
+        }
+    }
+
+    async fn emit_permission_req(
+        tx: &mpsc::Sender<HarnessStreamEvent>,
+        approval_id: &str,
+    ) -> tokio::sync::oneshot::Receiver<HarnessPermissionDecision> {
+        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        let (committed_tx, committed_rx) = tokio::sync::oneshot::channel();
+        let _ = committed_tx.send(true);
+        tx.send(HarnessStreamEvent::PermissionRequested(
+            HarnessPermissionRequest {
+                approval_id: approval_id.to_owned(),
+                subagent_session_id: None,
+                tool_call_id: format!("tc-{approval_id}"),
+                tool_name: "shell".to_owned(),
+                options: vec![HarnessPermissionOption {
+                    option_id: "allow".to_owned(),
+                    option_id_raw_json: "\"allow\"".to_owned(),
+                    label: Some("Allow".to_owned()),
+                    kind: Some("allow_once".to_owned()),
+                    raw_json: r#"{"optionId":"allow"}"#.to_owned(),
+                }],
+                responder: resp_tx,
+                response_committed: committed_rx,
+            },
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        resp_rx
+    }
+
+    async fn recv_attention_update(
+        rx: &mut mpsc::Receiver<ServerFrame>,
+    ) -> Vec<auriga_contract::AttentionDigestEnvelope> {
+        match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            Ok(Some(ServerFrame::WatchUpdate {
+                state: WatchState::AttentionDigest(envs),
+                ..
+            })) => envs,
+            other => panic!("expected AttentionDigest WatchUpdate, got {other:?}"),
+        }
+    }
+
+    let signer = node_signer(88);
+    let now_sec = Arc::new(AtomicI64::new(1_796_600_000));
+    let clock = {
+        let now_sec = Arc::clone(&now_sec);
+        Arc::new(move || now_sec.load(Ordering::Acquire))
+    };
+    let verifier =
+        P256DeviceSignatureVerifier::new(signer.node_id(), signer.identity_fingerprint())
+            .with_clock(clock);
+    let trust = Arc::new(TrustGate::new(8, test_owner(), Box::new(verifier)));
+    let store = Arc::new(InMemoryControlStore::new());
+    let harness = Arc::new(TestManualHarness::new());
+    let mut cfg = AppConfig::new(signer.node_id());
+    cfg.node_key_signer = Some(Arc::clone(&signer) as Arc<dyn NodeKeySigner>);
+    let app = Arc::new(ControlPlaneApp::new(
+        cfg,
+        Arc::clone(&trust),
+        Arc::clone(&store) as Arc<dyn ControlStore>,
+        Arc::new(NoopRecovery),
+        Arc::new(NoopWriteSink),
+        Arc::clone(&harness) as Arc<dyn HarnessPort>,
+    ));
+    let registry = ConnectionRegistry::new();
+    let shutdown = CancellationToken::new();
+
+    let local_owner = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let owner_admin = local_owner.admin_token().unwrap_or_else(|| unreachable!());
+    let owner_write = local_owner.write_token().unwrap_or_else(|| unreachable!());
+
+    let k_client_a = TestDeviceKey::from_byte(21);
+    let k_client_b = TestDeviceKey::from_byte(22);
+    let k_client_c = TestDeviceKey::from_byte(23);
+    let k_notifier_1 = TestDeviceKey::from_byte(24);
+    let k_notifier_2 = TestDeviceKey::from_byte(25);
+    let k_notifier_empty = TestDeviceKey::from_byte(26);
+
+    for (dev, role, pk) in [
+        ("client-a", RemotePeerRole::Client, &k_client_a.spki_b64),
+        ("client-b", RemotePeerRole::Client, &k_client_b.spki_b64),
+        ("client-c", RemotePeerRole::Client, &k_client_c.spki_b64),
+        (
+            "notifier-1",
+            RemotePeerRole::Notifier,
+            &k_notifier_1.spki_b64,
+        ),
+        (
+            "notifier-2",
+            RemotePeerRole::Notifier,
+            &k_notifier_2.spki_b64,
+        ),
+        (
+            "notifier-empty",
+            RemotePeerRole::Notifier,
+            &k_notifier_empty.spki_b64,
+        ),
+    ] {
+        app.device_approve(
+            owner_admin,
+            DeviceApproveParams {
+                device_id: dev.to_owned(),
+                role,
+                public_key_b64: pk.clone(),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    let admit_ws = |dev: &str, kind: ClientKind, key: &TestDeviceKey, jti: &str| {
+        let now = now_sec.load(Ordering::Acquire);
+        let jws = key.sign_standard_jws(
+            dev,
+            signer.node_id(),
+            signer.identity_fingerprint(),
+            now,
+            now + 60,
+            jti,
+            "ws",
+        );
+        trust
+            .admit_remote_with_context(
+                &HelloFrame::current(kind),
+                &DeviceAssertion {
+                    device_id: dev.to_owned(),
+                    compact_jws: jws,
+                },
+                signer.identity_fingerprint(),
+                "ws",
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+
+    let grant_client_a = admit_ws(
+        "client-a",
+        ClientKind::RemoteSessionClient,
+        &k_client_a,
+        "jti-008-client-a-1",
+    );
+    let grant_client_b = admit_ws(
+        "client-b",
+        ClientKind::RemoteSessionClient,
+        &k_client_b,
+        "jti-008-client-b-1",
+    );
+    let grant_client_c = admit_ws(
+        "client-c",
+        ClientKind::RemoteSessionClient,
+        &k_client_c,
+        "jti-008-client-c-1",
+    );
+    let grant_n1 = admit_ws(
+        "notifier-1",
+        ClientKind::RemoteNotifierRelay,
+        &k_notifier_1,
+        "jti-008-notifier1-1",
+    );
+    let grant_n2 = admit_ws(
+        "notifier-2",
+        ClientKind::RemoteNotifierRelay,
+        &k_notifier_2,
+        "jti-008-notifier2-1",
+    );
+    let grant_empty = admit_ws(
+        "notifier-empty",
+        ClientKind::RemoteNotifierRelay,
+        &k_notifier_empty,
+        "jti-008-notifier-e1",
+    );
+
+    let (sk_a, pk_a) = DhP256HkdfSha256::derive_keypair(&[0x31_u8; 32]);
+    let (sk_b, pk_b) = DhP256HkdfSha256::derive_keypair(&[0x32_u8; 32]);
+    let (sk_c, pk_c) = DhP256HkdfSha256::derive_keypair(&[0x33_u8; 32]);
+    let pk_a_b64 = STANDARD.encode(pk_a.to_bytes());
+    let pk_b_b64 = STANDARD.encode(pk_b.to_bytes());
+    let pk_c_b64 = STANDARD.encode(pk_c.to_bytes());
+
+    let reg_a = app
+        .push_target_register(
+            &grant_client_a,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-1".to_owned(),
+                hpke_public_key_b64: pk_a_b64,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let reg_b = app
+        .push_target_register(
+            &grant_client_b,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-2".to_owned(),
+                hpke_public_key_b64: pk_b_b64,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+
+    // 1. 特性协商交集 + 三中继建连首帧全空 []
+    let (tx_n1, mut rx_n1) = open_pre_authorized_channel(
+        Arc::clone(&app),
+        Arc::clone(&registry),
+        grant_n1,
+        shutdown.clone(),
+    );
+    let (tx_n2, mut rx_n2) = open_pre_authorized_channel(
+        Arc::clone(&app),
+        Arc::clone(&registry),
+        grant_n2,
+        shutdown.clone(),
+    );
+    let (tx_empty, mut rx_empty) = open_pre_authorized_channel(
+        Arc::clone(&app),
+        Arc::clone(&registry),
+        grant_empty,
+        shutdown.clone(),
+    );
+
+    let mut hello_n1 = HelloFrame::current(ClientKind::RemoteNotifierRelay);
+    hello_n1.features = vec![
+        FEATURE_ATTENTION_DIGEST_HPKE_V1.to_owned(),
+        FEATURE_PUSH_TARGET_BINDING_V1.to_owned(),
+        "future_unknown_cap".to_owned(),
+    ];
+    let mut hello_n2 = HelloFrame::current(ClientKind::RemoteNotifierRelay);
+    hello_n2.features = vec![FEATURE_ATTENTION_DIGEST_HPKE_V1.to_owned()];
+    let hello_empty = HelloFrame::current(ClientKind::RemoteNotifierRelay);
+
+    for (tx, rx, hello, expected_feats, sub_id) in [
+        (
+            &tx_n1,
+            &mut rx_n1,
+            hello_n1,
+            vec![
+                FEATURE_ATTENTION_DIGEST_HPKE_V1.to_owned(),
+                FEATURE_PUSH_TARGET_BINDING_V1.to_owned(),
+            ],
+            "sub-att-1",
+        ),
+        (
+            &tx_n2,
+            &mut rx_n2,
+            hello_n2,
+            vec![FEATURE_ATTENTION_DIGEST_HPKE_V1.to_owned()],
+            "sub-att-2",
+        ),
+        (
+            &tx_empty,
+            &mut rx_empty,
+            hello_empty,
+            Vec::new(),
+            "sub-att-e",
+        ),
+    ] {
+        tx.send(ClientFrame::Hello {
+            hello,
+            device_assertion: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            Ok(Some(ServerFrame::Welcome { welcome })) => {
+                assert_eq!(welcome.accepted_features, expected_feats);
+            }
+            other => panic!("expected Welcome, got {other:?}"),
+        }
+        tx.send(ClientFrame::Subscribe {
+            subscription_id: sub_id.to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::AttentionDigest,
+            },
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(recv_attention_update(rx).await.is_empty());
+    }
+
+    // 2. 常规创建会话、含秘密提示词、20 次流式文本增量与列表刷新：三中继零帧静默抑制
+    let ws_path = std::env::temp_dir().to_string_lossy().into_owned();
+    let sess1 = app
+        .session_create(
+            owner_write,
+            SessionCreateParams {
+                workspace_path: ws_path.clone(),
+                harness_id: "mock".to_owned(),
+                title: Some("TRST-008 Session 1".to_owned()),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    app.session_prompt(
+        &local_owner,
+        owner_write,
+        SessionPromptParams {
+            session_id: sess1.session_id.clone(),
+            text: "AURIGA_SECRET_PROMPT_DO_NOT_LEAK".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let h_tx1 = harness.latest_sender();
+    for idx in 0..20 {
+        h_tx1
+            .send(HarnessStreamEvent::Delta {
+                item_key: "msg-1".to_owned(),
+                subagent_session_id: None,
+                kind: TimelineItemKind::AssistantMessage,
+                is_complete: idx == 19,
+                merge_mode: DeltaMergeMode::Append,
+                text_delta: Some(format!("chunk-{idx} ")),
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    h_tx1
+        .send(HarnessStreamEvent::TurnFinished {
+            stop_reason: "end_turn".to_owned(),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = app
+        .read_watch_snapshot(&local_owner, WatchTopic::SessionsSummary)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(rx_n1.try_recv().is_err());
+    assert!(rx_n2.try_recv().is_err());
+    assert!(rx_empty.try_recv().is_err());
+
+    // 3. 审批 0 -> 1 -> 2 -> 1 -> 0、双中继隔离、真实 HPKE 解密与 4 类 AAD 篡改
+    app.session_prompt(
+        &local_owner,
+        owner_write,
+        SessionPromptParams {
+            session_id: sess1.session_id.clone(),
+            text: "trigger approvals".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let rx_resp1 = emit_permission_req(&h_tx1, "appr-008-1").await;
+    let envs1_a = recv_attention_update(&mut rx_n1).await;
+    let envs1_b = recv_attention_update(&mut rx_n2).await;
+    assert_eq!(envs1_a.len(), 1);
+    assert_eq!(envs1_a[0].push_target_id, reg_a.push_target_id);
+    assert_eq!(envs1_a[0].revision, 1);
+    assert_eq!(envs1_a[0].urgency, AttentionUrgency::Alert);
+    assert_eq!(
+        envs1_a[0].ciphertext.len(),
+        ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS
+    );
+    assert_eq!(envs1_b.len(), 1);
+    assert_eq!(envs1_b[0].push_target_id, reg_b.push_target_id);
+    assert_eq!(envs1_b[0].revision, 1);
+    assert!(rx_empty.try_recv().is_err());
+
+    let pt1_a = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs1_a[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt1_a.pending_approval_count, 1);
+    assert_eq!(pt1_a.failed_run_count, 0);
+    assert!(open_attention_digest_envelope(signer.node_id(), &sk_b, &envs1_a[0]).is_err());
+
+    // AAD 4 类篡改
+    let mut bad_urg = envs1_a[0].clone();
+    bad_urg.urgency = AttentionUrgency::Silent;
+    assert!(open_attention_digest_envelope(signer.node_id(), &sk_a, &bad_urg).is_err());
+    let mut bad_rev = envs1_a[0].clone();
+    bad_rev.revision = 999;
+    assert!(open_attention_digest_envelope(signer.node_id(), &sk_a, &bad_rev).is_err());
+    let mut bad_pt = envs1_a[0].clone();
+    bad_pt.push_target_id = reg_b.push_target_id.clone();
+    assert!(open_attention_digest_envelope(signer.node_id(), &sk_a, &bad_pt).is_err());
+    assert!(open_attention_digest_envelope("wrong-node-id", &sk_a, &envs1_a[0]).is_err());
+
+    let rx_resp2 = emit_permission_req(&h_tx1, "appr-008-2").await;
+    let envs2_a = recv_attention_update(&mut rx_n1).await;
+    let _envs2_b = recv_attention_update(&mut rx_n2).await;
+    assert_eq!(envs2_a[0].revision, 2);
+    assert_eq!(envs2_a[0].urgency, AttentionUrgency::Alert);
+    let pt2_a = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs2_a[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt2_a.pending_approval_count, 2);
+
+    // 2 -> 1 -> 0
+    app.approval_decide(
+        &local_owner,
+        owner_write,
+        ApprovalDecideParams {
+            session_id: sess1.session_id.clone(),
+            approval_id: "appr-008-1".to_owned(),
+            decision: PermissionDecisionInput::Selected {
+                option_id: "allow".to_owned(),
+            },
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(rx_resp1.await.is_ok());
+    let envs3_a = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    assert_eq!(envs3_a[0].urgency, AttentionUrgency::Silent);
+    let pt3_a = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs3_a[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt3_a.pending_approval_count, 1);
+
+    app.approval_decide(
+        &local_owner,
+        owner_write,
+        ApprovalDecideParams {
+            session_id: sess1.session_id.clone(),
+            approval_id: "appr-008-2".to_owned(),
+            decision: PermissionDecisionInput::Selected {
+                option_id: "allow".to_owned(),
+            },
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(rx_resp2.await.is_ok());
+    let envs4_a = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    assert_eq!(envs4_a[0].urgency, AttentionUrgency::Silent);
+    let pt4_a = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs4_a[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt4_a.pending_approval_count, 0);
+    assert_eq!(pt4_a.failed_run_count, 0);
+
+    // 4. 挂起审批会话触发 Failed -> 唯一一次 Alert，零 Silent 闪烁；再测硬删除/归档清零
+    let _rx_resp3 = emit_permission_req(&h_tx1, "appr-008-3").await;
+    let _ = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    h_tx1
+        .send(HarnessStreamEvent::Failed {
+            category: ContractErrorCategory::InternalUnavailable,
+            message: "simulated crash".to_owned(),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let envs_fail = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    assert_eq!(envs_fail[0].urgency, AttentionUrgency::Alert);
+    let pt_fail = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs_fail[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt_fail.pending_approval_count, 0);
+    assert_eq!(pt_fail.failed_run_count, 1);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(rx_n1.try_recv().is_err());
+
+    // 先归档测试再冷硬删除测试：创建 sess2 标记失败并归档清零；随后 sess1 先 TurnFinished 变闲然后 unload_session 再冷删清零
+    let sess2 = app
+        .session_create(
+            owner_write,
+            SessionCreateParams {
+                workspace_path: ws_path,
+                harness_id: "mock".to_owned(),
+                title: Some("TRST-008 Session 2".to_owned()),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    app.attention_tracker()
+        .transition_session_failed(&sess2.session_id);
+    let _ = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    app.session_archive(
+        owner_write,
+        SessionArchiveParams {
+            session_id: sess2.session_id.clone(),
+            archived: true,
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let envs_arch = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    assert_eq!(envs_arch[0].urgency, AttentionUrgency::Silent);
+    let pt_arch = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs_arch[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt_arch.failed_run_count, 1); // sess1 仍失败
+
+    // 将 sess1 卸载模拟冷会话，再调 session_delete_hard 清零 sess1 幽灵失败状态
+    app.unload_session(&sess1.session_id).await;
+    app.session_delete_hard(
+        owner_write,
+        SessionDeleteHardParams {
+            session_id: sess1.session_id.clone(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let envs_del = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    assert_eq!(envs_del[0].urgency, AttentionUrgency::Silent);
+    let pt_del = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs_del[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt_del.failed_run_count, 0);
+    assert_eq!(pt_del.pending_approval_count, 0);
+    assert!(rx_empty.try_recv().is_err());
+
+    // 5. 新绑定定向唤醒 + Lagged 发生于 2 -> 1 -> 0 不漏发最终 Silent
+    app.attention_tracker()
+        .record_pending_approval(&sess2.session_id, "appr-wake-1");
+    let _ = recv_attention_update(&mut rx_n1).await;
+    let _ = recv_attention_update(&mut rx_n2).await;
+    let reg_c = app
+        .push_target_register(
+            &grant_client_c,
+            PushTargetRegisterParams {
+                notifier_device_id: "notifier-empty".to_owned(),
+                hpke_public_key_b64: pk_c_b64,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let wake_empty = recv_attention_update(&mut rx_empty).await;
+    assert_eq!(wake_empty.len(), 1);
+    assert_eq!(wake_empty[0].push_target_id, reg_c.push_target_id);
+    assert_eq!(wake_empty[0].urgency, AttentionUrgency::Alert);
+    let pt_c = open_attention_digest_envelope(signer.node_id(), &sk_c, &wake_empty[0])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(pt_c.pending_approval_count, 1);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(rx_n1.try_recv().is_err());
+    assert!(rx_n2.try_recv().is_err());
+
+    // 在同一同步片段灌入 >128 条状态变迁最后 clear_session_attention 归零，模拟 2 -> 1 -> 0 期间广播滞后
+    {
+        let tracker = app.attention_tracker();
+        tracker.record_pending_approval(&sess2.session_id, "appr-wake-2");
+        for i in 0..140_u32 {
+            tracker.record_pending_approval("sess-lag", &format!("appr-lag-{i}"));
+        }
+        tracker.clear_session_attention("sess-lag");
+        tracker.clear_session_attention(&sess2.session_id);
+    }
+    let mut saw_zero_silent = false;
+    for _ in 0..8 {
+        match tokio::time::timeout(Duration::from_millis(300), rx_n1.recv()).await {
+            Ok(Some(ServerFrame::WatchUpdate {
+                state: WatchState::AttentionDigest(envs),
+                ..
+            })) if !envs.is_empty() => {
+                let last_pt = open_attention_digest_envelope(signer.node_id(), &sk_a, &envs[0])
+                    .unwrap_or_else(|e| panic!("{e:?}"));
+                if envs[0].urgency == AttentionUrgency::Silent
+                    && last_pt.pending_approval_count == 0
+                    && last_pt.failed_run_count == 0
+                {
+                    saw_zero_silent = true;
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    assert!(saw_zero_silent);
+
+    drop(tx_n1);
+    drop(tx_n2);
+    drop(tx_empty);
     shutdown.cancel();
 }
 

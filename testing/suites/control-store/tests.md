@@ -1,8 +1,8 @@
 # control-store 长期验收套件
 
 - 对应长期规格：openspec/specs/control-store/spec.md
-- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md
+- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008, CSTR-009
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md
 
 ## 需求关联
 
@@ -15,6 +15,7 @@
 | openspec/specs/control-store/spec.md | 控制面数据库 v2 在线迁移、持久幂等表与审批审计端口 | v1 控制面库升级 v2 及持久幂等与审批审计存储一致性 | CSTR-005、CSTR-006 |
 | openspec/specs/control-store/spec.md | 控制面数据库 v4 在线迁移、会话治理、节点身份与在线备份端口 | v3 控制面库升级 v4 及归档硬删除、原生检索、身份重置与在线备份端口一致性 | CSTR-007 |
 | openspec/specs/control-store/spec.md | 信任账本持久化事务端口与内存替身一致性 | 信任账本增改查撤与身份轮转在内存与 SQLite 存储间语义一致 | CSTR-008 |
+| openspec/specs/control-store/spec.md | 控制面数据库 v5 在线迁移、带签名推送目标表与级联清理端口 | v4 控制面库升级 v5 及推送绑定增删查、撤销级联与跨机轮转清空一致性 | CSTR-009 |
 
 ## Cases
 
@@ -65,3 +66,9 @@
 - 用例级别：L3/L4/L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时目录同时实例化 `InMemoryControlStore` 与 `SqliteControlStore`（`v4`），使用完全一致的事务调用序列及并发线程驱动两者对比语义：① **首次配对与同事务签名回调**：调用 `approve_or_repair_device_record` 登记 `dev-1`（`role = "client"`，回调 `sign_fn(gen)` 根据传回的 `gen` 生成绑定 `gen` 的签名串），检查返回记录 `auth_generation == 1`、`revoked == false` 及 `record_signature`；② **重配对递增与复位**：再次对 `dev-1` 调用 `approve_or_repair_device_record`（变更 `role` 或 `public_key_b64`），并在撤销后再重配对，核对每次传给 `sign_fn` 的代际与返回 `auth_generation` 严格单调递增且 `revoked` 复位为 `false`；③ **列表完整读取**：调用 `list_paired_device_records` 核对返回记录与原始 `record_signature`、`push_target_id` 完全保真；④ **首次撤销与重复撤销**：对有效 `dev-1` 调用 `revoke_paired_device_record` 返回 `Some(updated)`（`revoked == true` 且 `auth_generation` 再 `+1` 附带新代际签名），再对已撤销 `dev-1` 及不存在的 `dev-missing` 重复调用 `revoke_paired_device_record`；⑤ **异常回滚与无效输入**：传入空 `device_id`/空 `public_key_b64` 或在 `sign_fn` 中返回 `Err(...)`，检查数据库原有状态与 `auth_generation` 是否零变更；⑥ **多线程并发防 TOCTOU**：开启多线程并发向同一 `dev-concurrent` 混合调用 `approve_or_repair_device_record` 与 `revoke_paired_device_record`（各自校验传入 `sign_fn` 的 `gen` 与最终落库签名一致）；⑦ **跨机身份轮转**：调用 `rotate_node_identity_and_clear_paired_devices`，检查 `paired_devices` 与 `node_identity` 状态，停机清理临时目录。
 - 预期结果：① `InMemoryControlStore` 与 `SqliteControlStore` 在首次建档（`gen = 1`）、重配对递增与撤销复位、完整签名存取、首次撤销推进代际、重复/缺失撤销返回 `Ok(None)` 不再推进代际、非法输入或 `sign_fn` 失败时整笔回滚零污染、以及身份轮转后 `paired_devices` 彻底清空等全部返回值与库状态上 `100%` 语义一致；② 多线程并发更新下无死锁、无代际跳空错位或 `record_signature` 与最终 `auth_generation` 不匹配的竞态。
+
+### CSTR-009 `control.db` v4→v5 在线备份单事务迁移、`push_targets` 签名表约束与双轨级联清理一致性
+
+- 用例级别：L3/L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录同时测试 `SqliteControlStore` 迁移路径及 `InMemoryControlStore` 与 `SqliteControlStore` 双轨端口一致性，测试结束时关闭写线程并清理所有临时目录：① **v4→v5 在线备份迁移、失败回滚与高版本拒启**：用显式 SQLite DDL 构造带真实 `workspaces`、`sessions`、`command_idempotency`、`approval_audit`、`node_identity` 与 `paired_devices`（含 `client` 及带 `v4` 占位 `push_target_id` 的 `notifier` 记录）的 `v4`（`PRAGMA user_version = 4`）`control.db`，调用 `SqliteControlStore::open` 升级至 `v5`，检查同目录 `backups/` 生成的在线备份独立只读可读性、主库 `PRAGMA user_version == 5`、既有 `v4` 数据与 `paired_devices` 完整保留、以及 `push_targets` 表（`client_device_id` 主键、`push_target_id` 唯一约束、索引 `idx_push_targets_notifier`）完整性；另取 `v4` 副本经 `open_with_migrations` 注入含建表 DDL 副作用后失败的 `v5` 迁移脚本验证原子回滚保 `v4`；另将非空 `control.db` 的 `PRAGMA user_version` 置为 `99`（及用低版本校验逻辑打开高于自身版本的库），计算打开前后完整字节 SHA-256 哈希验证零触碰拒启；再对空目录全新初始化验证直接建至 `user_version == 5` 含 `push_targets` 且无多余初始备份；② **双轨 `push_targets` CRUD、唯一约束与事务内设备校验**：用完全相同操作序列驱动 `InMemoryControlStore` 与 `SqliteControlStore`（v5）：写入绑定记录、同一 `client_device_id` 覆盖更新新 `push_target_id` 与新公钥（确认旧 `push_target_id` 释放可再分配）、跨客户端故意写入相同 `push_target_id` 触发唯一约束冲突、尝试向已撤销/不存在/代际不匹配的客户端或非 `notifier` 目标写入 `push_targets` 验证事务内拒收、调用读取全部带签名记录接口核对 `record_signature` 原样保真、按 `client_device_id` 删除（覆盖存在与不存在返回不同语义）以及传入空白字段的 `InvalidInput` 拒绝；③ **同事务级联擦除（含双向跨角色重配对）与跨机身份轮转清空**：在双轨存储中登记 `client-1`→`notifier-1`、`client-2`→`notifier-1`、`client-3`→`notifier-2` 及 `client-4`→`notifier-1`，先后执行重配对 `client-2`（推进 `auth_generation`）、撤销 `client-1`、将原已绑定推送目标的 `client-4` 跨角色重配对切换为 `notifier` 角色（验证其原 `client_device_id = 'client-4'` 行同事务擦除且后续启动零误报篡改）、将 `notifier-2` 跨角色重配对切换为 `client` 角色（确认原绑定 `client-3`→`notifier-2` 同事务擦除）、撤销 `notifier-1` 及 `rotate_node_identity_and_clear_paired_devices`，逐项核查两套存储的结果及 `push_targets` / `paired_devices` 行集合一致性。
+- 预期结果：① `v4` 库先通过 `rusqlite::backup::Backup` 生成独立完整可读备份再单事务原子升至 `v5`，原有全部业务行与 `paired_devices` 零丢失；失败迁移完整回滚保 `v4` 且返回 `MigrationFailed`；高版本库返回 `IncompatibleNewerSchema` 且字节级 SHA-256 零改写、无残留 `-wal`/`-shm`；② `InMemoryControlStore` 与 `SqliteControlStore` 在写入覆盖、`push_target_id` 唯一约束冲突拒绝、事务内客户端/中继状态校验拒收、带签名全量读取、按客户端删除与空白输入校验上 `100%` 语义一致；③ 重配对或撤销客户端（含 `client -> notifier` 跨角色重配对，且重启校验 `tampered_record_count == 0`）仅同事务擦除对应客户端的 `push_targets` 行、撤销中继或将中继跨角色重配对为非 `notifier` 同事务级联擦除全部指向该中继的 `push_targets` 行（无关绑定完整保留）、跨机身份轮转同事务将 `paired_devices` 与 `push_targets` 同步彻底清零至 `0` 行，两套存储行为 `100%` 一致。

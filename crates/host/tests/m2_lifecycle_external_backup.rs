@@ -2407,7 +2407,10 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
     let manifest: BackupManifest =
         serde_json::from_slice(&raw_bytes[14..14 + m_len]).expect("manifest json");
     assert!(manifest.excludes_transcript_db);
-    assert_eq!(manifest.control_schema_version, 4);
+    assert_eq!(
+        manifest.control_schema_version,
+        CURRENT_CONTROL_SCHEMA_VERSION
+    );
     assert!(!manifest.product_version.is_empty());
     assert_eq!(
         manifest.control_db_bytes,
