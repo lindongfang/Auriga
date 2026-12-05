@@ -47,5 +47,5 @@
   1. **变更拆分粒度**：将 GitHub Issue #269 拆分为 2 个递进 OpenSpec 变更——本次先推进 Batch 1（纯后端 P0 三项：超时看门狗+审批免计时、`observe_delegation` 预筛、附件透传），归档后再推进 Batch 2。
   2. **附件下行透传分级策略**：按对端 `initialize` 协商能力分级——对端声明支持内联且原始体积 `<= 2 MiB`（且整帧序列化低于 `4 MiB` 安全单帧预算）时优先内联（光栅图 `image` Base64、合法 UTF-8 文本 `resource`）；超限、非文本二进制或超帧预算时若对端支持资源引用则降级为标准 ACP `resource_link`（`file://` URI）；对端不支持或附件缺失/非法/越限时明确返回 `CapabilityUnsupported` 或 `InvalidRequest`，绝不静默丢弃。
   3. **回合看门狗默认值**：`harness_turn_idle_timeout` 默认 `300 秒`（5 分钟）；控制握手/元数据与 v2 `session/prompt` 确认维持 `30 秒`；审批挂起期间自动免计时默认开启（`true`）；三项参数均在 `HeadlessHostConfig` 独立配置并支持测试缩时覆写。
-- **领域术语复核（[docs/glossary.md](../../../docs/glossary.md)）**：复核“标准 ACP”“受管 Harness”“展示快照库”等术语定义，本次仅完善下行驱动超时、热路径解析与标准 ACP 附件块语义，无新增或冲突领域术语，无需修订 `docs/glossary.md`。
-- **架构决策复核（[docs/architecture/decisions.md](../../../docs/architecture/decisions.md)）**：严格维持 `ADR-0013`（控制面与驱动/存储依赖反转隔离）及 `workspace_dependency_rules.rs` 单向依赖边界，不引入新的架构级例外，无需新增 ADR。
+- **领域术语复核（[docs/glossary.md](../../../../docs/glossary.md)）**：复核“标准 ACP”“受管 Harness”“展示快照库”等术语定义，本次仅完善下行驱动超时、热路径解析与标准 ACP 附件块语义，无新增或冲突领域术语，无需修订 `docs/glossary.md`。
+- **架构决策复核（[docs/architecture/decisions.md](../../../../docs/architecture/decisions.md)）**：严格维持 `ADR-0013`（控制面与驱动/存储依赖反转隔离）及 `workspace_dependency_rules.rs` 单向依赖边界，不引入新的架构级例外，无需新增 ADR。
