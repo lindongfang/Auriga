@@ -259,32 +259,14 @@ impl HeadlessHost {
         let (trust, node_id, identity_fingerprint, key_protection_level, node_key_signer) =
             init_trust_and_signer(&config, &persist, verifier_override)?;
 
-        let assembly_inputs = HostRuntimeAssemblyInputs {
-            paths: &config.paths,
-            data_dir: &config.paths.data_dir,
-            blobs_dir: &config.paths.blobs_dir,
-            node_id: &node_id,
-            policy: config.policy,
-            idle_reclaim_override: config.idle_reclaim_override,
-            purge_interval: config.ephemeral_blob_purge_interval,
-            idle_maintenance_interval: config.idle_maintenance_interval,
-            idle_maintenance_max_pages: config.idle_maintenance_max_pages,
-            key_protection: key_protection_level,
-            identity_fingerprint: &identity_fingerprint,
-            min_pairing_ttl_seconds: config.min_pairing_ttl_seconds,
-            storage_policy: config.storage_policy.clamped(),
-            auto_compact_interval_override: config.auto_compact_interval_override,
-            native_harness_dir_overrides: config.native_harness_dir_overrides.as_deref(),
-        };
-
         let process_registry = ManagedProcessRegistry::new();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let env_cancel_flag = Arc::new(AtomicBool::new(false));
         let (login_env_provider, harness_adapter) = build_harness_and_env(
             &process_registry,
             &env_cancel_flag,
-            config.login_env_provider,
-            config.harness_registry,
+            config.login_env_provider.clone(),
+            config.harness_registry.clone(),
             config.harness_request_timeout,
             config.harness_turn_idle_timeout,
             config.harness_approval_timeout,
@@ -293,6 +275,12 @@ impl HeadlessHost {
             persist.transcript_store.clone(),
         );
 
+        let assembly_inputs = HostRuntimeAssemblyInputs::from_config(
+            &config,
+            &node_id,
+            key_protection_level,
+            &identity_fingerprint,
+        );
         let (assembled, remote_gateway) = assemble_host_control_plane(
             assembly_inputs,
             config.remote_gateway_config,
@@ -1075,6 +1063,33 @@ struct HostRuntimeAssemblyInputs<'a> {
     storage_policy: StorageOpsConfig,
     auto_compact_interval_override: Option<Duration>,
     native_harness_dir_overrides: Option<&'a [(String, PathBuf)]>,
+}
+
+impl<'a> HostRuntimeAssemblyInputs<'a> {
+    fn from_config(
+        config: &'a HeadlessHostConfig,
+        node_id: &'a str,
+        key_protection: KeyProtectionLevel,
+        identity_fingerprint: &'a str,
+    ) -> Self {
+        Self {
+            paths: &config.paths,
+            data_dir: &config.paths.data_dir,
+            blobs_dir: &config.paths.blobs_dir,
+            node_id,
+            policy: config.policy,
+            idle_reclaim_override: config.idle_reclaim_override,
+            purge_interval: config.ephemeral_blob_purge_interval,
+            idle_maintenance_interval: config.idle_maintenance_interval,
+            idle_maintenance_max_pages: config.idle_maintenance_max_pages,
+            key_protection,
+            identity_fingerprint,
+            min_pairing_ttl_seconds: config.min_pairing_ttl_seconds,
+            storage_policy: config.storage_policy.clamped(),
+            auto_compact_interval_override: config.auto_compact_interval_override,
+            native_harness_dir_overrides: config.native_harness_dir_overrides.as_deref(),
+        }
+    }
 }
 
 struct AssembledControlPlane {
