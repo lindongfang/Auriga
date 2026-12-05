@@ -1721,7 +1721,36 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                     .header("Upgrade", "websocket")
                                     .header("Connection", "Upgrade")
                                     .header("Sec-WebSocket-Accept", accept)
-                                    .body(Full::new(bytes::Bytes::new()))
+                                    .body(http_body_util::Either::Left(Full::new(
+                                        bytes::Bytes::new(),
+                                    )))
+                                    .unwrap(),
+                            );
+                        }
+                        if path == "/api/access/v1/blobs/chunked-huge-00001" {
+                            let chunks = (0..35).map(|_| {
+                                Ok::<_, std::convert::Infallible>(hyper::body::Frame::data(
+                                    bytes::Bytes::from(vec![b'C'; 64 * 1024]),
+                                ))
+                            });
+                            let stream_body =
+                                http_body_util::StreamBody::new(futures_util::stream::iter(chunks));
+                            return Ok::<_, std::convert::Infallible>(
+                                HttpResp::builder()
+                                    .status(StatusCode::OK)
+                                    .header("Content-Type", "text/plain; charset=utf-8")
+                                    .body(http_body_util::Either::Right(stream_body))
+                                    .unwrap(),
+                            );
+                        }
+                        if path == "/api/access/v1/blobs/range-oob-00000001" {
+                            return Ok::<_, std::convert::Infallible>(
+                                HttpResp::builder()
+                                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                                    .header("Content-Range", "bytes */16")
+                                    .body(http_body_util::Either::Left(Full::new(
+                                        bytes::Bytes::new(),
+                                    )))
                                     .unwrap(),
                             );
                         }
@@ -1731,14 +1760,16 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                 HttpResp::builder()
                                     .status(StatusCode::OK)
                                     .header("Content-Type", "text/plain; charset=utf-8")
-                                    .body(Full::new(bytes::Bytes::from(huge_body)))
+                                    .body(http_body_util::Either::Left(Full::new(
+                                        bytes::Bytes::from(huge_body),
+                                    )))
                                     .unwrap(),
                             );
                         }
                         Ok::<_, std::convert::Infallible>(
                             HttpResp::builder()
                                 .status(StatusCode::NOT_FOUND)
-                                .body(Full::new(bytes::Bytes::new()))
+                                .body(http_body_util::Either::Left(Full::new(bytes::Bytes::new())))
                                 .unwrap(),
                         )
                     }
@@ -1777,6 +1808,28 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
         .fetch_blob_proxy_async(&nid2, "huge-blob-00000001", None, MAIN_ORIGIN)
         .await;
     assert_eq!(resp_413.status, 413);
+
+    // 验证无 Content-Length 分块流累加超过 2 MiB 时同样中止返回 413，且 Range 越界准确透传 416 与 Content-Range
+    let resp_chunked_413 = pool2
+        .fetch_blob_proxy_async(&nid2, "chunked-huge-00001", None, MAIN_ORIGIN)
+        .await;
+    assert_eq!(resp_chunked_413.status, 413);
+
+    let resp_416 = pool2
+        .fetch_blob_proxy_async(
+            &nid2,
+            "range-oob-00000001",
+            Some("bytes=100-200"),
+            MAIN_ORIGIN,
+        )
+        .await;
+    assert_eq!(resp_416.status, 416);
+    assert!(
+        resp_416
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("Content-Range") && v == "bytes */16")
+    );
 
     pool2.shutdown();
     srv2.abort();

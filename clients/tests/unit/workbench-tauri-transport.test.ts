@@ -7,6 +7,7 @@ import {
 import {
   MAX_EPHEMERAL_BLOB_BYTES,
   assertEphemeralBlobWithinLimit,
+  createDesktopBridgePort,
   type DesktopBootstrapState,
   type DesktopBridgePort,
 } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
@@ -22,7 +23,9 @@ function createTestBridge(options: {
 } {
   let frameHandler: ((frame: ServerFrame) => void) | null = null;
 
+  const baseBridge = createDesktopBridgePort(() => "tauri-windows");
   const bridge: DesktopBridgePort = {
+    ...baseBridge,
     isTauriRuntime: true,
     resolveBlobUrl: (_nodeId, blobId) => `http://auriga-blob.localhost/${blobId}`,
     async pickLocalDirectory() {
@@ -154,7 +157,9 @@ describe("DESK-007 前端 TauriFrameTransport 预握手复用与原始字节附�
     let serverFrameCb: ((frame: ServerFrame) => void) | null = null;
     const callOrder: string[] = [];
 
+    const baseBridge = createDesktopBridgePort(() => "tauri-windows");
     const bridge: DesktopBridgePort = {
+      ...baseBridge,
       isTauriRuntime: true,
       resolveBlobUrl: (_nodeId, blobId) => `http://auriga-blob.localhost/${blobId}`,
       async pickLocalDirectory() {

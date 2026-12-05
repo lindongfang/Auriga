@@ -1424,7 +1424,7 @@ export function DesktopWorkbenchApp() {
                       <Show
                         when={
                           nodeEntry()?.status === "disconnected" &&
-                          nodeEntry()?.disconnectCategory !== null
+                          Boolean(nodeEntry()?.disconnectCategory)
                         }
                       >
                         <div

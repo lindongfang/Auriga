@@ -39,8 +39,8 @@ export interface RemoteNodeSnapshot {
   readonly spkiSha256: string;
   readonly spkiGroupedFingerprint: string;
   readonly status: RemoteNodeConnectionStatus;
-  readonly disconnectCategory: RemoteDisconnectCategory | null;
-  readonly errorMessage: string | null;
+  readonly disconnectCategory?: RemoteDisconnectCategory | null | undefined;
+  readonly errorMessage?: string | null | undefined;
   readonly grantedScope: string | null;
   readonly acceptedFeatures: readonly string[];
   readonly addedAtMs: number;

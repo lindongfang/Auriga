@@ -162,6 +162,23 @@ describe("WP4 desktop-workbench multi-node store, pairing validation & blob URL"
     expect(store.state.grantedScope).toBe("remote_client");
     expect(store.state.sessions[0]?.sessionId).toBe("sess-remote-a");
 
+    // 远程节点初始 disconnectCategory 省略（undefined）时，store 必须归一化为 null 而非误触发断连横幅
+    store.upsertRemoteNodeSnapshot({
+      nodeId: "remote-init-omit",
+      label: "Omitted Disconnect",
+      url: "https://10.0.0.6:8443",
+      spkiSha256: "c".repeat(64),
+      spkiGroupedFingerprint: formatSpkiGrouped("c".repeat(64)),
+      status: "disconnected",
+      grantedScope: "remote_client",
+      acceptedFeatures: [],
+      addedAtMs: 1_700_000_000_000,
+      autoReconnectAttempts: 0,
+      connectionGeneration: 1,
+      pingSentCount: 0,
+    });
+    expect(store.state.nodesById["remote-init-omit"]?.disconnectCategory).toBeNull();
+
     // 远程节点断线不破坏本机状态
     store.upsertRemoteNodeSnapshot({
       nodeId: "remote-a",

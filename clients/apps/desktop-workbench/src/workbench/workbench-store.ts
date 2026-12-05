@@ -260,10 +260,11 @@ export function createWorkbenchStore() {
   const upsertRemoteNodeSnapshot = (snap: RemoteNodeSnapshot) => {
     const scope = normalizeScopeString(snap.grantedScope);
     const isConnected = snap.status === "connected";
+    const normalizedDisconnectCategory = snap.disconnectCategory ?? null;
     const reasonText = isConnected
       ? null
       : (snap.errorMessage ??
-        (snap.disconnectCategory ? `${snap.disconnectCategory}` : null));
+        (normalizedDisconnectCategory ? `${normalizedDisconnectCategory}` : null));
     ensureNodeEntry(snap.nodeId, {
       label: snap.label || snap.nodeId,
       kind: "remote",
@@ -271,7 +272,7 @@ export function createWorkbenchStore() {
       spkiGroupedFingerprint: snap.spkiGroupedFingerprint,
       connected: isConnected,
       status: snap.status,
-      disconnectCategory: snap.disconnectCategory,
+      disconnectCategory: normalizedDisconnectCategory,
       disconnectReason: reasonText,
       grantedScope: scope,
       acceptedFeatures: [...snap.acceptedFeatures],
@@ -283,7 +284,7 @@ export function createWorkbenchStore() {
       spkiGroupedFingerprint: snap.spkiGroupedFingerprint,
       connected: isConnected,
       status: snap.status,
-      disconnectCategory: snap.disconnectCategory,
+      disconnectCategory: normalizedDisconnectCategory,
       disconnectReason: reasonText,
       grantedScope: scope,
       acceptedFeatures: [...snap.acceptedFeatures],
