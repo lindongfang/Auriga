@@ -576,11 +576,12 @@ test.describe("WKBN-007~009: 外部原生会话、宿主运维、原始载荷检
     await page.getByTestId("external-list-next-btn").click();
     await expect(page.getByTestId("external-session-item-ext-nat-page2")).toBeVisible();
 
-    // 预览含恶意 XSS 载荷的未登记会话，校验纯文本渲染且主会话零新增落库。
+    // 预览含恶意 XSS 载荷的未登记会话，校验纯文本渲染、未截断无提示且主会话零新增落库。
     await page.getByTestId("external-session-item-ext-nat-xss").click();
     await expect(page.getByTestId("external-preview-list")).toContainText(
       "<script>window.__aurigaXss=11</script>",
     );
+    await expect(page.getByTestId("external-preview-truncated-notice")).toHaveCount(0);
     await expect(page.getByTestId("external-preview-list")).toContainText(
       "javascript:window.__aurigaXss=13",
     );
@@ -609,6 +610,9 @@ test.describe("WKBN-007~009: 外部原生会话、宿主运维、原始载荷检
     await page.getByTestId("external-list-fetch-btn").click();
     await page.getByTestId("external-list-next-btn").click();
     await page.getByTestId("external-session-item-ext-nat-page2").click();
+    await expect(page.getByTestId("external-preview-truncated-notice")).toContainText(
+      "预览内容较长已截断，登记续聊后可分页查看完整记录",
+    );
     await page.getByTestId("external-prompt-input").fill("从外部第2页继续分析");
     await page.getByTestId("external-prompt-submit-btn").click();
 

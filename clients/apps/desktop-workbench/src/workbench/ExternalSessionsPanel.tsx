@@ -44,6 +44,7 @@ export function ExternalSessionsPanel(props: ExternalSessionsPanelProps) {
   const [unsupportedReason, setUnsupportedReason] = createSignal<string | null>(null);
   const [selectedNativeId, setSelectedNativeId] = createSignal<string | null>(null);
   const [previewItems, setPreviewItems] = createSignal<readonly ExternalPreviewItem[]>([]);
+  const [previewTruncated, setPreviewTruncated] = createSignal(false);
   const [loadingPreview, setLoadingPreview] = createSignal(false);
   const [promptText, setPromptText] = createSignal("");
   const [resuming, setResuming] = createSignal(false);
@@ -99,6 +100,7 @@ export function ExternalSessionsPanel(props: ExternalSessionsPanelProps) {
         setSessions(result.sessions);
         setSelectedNativeId(null);
         setPreviewItems([]);
+        setPreviewTruncated(false);
       }
       setNextCursor(result.nextCursor ?? null);
     } catch (err) {
@@ -109,6 +111,7 @@ export function ExternalSessionsPanel(props: ExternalSessionsPanelProps) {
           setNextCursor(null);
           setSelectedNativeId(null);
           setPreviewItems([]);
+          setPreviewTruncated(false);
         }
       } else {
         props.onReportBanner(err instanceof Error ? err.message : String(err));
@@ -123,6 +126,7 @@ export function ExternalSessionsPanel(props: ExternalSessionsPanelProps) {
     if (!t) return;
     setSelectedNativeId(entry.nativeSessionId);
     setLoadingPreview(true);
+    setPreviewTruncated(false);
     setUnsupportedReason(null);
     try {
       const res = await t.sendCommand(props.nextRequestId(), "external_session_preview", {
@@ -131,10 +135,12 @@ export function ExternalSessionsPanel(props: ExternalSessionsPanelProps) {
         nativeSessionId: entry.nativeSessionId,
       });
       setPreviewItems(res.items);
+      setPreviewTruncated(Boolean(res.truncated));
     } catch (err) {
       if (err instanceof ContractCommandError && err.category === "capability_unsupported") {
         setUnsupportedReason(err.publicMessage);
         setPreviewItems([]);
+        setPreviewTruncated(false);
       } else {
         props.onReportBanner(err instanceof Error ? err.message : String(err));
       }
@@ -345,6 +351,16 @@ export function ExternalSessionsPanel(props: ExternalSessionsPanelProps) {
           >
             {(nativeId) => (
               <div class="ext-preview-wrapper">
+                <Show when={!loadingPreview() && previewTruncated()}>
+                  <div
+                    class="wb-readonly-banner"
+                    role="status"
+                    data-testid="external-preview-truncated-notice"
+                  >
+                    <span>预览内容较长已截断，登记续聊后可分页查看完整记录</span>
+                  </div>
+                </Show>
+
                 <ExternalPreviewList
                   nativeSessionId={nativeId()}
                   items={previewItems()}

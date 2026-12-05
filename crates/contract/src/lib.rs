@@ -1804,6 +1804,9 @@ pub struct ExternalSessionPreviewResult {
     pub native_session_id: String,
     /// 从原生 `session/load` 重放聚合的只读预览条目列表。
     pub items: Vec<ExternalPreviewItem>,
+    /// 是否因单条文本截断或单帧总字节/条数预算上限而截断预览内容。
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// `external_session_prompt` 自动登记与恢复/提示响应载荷。
@@ -3243,6 +3246,7 @@ mod tests {
                     is_complete: true,
                     subagent_session_id: None,
                 }],
+                truncated: false,
             }),
             CommandResponse::ExternalSessionPrompt(ExternalSessionPromptResult {
                 session_id: "sess-ext".to_owned(),
@@ -4529,6 +4533,40 @@ mod tests {
         let future_delta: TimelineDelta =
             serde_json::from_str(future_delta_json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(future_delta.prompt_status, Some(UserPromptStatus::Unknown));
+    }
+
+    #[test]
+    fn external_session_preview_result_truncated_roundtrip_and_compat() {
+        let legacy: ExternalSessionPreviewResult = serde_json::from_str(
+            r#"{"nativeSessionId":"nat-legacy","items":[{"kind":"assistant_message","text":"ok","isComplete":true}]}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!legacy.truncated);
+
+        let truncated_res = ExternalSessionPreviewResult {
+            native_session_id: "nat-trunc".to_owned(),
+            items: vec![ExternalPreviewItem {
+                kind: TimelineItemKind::UserPrompt,
+                text: "short".to_owned(),
+                is_complete: true,
+                subagent_session_id: None,
+            }],
+            truncated: true,
+        };
+        let json_val = serde_json::to_value(&truncated_res).unwrap_or_default();
+        assert_eq!(json_val["truncated"], true);
+
+        let frame = ServerFrame::CommandResult {
+            request_id: "req-preview-trunc".to_owned(),
+            outcome: CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPreview(truncated_res),
+            },
+        };
+        let encoded = crate::codec::encode_frame_bytes(&frame).unwrap_or_else(|e| panic!("{e}"));
+        let mut cursor = std::io::Cursor::new(encoded);
+        let decoded: ServerFrame =
+            crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(decoded, frame);
     }
 }
 

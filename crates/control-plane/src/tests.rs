@@ -1,4 +1,4 @@
-use std::fs;
+﻿use std::fs;
 use std::path::{Path, PathBuf};
 
 use auriga_contract::{
@@ -2532,7 +2532,7 @@ mod runtime_tests {
     async fn harness_guardrail_commands_enforce_local_admin_and_circuit_short_circuit() {
         use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
         use crate::ports::harness::{
-            ExternalPreviewEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
+            ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
             HarnessPort, OpenedHarnessSession,
         };
         use auriga_contract::{
@@ -2639,9 +2639,9 @@ mod runtime_tests {
                 _native_session_id: String,
             ) -> crate::ports::harness::BoxFuture<
                 '_,
-                Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>,
+                Result<ExternalPreviewResult, ContractErrorCategory>,
             > {
-                Box::pin(async { Ok(Vec::new()) })
+                Box::pin(async { Ok(ExternalPreviewResult::default()) })
             }
 
             fn circuit_open_error(&self, harness_id: &str) -> Option<ContractErrorCategory> {
@@ -4237,5 +4237,209 @@ mod runtime_tests {
             "出队派发已入队提示词必须跳过二次认领"
         );
         app.shutdown_sessions().await;
+    }
+
+    #[test]
+    fn external_preview_budget_enforces_utf8_truncation_escape_explosion_and_item_cap() {
+        use crate::ports::harness::{
+            ExternalPreviewBudget, ExternalPreviewEntry, MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES,
+            MAX_EXTERNAL_PREVIEW_ITEMS,
+        };
+        use auriga_contract::{
+            CommandOutcome, CommandResponse, ExternalPreviewItem, ExternalSessionPreviewResult,
+            MAX_CONTROL_FRAME_BYTES, ServerFrame, TimelineItemKind, codec::encode_frame_bytes,
+        };
+
+        // 1. 多字节 UTF-8（中文 + 4 字节 Emoji）跨 4 KiB 截断边界安全且结果 <= 4 KiB。
+        let mixed_utf8 = "汉🚀a".repeat(900);
+        assert!(mixed_utf8.len() > MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES);
+        let mut budget_utf8 = ExternalPreviewBudget::new();
+        assert!(budget_utf8.push(ExternalPreviewEntry {
+            kind: TimelineItemKind::AssistantMessage,
+            text: mixed_utf8,
+            is_complete: true,
+            subagent_session_id: None,
+        }));
+        let res_utf8 = budget_utf8.finish();
+        assert!(res_utf8.truncated);
+        assert_eq!(res_utf8.items.len(), 1);
+        assert!(res_utf8.items[0].text.len() <= MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES);
+        assert!(res_utf8.items[0].text.ends_with("…[已截断]"));
+
+        // 2. 高转义膨胀率文本（每字符 1 字节在 JSON 序列化为 `\u0000` 膨胀 6 倍）不得击穿 256 KiB 控制帧。
+        let escaping_text = "\u{0000}".repeat(MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES);
+        let mut budget_escape = ExternalPreviewBudget::new();
+        for _ in 0..32 {
+            let _ = budget_escape.push(ExternalPreviewEntry {
+                kind: TimelineItemKind::ToolCall,
+                text: escaping_text.clone(),
+                is_complete: true,
+                subagent_session_id: None,
+            });
+        }
+        let res_escape = budget_escape.finish();
+        assert!(res_escape.truncated);
+        assert!(res_escape.items.len() < 32);
+        let wire_escape = ServerFrame::CommandResult {
+            request_id: "req-escape".to_owned(),
+            outcome: CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPreview(ExternalSessionPreviewResult {
+                    native_session_id: "nat-escape".to_owned(),
+                    items: res_escape
+                        .items
+                        .into_iter()
+                        .map(|i| ExternalPreviewItem {
+                            kind: i.kind,
+                            text: i.text,
+                            is_complete: i.is_complete,
+                            subagent_session_id: i.subagent_session_id,
+                        })
+                        .collect(),
+                    truncated: res_escape.truncated,
+                }),
+            },
+        };
+        let encoded_escape = encode_frame_bytes(&wire_escape).unwrap_or_else(|e| panic!("{e}"));
+        assert!(encoded_escape.len() < MAX_CONTROL_FRAME_BYTES);
+
+        // 3. 短消息恰好达到 512 条上限时不截断，第 513 条触发截断且 should_drop_remaining 为 true。
+        let mut budget_cap = ExternalPreviewBudget::new();
+        for idx in 0..MAX_EXTERNAL_PREVIEW_ITEMS {
+            assert!(budget_cap.push(ExternalPreviewEntry {
+                kind: TimelineItemKind::UserPrompt,
+                text: format!("m{idx}"),
+                is_complete: true,
+                subagent_session_id: None,
+            }));
+        }
+        assert!(!budget_cap.is_truncated());
+        assert!(!budget_cap.should_drop_remaining());
+        assert!(!budget_cap.push(ExternalPreviewEntry {
+            kind: TimelineItemKind::UserPrompt,
+            text: "overflow".to_owned(),
+            is_complete: true,
+            subagent_session_id: None,
+        }));
+        assert!(budget_cap.should_drop_remaining());
+        let res_cap = budget_cap.finish();
+        assert!(res_cap.truncated);
+        assert_eq!(res_cap.items.len(), MAX_EXTERNAL_PREVIEW_ITEMS);
+    }
+
+    #[tokio::test]
+    async fn control_plane_external_session_preview_enforces_frame_budget_fallback() {
+        use crate::ports::harness::{
+            BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, HarnessConnectionHealth,
+            HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
+        };
+        use auriga_contract::{
+            ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+            ExternalSessionPreviewParams, MAX_CONTROL_FRAME_BYTES, ServerFrame, TimelineItemKind,
+            codec::encode_frame_bytes,
+        };
+
+        struct OversizedPreviewPort;
+
+        impl HarnessPort for OversizedPreviewPort {
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+
+            fn start_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+            }
+
+            fn resume_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+            }
+
+            fn preview_external_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+                // 故意模拟一个未遵守预算的驱动桩返回 > 512 KiB 文本，验证控制面出口兜底。
+                let items = (0..80)
+                    .map(|idx| ExternalPreviewEntry {
+                        kind: TimelineItemKind::AssistantMessage,
+                        text: format!("chunk-{idx}-{}", "x".repeat(8 * 1024)),
+                        is_complete: true,
+                        subagent_session_id: None,
+                    })
+                    .collect();
+                Box::pin(async move {
+                    Ok(ExternalPreviewResult {
+                        items,
+                        truncated: false,
+                    })
+                })
+            }
+        }
+
+        let trust = Arc::new(TrustGate::new(
+            0xE1,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let app = Arc::new(ControlPlaneApp::new(
+            AppConfig::new("cp-preview-guard"),
+            Arc::clone(&trust),
+            Arc::new(InMemoryControlStore::default()),
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::new(OversizedPreviewPort),
+        ));
+
+        let grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let cmd = ClientFrame::Command {
+            request_id: "req-cp-preview-oversized".to_owned(),
+            command: CommandPayload::ExternalSessionPreview(ExternalSessionPreviewParams {
+                workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: "nat-oversized".to_owned(),
+            }),
+        };
+        let ClientFrame::Command {
+            request_id,
+            command,
+        } = cmd
+        else {
+            unreachable!()
+        };
+        let outcome = app
+            .execute_idempotent_command(&grant, &request_id, command)
+            .await;
+        let CommandOutcome::Ok {
+            response: CommandResponse::ExternalSessionPreview(preview),
+        } = &outcome
+        else {
+            panic!("预期返回裁剪后的 ExternalSessionPreview：{outcome:?}");
+        };
+        assert!(preview.truncated);
+        assert!(!preview.items.is_empty());
+        assert!(preview.items.len() < 80);
+        let frame = ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        };
+        let encoded = encode_frame_bytes(&frame).unwrap_or_else(|e| panic!("{e}"));
+        assert!(encoded.len() < MAX_CONTROL_FRAME_BYTES);
     }
 }

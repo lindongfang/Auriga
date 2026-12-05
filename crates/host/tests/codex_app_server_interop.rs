@@ -431,11 +431,12 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
         .preview_external_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
         .await
         .expect("sync preview");
-    assert_eq!(preview.len(), 2);
-    assert_eq!(preview[0].kind, TimelineItemKind::UserPrompt);
-    assert_eq!(preview[0].text, "历史问题");
-    assert_eq!(preview[1].kind, TimelineItemKind::AssistantMessage);
-    assert_eq!(preview[1].text, "历史回答");
+    assert!(!preview.truncated);
+    assert_eq!(preview.items.len(), 2);
+    assert_eq!(preview.items[0].kind, TimelineItemKind::UserPrompt);
+    assert_eq!(preview.items[0].text, "历史问题");
+    assert_eq!(preview.items[1].kind, TimelineItemKind::AssistantMessage);
+    assert_eq!(preview.items[1].text, "历史回答");
 
     let recorded = std::fs::read_to_string(&wire_log).expect("wire log");
     let init_count = recorded
@@ -1638,9 +1639,11 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         .expect("real codex persisted thread/read(includeTurns: true)");
     assert!(
         preview
+            .items
             .iter()
             .any(|e| e.kind == TimelineItemKind::UserPrompt)
             && preview
+                .items
                 .iter()
                 .any(|e| e.kind == TimelineItemKind::AssistantMessage),
         "同步预览应包含用户与助手回合消息：{preview:?}"

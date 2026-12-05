@@ -799,6 +799,8 @@ export function createMockWorkbenchTransport(
     ],
   ]);
 
+  const truncatedExternalPreviewIds = new Set<string>(["ext-nat-page2"]);
+
   let sessions: SessionSummary[] = [
     {
       sessionId: "sess-alpha",
@@ -1594,6 +1596,7 @@ export function createMockWorkbenchTransport(
           data: {
             nativeSessionId: p.nativeSessionId,
             items: [...previewItems],
+            truncated: truncatedExternalPreviewIds.has(p.nativeSessionId),
           },
         });
         return;
