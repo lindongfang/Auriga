@@ -1,0 +1,1104 @@
+//! `codex app-server` 受管进程异步连接引擎、双阶段握手与多 `threadId` 路由调度。
+
+use std::fs::File;
+use std::future::Future;
+use std::io::{Read, Write};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use auriga_platform::process::{
+    ManagedProcessGroup, ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio,
+};
+use serde::Serialize;
+use serde_json::value::RawValue;
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::engines::codex_app_server::protocol::{
+    ApprovalDecisionResponseBody, CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec,
+    CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
+    CodexClientInfo, CodexInitializeCapabilities, CodexInitializeParams, CodexInitializeResult,
+    CodexServerNotification, CommandApprovalParamsWire, FileChangeApprovalParamsWire,
+    IncomingCodexMessage, JSONRPC_METHOD_NOT_FOUND, MAX_CODEX_LINE_BYTES,
+    OutgoingCodexEmptyNotification, OutgoingCodexErrorBody, OutgoingCodexErrorResponse,
+    OutgoingCodexRequest, OutgoingCodexResponse, ThreadArchiveParams, ThreadDeleteParams,
+    ThreadListParams, ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams,
+    ThreadResumeResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
+    TurnStartResult, sanitize_codex_rpc_error,
+};
+use crate::error::DriverError;
+use crate::transport::framing::read_jsonl_stream;
+use crate::transport::router::{
+    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, ReaderSyncState,
+    RpcCorrelationId, RpcRouter, RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
+};
+use crate::transport::spawner::spawn_managed_process_async;
+
+/// 有界输入写队列容量。
+const STDIN_QUEUE_CAPACITY: usize = 256;
+
+/// 异步反向审批回调签名。
+pub type CodexApprovalCallback = Arc<
+    dyn Fn(CodexApprovalRequest) -> Pin<Box<dyn Future<Output = CodexApprovalDecision> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// 读线程通知同步观察器（在将通知写入异步通道前同步调用，须迅速返回）。
+pub type CodexNotificationObserver = Arc<dyn Fn(&CodexServerNotification) + Send + Sync>;
+
+/// 读线程原生根 `threadId` 同步建连观察器。
+pub type CodexThreadEstablishedObserver = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// 读线程反向审批路由选择器（返回 `None` 时立即按 `cancel` 拒绝且不挂起看门狗）。
+pub type CodexApprovalRouter =
+    Arc<dyn Fn(&CodexApprovalMeta) -> Option<CodexApprovalCallback> + Send + Sync>;
+
+/// 启动并连接原生 `codex app-server` 受管进程的配置。
+#[derive(Clone)]
+pub struct CodexAppServerLaunchConfig {
+    /// 无 Shell 子进程启动规格（强制启用 `Piped` 标准流）。
+    pub spec: ManagedProcessSpec,
+    /// 短请求超时（握手、`thread/*`、`turn/start` 提交确认）。
+    pub request_timeout: Duration,
+    /// 停机关闭标准输入后等待进程自然退出的优雅窗口。
+    pub shutdown_grace_timeout: Duration,
+    /// 超出优雅窗口后强杀整棵受管进程组的兜底超时。
+    pub shutdown_force_timeout: Duration,
+    /// 入站结构化通知缓冲通道容量。
+    pub event_channel_capacity: usize,
+    /// 默认审批处理回调（当 `approval_router` 为 `None` 时使用；均未设置则默认返回 `Cancel`）。
+    pub approval_handler: Option<CodexApprovalCallback>,
+    /// 读线程同步通知观察器（用于子智能体发布栅栏前置登记等原子操作）。
+    pub notification_observer: Option<CodexNotificationObserver>,
+    /// 读线程根线程同步建立回调（在 `thread/start` / `thread/resume` 响应到达瞬间原子绑定）。
+    pub thread_established_observer: Option<CodexThreadEstablishedObserver>,
+    /// 读线程反向审批路由选择器（先于任何看门狗登记执行来源归属判定）。
+    pub approval_router: Option<CodexApprovalRouter>,
+    /// 客户端版本号（透传至 `initialize.params.clientInfo.version`）。
+    pub client_version: String,
+    /// 是否请求开启实验 API（默认 `false`）。
+    pub experimental_api: bool,
+}
+
+impl CodexAppServerLaunchConfig {
+    /// 创建带默认超时与安全参数的启动配置。
+    #[must_use]
+    pub fn new(mut spec: ManagedProcessSpec) -> Self {
+        spec.stdin = ProcessStdio::Piped;
+        spec.stdout = ProcessStdio::Piped;
+        spec.stderr = ProcessStdio::Piped;
+        Self {
+            spec,
+            request_timeout: Duration::from_secs(30),
+            shutdown_grace_timeout: Duration::from_millis(500),
+            shutdown_force_timeout: Duration::from_secs(3),
+            event_channel_capacity: 256,
+            approval_handler: None,
+            notification_observer: None,
+            thread_established_observer: None,
+            approval_router: None,
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            experimental_api: false,
+        }
+    }
+}
+
+fn decode_rpc_result<R: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<R, DriverError> {
+    serde_json::from_str(raw.get()).map_err(|_| DriverError::InvalidPayload {
+        context: "反序列化 Codex App Server 响应结果失败",
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct ThreadIdOnlyProbe {
+    thread: ThreadIdInnerProbe,
+}
+
+#[derive(serde::Deserialize)]
+struct ThreadIdInnerProbe {
+    id: String,
+}
+
+/// 已完成 `initialize` + `initialized` 双阶段握手的原生 `codex app-server` 连接句柄。
+pub struct CodexAppServerConnection {
+    initialize_result: CodexInitializeResult,
+    io: CodexConnectionIo,
+}
+
+struct CodexConnectionIo {
+    request_timeout: Duration,
+    shutdown_grace_timeout: Duration,
+    shutdown_force_timeout: Duration,
+    router: Arc<RpcRouter>,
+    thread_established_observer: Option<CodexThreadEstablishedObserver>,
+    state: Mutex<Option<LiveResources>>,
+}
+
+struct LiveResources {
+    group: ManagedProcessGroup,
+    writer_thread: JoinHandle<()>,
+    stdout_thread: JoinHandle<()>,
+    stderr_thread: Option<JoinHandle<()>>,
+}
+
+impl LiveResources {
+    fn terminate_and_join(self, force: Duration) -> Result<(), DriverError> {
+        let mut group = self.group;
+        group
+            .terminate_and_wait(force)
+            .map_err(|err| DriverError::ShutdownFailed {
+                reason: err.to_string(),
+            })?;
+        let _ = self.writer_thread.join();
+        let _ = self.stdout_thread.join();
+        if let Some(thread) = self.stderr_thread {
+            let _ = thread.join();
+        }
+        Ok(())
+    }
+}
+
+/// 拉起受管 `codex app-server` 子进程组并完成 `initialize` + `initialized` 双阶段握手。
+///
+/// # Errors
+///
+/// 拉起失败、协议握手拒绝/超时或帧格式错误时自动强杀整棵受管进程组并返回 [`DriverError`]。
+pub async fn connect_codex_app_server(
+    registry: Arc<ManagedProcessRegistry>,
+    mut config: CodexAppServerLaunchConfig,
+) -> Result<
+    (
+        CodexAppServerConnection,
+        mpsc::Receiver<CodexServerNotification>,
+    ),
+    DriverError,
+> {
+    config.spec.stdin = ProcessStdio::Piped;
+    config.spec.stdout = ProcessStdio::Piped;
+    config.spec.stderr = ProcessStdio::Piped;
+
+    let mut spawned = spawn_managed_process_async(registry, config.spec).await?;
+    let Some(stdin_file) = spawned.stdin.take() else {
+        let mut group = spawned.group;
+        let _ = group.terminate_and_wait(config.shutdown_force_timeout);
+        return Err(DriverError::ProcessSpawnFailed {
+            reason: "未返回受管 Codex App Server 进程 stdin 写端".to_owned(),
+        });
+    };
+    let Some(stdout_file) = spawned.stdout.take() else {
+        drop(stdin_file);
+        let mut group = spawned.group;
+        let _ = group.terminate_and_wait(config.shutdown_force_timeout);
+        return Err(DriverError::ProcessSpawnFailed {
+            reason: "未返回受管 Codex App Server 进程 stdout 读端".to_owned(),
+        });
+    };
+    let stderr_file = spawned.stderr.take();
+
+    let runtime_handle = Handle::current();
+    let cancel = CancellationToken::new();
+    let router = Arc::new(RpcRouter::new(STDIN_QUEUE_CAPACITY, cancel));
+    let (notification_tx, notification_rx) = mpsc::channel(config.event_channel_capacity.max(16));
+
+    let stderr_thread = stderr_file
+        .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&router)))
+        .transpose()?;
+    let stdout_thread = spawn_stdout_reader_thread(
+        stdout_file,
+        StdoutDispatchContext {
+            runtime_handle,
+            router: Arc::clone(&router),
+            sync_state: ReaderSyncState::default(),
+            pending_permissions: Arc::clone(router.pending_permissions()),
+            notification_tx,
+            approval_handler: config.approval_handler,
+            notification_observer: config.notification_observer,
+            approval_router: config.approval_router,
+        },
+    )?;
+
+    let writer_thread = spawn_stdin_writer_thread(
+        stdin_file,
+        router.stdin_queue().clone(),
+        router.cancel_token().clone(),
+    )?;
+
+    let io = CodexConnectionIo {
+        request_timeout: config.request_timeout,
+        shutdown_grace_timeout: config.shutdown_grace_timeout,
+        shutdown_force_timeout: config.shutdown_force_timeout,
+        router,
+        thread_established_observer: config.thread_established_observer,
+        state: Mutex::new(Some(LiveResources {
+            group: spawned.group,
+            writer_thread,
+            stdout_thread,
+            stderr_thread,
+        })),
+    };
+
+    let init_params = CodexInitializeParams {
+        client_info: CodexClientInfo {
+            name: CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME.to_owned(),
+            title: Some("Auriga".to_owned()),
+            version: config.client_version,
+        },
+        capabilities: Some(CodexInitializeCapabilities {
+            experimental_api: config.experimental_api,
+            opt_out_notification_methods: None,
+        }),
+        extra: std::collections::BTreeMap::new(),
+    };
+
+    match io.perform_handshake(&init_params).await {
+        Ok(initialize_result) => Ok((
+            CodexAppServerConnection {
+                initialize_result,
+                io,
+            },
+            notification_rx,
+        )),
+        Err(err) => {
+            let _ = io.shutdown().await;
+            Err(err)
+        }
+    }
+}
+
+impl CodexAppServerConnection {
+    /// 返回初始化响应中保留的元信息与未知扩展字段。
+    #[must_use]
+    pub const fn initialize_result(&self) -> &CodexInitializeResult {
+        &self.initialize_result
+    }
+
+    /// 订阅当前在途合法反向权限审批数量变化（供看门狗挂起/有限超时同步）。
+    #[must_use]
+    pub fn subscribe_pending_approvals(&self) -> watch::Receiver<usize> {
+        self.io.router.subscribe_pending_permissions()
+    }
+
+    /// 返回当前锁存的传输或分帧错误。
+    #[must_use]
+    pub fn transport_error(&self) -> DriverError {
+        self.io.router.transport_error()
+    }
+
+    /// 发起 `thread/start` 并通过读线程钩子在响应瞬间原子绑定原生根 `threadId`。
+    ///
+    /// # Errors
+    ///
+    /// 超时、能力不支持或传输故障时返回 [`DriverError`]。
+    pub async fn thread_start(
+        &self,
+        params: &ThreadStartParams,
+    ) -> Result<ThreadStartResult, DriverError> {
+        self.io.call_thread_establish("thread/start", params).await
+    }
+
+    /// 发起 `thread/resume` 并通过读线程钩子在响应瞬间原子绑定原生根 `threadId`。
+    ///
+    /// # Errors
+    ///
+    /// 超时、能力不支持或传输故障时返回 [`DriverError`]。
+    pub async fn thread_resume(
+        &self,
+        params: &ThreadResumeParams,
+    ) -> Result<ThreadResumeResult, DriverError> {
+        self.io.call_thread_establish("thread/resume", params).await
+    }
+
+    /// 发起 `thread/list` 分页列举历史线程。
+    ///
+    /// # Errors
+    ///
+    /// 请求失败或超时时返回 [`DriverError`]。
+    pub async fn thread_list(
+        &self,
+        params: &ThreadListParams,
+    ) -> Result<ThreadListResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "thread/list",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
+    /// 发起 `thread/read`（通常设置 `include_turns: Some(true)` 执行无流式重放同步预览）。
+    ///
+    /// # Errors
+    ///
+    /// 请求失败或超时时返回 [`DriverError`]。
+    pub async fn thread_read(
+        &self,
+        params: &ThreadReadParams,
+    ) -> Result<ThreadReadResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "thread/read",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
+    /// 发起 `thread/delete`（对端返回 `-32601` 时映射为 [`DriverError::CapabilityUnsupported`]）。
+    ///
+    /// # Errors
+    ///
+    /// 对端不支持、请求失败或超时时返回 [`DriverError`]。
+    pub async fn thread_delete(&self, params: &ThreadDeleteParams) -> Result<(), DriverError> {
+        let _ = self
+            .io
+            .call_rpc(
+                "thread/delete",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 发起 `thread/archive`（当 `thread/delete` 返回 `-32601` 时降级调用）。
+    ///
+    /// # Errors
+    ///
+    /// 对端不支持、请求失败或超时时返回 [`DriverError`]。
+    pub async fn thread_archive(&self, params: &ThreadArchiveParams) -> Result<(), DriverError> {
+        let _ = self
+            .io
+            .call_rpc(
+                "thread/archive",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 发起 `turn/start` 提交新一轮输入（受短请求超时约束，立即返回 `inProgress` 回合句柄）。
+    ///
+    /// # Errors
+    ///
+    /// 帧超限、对端拒绝或提交确认超时时返回 [`DriverError`]。
+    pub async fn turn_start(
+        &self,
+        params: &TurnStartParams,
+    ) -> Result<TurnStartResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "turn/start",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
+    /// 异步发起 `turn/interrupt` 并等待对端确认响应。
+    ///
+    /// # Errors
+    ///
+    /// 请求失败或超时时返回 [`DriverError`]。
+    pub async fn turn_interrupt(&self, params: &TurnInterruptParams) -> Result<(), DriverError> {
+        let _ = self
+            .io
+            .call_rpc(
+                "turn/interrupt",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 非阻塞投递 `turn/interrupt` 帧到写队列并立即返回（不等待对端回执，供两阶段软取消使用）。
+    ///
+    /// # Errors
+    ///
+    /// 当发送队列已关闭、已取消或单帧超限时返回 [`DriverError`]。
+    pub fn turn_interrupt_nonblocking(
+        &self,
+        params: &TurnInterruptParams,
+    ) -> Result<(), DriverError> {
+        self.io
+            .send_fire_and_forget_request("turn/interrupt", params)
+    }
+
+    /// 优雅关闭标准输入并等待进程退出；超期则强杀整棵受管进程组并回收所有 I/O 线程。
+    ///
+    /// # Errors
+    ///
+    /// 强制终止进程树失败时返回 [`DriverError::ShutdownFailed`]。
+    pub async fn shutdown(&self) -> Result<(), DriverError> {
+        self.io.shutdown().await
+    }
+}
+
+impl CodexConnectionIo {
+    async fn perform_handshake(
+        &self,
+        params: &CodexInitializeParams,
+    ) -> Result<CodexInitializeResult, DriverError> {
+        let raw = self
+            .call_rpc(
+                "initialize",
+                params,
+                RpcTimeout::Bounded(self.request_timeout),
+                None,
+            )
+            .await?;
+        let init_result: CodexInitializeResult = decode_rpc_result(&raw)?;
+        self.send_empty_notification("initialized")?;
+        Ok(init_result)
+    }
+
+    async fn call_thread_establish<P, R>(
+        &self,
+        method: &'static str,
+        params: &P,
+    ) -> Result<R, DriverError>
+    where
+        P: Serialize + Sync,
+        R: serde::de::DeserializeOwned,
+    {
+        let observer = self.thread_established_observer.clone();
+        let sync_hook: OnResponseSync = Box::new(move |raw, state| {
+            state.after_session_established = true;
+            if let Some(cb) = observer
+                && let Ok(probe) = serde_json::from_str::<ThreadIdOnlyProbe>(raw.get())
+                && !probe.thread.id.trim().is_empty()
+            {
+                cb(&probe.thread.id);
+            }
+        });
+        let raw = self
+            .call_rpc(
+                method,
+                params,
+                RpcTimeout::Bounded(self.request_timeout),
+                Some(sync_hook),
+            )
+            .await?;
+        decode_rpc_result(&raw)
+    }
+
+    fn send_empty_notification(&self, method: &'static str) -> Result<(), DriverError> {
+        let msg = OutgoingCodexEmptyNotification { method };
+        let bytes = serde_json::to_vec(&msg).map_err(|_| DriverError::InvalidPayload {
+            context: "序列化 Codex 通知失败",
+        })?;
+        if bytes.len() > MAX_CODEX_LINE_BYTES {
+            return Err(DriverError::LineTooLarge {
+                limit: MAX_CODEX_LINE_BYTES,
+            });
+        }
+        self.router
+            .stdin_queue()
+            .push_line(bytes)
+            .map_err(|_| self.router.transport_error())
+    }
+
+    fn send_fire_and_forget_request<P: Serialize>(
+        &self,
+        method: &'static str,
+        params: &P,
+    ) -> Result<(), DriverError> {
+        if self.router.cancel_token().is_cancelled() {
+            return Err(self.router.transport_error());
+        }
+        let id = self.router.next_u64_id();
+        let msg = OutgoingCodexRequest { id, method, params };
+        let bytes = serde_json::to_vec(&msg).map_err(|_| DriverError::InvalidPayload {
+            context: "序列化 Codex 非阻塞请求失败",
+        })?;
+        if bytes.len() > MAX_CODEX_LINE_BYTES {
+            return Err(DriverError::LineTooLarge {
+                limit: MAX_CODEX_LINE_BYTES,
+            });
+        }
+        self.router
+            .stdin_queue()
+            .push_line(bytes)
+            .map_err(|_| self.router.transport_error())
+    }
+
+    async fn call_rpc<P: Serialize + Sync>(
+        &self,
+        method: &'static str,
+        params: &P,
+        timeout: RpcTimeout,
+        on_response_sync: Option<OnResponseSync>,
+    ) -> Result<Box<RawValue>, DriverError> {
+        let id = self.router.next_u64_id();
+        let msg = OutgoingCodexRequest { id, method, params };
+        let bytes = serde_json::to_vec(&msg).map_err(|_| DriverError::InvalidPayload {
+            context: "序列化 Codex 请求失败",
+        })?;
+        let pending = self.router.enqueue_rpc(
+            RpcCorrelationId::U64(id),
+            method,
+            bytes,
+            timeout,
+            on_response_sync,
+        )?;
+        pending.wait().await
+    }
+
+    async fn shutdown(&self) -> Result<(), DriverError> {
+        self.router.cancel_token().cancel();
+        self.router.stdin_queue().close();
+        self.router.fail_pending();
+
+        let resources = {
+            let Ok(mut guard) = self.state.lock() else {
+                return Ok(());
+            };
+            guard.take()
+        };
+        let Some(mut resources) = resources else {
+            return Ok(());
+        };
+
+        let grace = self.shutdown_grace_timeout;
+        let force = self.shutdown_force_timeout;
+        tokio::task::spawn_blocking(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < grace {
+                if let Ok(Some(_)) = resources.group.try_wait() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            resources.terminate_and_join(force)
+        })
+        .await
+        .map_err(|err| DriverError::ShutdownFailed {
+            reason: err.to_string(),
+        })?
+    }
+}
+
+impl Drop for CodexConnectionIo {
+    fn drop(&mut self) {
+        self.router.cancel_token().cancel();
+        self.router.stdin_queue().close();
+        self.router.fail_pending();
+        if let Ok(mut guard) = self.state.lock()
+            && let Some(resources) = guard.take()
+        {
+            let _ = resources.terminate_and_join(self.shutdown_force_timeout);
+        }
+    }
+}
+
+struct StdoutDispatchContext {
+    runtime_handle: Handle,
+    router: Arc<RpcRouter>,
+    sync_state: ReaderSyncState,
+    pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
+    notification_tx: mpsc::Sender<CodexServerNotification>,
+    approval_handler: Option<CodexApprovalCallback>,
+    notification_observer: Option<CodexNotificationObserver>,
+    approval_router: Option<CodexApprovalRouter>,
+}
+
+fn spawn_stdin_writer_thread(
+    mut stdin_file: File,
+    queue: StdinWriterQueue,
+    cancel: CancellationToken,
+) -> Result<JoinHandle<()>, DriverError> {
+    std::thread::Builder::new()
+        .name("auriga-codex-stdin".to_owned())
+        .spawn(move || {
+            while let Some(line) = queue.pop_blocking() {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                if stdin_file.write_all(&line).is_err() || stdin_file.flush().is_err() {
+                    break;
+                }
+            }
+            drop(stdin_file);
+        })
+        .map_err(|err| DriverError::ProcessSpawnFailed {
+            reason: format!("创建 Codex App Server stdin 写线程失败：{err}"),
+        })
+}
+
+fn spawn_stderr_reader_thread(
+    mut stderr_file: File,
+    router: Arc<RpcRouter>,
+) -> Result<JoinHandle<()>, DriverError> {
+    std::thread::Builder::new()
+        .name("auriga-codex-stderr".to_owned())
+        .spawn(move || {
+            let mut buf = [0_u8; 4096];
+            loop {
+                match stderr_file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => router.push_stderr_chunk(&buf[..n]),
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            router.mark_stderr_done();
+        })
+        .map_err(|err| DriverError::ProcessSpawnFailed {
+            reason: format!("创建 Codex App Server stderr 读线程失败：{err}"),
+        })
+}
+
+fn spawn_stdout_reader_thread(
+    mut stdout_file: File,
+    mut ctx: StdoutDispatchContext,
+) -> Result<JoinHandle<()>, DriverError> {
+    std::thread::Builder::new()
+        .name("auriga-codex-stdout".to_owned())
+        .spawn(move || {
+            let cancel = ctx.router.cancel_token().clone();
+            let outcome = read_jsonl_stream(
+                &mut stdout_file,
+                &cancel,
+                CodexAppServerCodec::ALLOW_BLANK_LINES,
+                |frame| {
+                    let msg = CodexAppServerCodec::parse_line(frame)?;
+                    dispatch_incoming_message(msg, &mut ctx);
+                    Ok(())
+                },
+            );
+            if let Err(err) = outcome {
+                ctx.router.set_fatal_error(err);
+            }
+            ctx.router.wait_stderr_drained();
+            ctx.router.stdin_queue().close();
+            ctx.router.fail_pending();
+        })
+        .map_err(|err| DriverError::ProcessSpawnFailed {
+            reason: format!("创建 Codex App Server stdout 读线程失败：{err}"),
+        })
+}
+
+fn dispatch_incoming_message(msg: IncomingCodexMessage, ctx: &mut StdoutDispatchContext) {
+    match msg {
+        IncomingCodexMessage::Response { id, result } => {
+            ctx.router.complete_response(
+                &id,
+                Ok(result),
+                Some(&mut ctx.sync_state),
+                |code, msg, op| sanitize_codex_rpc_error(code, &msg, op),
+            );
+        }
+        IncomingCodexMessage::ErrorResponse { id, error } => {
+            ctx.router.complete_response(
+                &id,
+                Err((error.code, error.message, "codex_rpc")),
+                Some(&mut ctx.sync_state),
+                |code, msg, op| sanitize_codex_rpc_error(code, &msg, op),
+            );
+        }
+        IncomingCodexMessage::Notification { method, params } => {
+            match CodexServerNotification::parse(&method, params.as_deref()) {
+                Ok(notif) => {
+                    if let CodexServerNotification::ServerRequestResolved { request_id, .. } =
+                        &notif
+                        && let Some(token) =
+                            ctx.pending_permissions.remove_by_peer_cancel(request_id)
+                    {
+                        token.cancel();
+                    }
+                    if let Some(observer) = &ctx.notification_observer {
+                        observer(&notif);
+                    }
+                    if ctx.notification_tx.blocking_send(notif).is_err() {
+                        // 接收端已关闭时不阻塞读线程继续服务或回收。
+                    }
+                }
+                Err(err) => {
+                    ctx.router.set_fatal_error(err);
+                    ctx.router.cancel_token().cancel();
+                }
+            }
+        }
+        IncomingCodexMessage::ServerRequest {
+            raw_id,
+            id,
+            method,
+            params,
+        } => {
+            handle_server_request(raw_id, id, &method, params.as_deref(), ctx);
+        }
+    }
+}
+
+fn parse_approval_params(
+    kind: CodexApprovalKind,
+    raw_params: &RawValue,
+) -> Option<(String, String, String, Option<String>)> {
+    match kind {
+        CodexApprovalKind::CommandExecution => {
+            serde_json::from_str::<CommandApprovalParamsWire>(raw_params.get())
+                .ok()
+                .map(|p| {
+                    (
+                        p.thread_id,
+                        p.turn_id,
+                        p.item_id,
+                        p.reason.map(|_| "命令执行权限审批".to_owned()),
+                    )
+                })
+        }
+        CodexApprovalKind::FileChange => {
+            serde_json::from_str::<FileChangeApprovalParamsWire>(raw_params.get())
+                .ok()
+                .map(|p| {
+                    (
+                        p.thread_id,
+                        p.turn_id,
+                        p.item_id,
+                        p.reason.map(|_| "文件修改权限审批".to_owned()),
+                    )
+                })
+        }
+    }
+}
+
+fn handle_server_request(
+    raw_id: Box<RawValue>,
+    id: RpcCorrelationId,
+    method: &str,
+    params: Option<&RawValue>,
+    ctx: &StdoutDispatchContext,
+) {
+    let kind = match method {
+        "item/commandExecution/requestApproval" => CodexApprovalKind::CommandExecution,
+        "item/fileChange/requestApproval" => CodexApprovalKind::FileChange,
+        _ => {
+            send_error_response(
+                ctx.router.stdin_queue(),
+                &raw_id,
+                JSONRPC_METHOD_NOT_FOUND,
+                "method not supported by Auriga client",
+            );
+            return;
+        }
+    };
+
+    let Some((thread_id, turn_id, item_id, safe_reason)) =
+        params.and_then(|raw| parse_approval_params(kind, raw))
+    else {
+        send_approval_response(
+            ctx.router.stdin_queue(),
+            &raw_id,
+            CodexApprovalDecision::Cancel,
+        );
+        return;
+    };
+
+    let meta = CodexApprovalMeta {
+        raw_id: raw_id.clone(),
+        correlation_id: id.clone(),
+        kind,
+        thread_id,
+        turn_id,
+        item_id,
+        reason: safe_reason,
+    };
+
+    let callback = if let Some(router_cb) = &ctx.approval_router {
+        router_cb(&meta)
+    } else {
+        ctx.approval_handler.clone()
+    };
+
+    let Some(callback) = callback else {
+        // 未绑定来源或无审批处理程序时立即直接回传 cancel，严禁登记进 PendingPermissionRegistry 污染看门狗。
+        send_approval_response(
+            ctx.router.stdin_queue(),
+            &raw_id,
+            CodexApprovalDecision::Cancel,
+        );
+        return;
+    };
+
+    let req_cancel = CancellationToken::new();
+    let Some(seq) = ctx.pending_permissions.try_insert(&id, &req_cancel) else {
+        // 相同 requestId 在途重复到达时拒绝并保持既有槽位完整。
+        send_approval_response(
+            ctx.router.stdin_queue(),
+            &raw_id,
+            CodexApprovalDecision::Cancel,
+        );
+        return;
+    };
+
+    let (committed_tx, response_committed) = oneshot::channel();
+    let req = CodexApprovalRequest {
+        meta,
+        cancellation: req_cancel.child_token(),
+        response_committed,
+    };
+
+    let pending_permissions = Arc::clone(&ctx.pending_permissions);
+    let stdin_queue = ctx.router.stdin_queue().clone();
+    let conn_cancel = ctx.router.cancel_token().clone();
+    ctx.runtime_handle.spawn(async move {
+        let mut guard = PendingPermissionGuard::new(
+            Arc::clone(&pending_permissions),
+            id.clone(),
+            seq,
+            req_cancel.clone(),
+        );
+        let decision = tokio::select! {
+            biased;
+            () = req_cancel.cancelled() => None,
+            () = conn_cancel.cancelled() => None,
+            outcome = callback(req) => Some(outcome),
+        };
+        let committed = pending_permissions.complete_if_active(&id, seq, &req_cancel, || {
+            !conn_cancel.is_cancelled()
+                && decision.is_some_and(|d| send_approval_response(&stdin_queue, &raw_id, d))
+        });
+        guard.disarm();
+        if !committed {
+            req_cancel.cancel();
+        }
+        let _ = committed_tx.send(committed);
+    });
+}
+
+fn send_approval_response(
+    stdin_queue: &StdinWriterQueue,
+    raw_id: &RawValue,
+    decision: CodexApprovalDecision,
+) -> bool {
+    let payload = OutgoingCodexResponse {
+        id: raw_id,
+        result: ApprovalDecisionResponseBody {
+            decision: decision.as_wire_str(),
+        },
+    };
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    if bytes.len() > MAX_CODEX_LINE_BYTES {
+        return false;
+    }
+    stdin_queue.push_line(bytes).is_ok()
+}
+
+fn send_error_response(
+    stdin_queue: &StdinWriterQueue,
+    raw_id: &RawValue,
+    code: i64,
+    message: &str,
+) {
+    let payload = OutgoingCodexErrorResponse {
+        id: raw_id,
+        error: OutgoingCodexErrorBody { code, message },
+    };
+    if let Ok(bytes) = serde_json::to_vec(&payload)
+        && bytes.len() <= MAX_CODEX_LINE_BYTES
+    {
+        let _ = stdin_queue.push_line(bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::codex_app_server::protocol::{
+        CodexThread, CodexThreadItem, CodexTurnStatus, CollabAgentStatus, CollabAgentTool,
+        parse_incoming_codex_message,
+    };
+    use crate::error::DriverErrorHint;
+    use crate::transport::framing::JsonlFrameReader;
+
+    #[test]
+    fn headerless_codec_allows_blank_and_omitted_jsonrpc_and_rejects_bad_version() {
+        const {
+            assert!(CodexAppServerCodec::ALLOW_BLANK_LINES);
+        }
+        let msg = CodexAppServerCodec::parse_line(b"{\"id\":1,\"result\":{\"ok\":true}}")
+            .expect("headerless response");
+        assert!(matches!(
+            msg,
+            IncomingCodexMessage::Response {
+                id: RpcCorrelationId::U64(1),
+                ..
+            }
+        ));
+
+        let with_v2 =
+            CodexAppServerCodec::parse_line(b"{\"jsonrpc\":\"2.0\",\"method\":\"turn/started\"}")
+                .expect("explicit 2.0");
+        assert!(matches!(with_v2, IncomingCodexMessage::Notification { .. }));
+
+        let bad_ver =
+            CodexAppServerCodec::parse_line(b"{\"jsonrpc\":\"1.0\",\"id\":1,\"result\":{}}")
+                .expect_err("must reject 1.0");
+        assert!(matches!(bad_ver, DriverError::InvalidPayload { .. }));
+
+        let req_json = serde_json::to_string(&OutgoingCodexRequest {
+            id: 7,
+            method: "thread/start",
+            params: &ThreadStartParams::default(),
+        })
+        .expect("serialize request");
+        assert!(!req_json.contains("\"jsonrpc\""));
+
+        let init_notif = serde_json::to_string(&OutgoingCodexEmptyNotification {
+            method: "initialized",
+        })
+        .expect("serialize initialized");
+        assert_eq!(init_notif, "{\"method\":\"initialized\"}");
+    }
+
+    #[test]
+    fn strict_lf_and_4mib_limit_preserve_unicode_separators() {
+        let mut reader = JsonlFrameReader::with_limit(256, CodexAppServerCodec::ALLOW_BLANK_LINES);
+        let mut frames = Vec::new();
+        let line = "\n   \r\n{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"t1\",\"turnId\":\"u1\",\"itemId\":\"i1\",\"delta\":\"a\u{2028}b\u{2029}c\"}}\n";
+        reader
+            .feed_chunk(line.as_bytes(), |f| {
+                frames.push(f.to_vec());
+                Ok(())
+            })
+            .expect("feed valid chunk");
+        assert_eq!(frames.len(), 1);
+        let parsed = parse_incoming_codex_message(&frames[0]).expect("parse valid frame");
+        assert!(matches!(parsed, IncomingCodexMessage::Notification { .. }));
+
+        let mut capped = JsonlFrameReader::with_limit(32, CodexAppServerCodec::ALLOW_BLANK_LINES);
+        let err = capped
+            .feed_chunk(&[b'x'; 40], |_| Ok(()))
+            .expect_err("must reject before buffering >32 bytes");
+        assert_eq!(err, DriverError::LineTooLarge { limit: 32 });
+    }
+
+    #[test]
+    fn defensive_serde_preserves_unknown_fields_big_ints_and_future_variants() {
+        let raw_thread = r#"{
+            "id": "thr_1",
+            "cwd": "/repo",
+            "updatedAt": 1764900000,
+            "bigSeq": 900719925474099312345,
+            "x_codex_meta": {"nested": true, "big": 900719925474099312345},
+            "turns": [{
+                "id": "turn_1",
+                "status": "brandNewStatus",
+                "items": [
+                    {
+                        "type": "experimentalFutureItem",
+                        "id": "item_future_1",
+                        "payload": {"deep": [1, 2, 3]}
+                    },
+                    {
+                        "type": "collabAgentToolCall",
+                        "id": "item_collab",
+                        "tool": "futureCollabAction",
+                        "status": "inProgress",
+                        "senderThreadId": "thr_1",
+                        "receiverThreadIds": ["thr_child_1"],
+                        "agentsStates": {
+                            "thr_child_1": {"status": "futureAgentState", "message": "ok"}
+                        }
+                    }
+                ]
+            }]
+        }"#;
+        let thread: CodexThread = serde_json::from_str(raw_thread).expect("defensive parse thread");
+        assert_eq!(thread.id, "thr_1");
+        assert_eq!(
+            thread.extra.get("bigSeq").map(|v| v.get()),
+            Some("900719925474099312345")
+        );
+        assert!(
+            thread
+                .extra
+                .get("x_codex_meta")
+                .is_some_and(|v| v.get().contains("900719925474099312345"))
+        );
+
+        let re_encoded = serde_json::to_string(&thread).expect("re-serialize thread");
+        assert!(re_encoded.contains("900719925474099312345"));
+
+        let turns = thread.turns.as_ref().expect("turns");
+        assert_eq!(turns[0].status, CodexTurnStatus::Unknown);
+        let items = turns[0].items.as_ref().expect("items");
+        assert_eq!(
+            items[0],
+            CodexThreadItem::Unknown {
+                id: Some("item_future_1".to_owned()),
+                item_type: "experimentalFutureItem".to_owned()
+            }
+        );
+        match &items[1] {
+            CodexThreadItem::CollabAgentToolCall {
+                tool,
+                agents_states,
+                ..
+            } => {
+                assert_eq!(*tool, CollabAgentTool::Unknown);
+                assert_eq!(
+                    agents_states["thr_child_1"].status,
+                    CollabAgentStatus::Unknown
+                );
+            }
+            other => panic!("unexpected item: {other:?}"),
+        }
+
+        let unknown_notif = CodexServerNotification::parse(
+            "experimental/telemetry",
+            Some(
+                RawValue::from_string("{\"threadId\":\"thr_1\",\"x\":1}".to_owned())
+                    .expect("raw")
+                    .as_ref(),
+            ),
+        )
+        .expect("unknown notification tolerated");
+        assert_eq!(unknown_notif.thread_id(), Some("thr_1"));
+    }
+
+    #[test]
+    fn rpc_errors_map_32601_preserve_risk_hint_and_redact_secrets() {
+        let cap = sanitize_codex_rpc_error(-32601, "not found", "thread/delete");
+        assert_eq!(
+            cap,
+            DriverError::CapabilityUnsupported {
+                capability: "thread/delete".to_owned()
+            }
+        );
+
+        let auth = sanitize_codex_rpc_error(
+            401,
+            "unauthorized token sk-secret-12345 at /Users/alice/.codex/auth.json\nsecret prompt",
+            "turn/start",
+        );
+        assert_eq!(auth.risk_hint(), DriverErrorHint::AuthInvalid);
+        let rendered = format!("{auth} {auth:?}");
+        assert!(!rendered.contains("sk-secret-12345"));
+        assert!(!rendered.contains("/Users/alice"));
+        assert!(!rendered.contains("secret prompt"));
+
+        let rate = sanitize_codex_rpc_error(429, "rate limit exceeded", "turn/start");
+        assert_eq!(rate.risk_hint(), DriverErrorHint::RateLimited);
+    }
+}

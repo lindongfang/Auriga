@@ -688,7 +688,7 @@ mod tests {
             count: Arc::clone(&count),
         });
         let (watcher, pulse) = NetworkChangeWatcher::start_with_backend_for_test(
-            Duration::from_millis(80),
+            Duration::from_millis(300),
             sink,
             None,
         )
@@ -696,9 +696,23 @@ mod tests {
 
         for _ in 0..8 {
             pulse.trigger();
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(5));
         }
-        thread::sleep(Duration::from_millis(160));
+
+        let wait_for_count = |expected: usize| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if count.load(Ordering::Acquire) >= expected {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            false
+        };
+
+        assert!(wait_for_count(1), "防抖窗口到期后应收到第 1 次合并回调");
+        // 再静默观察一段时间，确认该批脉冲没有被拆成多次触发。
+        thread::sleep(Duration::from_millis(80));
         assert_eq!(
             count.load(Ordering::Acquire),
             1,
@@ -707,7 +721,7 @@ mod tests {
 
         // 第二批脉冲应再次独立触发。
         pulse.trigger();
-        thread::sleep(Duration::from_millis(150));
+        assert!(wait_for_count(2), "第二批脉冲应在防抖后触发第 2 次回调");
         assert_eq!(count.load(Ordering::Acquire), 2);
 
         watcher.shutdown();
