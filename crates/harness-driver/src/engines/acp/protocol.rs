@@ -13,10 +13,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::AcpDriverError;
+use crate::error::DriverError;
+use crate::transport::framing::MAX_FRAME_BYTES;
+use crate::transport::router::{RpcCorrelationId, WireDialect, WireEnvelopeCodec};
 
 /// ACP 单行 JSON-RPC 载荷最大允许字节数（`4 MiB`，超越即截断报错防 OOM）。
-pub const MAX_ACP_LINE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ACP_LINE_BYTES: usize = MAX_FRAME_BYTES;
 
 /// 平台已纳入兼容范围的标准 ACP 协议主版本。
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -279,6 +281,16 @@ pub enum JsonRpcId {
     NegativeNumber(i64),
     /// 字符串请求标识。
     String(String),
+}
+
+impl From<&JsonRpcId> for RpcCorrelationId {
+    fn from(id: &JsonRpcId) -> Self {
+        match id {
+            JsonRpcId::Number(v) => Self::U64(*v),
+            JsonRpcId::NegativeNumber(v) => Self::I64(*v),
+            JsonRpcId::String(s) => Self::Str(Box::from(s.as_str())),
+        }
+    }
 }
 
 /// 客户端信息元数据。
@@ -936,10 +948,12 @@ pub(crate) const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 
 /// 入站 JSON-RPC 2.0 错误对象。
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct IncomingRpcError {
+pub struct IncomingRpcError {
+    /// JSON-RPC 错误码。
     pub code: i64,
+    /// 对端返回的原始错误描述。
     #[serde(rename = "message")]
-    _message: String,
+    pub message: String,
 }
 
 /// 入站 JSON-RPC 2.0 原始帧中间结构体（仅识别顶层信封键）。
@@ -967,26 +981,49 @@ fn present_raw<'de, D: Deserializer<'de>>(
 
 /// 分类后的入站 JSON-RPC 2.0 消息。
 #[derive(Debug)]
-pub(crate) enum IncomingRpcMessage {
+pub enum IncomingRpcMessage {
+    /// JSON-RPC 响应。
     Response {
+        /// 关联请求 ID。
         id: JsonRpcId,
+        /// 原始成功载荷或错误对象。
         outcome: Result<Box<RawValue>, IncomingRpcError>,
     },
+    /// 对端发起的反向请求。
     Request {
+        /// 对端请求 ID。
         id: JsonRpcId,
+        /// 方法名称。
         method: String,
+        /// 可选参数体。
         params: Option<Box<RawValue>>,
     },
+    /// 单向通知。
     Notification {
+        /// 方法名称。
         method: String,
+        /// 可选参数体。
         params: Option<Box<RawValue>>,
     },
+    /// 无法关联请求 ID 的错误响应。
     UncorrelatedError,
 }
 
+/// 标准 ACP JSON-RPC 2.0 传输信封编解码器（严格拒收空行）。
+pub struct StandardAcpCodec;
+
+impl WireEnvelopeCodec for StandardAcpCodec {
+    const ALLOW_BLANK_LINES: bool = WireDialect::StandardJsonRpc2.allow_blank_lines();
+    type IncomingMessage = IncomingRpcMessage;
+
+    fn parse_line(line: &[u8]) -> Result<Self::IncomingMessage, DriverError> {
+        parse_incoming_rpc_line(line)
+    }
+}
+
 /// 解析单行 UTF-8 JSON-RPC 2.0 报文。
-pub(crate) fn parse_incoming_rpc_line(line: &[u8]) -> Result<IncomingRpcMessage, AcpDriverError> {
-    let invalid = || AcpDriverError::InvalidPayload {
+pub(crate) fn parse_incoming_rpc_line(line: &[u8]) -> Result<IncomingRpcMessage, DriverError> {
+    let invalid = || DriverError::InvalidPayload {
         context: "无法解析 JSON-RPC 2.0 行报文",
     };
     if line.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
@@ -994,7 +1031,7 @@ pub(crate) fn parse_incoming_rpc_line(line: &[u8]) -> Result<IncomingRpcMessage,
     }
     let raw: RawIncomingRpcFrame = serde_json::from_slice(line).map_err(|_| invalid())?;
     if raw.jsonrpc.as_deref() != Some("2.0") {
-        return Err(AcpDriverError::InvalidPayload {
+        return Err(DriverError::InvalidPayload {
             context: "缺少或非法的 jsonrpc \"2.0\" 版本声明",
         });
     }

@@ -49,8 +49,10 @@ flowchart BT
 - **边界红线**：零工作区依赖，不感知 ACP 协议或控制面业务模型；集中收口全仓 `unsafe` 代码块（启用 `unsafe_op_in_unsafe_fn = "deny"`），所有句柄、锁与敏感内存均须具备 RAII 释放或清零守卫（见 [三平台原语与宿主生命周期](platform.md)）。
 
 ### 2.3 `auriga-harness-driver`（[crates/harness-driver](../../crates/harness-driver/Cargo.toml)）
-- **核心职责**：纯粹的下行标准 ACP（v1/v2）客户端运行时。调用 `auriga-platform` 无 Shell 直接拉起受管 Harness 进程组（清除本机管理通道线索，注入生效环境快照），管理进程级连接 Actor、ACP 最高共同版本协商、JSON-RPC 请求/通知多路路由、会话创建/恢复/提示/取消以及权限审批请求回调。
-- **边界红线**：仅依赖 `auriga-platform`，不耦合上行客户端 `auriga-contract`；完整保留 ACP 规范定义的结构化内容、未知扩展字段与原始大数词法，未知或不支持能力明确报错，绝不静默丢弃或降级拼接为纯文本。
+- **核心职责**：按 L1 + L2 分层组织的多协议下行驱动运行时（见 [ADR-0023](decisions.md)）：
+  1. **L1 传输底座（`src/transport/{spawner,framing,router}`）**：调用 `auriga-platform` 常驻监督线程无 Shell 拉起受管子进程组（清除本机通道线索，注入生效环境快照），提供严格 `\n` 切分且 `4 MiB` 分配前硬上限的 JSONL 分帧器、`WireEnvelopeCodec`（含 `ALLOW_BLANK_LINES` 方言策略开关）、泛化 `RpcCorrelationId::{U64, Str}` 与 `RpcTimeout`、同锁在途反向审批计数 `watch` 以及读线程同步原子钩子 `OnResponseSync`；
+  2. **L2 协议方言引擎（`src/engines/acp/` 等）**：横向平铺各协议方言客户端引擎（当前内置标准 ACP v1/v2），实现版本协商、会话生命周期及协议中立 `DriverError`（附风控/鉴权提示 `DriverErrorHint` 与 `AcpDriverError` 兼容别名）。
+- **边界红线**：仅依赖 `auriga-platform`，不耦合上行客户端 `auriga-contract`；完整保留协议定义的结构化内容、未知扩展字段与原始大数词法，未知或不支持能力明确报错，绝不静默丢弃或降级拼接为纯文本。
 
 ### 2.4 `auriga-transcript`（[crates/transcript](../../crates/transcript/Cargo.toml)）
 - **核心职责**：管理宿主本地应用数据目录下的结构化历史展示快照库（`transcript.db`）与 `blobs/` 大载荷存储。通过独立专用系统写线程接收流式增量并执行内存时间窗批量合并落盘（Write Coalescing），同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与会话级 `active_dirty_sessions` 活跃脏表（精准隔离异常断电缺口）；提供零进程开销的历史首屏读取、轮次分页查询、手动删除硬清理（配合 `incremental_vacuum`）与受租约管理的 `Blob` 读写。
@@ -73,7 +75,7 @@ flowchart BT
 
 ### 2.7 `auriga-host`（[crates/host](../../crates/host/Cargo.toml)）
 - **核心职责**：唯一汇聚全部后端 Crate 的顶层宿主二进制与适配装配包，承担四项职责：
-  1. **依赖注入与生命周期根监督**：初始化 `tokio` 结构化任务树、`tracing` 脱敏轮转日志与 `host.lock` 选主锁，实现并组装 `ControlStore`（驱动 `control.db` 专用写线程与版本迁移）、`SnapshotRecoverySource`（桥接 `auriga-transcript`）、`HarnessPort`（桥接 `auriga-harness-driver`）与 `RemoteBackend`（桥接 `auriga-control-plane` 与 `auriga-remote-gateway`），按确定性五步顺序停机；
+  1. **依赖注入与生命周期根监督**：初始化 `tokio` 结构化任务树、`tracing` 脱敏轮转日志与 `host.lock` 选主锁，实现并组装 `ControlStore`（驱动 `control.db` 专用写线程与版本迁移）、`SnapshotRecoverySource`（桥接 `auriga-transcript`）、`HarnessPort`（经 `src/harness_adapter/` L3 多驱动三段式门面、`HarnessDriverBackend` SPI、`DriverTrack` 静态定轨与跨轨隔离、`TurnIdleWatchdog`、`BlobAttachmentBridge` 及可选泛型 `ShortTtlReadPool<C>` 桥接 `auriga-harness-driver` 与 `auriga-transcript` 附件强校验，见 [ADR-0023](decisions.md)）与 `RemoteBackend`（桥接 `auriga-control-plane` 与 `auriga-remote-gateway`），按确定性五步顺序停机（Step 3 同步排空会话与多驱动后端）；
   2. **`auri` 管理与应急 CLI**：提供无头守护进程启停状态（`daemon`）、配对指纹审批与撤销（`device`）、远程网关热开关（`remote`）、一致性备份恢复（`backup`）与环境诊断（`doctor`），物理不含会话读写与权限审批入口；
   3. **Tauri v2 桌面壳适配**：管理桌面窗口、本机守护进程拉起与 `AttachedOwnerPipe` 附着接入（及备选进程内通道），提供强制校验主窗口 `Origin` 与安全响应头的 `auriga-blob` 自定义协议流处理器；
   4. **桌面多节点远程客户端传输**：在 Rust 侧代表桌面工作台向其他远程 Auriga 节点发起 WSS（TLS SPKI 固定 + 设备签名 + 断线重连）与 `/blobs` 代理连接，按 `nodeId` 多路复用转交前端界面，实现远程会话零本地落库。

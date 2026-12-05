@@ -305,3 +305,16 @@
 - **影响**：
   - `auriga-contract` 线上契约与 `auriga-remote-gateway` 零改动；默认无头 `auri` 仍保持零 GUI 与零客户端传输依赖；
   - 全链路新增命令均绑定 `"main"` 窗口最小权限白名单并纳入 Playwright `chromium` + `webkit` 双内核自动化门禁，完成 Milestone 4 全部三纵向切片闭环。
+
+## ADR-0023 非对称混合双轨控制面与多方言驱动底座
+
+- **状态**：已接受（2026-12-05，随 `harness-transport-and-multi-driver-spi` 实施）
+- **背景**：在既有的单向 7-Crate 架构下，`crates/harness-driver` 与 `crates/host/src/harness_adapter.rs` 仍与单一标准 ACP 深度耦合，无法隔离新协议状态机演化风险（如后续直连 `codex app-server`、`pi --mode rpc`、`claude stream-json` 及 `agy acp` 并发/风控守卫），也尚未完整收口看门狗审批有限超时、非阻塞软取消兜底、ANSI 免疫委托预筛以及基于 `session_blob_refs` 的附件归属强校验。按治理规范须在不新增第 8 个 Crate 且零修改 `auriga-contract` 线上契约的前提下确立多协议 L1/L2/L3 边界。
+- **决策**：
+  1. **保持 7-Crate 单向依赖铁律，纵向切分四层职责**：不新增任何 Crate。L1 进程与 JSONL 传输底座（`crates/harness-driver/src/transport/{spawner,framing,router}`）与 L2 横向平铺协议方言引擎（`crates/harness-driver/src/engines/acp/` 等）仅依赖 `auriga-platform` 且零依赖 `auriga-contract`；错误模型去 ACP 命名化为 `DriverError`（附风控/鉴权提示 `DriverErrorHint`，保留 `AcpDriverError` 兼容别名）。
+  2. **L1 严格分帧、方言开关与读线程原子钩子**：`transport/framing.rs` 严格仅按 `b'\n'` 切分（仅剥离紧邻单个 `b'\r'`，禁切 `U+2028`/`U+2029`）并在缓冲追加前执行 `4 MiB` 硬上限；`WireEnvelopeCodec::ALLOW_BLANK_LINES` 按方言显式开关（标准 JSON-RPC 2.0 设为 `false` 拒收空行）；`transport/router.rs` 泛化 `RpcCorrelationId::{U64, Str}`、`RpcTimeout::{Bounded, Unbounded}`、同锁在途审批计数 `watch` 与读线程同步钩子 `OnResponseSync`，保证 `ACP-INT-03` 与 `ACP-011` 原子语义。
+  3. **L3 宿主多驱动三段式门面、静态定轨与跨轨隔离**：将 `crates/host/src/harness_adapter.rs` 拆分为 `harness_adapter/{mod.rs, spi.rs, read_pool.rs, watchdog.rs, blob_bridge.rs, drivers/acp_backend.rs}`；门面按「统一守卫槽位（风控熔断/并发信号量/`Singleflight` 预留）→ `DriverTrack` 静态选路 → `HarnessDriverBackend`」流水线组织并在 `HeadlessHost::shutdown()` Step 3 排空资源；`DriverTrack::Auto` 仅在建连前静态定轨，严禁运行期报错静默跨轨回退并显式拦截跨轨原生会话标识；`ShortTtlReadPool<C>` 作为可选泛型池按需内部组合。
+  4. **标准 ACP 与原生方言双轨分流准则及安全闭环**：官方二进制第一方内置且能力完整者优先复用 `StandardAcp` 轨（如 `agy`、`gemini`、`opencode`、`goose`、`cursor`），依赖第三方桥接转译或原生控制面独占高阶能力者平铺接入 `Native` 轨（如 `codex app-server`、`pi --mode rpc`、`claude stream-json`）；同步落地 `TurnIdleWatchdog` 三元组超时（`harness_approval_timeout: Option<Duration>`）、两阶段非阻塞软取消后台强杀兜底、ANSI `\u001b` 免疫字节预筛 + last-wins `Visitor` 以及通过内部 `HarnessLaunchSpec.root_session_id` 与 `TranscriptStore` 强校验 `session_blob_refs` 归属。
+- **影响**：
+  - `auriga-contract`、`auriga-platform`、`auriga-remote-gateway` 与前端工作台零改动，7-Crate 单向依赖图保持不变；
+  - 为后续 #269 Batch 2、#271 与 #273 提供解耦、可增量平铺的多驱动底座。
