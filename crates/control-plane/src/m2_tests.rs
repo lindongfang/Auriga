@@ -2369,6 +2369,7 @@ impl SnapshotReadSource for StubSnapshotReadSource {
                 turn_usage: None,
                 compacted_at_ms: None,
                 payload_raw_bytes: None,
+                prompt_status: None,
             }],
             next_cursor_turn: None,
             persisted_watermark_seq: 42,

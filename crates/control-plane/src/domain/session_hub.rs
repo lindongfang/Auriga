@@ -14,7 +14,7 @@ use auriga_contract::{
     SessionCreatedResult, SessionForkedResult, SessionPrewarmResult, SessionPromptAcceptedResult,
     SessionRevertedResult, SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice,
     StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind, UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -818,6 +818,7 @@ struct PendingApproval {
     turn_index: u32,
 }
 
+#[derive(Clone)]
 struct QueuedPrompt {
     run_id: String,
     text: String,
@@ -831,6 +832,20 @@ enum ActorWarmupPhase {
     Cold,
     PrewarmOnly,
     PromptActive,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DispatchPromptError {
+    BeforeUserPrompt(ContractErrorCategory),
+    AfterUserPrompt(ContractErrorCategory),
+}
+
+impl DispatchPromptError {
+    const fn into_category(self) -> ContractErrorCategory {
+        match self {
+            Self::BeforeUserPrompt(cat) | Self::AfterUserPrompt(cat) => cat,
+        }
+    }
 }
 
 struct ActorContext {
@@ -858,6 +873,7 @@ struct ActorContext {
     stop_approval_audit: CancellationToken,
     next_run_seq: u64,
     turn_index: u32,
+    reserved_turns_after_active: u32,
     prompt_seq: u64,
     is_dirty: bool,
     last_activity: tokio::time::Instant,
@@ -1116,6 +1132,81 @@ impl ActorContext {
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
+    async fn claim_prompt_attachments(
+        &self,
+        blob_ids: &[String],
+        owner_client_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        if blob_ids.is_empty() {
+            return Ok(());
+        }
+        let blob_lease = Arc::clone(&self.blob_lease);
+        let ids = blob_ids.to_vec();
+        let sid = self.session_id.clone();
+        let owner = owner_client_id.to_owned();
+        let now_ms = current_unix_ms();
+        let bridge = tokio::task::spawn_blocking(move || {
+            blob_lease.claim_for_session(&ids, &sid, &owner, now_ms)
+        });
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        Ok(())
+    }
+
+    const fn advance_turn_past_active(&mut self) {
+        self.turn_index = self
+            .turn_index
+            .saturating_add(1)
+            .saturating_add(self.reserved_turns_after_active);
+        self.reserved_turns_after_active = 0;
+    }
+
+    fn drain_queued_prompts_as_cancelled(&mut self) {
+        if self.queued_prompts.is_empty() {
+            return;
+        }
+        if !self.is_dirty {
+            self.snapshot_sink.mark_session_active(&self.session_id);
+            self.is_dirty = true;
+        }
+        while let Some(queued) = self.queued_prompts.pop_front() {
+            let turn_index = if self.active_run_id.is_some() {
+                let reserved = self
+                    .turn_index
+                    .saturating_add(1)
+                    .saturating_add(self.reserved_turns_after_active);
+                self.reserved_turns_after_active =
+                    self.reserved_turns_after_active.saturating_add(1);
+                reserved
+            } else {
+                let current = self.turn_index;
+                self.turn_index = self.turn_index.saturating_add(1);
+                current
+            };
+            self.prompt_seq = self.prompt_seq.wrapping_add(1);
+            let user_item_key = format!("user_{}", self.prompt_seq);
+            self.emit_delta(
+                Some(&user_item_key),
+                TimelineDelta {
+                    item_key: user_item_key.clone(),
+                    kind: TimelineItemKind::UserPrompt,
+                    turn_index,
+                    is_complete: true,
+                    text_delta: Some(queued.text),
+                    subagent_session_id: None,
+                    delegation: None,
+                    approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
+                    prompt_status: Some(UserPromptStatus::CancelledQueued),
+                },
+                DeltaMergeMode::Replace,
+            );
+        }
+    }
+
     async fn handle_prompt(
         &mut self,
         text: String,
@@ -1153,6 +1244,9 @@ impl ActorContext {
             if self.queued_prompts.len() >= self.max_queued_inputs {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
+            // 先校验队列空位再原子认领，避免队满拒绝产生持久孤儿附件。
+            self.claim_prompt_attachments(&attachment_blob_ids, &submitted_by)
+                .await?;
             self.warmup_phase = ActorWarmupPhase::PromptActive;
             self.touch_activity();
             self.next_run_seq = self.next_run_seq.wrapping_add(1);
@@ -1171,12 +1265,19 @@ impl ActorContext {
             });
         }
 
-        self.warmup_phase = ActorWarmupPhase::PromptActive;
         self.touch_activity();
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
-        self.dispatch_prompt_now(&run_id, text, attachment_blob_ids, norm_effort)
-            .await?;
+        self.dispatch_prompt_now(
+            &run_id,
+            text,
+            attachment_blob_ids,
+            norm_effort,
+            Some(&submitted_by),
+        )
+        .await
+        .map_err(DispatchPromptError::into_category)?;
+        self.warmup_phase = ActorWarmupPhase::PromptActive;
 
         Ok(SessionPromptAcceptedResult {
             session_id: self.session_id.clone(),
@@ -1190,12 +1291,21 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
         effort: Option<String>,
-    ) -> Result<(), ContractErrorCategory> {
+        claim_owner: Option<&str>,
+    ) -> Result<(), DispatchPromptError> {
         if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
-            return Err(err);
+            return Err(DispatchPromptError::BeforeUserPrompt(err));
         }
-        // 先确保驱动与原生会话就绪，防止握手失败回滚时向 transcript.db 写入孤儿脏标。
-        let handle = self.ensure_harness_ready().await?;
+        // 先确保驱动与原生会话就绪，再认领附件，防止唤醒失败产生孤儿脏标或孤儿持久 Blob。
+        let handle = self
+            .ensure_harness_ready()
+            .await
+            .map_err(DispatchPromptError::BeforeUserPrompt)?;
+        if let Some(owner) = claim_owner {
+            self.claim_prompt_attachments(&attachment_blob_ids, owner)
+                .await
+                .map_err(DispatchPromptError::BeforeUserPrompt)?;
+        }
         if !self.is_dirty {
             self.snapshot_sink.mark_session_active(&self.session_id);
             self.is_dirty = true;
@@ -1218,6 +1328,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1230,7 +1341,7 @@ impl ActorContext {
         {
             self.active_run_id = None;
             self.sync_live_state_and_bump_watch();
-            return Err(err);
+            return Err(DispatchPromptError::AfterUserPrompt(err));
         }
         self.attention.clear_session_failed(&self.session_id);
         Ok(())
@@ -1279,6 +1390,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1357,6 +1469,7 @@ impl ActorContext {
 
         self.is_dirty = false;
         self.turn_index = before_turn_index;
+        self.reserved_turns_after_active = 0;
         self.current_turn_native_id = None;
         self.turn_anchors = report.preserved_anchors.into_iter().collect();
         self.sequencer
@@ -1444,6 +1557,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1463,15 +1577,13 @@ impl ActorContext {
         source_channel: ApprovalSourceChannel,
         source_actor: String,
     ) -> Result<ApprovalDecidedResult, ContractErrorCategory> {
-        if approval_id.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let Some(pending_ref) = self.pending_approvals.get(&approval_id) else {
+        let Some(pending_ref) = (!approval_id.trim().is_empty())
+            .then(|| self.pending_approvals.get(&approval_id))
+            .flatten()
+            .filter(|pending| !pending.responder.is_closed())
+        else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
-        if pending_ref.responder.is_closed() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
 
         let (selected_option_id, harness_decision, card_status) = match decision {
             PermissionDecisionInput::Selected { option_id } => {
@@ -1557,6 +1669,7 @@ impl ActorContext {
                 approval_card: Some(card),
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1598,6 +1711,7 @@ impl ActorContext {
                 approval_card: Some(card),
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1702,8 +1816,8 @@ impl ActorContext {
 
     async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
         self.touch_activity();
-        self.queued_prompts.clear();
         self.fail_close_pending_approvals();
+        self.drain_queued_prompts_as_cancelled();
         self.sync_live_state_and_bump_watch();
         let Some(handle) = &self.harness else {
             return Ok(());
@@ -1769,6 +1883,7 @@ impl ActorContext {
                         approval_card: None,
                         file_diff: None,
                         turn_usage: Some(usage),
+                        prompt_status: None,
                     },
                     DeltaMergeMode::Replace,
                 );
@@ -1811,15 +1926,15 @@ impl ActorContext {
                 self.handle_harness_turn_finished(&stop_reason).await;
             }
             HarnessStreamEvent::Failed { category, message } => {
-                self.queued_prompts.clear();
                 self.current_turn_native_id = None;
                 self.fail_close_pending_approvals_for_failure();
                 self.attention.transition_session_failed(&self.session_id);
                 self.emit_failed_delta(category, message);
+                self.advance_turn_past_active();
+                self.drain_queued_prompts_as_cancelled();
                 self.harness = None;
                 self.harness_events = None;
                 self.sync_live_state_and_bump_watch();
-                self.turn_index = self.turn_index.saturating_add(1);
             }
         }
         self.touch_activity();
@@ -1895,6 +2010,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: Some(payload),
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1922,23 +2038,38 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Append,
         );
         self.active_run_id = None;
-        self.turn_index = self.turn_index.saturating_add(1);
+        self.advance_turn_past_active();
         if let Some(next) = self.queued_prompts.pop_front() {
-            if let Err(cat) = self
+            // 排队提示词在入队时已完成原子认领，出队派发传入 claim_owner = None 跳过二次认领。
+            let fallback = next.clone();
+            if let Err(err) = self
                 .dispatch_prompt_now(
                     &next.run_id,
                     next.text,
                     next.attachment_blob_ids,
                     next.effort,
+                    None,
                 )
                 .await
             {
-                self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
-                self.queued_prompts.clear();
+                match err {
+                    DispatchPromptError::BeforeUserPrompt(cat) => {
+                        self.queued_prompts.push_front(fallback);
+                        self.drain_queued_prompts_as_cancelled();
+                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
+                        self.turn_index = self.turn_index.saturating_add(1);
+                    }
+                    DispatchPromptError::AfterUserPrompt(cat) => {
+                        self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
+                        self.turn_index = self.turn_index.saturating_add(1);
+                        self.drain_queued_prompts_as_cancelled();
+                    }
+                }
                 self.attention.transition_session_failed(&self.session_id);
             }
         } else if self.is_dirty {
@@ -1978,6 +2109,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             merge_mode,
         );
@@ -2039,6 +2171,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2068,6 +2201,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Append,
         );
@@ -2107,6 +2241,7 @@ impl ActorContext {
                 approval_card: Some(card),
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2145,6 +2280,7 @@ impl ActorContext {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2215,7 +2351,11 @@ impl ActorContext {
     }
 
     async fn handle_shutdown(&mut self) {
-        self.queued_prompts.clear();
+        if self.active_run_id.is_some() {
+            self.active_run_id = None;
+            self.advance_turn_past_active();
+        }
+        self.drain_queued_prompts_as_cancelled();
         self.fail_close_pending_approvals();
         self.stop_approval_audit.cancel();
         if let Some(handle) = self.harness.take() {
@@ -2225,7 +2365,6 @@ impl ActorContext {
             let _ = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, task).await;
         }
         self.harness_events = None;
-        self.active_run_id = None;
         if self.is_dirty {
             self.snapshot_sink.flush_session_clean(&self.session_id);
             self.is_dirty = false;
@@ -2616,13 +2755,6 @@ impl SessionHub {
         self
     }
 
-    /// 注入控制面只读受管 Diff Blob 旁路存储端口。
-    #[must_use]
-    pub fn with_blob_lease(mut self, blob_lease: Arc<dyn BlobLeasePort>) -> Self {
-        self.blob_lease = blob_lease;
-        self
-    }
-
     /// 运行期装配或替换展示快照只读端口（供恢复制备锚点映射使用）。
     pub fn set_snapshot_read(&self, snapshot_read: Arc<dyn SnapshotReadSource>) {
         if let Ok(mut guard) = self.snapshot_read.write() {
@@ -2639,6 +2771,13 @@ impl SessionHub {
     #[must_use]
     pub fn with_workspace_canonicalizer(mut self, canonicalizer: WorkspaceCanonicalizer) -> Self {
         self.workspace_canonicalizer = canonicalizer;
+        self
+    }
+
+    /// 注入临时上行 `Blob` 租约与控制面只读受管 Diff Blob 存储窄端口。
+    #[must_use]
+    pub fn with_blob_lease(mut self, blob_lease: Arc<dyn BlobLeasePort>) -> Self {
+        self.blob_lease = blob_lease;
         self
     }
 
@@ -3534,6 +3673,7 @@ impl SessionHub {
             stop_approval_audit: CancellationToken::new(),
             next_run_seq: u64::from(resumed_next_turn),
             turn_index: resumed_next_turn,
+            reserved_turns_after_active: 0,
             prompt_seq: u64::from(resumed_next_turn),
             is_dirty: false,
             last_activity: tokio::time::Instant::now(),

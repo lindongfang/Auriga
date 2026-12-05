@@ -4981,6 +4981,17 @@
           "$ref": "#/$defs/TimelineItemKind",
           "description": "目标时间线条目原子类型。"
         },
+        "promptStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserPromptStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略序列化，兼容旧版缺失时默认为 `None`）。"
+        },
         "subagentSessionId": {
           "description": "可选归属子 Agent 会话标识（根主会话条目省略为 `None`，兼容旧版）。",
           "type": [
@@ -5118,6 +5129,17 @@
             "integer",
             "null"
           ]
+        },
+        "promptStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserPromptStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略；未派发取消排队项为 `CancelledQueued`）。"
         },
         "stamp": {
           "$ref": "#/$defs/TimelineEventStamp",
@@ -5273,6 +5295,19 @@
         "total"
       ],
       "type": "object"
+    },
+    "UserPromptStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "cancelled_queued"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "WatchState": {
       "description": "`WatchUpdate` 帧下发的强类型状态快照联合。",

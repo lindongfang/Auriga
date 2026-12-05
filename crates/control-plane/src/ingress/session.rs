@@ -1122,6 +1122,7 @@ struct AnchorMeta {
     approval_card: Option<ApprovalCardPayload>,
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
+    prompt_status: Option<auriga_contract::UserPromptStatus>,
 }
 
 fn pop_and_build_stream_delta_frame(
@@ -1145,6 +1146,7 @@ fn pop_and_build_stream_delta_frame(
             approval_card: None,
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
         });
     if meta.is_complete {
         meta_by_anchor.remove(&anchor);
@@ -1167,6 +1169,7 @@ fn pop_and_build_stream_delta_frame(
                 approval_card: meta.approval_card,
                 file_diff: meta.file_diff,
                 turn_usage: meta.turn_usage,
+                prompt_status: meta.prompt_status,
             },
         },
     })
@@ -1188,6 +1191,7 @@ async fn handle_cursor_stream_delta(
     let delta_card = frame.delta.approval_card;
     let delta_diff = frame.delta.file_diff;
     let delta_usage = frame.delta.turn_usage;
+    let delta_prompt_status = frame.delta.prompt_status;
     let payload = frame.delta.text_delta.unwrap_or_default();
     let generation = frame.stamp.generation();
     let outcome = coalescer.push(frame.stamp, frame.merge_mode, payload);
@@ -1200,7 +1204,13 @@ async fn handle_cursor_stream_delta(
     let prev_del = prev.as_ref().and_then(|m| m.delegation.clone());
     let prev_card = prev.as_ref().and_then(|m| m.approval_card.clone());
     let prev_diff = prev.as_ref().and_then(|m| m.file_diff.clone());
-    let prev_usage = prev.and_then(|m| m.turn_usage);
+    let prev_usage = prev.as_ref().and_then(|m| m.turn_usage);
+    let prev_prompt_status = prev.and_then(|m| m.prompt_status);
+    let next_prompt_status = if frame.merge_mode == auriga_contract::DeltaMergeMode::Replace {
+        delta_prompt_status
+    } else {
+        delta_prompt_status.or(prev_prompt_status)
+    };
     meta_by_anchor.insert(
         anchor,
         AnchorMeta {
@@ -1213,6 +1223,7 @@ async fn handle_cursor_stream_delta(
             approval_card: delta_card.or(prev_card),
             file_diff: delta_diff.or(prev_diff),
             turn_usage: delta_usage.or(prev_usage),
+            prompt_status: next_prompt_status,
         },
     );
 

@@ -186,7 +186,7 @@ test.describe("WKBN-003~006: 多栏桌面工作台双内核端到端回归", () 
 
     // 2. 设置模拟审批延迟，点击第 2 项并校验提交期间全部按钮禁用、防重只发 1 次且载荷精确匹配。
     await page.evaluate(() => {
-      window.__aurigaMockHost?.setApprovalDelayMs(250);
+      window.__aurigaMockHost?.setApprovalDelayMs(800);
     });
     const allowAlwaysBtn = page.getByTestId("approval-option-appr-main-4-allow_always");
     await allowAlwaysBtn.click();
@@ -1826,6 +1826,81 @@ test.describe("WKBN-015: 桌面工作台无阻塞后台预热、纯浏览零拉�
     await expect(page.getByTestId("remote-devices-role-counts")).toContainText("有效 0");
 
     // 6. 窄视口 390x600 跨内核防溢出、零原生 <select> 与零控制台报错核验
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-018: 运行中排队提示词取消后 FIFO 留痕徽标、历史回放与 XSS 零执行及窄屏防溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    await expect(page.getByTestId("desktop-shell")).toBeVisible();
+
+    // 1. 切换冷会话 sess-beta 并展开历史页：验证正常历史 user_prompt 无取消徽标，
+    //    历史 cancelled_queued 条目显示“已取消（未派发）”徽标且 XSS 载荷仅纯文本展示、零脚本执行。
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("timeline-item-beta-msg-1")).toBeVisible();
+    await page.getByTestId("load-older-turns-btn").click();
+
+    const normalHistCard = page.getByTestId("timeline-item-beta-older-0");
+    await expect(normalHistCard).toBeVisible();
+    await expect(normalHistCard).not.toContainText("已取消（未派发）");
+    expect(await normalHistCard.getAttribute("data-prompt-status")).toBeNull();
+
+    const cancelledHistCard = page.getByTestId("timeline-item-beta-older-cancelled-1");
+    await expect(cancelledHistCard).toBeVisible();
+    await expect(cancelledHistCard).toHaveAttribute("data-prompt-status", "cancelled_queued");
+    await expect(
+      page.getByTestId("timeline-prompt-status-beta-older-cancelled-1"),
+    ).toContainText("已取消（未派发）");
+    await expect(cancelledHistCard).toContainText("<script>window.__aurigaXss=2821</script>");
+
+    // 2. 启动运行中回合后连发两条排队提示词：排队等待期绝不提前出现在时间线，仅运行指示条累加排队计数。
+    const input = page.getByTestId("workbench-prompt-input");
+    await input.fill("正常执行启动词");
+    await page.getByTestId("workbench-send-btn").click();
+    await expect(page.getByTestId("active-running-indicator")).toBeVisible();
+
+    const queuedXssPayload =
+      '实时排队未派发-Alpha <script>window.__aurigaXss=2823</script> [xss](javascript:window.__aurigaXss=2824)';
+    const queuedSecondPayload = "实时排队未派发-Beta";
+
+    await input.fill(queuedXssPayload);
+    await page.getByTestId("workbench-send-btn").click();
+    await expect(page.getByTestId("active-running-indicator")).toContainText("排队 1");
+
+    await input.fill(queuedSecondPayload);
+    await page.getByTestId("workbench-send-btn").click();
+    await expect(page.getByTestId("active-running-indicator")).toContainText("排队 2");
+
+    const timeline = page.getByTestId("timeline-scroll-region");
+    await expect(timeline).not.toContainText("实时排队未派发-Alpha");
+    await expect(timeline).not.toContainText("实时排队未派发-Beta");
+
+    // 3. 点击“取消运行”，两条未派发排队提示词按 FIFO 落上墙并携带“已取消（未派发）”徽标且保留原文本。
+    await page.getByTestId("workbench-cancel-run-btn").click();
+    await expect(page.getByTestId("active-running-indicator")).toHaveCount(0);
+
+    const cancelledCards = timeline.locator('[data-prompt-status="cancelled_queued"]');
+    // 含历史 beta-older-cancelled-1 + 实时两条取消排队提示词，共 3 条。
+    await expect(cancelledCards).toHaveCount(3);
+    await expect(cancelledCards.nth(1)).toContainText("已取消（未派发）");
+    await expect(cancelledCards.nth(1)).toContainText("实时排队未派发-Alpha");
+    await expect(cancelledCards.nth(1)).toContainText("<script>window.__aurigaXss=2823</script>");
+    await expect(cancelledCards.nth(2)).toContainText("已取消（未派发）");
+    await expect(cancelledCards.nth(2)).toContainText("实时排队未派发-Beta");
+
+    const xssGlobal = await page.evaluate(
+      () => (window as unknown as { readonly __aurigaXss?: unknown }).__aurigaXss ?? null,
+    );
+    expect(xssGlobal).toBeNull();
+
+    // 4. 标准与窄视口 390x600 零横向溢出、零原生 <select>、零控制台或页面异常。
+    await assertZeroOverflow(page);
     await page.setViewportSize({ width: 390, height: 600 });
     await assertZeroOverflow(page);
     await expect(page.locator("select")).toHaveCount(0);

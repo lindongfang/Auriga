@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use auriga_contract::{
     ApprovalCardPayload, DeltaMergeMode, FileDiffPayload, SubagentDelegationPayload,
     SubagentStatus, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
-    TurnUsagePayload,
+    TurnUsagePayload, UserPromptStatus,
 };
 use auriga_platform::paths::exclude_from_cloud_backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -185,6 +185,8 @@ pub struct StoredTimelineItem {
     pub file_diff: Option<FileDiffPayload>,
     /// 可选 Token 与 Prompt Cache 遥测载荷（仅 `TurnUsage` 条目携带）。
     pub turn_usage: Option<TurnUsagePayload>,
+    /// 可选用户提示词状态（常规已派发提示词为 `None`，取消排队项为 `CancelledQueued`）。
+    pub prompt_status: Option<UserPromptStatus>,
     /// 因超出单条目落盘硬上限被截断丢弃的累计字节数（未截断为 `0`）。
     pub truncated_bytes: u64,
     /// 若正文已透明压缩外置至 `tz-*`，记录对应内容寻址 `Blob` 标识。
@@ -1734,6 +1736,7 @@ fn decode_turn_row(
         approval_card,
         file_diff,
         turn_usage,
+        prompt_status: delta.prompt_status,
         truncated_bytes: u64::try_from(raw.truncated_bytes_i64).unwrap_or(0),
         payload_blob_id: raw.payload_blob_id,
         extracted_blobs,
@@ -1794,6 +1797,7 @@ struct PendingAnchor {
     approval_card: Option<ApprovalCardPayload>,
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
+    prompt_status: Option<UserPromptStatus>,
 }
 
 type BatchKey = (String, String, u64);
@@ -1822,6 +1826,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
     let new_card = entry.delta.approval_card;
     let new_diff = entry.delta.file_diff;
     let new_usage = entry.delta.turn_usage;
+    let new_prompt_status = entry.delta.prompt_status;
 
     if let Some(existing) = batch.get_mut(&key) {
         existing.event_seq = existing.event_seq.max(entry.stamp.event_seq().get());
@@ -1848,10 +1853,14 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
             DeltaMergeMode::Replace => {
                 existing.merge_mode = DeltaMergeMode::Replace;
                 existing.text = new_text;
+                existing.prompt_status = new_prompt_status;
             }
             DeltaMergeMode::Append | DeltaMergeMode::Unknown => {
                 // 若批内已有记录为 Replace，追加正文后必须粘滞保持 Replace 语义！
                 existing.text.push_str(&new_text);
+                if new_prompt_status.is_some() {
+                    existing.prompt_status = new_prompt_status;
+                }
             }
         }
     } else {
@@ -1873,6 +1882,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 approval_card: new_card,
                 file_diff: new_diff,
                 turn_usage: new_usage,
+                prompt_status: new_prompt_status,
             },
         );
     }
@@ -2371,6 +2381,7 @@ struct MergedAnchorPayload {
     approval_card: Option<ApprovalCardPayload>,
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
+    prompt_status: Option<UserPromptStatus>,
 }
 
 #[derive(Clone, Copy)]
@@ -2518,9 +2529,11 @@ struct ExistingAnchorState {
     approval_card: Option<ApprovalCardPayload>,
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
+    prompt_status: Option<UserPromptStatus>,
     old_payload_blob_id: Option<String>,
 }
 
+#[allow(clippy::too_many_lines)]
 fn load_existing_anchor_state(
     blobs_dir: &Path,
     config: &TranscriptStoreConfig,
@@ -2539,6 +2552,7 @@ fn load_existing_anchor_state(
             approval_card: None,
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
             old_payload_blob_id: None,
         });
     };
@@ -2584,6 +2598,7 @@ fn load_existing_anchor_state(
             approval_card,
             file_diff,
             turn_usage,
+            prompt_status: None,
             old_payload_blob_id: old.payload_blob_id,
         });
     }
@@ -2627,6 +2642,7 @@ fn load_existing_anchor_state(
         approval_card,
         file_diff,
         turn_usage,
+        prompt_status: old_delta.prompt_status,
         old_payload_blob_id: old.payload_blob_id,
     })
 }
@@ -2760,6 +2776,7 @@ fn resolve_merged_anchor_payload(
         approval_card: state.approval_card,
         file_diff: state.file_diff,
         turn_usage: state.turn_usage,
+        prompt_status: state.prompt_status,
     })
 }
 
@@ -2824,6 +2841,7 @@ fn upsert_single_anchor_event(
     let final_card = item.approval_card.clone().or(merged.approval_card);
     let final_file_diff = item.file_diff.clone().or(merged.file_diff);
     let final_turn_usage = item.turn_usage.or(merged.turn_usage);
+    let final_prompt_status = item.prompt_status.or(merged.prompt_status);
     let approval_card_json =
         serialize_optional_json(final_card.as_ref(), "序列化 ApprovalCardPayload 失败")?;
     let delegation_json = serialize_optional_json(
@@ -2854,6 +2872,7 @@ fn upsert_single_anchor_event(
         approval_card: final_card,
         file_diff: final_file_diff,
         turn_usage: final_turn_usage,
+        prompt_status: final_prompt_status,
     };
     let payload_json =
         serde_json::to_string(&delta_payload).map_err(|_| TranscriptError::InvalidArgument {
@@ -4847,6 +4866,88 @@ mod tests {
             !store
                 .is_claimed_session_attachment("sess-a", "00cc000000000003")
                 .expect("offload_text zstd rejected")
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prompt_status_persists_through_payload_json_and_roundtrips() {
+        let unique = format!(
+            "auriga-store-prompt-status-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let root = std::env::temp_dir().join(unique);
+        let db_path = root.join("transcript.db");
+        let blobs_dir = root.join("blobs");
+        let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+            .expect("open transcript store");
+        let gen1 = TimelineGeneration::new(0x9001, 1);
+        let s1 = TimelineEventStamp::try_new_anchor(gen1, std::num::NonZeroU64::MIN).expect("s1");
+        let s2 =
+            TimelineEventStamp::try_new_anchor(gen1, std::num::NonZeroU64::new(2).expect("s2"))
+                .expect("s2");
+
+        store
+            .append_delta(TranscriptDeltaEntry {
+                root_session_id: "sess-ps".to_owned(),
+                stamp: s1,
+                merge_mode: DeltaMergeMode::Replace,
+                delta: TimelineDelta {
+                    item_key: "user_1".to_owned(),
+                    kind: TimelineItemKind::UserPrompt,
+                    turn_index: 0,
+                    is_complete: true,
+                    text_delta: Some("active prompt".to_owned()),
+                    subagent_session_id: None,
+                    delegation: None,
+                    approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
+                    prompt_status: None,
+                },
+            })
+            .expect("append active prompt");
+        store
+            .append_delta(TranscriptDeltaEntry {
+                root_session_id: "sess-ps".to_owned(),
+                stamp: s2,
+                merge_mode: DeltaMergeMode::Replace,
+                delta: TimelineDelta {
+                    item_key: "user_2".to_owned(),
+                    kind: TimelineItemKind::UserPrompt,
+                    turn_index: 1,
+                    is_complete: true,
+                    text_delta: Some("queued prompt".to_owned()),
+                    subagent_session_id: None,
+                    delegation: None,
+                    approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
+                    prompt_status: Some(UserPromptStatus::CancelledQueued),
+                },
+            })
+            .expect("append cancelled prompt");
+        store.flush_session_clean("sess-ps").expect("flush");
+
+        let page = store
+            .query_turns_page(
+                "sess-ps",
+                gen1,
+                TurnPageDirection::ForwardFromFirst,
+                None,
+                10,
+            )
+            .expect("query page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].prompt_status, None);
+        assert_eq!(
+            page.items[1].prompt_status,
+            Some(UserPromptStatus::CancelledQueued)
         );
 
         drop(store);

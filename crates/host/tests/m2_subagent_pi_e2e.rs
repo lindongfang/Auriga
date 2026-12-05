@@ -899,6 +899,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                         approval_card: None,
                         file_diff: None,
                         turn_usage: None,
+                        prompt_status: None,
                     },
                 });
                 seq += 1;
@@ -927,6 +928,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
         });
         seq += 1;
@@ -946,6 +948,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                 approval_card: None,
                 file_diff: None,
                 turn_usage: None,
+                prompt_status: None,
             },
         });
         store.flush_session_clean(&sid).expect("flush clean");

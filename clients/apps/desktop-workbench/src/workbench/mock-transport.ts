@@ -1103,11 +1103,22 @@ export function createMockWorkbenchTransport(
       text: "Beta 第 1 页更早冷历史提示词（零进程翻页验证）。",
       subagentSessionId: null,
     },
+    {
+      stamp: { generation: GEN_BETA, eventSeq: 2, anchorSeq: 2 },
+      turnIndex: 0,
+      itemKey: "beta-older-cancelled-1",
+      kind: "user_prompt",
+      mergeMode: "replace",
+      isComplete: true,
+      text: '历史未派发排队输入：<script>window.__aurigaXss=2821</script> [link](javascript:window.__aurigaXss=2822)',
+      subagentSessionId: null,
+      promptStatus: "cancelled_queued",
+    },
   ];
 
   const betaItems: TimelineHistoryItem[] = [
     {
-      stamp: { generation: GEN_BETA, eventSeq: 2, anchorSeq: 2 },
+      stamp: { generation: GEN_BETA, eventSeq: 3, anchorSeq: 3 },
       turnIndex: 1,
       itemKey: "beta-msg-1",
       kind: "assistant_message",
@@ -1123,6 +1134,10 @@ export function createMockWorkbenchTransport(
     ["sess-beta", [betaOlderItems, betaItems]],
     ["sess-archived", []],
   ]);
+  const queuedPromptsBySession = new Map<
+    string,
+    Array<{ readonly text: string }>
+  >();
 
   const subagentsBySession = new Map<string, SubagentIndexEntry[]>([
     [
@@ -1739,6 +1754,13 @@ export function createMockWorkbenchTransport(
           action: "session_prompt",
           data: { sessionId: p.sessionId, runId: `run-${++eventSeqCounter}` },
         });
+        if (wasRunning) {
+          // 运行中排队提示词在真正派发前不得提前占坑时间线。
+          const queued = queuedPromptsBySession.get(p.sessionId) ?? [];
+          queued.push({ text: p.text });
+          queuedPromptsBySession.set(p.sessionId, queued);
+          return;
+        }
         const anchor = ++nextAnchorSeq;
         emitStreamDelta(
           p.sessionId,
@@ -1759,6 +1781,10 @@ export function createMockWorkbenchTransport(
       case "session_cancel": {
         if (!requireWrite()) return;
         const p = command.payload;
+        const drainedQueued = queuedPromptsBySession.get(p.sessionId) ?? [];
+        queuedPromptsBySession.delete(p.sessionId);
+        const targetSess = sessions.find((s) => s.sessionId === p.sessionId);
+        const targetGen = targetSess?.generation ?? GEN_ALPHA;
         sessions = sessions.map((s) =>
           s.sessionId === p.sessionId
             ? { ...s, isRunning: false, queuedInputs: 0 }
@@ -1769,6 +1795,45 @@ export function createMockWorkbenchTransport(
           action: "session_cancel",
           data: { accepted: true },
         });
+        // 将运行中未曾派发的排队提示词按 FIFO 终态留痕并同步写入历史快照。
+        if (drainedQueued.length > 0) {
+          const pages = mainHistoryBySession.get(p.sessionId) ?? [[]];
+          const lastIdx = Math.max(0, pages.length - 1);
+          const tail = [...(pages[lastIdx] ?? [])];
+          for (const queued of drainedQueued) {
+            const anchor = ++nextAnchorSeq;
+            const itemKey = `user-${anchor}`;
+            const turnIndex = tail.reduce((maxT, it) => Math.max(maxT, it.turnIndex), 0) + 1;
+            const histItem: TimelineHistoryItem = {
+              stamp: { generation: targetGen, eventSeq: ++eventSeqCounter, anchorSeq: anchor },
+              turnIndex,
+              itemKey,
+              kind: "user_prompt",
+              mergeMode: "replace",
+              isComplete: true,
+              text: queued.text,
+              subagentSessionId: null,
+              promptStatus: "cancelled_queued",
+            };
+            tail.push(histItem);
+            emitStreamDelta(
+              p.sessionId,
+              {
+                itemKey,
+                kind: "user_prompt",
+                turnIndex,
+                isComplete: true,
+                textDelta: queued.text,
+                subagentSessionId: null,
+                promptStatus: "cancelled_queued",
+              },
+              "replace",
+              anchor,
+            );
+          }
+          pages[lastIdx] = tail;
+          mainHistoryBySession.set(p.sessionId, pages);
+        }
         return;
       }
 
@@ -1884,6 +1949,7 @@ export function createMockWorkbenchTransport(
         const p = command.payload;
         sessions = sessions.filter((s) => s.sessionId !== p.sessionId);
         mainHistoryBySession.delete(p.sessionId);
+        queuedPromptsBySession.delete(p.sessionId);
         broadcastSessionsSummary();
         respondOk(requestId, {
           action: "session_delete_hard",

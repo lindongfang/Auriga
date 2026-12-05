@@ -232,6 +232,11 @@ export type TimelineEventStamp = { generation: TimelineGenerationToken, eventSeq
 export type TimelineItemKind = "user_prompt" | "assistant_message" | "reasoning_block" | "tool_call" | "subagent_delegation" | "approval_card" | "file_diff" | "turn_usage" | "unknown";
 
 /**
+ * 用户提示词生命周期状态（非安全敏感前向兼容枚举）。
+ */
+export type UserPromptStatus = "cancelled_queued" | "unknown";
+
+/**
  * 权限审批卡片时间线条目的生命周期状态。
  */
 export type ApprovalCardStatus = "pending" | "approved" | "cancelled" | "unknown";
@@ -536,7 +541,11 @@ fileDiff?: FileDiffPayload | null,
 /**
  * 可选 Token 与 Prompt Cache 遥测载荷（仅 `TurnUsage` 条目携带）。
  */
-turnUsage?: TurnUsagePayload | null, };
+turnUsage?: TurnUsagePayload | null,
+/**
+ * 可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略；未派发取消排队项为 `CancelledQueued`）。
+ */
+promptStatus?: UserPromptStatus | null, };
 
 /**
  * 单条结构化对话时间线条目投影模型（单一真源）。
@@ -606,7 +615,11 @@ fileDiff?: FileDiffPayload | null,
 /**
  * 可选 Token 与 Prompt Cache 遥测载荷（非用量条目省略序列化）。
  */
-turnUsage?: TurnUsagePayload | null, };
+turnUsage?: TurnUsagePayload | null,
+/**
+ * 可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略序列化，兼容旧版缺失时默认为 `None`）。
+ */
+promptStatus?: UserPromptStatus | null, };
 
 /**
  * 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。

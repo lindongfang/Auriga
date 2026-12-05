@@ -439,6 +439,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             approval_card: None,
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
         },
     });
     store
@@ -474,6 +475,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             approval_card: None,
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
         },
     });
     assert!(

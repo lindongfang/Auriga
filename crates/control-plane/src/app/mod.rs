@@ -1371,19 +1371,7 @@ impl ControlPlaneApp {
         if let Some(err) = self.harness_port.circuit_open_error(&harness_id) {
             return Err(err);
         }
-        if !params.attachment_blob_ids.is_empty() {
-            self.session_hub
-                .ensure_session_ready(&params.session_id)
-                .await?;
-            let blob_lease = Arc::clone(&self.blob_lease);
-            let blob_ids = params.attachment_blob_ids.clone();
-            let sid = params.session_id.clone();
-            let owner = grant.client_id().to_owned();
-            let now_ms = current_unix_ms();
-            spawn_blocking(move || blob_lease.claim_for_session(&blob_ids, &sid, &owner, now_ms))
-                .await
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        }
+        // 临时 Blob 认领统一收口至 SessionActor 串行边界内，避免队满或唤醒失败产生孤儿转正。
         self.session_hub
             .prompt_session_with_effort(
                 &params.session_id,
@@ -1989,19 +1977,7 @@ impl ControlPlaneApp {
                 },
                 Some(text) => {
                     async {
-                        if !params.attachment_blob_ids.is_empty() {
-                            self.session_hub.ensure_session_ready(&sid).await?;
-                            let blob_lease = Arc::clone(&self.blob_lease);
-                            let blob_ids = params.attachment_blob_ids.clone();
-                            let sid_claim = sid.clone();
-                            let owner = grant.client_id().to_owned();
-                            let now_ms = current_unix_ms();
-                            spawn_blocking(move || {
-                                blob_lease.claim_for_session(&blob_ids, &sid_claim, &owner, now_ms)
-                            })
-                            .await
-                            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-                        }
+                        // 临时 Blob 认领统一交由 SessionActor 在唤醒就绪与队列校验后串行执行。
                         let accepted = self
                             .session_hub
                             .prompt_session_with_effort(

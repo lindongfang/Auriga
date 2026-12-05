@@ -20,6 +20,7 @@ import type {
   TimelineGenerationToken,
   TimelineHistoryItem,
   TimelineItemKind,
+  UserPromptStatus,
 } from "./generated/contract.js";
 
 /** 投影后的单条结构化时间线条目（纯数据模型）。 */
@@ -34,6 +35,7 @@ export interface ProjectedTimelineItem {
   readonly subagentSessionId: string | null;
   readonly delegation: SubagentDelegationPayload | null;
   readonly approvalCard: ApprovalCardPayload | null;
+  readonly promptStatus: UserPromptStatus | null;
 }
 
 /** 单个子 Agent 会话的作用域状态。 */
@@ -122,6 +124,7 @@ function historyItemToProjected(item: TimelineHistoryItem): ProjectedTimelineIte
     subagentSessionId: item.subagentSessionId ?? null,
     delegation: item.delegation ?? null,
     approvalCard: item.approvalCard ?? null,
+    promptStatus: item.promptStatus ?? null,
   };
 }
 
@@ -272,6 +275,7 @@ function mergeDeltaIntoList(
       subagentSessionId: delta.subagentSessionId ?? null,
       delegation: delta.delegation ?? null,
       approvalCard: delta.approvalCard ?? null,
+      promptStatus: delta.promptStatus ?? null,
     };
     return [...items, created].sort(compareProjectedItems);
   }
@@ -299,6 +303,10 @@ function mergeDeltaIntoList(
     delegation: delta.delegation != null ? delta.delegation : current.delegation,
     approvalCard:
       delta.approvalCard != null ? delta.approvalCard : current.approvalCard,
+    promptStatus:
+      mergeMode === "replace"
+        ? (delta.promptStatus ?? null)
+        : (delta.promptStatus ?? current.promptStatus),
   };
 
   const next = [...items];

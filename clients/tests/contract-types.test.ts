@@ -71,6 +71,7 @@ import {
   type TokenUsageBreakdownWire,
   type TurnPageDirectionWire,
   type TurnUsagePayload,
+  type UserPromptStatus,
 } from "@auriga/contract-client";
 
 export async function verifyStrongCommandAndWatchTypes(
@@ -618,7 +619,40 @@ export async function verifyStrongCommandAndWatchTypes(
   );
   void wrongHarnessCfgRes;
 
-  // 正向与负向断言 14（PROT-027）：Codex 原生超集控制面强类型契约验证。
+  // 正反双向断言 14（PROT-025）：UserPromptStatus 开放枚举与 TimelineDelta/TimelineHistoryItem.promptStatus。
+  const validPromptStatus: UserPromptStatus = "cancelled_queued";
+  const unknownPromptStatus: UserPromptStatus = "unknown";
+  const validPromptDelta: TimelineDelta = {
+    itemKey: "user-1",
+    kind: "user_prompt",
+    turnIndex: 1,
+    isComplete: true,
+    textDelta: "queued-prompt",
+    subagentSessionId: null,
+    promptStatus: validPromptStatus,
+  };
+  const validPromptHistory: TimelineHistoryItem = {
+    stamp: {
+      generation: "gen-1" as TimelineHistoryItem["stamp"]["generation"],
+      eventSeq: 1,
+      anchorSeq: 1,
+    },
+    turnIndex: 1,
+    itemKey: "user-1",
+    kind: "user_prompt",
+    mergeMode: "replace",
+    isComplete: true,
+    text: "queued-prompt",
+    subagentSessionId: null,
+    promptStatus: unknownPromptStatus,
+  };
+  void validPromptDelta;
+  void validPromptHistory;
+  // @ts-expect-error UserPromptStatus 不允许未知任意字符串字面量
+  const invalidPromptStatus: UserPromptStatus = "dropped_silently";
+  void invalidPromptStatus;
+
+  // 正向与负向断言 15（PROT-028）：Codex 原生超集控制面强类型契约验证。
   const track: DriverTrackWire = created.capabilities.driverTrack;
   const caps: HarnessCapabilities = created.capabilities;
   void track;
@@ -707,24 +741,24 @@ export async function verifyStrongCommandAndWatchTypes(
   void diffDelta;
   void usageHist;
 
-  // @ts-expect-error PROT-027：session_steer 必须提供 attachmentBlobIds 数组
+  // @ts-expect-error PROT-028：session_steer 必须提供 attachmentBlobIds 数组
   await port.sendCommand("req-bad-steer", "session_steer", {
     sessionId: created.sessionId,
     text: "missing attachments",
   });
   await port.sendCommand("req-bad-revert-turn", "session_revert", {
     sessionId: created.sessionId,
-    // @ts-expect-error PROT-027：session_revert 的 beforeTurnIndex 必须为 number
+    // @ts-expect-error PROT-028：session_revert 的 beforeTurnIndex 必须为 number
     beforeTurnIndex: "0",
   });
-  // @ts-expect-error PROT-027：session_fork 响应为 SessionForkedResult，不能赋值给 SessionRevertedResult
+  // @ts-expect-error PROT-028：session_fork 响应为 SessionForkedResult，不能赋值给 SessionRevertedResult
   const wrongForkRes: SessionRevertedResult = await port.sendCommand("req-bad-fork-res", "session_fork", {
     sessionId: created.sessionId,
   });
   void wrongForkRes;
   await port.sendCommand("req-bad-review-target", "session_review", {
     sessionId: created.sessionId,
-    // @ts-expect-error PROT-027：ReviewTargetWire::BaseBranch 必须提供 branch 字段
+    // @ts-expect-error PROT-028：ReviewTargetWire::BaseBranch 必须提供 branch 字段
     target: { type: "baseBranch" },
   });
 }

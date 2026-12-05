@@ -586,6 +586,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         subagentSessionId: null,
         delegation: null,
         approvalCard: null,
+        promptStatus: null,
       },
       {
         itemKey: "t2",
@@ -598,6 +599,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         subagentSessionId: null,
         delegation: null,
         approvalCard: null,
+        promptStatus: null,
       },
       {
         itemKey: "t3",
@@ -610,6 +612,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         subagentSessionId: null,
         delegation: null,
         approvalCard: null,
+        promptStatus: null,
       },
       {
         itemKey: "t4",
@@ -622,6 +625,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         subagentSessionId: null,
         delegation: null,
         approvalCard: null,
+        promptStatus: null,
       },
       {
         itemKey: "t5",
@@ -634,6 +638,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         subagentSessionId: null,
         delegation: null,
         approvalCard: null,
+        promptStatus: null,
       },
     ];
 
@@ -673,5 +678,101 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
     const summary = summarizeLargeOutput(Array.from({ length: 40 }, (_, i) => `line-${i}`).join("\n"));
     expect(summary.isTruncated).toBe(true);
     expect(summary.totalLines).toBe(40);
+  });
+
+  it("PROT-025 投影器透传 promptStatus：applyHistoryPage 与 applyStreamDelta（replace/append）", () => {
+    let state = createEmptySessionTimeline("node-a", "sess-1", GEN1);
+    const hist: SessionHistoryPageResult = {
+      sessionId: "sess-1",
+      generation: GEN1,
+      persistedWatermarkSeq: 5,
+      subagentSessionId: null,
+      items: [
+        {
+          stamp: { generation: GEN1, eventSeq: 2, anchorSeq: 2 },
+          turnIndex: 1,
+          itemKey: "hist-cancelled",
+          kind: "user_prompt",
+          mergeMode: "replace",
+          isComplete: true,
+          text: "queued-hist",
+          subagentSessionId: null,
+          promptStatus: "cancelled_queued",
+        },
+        {
+          stamp: { generation: GEN1, eventSeq: 3, anchorSeq: 3 },
+          turnIndex: 2,
+          itemKey: "hist-unknown",
+          kind: "user_prompt",
+          mergeMode: "replace",
+          isComplete: true,
+          text: "future-status",
+          subagentSessionId: null,
+          promptStatus: "unknown",
+        },
+      ],
+      nextCursorTurn: null,
+    };
+    state = applyHistoryPage(state, hist, true);
+    expect(state.mainItems.find((i) => i.itemKey === "hist-cancelled")?.promptStatus).toBe(
+      "cancelled_queued",
+    );
+    expect(state.mainItems.find((i) => i.itemKey === "hist-unknown")?.promptStatus).toBe(
+      "unknown",
+    );
+
+    state = applyStreamDelta(state, {
+      streamId: "sess-1",
+      stamp: { generation: GEN1, eventSeq: 6, anchorSeq: 4 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "live-cancelled",
+        kind: "user_prompt",
+        turnIndex: 3,
+        isComplete: true,
+        textDelta: "live-q",
+        subagentSessionId: null,
+        promptStatus: "cancelled_queued",
+      },
+    });
+    expect(state.mainItems.find((i) => i.itemKey === "live-cancelled")?.promptStatus).toBe(
+      "cancelled_queued",
+    );
+
+    state = applyStreamDelta(state, {
+      streamId: "sess-1",
+      stamp: { generation: GEN1, eventSeq: 7, anchorSeq: 4 },
+      mergeMode: "append",
+      coalesced: false,
+      delta: {
+        itemKey: "live-cancelled",
+        kind: "user_prompt",
+        turnIndex: 3,
+        isComplete: true,
+        textDelta: "",
+        subagentSessionId: null,
+      },
+    });
+    expect(state.mainItems.find((i) => i.itemKey === "live-cancelled")?.promptStatus).toBe(
+      "cancelled_queued",
+    );
+
+    state = applyStreamDelta(state, {
+      streamId: "sess-1",
+      stamp: { generation: GEN1, eventSeq: 8, anchorSeq: 4 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "live-cancelled",
+        kind: "user_prompt",
+        turnIndex: 3,
+        isComplete: true,
+        textDelta: "replaced",
+        subagentSessionId: null,
+        promptStatus: null,
+      },
+    });
+    expect(state.mainItems.find((i) => i.itemKey === "live-cancelled")?.promptStatus).toBeNull();
   });
 });

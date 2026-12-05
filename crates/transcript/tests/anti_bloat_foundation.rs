@@ -78,6 +78,7 @@ fn make_entry(
             approval_card: None,
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
         },
     }
 }
@@ -95,6 +96,7 @@ fn seed_v1_db_for_migration(db_path: &Path, gen_token: &str) {
         approval_card: None,
         file_diff: None,
         turn_usage: None,
+        prompt_status: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
@@ -231,6 +233,7 @@ fn seed_v2_db_for_migration(db_path: &Path, gen_token: &str) {
         approval_card: None,
         file_diff: None,
         turn_usage: None,
+        prompt_status: None,
     })
     .unwrap_or_default();
     let sub_delta = serde_json::to_string(&TimelineDelta {
@@ -244,6 +247,7 @@ fn seed_v2_db_for_migration(db_path: &Path, gen_token: &str) {
         approval_card: None,
         file_diff: None,
         turn_usage: None,
+        prompt_status: None,
     })
     .unwrap_or_default();
     conn.execute(

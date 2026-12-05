@@ -3,6 +3,7 @@ import {
   PROTOCOL_VERSION,
   type HostDoctorSummary,
   type ProjectedTimelineItem,
+  type TimelineDelta,
   type TimelineGenerationToken,
 } from "@auriga/contract-client";
 import {
@@ -50,6 +51,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       subagentSessionId: null,
       delegation: null,
       approvalCard: null,
+      promptStatus: null,
     };
     const jsonText = formatTimelineItemRawJson(item);
     const parsed = JSON.parse(jsonText) as Record<string, unknown>;
@@ -456,6 +458,65 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
       turnsPerPage: 10,
     });
     expect(page0.items[0]?.itemKey).toBe("beta-older-0");
+    unsub();
+  });
+
+  it("MOCK-282: 运行中排队提示词暂缓上墙并在 session_cancel 后 FIFO 留痕 cancelled_queued 与写入历史", async () => {
+    const ownerMock = createMockWorkbenchTransport("local_owner");
+    await ownerMock.transport.handshake(makeHello());
+
+    const liveFrames: Array<{ readonly itemKey: string; readonly textDelta: string | null; readonly promptStatus: string | null }> = [];
+    const unsub = ownerMock.transport.subscribeStream<TimelineDelta>("sess-alpha", {
+      onFrame(frame) {
+        liveFrames.push({
+          itemKey: frame.delta.itemKey,
+          textDelta: frame.delta.textDelta,
+          promptStatus: frame.delta.promptStatus ?? null,
+        });
+      },
+    });
+
+    await ownerMock.transport.sendCommand("lead-1", "session_prompt", {
+      sessionId: "sess-alpha",
+      text: "active-lead-prompt",
+      attachmentBlobIds: [],
+    });
+    liveFrames.length = 0;
+    await ownerMock.transport.sendCommand("q-1", "session_prompt", {
+      sessionId: "sess-alpha",
+      text: "queued-first-prompt",
+      attachmentBlobIds: [],
+    });
+    await ownerMock.transport.sendCommand("q-2", "session_prompt", {
+      sessionId: "sess-alpha",
+      text: "queued-second-prompt",
+      attachmentBlobIds: [],
+    });
+    // sess-alpha 处于运行中，排队阶段严禁提前发射 user_prompt 增量。
+    expect(liveFrames).toHaveLength(0);
+
+    await ownerMock.transport.sendCommand("cancel-q", "session_cancel", {
+      sessionId: "sess-alpha",
+    });
+    expect(liveFrames).toHaveLength(2);
+    expect(liveFrames[0]?.textDelta).toBe("queued-first-prompt");
+    expect(liveFrames[0]?.promptStatus).toBe("cancelled_queued");
+    expect(liveFrames[1]?.textDelta).toBe("queued-second-prompt");
+    expect(liveFrames[1]?.promptStatus).toBe("cancelled_queued");
+
+    const page = await ownerMock.transport.sendCommand("hist-after-cancel", "session_history_page", {
+      sessionId: "sess-alpha",
+      generation: null,
+      subagentSessionId: null,
+      direction: "backward_from_latest",
+      cursorTurn: null,
+      turnsPerPage: 10,
+    });
+    const cancelledItems = page.items.filter((it) => it.promptStatus === "cancelled_queued");
+    expect(cancelledItems.map((it) => it.text)).toEqual([
+      "queued-first-prompt",
+      "queued-second-prompt",
+    ]);
     unsub();
   });
 });

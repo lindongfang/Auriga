@@ -1171,6 +1171,9 @@ pub struct TimelineHistoryItem {
     /// 可选 Token 与 Prompt Cache 遥测载荷（仅 `TurnUsage` 条目携带）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_usage: Option<TurnUsagePayload>,
+    /// 可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略；未派发取消排队项为 `CancelledQueued`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_status: Option<UserPromptStatus>,
 }
 
 /// `session_history_page` 只读历史分页查询参数（零进程拉起）。
@@ -2492,6 +2495,18 @@ pub enum FileDiffChangeKind {
     Unknown,
 }
 
+/// 用户提示词生命周期状态（非安全敏感前向兼容枚举）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum UserPromptStatus {
+    /// 活跃运行期入队成功，但在实际派发给下行 Harness 前因取消、前序失败或停机而被排空。
+    CancelledQueued,
+    /// 未知未来用户提示词状态（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
 /// 结构化文件变更 Diff 单文件条目（控制流只携带受限预览与只读 `diffBlobId` 指针）。
 ///
 /// 自定义 `Debug` 隐匿文件物理/相对路径与补丁预览正文，防止工作区文件与代码泄露至日志。
@@ -2578,7 +2593,6 @@ pub struct TurnUsagePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_context_window: Option<u64>,
 }
-
 /// 单条结构化对话时间线条目投影模型（单一真源）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
@@ -2626,6 +2640,9 @@ pub struct TimelineDelta {
     /// 可选 Token 与 Prompt Cache 遥测载荷（非用量条目省略序列化）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_usage: Option<TurnUsagePayload>,
+    /// 可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略序列化，兼容旧版缺失时默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_status: Option<UserPromptStatus>,
 }
 
 /// `CursorStream` 原语的线上有序增量帧。
@@ -2969,6 +2986,7 @@ mod tests {
                         approval_card: None,
                         file_diff: None,
                         turn_usage: None,
+                        prompt_status: None,
                     },
                 },
             },
@@ -3228,6 +3246,7 @@ mod tests {
             approval_card: Some(pending_card),
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
         };
         let pending_json = serde_json::to_string(&pending_delta).unwrap_or_default();
         assert_eq!(
@@ -3254,6 +3273,7 @@ mod tests {
             }),
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
         };
         let complete_json = serde_json::to_string(&complete_delta).unwrap_or_default();
         assert_eq!(
@@ -3281,11 +3301,12 @@ mod tests {
             serde_json::from_str(legacy_delta_json).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(decoded_delta.approval_card, None);
 
-        // 非审批卡 TimelineDelta 不应多余输出 approvalCard / subagentSessionId / delegation 字段。
+        // 非审批卡 TimelineDelta 不应多余输出 approvalCard / subagentSessionId / delegation / promptStatus 字段。
         let serialized_non_card = serde_json::to_value(&decoded_delta).unwrap_or_default();
         assert!(serialized_non_card.get("approvalCard").is_none());
         assert!(serialized_non_card.get("subagentSessionId").is_none());
         assert!(serialized_non_card.get("delegation").is_none());
+        assert!(serialized_non_card.get("promptStatus").is_none());
 
         // 核查 crates/contract/Cargo.toml 零新增外部运行时依赖。
         let cargo_toml =
@@ -3359,6 +3380,7 @@ mod tests {
                     approval_card: None,
                     file_diff: None,
                     turn_usage: None,
+                    prompt_status: None,
                 },
             },
         };
@@ -3388,6 +3410,7 @@ mod tests {
                     }),
                     file_diff: None,
                     turn_usage: None,
+                    prompt_status: None,
                 },
             },
         };
@@ -3431,6 +3454,7 @@ mod tests {
                     turn_usage: None,
                     compacted_at_ms: None,
                     payload_raw_bytes: None,
+                    prompt_status: None,
                 }],
                 next_cursor_turn: Some(1),
                 persisted_watermark_seq: 1,
@@ -4825,8 +4849,90 @@ mod tests {
     }
 
     #[test]
+    fn prot_025_user_prompt_status_compat_and_roundtrip() {
+        let cancelled_delta = TimelineDelta {
+            item_key: "user_2".to_owned(),
+            kind: TimelineItemKind::UserPrompt,
+            turn_index: 1,
+            is_complete: true,
+            text_delta: Some("queued prompt".to_owned()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: Some(UserPromptStatus::CancelledQueued),
+        };
+        let delta_val = serde_json::to_value(&cancelled_delta).unwrap_or_default();
+        assert_eq!(
+            delta_val
+                .get("promptStatus")
+                .and_then(serde_json::Value::as_str),
+            Some("cancelled_queued")
+        );
+        let frame = ServerFrame::StreamDelta {
+            subscription_id: "sub-25".to_owned(),
+            frame: CursorStreamFrame {
+                stream_id: "sess-25".to_owned(),
+                stamp: stamp1(),
+                merge_mode: DeltaMergeMode::Replace,
+                coalesced: false,
+                delta: cancelled_delta.clone(),
+            },
+        };
+        let encoded_bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+        let mut cursor = std::io::Cursor::new(encoded_bytes);
+        let decoded_frame: ServerFrame =
+            crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(decoded_frame, frame);
+
+        let history_item = TimelineHistoryItem {
+            stamp: stamp1(),
+            turn_index: 1,
+            item_key: "user_2".to_owned(),
+            kind: TimelineItemKind::UserPrompt,
+            merge_mode: DeltaMergeMode::Replace,
+            is_complete: true,
+            text: "queued prompt".to_owned(),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            compacted_at_ms: None,
+            payload_raw_bytes: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: Some(UserPromptStatus::CancelledQueued),
+        };
+        let hist_json = serde_json::to_string(&history_item).unwrap_or_default();
+        assert!(hist_json.contains(r#""promptStatus":"cancelled_queued""#));
+        assert_eq!(
+            serde_json::from_str::<TimelineHistoryItem>(&hist_json).ok(),
+            Some(history_item)
+        );
+
+        let legacy_hist_json = format!(
+            r#"{{"stamp":{},"turnIndex":0,"itemKey":"user_1","kind":"user_prompt","mergeMode":"replace","isComplete":true,"text":"hello"}}"#,
+            serde_json::to_string(&stamp1()).unwrap_or_default()
+        );
+        let legacy_hist: TimelineHistoryItem =
+            serde_json::from_str(&legacy_hist_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_hist.prompt_status, None);
+        assert!(
+            serde_json::to_value(&legacy_hist)
+                .unwrap_or_default()
+                .get("promptStatus")
+                .is_none()
+        );
+
+        let future_delta_json = r#"{"itemKey":"user_3","kind":"user_prompt","turnIndex":2,"isComplete":true,"textDelta":"hi","promptStatus":"future_prompt_status"}"#;
+        let future_delta: TimelineDelta =
+            serde_json::from_str(future_delta_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_delta.prompt_status, Some(UserPromptStatus::Unknown));
+    }
+
+    #[test]
     #[allow(clippy::too_many_lines)]
-    fn prot_024_capabilities_superset_commands_and_effort_roundtrip_and_redaction() {
+    fn prot_026_capabilities_superset_commands_and_effort_roundtrip_and_redaction() {
         let caps = HarnessCapabilities {
             driver_track: DriverTrackWire::Native,
             supports_effort: true,
@@ -4996,7 +5102,8 @@ mod tests {
     }
 
     #[test]
-    fn prot_025_file_diff_and_turn_usage_roundtrip_and_redaction() {
+    #[allow(clippy::too_many_lines)]
+    fn prot_027_file_diff_and_turn_usage_roundtrip_and_redaction() {
         let diff_payload = FileDiffPayload {
             item_id: "item-9".to_owned(),
             files: vec![FileDiffEntry {
@@ -5047,6 +5154,7 @@ mod tests {
             approval_card: None,
             file_diff: Some(diff_payload.clone()),
             turn_usage: None,
+            prompt_status: None,
         };
         let usage_delta = TimelineDelta {
             item_key: "t1:usage".to_owned(),
@@ -5059,6 +5167,7 @@ mod tests {
             approval_card: None,
             file_diff: None,
             turn_usage: Some(usage_payload),
+            prompt_status: None,
         };
         let history_item = TimelineHistoryItem {
             stamp: stamp1(),
@@ -5075,6 +5184,7 @@ mod tests {
             turn_usage: Some(usage_payload),
             compacted_at_ms: None,
             payload_raw_bytes: None,
+            prompt_status: None,
         };
         assert_eq!(
             serde_json::from_str::<TimelineDelta>(
@@ -5100,7 +5210,7 @@ mod tests {
     }
 
     #[test]
-    fn prot_025_omits_absent_diff_and_usage_fields() {
+    fn prot_028_omits_absent_diff_and_usage_fields() {
         let plain_delta = TimelineDelta {
             item_key: "k-plain".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
@@ -5112,6 +5222,7 @@ mod tests {
             approval_card: None,
             file_diff: None,
             turn_usage: None,
+            prompt_status: None,
         };
         let plain_json = serde_json::to_string(&plain_delta).unwrap_or_default();
         assert!(!plain_json.contains("fileDiff"));
@@ -5119,7 +5230,7 @@ mod tests {
     }
 
     #[test]
-    fn prot_026_forward_compat_unknown_and_legacy_defaults() {
+    fn prot_028_forward_compat_unknown_and_legacy_defaults() {
         let future_track: DriverTrackWire =
             serde_json::from_str(r#""future_driver_track""#).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(future_track, DriverTrackWire::Unknown);
@@ -5287,6 +5398,7 @@ mod ts_bindings {
         push_decl::<DeviceAssertion>(cfg, out);
         push_decl::<TimelineEventStamp>(cfg, out);
         push_decl::<TimelineItemKind>(cfg, out);
+        push_decl::<UserPromptStatus>(cfg, out);
         push_decl::<ApprovalCardStatus>(cfg, out);
         push_decl::<PermissionOptionWire>(cfg, out);
         push_decl::<ApprovalCardPayload>(cfg, out);
@@ -5622,6 +5734,7 @@ mod json_schema {
         "FileDiffChangeKind",
         ["add", "delete", "update"]
     );
+    impl_open_enum_json_schema!(UserPromptStatus, "UserPromptStatus", ["cancelled_queued"]);
 
     #[derive(schemars::JsonSchema)]
     #[serde(untagged)]
