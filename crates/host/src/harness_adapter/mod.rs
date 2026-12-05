@@ -20,7 +20,7 @@ use auriga_contract::{
     HarnessRuntimeConfigItem,
 };
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewEntry, ExternalSessionPage, HarnessConnectionHealth,
+    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
     HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, OpenedHarnessSession,
 };
 use auriga_platform::env::LoginEnvSnapshot;
@@ -232,8 +232,7 @@ pub trait HarnessCircuitPolicy: Send + Sync {
 
 type ListSingleflightGroup =
     SingleflightGroup<(String, String, Option<String>), ExternalSessionPage>;
-type PreviewSingleflightGroup =
-    SingleflightGroup<(String, String, String), Vec<ExternalPreviewEntry>>;
+type PreviewSingleflightGroup = SingleflightGroup<(String, String, String), ExternalPreviewResult>;
 type RemoteGatewayProbeFn = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// 基于多驱动 SPI 与 [`ManagedProcessRegistry`] 的宿主下行统一门面适配器。
@@ -1005,7 +1004,7 @@ impl HarnessPort for HostHarnessAdapter {
         &self,
         spec: HarnessLaunchSpec,
         native_session_id: String,
-    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
         Box::pin(async move {
             self.check_circuit_allowed(&spec.harness_id)?;
             if !self.runtime_store.get_or_default(&spec.harness_id).enabled {
@@ -1219,9 +1218,9 @@ mod tests {
             _spec: HarnessLaunchSpec,
             _native_session_id: String,
             _runtime: DriverRuntimeConfig,
-        ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+        ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async { Ok(Vec::new()) })
+            Box::pin(async { Ok(ExternalPreviewResult::default()) })
         }
 
         fn delete_native_session(

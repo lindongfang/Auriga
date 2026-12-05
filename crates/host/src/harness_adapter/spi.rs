@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use auriga_contract::ContractErrorCategory;
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewEntry, ExternalSessionPage, HarnessConnectionHealth,
+    BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
     HarnessLaunchSpec, OpenedHarnessSession,
 };
 use auriga_platform::process::ManagedProcessRegistry;
@@ -146,7 +146,7 @@ pub trait HarnessDriverBackend: Send + Sync {
         spec: HarnessLaunchSpec,
         native_session_id: String,
         runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>>;
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>>;
 
     /// 请求删除指定原生会话。
     fn delete_native_session(

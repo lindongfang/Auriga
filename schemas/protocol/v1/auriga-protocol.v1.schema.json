@@ -1882,6 +1882,11 @@
         "nativeSessionId": {
           "description": "原生会话标识。",
           "type": "string"
+        },
+        "truncated": {
+          "default": false,
+          "description": "是否因单条文本截断或单帧总字节/条数预算上限而截断预览内容。",
+          "type": "boolean"
         }
       },
       "required": [

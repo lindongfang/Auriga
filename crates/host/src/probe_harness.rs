@@ -16,10 +16,10 @@ use auriga_contract::{
     SubagentStatus, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
-    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
-    OpenedHarnessSession,
+    BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
+    ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
+    HarnessStreamEvent, OpenedHarnessSession,
 };
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -206,32 +206,35 @@ impl HarnessPort for ProbeHarnessPort {
         &self,
         spec: HarnessLaunchSpec,
         native_session_id: String,
-    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
         if spec.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
             return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
         }
         Box::pin(async move {
             match native_session_id.as_str() {
-                "probe-ext-01" | "probe-ext-02" | "probe-ext-03" => Ok(vec![
-                    ExternalPreviewEntry {
-                        kind: TimelineItemKind::UserPrompt,
-                        text: format!("Inspect {native_session_id}"),
-                        is_complete: true,
-                        subagent_session_id: None,
-                    },
-                    ExternalPreviewEntry {
-                        kind: TimelineItemKind::ToolCall,
-                        text: format!("probe_read_context({native_session_id})"),
-                        is_complete: true,
-                        subagent_session_id: None,
-                    },
-                    ExternalPreviewEntry {
-                        kind: TimelineItemKind::AssistantMessage,
-                        text: format!("Deterministic probe preview for {native_session_id}."),
-                        is_complete: true,
-                        subagent_session_id: None,
-                    },
-                ]),
+                "probe-ext-01" | "probe-ext-02" | "probe-ext-03" => Ok(ExternalPreviewResult {
+                    items: vec![
+                        ExternalPreviewEntry {
+                            kind: TimelineItemKind::UserPrompt,
+                            text: format!("Inspect {native_session_id}"),
+                            is_complete: true,
+                            subagent_session_id: None,
+                        },
+                        ExternalPreviewEntry {
+                            kind: TimelineItemKind::ToolCall,
+                            text: format!("probe_read_context({native_session_id})"),
+                            is_complete: true,
+                            subagent_session_id: None,
+                        },
+                        ExternalPreviewEntry {
+                            kind: TimelineItemKind::AssistantMessage,
+                            text: format!("Deterministic probe preview for {native_session_id}."),
+                            is_complete: true,
+                            subagent_session_id: None,
+                        },
+                    ],
+                    truncated: false,
+                }),
                 _ => Err(ContractErrorCategory::InvalidRequest),
             }
         })
