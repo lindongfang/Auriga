@@ -5,16 +5,24 @@
  * 且遵循 ADR-0016：备份恢复必须在交互式终端执行 `auri backup restore --input <PATH>`，WebView 不提供覆盖恢复按钮。
  */
 
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import type {
   HostBackupCreatedResult,
   HostDoctorSummary,
   HostStatusSnapshot,
+  PairedDeviceSummary,
+  PendingPairingRequestSummary,
+  RemoteGatewayStatusResult,
+  RemotePairingCodeResult,
   SessionTransportPort,
 } from "@auriga/contract-client";
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { SelectField, type SelectFieldOption } from "../components/SelectField.js";
-import type { CloseGuardSummary } from "./platform-port.js";
+import type { CloseGuardSummary, TlsCertInspectResult } from "./platform-port.js";
+import {
+  formatSpkiGrouped,
+  validatePairingIssueParams,
+} from "./pairing-helpers.js";
 import {
   addWorkspacePreset,
   buildTerminalRestoreCommand,
@@ -31,12 +39,28 @@ const PRESET_HARNESS_OPTIONS: readonly SelectFieldOption[] = [
   { value: "__custom__", label: "自定义 Harness ID…" },
 ];
 
+const TLS_MODE_OPTIONS: readonly SelectFieldOption[] = [
+  { value: "self_signed_spki_pinned", label: "节点密钥自签 SPKI 固定（推荐）" },
+  { value: "custom_certificate", label: "自定义 PEM 证书链 + 私钥" },
+];
+
+interface PendingRemoteEnableConfirm {
+  readonly listenAddr: string;
+  readonly tlsModeLabel: string;
+  readonly spkiGrouped: string;
+  readonly tlsCertPemPath: string | null;
+  readonly tlsKeyPemPath: string | null;
+}
+
 export interface HostOpsPanelProps {
   readonly transport: SessionTransportPort | null;
   readonly hostStatus: HostStatusSnapshot | null;
   readonly presets: readonly WorkspacePreset[];
   readonly nextRequestId: () => string;
   readonly queryCloseGuard?: (() => Promise<CloseGuardSummary>) | undefined;
+  readonly inspectTlsCert?:
+    | ((certPemPath: string, keyPemPath: string) => Promise<TlsCertInspectResult>)
+    | undefined;
   readonly onUpdatePresets: (next: readonly WorkspacePreset[]) => void;
   readonly onApplyPreset: (preset: WorkspacePreset) => void;
   readonly onHostStatusUpdated: (snapshot: HostStatusSnapshot) => void;
@@ -65,6 +89,248 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
   const [shutdownWarnText, setShutdownWarnText] = createSignal(
     "确定停止后台 Auriga 宿主进程（auri daemon）？停止后所有活跃会话与客户端连接将断开。",
   );
+
+  // 远程网关运维状态（仅本机所有者 / 本机管理员挂载）
+  const [remoteStatus, setRemoteStatus] = createSignal<RemoteGatewayStatusResult | null>(null);
+  const [listenAddrInput, setListenAddrInput] = createSignal("");
+  const [tlsModeSelect, setTlsModeSelect] = createSignal("self_signed_spki_pinned");
+  const [certPemPath, setCertPemPath] = createSignal("");
+  const [keyPemPath, setKeyPemPath] = createSignal("");
+  const [remoteOpError, setRemoteOpError] = createSignal<string | null>(null);
+  const [inspectingRemote, setInspectingRemote] = createSignal(false);
+  const [pendingEnableConfirm, setPendingEnableConfirm] =
+    createSignal<PendingRemoteEnableConfirm | null>(null);
+  const [enablingRemote, setEnablingRemote] = createSignal(false);
+  const [disablingRemote, setDisablingRemote] = createSignal(false);
+
+  const [advertiseUrlInput, setAdvertiseUrlInput] = createSignal("");
+  const [ttlInput, setTtlInput] = createSignal("300");
+  const [issuingPairingCode, setIssuingPairingCode] = createSignal(false);
+  const [pairingCodeResult, setPairingCodeResult] = createSignal<RemotePairingCodeResult | null>(
+    null,
+  );
+  const [pairingCopyMsg, setPairingCopyMsg] = createSignal<string | null>(null);
+  const [nowMs, setNowMs] = createSignal(Date.now());
+
+  const [pendingRequests, setPendingRequests] = createSignal<readonly PendingPairingRequestSummary[]>(
+    [],
+  );
+  const [approveTarget, setApproveTarget] = createSignal<PendingPairingRequestSummary | null>(null);
+  const [decidingRequest, setDecidingRequest] = createSignal(false);
+
+  const [devices, setDevices] = createSignal<readonly PairedDeviceSummary[]>([]);
+  const [tamperedCount, setTamperedCount] = createSignal(0);
+  const [revokeTarget, setRevokeTarget] = createSignal<PairedDeviceSummary | null>(null);
+  const [revokingDevice, setRevokingDevice] = createSignal(false);
+
+  const refreshRemoteOpsState = async (activeTransport: SessionTransportPort) => {
+    try {
+      const [gw, pending, devs] = await Promise.all([
+        activeTransport.sendCommand(props.nextRequestId(), "remote_status", {}),
+        activeTransport.sendCommand(props.nextRequestId(), "pairing_requests_list", {}),
+        activeTransport.sendCommand(props.nextRequestId(), "device_list", {}),
+      ]);
+      setRemoteStatus(gw);
+      setPendingRequests(pending.requests);
+      setDevices(devs.devices);
+      setTamperedCount(devs.tamperedRecordCount);
+    } catch (err) {
+      setRemoteOpError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  createEffect(() => {
+    const activeTransport = props.transport;
+    if (!activeTransport) return;
+
+    void refreshRemoteOpsState(activeTransport);
+    const unsubDevices = activeTransport.subscribeWatch("paired_devices", (frame) => {
+      setDevices(frame.state);
+    });
+    const pollTimer = setInterval(() => {
+      void activeTransport
+        .sendCommand(props.nextRequestId(), "pairing_requests_list", {})
+        .then((res) => setPendingRequests(res.requests))
+        .catch(() => {});
+    }, 2500);
+    const countdownTimer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+
+    onCleanup(() => {
+      unsubDevices();
+      clearInterval(pollTimer);
+      clearInterval(countdownTimer);
+    });
+  });
+
+  const handlePrepareEnableRemote = async () => {
+    const t = props.transport;
+    if (!t || inspectingRemote() || enablingRemote()) return;
+    setRemoteOpError(null);
+    const listenAddr = listenAddrInput().trim() || "127.0.0.1:0";
+    if (tlsModeSelect() === "custom_certificate") {
+      const cert = certPemPath().trim();
+      const key = keyPemPath().trim();
+      if (!cert || !key) {
+        setRemoteOpError("选择自定义证书模式时，必须成对填写证书链 PEM 与私钥 PEM 路径");
+        return;
+      }
+      if (!props.inspectTlsCert) {
+        setRemoteOpError("当前运行时未提供 TLS 证书本地预检桥接");
+        return;
+      }
+      setInspectingRemote(true);
+      try {
+        const inspected = await props.inspectTlsCert(cert, key);
+        setPendingEnableConfirm({
+          listenAddr,
+          tlsModeLabel: inspected.mode || "custom_certificate",
+          spkiGrouped: inspected.spkiGroupedFingerprint,
+          tlsCertPemPath: cert,
+          tlsKeyPemPath: key,
+        });
+      } catch (err) {
+        setRemoteOpError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setInspectingRemote(false);
+      }
+      return;
+    }
+
+    const identityFp = props.hostStatus?.identityFingerprint ?? "";
+    setPendingEnableConfirm({
+      listenAddr,
+      tlsModeLabel: "SelfSignedSpkiPinned",
+      spkiGrouped: formatSpkiGrouped(identityFp),
+      tlsCertPemPath: null,
+      tlsKeyPemPath: null,
+    });
+  };
+
+  const handleConfirmEnableRemote = async () => {
+    const t = props.transport;
+    const plan = pendingEnableConfirm();
+    if (!t || !plan || enablingRemote()) return;
+    setEnablingRemote(true);
+    setRemoteOpError(null);
+    try {
+      const status = await t.sendCommand(props.nextRequestId(), "remote_enable", {
+        listenAddr: plan.listenAddr,
+        tlsCertPemPath: plan.tlsCertPemPath,
+        tlsKeyPemPath: plan.tlsKeyPemPath,
+      });
+      setRemoteStatus(status);
+      setPendingEnableConfirm(null);
+      const snap = await t.sendCommand(props.nextRequestId(), "host_status", {});
+      props.onHostStatusUpdated(snap);
+    } catch (err) {
+      setRemoteOpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEnablingRemote(false);
+    }
+  };
+
+  const handleDisableRemote = async () => {
+    const t = props.transport;
+    if (!t || disablingRemote()) return;
+    setDisablingRemote(true);
+    setRemoteOpError(null);
+    try {
+      const status = await t.sendCommand(props.nextRequestId(), "remote_disable", {});
+      setRemoteStatus(status);
+      setPairingCodeResult(null);
+      const snap = await t.sendCommand(props.nextRequestId(), "host_status", {});
+      props.onHostStatusUpdated(snap);
+    } catch (err) {
+      setRemoteOpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDisablingRemote(false);
+    }
+  };
+
+  const handleIssuePairingCode = async () => {
+    const t = props.transport;
+    if (!t || issuingPairingCode()) return;
+    setRemoteOpError(null);
+    setPairingCopyMsg(null);
+    const check = validatePairingIssueParams(advertiseUrlInput(), ttlInput());
+    if (!check.ok) {
+      setRemoteOpError(check.message);
+      return;
+    }
+    setIssuingPairingCode(true);
+    try {
+      const issued = await t.sendCommand(props.nextRequestId(), "remote_pairing_code", {
+        advertiseUrl: check.advertiseUrl,
+        ttlSeconds: check.ttlSeconds,
+      });
+      setPairingCodeResult(issued);
+      setNowMs(Date.now());
+      await refreshRemoteOpsState(t);
+    } catch (err) {
+      setRemoteOpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIssuingPairingCode(false);
+    }
+  };
+
+  const handleCopyPairingCode = async (code: string) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        setPairingCopyMsg("已安全复制配对码（请注意短期有效，切勿粘贴至公共日志）");
+      } else {
+        setPairingCopyMsg("当前环境不支持系统剪贴板写入");
+      }
+    } catch {
+      setPairingCopyMsg("写入系统剪贴板失败");
+    }
+  };
+
+  const handleDecidePairingRequest = async (requestId: string, approve: boolean) => {
+    const t = props.transport;
+    if (!t || decidingRequest()) return;
+    setDecidingRequest(true);
+    setRemoteOpError(null);
+    try {
+      await t.sendCommand(props.nextRequestId(), "pairing_request_decide", {
+        requestId,
+        approve,
+      });
+      setApproveTarget(null);
+      await refreshRemoteOpsState(t);
+    } catch (err) {
+      setRemoteOpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDecidingRequest(false);
+    }
+  };
+
+  const handleConfirmRevokeDevice = async () => {
+    const t = props.transport;
+    const target = revokeTarget();
+    if (!t || !target || revokingDevice()) return;
+    setRevokingDevice(true);
+    setRemoteOpError(null);
+    try {
+      await t.sendCommand(props.nextRequestId(), "device_revoke", {
+        deviceId: target.deviceId,
+      });
+      setRevokeTarget(null);
+      await refreshRemoteOpsState(t);
+    } catch (err) {
+      setRemoteOpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRevokingDevice(false);
+    }
+  };
+
+  const remainingPairingSeconds = () => {
+    const res = pairingCodeResult();
+    if (!res) return 0;
+    return Math.max(0, Math.ceil((res.expiresAtMs - nowMs()) / 1000));
+  };
 
   const handleRefreshStatus = async () => {
     const t = props.transport;
@@ -412,6 +678,321 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
           </Show>
         </article>
 
+        <article class="ops-card" data-testid="host-ops-remote-card">
+          <div class="ops-card-header">
+            <strong>远程网关与设备接入管理</strong>
+            <button
+              type="button"
+              class="desktop-button tl-btn-compact"
+              data-testid="remote-ops-refresh-btn"
+              onClick={() => props.transport && void refreshRemoteOpsState(props.transport)}
+            >
+              刷新远程状态
+            </button>
+          </div>
+
+          <Show when={remoteOpError()}>
+            {(err) => (
+              <div class="tl-error-note" data-testid="remote-ops-error">
+                {err()}
+              </div>
+            )}
+          </Show>
+
+          <dl class="ops-kv-list selectable-content" data-testid="remote-gateway-status-box">
+            <div class="ops-kv-row">
+              <dt>网关状态</dt>
+              <dd data-testid="remote-gateway-enabled-badge">
+                {remoteStatus()?.enabled ? "已开启 (Direct TLS 1.3)" : "已关闭（仅本机可用）"}
+              </dd>
+            </div>
+            <Show when={remoteStatus()?.listenAddr}>
+              {(addr) => (
+                <div class="ops-kv-row">
+                  <dt>监听地址</dt>
+                  <dd class="ext-path-text" data-testid="remote-gateway-listen-addr">
+                    {addr()}
+                  </dd>
+                </div>
+              )}
+            </Show>
+            <Show when={remoteStatus()?.tlsMode}>
+              {(mode) => (
+                <div class="ops-kv-row">
+                  <dt>TLS 模式</dt>
+                  <dd data-testid="remote-gateway-tls-mode">{mode()}</dd>
+                </div>
+              )}
+            </Show>
+            <Show when={remoteStatus()?.tlsSpkiFingerprint}>
+              {(fp) => (
+                <div class="ops-kv-row">
+                  <dt>叶证书 SPKI 指纹</dt>
+                  <dd class="ext-path-text" data-testid="remote-gateway-spki">
+                    {formatSpkiGrouped(fp())}
+                  </dd>
+                </div>
+              )}
+            </Show>
+            <div class="ops-kv-row">
+              <dt>活跃远程连接 / 配对窗口</dt>
+              <dd>
+                {remoteStatus()?.activeRemoteConnections ?? 0} 连接 ·{" "}
+                {remoteStatus()?.activePairingWindows ?? 0} 配对窗口
+              </dd>
+            </div>
+          </dl>
+
+          <Show
+            when={remoteStatus()?.enabled}
+            fallback={
+              <div class="ops-form-stack" data-testid="remote-enable-form">
+                <input
+                  type="text"
+                  class="desktop-input"
+                  data-testid="remote-listen-addr-input"
+                  placeholder="监听地址（留空默认 127.0.0.1:0）"
+                  value={listenAddrInput()}
+                  onInput={(e) => setListenAddrInput(e.currentTarget.value)}
+                />
+                <SelectField
+                  testId="remote-tls-mode-select"
+                  ariaLabel="选择远程网关 TLS 模式"
+                  options={TLS_MODE_OPTIONS}
+                  value={tlsModeSelect()}
+                  onChange={setTlsModeSelect}
+                />
+                <Show when={tlsModeSelect() === "custom_certificate"}>
+                  <input
+                    type="text"
+                    class="desktop-input"
+                    data-testid="remote-cert-pem-input"
+                    placeholder="PEM 证书链路径（如 D:/Certs/server.crt）"
+                    value={certPemPath()}
+                    onInput={(e) => setCertPemPath(e.currentTarget.value)}
+                  />
+                  <input
+                    type="text"
+                    class="desktop-input"
+                    data-testid="remote-key-pem-input"
+                    placeholder="PEM 私钥路径（如 D:/Certs/server.key）"
+                    value={keyPemPath()}
+                    onInput={(e) => setKeyPemPath(e.currentTarget.value)}
+                  />
+                </Show>
+                <button
+                  type="button"
+                  class="desktop-button desktop-button-primary"
+                  data-testid="remote-enable-btn"
+                  disabled={inspectingRemote() || enablingRemote()}
+                  onClick={() => void handlePrepareEnableRemote()}
+                >
+                  {inspectingRemote() ? "正在校验证书…" : "开启远程网关"}
+                </button>
+              </div>
+            }
+          >
+            <div class="ops-form-stack">
+              <button
+                type="button"
+                class="desktop-button desktop-button-danger"
+                data-testid="remote-disable-btn"
+                disabled={disablingRemote()}
+                onClick={() => void handleDisableRemote()}
+              >
+                {disablingRemote() ? "正在关闭…" : "关闭远程网关"}
+              </button>
+
+              <div class="ops-subsection" data-testid="remote-pairing-issue-section">
+                <div class="tl-meta-muted">
+                  纯直连点对点模式（无中心中继服务器），请确保通告地址与宿主端口对远端设备网络可达。
+                </div>
+                <input
+                  type="text"
+                  class="desktop-input"
+                  data-testid="remote-advertise-url-input"
+                  placeholder="可选通告地址（例如 https://192.168.1.10:8443）"
+                  value={advertiseUrlInput()}
+                  onInput={(e) => setAdvertiseUrlInput(e.currentTarget.value)}
+                />
+                <div class="ops-inline-row">
+                  <input
+                    type="text"
+                    class="desktop-input"
+                    data-testid="remote-pairing-ttl-input"
+                    placeholder="有效期秒数 (30-600)"
+                    value={ttlInput()}
+                    onInput={(e) => setTtlInput(e.currentTarget.value)}
+                  />
+                  <button
+                    type="button"
+                    class="desktop-button desktop-button-primary tl-btn-compact"
+                    data-testid="remote-issue-pairing-code-btn"
+                    disabled={issuingPairingCode()}
+                    onClick={() => void handleIssuePairingCode()}
+                  >
+                    {issuingPairingCode() ? "签发中…" : "生成短期配对码"}
+                  </button>
+                </div>
+
+                <Show when={pairingCodeResult()}>
+                  {(issued) => (
+                    <div class="ops-backup-result" data-testid="remote-issued-pairing-card">
+                      <dl class="ops-kv-list selectable-content">
+                        <div class="ops-kv-row">
+                          <dt>节点标识</dt>
+                          <dd class="ext-path-text">{issued().nodeId}</dd>
+                        </div>
+                        <div class="ops-kv-row">
+                          <dt>通告地址</dt>
+                          <dd class="ext-path-text">{issued().advertiseUrl}</dd>
+                        </div>
+                        <div class="ops-kv-row">
+                          <dt>绑定 SPKI 指纹</dt>
+                          <dd class="ext-path-text">
+                            {formatSpkiGrouped(issued().tlsSpkiFingerprint)}
+                          </dd>
+                        </div>
+                        <div class="ops-kv-row">
+                          <dt>剩余有效期</dt>
+                          <dd data-testid="remote-pairing-countdown">
+                            {remainingPairingSeconds()} 秒
+                          </dd>
+                        </div>
+                      </dl>
+                      <div class="ops-inline-row">
+                        <button
+                          type="button"
+                          class="desktop-button tl-btn-compact"
+                          data-testid="remote-copy-pairing-code-btn"
+                          onClick={() => void handleCopyPairingCode(issued().pairingCode)}
+                        >
+                          复制配对码
+                        </button>
+                        <Show when={pairingCopyMsg()}>
+                          {(msg) => (
+                            <span class="tl-meta-muted" data-testid="remote-copy-feedback">
+                              {msg()}
+                            </span>
+                          )}
+                        </Show>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            </div>
+          </Show>
+
+          <div class="ops-subsection" data-testid="remote-pending-requests-section">
+            <div class="ops-card-header">
+              <strong>待审 2A 配对请求队列</strong>
+              <span class="tl-meta-muted">{pendingRequests().length} 项</span>
+            </div>
+            <Show
+              when={pendingRequests().length > 0}
+              fallback={<div class="tl-meta-muted">当前无待审批在线配对请求。</div>}
+            >
+              <div class="ops-preset-list">
+                <For each={pendingRequests()}>
+                  {(req) => (
+                    <div class="ops-preset-item" data-testid={`pending-pairing-${req.requestId}`}>
+                      <div class="ops-preset-meta selectable-content">
+                        <strong>
+                          {req.requestId} · {req.role}
+                        </strong>
+                        <span class="tl-meta-muted ext-path-text">
+                          设备：{req.deviceId}
+                        </span>
+                        <span class="tl-meta-muted ext-path-text">
+                          公钥指纹：{formatSpkiGrouped(req.publicKeyFingerprint)}
+                        </span>
+                        <span class="tl-meta-muted">
+                          提交：{req.createdAtMs} · 过期：{req.expiresAtMs}
+                        </span>
+                      </div>
+                      <div class="ops-inline-row">
+                        <button
+                          type="button"
+                          class="desktop-button desktop-button-primary tl-btn-compact"
+                          data-testid={`pairing-approve-btn-${req.requestId}`}
+                          disabled={decidingRequest()}
+                          onClick={() => setApproveTarget(req)}
+                        >
+                          批准
+                        </button>
+                        <button
+                          type="button"
+                          class="desktop-button desktop-button-danger tl-btn-compact"
+                          data-testid={`pairing-reject-btn-${req.requestId}`}
+                          disabled={decidingRequest()}
+                          onClick={() => void handleDecidePairingRequest(req.requestId, false)}
+                        >
+                          拒绝
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+
+          <div class="ops-subsection" data-testid="remote-paired-devices-section">
+            <div class="ops-card-header">
+              <strong>已配对信任设备清单</strong>
+              <span class="tl-meta-muted" data-testid="remote-devices-summary">
+                {devices().length} 台 · 篡改检测 {tamperedCount()}
+              </span>
+            </div>
+            <Show when={tamperedCount() > 0}>
+              <div class="tl-error-note" data-testid="remote-tamper-warning">
+                检测到 {tamperedCount()} 条签名失效记录已被拒载保留！
+              </div>
+            </Show>
+            <Show
+              when={devices().length > 0}
+              fallback={<div class="tl-meta-muted">暂无已配对信任设备。</div>}
+            >
+              <div class="ops-preset-list">
+                <For each={devices()}>
+                  {(dev) => (
+                    <div class="ops-preset-item" data-testid={`paired-device-${dev.deviceId}`}>
+                      <div class="ops-preset-meta selectable-content">
+                        <strong>
+                          {dev.deviceId} · {dev.role} · gen {dev.authGeneration}
+                        </strong>
+                        <span class="tl-meta-muted ext-path-text">
+                          指纹：
+                          {dev.publicKeyFingerprint
+                            ? formatSpkiGrouped(dev.publicKeyFingerprint)
+                            : "未记录"}
+                        </span>
+                        <span
+                          class="wb-pill"
+                          data-testid={`device-status-pill-${dev.deviceId}`}
+                        >
+                          {dev.revoked ? "已撤销 (revoked)" : "已授权 (active)"}
+                        </span>
+                      </div>
+                      <Show when={!dev.revoked}>
+                        <button
+                          type="button"
+                          class="desktop-button desktop-button-danger tl-btn-compact"
+                          data-testid={`device-revoke-btn-${dev.deviceId}`}
+                          onClick={() => setRevokeTarget(dev)}
+                        >
+                          撤销设备
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </article>
+
         <article class="ops-card ops-card-danger" data-testid="host-ops-shutdown-card">
           <div class="ops-card-header">
             <strong>宿主生命周期控制 (host_shutdown)</strong>
@@ -441,6 +1022,48 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
         busy={shutdownBusy()}
         onCancel={() => setShutdownOpen(false)}
         onConfirm={() => void handleConfirmShutdown()}
+      />
+
+      <ConfirmDialog
+        open={pendingEnableConfirm() !== null}
+        testId="remote-enable-confirm-dialog"
+        title="确认开启 Direct TLS 1.3 远程网关"
+        description={`监听地址：${pendingEnableConfirm()?.listenAddr ?? ""}；TLS 模式：${pendingEnableConfirm()?.tlsModeLabel ?? ""}；叶证书 SPKI 指纹：${pendingEnableConfirm()?.spkiGrouped ?? ""}。确认开启后，外部持短期配对码或已配对客户端将可接入当前宿主。`}
+        confirmLabel={enablingRemote() ? "开启中…" : "确认开启远程网关"}
+        cancelLabel="取消"
+        danger={false}
+        busy={enablingRemote()}
+        onCancel={() => setPendingEnableConfirm(null)}
+        onConfirm={() => void handleConfirmEnableRemote()}
+      />
+
+      <ConfirmDialog
+        open={approveTarget() !== null}
+        testId="pairing-approve-confirm-dialog"
+        title="确认批准 2A 设备配对"
+        description={`请求 ID：${approveTarget()?.requestId ?? ""}；设备 ID：${approveTarget()?.deviceId ?? ""}；角色：${approveTarget()?.role ?? ""}；公钥指纹：${approveTarget() ? formatSpkiGrouped(approveTarget()!.publicKeyFingerprint) : ""}。确认仅批准可信设备接入！`}
+        confirmLabel={decidingRequest() ? "写入账本中…" : "确认批准配对"}
+        cancelLabel="取消"
+        danger={false}
+        busy={decidingRequest()}
+        onCancel={() => setApproveTarget(null)}
+        onConfirm={() => {
+          const req = approveTarget();
+          if (req) void handleDecidePairingRequest(req.requestId, true);
+        }}
+      />
+
+      <ConfirmDialog
+        open={revokeTarget() !== null}
+        testId="device-revoke-confirm-dialog"
+        title="确认撤销已配对设备"
+        description={`确定立即撤销设备 ${revokeTarget()?.deviceId ?? ""}（角色 ${revokeTarget()?.role ?? ""}）？生效后该设备活跃连接将被立即踢出且既有断言永久失效。`}
+        confirmLabel={revokingDevice() ? "撤销中…" : "确认撤销设备"}
+        cancelLabel="取消"
+        danger={true}
+        busy={revokingDevice()}
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={() => void handleConfirmRevokeDevice()}
       />
     </section>
   );

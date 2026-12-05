@@ -115,6 +115,7 @@ html,
 body {
   margin: 0;
   min-width: 320px;
+  width: 100%;
   height: 100dvh;
   overflow: hidden;
   background: var(--bg-canvas);
@@ -123,6 +124,12 @@ body {
   font-synthesis: none;
   overscroll-behavior: none;
   user-select: none;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
 }
 
 button,
@@ -372,6 +379,8 @@ textarea {
 
 .kobalte-dialog-content {
   width: min(440px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   padding: 18px;
   background: var(--bg-surface);
   color: var(--text-primary);
@@ -460,12 +469,14 @@ textarea {
 
 .wb-readonly-banner,
 .wb-error-banner {
-  padding: 8px 10px;
+  flex: 0 0 auto;
+  padding: 6px 10px;
   border-radius: var(--radius-control);
   font-size: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -597,11 +608,13 @@ textarea {
 }
 
 .wb-timeline-region {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 10px;
+  min-width: 0;
+  min-height: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-panel);
@@ -1135,16 +1148,28 @@ textarea {
 }
 
 @media (max-width: 720px) {
+  .desktop-topbar {
+    flex: 0 0 auto;
+  }
+
   .wb-workspace {
+    flex: 1 1 0;
     flex-direction: column;
+    min-height: 0;
   }
 
   .wb-sidebar {
     width: 100%;
     flex: 0 0 auto;
-    max-height: 170px;
+    max-height: 132px;
     border-right: none;
     border-bottom: 1px solid var(--border-default);
+  }
+
+  .wb-main {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .ext-split-body {
@@ -1158,5 +1183,135 @@ textarea {
 
   .kobalte-select-trigger {
     min-width: 104px;
+  }
+}
+
+/* M4 多节点分组、引导弹窗与远程运维防溢出样式 */
+.wb-node-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.wb-node-group-active {
+  border-color: var(--accent-primary);
+}
+
+.wb-node-group-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wb-node-select-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 2px;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.wb-node-label {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.wb-node-submeta,
+.wb-node-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wb-startup-dialog,
+.wb-pairing-dialog {
+  width: min(560px, 100%);
+}
+
+.wb-mode-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.wb-mode-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  min-width: 0;
+}
+
+.wb-mode-card-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.wb-mode-card-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.wb-pairing-form,
+.wb-pairing-preview,
+.wb-pairing-poll-box,
+.ops-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-pairing-preview,
+.wb-pairing-poll-box,
+.ops-subsection {
+  padding: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+}
+
+.wb-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.wb-remote-empty-view {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 18px;
+  margin: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-panel);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+@media (max-width: 560px) {
+  .wb-mode-choice-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

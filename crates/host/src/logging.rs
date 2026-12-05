@@ -99,6 +99,22 @@ pub fn redact_sensitive_text(input: &str) -> String {
         "X-Auriga-Poll-Token:",
         "x-auriga-poll-token=",
         "x-auriga-poll-token:",
+        "\"pairingToken\":",
+        "\"pairing_token\":",
+        "\"pollToken\":",
+        "\"poll_token\":",
+        "\"compactJws\":",
+        "\"compact_jws\":",
+        "\"pairingCode\":",
+        "\"pairing_code\":",
+        "pairingToken:",
+        "pairing_token:",
+        "pollToken:",
+        "poll_token:",
+        "compactJws:",
+        "compact_jws:",
+        "pairingCode:",
+        "pairing_code:",
     ] {
         out = redact_kv_secret(&out, key_eq);
     }
@@ -465,6 +481,7 @@ mod tests {
                    compact_jws=raw.jws.payload pkcs8=MIGHAgEAMBMGByqGSM49 \
                    auriga-pair:v1:pair_payload_secret_0001 pairingToken=ptok_secret_99 \
                    poll_token=poll_secret_88 X-Auriga-Poll-Token: header_poll_77 \
+                   {\"pairingToken\":\"json_ptok_55\",\"pollToken\": \"json_poll_44\",\"compactJws\":\"json_jws_33\",\"pairingCode\":\"json_pcode_22\"} \
                    -----BEGIN RSA PRIVATE KEY-----RSASECRETKEYBODY-----END RSA PRIVATE KEY----- \
                    -----BEGIN PRIVATE KEY-----SECRETKEYBODY-----END PRIVATE KEY-----";
         let redacted = redact_sensitive_text(raw);
@@ -478,6 +495,10 @@ mod tests {
         assert!(!redacted.contains("ptok_secret_99"));
         assert!(!redacted.contains("poll_secret_88"));
         assert!(!redacted.contains("header_poll_77"));
+        assert!(!redacted.contains("json_ptok_55"));
+        assert!(!redacted.contains("json_poll_44"));
+        assert!(!redacted.contains("json_jws_33"));
+        assert!(!redacted.contains("json_pcode_22"));
         assert!(!redacted.contains("RSASECRETKEYBODY"));
         assert!(!redacted.contains("SECRETKEYBODY"));
     }

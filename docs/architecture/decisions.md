@@ -292,3 +292,16 @@
   - `auriga-contract`（及前端 `@auriga/contract-client/contract.ts`）新增 6 组远程网关与 2A 配对命令/响应，`HostStatusSnapshot` 新增可选字段 `remoteListenAddr` 与 `remoteTlsSpkiFingerprint`；
   - `auriga-remote-gateway` 工作区传递闭包严格保持仅依赖 `auriga-contract`；`deny.toml` `[bans.skip]` 按既有政策精确登记 `ring 0.17.14` 引入的 `getrandom 0.2.17` 与 `windows-sys 0.52.0` 例外；
   - 为 Milestone 4 后续切片交付桌面多节点客户端与外部移动端对接完成宿主侧协议与网关全部闭环。
+
+## ADR-0022 桌面首次启动二选一引导、纯远程模式、多节点连接池与方案 A+ 网络路由探活
+
+- **状态**：已实现（2026-12-05）
+- **背景**：Milestone 4 第三纵向切片（`m4-desktop-multinode-and-remote-mode`）需要将 `auri-desktop` 与桌面前端从 M3 的“单本机必附着”模式升级为可同时协同多台远程宿主（且在零本机安装需求下以纯远程形态运行）的跨平台客户端；同时需要解决休眠唤醒与系统网络切换造成的半开死连接僵死问题，而不引入额外网络监听依赖或污染默认无头 `auri` 依赖闭包。
+- **决策**：
+  1. **零本机残留首次引导与按需热切回本机（`OptionalLocalClientSlot` + `desktop_client.json`）**：未配置工作目录优先进入 `pending_mode_choice`（老用户存在历史 `control.db` 或 CI 传入 `--smoke-exit-after-ready` 维持 `local_host`），支持 `--mode local-host | remote-only` 覆盖运行期而不覆写持久化配置；`remote_only` 严禁创建本机锁/库/`blobs/`、`auri daemon` 与提前生成桌面密钥；用户切回本机时经 `OptionalLocalClientSlot` 遗传主窗口回调立即拉起/附着并踢除同 `nodeId` 远程连接（`self_loopback`）。
+  2. **Rust 侧多节点 `RemoteNodePool` 与零凭据隔离**：仅将已锁定的 `rustls`/`tokio-tungstenite`/`hyper` 客户端栈以 `optional = true` 挂载至 `crates/host` `desktop-shell` 特性；`KeyPurpose::DesktopDevice` 独立签发 `sign_jws_es256`、`RemoteNodePool` 严格执行 Direct TLS 1.3 Only SPKI 恒定时间固定、`256 KiB` WSS 硬限、`https://`/`wss://` 2A 配对提交且 `pollToken` 严禁持久化与跨 IPC 暴露；仅 `network_unreachable` 执行有界指数退避重连，`tls_spki_mismatch`/`self_loopback`/`auth_rejected`/`protocol_incompatible` 重连计数严格归零；`auriga-blob` 支持 `/nodes/<nodeId>/<blobId>`（`2 MiB` 流式截断、MIME 白名单、offset-0 魔数复检与零明文落盘），上行附件经 `x-auriga-node-id` 定向分流。
+  3. **三平台零新依赖网络路由变动监听与方案 A+ 四源单飞探活**：在 `auriga-platform::net_watch` 复用已锁定 `windows-sys`/`libc` 实现 `NetworkChangeWatcher`（Windows `NotifyIpInterfaceChange` + `NotifyRouteChange2` 先撤销注册再 `join()` 防 UAF、Linux `AF_NETLINK` + `pipe2`、macOS `PF_ROUTE` + `pipe` + `fcntl`，`300 ms` 防抖合并及受限环境优雅降级）；桌面连接池串联 `net_watch`、墙钟跳变（含时间回拨守卫）、`desktop_probe_remote_connections`（联动前端 `online`/`focus`/`visibilitychange` 节流）及 `15s` 常规心跳四路 single-flight 并发发一轮 `2s` Ping，健康节点零中断复用、半开连接秒级断开重连。
+  4. **两包纯协议多节点内核与受控远程运维界面**：`@auriga/contract-client` 落地零 DOM/Tauri 的 `MultiNodeSessionManager`；`@auriga/desktop-workbench` 新增引导弹窗、纯远程引导空态、按 `nodeId` 分组会话树、屏蔽 `pairingToken` DOM 残留的配对向导，以及对齐真实 `auriga-contract`（`127.0.0.1:0` 默认值 + `desktop_inspect_tls_cert` 自定义 PEM 预检、短期配对码生成复制、2A 审批与设备撤销）的 `HostOpsPanel` 远程运维区域（`RemoteNotifier` 保留至 M5）。
+- **影响**：
+  - `auriga-contract` 线上契约与 `auriga-remote-gateway` 零改动；默认无头 `auri` 仍保持零 GUI 与零客户端传输依赖；
+  - 全链路新增命令均绑定 `"main"` 窗口最小权限白名单并纳入 Playwright `chromium` + `webkit` 双内核自动化门禁，完成 Milestone 4 全部三纵向切片闭环。

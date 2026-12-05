@@ -12,6 +12,8 @@ import {
   type AccessScope,
   type ClientFrame,
   type HostPlatformPort,
+  type PairingRequestStatusWire,
+  type RemoteDisconnectCategory,
   type ServerFrame,
 } from "@auriga/contract-client";
 import type { BlobRangeChunk } from "../components/timeline/helpers.js";
@@ -20,15 +22,90 @@ import type { DesktopPlatformTag } from "../styles/theme.js";
 /** 临时上行附件单文件硬上限（16 MiB，与 `auriga-transcript` 对齐）。 */
 export const MAX_EPHEMERAL_BLOB_BYTES = 16 * 1024 * 1024;
 
+export type DesktopStartupMode = "pending_mode_choice" | "remote_only" | "local_host";
+export type RemoteNodeConnectionStatus = "disconnected" | "connecting" | "connected";
+
+export interface LocalHostBootstrapSummary {
+  readonly connected: boolean;
+  readonly nodeId: string;
+  readonly grantedScope: string;
+  readonly backing: string;
+}
+
+export interface RemoteNodeSnapshot {
+  readonly nodeId: string;
+  readonly label: string;
+  readonly url: string;
+  readonly spkiSha256: string;
+  readonly spkiGroupedFingerprint: string;
+  readonly status: RemoteNodeConnectionStatus;
+  readonly disconnectCategory: RemoteDisconnectCategory | null;
+  readonly errorMessage: string | null;
+  readonly grantedScope: string | null;
+  readonly acceptedFeatures: readonly string[];
+  readonly addedAtMs: number;
+  readonly autoReconnectAttempts: number;
+  readonly connectionGeneration: number;
+  readonly pingSentCount: number;
+}
+
+export interface PairingCodePreview {
+  readonly nodeId: string;
+  readonly url: string;
+  readonly spkiSha256: string;
+  readonly spkiGroupedFingerprint: string;
+  readonly expiresAtMs: number;
+}
+
+export interface PairingSubmitView {
+  readonly pairingSessionId: string;
+  readonly nodeId: string;
+  readonly requestId: string;
+  readonly status: PairingRequestStatusWire;
+  readonly expiresAtMs: number;
+}
+
+export interface PairingPollView {
+  readonly pairingSessionId: string;
+  readonly nodeId: string;
+  readonly requestId: string;
+  readonly status: PairingRequestStatusWire;
+  readonly expiresAtMs: number;
+  readonly node?: RemoteNodeSnapshot | null | undefined;
+}
+
+export interface TlsCertInspectResult {
+  readonly mode: string;
+  readonly spkiFingerprintHex: string;
+  readonly spkiGroupedFingerprint: string;
+}
+
+export interface RemoteServerFrameEvent {
+  readonly nodeId: string;
+  readonly frame: ServerFrame;
+}
+
 export interface DesktopBootstrapState {
   readonly connected: boolean;
-  readonly backing: "attached_owner_pipe" | "in_process_host" | "standalone_preview";
+  readonly backing:
+    | "attached_owner_pipe"
+    | "in_process_host"
+    | "standalone_preview"
+    | "remote_only"
+    | "pending_mode_choice";
   readonly nodeId: string;
   readonly grantedScope: AccessScope | string;
   readonly platform: DesktopPlatformTag;
   readonly protocolVersion: number;
   readonly productVersion: string;
   readonly acceptedFeatures: readonly string[];
+  readonly mode?: DesktopStartupMode | undefined;
+  readonly localHost?: LocalHostBootstrapSummary | undefined;
+  readonly desktopDeviceId?: string | null | undefined;
+  readonly desktopDevicePublicKeyB64?: string | null | undefined;
+  readonly desktopKeyProtectionLevel?: string | null | undefined;
+  readonly desktopKeyError?: string | null | undefined;
+  readonly remoteNodes?: readonly RemoteNodeSnapshot[] | undefined;
 }
 
 export interface CloseGuardSummary {
@@ -53,9 +130,11 @@ export interface StageEphemeralBlobInput {
   readonly mediaType: string;
   readonly bytes: Uint8Array;
   readonly ttlSeconds?: number | undefined;
+  readonly nodeId?: string | undefined;
 }
 
 export interface NonTauriBridgeTestControl {
+  readonly onBootstrap?: (() => Promise<DesktopBootstrapState> | DesktopBootstrapState) | undefined;
   readonly subscribeCloseGuard?:
     | ((handler: (summary: CloseGuardSummary) => void) => () => void)
     | undefined;
@@ -64,11 +143,37 @@ export interface NonTauriBridgeTestControl {
     | undefined;
   readonly onConfirmCloseWindow?: (() => void | Promise<void>) | undefined;
   readonly onReconnectHost?: (() => Promise<DesktopBootstrapState>) | undefined;
+  readonly onSelectStartupMode?:
+    | ((mode: "remote_only" | "local_host") => Promise<DesktopBootstrapState>)
+    | undefined;
+  readonly onEnableLocalHost?: (() => Promise<DesktopBootstrapState>) | undefined;
+  readonly onSendRemoteFrame?: ((nodeId: string, frame: ClientFrame) => Promise<void>) | undefined;
+  readonly subscribeRemoteServerFrame?:
+    | ((handler: (event: RemoteServerFrameEvent) => void) => () => void)
+    | undefined;
+  readonly subscribeRemoteNodeState?:
+    | ((handler: (snapshot: RemoteNodeSnapshot) => void) => () => void)
+    | undefined;
+  readonly onListRemoteNodes?: (() => Promise<readonly RemoteNodeSnapshot[]>) | undefined;
+  readonly onPreviewPairingCode?: ((rawCode: string) => Promise<PairingCodePreview>) | undefined;
+  readonly onSubmitPairing?:
+    | ((rawCode: string, label: string | null) => Promise<PairingSubmitView>)
+    | undefined;
+  readonly onPollPairing?: ((pairingSessionId: string) => Promise<PairingPollView>) | undefined;
+  readonly onConnectRemoteNode?: ((nodeId: string) => Promise<RemoteNodeSnapshot>) | undefined;
+  readonly onDisconnectRemoteNode?: ((nodeId: string) => Promise<void>) | undefined;
+  readonly onRemoveRemoteNode?: ((nodeId: string) => Promise<void>) | undefined;
+  readonly onProbeRemoteConnections?: (() => Promise<void>) | undefined;
+  readonly onInspectTlsCert?:
+    | ((certPemPath: string, keyPemPath: string) => Promise<TlsCertInspectResult>)
+    | undefined;
 }
 
 export interface DesktopBridgePort extends HostPlatformPort {
   readonly isTauriRuntime: boolean;
   bootstrap(): Promise<DesktopBootstrapState>;
+  selectStartupMode(mode: "remote_only" | "local_host"): Promise<DesktopBootstrapState>;
+  enableLocalHost(): Promise<DesktopBootstrapState>;
   queryCloseGuard(): Promise<CloseGuardSummary>;
   onCloseGuardActive(handler: (summary: CloseGuardSummary) => void): Promise<() => void>;
   confirmCloseWindow(): Promise<void>;
@@ -76,6 +181,18 @@ export interface DesktopBridgePort extends HostPlatformPort {
   sendFrame(frame: ClientFrame): Promise<void>;
   onServerFrame(handler: (frame: ServerFrame) => void): Promise<() => void>;
   onHostDisconnected(handler: (reason: string) => void): Promise<() => void>;
+  sendRemoteFrame(nodeId: string, frame: ClientFrame): Promise<void>;
+  onRemoteServerFrame(handler: (event: RemoteServerFrameEvent) => void): Promise<() => void>;
+  onRemoteNodeState(handler: (snapshot: RemoteNodeSnapshot) => void): Promise<() => void>;
+  listRemoteNodes(): Promise<readonly RemoteNodeSnapshot[]>;
+  previewPairingCode(rawCode: string): Promise<PairingCodePreview>;
+  submitPairing(rawCode: string, label?: string | null): Promise<PairingSubmitView>;
+  pollPairing(pairingSessionId: string): Promise<PairingPollView>;
+  connectRemoteNode(nodeId: string): Promise<RemoteNodeSnapshot>;
+  disconnectRemoteNode(nodeId: string): Promise<void>;
+  removeRemoteNode(nodeId: string): Promise<void>;
+  probeRemoteConnections(): Promise<void>;
+  inspectTlsCert(certPemPath: string, keyPemPath: string): Promise<TlsCertInspectResult>;
   stageEphemeralBlob(input: StageEphemeralBlobInput): Promise<StagedBlobSummary>;
   loadBlobRange(
     nodeId: string,
@@ -90,13 +207,20 @@ export function isDesktopTauriRuntime(): boolean {
   return isTauri();
 }
 
-/** 按目标平台生成与 `auriga-blob` 协议一致的只读资源 URL。 */
-export function buildPlatformBlobUrl(platform: DesktopPlatformTag, blobId: string): string {
+/** 按目标平台生成与 `auriga-blob` 协议一致的只读资源 URL（多节点带 `/nodes/<nodeId>/<blobId>` 前缀）。 */
+export function buildPlatformBlobUrl(
+  platform: DesktopPlatformTag,
+  blobId: string,
+  nodeId?: string,
+): string {
   const cleanId = encodeURIComponent(blobId);
+  const path = nodeId
+    ? `nodes/${encodeURIComponent(nodeId)}/${cleanId}`
+    : cleanId;
   if (platform === "tauri-windows") {
-    return `http://${BLOB_URI_SCHEME}.localhost/${cleanId}`;
+    return `http://${BLOB_URI_SCHEME}.localhost/${path}`;
   }
-  return `${BLOB_URI_SCHEME}://localhost/${cleanId}`;
+  return `${BLOB_URI_SCHEME}://localhost/${path}`;
 }
 
 export function detectBrowserDefaultPlatform(): DesktopPlatformTag {
@@ -130,8 +254,8 @@ export function createDesktopBridgePort(
 
   return {
     isTauriRuntime: tauriRuntime,
-    resolveBlobUrl(_nodeId: string, blobId: string): string {
-      return buildPlatformBlobUrl(getPlatform(), blobId);
+    resolveBlobUrl(nodeId: string, blobId: string): string {
+      return buildPlatformBlobUrl(getPlatform(), blobId, nodeId || undefined);
     },
     async pickLocalDirectory(): Promise<string | null> {
       if (!tauriRuntime) {
@@ -141,6 +265,9 @@ export function createDesktopBridgePort(
     },
     async bootstrap(): Promise<DesktopBootstrapState> {
       if (!tauriRuntime) {
+        if (testControl?.onBootstrap) {
+          return testControl.onBootstrap();
+        }
         return {
           connected: true,
           backing: "standalone_preview",
@@ -153,6 +280,24 @@ export function createDesktopBridgePort(
         };
       }
       return invoke<DesktopBootstrapState>("desktop_bootstrap_state");
+    },
+    async selectStartupMode(mode: "remote_only" | "local_host"): Promise<DesktopBootstrapState> {
+      if (!tauriRuntime) {
+        if (testControl?.onSelectStartupMode) {
+          return testControl.onSelectStartupMode(mode);
+        }
+        throw new Error("非 Tauri 运行时未注入 selectStartupMode 测试桩");
+      }
+      return invoke<DesktopBootstrapState>("desktop_select_startup_mode", { mode });
+    },
+    async enableLocalHost(): Promise<DesktopBootstrapState> {
+      if (!tauriRuntime) {
+        if (testControl?.onEnableLocalHost) {
+          return testControl.onEnableLocalHost();
+        }
+        throw new Error("非 Tauri 运行时未注入 enableLocalHost 测试桩");
+      }
+      return invoke<DesktopBootstrapState>("desktop_enable_local_host");
     },
     async queryCloseGuard(): Promise<CloseGuardSummary> {
       if (!tauriRuntime) {
@@ -219,12 +364,121 @@ export function createDesktopBridgePort(
         handler(event.payload?.reason ?? "后台守护进程已断开");
       });
     },
+    async sendRemoteFrame(nodeId: string, frame: ClientFrame): Promise<void> {
+      if (!tauriRuntime) {
+        if (testControl?.onSendRemoteFrame) {
+          await testControl.onSendRemoteFrame(nodeId, frame);
+          return;
+        }
+        throw new Error("非 Tauri 运行时不允许调用 desktop_remote_send_frame");
+      }
+      await invoke<void>("desktop_remote_send_frame", { nodeId, frame });
+    },
+    async onRemoteServerFrame(
+      handler: (event: RemoteServerFrameEvent) => void,
+    ): Promise<() => void> {
+      if (!tauriRuntime) {
+        return testControl?.subscribeRemoteServerFrame?.(handler) ?? (() => {});
+      }
+      return listen<RemoteServerFrameEvent>("auriga://remote-server-frame", (event) => {
+        handler(event.payload);
+      });
+    },
+    async onRemoteNodeState(handler: (snapshot: RemoteNodeSnapshot) => void): Promise<() => void> {
+      if (!tauriRuntime) {
+        return testControl?.subscribeRemoteNodeState?.(handler) ?? (() => {});
+      }
+      return listen<RemoteNodeSnapshot>("auriga://remote-node-state", (event) => {
+        handler(event.payload);
+      });
+    },
+    async listRemoteNodes(): Promise<readonly RemoteNodeSnapshot[]> {
+      if (!tauriRuntime) {
+        return testControl?.onListRemoteNodes ? testControl.onListRemoteNodes() : [];
+      }
+      return invoke<RemoteNodeSnapshot[]>("desktop_remote_nodes_list");
+    },
+    async previewPairingCode(rawCode: string): Promise<PairingCodePreview> {
+      if (!tauriRuntime) {
+        if (testControl?.onPreviewPairingCode) {
+          return testControl.onPreviewPairingCode(rawCode);
+        }
+        throw new Error("非 Tauri 运行时未注入 previewPairingCode 测试桩");
+      }
+      return invoke<PairingCodePreview>("desktop_preview_pairing_code", { rawCode });
+    },
+    async submitPairing(rawCode: string, label: string | null = null): Promise<PairingSubmitView> {
+      if (!tauriRuntime) {
+        if (testControl?.onSubmitPairing) {
+          return testControl.onSubmitPairing(rawCode, label);
+        }
+        throw new Error("非 Tauri 运行时未注入 submitPairing 测试桩");
+      }
+      return invoke<PairingSubmitView>("desktop_submit_pairing", { rawCode, label });
+    },
+    async pollPairing(pairingSessionId: string): Promise<PairingPollView> {
+      if (!tauriRuntime) {
+        if (testControl?.onPollPairing) {
+          return testControl.onPollPairing(pairingSessionId);
+        }
+        throw new Error("非 Tauri 运行时未注入 pollPairing 测试桩");
+      }
+      return invoke<PairingPollView>("desktop_poll_pairing", { pairingSessionId });
+    },
+    async connectRemoteNode(nodeId: string): Promise<RemoteNodeSnapshot> {
+      if (!tauriRuntime) {
+        if (testControl?.onConnectRemoteNode) {
+          return testControl.onConnectRemoteNode(nodeId);
+        }
+        throw new Error("非 Tauri 运行时未注入 connectRemoteNode 测试桩");
+      }
+      return invoke<RemoteNodeSnapshot>("desktop_connect_remote_node", { nodeId });
+    },
+    async disconnectRemoteNode(nodeId: string): Promise<void> {
+      if (!tauriRuntime) {
+        if (testControl?.onDisconnectRemoteNode) {
+          await testControl.onDisconnectRemoteNode(nodeId);
+          return;
+        }
+        return;
+      }
+      await invoke<void>("desktop_disconnect_remote_node", { nodeId });
+    },
+    async removeRemoteNode(nodeId: string): Promise<void> {
+      if (!tauriRuntime) {
+        if (testControl?.onRemoveRemoteNode) {
+          await testControl.onRemoveRemoteNode(nodeId);
+          return;
+        }
+        return;
+      }
+      await invoke<void>("desktop_remove_remote_node", { nodeId });
+    },
+    async probeRemoteConnections(): Promise<void> {
+      if (!tauriRuntime) {
+        await testControl?.onProbeRemoteConnections?.();
+        return;
+      }
+      await invoke<void>("desktop_probe_remote_connections");
+    },
+    async inspectTlsCert(certPemPath: string, keyPemPath: string): Promise<TlsCertInspectResult> {
+      if (!tauriRuntime) {
+        if (testControl?.onInspectTlsCert) {
+          return testControl.onInspectTlsCert(certPemPath, keyPemPath);
+        }
+        throw new Error("非 Tauri 运行时未注入 inspectTlsCert 测试桩");
+      }
+      return invoke<TlsCertInspectResult>("desktop_inspect_tls_cert", {
+        certPemPath,
+        keyPemPath,
+      });
+    },
     async stageEphemeralBlob(input: StageEphemeralBlobInput): Promise<StagedBlobSummary> {
       assertEphemeralBlobWithinLimit(input.bytes.byteLength);
       if (!tauriRuntime) {
         return {
           blobId: input.blobId,
-          ownerClientId: "local:owner",
+          ownerClientId: input.nodeId ? `remote:${input.nodeId}` : "local:owner",
           mediaType: input.mediaType,
           byteLen: input.bytes.byteLength,
           sha256Hex: "0".repeat(64),
@@ -233,12 +487,16 @@ export function createDesktopBridgePort(
           rootSessionId: null,
         };
       }
+      const headers: Record<string, string> = {
+        "x-auriga-blob-id": input.blobId,
+        "x-auriga-media-type": input.mediaType,
+        "x-auriga-ttl-seconds": String(input.ttlSeconds ?? 600),
+      };
+      if (input.nodeId) {
+        headers["x-auriga-node-id"] = input.nodeId;
+      }
       return invoke<StagedBlobSummary>("desktop_stage_ephemeral_blob", input.bytes, {
-        headers: {
-          "x-auriga-blob-id": input.blobId,
-          "x-auriga-media-type": input.mediaType,
-          "x-auriga-ttl-seconds": String(input.ttlSeconds ?? 600),
-        },
+        headers,
       });
     },
     async loadBlobRange(
@@ -247,9 +505,10 @@ export function createDesktopBridgePort(
       start: number,
       endInclusive: number,
     ): Promise<BlobRangeChunk> {
+      const cleanId = encodeURIComponent(blobId);
       const targetUrl = tauriRuntime
-        ? buildPlatformBlobUrl(getPlatform(), blobId)
-        : `/__mock_blobs/${encodeURIComponent(blobId)}`;
+        ? buildPlatformBlobUrl(getPlatform(), blobId, nodeId || undefined)
+        : `/__mock_blobs/${cleanId}${nodeId ? `?nodeId=${encodeURIComponent(nodeId)}` : ""}`;
       const response = await fetch(targetUrl, {
         method: "GET",
         headers: {

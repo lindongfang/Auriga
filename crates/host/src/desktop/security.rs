@@ -116,6 +116,18 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
         "allow-desktop-pick-directory",
         "allow-desktop-confirm-close-window",
         "allow-desktop-reconnect-host",
+        "allow-desktop-select-startup-mode",
+        "allow-desktop-enable-local-host",
+        "allow-desktop-remote-send-frame",
+        "allow-desktop-remote-nodes-list",
+        "allow-desktop-preview-pairing-code",
+        "allow-desktop-submit-pairing",
+        "allow-desktop-poll-pairing",
+        "allow-desktop-connect-remote-node",
+        "allow-desktop-disconnect-remote-node",
+        "allow-desktop-remove-remote-node",
+        "allow-desktop-probe-remote-connections",
+        "allow-desktop-inspect-tls-cert",
     ] {
         if !perm_names.contains(&required) {
             return Err(format!("capabilities 缺少必需最小权限 `{required}`"));
