@@ -19,8 +19,9 @@ use auriga_contract::{
     ContractErrorCategory, DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams,
     ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame, HostBackupCreateParams,
     PermissionDecisionInput, ServerFrame, SessionArchiveParams, SessionCreateParams,
-    SessionDeleteHardParams, SessionListParams, SessionPromptParams, StreamResumeCursor,
-    SubscriptionCloseReason, TimelineItemKind,
+    SessionDeleteHardParams, SessionHistoryPageParams, SessionListParams, SessionPrewarmParams,
+    SessionPromptParams, SessionSubagentsListParams, StreamResumeCursor, SubscriptionCloseReason,
+    TimelineItemKind,
 };
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::domain::trust::{
@@ -161,6 +162,36 @@ fn admit_local_admin_grant(host: &HeadlessHost) -> ConnectionGrant {
         .expect("admit local admin")
 }
 
+#[derive(Clone, Copy)]
+struct E2eHostOptions {
+    policy: SessionResourcePolicy,
+    idle_override: Option<Duration>,
+    prewarm_override: Option<Duration>,
+    external_read_warmer_ttl: Duration,
+    request_timeout: Duration,
+    bind_local_ipc: bool,
+}
+
+fn start_e2e_host_with_options(
+    data_dir: &Path,
+    log_dir: &Path,
+    registry: HarnessRegistryConfig,
+    options: E2eHostOptions,
+) -> HeadlessHost {
+    let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    cfg.harness_registry = registry;
+    cfg.policy = options.policy;
+    cfg.idle_reclaim_override = options.idle_override;
+    cfg.prewarm_idle_reclaim_override = options.prewarm_override;
+    cfg.external_read_warmer_ttl = options.external_read_warmer_ttl;
+    cfg.harness_request_timeout = options.request_timeout;
+    cfg.bind_local_ipc = options.bind_local_ipc;
+    HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start HeadlessHost")
+}
+
 fn start_e2e_host(
     data_dir: &Path,
     log_dir: &Path,
@@ -169,16 +200,20 @@ fn start_e2e_host(
     idle_override: Option<Duration>,
     bind_local_ipc: bool,
 ) -> HeadlessHost {
-    let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
-    let mut cfg = HeadlessHostConfig::for_paths(paths);
-    cfg.keyvault_prefer_hardware = false;
-    cfg.harness_registry = registry;
-    cfg.policy = policy;
-    cfg.idle_reclaim_override = idle_override;
-    cfg.harness_request_timeout = Duration::from_secs(15);
-    cfg.bind_local_ipc = bind_local_ipc;
-    HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
-        .expect("start HeadlessHost")
+    start_e2e_host_with_options(
+        data_dir,
+        log_dir,
+        registry,
+        E2eHostOptions {
+            policy,
+            idle_override,
+            prewarm_override: None,
+            external_read_warmer_ttl:
+                auriga_host::harness_adapter::DEFAULT_EXTERNAL_READ_WARMER_TTL,
+            request_timeout: Duration::from_secs(15),
+            bind_local_ipc,
+        },
+    )
 }
 
 async fn query_host_active_sessions(client: &mut InProcessProtocolClient) -> u32 {
@@ -295,6 +330,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
     let disabled_policy = SessionResourcePolicy {
         idle_reclaim_seconds: 0,
         max_queued_inputs_per_session: 3,
+        ..SessionResourcePolicy::standard()
     };
     let host_dis = start_e2e_host(
         &data_dir,
@@ -389,7 +425,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         &log_dir,
         mock_harness_registry(envs.clone()),
         SessionResourcePolicy::standard(),
-        Some(Duration::from_millis(140)),
+        Some(Duration::from_millis(300)),
         false,
     );
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -472,7 +508,10 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             }),
         )
         .await;
-    assert!(initial_2.is_none());
+    assert!(
+        initial_2.is_none(),
+        "s2 干净唤醒不应收到首帧: {initial_2:?}"
+    );
     let _ = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid2,
@@ -496,6 +535,12 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         resume_cnt, 2,
         "两次唤醒必须均走 session/resume: {counters:?}"
     );
+
+    let deadline_s2_end = Instant::now() + Duration::from_secs(4);
+    while query_host_active_sessions(&mut client).await > 0 {
+        assert!(Instant::now() < deadline_s2_end, "等待 s2 结束卸载超时");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     // 会话 3：验证 session/resume 返回 -32601 回退 session/load 且重放 270 条更新时不死锁、保代际与续轮次（P1-2）。
     let (sid3, gen3) = create_session_and_sub(&mut client, &ws, "s3").await;
@@ -536,7 +581,10 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
             }),
         )
         .await;
-    assert!(initial_3.is_none());
+    assert!(
+        initial_3.is_none(),
+        "s3 干净唤醒不应收到首帧: {initial_3:?}"
+    );
     let _ = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid3,
@@ -573,41 +621,55 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     fs::create_dir_all(&ws).expect("ws");
     let pid_log = tmp.sub("pids.log");
 
-    let mut envs = BTreeMap::new();
-    envs.insert(
+    // 校验默认 external_read_warmer_ttl == 45s。
+    let default_paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("default paths");
+    assert_eq!(
+        HeadlessHostConfig::for_paths(default_paths).external_read_warmer_ttl,
+        Duration::from_secs(45)
+    );
+
+    let mut base_envs = BTreeMap::new();
+    base_envs.insert(
         "AURIGA_MOCK_PID_LOG".to_owned(),
         pid_log.to_string_lossy().into_owned(),
     );
-    envs.insert("AURIGA_MOCK_LOAD_UPDATE_COUNT".to_owned(), "270".to_owned());
+    base_envs.insert("AURIGA_MOCK_LOAD_UPDATE_COUNT".to_owned(), "270".to_owned());
 
-    let host = start_e2e_host(
+    // === 阶段 A：ttl = Duration::ZERO 禁用模式（每次调用新建并立即退出，pid_log.len() == 3）+ RBAC + 零落库 ===
+    let host_zero = start_e2e_host_with_options(
         &data_dir,
         &log_dir,
-        mock_harness_registry(envs.clone()),
-        SessionResourcePolicy::standard(),
-        None,
-        false,
+        mock_harness_registry(base_envs.clone()),
+        E2eHostOptions {
+            policy: SessionResourcePolicy::standard(),
+            idle_override: None,
+            prewarm_override: None,
+            external_read_warmer_ttl: Duration::ZERO,
+            request_timeout: Duration::from_secs(15),
+            bind_local_ipc: false,
+        },
     );
 
-    let admin_grant = admit_local_admin_grant(&host);
-    let notif_grant = admit_remote_notifier_grant(&host, "notif-016");
+    let admin_grant = admit_local_admin_grant(&host_zero);
+    let notif_grant = admit_remote_notifier_grant(&host_zero, "notif-016");
     let mut admin_client = InProcessProtocolClient::connect_pre_authorized(
-        &host,
+        &host_zero,
         admin_grant,
         ClientKind::LocalAdminCli,
         AccessScope::LocalAdmin,
     )
     .await;
     let mut notif_client = InProcessProtocolClient::connect_pre_authorized(
-        &host,
+        &host_zero,
         notif_grant,
         ClientKind::RemoteNotifierRelay,
         AccessScope::RemoteNotifier,
     )
     .await;
-    let mut owner_client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut owner_client = InProcessProtocolClient::connect_local_owner(&host_zero).await;
 
     let ws_str = ws.to_string_lossy().into_owned();
+    let ws_alt_str = ws.join(".").to_string_lossy().into_owned();
     for cli in [&mut admin_client, &mut notif_client] {
         let err1 = cli
             .send_command(CommandPayload::ExternalSessionsList(
@@ -633,7 +695,6 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         assert_eq!(err2.0, ContractErrorCategory::Unauthorized);
     }
 
-    // 分页列表与 >256 条通知只读预览（并发排空绝不死锁）：
     let CommandResponse::ExternalSessionsList(page1) = owner_client
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
@@ -654,7 +715,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     let CommandResponse::ExternalSessionsList(page2) = owner_client
         .send_command(CommandPayload::ExternalSessionsList(
             ExternalSessionsListParams {
-                workspace_path: ws_str.clone(),
+                workspace_path: ws_alt_str.clone(),
                 harness_id: "mock".to_owned(),
                 cursor: page1.next_cursor,
             },
@@ -668,7 +729,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     assert_eq!(page2.sessions[0].native_session_id, "ext-nat-3");
     assert_eq!(page2.next_cursor, None);
 
-    let CommandResponse::ExternalSessionPreview(preview) = owner_client
+    let CommandResponse::ExternalSessionPreview(preview_zero) = owner_client
         .send_command(CommandPayload::ExternalSessionPreview(
             ExternalSessionPreviewParams {
                 workspace_path: ws_str.clone(),
@@ -681,80 +742,43 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     else {
         panic!("expected ExternalSessionPreview");
     };
-    assert_eq!(preview.items.len(), 270);
-    assert_eq!(preview.items[0].kind, TimelineItemKind::UserPrompt);
-    assert_eq!(preview.items[1].kind, TimelineItemKind::AssistantMessage);
+    assert_eq!(preview_zero.items.len(), 270);
+    assert_eq!(preview_zero.items[0].kind, TimelineItemKind::UserPrompt);
+    assert_eq!(
+        preview_zero.items[1].kind,
+        TimelineItemKind::AssistantMessage
+    );
 
-    // 验证短连接子进程全部回收归零：
     assert_eq!(read_pid_log(&pid_log).len(), 3);
-    assert_all_logged_pids_dead(&pid_log, "sess_016 short-lived external commands").await;
-
-    // 零落库检查：control.db（含 workspaces、sessions、command_idempotency）与 transcript.db 零新增记录！
+    assert_all_logged_pids_dead(&pid_log, "sess_016 ttl=0 immediate exit").await;
     assert!(
-        host.control_store()
+        host_zero
+            .control_store()
             .list_workspaces()
             .expect("ws")
             .is_empty()
     );
     assert!(
-        host.control_store()
+        host_zero
+            .control_store()
             .list_sessions(true)
             .expect("sess")
             .is_empty()
     );
     assert_eq!(query_host_active_sessions(&mut owner_client).await, 0);
-    // 切换为不支持外部能力的模拟桩测试 -32601 -> CapabilityUnsupported 与进程回收：
-    let mut unsup_envs = envs;
-    unsup_envs.insert(
-        "AURIGA_MOCK_UNSUPPORTED_EXTERNAL".to_owned(),
-        "1".to_owned(),
-    );
-    host.harness_adapter().set_command(
-        "mock",
-        mock_harness_registry(unsup_envs)
-            .get("mock")
-            .expect("mock")
-            .clone(),
-    );
-    let err_list = owner_client
-        .send_command(CommandPayload::ExternalSessionsList(
-            ExternalSessionsListParams {
-                workspace_path: ws_str.clone(),
-                harness_id: "mock".to_owned(),
-                cursor: None,
-            },
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(err_list.0, ContractErrorCategory::CapabilityUnsupported);
-    let err_prev = owner_client
-        .send_command(CommandPayload::ExternalSessionPreview(
-            ExternalSessionPreviewParams {
-                workspace_path: ws_str,
-                harness_id: "mock".to_owned(),
-                native_session_id: "ext-nat-1".to_owned(),
-            },
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(err_prev.0, ContractErrorCategory::CapabilityUnsupported);
-    assert_all_logged_pids_dead(&pid_log, "sess_016 unsupported -32601").await;
 
     drop(admin_client);
     drop(notif_client);
     drop(owner_client);
-    host.shutdown().await;
+    host_zero.shutdown().await;
 
-    // 停机释放独占锁后只读校验双库零写盘痕迹：
+    // 校验阶段 A 只读浏览零写入双库：
     {
         let ctrl_ro = Connection::open(data_dir.join("control.db")).expect("ctrl ro");
         let idem_cnt: i64 = ctrl_ro
             .query_row("SELECT COUNT(*) FROM command_idempotency", [], |r| r.get(0))
             .expect("idem cnt");
-        assert_eq!(
-            idem_cnt, 0,
-            "外部只读预览/列表绝不得污染 command_idempotency"
-        );
+        assert_eq!(idem_cnt, 0, "外部只读浏览绝不得写入 command_idempotency");
         let ts_ro = Connection::open(data_dir.join("transcript.db")).expect("ts ro");
         for tbl in [
             "transcript_events",
@@ -768,6 +792,657 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             assert_eq!(cnt, 0, "外部只读浏览绝不得写入 {tbl}");
         }
     }
+
+    // === 阶段 B：Short-TTL Read Warmer 复用、串行借用、借前排空、PreviewScopeTracker、set_command 失效与错误销毁 ===
+    let tmp_pool = TempTestDir::new("sess016-pool");
+    let data_pool = tmp_pool.sub("data");
+    let log_pool = tmp_pool.sub("logs");
+    let pid_pool = tmp_pool.sub("pids_pool.log");
+    let mut pool_envs = base_envs.clone();
+    pool_envs.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        pid_pool.to_string_lossy().into_owned(),
+    );
+    let host_pool = start_e2e_host_with_options(
+        &data_pool,
+        &log_pool,
+        mock_harness_registry(pool_envs.clone()),
+        E2eHostOptions {
+            policy: SessionResourcePolicy::standard(),
+            idle_override: None,
+            prewarm_override: None,
+            external_read_warmer_ttl: Duration::from_millis(1500),
+            request_timeout: Duration::from_millis(800),
+            bind_local_ipc: false,
+        },
+    );
+    let mut owner_p1 = InProcessProtocolClient::connect_local_owner(&host_pool).await;
+    let mut owner_p2 = InProcessProtocolClient::connect_local_owner(&host_pool).await;
+
+    // 同键连续列表 + 并发预览 -> 严格只冷启 1 个进程并串行复用。
+    let _ = owner_p1
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("pool list 1");
+    let (res_a, res_b) = tokio::join!(
+        owner_p1.send_command(CommandPayload::ExternalSessionPreview(
+            ExternalSessionPreviewParams {
+                workspace_path: ws_alt_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-1".to_owned(),
+            },
+        )),
+        owner_p2.send_command(CommandPayload::ExternalSessionPreview(
+            ExternalSessionPreviewParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-1".to_owned(),
+            },
+        ))
+    );
+    assert!(res_a.is_ok() && res_b.is_ok());
+    let pids_reused = read_pid_log(&pid_pool);
+    assert_eq!(
+        pids_reused.len(),
+        1,
+        "TTL 内同键列表与并发预览必须严格复用单连接"
+    );
+    assert!(is_os_pid_alive(pids_reused[0]), "复用连接应保持活跃");
+
+    // 热更 set_command 失效旧连接，启用 B 自身 ID 滞留通知与跨会话/自环噪声校验：
+    let trail_marker = tmp_pool.sub("trail_self_b_sent.marker");
+    let mut iso_envs = pool_envs.clone();
+    iso_envs.insert(
+        "AURIGA_MOCK_TRAIL_SELF_B_AFTER_A".to_owned(),
+        "1".to_owned(),
+    );
+    iso_envs.insert(
+        "AURIGA_MOCK_TRAIL_MARKER_PATH".to_owned(),
+        trail_marker.to_string_lossy().into_owned(),
+    );
+    iso_envs.insert(
+        "AURIGA_MOCK_LOAD_CROSS_SCOPE_NOISE".to_owned(),
+        "1".to_owned(),
+    );
+    host_pool.harness_adapter().set_command(
+        "mock",
+        mock_harness_registry(iso_envs)
+            .get("mock")
+            .expect("mock")
+            .clone(),
+    );
+
+    let _ = owner_p1
+        .send_command(CommandPayload::ExternalSessionPreview(
+            ExternalSessionPreviewParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-1".to_owned(),
+            },
+        ))
+        .await
+        .expect("preview A with trailing self-B");
+    // 等待 A 返回后模拟桩写出滞留尾通知落盘哨兵，再给宿主 stdout reader 线程充分入队时间。
+    let trail_deadline = Instant::now() + Duration::from_millis(1200);
+    while !trail_marker.exists() {
+        assert!(
+            Instant::now() < trail_deadline,
+            "等待模拟桩写出滞留尾通知超时"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let CommandResponse::ExternalSessionPreview(preview_b) = owner_p1
+        .send_command(CommandPayload::ExternalSessionPreview(
+            ExternalSessionPreviewParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-2".to_owned(),
+            },
+        ))
+        .await
+        .expect("preview B with cross-scope isolation")
+    else {
+        panic!("expected ExternalSessionPreview");
+    };
+    let pids_after_iso = read_pid_log(&pid_pool);
+    assert_eq!(
+        pids_after_iso.len(),
+        2,
+        "set_command 失效后重建 1 个新连接，随后预览 A/B 严格复用该新连接"
+    );
+    let combined_texts: Vec<&str> = preview_b.items.iter().map(|i| i.text.as_str()).collect();
+    assert!(
+        !combined_texts.contains(&"STALE_SELF_B_TRAIL"),
+        "借前 try_recv() 排空必须拦截入池后滞留的 B 自身 ID 尾通知"
+    );
+    assert!(
+        !combined_texts.iter().any(|t| t.contains("LEAK_FROM_")
+            || t.contains("SELF_LOOP_ROOT")
+            || t.contains("FORGED_PARENT")),
+        "PreviewScopeTracker 必须丢弃 A 会话、未声明第三方、空白与自环/伪造父节点事件"
+    );
+    assert!(
+        combined_texts.contains(&"valid-child-output"),
+        "合法已委派子会话消息必须保留"
+    );
+    assert!(
+        preview_b.items.len() >= 272,
+        "超过 256 条通知必须完整收齐不阻塞：actual={}",
+        preview_b.items.len()
+    );
+
+    // 验证 set_command 切换 -32601、RPC 错误与超时立即销毁不回池：
+    for (env_key, env_val, expected_cat) in [
+        (
+            "AURIGA_MOCK_UNSUPPORTED_EXTERNAL",
+            "1",
+            ContractErrorCategory::CapabilityUnsupported,
+        ),
+        (
+            "AURIGA_MOCK_EXTERNAL_RPC_ERROR",
+            "1",
+            ContractErrorCategory::InternalUnavailable,
+        ),
+        (
+            "AURIGA_MOCK_EXTERNAL_TIMEOUT_MS",
+            "2000",
+            ContractErrorCategory::InternalUnavailable,
+        ),
+    ] {
+        // 先确保有一个健康池化连接存活，再热更命令验证立即失效与错误销毁。
+        host_pool.harness_adapter().set_command(
+            "mock",
+            mock_harness_registry(pool_envs.clone())
+                .get("mock")
+                .expect("mock")
+                .clone(),
+        );
+        let _ = owner_p1
+            .send_command(CommandPayload::ExternalSessionsList(
+                ExternalSessionsListParams {
+                    workspace_path: ws_str.clone(),
+                    harness_id: "mock".to_owned(),
+                    cursor: None,
+                },
+            ))
+            .await
+            .expect("warm healthy pool before error check");
+
+        let mut bad_envs = pool_envs.clone();
+        bad_envs.insert(env_key.to_owned(), env_val.to_owned());
+        host_pool.harness_adapter().set_command(
+            "mock",
+            mock_harness_registry(bad_envs)
+                .get("mock")
+                .expect("mock")
+                .clone(),
+        );
+        let err = owner_p1
+            .send_command(CommandPayload::ExternalSessionsList(
+                ExternalSessionsListParams {
+                    workspace_path: ws_str.clone(),
+                    harness_id: "mock".to_owned(),
+                    cursor: None,
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, expected_cat, "env={env_key}");
+        assert_all_logged_pids_dead(&pid_pool, env_key).await;
+    }
+
+    // 切回健康桩验证 TTL 到期自动回收：
+    host_pool.harness_adapter().set_command(
+        "mock",
+        mock_harness_registry(pool_envs.clone())
+            .get("mock")
+            .expect("mock")
+            .clone(),
+    );
+    let _ = owner_p1
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("list before ttl expiry");
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert_all_logged_pids_dead(&pid_pool, "sess_016 TTL expiry reclaim").await;
+
+    drop(owner_p1);
+    drop(owner_p2);
+    host_pool.shutdown().await;
+
+    // === 阶段 C：写接管（external_session_prompt / start_session / delete_native_session）主动驱逐与五步停机归零 ===
+    let tmp_evict = TempTestDir::new("sess016-evict");
+    let data_ev = tmp_evict.sub("data");
+    let log_ev = tmp_evict.sub("logs");
+    let pid_ev = tmp_evict.sub("pids_evict.log");
+    let mut ev_envs = base_envs;
+    ev_envs.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        pid_ev.to_string_lossy().into_owned(),
+    );
+    let host_ev = start_e2e_host_with_options(
+        &data_ev,
+        &log_ev,
+        mock_harness_registry(ev_envs),
+        E2eHostOptions {
+            policy: SessionResourcePolicy::standard(),
+            idle_override: None,
+            prewarm_override: None,
+            external_read_warmer_ttl: Duration::from_secs(30),
+            request_timeout: Duration::from_secs(15),
+            bind_local_ipc: false,
+        },
+    );
+    let mut owner_ev = InProcessProtocolClient::connect_local_owner(&host_ev).await;
+
+    // 1) 建立只读池连接，然后调用 external_session_prompt 驱逐旧只读连接：
+    let _ = owner_ev
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm read conn 1");
+    let ro_pid_1 = *read_pid_log(&pid_ev).last().expect("ro pid 1");
+    assert!(is_os_pid_alive(ro_pid_1));
+
+    let CommandResponse::ExternalSessionPrompt(ext_p1) = owner_ev
+        .send_command(CommandPayload::ExternalSessionPrompt(
+            ExternalSessionPromptParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-1".to_owned(),
+                title: Some("Takeover".to_owned()),
+                text: Some("hello takeover".to_owned()),
+                attachment_blob_ids: vec![],
+            },
+        ))
+        .await
+        .expect("external_session_prompt first")
+    else {
+        panic!("expected ExternalSessionPrompt");
+    };
+    assert!(ext_p1.newly_registered);
+    // 旧只读连接必须已先于写接管退出。
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(ro_pid_1) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !is_os_pid_alive(ro_pid_1),
+        "写接管前必须驱逐关闭旧只读池连接"
+    );
+
+    // 不同原始路径写法重复调用 external_session_prompt 命中同一逻辑 session_id：
+    let CommandResponse::ExternalSessionPrompt(ext_p2) = owner_ev
+        .send_command(CommandPayload::ExternalSessionPrompt(
+            ExternalSessionPromptParams {
+                workspace_path: ws_alt_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-1".to_owned(),
+                title: None,
+                text: Some("second takeover".to_owned()),
+                attachment_blob_ids: vec![],
+            },
+        ))
+        .await
+        .expect("external_session_prompt second")
+    else {
+        panic!("expected second ExternalSessionPrompt");
+    };
+    assert!(!ext_p2.newly_registered);
+    assert_eq!(ext_p2.session_id, ext_p1.session_id);
+
+    // 2) 建立只读池连接，然后 start_session (经 session_prewarm) 驱逐旧只读连接：
+    let _ = owner_ev
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm read conn 2");
+    let ro_pid_2 = *read_pid_log(&pid_ev).last().expect("ro pid 2");
+    assert!(is_os_pid_alive(ro_pid_2));
+    let (new_sid, _) = create_session_and_sub(&mut owner_ev, &ws, "sub-ev").await;
+    let _ = owner_ev
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: new_sid.clone(),
+        }))
+        .await
+        .expect("prewarm triggers start_session");
+    let deadline2 = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(ro_pid_2) && Instant::now() < deadline2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !is_os_pid_alive(ro_pid_2),
+        "start_session 前必须驱逐关闭旧只读池连接"
+    );
+
+    // 3) 建立只读池连接，然后 delete_native_session (经 session_delete_hard) 驱逐旧只读连接：
+    let _ = owner_ev
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm read conn 3");
+    let ro_pid_3 = *read_pid_log(&pid_ev).last().expect("ro pid 3");
+    assert!(is_os_pid_alive(ro_pid_3));
+    let _ = owner_ev
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: new_sid,
+        }))
+        .await
+        .expect("hard delete triggers delete_native_session");
+    let deadline3 = Instant::now() + Duration::from_secs(3);
+    while is_os_pid_alive(ro_pid_3) && Instant::now() < deadline3 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !is_os_pid_alive(ro_pid_3),
+        "delete_native_session 前必须驱逐关闭旧只读池连接"
+    );
+
+    // 4) 再次保留一个存活只读池连接，直接执行 HeadlessHost::shutdown() 五步停机，检查全 PID 归零：
+    let _ = owner_ev
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: ws_str,
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm read conn before shutdown");
+    let ro_pid_4 = *read_pid_log(&pid_ev).last().expect("ro pid 4");
+    assert!(is_os_pid_alive(ro_pid_4));
+
+    drop(owner_ev);
+    host_ev.shutdown().await;
+    assert_all_logged_pids_dead(&pid_ev, "sess_016 five-step shutdown drains read warmer").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sess_019_prewarm_short_ttl_resume_upgrade_and_zero_history_e2e() {
+    let tmp = TempTestDir::new("sess019");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("ws");
+    let pid_log = tmp.sub("pids.log");
+    let resume_log = tmp.sub("resume.log");
+
+    let default_paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("default paths");
+    assert_eq!(
+        HeadlessHostConfig::for_paths(default_paths).prewarm_idle_reclaim_override,
+        None
+    );
+    assert_eq!(
+        SessionResourcePolicy::standard().prewarm_idle_reclaim_seconds,
+        180
+    );
+
+    let mut envs = BTreeMap::new();
+    envs.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        pid_log.to_string_lossy().into_owned(),
+    );
+    envs.insert(
+        "AURIGA_MOCK_RESUME_LOG".to_owned(),
+        resume_log.to_string_lossy().into_owned(),
+    );
+
+    let host = start_e2e_host_with_options(
+        &data_dir,
+        &log_dir,
+        mock_harness_registry(envs.clone()),
+        E2eHostOptions {
+            policy: SessionResourcePolicy::standard(),
+            idle_override: Some(Duration::from_secs(5)),
+            prewarm_override: Some(Duration::from_millis(700)),
+            external_read_warmer_ttl: Duration::from_secs(45),
+            request_timeout: Duration::from_secs(15),
+            bind_local_ipc: false,
+        },
+    );
+
+    let admin_grant = admit_local_admin_grant(&host);
+    let notif_grant = admit_remote_notifier_grant(&host, "notif-019");
+    let mut admin_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        admin_grant,
+        ClientKind::LocalAdminCli,
+        AccessScope::LocalAdmin,
+    )
+    .await;
+    let mut notif_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        notif_grant,
+        ClientKind::RemoteNotifierRelay,
+        AccessScope::RemoteNotifier,
+    )
+    .await;
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let (sid_a, gen_a) = create_session_and_sub(&mut owner, &ws, "sub-19a").await;
+    assert!(
+        read_pid_log(&pid_log).is_empty(),
+        "仅创建与订阅不得拉起进程"
+    );
+
+    // 1. 越权拒绝 & 空白拒绝：
+    for cli in [&mut admin_client, &mut notif_client] {
+        let err = cli
+            .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                session_id: sid_a.clone(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, ContractErrorCategory::Unauthorized);
+    }
+    let err_blank = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: "   ".to_owned(),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(err_blank.0, ContractErrorCategory::InvalidRequest);
+    assert!(read_pid_log(&pid_log).is_empty());
+
+    // 2. 冷预热会话 A -> 160ms 后自动卸载 -> 再次预热经 session/resume 唤醒：
+    let CommandResponse::SessionPrewarm(pre_a1) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: sid_a.clone(),
+        }))
+        .await
+        .expect("prewarm A1")
+    else {
+        panic!("expected SessionPrewarm");
+    };
+    assert_eq!(pre_a1.session_id, sid_a);
+    assert_eq!(pre_a1.generation, gen_a);
+    assert!(!pre_a1.already_warm);
+    assert_eq!(read_pid_log(&pid_log).len(), 1);
+    let native_a = host
+        .control_store()
+        .get_session(&sid_a)
+        .expect("get A")
+        .expect("A exists")
+        .native_session_id
+        .expect("A native_session_id bound");
+
+    let reclaim_deadline_a1 = Instant::now() + Duration::from_secs(3);
+    while query_host_active_sessions(&mut owner).await > 0 {
+        assert!(
+            Instant::now() < reclaim_deadline_a1,
+            "sess_019 A 空预热短 TTL 自动回收超时"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_all_logged_pids_dead(&pid_log, "sess_019 A short-TTL reclaim").await;
+
+    let CommandResponse::SessionPrewarm(pre_a2) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: sid_a.clone(),
+        }))
+        .await
+        .expect("prewarm A2 resume")
+    else {
+        panic!("expected SessionPrewarm A2");
+    };
+    assert!(!pre_a2.already_warm);
+    assert_eq!(read_pid_log(&pid_log).len(), 2);
+    let resume_content = fs::read_to_string(&resume_log).expect("resume log");
+    assert!(
+        resume_content.contains(&format!("resume:{native_a}")),
+        "卸载后再次预热必须走 session/resume 唤醒：{resume_content}"
+    );
+    // 让再次空预热的 A 卸载完毕，不干扰后续 B 的活跃会话计数。
+    let reclaim_deadline_a2 = Instant::now() + Duration::from_secs(3);
+    while query_host_active_sessions(&mut owner).await > 0 {
+        assert!(
+            Instant::now() < reclaim_deadline_a2,
+            "sess_019 A2 空预热短 TTL 自动回收超时"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_all_logged_pids_dead(&pid_log, "sess_019 A2 short-TTL reclaim").await;
+
+    // 3. 创建会话 B，预热后立即发送 Prompt -> 切回标准阈值，再二次预热返回 alreadyWarm == true 且不缩短阈值：
+    let (sid_b, _) = create_session_and_sub(&mut owner, &ws, "sub-19b").await;
+    let CommandResponse::SessionPrewarm(pre_b1) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: sid_b.clone(),
+        }))
+        .await
+        .expect("prewarm B1")
+    else {
+        panic!("expected SessionPrewarm B1");
+    };
+    assert!(!pre_b1.already_warm);
+    let pid_b = *read_pid_log(&pid_log).last().expect("pid B");
+    assert!(is_os_pid_alive(pid_b));
+
+    let _ = owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_b.clone(),
+            text: "upgrade-to-standard-ttl".to_owned(),
+            attachment_blob_ids: vec![],
+        }))
+        .await
+        .expect("prompt B");
+    let _ = wait_turn_done_with_seq(&mut owner, "sub-19b").await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(is_os_pid_alive(pid_b), "受理 Prompt 后跨越短窗口不得被误杀");
+    assert_eq!(query_host_active_sessions(&mut owner).await, 1);
+
+    let CommandResponse::SessionPrewarm(pre_b2) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: sid_b.clone(),
+        }))
+        .await
+        .expect("prewarm B2")
+    else {
+        panic!("expected SessionPrewarm B2");
+    };
+    assert!(pre_b2.already_warm);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(is_os_pid_alive(pid_b), "已热会话二次预热不得缩短标准长阈值");
+
+    drop(admin_client);
+    drop(notif_client);
+    drop(owner);
+    host.shutdown().await;
+    assert_all_logged_pids_dead(&pid_log, "sess_019 first host shutdown").await;
+
+    // 4. 校验 Ephemeral 幂等：SessionPrewarm 未写入 control.db command_idempotency：
+    {
+        let ctrl_ro = Connection::open(data_dir.join("control.db")).expect("ctrl ro");
+        let prewarm_idem_cnt: i64 = ctrl_ro
+            .query_row(
+                "SELECT COUNT(*) FROM command_idempotency WHERE outcome_json LIKE '%session_prewarm%'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("prewarm idem query");
+        assert_eq!(
+            prewarm_idem_cnt, 0,
+            "SessionPrewarm 为 Ephemeral，严禁写入 control.db"
+        );
+    }
+
+    // 5. 宿主重启后无活跃进程时只读浏览历史（SESS-013 零退化）：
+    let _ = fs::remove_file(&pid_log);
+    let host_restart = start_e2e_host(
+        &data_dir,
+        &log_dir,
+        mock_harness_registry(envs),
+        SessionResourcePolicy::standard(),
+        None,
+        false,
+    );
+    let mut owner_ro = InProcessProtocolClient::connect_local_owner(&host_restart).await;
+    let CommandResponse::SessionHistoryPage(hist) = owner_ro
+        .send_command(CommandPayload::SessionHistoryPage(
+            SessionHistoryPageParams {
+                session_id: sid_b.clone(),
+                generation: None,
+                subagent_session_id: None,
+                direction: None,
+                cursor_turn: None,
+                turns_per_page: Some(10),
+            },
+        ))
+        .await
+        .expect("history page")
+    else {
+        panic!("expected SessionHistoryPage");
+    };
+    assert!(!hist.items.is_empty());
+    let CommandResponse::SessionSubagentsList(_) = owner_ro
+        .send_command(CommandPayload::SessionSubagentsList(
+            SessionSubagentsListParams {
+                session_id: sid_b,
+                generation: None,
+                parent_session_id: None,
+            },
+        ))
+        .await
+        .expect("subagents list")
+    else {
+        panic!("expected SessionSubagentsList");
+    };
+    assert!(
+        read_pid_log(&pid_log).is_empty(),
+        "纯历史浏览必须保持零进程拉起"
+    );
+
+    drop(owner_ro);
+    host_restart.shutdown().await;
+    assert_all_logged_pids_dead(&pid_log, "sess_019 restart shutdown").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2285,6 +2960,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
         SessionResourcePolicy {
             idle_reclaim_seconds: 0,
             max_queued_inputs_per_session: 3,
+            ..SessionResourcePolicy::standard()
         },
         None,
         false,

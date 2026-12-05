@@ -32,6 +32,7 @@ import type {
   SessionDeletedResult,
   SessionHistoryPageResult,
   SessionListResult,
+  SessionPrewarmResult,
   SessionSubagentsListResult,
   SessionSummary,
   SessionTransportPort,
@@ -56,6 +57,9 @@ export async function verifyStrongCommandAndWatchTypes(
     workspacePath: "/repo",
     harnessId: "codex",
     title: null,
+  });
+  const prewarmed: SessionPrewarmResult = await port.sendCommand("req-prewarm", "session_prewarm", {
+    sessionId: created.sessionId,
   });
   const canceled: EmptyCommandAck = await port.sendCommand("req-cancel", "session_cancel", {
     sessionId: created.sessionId,
@@ -271,6 +275,7 @@ export async function verifyStrongCommandAndWatchTypes(
   const watermarkSeq: number = histPageFull.persistedWatermarkSeq;
   const isFirstSessArchived: boolean | undefined = sessList.sessions[0]?.archived;
   void hostStatus;
+  void prewarmed;
   void histCompactedAt;
   void histRawBytes;
   void storageCompactDef;
@@ -453,4 +458,27 @@ export async function verifyStrongCommandAndWatchTypes(
     {},
   );
   void wrongStorageRes;
+
+  // 负向断言 11（PROT-019）：session_prewarm 缺少 sessionId、传多余错误字段或返回值类型错配必须在编译期报错。
+  // @ts-expect-error session_prewarm 必须提供 sessionId
+  await port.sendCommand("req-bad-prewarm-missing", "session_prewarm", {});
+  await port.sendCommand("req-bad-prewarm-extra", "session_prewarm", {
+    sessionId: created.sessionId,
+    // @ts-expect-error session_prewarm 不存在 extraFlag 字段
+    extraFlag: true,
+  });
+  // @ts-expect-error session_prewarm 响应为 SessionPrewarmResult，不能赋值给 SessionDeletedResult
+  const wrongPrewarmRes: SessionDeletedResult = await port.sendCommand(
+    "req-bad-prewarm-res",
+    "session_prewarm",
+    { sessionId: created.sessionId },
+  );
+  // @ts-expect-error session_create 响应缺少 alreadyWarm，不能赋值给 SessionPrewarmResult
+  const wrongCreatedAsPrewarm: SessionPrewarmResult = await port.sendCommand(
+    "req-bad-create-as-prewarm",
+    "session_create",
+    { workspacePath: "/repo", harnessId: "codex", title: null },
+  );
+  void wrongPrewarmRes;
+  void wrongCreatedAsPrewarm;
 }

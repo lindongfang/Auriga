@@ -5,11 +5,11 @@
 //! 并以确定性泵任务保证全部 `session/update` 增量先于 `TurnFinished` 抵达 `SessionActor`。
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -26,7 +26,8 @@ use auriga_harness_driver::{
     SessionDeleteParams, SessionListParams, SessionLoadParams, SessionNewParams,
     SessionPromptParams, SessionResumeParams, connect_acp,
 };
-use auriga_platform::process::ManagedProcessSpec;
+use auriga_platform::paths::canonicalize_workspace_path;
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -46,16 +47,46 @@ use crate::logging::redact_sensitive_text;
 
 static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// 外部原生会话只读连接池默认空闲回收阈值（45 秒，`Duration::ZERO` 表示禁用缓存）。
+pub const DEFAULT_EXTERNAL_READ_WARMER_TTL: Duration = Duration::from_secs(45);
+
 /// 标准 ACP（v1/v2）协议下行后端实现。
 pub struct AcpBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
+    read_warmer: Arc<ExternalReadWarmer>,
 }
 
 impl AcpBackend {
     /// 创建共享命令注册表的标准 ACP 后端。
     #[must_use]
     pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
-        Self { commands }
+        Self {
+            commands,
+            read_warmer: Arc::new(ExternalReadWarmer::new(DEFAULT_EXTERNAL_READ_WARMER_TTL)),
+        }
+    }
+
+    /// 配置外部原生会话短 TTL 只读连接池回收超时（`Duration::ZERO` 表示禁用缓存）。
+    #[must_use]
+    pub fn with_external_read_warmer_ttl(mut self, ttl: Duration) -> Self {
+        self.read_warmer = Arc::new(ExternalReadWarmer::new(ttl));
+        self
+    }
+
+    /// 返回当前外部只读连接池配置的 TTL。
+    #[must_use]
+    pub fn external_read_warmer_ttl(&self) -> Duration {
+        self.read_warmer.ttl()
+    }
+
+    /// 同步取消外部只读连接池后台回收任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用）。
+    pub fn cancel_read_warmer_now(&self) {
+        self.read_warmer.cancel_now();
+    }
+
+    /// 递增指定 Harness 的命令代际，立即失效只读池内旧连接。
+    pub fn bump_harness_generation(&self, harness_id: &str) {
+        self.read_warmer.bump_harness_generation(harness_id);
     }
 
     async fn build_base_launch_config(
@@ -289,6 +320,9 @@ impl HarnessDriverBackend for AcpBackend {
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
         Box::pin(async move {
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
             let cfg = self
                 .build_launch_config(&spec, &runtime, events_tx.clone(), Arc::clone(&native_root))
                 .await?;
@@ -336,6 +370,9 @@ impl HarnessDriverBackend for AcpBackend {
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
         Box::pin(async move {
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
             let cfg = self
                 .build_launch_config(&spec, &runtime, events_tx.clone(), Arc::clone(&native_root))
                 .await?;
@@ -400,12 +437,13 @@ impl HarnessDriverBackend for AcpBackend {
     ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
         let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
-            let cfg = self
-                .build_short_lived_launch_config(&spec, &runtime)
+            let mut borrowed = self
+                .read_warmer
+                .acquire(&spec, &registry, || {
+                    self.build_short_lived_launch_config(&spec, &runtime)
+                })
                 .await?;
-            let (conn, _update_rx) = connect_acp(registry, cfg)
-                .await
-                .map_err(|err| map_driver_error(&err))?;
+            let (conn, update_rx) = borrowed.conn_and_rx_mut();
             let rpc_res = conn
                 .session_list(&SessionListParams {
                     cwd: spec.workspace_path.clone(),
@@ -413,7 +451,8 @@ impl HarnessDriverBackend for AcpBackend {
                     extra: BTreeMap::new(),
                 })
                 .await;
-            close_connection(&conn).await;
+            let rx_open = drain_update_rx_nonblocking(update_rx, |_| {});
+            borrowed.finish(rpc_res.is_ok(), rx_open).await;
             let listed = rpc_res.map_err(|err| map_driver_error(&err))?;
             let sessions = listed
                 .sessions
@@ -440,45 +479,51 @@ impl HarnessDriverBackend for AcpBackend {
     ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
         let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
-            let cfg = self
-                .build_short_lived_launch_config(&spec, &runtime)
+            let mut borrowed = self
+                .read_warmer
+                .acquire(&spec, &registry, || {
+                    self.build_short_lived_launch_config(&spec, &runtime)
+                })
                 .await?;
-            let (conn, mut update_rx) = connect_acp(registry, cfg)
-                .await
-                .map_err(|err| map_driver_error(&err))?;
+            let mut tracker = PreviewScopeTracker::new(native_session_id.clone());
             let mut seq_counter = 0_u64;
             let mut entries = Vec::new();
             let mut rx_open = true;
             let load_params = SessionLoadParams {
-                session_id: native_session_id.clone(),
-                cwd: spec.workspace_path,
+                session_id: native_session_id,
+                cwd: spec.workspace_path.clone(),
                 extra: BTreeMap::new(),
             };
-            let mut load_fut = std::pin::pin!(conn.session_load(&load_params));
-            // 防死锁关键：connect_acp 内部 update_tx 为有界 256 槽同步通道，
-            // 必须在 session_load 执行期间并发读取 update_rx 并于返回后排空尾部通知。
-            let load_res = loop {
-                tokio::select! {
-                    res = &mut load_fut => break res,
-                    maybe_u = update_rx.recv(), if rx_open => {
-                        if let Some(u) = maybe_u {
-                            if let Some(entry) = translate_update_to_preview(&u, &native_session_id, &mut seq_counter) {
-                                entries.push(entry);
+            let (conn, update_rx) = borrowed.conn_and_rx_mut();
+            let load_res = {
+                let mut load_fut = std::pin::pin!(conn.session_load(&load_params));
+                // 防死锁关键：connect_acp 内部 update_tx 为有界 256 槽同步通道，
+                // 必须在 session_load 执行期间并发读取 update_rx 并于返回后排空尾部通知。
+                loop {
+                    tokio::select! {
+                        res = &mut load_fut => break res,
+                        maybe_u = update_rx.recv(), if rx_open => {
+                            if let Some(u) = maybe_u {
+                                if let Some(entry) = translate_update_to_preview(&u, &mut tracker, &mut seq_counter) {
+                                    entries.push(entry);
+                                }
+                            } else {
+                                rx_open = false;
                             }
-                        } else {
-                            rx_open = false;
                         }
                     }
                 }
             };
-            while let Ok(u) = update_rx.try_recv() {
-                if let Some(entry) =
-                    translate_update_to_preview(&u, &native_session_id, &mut seq_counter)
-                {
-                    entries.push(entry);
-                }
+            if rx_open {
+                rx_open = drain_update_rx_nonblocking(update_rx, |u| {
+                    if let Some(entry) =
+                        translate_update_to_preview(&u, &mut tracker, &mut seq_counter)
+                    {
+                        entries.push(entry);
+                    }
+                });
             }
-            close_connection(&conn).await;
+            borrowed.finish(load_res.is_ok(), rx_open).await;
             let _ = load_res.map_err(|err| map_driver_error(&err))?;
             Ok(entries)
         })
@@ -492,6 +537,9 @@ impl HarnessDriverBackend for AcpBackend {
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
         let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
+            self.read_warmer
+                .evict(&spec.workspace_path, &spec.harness_id)
+                .await;
             let cfg = self
                 .build_short_lived_launch_config(&spec, &runtime)
                 .await?;
@@ -508,6 +556,371 @@ impl HarnessDriverBackend for AcpBackend {
             let deleted = rpc_res.map_err(|err| map_driver_error(&err))?;
             Ok(deleted.deleted.unwrap_or(true))
         })
+    }
+
+    fn evict_read_cache(&self, harness_id: &str, workspace_path: &str) -> BoxFuture<'_, ()> {
+        let harness_id = harness_id.to_owned();
+        let workspace = workspace_path.to_owned();
+        Box::pin(async move {
+            self.read_warmer.evict(&workspace, &harness_id).await;
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.read_warmer.shutdown().await;
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct ReadWarmerKey {
+    canonical_workspace: String,
+    harness_id: String,
+}
+
+impl ReadWarmerKey {
+    fn new(workspace_path: &str, harness_id: &str) -> Self {
+        let trimmed = workspace_path.trim();
+        let canonical_workspace = if trimmed.is_empty() {
+            String::new()
+        } else {
+            canonicalize_workspace_path(Path::new(trimmed))
+                .map_or_else(|_| trimmed.to_owned(), |p| p.to_string_lossy().into_owned())
+        };
+        Self {
+            canonical_workspace,
+            harness_id: harness_id.to_owned(),
+        }
+    }
+}
+
+struct WarmReadConn {
+    conn: AcpConnection,
+    update_rx: mpsc::Receiver<AcpUpdateEvent>,
+    epoch: u64,
+    command_generation: u64,
+    last_used: tokio::time::Instant,
+    reaper_cancel: CancellationToken,
+}
+
+struct ReadWarmerSlot {
+    inner: Arc<tokio::sync::Mutex<Option<WarmReadConn>>>,
+}
+
+impl ReadWarmerSlot {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(tokio::sync::Mutex::new(None)),
+        }
+    }
+}
+
+/// 外部原生会话短 TTL 只读连接池（按 `(canonical_workspace_path, harness_id)` 串行借用与确定性关闭）。
+struct ExternalReadWarmer {
+    ttl: Duration,
+    slots: tokio::sync::Mutex<HashMap<ReadWarmerKey, Arc<ReadWarmerSlot>>>,
+    harness_generations: Mutex<HashMap<String, u64>>,
+    reapers: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
+    pool_cancel: CancellationToken,
+    shutting_down: AtomicBool,
+}
+
+impl Drop for ExternalReadWarmer {
+    fn drop(&mut self) {
+        self.pool_cancel.cancel();
+    }
+}
+
+impl ExternalReadWarmer {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            slots: tokio::sync::Mutex::new(HashMap::new()),
+            harness_generations: Mutex::new(HashMap::new()),
+            reapers: tokio::sync::Mutex::new(Vec::new()),
+            pool_cancel: CancellationToken::new(),
+            shutting_down: AtomicBool::new(false),
+        }
+    }
+
+    const fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    fn cancel_now(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.pool_cancel.cancel();
+    }
+
+    fn current_generation(&self, harness_id: &str) -> u64 {
+        self.harness_generations
+            .lock()
+            .ok()
+            .and_then(|g| g.get(harness_id).copied())
+            .unwrap_or(0)
+    }
+
+    fn bump_harness_generation(&self, harness_id: &str) {
+        if let Ok(mut guard) = self.harness_generations.lock() {
+            guard
+                .entry(harness_id.to_owned())
+                .and_modify(|g| *g = g.wrapping_add(1))
+                .or_insert(1);
+        }
+    }
+
+    async fn get_or_create_slot(&self, key: &ReadWarmerKey) -> Arc<ReadWarmerSlot> {
+        let mut guard = self.slots.lock().await;
+        Arc::clone(
+            guard
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(ReadWarmerSlot::new())),
+        )
+    }
+
+    async fn acquire<'a, F, Fut>(
+        &'a self,
+        spec: &HarnessLaunchSpec,
+        registry: &Arc<ManagedProcessRegistry>,
+        build_cfg: F,
+    ) -> Result<BorrowedReadConn<'a>, ContractErrorCategory>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<AcpLaunchConfig, ContractErrorCategory>>,
+    {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        let key = ReadWarmerKey::new(&spec.workspace_path, &spec.harness_id);
+        let slot = self.get_or_create_slot(&key).await;
+        let mut slot_guard = Arc::clone(&slot.inner).lock_owned().await;
+
+        let expected_cmd_gen = self.current_generation(&spec.harness_id);
+        let mut reusable = None;
+        if let Some(mut warm) = slot_guard.take() {
+            warm.reaper_cancel.cancel();
+            let valid = !self.shutting_down.load(Ordering::Acquire)
+                && !self.ttl.is_zero()
+                && warm.command_generation == expected_cmd_gen
+                && drain_update_rx_nonblocking(&mut warm.update_rx, |_| {});
+            if valid {
+                reusable = Some(warm);
+            } else {
+                close_connection(&warm.conn).await;
+            }
+        }
+
+        let warm = if let Some(existing) = reusable {
+            existing
+        } else {
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            let cmd_gen = self.current_generation(&spec.harness_id);
+            let cfg = build_cfg().await?;
+            let (conn, update_rx) = connect_acp(Arc::clone(registry), cfg)
+                .await
+                .map_err(|err| map_driver_error(&err))?;
+            WarmReadConn {
+                conn,
+                update_rx,
+                epoch: 0,
+                command_generation: cmd_gen,
+                last_used: tokio::time::Instant::now(),
+                reaper_cancel: CancellationToken::new(),
+            }
+        };
+
+        Ok(BorrowedReadConn {
+            warmer: self,
+            slot,
+            slot_guard: Some(slot_guard),
+            conn_state: Some(warm),
+        })
+    }
+
+    async fn evict(&self, workspace_path: &str, harness_id: &str) {
+        let key = ReadWarmerKey::new(workspace_path, harness_id);
+        let slot = {
+            let guard = self.slots.lock().await;
+            guard.get(&key).cloned()
+        };
+        if let Some(slot) = slot {
+            let mut inner = slot.inner.lock().await;
+            if let Some(warm) = inner.take() {
+                warm.reaper_cancel.cancel();
+                close_connection(&warm.conn).await;
+            }
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.pool_cancel.cancel();
+        let slots: Vec<Arc<ReadWarmerSlot>> = {
+            let mut guard = self.slots.lock().await;
+            guard.drain().map(|(_, slot)| slot).collect()
+        };
+        for slot in slots {
+            let mut inner = slot.inner.lock().await;
+            if let Some(warm) = inner.take() {
+                warm.reaper_cancel.cancel();
+                close_connection(&warm.conn).await;
+            }
+        }
+        let reapers = {
+            let mut guard = self.reapers.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        for handle in reapers {
+            let _ = handle.await;
+        }
+    }
+
+    async fn record_reaper(&self, handle: JoinHandle<()>) {
+        let mut guard = self.reapers.lock().await;
+        guard.retain(|h| !h.is_finished());
+        guard.push(handle);
+    }
+}
+
+struct BorrowedReadConn<'a> {
+    warmer: &'a ExternalReadWarmer,
+    slot: Arc<ReadWarmerSlot>,
+    slot_guard: Option<tokio::sync::OwnedMutexGuard<Option<WarmReadConn>>>,
+    conn_state: Option<WarmReadConn>,
+}
+
+impl BorrowedReadConn<'_> {
+    fn conn_and_rx_mut(&mut self) -> (&AcpConnection, &mut mpsc::Receiver<AcpUpdateEvent>) {
+        let Some(state) = self.conn_state.as_mut() else {
+            unreachable!("BorrowedReadConn must hold WarmReadConn until finish or drop");
+        };
+        (&state.conn, &mut state.update_rx)
+    }
+
+    async fn finish(mut self, rpc_ok: bool, rx_open: bool) {
+        let Some(mut warm) = self.conn_state.take() else {
+            return;
+        };
+        let Some(mut slot_guard) = self.slot_guard.take() else {
+            warm.reaper_cancel.cancel();
+            close_connection(&warm.conn).await;
+            return;
+        };
+        let can_reuse = !self.warmer.ttl.is_zero()
+            && rpc_ok
+            && rx_open
+            && !self.warmer.shutting_down.load(Ordering::Acquire);
+        if !can_reuse {
+            warm.reaper_cancel.cancel();
+            close_connection(&warm.conn).await;
+            drop(slot_guard);
+            return;
+        }
+
+        warm.reaper_cancel.cancel();
+        warm.epoch = warm.epoch.wrapping_add(1);
+        warm.last_used = tokio::time::Instant::now();
+        let reaper_cancel = self.warmer.pool_cancel.child_token();
+        warm.reaper_cancel = reaper_cancel.clone();
+        let expected_epoch = warm.epoch;
+        *slot_guard = Some(warm);
+        drop(slot_guard);
+
+        let slot = Arc::clone(&self.slot);
+        let ttl = self.warmer.ttl;
+        let reaper_handle = tokio::spawn(run_read_warmer_reaper(
+            slot,
+            expected_epoch,
+            ttl,
+            reaper_cancel,
+        ));
+        self.warmer.record_reaper(reaper_handle).await;
+    }
+}
+
+impl Drop for BorrowedReadConn<'_> {
+    fn drop(&mut self) {
+        if let Some(warm) = self.conn_state.take() {
+            warm.reaper_cancel.cancel();
+            drop(self.slot_guard.take());
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    close_connection(&warm.conn).await;
+                });
+            }
+        }
+    }
+}
+
+async fn run_read_warmer_reaper(
+    slot: Arc<ReadWarmerSlot>,
+    expected_epoch: u64,
+    ttl: Duration,
+    reaper_cancel: CancellationToken,
+) {
+    let deadline = tokio::time::Instant::now() + ttl;
+    tokio::select! {
+        biased;
+        () = reaper_cancel.cancelled() => return,
+        () = tokio::time::sleep_until(deadline) => {}
+    }
+    let mut guard = slot.inner.lock().await;
+    if reaper_cancel.is_cancelled() {
+        return;
+    }
+    let should_evict = guard
+        .as_ref()
+        .is_some_and(|w| w.epoch == expected_epoch && w.last_used.elapsed() >= ttl);
+    if should_evict && let Some(warm) = guard.take() {
+        warm.reaper_cancel.cancel();
+        close_connection(&warm.conn).await;
+    }
+}
+
+fn drain_update_rx_nonblocking<F>(
+    update_rx: &mut mpsc::Receiver<AcpUpdateEvent>,
+    mut on_event: F,
+) -> bool
+where
+    F: FnMut(AcpUpdateEvent),
+{
+    loop {
+        match update_rx.try_recv() {
+            Ok(event) => on_event(event),
+            Err(mpsc::error::TryRecvError::Empty) => return true,
+            Err(mpsc::error::TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
+struct PreviewScopeTracker {
+    root_native_id: String,
+    known_subagents: HashSet<String>,
+}
+
+impl PreviewScopeTracker {
+    fn new(root_native_id: String) -> Self {
+        Self {
+            root_native_id,
+            known_subagents: HashSet::new(),
+        }
+    }
+
+    fn register_delegation(&mut self, child: &str, parent: &str) -> bool {
+        if child.trim().is_empty() || parent.trim().is_empty() {
+            return false;
+        }
+        if child == self.root_native_id || child == parent {
+            return false;
+        }
+        if parent != self.root_native_id && !self.known_subagents.contains(parent) {
+            return false;
+        }
+        self.known_subagents.insert(child.to_owned());
+        true
     }
 }
 
@@ -1697,9 +2110,20 @@ fn translate_acp_update(
 
 fn translate_update_to_preview(
     event: &AcpUpdateEvent,
-    root_native_id: &str,
+    tracker: &mut PreviewScopeTracker,
     seq_counter: &mut u64,
 ) -> Option<ExternalPreviewEntry> {
+    let event_sid = event.session_id.trim();
+    if event_sid.is_empty() {
+        return None;
+    }
+    let scope_sub = if event_sid == tracker.root_native_id {
+        None
+    } else if tracker.known_subagents.contains(event_sid) {
+        Some(event_sid)
+    } else {
+        return None;
+    };
     let Ok(val) = serde_json::from_str::<Value>(event.update.get()) else {
         return None;
     };
@@ -1707,12 +2131,13 @@ fn translate_update_to_preview(
     if matches!(update_kind, Some("state_update" | "subagent_turn_finished")) {
         return None;
     }
-    let scope_sub = (!event.session_id.trim().is_empty() && event.session_id != root_native_id)
-        .then_some(event.session_id.as_str());
     let mapped = if update_kind == Some("subagent_delegated") {
-        let child = subagent_id(&val);
-        let parent = delegation_parent(&val, &event.session_id);
-        translate_subagent_delegated(&val, child, parent, scope_sub, seq_counter)
+        let child = subagent_id(&val)?;
+        let parent = delegation_parent(&val, event_sid);
+        if !tracker.register_delegation(child, parent) {
+            return None;
+        }
+        translate_subagent_delegated(&val, Some(child), parent, scope_sub, seq_counter)
     } else {
         translate_acp_update(&val, update_kind, scope_sub, seq_counter)?
     };
@@ -2076,5 +2501,106 @@ mod tests {
             route_v2.observe_delegation(&update_event("root-1", malformed));
         }
         assert_eq!(route_v2.subagents.read().expect("read").len(), before);
+    }
+    #[test]
+    fn sess_016_preview_scope_tracker_isolates_cross_session_and_rejects_self_loops() {
+        let mut tracker = PreviewScopeTracker::new("ext-b".to_owned());
+        let mut seq = 0_u64;
+
+        // 1) 空白、前次会话 A、未声明第三方 session_id 均必须丢弃。
+        for noise_sid in ["", "   ", "ext-a", "ext-stranger"] {
+            let ev = update_event(
+                noise_sid,
+                r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"leak"}}"#,
+            );
+            assert!(
+                translate_update_to_preview(&ev, &mut tracker, &mut seq).is_none(),
+                "跨会话或空白 session_id 不得泄露：{noise_sid}"
+            );
+        }
+
+        // 2) 自环、缺少 child 或非法未声明父节点的 subagent_delegated 必须直接丢弃返回 None。
+        for bad_deleg in [
+            r#"{"sessionUpdate":"subagent_delegated","title":"missing child"}"#,
+            r#"{"sessionUpdate":"subagent_delegated","subagentSessionId":"   "}"#,
+            r#"{"sessionUpdate":"subagent_delegated","subagentSessionId":"ext-b","parentSessionId":"ext-b"}"#,
+            r#"{"sessionUpdate":"subagent_delegated","subagentSessionId":"sub-self","parentSessionId":"sub-self"}"#,
+            r#"{"sessionUpdate":"subagent_delegated","subagentSessionId":"sub-bad-parent","parentSessionId":"unknown-parent"}"#,
+        ] {
+            let ev = update_event("ext-b", bad_deleg);
+            assert!(
+                translate_update_to_preview(&ev, &mut tracker, &mut seq).is_none(),
+                "自环或非法父节点委派必须直接丢弃：{bad_deleg}"
+            );
+        }
+        assert!(tracker.known_subagents.is_empty());
+
+        // 3) 合法委派注册子会话，且后续该子会话输出与嵌套委派被准确放行。
+        let deleg = translate_update_to_preview(
+            &update_event(
+                "ext-b",
+                r#"{"sessionUpdate":"subagent_delegated","subagentSessionId":"sub-1","parentSessionId":"ext-b","title":"Research","status":"running"}"#,
+            ),
+            &mut tracker,
+            &mut seq,
+        )
+        .expect("合法委派必须保留");
+        assert_eq!(deleg.kind, TimelineItemKind::SubagentDelegation);
+        assert_eq!(deleg.subagent_session_id.as_deref(), Some("sub-1"));
+
+        let child_msg = translate_update_to_preview(
+            &update_event(
+                "sub-1",
+                r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"sub-reply"}}"#,
+            ),
+            &mut tracker,
+            &mut seq,
+        )
+        .expect("已委派子会话消息必须放行");
+        assert_eq!(child_msg.subagent_session_id.as_deref(), Some("sub-1"));
+        assert_eq!(child_msg.text, "sub-reply");
+
+        let root_msg = translate_update_to_preview(
+            &update_event(
+                "ext-b",
+                r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"root-reply"}}"#,
+            ),
+            &mut tracker,
+            &mut seq,
+        )
+        .expect("根会话消息必须放行");
+        assert_eq!(root_msg.subagent_session_id, None);
+        assert_eq!(root_msg.text, "root-reply");
+    }
+
+    #[test]
+    fn sess_016_read_warmer_key_canonicalization_and_try_recv_drain() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("auriga-rw-key-{nanos}"));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).expect("mkdir");
+        let p1 = dir.to_string_lossy().into_owned();
+        let p2 = dir.join("sub").join("..").to_string_lossy().into_owned();
+        assert_eq!(
+            ReadWarmerKey::new(&p1, "mock"),
+            ReadWarmerKey::new(&p2, "mock"),
+            "同一物理工作区的不同路径写法必须映射到同一 ReadWarmerKey"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (tx, mut rx) = mpsc::channel::<AcpUpdateEvent>(8);
+        tx.try_send(update_event(
+            "ext-b",
+            r#"{"sessionUpdate":"agent_message_chunk","text":"stale"}"#,
+        ))
+        .expect("send stale");
+        let mut drained = Vec::new();
+        assert!(drain_update_rx_nonblocking(&mut rx, |u| drained.push(u)));
+        assert_eq!(drained.len(), 1);
+        assert!(drain_update_rx_nonblocking(&mut rx, |_| {}));
+        drop(tx);
+        assert!(!drain_update_rx_nonblocking(&mut rx, |_| {}));
     }
 }

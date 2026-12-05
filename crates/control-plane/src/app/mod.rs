@@ -21,8 +21,9 @@ use auriga_contract::{
     RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
     SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionCreateParams,
     SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionHistoryPageParams,
-    SessionHistoryPageResult, SessionListParams, SessionListResult, SessionPromptAcceptedResult,
-    SessionPromptParams, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
+    SessionHistoryPageResult, SessionListParams, SessionListResult, SessionPrewarmParams,
+    SessionPrewarmResult, SessionPromptAcceptedResult, SessionPromptParams,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
     TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
 };
@@ -75,6 +76,8 @@ pub struct AppConfig {
     pub policy: SessionResourcePolicy,
     /// 测试或宿主可控的空闲卸载周期覆写（`None` 时按 `policy.idle_reclaim_seconds`）。
     pub idle_reclaim_override: Option<Duration>,
+    /// 测试或宿主可控的空预热短 TTL 空闲卸载周期覆写（`None` 时按 `policy.prewarm_idle_reclaim_seconds`）。
+    pub prewarm_idle_reclaim_override: Option<Duration>,
     /// 工作区路径规范化回调（默认采用纯词法归一，宿主装配时注入跨平台物理路径规范化）。
     pub workspace_canonicalizer: WorkspaceCanonicalizer,
     /// 在线一致性备份封包宿主窄端口（默认占位拒绝，宿主装配时注入真实 `backup::create_online_backup`）。
@@ -111,6 +114,7 @@ impl AppConfig {
             node_id: node_id.into(),
             policy: SessionResourcePolicy::standard(),
             idle_reclaim_override: None,
+            prewarm_idle_reclaim_override: None,
             workspace_canonicalizer: default_workspace_canonicalizer(),
             host_backup_port: Arc::new(NoopHostBackupPort),
             replay_ring_capacity: DEFAULT_REPLAY_RING_CAPACITY,
@@ -228,6 +232,7 @@ impl ControlPlaneApp {
                 Arc::clone(&harness_port),
             )
             .with_idle_reclaim_override(config.idle_reclaim_override)
+            .with_prewarm_idle_reclaim_override(config.prewarm_idle_reclaim_override)
             .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer)),
         );
         Self {
@@ -286,6 +291,11 @@ impl ControlPlaneApp {
     #[must_use]
     pub fn trust(&self) -> &TrustGate {
         &self.trust
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prewarm_actor_closed_retries(&self) -> u64 {
+        self.session_hub.prewarm_actor_closed_retries()
     }
 
     /// 克隆返回唯一信任闸门共享句柄（供连接注册表等后台任务订阅撤销事件）。
@@ -365,6 +375,16 @@ impl ControlPlaneApp {
                     self.session_create(write, params).await,
                     CommandResponse::SessionCreate,
                     "创建会话失败",
+                )
+            }
+            CommandPayload::SessionPrewarm(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话预热权限");
+                };
+                map_outcome(
+                    self.session_prewarm(write, params).await,
+                    CommandResponse::SessionPrewarm,
+                    "预热会话失败",
                 )
             }
             CommandPayload::SessionPrompt(params) => {
@@ -1111,6 +1131,23 @@ impl ControlPlaneApp {
         self.session_hub
             .create_session(params.workspace_path, params.harness_id, params.title)
             .await
+    }
+
+    /// 非阻塞后台预热已登记会话底层进程（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 会话标识空白、会话不存在或底层驱动就绪失败时返回 [`ContractErrorCategory`]。
+    pub async fn session_prewarm(
+        &self,
+        _write: &SessionWriteToken,
+        params: SessionPrewarmParams,
+    ) -> Result<SessionPrewarmResult, ContractErrorCategory> {
+        let sid = params.session_id.trim();
+        if sid.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        self.session_hub.prewarm_session(sid).await
     }
 
     /// 向目标会话提交用户输入并校验转正携带的临时附件（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。

@@ -29,6 +29,7 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, TranscriptAttachmentGuard,
 };
 use crate::harness_adapter::drivers::acp_backend::AcpBackend;
+pub use crate::harness_adapter::drivers::acp_backend::DEFAULT_EXTERNAL_READ_WARMER_TTL;
 use crate::harness_adapter::spi::{
     DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, validate_native_session_track_isolation,
 };
@@ -208,7 +209,7 @@ pub struct HostHarnessAdapter {
     attachment_budget: BlobPromptBudget,
     track_overrides: RwLock<HashMap<String, DriverTrack>>,
     default_track: DriverTrack,
-    acp_backend: Arc<dyn HarnessDriverBackend>,
+    acp_backend: Arc<AcpBackend>,
     native_backends: RwLock<HashMap<String, Arc<dyn HarnessDriverBackend>>>,
     circuit_breaker: Arc<dyn HarnessCircuitBreaker>,
     concurrency_gate: Arc<ConcurrencyGate>,
@@ -319,6 +320,26 @@ impl HostHarnessAdapter {
         self
     }
 
+    /// 配置外部原生会话短 TTL 只读连接池回收超时（`Duration::ZERO` 表示禁用缓存）。
+    #[must_use]
+    pub fn with_external_read_warmer_ttl(mut self, ttl: Duration) -> Self {
+        self.acp_backend = Arc::new(
+            AcpBackend::new(Arc::clone(&self.commands)).with_external_read_warmer_ttl(ttl),
+        );
+        self
+    }
+
+    /// 返回当前外部只读连接池配置的 TTL。
+    #[must_use]
+    pub fn external_read_warmer_ttl(&self) -> Duration {
+        self.acp_backend.external_read_warmer_ttl()
+    }
+
+    /// 同步取消外部只读连接池后台回收任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用）。
+    pub fn cancel_read_warmer_now(&self) {
+        self.acp_backend.cancel_read_warmer_now();
+    }
+
     /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
     #[must_use]
     pub fn with_blobs_dir(mut self, blobs_dir: PathBuf) -> Self {
@@ -390,11 +411,13 @@ impl HostHarnessAdapter {
         &self.registry
     }
 
-    /// 动态更新指定 Harness 命令配置（仅用于测试或运行时热更新配置）。
+    /// 动态更新指定 Harness 命令配置（仅用于测试或运行时热更新配置），并立即失效对应只读池旧连接。
     pub fn set_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
+        let harness_id = harness_id.into();
         if let Ok(mut guard) = self.commands.write() {
-            guard.register(harness_id, spec);
+            guard.register(harness_id.clone(), spec);
         }
+        self.acp_backend.bump_harness_generation(&harness_id);
     }
 
     /// 宿主停机 Step 3 钩子：排空所有已注册后端缓存与资源。
@@ -445,9 +468,12 @@ impl HostHarnessAdapter {
             .get(harness_id)
             .cloned();
         match track {
-            DriverTrack::StandardAcp => Ok(Arc::clone(&self.acp_backend)),
+            DriverTrack::StandardAcp => {
+                Ok(Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)
+            }
             DriverTrack::Native => native.ok_or(ContractErrorCategory::CapabilityUnsupported),
-            DriverTrack::Auto => Ok(native.unwrap_or_else(|| Arc::clone(&self.acp_backend))),
+            DriverTrack::Auto => Ok(native
+                .unwrap_or_else(|| Arc::clone(&self.acp_backend) as Arc<dyn HarnessDriverBackend>)),
         }
     }
 }

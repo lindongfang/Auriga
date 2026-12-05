@@ -61,6 +61,16 @@
     },
     {
       "type": "command",
+      "requestId": "req-sess-prewarm",
+      "command": {
+        "action": "session_prewarm",
+        "payload": {
+          "sessionId": "sess-01"
+        }
+      }
+    },
+    {
+      "type": "command",
       "requestId": "req-sess-prompt",
       "command": {
         "action": "session_prompt",
@@ -442,6 +452,21 @@
           "data": {
             "sessionId": "sess-01",
             "generation": "tg1_00000000000000a1_0000000000000001"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-prewarm",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_prewarm",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "alreadyWarm": false
           }
         }
       }

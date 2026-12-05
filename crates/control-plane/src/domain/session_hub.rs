@@ -10,9 +10,9 @@ use std::time::Duration;
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
     CursorStreamFrame, DeltaMergeMode, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
-    PermissionOptionWire, SessionCreatedResult, SessionPromptAcceptedResult, StreamLaggedNotice,
-    StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind,
+    PermissionOptionWire, SessionCreatedResult, SessionPrewarmResult, SessionPromptAcceptedResult,
+    StreamLaggedNotice, StreamResumeCursor, SubagentDelegationPayload, SubagentStatus,
+    TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -33,6 +33,9 @@ use crate::ports::snapshot::{
 
 /// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（1 小时，`0` 表示关闭自动空闲卸载）。
 pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 60 * 60;
+
+/// 仅由后台预热唤醒但尚未受理任何提示词的空会话空闲自动卸载默认阈值（3 分钟，`0` 表示禁用短阈值并回退标准阈值）。
+pub const DEFAULT_PREWARM_IDLE_RECLAIM_SECONDS: u64 = 180;
 
 /// 单个主会话共享输入队列的默认最大等待槽位数。
 pub const MAX_QUEUED_INPUTS_PER_SESSION: usize = 3;
@@ -90,6 +93,8 @@ pub fn default_workspace_canonicalizer() -> WorkspaceCanonicalizer {
 pub struct SessionResourcePolicy {
     /// 人工交互主会话连续无活动自动卸载阈值（秒，`0` 表示不自动卸载）。
     pub idle_reclaim_seconds: u64,
+    /// 仅由后台预热唤醒且尚未受理首轮提示词的空会话空闲自动卸载阈值（秒，`0` 表示禁用空预热短 TTL）。
+    pub prewarm_idle_reclaim_seconds: u64,
     /// 单个活跃主会话允许排队的待发送输入槽位数（至少为 1）。
     pub max_queued_inputs_per_session: usize,
 }
@@ -100,6 +105,7 @@ impl SessionResourcePolicy {
     pub const fn standard() -> Self {
         Self {
             idle_reclaim_seconds: DEFAULT_IDLE_RECLAIM_SECONDS,
+            prewarm_idle_reclaim_seconds: DEFAULT_PREWARM_IDLE_RECLAIM_SECONDS,
             max_queued_inputs_per_session: MAX_QUEUED_INPUTS_PER_SESSION,
         }
     }
@@ -109,6 +115,7 @@ impl SessionResourcePolicy {
     pub const fn sanitized(self) -> Self {
         Self {
             idle_reclaim_seconds: self.idle_reclaim_seconds,
+            prewarm_idle_reclaim_seconds: self.prewarm_idle_reclaim_seconds,
             max_queued_inputs_per_session: if self.max_queued_inputs_per_session == 0 {
                 1
             } else {
@@ -126,6 +133,33 @@ impl SessionResourcePolicy {
             None
         } else {
             Some(Duration::from_secs(self.idle_reclaim_seconds))
+        }
+    }
+
+    /// 计算仅预热未收提示时的有效空闲自动卸载超时时长。
+    ///
+    /// 当显式禁用空预热短 TTL（覆写或策略为 `0`）时回退至标准空闲阈值；
+    /// 否则与标准空闲阈值并存时取较小值，避免标准阈值更短时被空预热窗口拉长。
+    #[must_use]
+    pub fn effective_prewarm_idle_timeout(
+        self,
+        standard_override: Option<Duration>,
+        prewarm_override: Option<Duration>,
+    ) -> Option<Duration> {
+        let standard = self.effective_idle_timeout(standard_override);
+        let raw_prewarm = if let Some(dur) = prewarm_override {
+            if dur.is_zero() { None } else { Some(dur) }
+        } else if self.prewarm_idle_reclaim_seconds == 0 {
+            None
+        } else {
+            Some(Duration::from_secs(self.prewarm_idle_reclaim_seconds))
+        };
+        match raw_prewarm {
+            Some(p) => Some(match standard {
+                Some(s) => p.min(s),
+                None => p,
+            }),
+            None => standard,
         }
     }
 }
@@ -395,6 +429,9 @@ enum ActorCommand {
     ResumeOnly {
         reply: oneshot::Sender<Result<TimelineGeneration, ContractErrorCategory>>,
     },
+    Prewarm {
+        reply: oneshot::Sender<Result<(TimelineGeneration, bool), ContractErrorCategory>>,
+    },
     TryIdleShutdown {
         reply: oneshot::Sender<bool>,
     },
@@ -503,6 +540,19 @@ impl SessionActorHandle {
             .map_err(|_| ActorCallError::ActorClosed)?;
         match reply_rx.await {
             Ok(Ok(generation)) => Ok(generation),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn prewarm(&self) -> Result<(TimelineGeneration, bool), ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::Prewarm { reply: reply_tx })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
             Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
             Err(_) => Err(ActorCallError::ActorClosed),
         }
@@ -645,6 +695,13 @@ struct QueuedPrompt {
     _submitted_by: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ActorWarmupPhase {
+    Cold,
+    PrewarmOnly,
+    PromptActive,
+}
+
 struct ActorContext {
     actor_instance_id: u64,
     session_id: String,
@@ -669,7 +726,9 @@ struct ActorContext {
     prompt_seq: u64,
     is_dirty: bool,
     last_activity: tokio::time::Instant,
-    idle_timeout: Option<Duration>,
+    standard_idle_timeout: Option<Duration>,
+    prewarm_idle_timeout: Option<Duration>,
+    warmup_phase: ActorWarmupPhase,
     idle_notice_pending: bool,
     idle_backoff_until: Option<tokio::time::Instant>,
     idle_tx: mpsc::Sender<(String, u64)>,
@@ -687,6 +746,13 @@ impl ActorContext {
         self.idle_backoff_until = None;
     }
 
+    const fn active_idle_timeout(&self) -> Option<Duration> {
+        match self.warmup_phase {
+            ActorWarmupPhase::PrewarmOnly => self.prewarm_idle_timeout,
+            ActorWarmupPhase::Cold | ActorWarmupPhase::PromptActive => self.standard_idle_timeout,
+        }
+    }
+
     fn is_idle_for_reclaim(&self) -> bool {
         self.active_run_id.is_none()
             && self.pending_approvals.is_empty()
@@ -694,7 +760,7 @@ impl ActorContext {
     }
 
     fn idle_sleep_deadline(&self) -> Option<tokio::time::Instant> {
-        let timeout = self.idle_timeout?;
+        let timeout = self.active_idle_timeout()?;
         if self.idle_notice_pending || !self.is_idle_for_reclaim() {
             return None;
         }
@@ -708,7 +774,7 @@ impl ActorContext {
     fn can_idle_shutdown_now(&self) -> bool {
         self.is_idle_for_reclaim()
             && self
-                .idle_timeout
+                .active_idle_timeout()
                 .is_some_and(|dur| self.last_activity.elapsed() >= dur)
     }
 
@@ -716,7 +782,7 @@ impl ActorContext {
         if self.idle_notice_pending || !self.is_idle_for_reclaim() {
             return;
         }
-        let Some(dur) = self.idle_timeout else {
+        let Some(dur) = self.active_idle_timeout() else {
             return;
         };
         let elapsed = self.last_activity.elapsed();
@@ -927,6 +993,8 @@ impl ActorContext {
             if self.queued_prompts.len() >= self.max_queued_inputs {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
+            self.warmup_phase = ActorWarmupPhase::PromptActive;
+            self.touch_activity();
             self.next_run_seq = self.next_run_seq.wrapping_add(1);
             let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
             self.queued_prompts.push_back(QueuedPrompt {
@@ -942,6 +1010,8 @@ impl ActorContext {
             });
         }
 
+        self.warmup_phase = ActorWarmupPhase::PromptActive;
+        self.touch_activity();
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
         self.dispatch_prompt_now(&run_id, text, attachment_blob_ids)
@@ -1527,6 +1597,21 @@ impl ActorContext {
         Ok(self.sequencer.generation())
     }
 
+    async fn handle_prewarm(
+        &mut self,
+    ) -> Result<(TimelineGeneration, bool), ContractErrorCategory> {
+        if self.harness.is_some() {
+            self.touch_activity();
+            return Ok((self.sequencer.generation(), true));
+        }
+        let _ = self.ensure_harness_ready().await?;
+        if self.warmup_phase == ActorWarmupPhase::Cold {
+            self.warmup_phase = ActorWarmupPhase::PrewarmOnly;
+        }
+        self.touch_activity();
+        Ok((self.sequencer.generation(), false))
+    }
+
     async fn handle_delete_shutdown(&mut self) {
         let subscribers = std::mem::take(&mut self.subscribers);
         for (_, tx) in subscribers {
@@ -1638,6 +1723,11 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         }
         ActorCommand::ResumeOnly { reply } => {
             let res = ctx.handle_resume_only().await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::Prewarm { reply } => {
+            let res = ctx.handle_prewarm().await;
             let _ = reply.send(res);
             true
         }
@@ -1829,6 +1919,7 @@ pub struct SessionHub {
     allocator: Arc<TimelineGenerationAllocator>,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
+    prewarm_idle_reclaim_override: Option<Duration>,
     workspace_canonicalizer: WorkspaceCanonicalizer,
     replay_ring_capacity: usize,
     replay_ring_max_bytes: usize,
@@ -1838,6 +1929,8 @@ pub struct SessionHub {
     harness_port: Arc<dyn HarnessPort>,
     next_session_seq: AtomicU64,
     next_actor_instance_id: AtomicU64,
+    #[cfg(test)]
+    prewarm_actor_closed_retries: AtomicU64,
     actors: Arc<tokio::sync::Mutex<HashMap<String, SessionActorHandle>>>,
     deleting_sessions: Arc<Mutex<HashSet<String>>>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
@@ -1870,6 +1963,7 @@ impl SessionHub {
             allocator: Arc::new(TimelineGenerationAllocator::new(host_boot_id)),
             policy: policy.sanitized(),
             idle_reclaim_override: None,
+            prewarm_idle_reclaim_override: None,
             workspace_canonicalizer: default_workspace_canonicalizer(),
             replay_ring_capacity: replay_ring_capacity.max(1),
             replay_ring_max_bytes: DEFAULT_REPLAY_RING_MAX_BYTES,
@@ -1879,6 +1973,8 @@ impl SessionHub {
             harness_port,
             next_session_seq: AtomicU64::new(1),
             next_actor_instance_id: AtomicU64::new(1),
+            #[cfg(test)]
+            prewarm_actor_closed_retries: AtomicU64::new(0),
             actors,
             deleting_sessions: Arc::new(Mutex::new(HashSet::new())),
             live_summaries,
@@ -1896,6 +1992,18 @@ impl SessionHub {
     pub fn with_idle_reclaim_override(mut self, override_dur: Option<Duration>) -> Self {
         self.idle_reclaim_override = override_dur;
         self
+    }
+
+    /// 配置仅预热空会话空闲自动卸载时间覆写（主要供测试加速验证）。
+    #[must_use]
+    pub fn with_prewarm_idle_reclaim_override(mut self, override_dur: Option<Duration>) -> Self {
+        self.prewarm_idle_reclaim_override = override_dur;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prewarm_actor_closed_retries(&self) -> u64 {
+        self.prewarm_actor_closed_retries.load(Ordering::Relaxed)
     }
 
     /// 注入工作区路径规范化回调（由宿主装配跨平台物理路径规范化逻辑）。
@@ -2233,6 +2341,37 @@ impl SessionHub {
         }
     }
 
+    /// 非阻塞后台预热已登记冷/热会话底层进程。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在或下行驱动就绪失败时返回对应 [`ContractErrorCategory`]。
+    pub async fn prewarm_session(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionPrewarmResult, ContractErrorCategory> {
+        let handle = self.get_or_recover_actor(session_id).await?;
+        let (generation, already_warm) = match handle.prewarm().await {
+            Ok(res) => res,
+            Err(ActorCallError::Command(cat)) => return Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                #[cfg(test)]
+                self.prewarm_actor_closed_retries
+                    .fetch_add(1, Ordering::Relaxed);
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .prewarm()
+                    .await
+                    .map_err(ActorCallError::into_contract_error)?
+            }
+        };
+        Ok(SessionPrewarmResult {
+            session_id: session_id.to_owned(),
+            generation,
+            already_warm,
+        })
+    }
+
     /// 向指定主会话派发用户输入提示词及已认领附件列表。
     ///
     /// # Errors
@@ -2514,9 +2653,14 @@ impl SessionHub {
             prompt_seq: u64::from(resumed_next_turn),
             is_dirty: false,
             last_activity: tokio::time::Instant::now(),
-            idle_timeout: self
+            standard_idle_timeout: self
                 .policy
                 .effective_idle_timeout(self.idle_reclaim_override),
+            prewarm_idle_timeout: self.policy.effective_prewarm_idle_timeout(
+                self.idle_reclaim_override,
+                self.prewarm_idle_reclaim_override,
+            ),
+            warmup_phase: ActorWarmupPhase::Cold,
             idle_notice_pending: false,
             idle_backoff_until: None,
             idle_tx: self.idle_tx.clone(),
