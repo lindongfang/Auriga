@@ -10,9 +10,9 @@
 
 | 当前增量路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| specs/client-protocol/spec.md | `HarnessCapabilities` 能力协商契约与运行视图扩展 | 能力清单向后兼容往返与旧版样本解码 | PROT-024 |
-| specs/client-protocol/spec.md | 会话超集控制指令与原生反馈响应契约 | 超集指令、审查目标与省略新字段旧样本编解码 | PROT-025 |
-| specs/client-protocol/spec.md | 结构化文件 Diff（Blob 旁路引用）与 Token 缓存遥测时间线契约 | Diff 与 Token 遥测往返、旧版样本兼容及 TypeScript 契约零漂移 | PROT-026、PROT-027 |
+| specs/client-protocol/spec.md | `HarnessCapabilities` 能力协商契约与运行视图扩展 | 能力清单向后兼容往返与旧版样本解码 | PROT-025 |
+| specs/client-protocol/spec.md | 会话超集控制指令与原生反馈响应契约 | 超集指令、审查目标与省略新字段旧样本编解码 | PROT-026 |
+| specs/client-protocol/spec.md | 结构化文件 Diff（Blob 旁路引用）与 Token 缓存遥测时间线契约 | Diff 与 Token 遥测往返、旧版样本兼容及 TypeScript 契约零漂移 | PROT-027、PROT-028 |
 | specs/acp-driver/spec.md | Codex App Server 原生超集协议指令与遥测通知解析 | 原生超集 RPC 线格式往返、`-32601` 精确映射与遥测通知容错脱敏 | ACP-039、ACP-041 |
 | specs/acp-driver/spec.md | 双轨静态能力矩阵、严格不虚报不静默丢弃与 `DriverRegistry` 接入范式 | 能力声明诚实性、不支持能力显式拒绝与双轨选路能力一致 | ACP-040、ACP-041 |
 | specs/session-execution/spec.md | 唯一根 `SessionActor` 超集写指令定序与 `AccessScope` 权限隔离 | 活跃 `steer`、空闲 `fork`/`review` 串行定序及越权/状态校验拒绝 | SESS-020 |
@@ -23,25 +23,25 @@
 
 ## Cases
 
-### PROT-024 `HarnessCapabilities` 能力协商契约往返、旧版样本回填与 `DriverTrackWire::Unknown` 兜底
+### PROT-025 `HarnessCapabilities` 能力协商契约往返、旧版样本回填与 `DriverTrackWire::Unknown` 兜底
 
 - 用例级别：L2/L3
 - 操作步骤：在 `crates/contract` 运行 `cargo test -p auriga-contract --locked`：① 构造携带完整 `HarnessCapabilities`（包含 `driverTrack` 覆盖 `Auto`/`StandardAcp`/`Native`、`supportsEffort`、`supportedEfforts: ["low","medium","high","xhigh"]`、`supportsSteer`、`supportsFork`、`supportsRevert`、`supportsReview`、`supportsStructuredDiff`、`supportsUsageTelemetry`）的 `HarnessDoctorEntry`、`HarnessRuntimeConfigItem`、`SessionSummary` 与 `SessionCreatedResult` 样本，分别经 `serde_json` 与 `codec` 长度前缀帧执行编解码往返，核对 JSON 属性键命名；② 构造省略 `capabilities` 字段的旧版 `v1` `HarnessDoctorEntry`、`HarnessRuntimeConfigItem`、`SessionSummary` 与 `SessionCreatedResult` JSON 样本执行反序列化；③ 构造含未知枚举 `"driverTrack": "future_track_v9"` 与未知嵌套扩展字段的 `HarnessCapabilities` JSON 样本执行反序列化，并核查 `crates/contract/Cargo.toml` 无新增外部运行时依赖。
 - 预期结果：① 全部四类运行与会话视图均按 `camelCase` 精确无损往返序列化 `HarnessCapabilities` 的所有布尔标记与 `supportedEfforts` 列表；② 省略 `capabilities` 的旧版 `v1` 样本 100% 兼容解码且不报错，回填保守不可用默认视图（`driver_track == DriverTrackWire::Unknown`、全部七项 `supports_* == false`、`supported_efforts.is_empty()`）；③ 未知 `"driverTrack"` 字符串安全解析为 `DriverTrackWire::Unknown` 且未知扩展字段被透明忽略而不影响同帧合法字段；④ `auriga-contract` 保持零新增外部运行时依赖。
 
-### PROT-025 五组会话超集控制指令、`ReviewTargetWire` 四态往返、旧 `effort` 省略兼容与非法载荷拒收
+### PROT-026 五组会话超集控制指令、`ReviewTargetWire` 四态往返、旧 `effort` 省略兼容与非法载荷拒收
 
 - 用例级别：L2/L3
 - 操作步骤：在 `crates/contract` 运行 `cargo test -p auriga-contract --locked`：① 分别构造携带 `effort: Some("high")` 与省略 `effort: None` 的 `CommandPayload::SessionPrompt` / `ExternalSessionPrompt` 样本执行往返，以及反序列化缺少 `effort` 键的旧版 `v1` JSON；② 构造并经 `serde_json` 与 `codec` 长度前缀帧往返编解码四组新指令与对应响应：`CommandPayload::SessionSteer`（`action: "session_steer"`，核查序列化 JSON 仅含 `sessionId`/`text`/`attachmentBlobIds` 而绝不含客户端自报 `expectedTurnId`、`durability` 或 `controlEpoch`）↔ `CommandResponse::SessionSteered`（`sessionId`/`runId`/`turnId`）、`CommandPayload::SessionFork`（`action: "session_fork"`）↔ `CommandResponse::SessionForked`（`sourceSessionId`/`forkedSessionId`/`generation`）、`CommandPayload::SessionRevert`（`action: "session_revert"`，`beforeTurnIndex`）↔ `CommandResponse::SessionReverted`（显式校验 `filesystemUnchanged: true`、`generation`、`revertedToTurnIndex`）、`CommandPayload::SessionReview`（`action: "session_review"`）↔ `CommandResponse::SessionReviewStarted`（`sessionId`/`runId`/`generation`）；③ 对 `ReviewTargetWire` 分别测试全部四种变体（`{"type":"uncommittedChanges"}`、`{"type":"baseBranch","branch":"main"}`、`{"type":"commit","sha":"...","title":"..."}`、`{"type":"custom","instructions":"..."}`）；④ 输入含未知 `ReviewTargetWire` `type`（`"futureTarget"`）、未知 `action`、缺失 `beforeTurnIndex` 或越界负整数、缺失 `text` 的非法指令样本测试反序列化拒收，同时检查含合成 `instructions` 秘文哨兵的结构 `Debug` 脱敏表现。
 - 预期结果：① 全部合法超集指令与响应均精确携带 `snake_case` `action` 判别字段与 `camelCase` 属性键无损往返，`effort: None` 时从序列化 JSON 隐去 `"effort"` 键且旧版无 `effort` 样本 100% 兼容解码；② `SessionSteerParams` 不包含任何客户端声明的 `expectedTurnId`、`durability` 或 `controlEpoch` 字段；`SessionRevertedResult` 无损往返 `filesystemUnchanged: true`；`ReviewTargetWire` 四类目标精确对齐 `#[serde(tag = "type", rename_all = "camelCase")]` 线格式；③ 未知 `ReviewTargetWire` 目标、未知 `action` 与缺失/非法类型参数均在反序列化阶段立即报错拒绝；④ 含敏感 `instructions`/`text` 哨兵的结构调试输出按协议脱敏边界无泄漏且 `crates/contract/Cargo.toml` 零新增外部运行时依赖。
 
-### PROT-026 `FileDiff` / `TurnUsage` 时间线模型、`Unknown` 前向兜底、`wire_samples.json` 全量回归与零新依赖
+### PROT-027 `FileDiff` / `TurnUsage` 时间线模型、`Unknown` 前向兜底、`wire_samples.json` 全量回归与零新依赖
 
 - 用例级别：L2/L3
 - 操作步骤：在 `crates/contract` 运行 `cargo test -p auriga-contract --locked`：① 构造 `TimelineItemKind::FileDiff`（`"file_diff"`）与 `TimelineItemKind::TurnUsage`（`"turn_usage"`）及对应 `TimelineDelta` 与 `TimelineHistoryItem`，其中 `FileDiffPayload { itemId, files, totalRawBytes }` 覆盖 `FileDiffChangeKind` 的 `Add`、`Delete`、`Update` 及含 `"movePath"`、`truncated: true`、`diffBlobId: Some("df-0123456789abcdef0123456789abcdef")`、`preview` 受限文本、`byteLen` 的多条目，以及 `TurnUsagePayload { last, total, modelContextWindow: Some(258400) }`（覆盖 `inputTokens`、`cachedInputTokens`、`cacheWriteInputTokens`、`outputTokens`、`reasoningOutputTokens`、`totalTokens`）执行 `serde_json` 与 `codec` 帧往返；② 构造仅含旧字段（`fileDiff: None`、`turnUsage: None`）的 `TimelineDelta` / `TimelineHistoryItem` 验证序列化省略对应键，以及反序列化包含 `"kind": "future_diff_kind"`（`FileDiffChangeKind::Unknown`）、`"itemKind": "future_timeline_kind"`（`TimelineItemKind::Unknown`）与未知扩展键的前向兼容样本；③ 回归解析更新后的 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量样本（同时验证既有历史 `v1` 样本保持 100% 完整且未发生破坏性改写）；④ 检查 `crates/contract/Cargo.toml` 无新增外部运行时依赖且公开 DTO 零 `serde_json::value::RawValue` 暴露。
 - 预期结果：① `FileDiff` 与 `TurnUsage` 精确按 `"file_diff"` / `"turn_usage"` 与 `camelCase` 属性键无损往返，`cachedInputTokens`、`diffBlobId`、`totalRawBytes` 等字段逐字节一致；② 省略可选 `fileDiff` / `turnUsage` 时 JSON 不输出冗余 `null` 键；未知 `FileDiffChangeKind` 与 `TimelineItemKind` 安全退化为 `Unknown` 分支而不失败；③ `wire_samples.json` 全部既有与新增 `v1` 样本 100% 解析通过；④ `auriga-contract` 保持零新增外部运行时依赖且公开 DTO 零 `RawValue`。
 
-### PROT-027 跨端 TypeScript 契约零漂移、`contract-client` 双向 `// @ts-expect-error` 断言与工作台零 UI 改动兼容编译
+### PROT-028 跨端 TypeScript 契约零漂移、`contract-client` 双向 `// @ts-expect-error` 断言与工作台零 UI 改动兼容编译
 
 - 用例级别：L1/L3
 - 操作步骤：在独立 worktree 根目录执行跨端契约与前端检查：① 在**未设置** `AURIGA_UPDATE_TS_BINDINGS` 环境变量的严格校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源渲染输出与 `clients/packages/contract-client/src/generated/contract.ts` 一致性；② 检查 `clients/packages/contract-client/src/index.ts` 与 `clients/tests/contract-types.test.ts`，验证正向类型覆盖 `HarnessCapabilities`、`DriverTrackWire`、`SessionPromptParams.effort`、`ExternalSessionPromptParams.effort`、`SessionTransportPort.sendCommand` 调用 `"session_steer"` / `"session_fork"` / `"session_revert"` / `"session_review"` 及其强类型响应、`ReviewTargetWire` 四类目标、`FileDiffPayload` / `FileDiffEntry` / `FileDiffChangeKind` 与 `TurnUsagePayload` / `TokenUsageBreakdownWire`；并在 `clients/tests/contract-types.test.ts` 验证至少 `3` 组带 `// @ts-expect-error` 的负向编译期类型断言（如向 `"session_steer"` 误传未声明的 `expectedTurnId` 或缺失 `text`、将 `"session_revert"` 响应赋给 `SessionForkedResult`、向 `"session_review"` 传入非法 `target.type`）；③ 在仓库根目录运行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`eslint`、`clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs`）及 `npm --prefix clients run test:unit`，同时核查 `git diff` 确认 `clients/apps/desktop-workbench` 仅包含新契约字段的最小默认兼容性补全而无 UI 布局或交互重构。

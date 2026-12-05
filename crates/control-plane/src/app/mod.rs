@@ -58,7 +58,7 @@ use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
     PushTargetRecord,
 };
-use crate::ports::harness::{HarnessLaunchSpec, HarnessPort};
+use crate::ports::harness::{ExternalPreviewBudget, HarnessLaunchSpec, HarnessPort};
 use crate::ports::remote_gateway::{
     DisabledRemoteGatewayPort, RemoteEnableRequest, RemoteGatewayPort, RemoteGatewayStatusSnapshot,
 };
@@ -1918,12 +1918,17 @@ impl ControlPlaneApp {
             workspace_path: canonical_ws,
             root_session_id: None,
         };
-        let raw_items = self
+        let raw_preview = self
             .harness_port
             .preview_external_session(spec, params.native_session_id.clone())
             .await?;
+        let guarded = ExternalPreviewBudget::enforce_for_session_preview(
+            raw_preview,
+            &params.native_session_id,
+        );
 
-        let items = raw_items
+        let items = guarded
+            .items
             .into_iter()
             .map(|item| ExternalPreviewItem {
                 kind: item.kind,
@@ -1936,6 +1941,7 @@ impl ControlPlaneApp {
         Ok(ExternalSessionPreviewResult {
             native_session_id: params.native_session_id,
             items,
+            truncated: guarded.truncated,
         })
     }
 

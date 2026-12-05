@@ -1938,6 +1938,8 @@ impl ActorContext {
                 .await
             {
                 self.emit_failed_delta(cat, "派发排队提示词失败".to_owned());
+                self.queued_prompts.clear();
+                self.attention.transition_session_failed(&self.session_id);
             }
         } else if self.is_dirty {
             self.snapshot_sink.flush_session_clean(&self.session_id);

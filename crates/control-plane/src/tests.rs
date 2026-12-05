@@ -2590,7 +2590,7 @@ mod runtime_tests {
     async fn harness_guardrail_commands_enforce_local_admin_and_circuit_short_circuit() {
         use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
         use crate::ports::harness::{
-            ExternalPreviewEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
+            ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
             HarnessPort, OpenedHarnessSession,
         };
         use auriga_contract::{
@@ -2698,9 +2698,9 @@ mod runtime_tests {
                 _native_session_id: String,
             ) -> crate::ports::harness::BoxFuture<
                 '_,
-                Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>,
+                Result<ExternalPreviewResult, ContractErrorCategory>,
             > {
-                Box::pin(async { Ok(Vec::new()) })
+                Box::pin(async { Ok(ExternalPreviewResult::default()) })
             }
 
             fn circuit_open_error(&self, harness_id: &str) -> Option<ContractErrorCategory> {
@@ -3045,6 +3045,398 @@ mod runtime_tests {
             .await;
         assert!(matches!(p3, CommandOutcome::Ok { .. }));
         app.shutdown_sessions().await;
+    }
+
+    #[test]
+    fn push_target_record_debug_redacts_sensitive_fields() {
+        let rec = crate::ports::control_store::PushTargetRecord {
+            client_device_id: "phone-1".to_owned(),
+            notifier_device_id: "notifier-1".to_owned(),
+            push_target_id: "pt_0123456789abcdef0123456789abcdef".to_owned(),
+            hpke_public_key_b64: "BSECRET_HPKE_PUBKEY_BASE64_VALUE".to_owned(),
+            auth_generation: 3,
+            record_signature: "SECRET_ES256_RECORD_SIGNATURE".to_owned(),
+            updated_at_ms: 1_760_000_000_000,
+        };
+        let debug_str = format!("{rec:?}");
+        assert!(debug_str.contains("phone-1"));
+        assert!(debug_str.contains("notifier-1"));
+        assert!(debug_str.contains("[REDACTED]"));
+        assert!(!debug_str.contains("pt_0123456789abcdef0123456789abcdef"));
+        assert!(!debug_str.contains("BSECRET_HPKE_PUBKEY_BASE64_VALUE"));
+        assert!(!debug_str.contains("SECRET_ES256_RECORD_SIGNATURE"));
+    }
+
+    #[tokio::test]
+    async fn queued_prompt_dispatch_failure_clears_remaining_queue_and_syncs_attention() {
+        use crate::domain::session_hub::{SessionHub, SessionResourcePolicy};
+        use crate::ports::harness::{
+            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+            HarnessStreamEvent, OpenedHarnessSession,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        struct QueueFailSession {
+            prompt_count: Arc<AtomicUsize>,
+            release_first: Arc<Notify>,
+            tx: mpsc::Sender<HarnessStreamEvent>,
+        }
+
+        impl HarnessSessionHandle for QueueFailSession {
+            fn prompt(
+                &self,
+                _text: &str,
+                _attachment_blob_ids: &[String],
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                let n = self.prompt_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    let release = Arc::clone(&self.release_first);
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        release.notified().await;
+                        let _ = tx
+                            .send(HarnessStreamEvent::TurnFinished {
+                                stop_reason: "end_turn".to_owned(),
+                            })
+                            .await;
+                    });
+                    Box::pin(async { Ok(()) })
+                } else {
+                    Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) })
+                }
+            }
+
+            fn cancel(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn shutdown(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct QueueFailPort {
+            release_first: Arc<Notify>,
+        }
+
+        impl HarnessPort for QueueFailPort {
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+
+            fn start_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                let release_first = Arc::clone(&self.release_first);
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(32);
+                    let handle = Arc::new(QueueFailSession {
+                        prompt_count: Arc::new(AtomicUsize::new(0)),
+                        release_first,
+                        tx,
+                    });
+                    Ok(OpenedHarnessSession {
+                        native_session_id: Some("nat-qfail".to_owned()),
+                        handle,
+                        events: rx,
+                    })
+                })
+            }
+
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                self.start_session(spec)
+            }
+        }
+
+        let release_first = Arc::new(Notify::new());
+        let hub = Arc::new(SessionHub::new(
+            0xF00D,
+            SessionResourcePolicy::standard(),
+            64,
+            Arc::new(InMemoryControlStore::default()),
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::new(QueueFailPort {
+                release_first: Arc::clone(&release_first),
+            }),
+        ));
+        let mut watch_rx = hub.subscribe_watch_revisions();
+        let ws = env!("CARGO_MANIFEST_DIR").to_owned();
+        let created = hub
+            .create_session(ws, "codex".to_owned(), Some("qfail".to_owned()))
+            .await
+            .unwrap_or_else(|e| unreachable!("create_session 失败：{e:?}"));
+
+        // 入队 1 条执行中 + 2 条等待排队提示词。
+        for label in ["turn-1", "queued-2-will-fail", "queued-3-must-clear"] {
+            hub.prompt_session(
+                &created.session_id,
+                label.to_owned(),
+                Vec::new(),
+                "owner".to_owned(),
+            )
+            .await
+            .unwrap_or_else(|e| unreachable!("prompt `{label}` 入队失败：{e:?}"));
+        }
+        let mid = hub.live_summaries();
+        let mid_summary = mid
+            .get(&created.session_id)
+            .unwrap_or_else(|| unreachable!("缺少实时摘要"));
+        assert_eq!(mid_summary.queued_inputs, 2);
+        let rev_before = *watch_rx.borrow_and_update();
+
+        // 放行第一回合结束，触发出队派发第二条失败。
+        release_first.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let attn = hub.attention_tracker().subscribe_with_snapshot().0;
+            if attn.plaintext.failed_run_count == 1
+                && hub
+                    .live_summaries()
+                    .get(&created.session_id)
+                    .is_some_and(|s| !s.is_running && s.queued_inputs == 0)
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "排队派发失败后超时未清零 queued_inputs 或同步 failed_run_count"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            *watch_rx.borrow() > rev_before,
+            "排队派发失败后必须推进 Watch 修订广播"
+        );
+        hub.shutdown_all().await;
+    }
+
+    #[test]
+    fn external_preview_budget_enforces_utf8_truncation_escape_explosion_and_item_cap() {
+        use crate::ports::harness::{
+            ExternalPreviewBudget, ExternalPreviewEntry, MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES,
+            MAX_EXTERNAL_PREVIEW_ITEMS,
+        };
+        use auriga_contract::{
+            CommandOutcome, CommandResponse, ExternalPreviewItem, ExternalSessionPreviewResult,
+            MAX_CONTROL_FRAME_BYTES, ServerFrame, TimelineItemKind, codec::encode_frame_bytes,
+        };
+
+        // 1. 多字节 UTF-8（中文 + 4 字节 Emoji）跨 4 KiB 截断边界安全且结果 <= 4 KiB。
+        let mixed_utf8 = "汉🚀a".repeat(900);
+        assert!(mixed_utf8.len() > MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES);
+        let mut budget_utf8 = ExternalPreviewBudget::new();
+        assert!(budget_utf8.push(ExternalPreviewEntry {
+            kind: TimelineItemKind::AssistantMessage,
+            text: mixed_utf8,
+            is_complete: true,
+            subagent_session_id: None,
+        }));
+        let res_utf8 = budget_utf8.finish();
+        assert!(res_utf8.truncated);
+        assert_eq!(res_utf8.items.len(), 1);
+        assert!(res_utf8.items[0].text.len() <= MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES);
+        assert!(res_utf8.items[0].text.ends_with("…[已截断]"));
+
+        // 2. 高转义膨胀率文本（每字符 1 字节在 JSON 序列化为 `\u0000` 膨胀 6 倍）不得击穿 256 KiB 控制帧。
+        let escaping_text = "\u{0000}".repeat(MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES);
+        let mut budget_escape = ExternalPreviewBudget::new();
+        for _ in 0..32 {
+            let _ = budget_escape.push(ExternalPreviewEntry {
+                kind: TimelineItemKind::ToolCall,
+                text: escaping_text.clone(),
+                is_complete: true,
+                subagent_session_id: None,
+            });
+        }
+        let res_escape = budget_escape.finish();
+        assert!(res_escape.truncated);
+        assert!(res_escape.items.len() < 32);
+        let wire_escape = ServerFrame::CommandResult {
+            request_id: "req-escape".to_owned(),
+            outcome: CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPreview(ExternalSessionPreviewResult {
+                    native_session_id: "nat-escape".to_owned(),
+                    items: res_escape
+                        .items
+                        .into_iter()
+                        .map(|i| ExternalPreviewItem {
+                            kind: i.kind,
+                            text: i.text,
+                            is_complete: i.is_complete,
+                            subagent_session_id: i.subagent_session_id,
+                        })
+                        .collect(),
+                    truncated: res_escape.truncated,
+                }),
+            },
+        };
+        let encoded_escape = encode_frame_bytes(&wire_escape).unwrap_or_else(|e| panic!("{e}"));
+        assert!(encoded_escape.len() < MAX_CONTROL_FRAME_BYTES);
+
+        // 3. 短消息恰好达到 512 条上限时不截断，第 513 条触发截断且 should_drop_remaining 为 true。
+        let mut budget_cap = ExternalPreviewBudget::new();
+        for idx in 0..MAX_EXTERNAL_PREVIEW_ITEMS {
+            assert!(budget_cap.push(ExternalPreviewEntry {
+                kind: TimelineItemKind::UserPrompt,
+                text: format!("m{idx}"),
+                is_complete: true,
+                subagent_session_id: None,
+            }));
+        }
+        assert!(!budget_cap.is_truncated());
+        assert!(!budget_cap.should_drop_remaining());
+        assert!(!budget_cap.push(ExternalPreviewEntry {
+            kind: TimelineItemKind::UserPrompt,
+            text: "overflow".to_owned(),
+            is_complete: true,
+            subagent_session_id: None,
+        }));
+        assert!(budget_cap.should_drop_remaining());
+        let res_cap = budget_cap.finish();
+        assert!(res_cap.truncated);
+        assert_eq!(res_cap.items.len(), MAX_EXTERNAL_PREVIEW_ITEMS);
+    }
+
+    #[tokio::test]
+    async fn control_plane_external_session_preview_enforces_frame_budget_fallback() {
+        use crate::ports::harness::{
+            BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, HarnessConnectionHealth,
+            HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
+        };
+        use auriga_contract::{
+            ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+            ExternalSessionPreviewParams, MAX_CONTROL_FRAME_BYTES, ServerFrame, TimelineItemKind,
+            codec::encode_frame_bytes,
+        };
+
+        struct OversizedPreviewPort;
+
+        impl HarnessPort for OversizedPreviewPort {
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+
+            fn start_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+            }
+
+            fn resume_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+            }
+
+            fn preview_external_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
+                // 故意模拟一个未遵守预算的驱动桩返回 > 512 KiB 文本，验证控制面出口兜底。
+                let items = (0..80)
+                    .map(|idx| ExternalPreviewEntry {
+                        kind: TimelineItemKind::AssistantMessage,
+                        text: format!("chunk-{idx}-{}", "x".repeat(8 * 1024)),
+                        is_complete: true,
+                        subagent_session_id: None,
+                    })
+                    .collect();
+                Box::pin(async move {
+                    Ok(ExternalPreviewResult {
+                        items,
+                        truncated: false,
+                    })
+                })
+            }
+        }
+
+        let trust = Arc::new(TrustGate::new(
+            0xE1,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let app = Arc::new(ControlPlaneApp::new(
+            AppConfig::new("cp-preview-guard"),
+            Arc::clone(&trust),
+            Arc::new(InMemoryControlStore::default()),
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::new(OversizedPreviewPort),
+        ));
+
+        let grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let cmd = ClientFrame::Command {
+            request_id: "req-cp-preview-oversized".to_owned(),
+            command: CommandPayload::ExternalSessionPreview(ExternalSessionPreviewParams {
+                workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: "nat-oversized".to_owned(),
+            }),
+        };
+        let ClientFrame::Command {
+            request_id,
+            command,
+        } = cmd
+        else {
+            unreachable!()
+        };
+        let outcome = app
+            .execute_idempotent_command(&grant, &request_id, command)
+            .await;
+        let CommandOutcome::Ok {
+            response: CommandResponse::ExternalSessionPreview(preview),
+        } = &outcome
+        else {
+            panic!("预期返回裁剪后的 ExternalSessionPreview：{outcome:?}");
+        };
+        assert!(preview.truncated);
+        assert!(!preview.items.is_empty());
+        assert!(preview.items.len() < 80);
+        let frame = ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        };
+        let encoded = encode_frame_bytes(&frame).unwrap_or_else(|e| panic!("{e}"));
+        assert!(encoded.len() < MAX_CONTROL_FRAME_BYTES);
     }
 }
 

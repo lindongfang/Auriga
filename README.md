@@ -6,7 +6,7 @@ Harness 是实际运行模型推理与工具调用的程序；ACP（Agent Client
 
 ## 当前状态
 
-工作区已完成 **Milestone 1（M1-1、M1-2、M1-3）**、**Milestone 2（M2-1 多端协同、幂等与审批、M2-2 单根主子会话树与 Pi 兼容、M2-3 空闲静默卸载、外部原生会话、`session_delete_hard` 级联硬删除与 `auri backup`）**、**Milestone 3（M3-1 Tauri v2 桌面壳安全基座、M3-2 `@auriga/contract-client` 传输与时间线投影内核、M3-3 外部原生会话零落库浏览/登记、权限裁剪宿主运维/诊断/一致性备份向导、`RawInspector`、活跃关窗拦截确认与断连受控重连及桌面管道联合验收）**、**Milestone 4-1（三平台 P-256 密钥保管与 Linux 显式降级校验、持久化带签名信任账本、ES256 JWS 远程设备验签防重放、`device_*`/`PairedDevices` 协议扩展与 `auri device list | approve | revoke` 强交互审批 CLI）**、**Milestone 4-2（Direct TLS 1.3 Only 单端口远程纯协议网关、节点自签 SPKI 固定与自定义证书热开关、`/api/access/v1/blobs` JWS 鉴权旁路与 `16 MiB` 流式上限、2A 短期在线配对窗口与 `auri remote` / `auri device pending` CLI）**、**Milestone 4-3（三平台零新依赖网络路由变动监听 `net_watch`、`auri-desktop` 首次启动二选一引导与 `--mode remote-only | local-host` 纯远程零本机状态分支、`RemoteNodePool` 多节点 Direct TLS 1.3 SPKI 固定连接与方案 A+ 探活、跨节点 `auriga-blob` / 附件分流、`MultiNodeSessionManager` 及多节点/纯远程/宿主远程运维工作台）**，以及 **Milestone 5-1（`push_target_register` / `push_target_unregister` 推送目标自绑定与随机不透明 `pt_<32hex>`、`control.db` v5 `push_targets` 签名账本与同事务双向级联擦除、`AttentionTracker` 差分聚合与 `RemoteNotifier` 作用域过滤/静默抑制、定长 `256 B` 填充 + AAD 绑定 RFC 9180 HPKE `DHKEM(P-256)` + `ChaCha20Poly1305` 加密 `Watch<AttentionDigest>`、`auri device list` / 日志 / 诊断 HPKE 密钥全路径脱敏及 `ADR-0024` 跨端协议演进复评；JSON Schema 导出、本地探针宿主与桌面 `notifier` 审批 UI 保留至 M5-2）**；并同步合入主线多方言驱动底座（`ADR-0023`）、`agy` 运行时风控熔断护栏、`session_prewarm` 后台预热及冷态存储折叠/账单指令（`storage_stats`/`storage_compact_cold`）。Windows 本地已完成 Rust 全工作区检查、`m4_keyvault_trust_and_pairing`、`m4_remote_gateway_and_tls`、`m4_desktop_multinode_and_remote_mode`、`agy_acp_guardrails`、`m5_remote_notifier_and_hpke` 全链路端到端测试、`cargo deny` 与 Playwright `chromium` + `webkit` 双内核全交互回归；Linux/macOS 真机密钥保管/路由监听/屏显及物理安全硬件探针与真实 Codex / Pi / `agy` L6 探针在缺失对应环境或凭据时按规范如实记 `not-run`：
+工作区已完成 **Milestone 1（M1-1、M1-2、M1-3）**、**Milestone 2（M2-1 多端协同、幂等与审批、M2-2 单根主子会话树与 Pi 兼容、M2-3 空闲静默卸载、外部原生会话、`session_delete_hard` 级联硬删除与 `auri backup`）**、**Milestone 3（M3-1 Tauri v2 桌面壳安全基座、M3-2 `@auriga/contract-client` 传输与时间线投影内核、M3-3 外部原生会话零落库浏览/登记、权限裁剪宿主运维/诊断/一致性备份向导、`RawInspector`、活跃关窗拦截确认与断连受控重连及桌面管道联合验收）**、**Milestone 4-1（三平台 P-256 密钥保管与 Linux 显式降级校验、持久化带签名信任账本、ES256 JWS 远程设备验签防重放、`device_*`/`PairedDevices` 协议扩展与 `auri device list | approve | revoke` 强交互审批 CLI）**、**Milestone 4-2（Direct TLS 1.3 Only 单端口远程纯协议网关、节点自签 SPKI 固定与自定义证书热开关、`/api/access/v1/blobs` JWS 鉴权旁路与 `16 MiB` 流式上限、2A 短期在线配对窗口与 `auri remote` / `auri device pending` CLI）**、**Milestone 4-3（三平台零新依赖网络路由变动监听 `net_watch`、`auri-desktop` 首次启动二选一引导与 `--mode remote-only | local-host` 纯远程零本机状态分支、`RemoteNodePool` 多节点 Direct TLS 1.3 SPKI 固定连接与方案 A+ 探活、跨节点 `auriga-blob` / 附件分流、`MultiNodeSessionManager` 及多节点/纯远程/宿主远程运维工作台）**、**Milestone 5-1（`push_target_register` / `push_target_unregister` 推送目标自绑定与随机不透明 `pt_<32hex>`、`control.db` v5 `push_targets` 签名账本与同事务双向级联擦除、`AttentionTracker` 差分聚合与 `RemoteNotifier` 作用域过滤/静默抑制、定长 `256 B` 填充 + AAD 绑定 RFC 9180 HPKE `DHKEM(P-256)` + `ChaCha20Poly1305` 加密 `Watch<AttentionDigest>`、`auri device list` / 日志 / 诊断 HPKE 密钥全路径脱敏及 `ADR-0024`）**，以及 **Milestone 5-2（`auriga-contract` 单一真源 Draft 2020-12 JSON Schema `schemas/protocol/v1/auriga-protocol.v1.schema.json` 导出与零漂移校验、`ProbeHarnessPort` 进程内零凭据模拟驱动与隔离 `auri probe` CLI 子命令、桌面工作台 `RemoteNotifier` 2A 角色审批警示/推送绑定脱敏摘要/分级撤销 UI 及 `ADR-0025`）**；并同步合入主线多方言驱动底座（`ADR-0023`）、`agy` 运行时风控熔断护栏、`session_prewarm` 后台预热及冷态存储折叠/账单指令（`storage_stats`/`storage_compact_cold`）。Windows 本地已完成 Rust 全工作区检查、`m4_keyvault_trust_and_pairing`、`m4_remote_gateway_and_tls`、`m4_desktop_multinode_and_remote_mode`、`agy_acp_guardrails`、`m5_remote_notifier_and_hpke`、`m5_probe_and_cross_client_e2e` 全链路端到端测试、`cargo deny` 与 Playwright `chromium` + `webkit` 双内核全交互回归；Linux/macOS 真机密钥保管/路由监听/屏显及物理安全硬件探针与真实 Codex / Pi / `agy` L6 探针在缺失对应环境或凭据时按规范如实记 `not-run`：
 
 - **Rust 工作区（7 Crates；目录 `crates/<短名>`，包名 `auriga-*`）**：
   - `auriga-platform`：Windows / macOS / Linux 三平台目录与云同步排除、非特权校验、非阻塞目录锁、无 Shell 受管进程组拉起与回收（含 `ProcessStdio::Piped` 受管 `stdin` 双向管道与写端关闭 EOF 投递）、分离启动 `spawn_detached_daemon`、跨平台资源采样 `sample_process_metrics`、登录环境有界采样、短路径本机 Owner 通道（含超时探测读取、停机唤醒与受管进程树拦截）及零新依赖三平台网络接口与路由变动监听 `net_watch`；
@@ -44,15 +44,16 @@ npm run check
 - `npm run build:web`：编译 `clients/` 前端工作区 TypeScript 产物
 - `npm run build:rust`：先构建 `clients/` 前端工作区，再编译 Rust 全工作区（含 `auriga-host` 与 `auri` CLI 二进制）
 
-修改 `crates/contract`（`auriga-contract`）的公开协议类型后，重新生成 TypeScript 契约并一同提交：
+修改 `crates/contract`（`auriga-contract`）的公开协议类型后，重新生成 TypeScript 契约与公开 JSON Schema 并一同提交：
 
-- Bash / zsh：`AURIGA_UPDATE_TS_BINDINGS=1 cargo test -p auriga-contract`
-- PowerShell：`$env:AURIGA_UPDATE_TS_BINDINGS="1"; cargo test -p auriga-contract`
+- Bash / zsh：`AURIGA_UPDATE_TS_BINDINGS=1 AURIGA_UPDATE_JSON_SCHEMA=1 cargo test -p auriga-contract`
+- PowerShell：`$env:AURIGA_UPDATE_TS_BINDINGS="1"; $env:AURIGA_UPDATE_JSON_SCHEMA="1"; cargo test -p auriga-contract`
 
-使用 `auri` 管理与应急 CLI（如查看帮助、离线/在线环境诊断及指定隔离目录启停守护进程）：
+使用 `auri` 管理、应急与隔离联调 CLI（如查看帮助、离线/在线环境诊断、指定隔离目录启停守护进程或启动确定性协议探针）：
 
 ```sh
 cargo run -p auriga-host --bin auri -- --help
+cargo run -p auriga-host --bin auri -- probe
 cargo run -p auriga-host --bin auri -- doctor --json
 cargo run -p auriga-host --bin auri -- daemon start --data-dir ./tmp-auri/data --log-dir ./tmp-auri/logs
 cargo run -p auriga-host --bin auri -- status --data-dir ./tmp-auri/data --json

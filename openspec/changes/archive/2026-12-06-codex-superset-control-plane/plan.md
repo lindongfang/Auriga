@@ -35,9 +35,9 @@
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
 | PV1 | `node testing/suites/verify-suite.mjs --change codex-superset-control-plane` & `npm run check:spec`（worktree 根） | 6 产物结构、四列需求映射 100% 覆盖、ID 唯一性及链接合法性全部通过 |
-| PV2 | `cargo test -p auriga-contract --locked; cargo test -p auriga-transcript --locked; cargo test -p auriga-harness-driver --locked`（worktree 根） | 覆盖 `PROT-024..026`、`TRNS-022..023` 与 `ACP-039..040` 协议/存储用例 |
+| PV2 | `cargo test -p auriga-contract --locked; cargo test -p auriga-transcript --locked; cargo test -p auriga-harness-driver --locked`（worktree 根） | 覆盖 `PROT-025..027`、`TRNS-022..023` 与 `ACP-039..040` 协议/存储用例 |
 | PV3 | `cargo test -p auriga-control-plane --locked; cargo test -p auriga-host --test workspace_dependency_rules --locked; cargo test -p auriga-host --test codex_acp_interop --locked; cargo test -p auriga-host --test codex_app_server_interop --locked`（worktree 根） | 覆盖 `SESS-020..022`、7-Crate 单向依赖、`auriga-platform` 零非授权侵入、既有 ACP 与 Phase 2A/2B 端到端集成校验 |
-| PV4 | `npm run check:web` & `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` & `cargo test --workspace --locked`（worktree 根） | 覆盖 `PROT-027`（`contract.ts` 零漂移与 TypeScript 严格校验）及全工作区无警告通过 |
+| PV4 | `npm run check:web` & `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` & `cargo test --workspace --locked`（worktree 根） | 覆盖 `PROT-028`（`contract.ts` 零漂移与 TypeScript 严格校验）及全工作区无警告通过 |
 | PV5 | `cargo test -p auriga-host --locked --test codex_app_server_interop -- --ignored --test-threads=1`（worktree 根） | 覆盖 `ACP-041` 本机真实 `codex-cli 0.172.0` `codex app-server --stdio` L6 超集探针（缺前提时显式 `panic!` 阻断假阳性并按子探针独立记 `not-run`） |
 
 ## Code Review

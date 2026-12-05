@@ -15,19 +15,20 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    AccessScope, ApprovalDecideParams, ClientKind, CommandPayload, CommandResponse,
+    AccessScope, ApprovalDecideParams, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams,
     ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame, HostBackupCreateParams,
-    PermissionDecisionInput, ServerFrame, SessionArchiveParams, SessionCreateParams,
-    SessionDeleteHardParams, SessionHistoryPageParams, SessionListParams, SessionPrewarmParams,
-    SessionPromptParams, SessionSubagentsListParams, StreamResumeCursor, SubscriptionCloseReason,
-    TimelineItemKind,
+    MAX_CONTROL_FRAME_BYTES, PermissionDecisionInput, ServerFrame, SessionArchiveParams,
+    SessionCreateParams, SessionDeleteHardParams, SessionHistoryPageParams, SessionListParams,
+    SessionPrewarmParams, SessionPromptParams, SessionSubagentsListParams, StreamResumeCursor,
+    SubscriptionCloseReason, TimelineItemKind, codec::encode_frame_bytes,
 };
 use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
 use auriga_control_plane::domain::trust::{
     ConnectionGrant, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
 };
 use auriga_control_plane::ports::control_store::{ControlStore, PairedDeviceRecord};
+use auriga_control_plane::ports::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
 use auriga_host::backup::{
     BACKUP_MAGIC, BackupManifest, RestoreIdentityMode, create_offline_backup,
     restore_backup_with_terminal, verify_backup,
@@ -1193,6 +1194,151 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
     drop(owner_ev);
     host_ev.shutdown().await;
     assert_all_logged_pids_dead(&pid_ev, "sess_016 five-step shutdown drains read warmer").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sess_external_preview_frame_budget_truncation_and_warmer_reuse_e2e() {
+    let tmp = TempTestDir::new("sess-ext-preview-budget");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("ws");
+    let pid_log = tmp.sub("pids.log");
+
+    // 280 条 × 5 KiB ≈ 1.4 MiB（远超 512 KiB 与 256 KiB 控制帧硬上限，且超 256 槽有界通道容量，含多字节 UTF-8）。
+    let mut envs = BTreeMap::new();
+    envs.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        pid_log.to_string_lossy().into_owned(),
+    );
+    envs.insert("AURIGA_MOCK_LOAD_UPDATE_COUNT".to_owned(), "280".to_owned());
+    envs.insert("AURIGA_MOCK_LOAD_ITEM_BYTES".to_owned(), "5120".to_owned());
+
+    let host = start_e2e_host_with_options(
+        &data_dir,
+        &log_dir,
+        mock_harness_registry(envs),
+        E2eHostOptions {
+            policy: SessionResourcePolicy::standard(),
+            idle_override: None,
+            prewarm_override: None,
+            external_read_warmer_ttl: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(15),
+            bind_local_ipc: false,
+        },
+    );
+
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let ws_str = ws.to_string_lossy().into_owned();
+
+    // 1. 预览超大会话：稳定成功返回、truncated == true、单条 <= 4 KiB、完整响应帧严格 < 256 KiB。
+    let CommandResponse::ExternalSessionPreview(preview_1) = owner
+        .send_command(CommandPayload::ExternalSessionPreview(
+            ExternalSessionPreviewParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-1".to_owned(),
+            },
+        ))
+        .await
+        .expect("oversized external_session_preview must succeed with truncation")
+    else {
+        panic!("expected ExternalSessionPreview");
+    };
+    assert!(preview_1.truncated, "超体积预览必须标记 truncated == true");
+    assert!(!preview_1.items.is_empty());
+    assert!(preview_1.items.len() < 280);
+    for item in &preview_1.items {
+        assert!(
+            item.text.len() <= MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES,
+            "单条预览文本字节数不得超过 4 KiB，实际：{}",
+            item.text.len()
+        );
+    }
+    let wire_frame_1 = ServerFrame::CommandResult {
+        request_id: "req-oversized-preview-1".to_owned(),
+        outcome: CommandOutcome::Ok {
+            response: CommandResponse::ExternalSessionPreview(preview_1),
+        },
+    };
+    let encoded_1 = encode_frame_bytes(&wire_frame_1).expect("encode_frame_bytes must succeed");
+    assert!(
+        encoded_1.len() < MAX_CONTROL_FRAME_BYTES,
+        "预览响应帧长度必须严格小于 256 KiB，实际：{}",
+        encoded_1.len()
+    );
+    assert_eq!(
+        read_pid_log(&pid_log).len(),
+        1,
+        "首次预览应仅启动 1 个只读连接进程"
+    );
+
+    // 2. 验证只读连接池健康可复用：紧接着 list + 另一会话 preview 不应重启新进程，且通道已排空无污染。
+    let CommandResponse::ExternalSessionsList(page) = owner
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: ws_str.clone(),
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("subsequent external_sessions_list on pooled warmer")
+    else {
+        panic!("expected ExternalSessionsList");
+    };
+    assert_eq!(page.sessions.len(), 2);
+
+    let CommandResponse::ExternalSessionPreview(preview_2) = owner
+        .send_command(CommandPayload::ExternalSessionPreview(
+            ExternalSessionPreviewParams {
+                workspace_path: ws_str,
+                harness_id: "mock".to_owned(),
+                native_session_id: "ext-nat-2".to_owned(),
+            },
+        ))
+        .await
+        .expect("second oversized preview reusing pooled warmer")
+    else {
+        panic!("expected ExternalSessionPreview");
+    };
+    assert!(preview_2.truncated);
+    assert!(!preview_2.items.is_empty());
+    assert_eq!(
+        read_pid_log(&pid_log).len(),
+        1,
+        "触顶排空后只读连接池必须保持健康并复用同一子进程"
+    );
+
+    // 3. 优雅停机回收受管进程后校验双库零写入。
+    assert!(
+        host.control_store()
+            .list_workspaces()
+            .expect("ws")
+            .is_empty()
+    );
+    assert!(
+        host.control_store()
+            .list_sessions(true)
+            .expect("sess")
+            .is_empty()
+    );
+    drop(owner);
+    host.shutdown().await;
+    assert_all_logged_pids_dead(&pid_log, "external preview budget truncation shutdown").await;
+
+    {
+        let ctrl_ro = Connection::open(data_dir.join("control.db")).expect("ctrl ro");
+        let idem_cnt: i64 = ctrl_ro
+            .query_row("SELECT COUNT(*) FROM command_idempotency", [], |r| r.get(0))
+            .expect("idem cnt");
+        assert_eq!(idem_cnt, 0);
+        let ts_ro = Connection::open(data_dir.join("transcript.db")).expect("ts ro");
+        let ev_cnt: i64 = ts_ro
+            .query_row("SELECT COUNT(*) FROM transcript_events", [], |r| r.get(0))
+            .expect("ev cnt");
+        assert_eq!(ev_cnt, 0);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -24,7 +24,12 @@ import { SelectField, type SelectFieldOption } from "../components/SelectField.j
 import { NodeStoragePanel } from "./NodeStoragePanel.js";
 import type { CloseGuardSummary, TlsCertInspectResult } from "./platform-port.js";
 import {
+  describeDeviceRevokeConfirm,
+  describePairingApproveConfirm,
+  formatDevicePushBindingBadge,
+  formatPairingRoleLabel,
   formatSpkiGrouped,
+  summarizePairedDevicesRoles,
   validatePairingIssueParams,
 } from "./pairing-helpers.js";
 import {
@@ -1181,9 +1186,25 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
                   {(req) => (
                     <div class="ops-preset-item" data-testid={`pending-pairing-${req.requestId}`}>
                       <div class="ops-preset-meta selectable-content">
-                        <strong>
-                          {req.requestId} · {req.role}
-                        </strong>
+                        <div class="ops-inline-row">
+                          <strong>
+                            {req.requestId} · {req.role}
+                          </strong>
+                          <span
+                            class={req.role === "notifier" ? "wb-pill wb-pill-warn" : "wb-pill"}
+                            data-testid={`pending-role-badge-${req.requestId}`}
+                          >
+                            {formatPairingRoleLabel(req.role)}
+                          </span>
+                        </div>
+                        <Show when={req.role === "notifier"}>
+                          <span
+                            class="tl-meta-muted"
+                            data-testid={`pending-role-warning-${req.requestId}`}
+                          >
+                            受限只读作用域警示：批准后仅授予 RemoteNotifier 加密摘要（AttentionDigest）订阅权限，无会话读写、输入或审批控制权。
+                          </span>
+                        </Show>
                         <span class="tl-meta-muted ext-path-text">
                           设备：{req.deviceId}
                         </span>
@@ -1227,6 +1248,12 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
               <span class="tl-meta-muted" data-testid="remote-devices-summary">
                 {devices().length} 台 · 篡改检测 {tamperedCount()}
               </span>
+              <span class="tl-meta-muted" data-testid="remote-devices-role-counts">
+                {(() => {
+                  const counts = summarizePairedDevicesRoles(devices());
+                  return `客户端 ${counts.clientCount} · 通知中继 ${counts.notifierCount}（有效 ${counts.activeNotifierCount}）`;
+                })()}
+              </span>
             </div>
             <Show when={tamperedCount() > 0}>
               <div class="tl-error-note" data-testid="remote-tamper-warning">
@@ -1239,37 +1266,56 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
             >
               <div class="ops-preset-list">
                 <For each={devices()}>
-                  {(dev) => (
-                    <div class="ops-preset-item" data-testid={`paired-device-${dev.deviceId}`}>
-                      <div class="ops-preset-meta selectable-content">
-                        <strong>
-                          {dev.deviceId} · {dev.role} · gen {dev.authGeneration}
-                        </strong>
-                        <span class="tl-meta-muted ext-path-text">
-                          指纹：
-                          {dev.publicKeyFingerprint
-                            ? formatSpkiGrouped(dev.publicKeyFingerprint)
-                            : "未记录"}
-                        </span>
-                        <span
-                          class="wb-pill"
-                          data-testid={`device-status-pill-${dev.deviceId}`}
-                        >
-                          {dev.revoked ? "已撤销 (revoked)" : "已授权 (active)"}
-                        </span>
+                  {(dev) => {
+                    const bindingBadge = formatDevicePushBindingBadge(dev);
+                    return (
+                      <div class="ops-preset-item" data-testid={`paired-device-${dev.deviceId}`}>
+                        <div class="ops-preset-meta selectable-content">
+                          <div class="ops-inline-row">
+                            <strong>
+                              {dev.deviceId} · {dev.role} · gen {dev.authGeneration}
+                            </strong>
+                            <span
+                              class={dev.role === "notifier" ? "wb-pill wb-pill-warn" : "wb-pill"}
+                              data-testid={`device-role-badge-${dev.deviceId}`}
+                            >
+                              {formatPairingRoleLabel(dev.role)}
+                            </span>
+                          </div>
+                          <span class="tl-meta-muted ext-path-text">
+                            指纹：
+                            {dev.publicKeyFingerprint
+                              ? formatSpkiGrouped(dev.publicKeyFingerprint)
+                              : "未记录"}
+                          </span>
+                          <div class="ops-inline-row">
+                            <span
+                              class="wb-pill"
+                              data-testid={`device-status-pill-${dev.deviceId}`}
+                            >
+                              {dev.revoked ? "已撤销 (revoked)" : "已授权 (active)"}
+                            </span>
+                            <span
+                              class={bindingBadge.configured ? "wb-pill wb-pill-run" : "wb-pill"}
+                              data-testid={`device-push-binding-badge-${dev.deviceId}`}
+                            >
+                              {bindingBadge.label}
+                            </span>
+                          </div>
+                        </div>
+                        <Show when={!dev.revoked}>
+                          <button
+                            type="button"
+                            class="desktop-button desktop-button-danger tl-btn-compact"
+                            data-testid={`device-revoke-btn-${dev.deviceId}`}
+                            onClick={() => setRevokeTarget(dev)}
+                          >
+                            撤销设备
+                          </button>
+                        </Show>
                       </div>
-                      <Show when={!dev.revoked}>
-                        <button
-                          type="button"
-                          class="desktop-button desktop-button-danger tl-btn-compact"
-                          data-testid={`device-revoke-btn-${dev.deviceId}`}
-                          onClick={() => setRevokeTarget(dev)}
-                        >
-                          撤销设备
-                        </button>
-                      </Show>
-                    </div>
-                  )}
+                    );
+                  }}
                 </For>
               </div>
             </Show>
@@ -1337,8 +1383,14 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
       <ConfirmDialog
         open={approveTarget() !== null}
         testId="pairing-approve-confirm-dialog"
-        title="确认批准 2A 设备配对"
-        description={`请求 ID：${approveTarget()?.requestId ?? ""}；设备 ID：${approveTarget()?.deviceId ?? ""}；角色：${approveTarget()?.role ?? ""}；公钥指纹：${approveTarget() ? formatSpkiGrouped(approveTarget()!.publicKeyFingerprint) : ""}。确认仅批准可信设备接入！`}
+        title={
+          approveTarget()
+            ? describePairingApproveConfirm(approveTarget()!).title
+            : "确认批准 2A 设备配对"
+        }
+        description={
+          approveTarget() ? describePairingApproveConfirm(approveTarget()!).description : ""
+        }
         confirmLabel={decidingRequest() ? "写入账本中…" : "确认批准配对"}
         cancelLabel="取消"
         danger={false}
@@ -1353,8 +1405,10 @@ export function HostOpsPanel(props: HostOpsPanelProps) {
       <ConfirmDialog
         open={revokeTarget() !== null}
         testId="device-revoke-confirm-dialog"
-        title="确认撤销已配对设备"
-        description={`确定立即撤销设备 ${revokeTarget()?.deviceId ?? ""}（角色 ${revokeTarget()?.role ?? ""}）？生效后该设备活跃连接将被立即踢出且既有断言永久失效。`}
+        title={
+          revokeTarget() ? describeDeviceRevokeConfirm(revokeTarget()!).title : "确认撤销已配对设备"
+        }
+        description={revokeTarget() ? describeDeviceRevokeConfirm(revokeTarget()!).description : ""}
         confirmLabel={revokingDevice() ? "撤销中…" : "确认撤销设备"}
         cancelLabel="取消"
         danger={true}

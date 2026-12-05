@@ -19,9 +19,10 @@ use auriga_contract::{
     HarnessCircuitReasonWire, HarnessCircuitStateWire, SubagentStatus, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
-    HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
+    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
+    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
@@ -710,11 +711,11 @@ impl HarnessDriverBackend for AcpBackend {
         spec: HarnessLaunchSpec,
         native_session_id: String,
         runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
         Box::pin(async move {
             let mut tracker = PreviewScopeTracker::new(native_session_id.clone());
             let mut seq_counter = 0_u64;
-            let mut entries = Vec::new();
+            let mut collector = ExternalPreviewBudget::new();
             let load_params = SessionLoadParams {
                 session_id: native_session_id,
                 cwd: spec.workspace_path.clone(),
@@ -740,7 +741,7 @@ impl HarnessDriverBackend for AcpBackend {
                     &runtime.shutdown_token,
                     &mut tracker,
                     &mut seq_counter,
-                    &mut entries,
+                    &mut collector,
                 )
                 .await;
                 close_connection(&conn).await;
@@ -761,7 +762,7 @@ impl HarnessDriverBackend for AcpBackend {
                     &runtime.shutdown_token,
                     &mut tracker,
                     &mut seq_counter,
-                    &mut entries,
+                    &mut collector,
                 )
                 .await;
                 borrowed.finish(res.is_ok(), rx_open).await;
@@ -770,7 +771,7 @@ impl HarnessDriverBackend for AcpBackend {
             load_res.map_err(|err| {
                 Self::map_and_trip_driver_error(&runtime.circuit_breaker, &spec.harness_id, &err)
             })?;
-            Ok(entries)
+            Ok(collector.finish())
         })
     }
 
@@ -1143,14 +1144,15 @@ async fn run_preview_load_loop(
     shutdown_token: &CancellationToken,
     tracker: &mut PreviewScopeTracker,
     seq_counter: &mut u64,
-    entries: &mut Vec<ExternalPreviewEntry>,
+    collector: &mut ExternalPreviewBudget,
 ) -> (Result<(), AcpDriverError>, bool) {
     let mut rx_open = true;
     let mut shutdown_cancelled = false;
     let load_res = {
         let mut load_fut = std::pin::pin!(conn.session_load(load_params));
         // 防死锁关键：connect_acp 内部 update_tx 为有界 256 槽同步通道，
-        // 必须在 session_load 执行期间并发读取 update_rx 并于返回后排空尾部通知。
+        // 必须在 session_load 执行期间并发读取 update_rx 并于返回后排空尾部通知；
+        // 即使预览预算已触顶也必须继续排空通道，确保只读连接可安全归还连接池。
         loop {
             tokio::select! {
                 biased;
@@ -1161,8 +1163,10 @@ async fn run_preview_load_loop(
                 res = &mut load_fut => break res,
                 maybe_u = update_rx.recv(), if rx_open => {
                     if let Some(u) = maybe_u {
-                        if let Some(entry) = translate_update_to_preview(&u, tracker, seq_counter) {
-                            entries.push(entry);
+                        if !collector.should_drop_remaining()
+                            && let Some(entry) = translate_update_to_preview(&u, tracker, seq_counter)
+                        {
+                            let _ = collector.push(entry);
                         }
                     } else {
                         rx_open = false;
@@ -1173,8 +1177,10 @@ async fn run_preview_load_loop(
     };
     if rx_open && !shutdown_cancelled {
         rx_open = drain_update_rx_nonblocking(update_rx, |u| {
-            if let Some(entry) = translate_update_to_preview(&u, tracker, seq_counter) {
-                entries.push(entry);
+            if !collector.should_drop_remaining()
+                && let Some(entry) = translate_update_to_preview(&u, tracker, seq_counter)
+            {
+                let _ = collector.push(entry);
             }
         });
     }

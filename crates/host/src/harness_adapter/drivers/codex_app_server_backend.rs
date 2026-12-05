@@ -20,16 +20,16 @@ use auriga_contract::{
     TokenUsageBreakdownWire, TurnUsagePayload,
 };
 use auriga_control_plane::ports::harness::{
-    BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
-    HarnessConnectionHealth, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision,
-    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
-    OpenedHarnessSession,
+    BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
+    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessFileDiffItem,
+    HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
+    HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
     CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexServerNotification,
-    CodexThreadItem, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnStatus,
+    CodexThreadItem, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurn, CodexTurnStatus,
     CollabAgentStatus, DriverError, DriverErrorHint, ReviewStartParams, ThreadArchiveParams,
     ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams, ThreadResumeParams,
     ThreadRevertParams, ThreadStartParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
@@ -1047,7 +1047,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         spec: HarnessLaunchSpec,
         native_session_id: String,
         runtime: DriverRuntimeConfig,
-    ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+    ) -> BoxFuture<'_, Result<ExternalPreviewResult, ContractErrorCategory>> {
         let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             let raw_id = decode_codex_native_id(&native_session_id).to_owned();
@@ -1078,15 +1078,9 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             };
             borrowed.finish(true).await;
 
-            let mut entries = Vec::new();
-            for turn in result.thread.turns.unwrap_or_default() {
-                for item in turn.items.unwrap_or_default() {
-                    if let Some(entry) = map_thread_item_to_preview(&item) {
-                        entries.push(entry);
-                    }
-                }
-            }
-            Ok(entries)
+            Ok(collect_codex_thread_preview(
+                result.thread.turns.unwrap_or_default(),
+            ))
         })
     }
 
@@ -1240,6 +1234,21 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             res.map(|_| ()).map_err(|err| map_codex_driver_error(&err))
         })
     }
+}
+
+fn collect_codex_thread_preview(turns: Vec<CodexTurn>) -> ExternalPreviewResult {
+    let mut collector = ExternalPreviewBudget::new();
+    'turns: for turn in turns {
+        for item in turn.items.unwrap_or_default() {
+            if let Some(entry) = map_thread_item_to_preview(&item) {
+                let _ = collector.push(entry);
+                if collector.should_drop_remaining() {
+                    break 'turns;
+                }
+            }
+        }
+    }
+    collector.finish()
 }
 
 fn map_thread_item_to_preview(item: &CodexThreadItem) -> Option<ExternalPreviewEntry> {
@@ -2668,5 +2677,59 @@ mod tests {
         route.observe_notification(&legitimate);
         assert!(route.owns_subagent("real-child"));
         assert!(route.owns_thread(Some("real-child")));
+    }
+
+    #[test]
+    fn collect_codex_thread_preview_truncates_oversized_turns_within_frame_budget() {
+        use auriga_contract::{
+            CommandOutcome, CommandResponse, ExternalPreviewItem, ExternalSessionPreviewResult,
+            MAX_CONTROL_FRAME_BYTES, ServerFrame, codec::encode_frame_bytes,
+        };
+        use auriga_control_plane::ports::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
+
+        let turns: Vec<CodexTurn> = (0..100)
+            .map(|turn_idx| CodexTurn {
+                id: format!("turn-{turn_idx}"),
+                items: Some(vec![CodexThreadItem::AgentMessage {
+                    id: format!("msg-{turn_idx}"),
+                    text: format!("codex-{turn_idx}-{}", "汉".repeat(3000)),
+                }]),
+                status: CodexTurnStatus::Completed,
+                error: None,
+                started_at: None,
+                completed_at: None,
+                extra: BTreeMap::new(),
+            })
+            .collect();
+
+        let preview = collect_codex_thread_preview(turns);
+        assert!(preview.truncated);
+        assert!(!preview.items.is_empty());
+        assert!(preview.items.len() < 100);
+        for item in &preview.items {
+            assert!(item.text.len() <= MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES);
+        }
+
+        let wire = ServerFrame::CommandResult {
+            request_id: "req-codex-trunc".to_owned(),
+            outcome: CommandOutcome::Ok {
+                response: CommandResponse::ExternalSessionPreview(ExternalSessionPreviewResult {
+                    native_session_id: "codex-thread:t-oversized".to_owned(),
+                    items: preview
+                        .items
+                        .into_iter()
+                        .map(|i| ExternalPreviewItem {
+                            kind: i.kind,
+                            text: i.text,
+                            is_complete: i.is_complete,
+                            subagent_session_id: i.subagent_session_id,
+                        })
+                        .collect(),
+                    truncated: preview.truncated,
+                }),
+            },
+        };
+        let encoded = encode_frame_bytes(&wire).unwrap_or_else(|e| panic!("{e}"));
+        assert!(encoded.len() < MAX_CONTROL_FRAME_BYTES);
     }
 }

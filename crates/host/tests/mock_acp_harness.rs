@@ -470,6 +470,7 @@ fn dispatch_mock_session_restore(
             if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1")
                 || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
                 || env::var_os("AURIGA_MOCK_LOAD_UPDATE_COUNT").is_some()
+                || env::var_os("AURIGA_MOCK_LOAD_ITEM_BYTES").is_some()
                 || env::var_os("MOCK_ACP_PREVIEW_DELAY_MS").is_some()
                 || env::var_os("MOCK_ACP_PREVIEW_HOLD").is_some() =>
         {
@@ -1997,6 +1998,10 @@ fn handle_mock_session_load(
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2);
+    let item_min_bytes: usize = env::var("AURIGA_MOCK_LOAD_ITEM_BYTES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let inject_cross_scope = env::var("AURIGA_MOCK_LOAD_CROSS_SCOPE_NOISE").as_deref() == Ok("1")
         && active_session == "ext-nat-2";
     if inject_cross_scope {
@@ -2008,6 +2013,7 @@ fn handle_mock_session_load(
         } else {
             "agent_message_chunk"
         };
+        let msg_text = build_mock_load_message_text(idx, item_min_bytes);
         write_json(
             stdout,
             &serde_json::json!({
@@ -2021,7 +2027,7 @@ fn handle_mock_session_load(
                         "isComplete": true,
                         "content": {
                             "type": "text",
-                            "text": format!("hist-msg-{idx}")
+                            "text": msg_text
                         }
                     }
                 }
@@ -2037,6 +2043,21 @@ fn handle_mock_session_load(
         }),
     );
     emit_trailing_self_b_after_a(active_session, stdout);
+}
+
+fn build_mock_load_message_text(idx: usize, item_min_bytes: usize) -> String {
+    let mut msg_text = format!("hist-msg-{idx}");
+    if item_min_bytes > msg_text.len() {
+        msg_text.push('-');
+        let chunk = "汉a";
+        let remain = item_min_bytes.saturating_sub(msg_text.len());
+        let repeats = remain.div_ceil(chunk.len());
+        msg_text.reserve(repeats * chunk.len());
+        for _ in 0..repeats {
+            msg_text.push_str(chunk);
+        }
+    }
+    msg_text
 }
 
 fn emit_trailing_self_b_after_a(active_session: &str, stdout: &mut impl Write) {

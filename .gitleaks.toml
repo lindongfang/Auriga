@@ -280,3 +280,19 @@ regexes = [
     '''^BSECRET_HPKE_PRIV_7788$''',
 ]
 paths = ['''^crates/host/src/logging\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；WKBN-017 mock-transport.ts 推送治理防泄露测试使用的假 pushTargetId 占位字符串，2026-12-05 核对，来源 e0af6309；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^pt_0123456789abcdef0123456789abcdef$''']
+paths = ['''^clients/apps/desktop-workbench/src/workbench/mock-transport\.ts$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；DAEM-029 m5_probe_and_cross_client_e2e.rs 日志脱敏扫描使用的假提示词占位字符串，2026-12-05 核对，来源 e0af6309；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^AURIGA_M52_PROMPT_SECRET_887766$''']
+paths = ['''^crates/host/tests/m5_probe_and_cross_client_e2e\.rs$''']

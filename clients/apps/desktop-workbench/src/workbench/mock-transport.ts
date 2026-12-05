@@ -109,6 +109,13 @@ export interface MockHostTestHandle {
     patch: Partial<RemoteNodeSnapshot> & { readonly nodeId: string },
   ): void;
   addMockRemoteNode(snap: RemoteNodeSnapshot, sessions?: readonly SessionSummary[]): void;
+  pushPairedDevicesWatchSnapshot(devices: readonly PairedDeviceSummary[]): void;
+  injectPushGovernanceFixture(): {
+    readonly secretHpkePubkey: string;
+    readonly secretPushTargetId: string;
+    readonly notifierDeviceId: string;
+    readonly clientDeviceId: string;
+  };
   createBridgeTestControl(): NonTauriBridgeTestControl;
   createTransport(): FrameSessionTransport;
 }
@@ -483,8 +490,15 @@ export function createMockWorkbenchTransport(
       revoked: false,
       authGeneration: 1,
       publicKeyFingerprint: "abcdef0123456789".repeat(4),
+      pushTargetConfigured: false,
+      pushBindingNotifierId: null,
     },
   ];
+  // 模拟控制面后端隐私账本（严禁透传至桌面端 PairedDeviceSummary 或 DOM）。
+  const mockBackendPushSecrets = new Map<
+    string,
+    { readonly notifierDeviceId: string; readonly hpkePublicKeyB64: string; readonly pushTargetId: string }
+  >();
 
   interface MockPairingWindowRecord {
     readonly nodeId: string;
@@ -813,6 +827,8 @@ export function createMockWorkbenchTransport(
       ],
     ],
   ]);
+
+  const truncatedExternalPreviewIds = new Set<string>(["ext-nat-page2"]);
 
   let sessions: SessionSummary[] = [
     {
@@ -1599,6 +1615,7 @@ export function createMockWorkbenchTransport(
           data: {
             nativeSessionId: p.nativeSessionId,
             items: [...previewItems],
+            truncated: truncatedExternalPreviewIds.has(p.nativeSessionId),
           },
         });
         return;
@@ -2012,16 +2029,36 @@ export function createMockWorkbenchTransport(
         );
         let approvedDevice: PairedDeviceSummary | null = null;
         if (p.approve) {
-          approvedDevice = {
-            deviceId: target.deviceId,
-            role: target.role,
-            revoked: false,
-            authGeneration: 1,
-            publicKeyFingerprint: target.publicKeyFingerprint,
-          };
+          const boundForNotifier = pairedDevices.filter(
+            (d) =>
+              d.role === "client" &&
+              !d.revoked &&
+              d.pushTargetConfigured === true &&
+              d.pushBindingNotifierId === target.deviceId,
+          ).length;
+          const createdDevice: PairedDeviceSummary =
+            target.role === "notifier"
+              ? {
+                  deviceId: target.deviceId,
+                  role: target.role,
+                  revoked: false,
+                  authGeneration: 1,
+                  publicKeyFingerprint: target.publicKeyFingerprint,
+                  boundPushTargetCount: boundForNotifier,
+                }
+              : {
+                  deviceId: target.deviceId,
+                  role: target.role,
+                  revoked: false,
+                  authGeneration: 1,
+                  publicKeyFingerprint: target.publicKeyFingerprint,
+                  pushTargetConfigured: false,
+                  pushBindingNotifierId: null,
+                };
+          approvedDevice = createdDevice;
           pairedDevices = [
             ...pairedDevices.filter((d) => d.deviceId !== target.deviceId),
-            approvedDevice,
+            createdDevice,
           ];
           broadcastPairedDevices();
         }
@@ -2053,14 +2090,49 @@ export function createMockWorkbenchTransport(
         const p = command.payload;
         let updatedGen: number | null = null;
         let revokedAny = false;
+        let revokedRole: string | null = null;
         pairedDevices = pairedDevices.map((d) => {
           if (d.deviceId === p.deviceId && !d.revoked) {
             revokedAny = true;
+            revokedRole = d.role;
             updatedGen = d.authGeneration + 1;
-            return { ...d, revoked: true, authGeneration: updatedGen };
+            return {
+              ...d,
+              revoked: true,
+              authGeneration: updatedGen,
+              ...(d.role === "notifier" ? { boundPushTargetCount: 0 } : {}),
+              ...(d.role === "client"
+                ? { pushTargetConfigured: false, pushBindingNotifierId: null }
+                : {}),
+            };
           }
           return d;
         });
+        if (revokedAny && revokedRole === "notifier") {
+          for (const [cid, sec] of mockBackendPushSecrets.entries()) {
+            if (sec.notifierDeviceId === p.deviceId) {
+              mockBackendPushSecrets.delete(cid);
+            }
+          }
+          pairedDevices = pairedDevices.map((d) =>
+            d.role === "client" && d.pushBindingNotifierId === p.deviceId
+              ? { ...d, pushTargetConfigured: false, pushBindingNotifierId: null }
+              : d,
+          );
+        } else if (revokedAny && revokedRole === "client") {
+          const prevSec = mockBackendPushSecrets.get(p.deviceId);
+          mockBackendPushSecrets.delete(p.deviceId);
+          if (prevSec) {
+            pairedDevices = pairedDevices.map((d) =>
+              d.deviceId === prevSec.notifierDeviceId && !d.revoked
+                ? {
+                    ...d,
+                    boundPushTargetCount: Math.max(0, (d.boundPushTargetCount ?? 0) - 1),
+                  }
+                : d,
+            );
+          }
+        }
         broadcastPairedDevices();
         respondOk(requestId, {
           action: "device_revoke",
@@ -2299,6 +2371,68 @@ export function createMockWorkbenchTransport(
     getFrameTrace: () => [...frameTrace],
     getReleasedBlobIds: () => [...releasedBlobIds],
     getSpawnedProcessCount: () => spawnedProcessCount,
+    pushPairedDevicesWatchSnapshot: (nextDevices) => {
+      pairedDevices = nextDevices.map((d) => ({ ...d }));
+      broadcastPairedDevices();
+    },
+    injectPushGovernanceFixture: () => {
+      const secretHpkePubkey = "BMOCK_SECRET_HPKE_PUBKEY_DO_NOT_LEAK_DOM_9999";
+      const secretPushTargetId = "pt_0123456789abcdef0123456789abcdef";
+      const notifierDeviceId = "dev_notifier_beta";
+      const clientDeviceId = "dev_mobile_bound";
+      mockBackendPushSecrets.set(clientDeviceId, {
+        notifierDeviceId,
+        hpkePublicKeyB64: secretHpkePubkey,
+        pushTargetId: secretPushTargetId,
+      });
+      pairedDevices = [
+        {
+          deviceId: "dev_existing_workstation",
+          role: "client",
+          revoked: false,
+          authGeneration: 1,
+          publicKeyFingerprint: "abcdef0123456789".repeat(4),
+          pushTargetConfigured: false,
+          pushBindingNotifierId: null,
+        },
+        {
+          deviceId: clientDeviceId,
+          role: "client",
+          revoked: false,
+          authGeneration: 2,
+          publicKeyFingerprint: "1122334455667788".repeat(4),
+          pushTargetConfigured: true,
+          pushBindingNotifierId: notifierDeviceId,
+        },
+      ];
+      pendingPairingRequests = [
+        {
+          requestId: "req-pair-alpha",
+          deviceId: "dev_mobile_alpha",
+          role: "client",
+          publicKeyFingerprint: "aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff66661111222233334444",
+          status: "pending",
+          createdAtMs: 1_764_900_001_000,
+          expiresAtMs: 1_764_900_301_000,
+        },
+        {
+          requestId: "req-pair-beta",
+          deviceId: notifierDeviceId,
+          role: "notifier",
+          publicKeyFingerprint: "9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff",
+          status: "pending",
+          createdAtMs: 1_764_900_002_000,
+          expiresAtMs: 1_764_900_302_000,
+        },
+      ];
+      broadcastPairedDevices();
+      return {
+        secretHpkePubkey,
+        secretPushTargetId,
+        notifierDeviceId,
+        clientDeviceId,
+      };
+    },
     setApprovalDelayMs: (delayMs) => {
       approvalDelayMs = delayMs;
     },

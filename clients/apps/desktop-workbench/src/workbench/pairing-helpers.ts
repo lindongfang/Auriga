@@ -4,7 +4,12 @@
  * 严格零 DOM / `@tauri-apps/*` 耦合，供组件与 Vitest 单元测试共用。
  */
 
-import type { RemoteDisconnectCategory } from "@auriga/contract-client";
+import type {
+  PairedDeviceSummary,
+  PendingPairingRequestSummary,
+  RemoteDisconnectCategory,
+  RemotePeerRole,
+} from "@auriga/contract-client";
 
 export const PAIRING_CODE_PREFIX = "auriga-pair:v1:";
 export const PAIRING_TTL_MIN_SECONDS = 30;
@@ -213,5 +218,157 @@ export function validatePairingIssueParams(
     ok: true,
     advertiseUrl: cleanUrl || null,
     ttlSeconds: parsedTtl,
+  };
+}
+
+/** 已配对可信设备的角色统计汇总。 */
+export interface PairedDevicesRoleSummary {
+  readonly totalCount: number;
+  readonly clientCount: number;
+  readonly notifierCount: number;
+  readonly activeNotifierCount: number;
+}
+
+/** 脱敏后的推送目标绑定状态徽章展示模型（禁止携带 HPKE 公钥与 `pt_*`）。 */
+export interface DevicePushBindingBadge {
+  readonly label: string;
+  readonly configured: boolean;
+}
+
+/** 2A 配对审批确认弹窗文案模型。 */
+export interface PairingApproveConfirmSpec {
+  readonly title: string;
+  readonly roleWarning: string | null;
+  readonly description: string;
+}
+
+/** 已配对设备分级撤销确认弹窗文案模型。 */
+export interface DeviceRevokeConfirmSpec {
+  readonly title: string;
+  readonly description: string;
+}
+
+/** 汇总已配对设备列表中各远程角色数量与在线可用通知中继数量。 */
+export function summarizePairedDevicesRoles(
+  devices: readonly PairedDeviceSummary[],
+): PairedDevicesRoleSummary {
+  let clientCount = 0;
+  let notifierCount = 0;
+  let activeNotifierCount = 0;
+  for (const dev of devices) {
+    if (dev.role === "notifier") {
+      notifierCount += 1;
+      if (!dev.revoked) {
+        activeNotifierCount += 1;
+      }
+    } else if (dev.role === "client") {
+      clientCount += 1;
+    }
+  }
+  return {
+    totalCount: devices.length,
+    clientCount,
+    notifierCount,
+    activeNotifierCount,
+  };
+}
+
+/** 格式化远程对端角色徽章文本（精准区分协同客户端与只读通知中继）。 */
+export function formatPairingRoleLabel(
+  role: RemotePeerRole | string | null | undefined,
+): string {
+  switch (role) {
+    case "notifier":
+      return "只读推送中继 (notifier)";
+    case "client":
+      return "远程协同客户端 (client)";
+    default:
+      return "未知受限角色 (unknown)";
+  }
+}
+
+/** 构造 2A 审批弹窗角色感知描述（对 `notifier` 突出仅限加密摘要订阅的最小作用域警示）。 */
+export function describePairingApproveConfirm(
+  req: PendingPairingRequestSummary,
+): PairingApproveConfirmSpec {
+  const spkiGrouped = formatSpkiGrouped(req.publicKeyFingerprint);
+  if (req.role === "notifier") {
+    const roleWarning =
+      "最小权限提示：notifier 仅获授 RemoteNotifier 只读加密摘要订阅权（AttentionDigest），无会话读写、提示词输入、审批裁决或主机控制权。";
+    return {
+      title: "确认批准只读推送中继 (notifier) 配对",
+      roleWarning,
+      description: `${roleWarning} 请求 ID：${req.requestId}；设备 ID：${req.deviceId}；角色：${req.role}；公钥指纹：${spkiGrouped}。请核对指纹后再批准写入信任账本！`,
+    };
+  }
+  if (req.role === "client") {
+    return {
+      title: "确认批准远程协同客户端 (client) 配对",
+      roleWarning: null,
+      description: `批准后该设备将获授 RemoteClient 会话协同与严格权限审批裁决权限。请求 ID：${req.requestId}；设备 ID：${req.deviceId}；角色：${req.role}；公钥指纹：${spkiGrouped}。确认仅批准可信设备接入！`,
+    };
+  }
+  return {
+    title: "确认审批未知角色配对请求",
+    roleWarning: "未知角色按失败关闭策略不获授任何控制权，建议拒绝。",
+    description: `请求 ID：${req.requestId}；设备 ID：${req.deviceId}；角色：${req.role}；公钥指纹：${spkiGrouped}。`,
+  };
+}
+
+/** 格式化已配对设备的脱敏推送绑定摘要徽章（严禁拼入 HPKE 公钥或 `pt_*`）。 */
+export function formatDevicePushBindingBadge(
+  device: PairedDeviceSummary,
+): DevicePushBindingBadge {
+  if (device.role === "notifier") {
+    const boundCount = Math.max(0, device.boundPushTargetCount ?? 0);
+    return {
+      label: boundCount > 0 ? `托管推送目标：${boundCount} 台` : "托管推送目标：0 台",
+      configured: boundCount > 0,
+    };
+  }
+  if (device.role === "client") {
+    if (device.pushTargetConfigured) {
+      const targetNotifier = device.pushBindingNotifierId?.trim();
+      return {
+        label: targetNotifier
+          ? `推送已绑定中继：${targetNotifier}`
+          : "推送绑定：已配置",
+        configured: true,
+      };
+    }
+    return {
+      label: "推送绑定：未配置",
+      configured: false,
+    };
+  }
+  return {
+    label: "推送绑定：不可用",
+    configured: false,
+  };
+}
+
+/** 构造已配对设备分级撤销二次确认弹窗文案（区分中继级联擦除与客户端自绑定清除）。 */
+export function describeDeviceRevokeConfirm(
+  device: PairedDeviceSummary,
+): DeviceRevokeConfirmSpec {
+  if (device.role === "notifier") {
+    const boundCount = Math.max(0, device.boundPushTargetCount ?? 0);
+    return {
+      title: "确认撤销只读推送中继 (notifier)",
+      description: `确定立即撤销通知中继 ${device.deviceId}（角色 notifier）？生效后该中继活跃连接将被踢断，并同步级联擦除委托其托管的全部（${boundCount} 条）客户端 push_targets 推送路由与加密绑定。`,
+    };
+  }
+  if (device.role === "client") {
+    const bindingNote = device.pushTargetConfigured
+      ? `同时将清除其关联中继 ${device.pushBindingNotifierId ?? "未知"} 上的推送绑定与 HPKE 公钥。`
+      : "其既有设备断言与推送关联状态（如有）将同步清除。";
+    return {
+      title: "确认撤销远程协同客户端 (client)",
+      description: `确定立即撤销设备 ${device.deviceId}（角色 client）？生效后该设备活跃连接将被立即踢出且既有断言永久失效；${bindingNote}`,
+    };
+  }
+  return {
+    title: "确认撤销已配对设备",
+    description: `确定立即撤销设备 ${device.deviceId}（角色 ${device.role}）？生效后既有授权将永久失效。`,
   };
 }

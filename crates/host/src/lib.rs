@@ -21,6 +21,7 @@ pub mod harness_guardrails;
 pub mod keyvault_adapter;
 pub mod logging;
 pub mod login_env;
+pub mod probe_harness;
 pub mod remote_cli;
 pub mod remote_gateway_adapter;
 pub mod runtime;

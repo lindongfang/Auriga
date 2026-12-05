@@ -640,23 +640,13 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             },
         })
         .expect("append assistant");
-        write_heavy_tool_call(
-            &ts,
-            "arch-expired",
-            gen_seed,
-            3,
-            0,
-            "tc-expired",
-            None,
-            2400,
-        );
         ts.flush_session_clean("arch-expired").expect("flush");
 
         // (b) arch-recent: 超阈值 ToolCall，但归档时间在 10 天内
         write_heavy_tool_call(&ts, "arch-recent", gen_seed, 1, 0, "tc-recent", None, 2400);
         ts.flush_session_clean("arch-recent").expect("flush");
 
-        // (c) sub-expired: 未归档主会话下超 5 天完结子代理的重型 ToolCall
+        // (c) sub-expired: 未归档主会话下的超 5 天完结子代理委派条目（重型 ToolCall 待活跃会话就绪后再写入）
         ts.append_delta(TranscriptDeltaEntry {
             root_session_id: "sess-sub-host".to_owned(),
             stamp: TimelineEventStamp::try_new_anchor(gen_seed, NonZeroU64::new(1).expect("nz"))
@@ -683,16 +673,6 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             },
         })
         .expect("append delegation");
-        write_heavy_tool_call(
-            &ts,
-            "sess-sub-host",
-            gen_seed,
-            2,
-            0,
-            "tc-sub-expired",
-            Some("sub-expired"),
-            2400,
-        );
         ts.flush_session_clean("sess-sub-host").expect("flush");
         ts.shutdown().expect("shutdown ts");
 
@@ -738,9 +718,38 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
         .expect("prompt live");
     assert!(host.app().active_session_count().await > 0);
 
+    // 仅在活跃会话已经挂载并确认 active_session_count > 0 后再写入两条超期可折叠重型工具调用，
+    // 消除启动拉起 mock_acp 期间（>50ms）因 active_session_count 暂为 0 触发的抢先折叠竞态。
+    let ts_live = host.transcript_store().expect("ts live");
+    write_heavy_tool_call(
+        ts_live,
+        "arch-expired",
+        gen_seed,
+        3,
+        0,
+        "tc-expired",
+        None,
+        2400,
+    );
+    ts_live
+        .flush_session_clean("arch-expired")
+        .expect("flush arch-expired");
+    write_heavy_tool_call(
+        ts_live,
+        "sess-sub-host",
+        gen_seed,
+        2,
+        0,
+        "tc-sub-expired",
+        Some("sub-expired"),
+        2400,
+    );
+    ts_live
+        .flush_session_clean("sess-sub-host")
+        .expect("flush sess-sub-host");
+
     // 活跃期内等待 > 4 个调度周期，必须严格跳过折叠
     tokio::time::sleep(Duration::from_millis(260)).await;
-    let ts_live = host.transcript_store().expect("ts live");
     let page_while_active = ts_live
         .query_turns_page(
             "arch-expired",
@@ -754,8 +763,33 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
         page_while_active
             .items
             .iter()
-            .all(|i| i.compacted_at_ms.is_none()),
+            .any(|i| i.item_key == "tc-expired")
+            && page_while_active
+                .items
+                .iter()
+                .all(|i| i.compacted_at_ms.is_none()),
         "活跃会话存在期间后台自动折叠必须跳过"
+    );
+    let sub_while_active = ts_live
+        .query_turns_page_scoped(
+            "sess-sub-host",
+            gen_seed,
+            Some("sub-expired"),
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            10,
+        )
+        .expect("query sub while active");
+    assert!(
+        sub_while_active
+            .items
+            .iter()
+            .any(|i| i.item_key == "tc-sub-expired")
+            && sub_while_active
+                .items
+                .iter()
+                .all(|i| i.compacted_at_ms.is_none()),
+        "活跃会话存在期间超期子代理后台自动折叠同样必须跳过"
     );
 
     // 卸载活跃会话使 active_sessions == 0

@@ -792,6 +792,27 @@
     },
     {
       "type": "command_result",
+      "requestId": "req-ext-preview-truncated",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "external_session_preview",
+          "data": {
+            "nativeSessionId": "nat-02",
+            "items": [
+              {
+                "kind": "assistant_message",
+                "text": "preview…[已截断]",
+                "isComplete": true
+              }
+            ],
+            "truncated": true
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
       "requestId": "req-ext-prompt",
       "outcome": {
         "status": "ok",

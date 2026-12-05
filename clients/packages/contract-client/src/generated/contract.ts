@@ -2073,7 +2073,11 @@ nativeSessionId: string,
 /**
  * 从原生 `session/load` 重放聚合的只读预览条目列表。
  */
-items: Array<ExternalPreviewItem>, };
+items: Array<ExternalPreviewItem>,
+/**
+ * 是否因单条文本截断或单帧总字节/条数预算上限而截断预览内容。
+ */
+truncated: boolean, };
 
 /**
  * `external_session_prompt` 自动登记与恢复/提示响应载荷。

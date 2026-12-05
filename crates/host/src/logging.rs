@@ -282,6 +282,7 @@ struct WriterInner {
     current_file: Option<File>,
     current_bytes: u64,
     rotation_seq: u64,
+    closed: bool,
 }
 
 impl WriterInner {
@@ -364,13 +365,15 @@ impl WriterInner {
         let text = String::from_utf8_lossy(buf);
         let safe = redact_sensitive_text(&text);
         let safe_bytes = safe.as_bytes();
-        self.rotate_if_needed(u64::try_from(safe_bytes.len()).unwrap_or(u64::MAX));
-        let file = self.ensure_open()?;
-        file.write_all(safe_bytes)?;
-        file.flush()?;
-        self.current_bytes = self
-            .current_bytes
-            .saturating_add(u64::try_from(safe_bytes.len()).unwrap_or(0));
+        if !self.closed {
+            self.rotate_if_needed(u64::try_from(safe_bytes.len()).unwrap_or(u64::MAX));
+            let file = self.ensure_open()?;
+            file.write_all(safe_bytes)?;
+            file.flush()?;
+            self.current_bytes = self
+                .current_bytes
+                .saturating_add(u64::try_from(safe_bytes.len()).unwrap_or(0));
+        }
         if self.mirror_stderr {
             let mut stderr = io::stderr().lock();
             let _ = stderr.write_all(safe_bytes);
@@ -397,6 +400,7 @@ impl RotatingLogWriter {
                 current_file: None,
                 current_bytes: 0,
                 rotation_seq: 0,
+                closed: false,
             })),
         }
     }
@@ -405,6 +409,16 @@ impl RotatingLogWriter {
     pub fn purge_expired(&self) {
         if let Ok(guard) = self.inner.lock() {
             guard.purge_expired_archives();
+        }
+    }
+
+    /// 关闭并禁用后续文件写入，释放日志目录占用的文件句柄以便安全删除临时目录（Windows 兼容）。
+    pub fn close_and_disable(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.closed = true;
+            if let Some(mut file) = guard.current_file.take() {
+                let _ = file.flush();
+            }
         }
     }
 }
@@ -574,5 +588,35 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_and_disable_releases_file_handle_and_ignores_late_writes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("auriga-log-close-{nanos}"));
+        let cfg = RotatingLogConfig::for_dir(&dir);
+        let writer = RotatingLogWriter::new(cfg, false);
+        {
+            let mut w = writer.make_writer();
+            assert!(w.write_all(b"initial log entry\n").is_ok());
+        }
+        assert!(dir.join("auriga.log").exists());
+
+        writer.close_and_disable();
+        {
+            let mut w = writer.make_writer();
+            assert!(w.write_all(b"late write after disable\n").is_ok());
+        }
+        let body = fs::read_to_string(dir.join("auriga.log")).unwrap_or_else(|_| unreachable!());
+        assert!(!body.contains("late write after disable"));
+        // 句柄释放后在 Windows 上也可立即删除临时目录，且后续仍写入也不会重建目录或报错。
+        fs::remove_dir_all(&dir).expect("close_and_disable 后应可立即删除日志目录");
+        {
+            let mut w = writer.make_writer();
+            assert!(w.write_all(b"after dir removed\n").is_ok());
+        }
+        assert!(!dir.exists(), "禁用后写入不得重新创建日志目录");
     }
 }
