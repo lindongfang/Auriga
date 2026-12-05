@@ -1355,6 +1355,7 @@ async fn sess_009_multi_client_shared_input_queue_and_monotonic_watch_updates() 
         SessionResourcePolicy {
             idle_reclaim_seconds: 3600,
             max_queued_inputs_per_session: 2,
+            ..SessionResourcePolicy::standard()
         },
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
     );
@@ -3355,9 +3356,9 @@ mod m2_3_tests {
         ExternalSessionPromptParams, ExternalSessionsListParams, HelloFrame,
         HostBackupCreateParams, HostBackupCreatedResult, PermissionDecisionInput, ServerFrame,
         SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams, SessionListParams,
-        SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget,
-        TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind, WatchState,
-        WatchTopic,
+        SessionPrewarmParams, SessionPromptParams, StreamResumeCursor, SubscriptionCloseReason,
+        SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration,
+        TimelineItemKind, WatchState, WatchTopic,
     };
     use tokio::sync::{Notify, mpsc, oneshot};
     use tokio_util::sync::CancellationToken;
@@ -3367,7 +3368,9 @@ mod m2_3_tests {
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY, DEFAULT_MAX_PERSISTENT_IDEMPOTENCY_PER_CLIENT,
         DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS, TwoTierIdempotencyService,
     };
-    use crate::domain::session_hub::{DEFAULT_IDLE_RECLAIM_SECONDS, SessionResourcePolicy};
+    use crate::domain::session_hub::{
+        DEFAULT_IDLE_RECLAIM_SECONDS, DEFAULT_PREWARM_IDLE_RECLAIM_SECONDS, SessionResourcePolicy,
+    };
     use crate::domain::trust::{
         LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind, TrustGate,
     };
@@ -3550,6 +3553,7 @@ mod m2_3_tests {
         native_deleted: Mutex<Vec<String>>,
         pending_approval_rx: Mutex<Option<oneshot::Receiver<HarnessPermissionDecision>>>,
         pending_events_tx: Mutex<Vec<mpsc::Sender<HarnessStreamEvent>>>,
+        shutdown_barrier: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     }
 
     impl M23HarnessState {
@@ -3569,7 +3573,14 @@ mod m2_3_tests {
                 native_deleted: Mutex::new(Vec::new()),
                 pending_approval_rx: Mutex::new(None),
                 pending_events_tx: Mutex::new(Vec::new()),
+                shutdown_barrier: Mutex::new(None),
             })
+        }
+
+        fn set_shutdown_barrier(&self, started: Arc<Notify>, release: Arc<Notify>) {
+            if let Ok(mut g) = self.shutdown_barrier.lock() {
+                *g = Some((started, release));
+            }
         }
 
         fn set_behavior(&self, b: M23PromptBehavior) {
@@ -3698,7 +3709,19 @@ mod m2_3_tests {
 
         fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
             self.state.shutdown_calls.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
+            let barrier = self
+                .state
+                .shutdown_barrier
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            Box::pin(async move {
+                if let Some((started, release)) = barrier {
+                    started.notify_one();
+                    release.notified().await;
+                }
+                Ok(())
+            })
         }
     }
 
@@ -3853,6 +3876,14 @@ mod m2_3_tests {
     }
 
     fn build_m23_env(policy: SessionResourcePolicy, idle_override: Option<Duration>) -> M23Env {
+        build_m23_env_with_prewarm_override(policy, idle_override, None)
+    }
+
+    fn build_m23_env_with_prewarm_override(
+        policy: SessionResourcePolicy,
+        idle_override: Option<Duration>,
+        prewarm_override: Option<Duration>,
+    ) -> M23Env {
         let owner_id = OsUserId::new("owner-test").unwrap_or_else(|| unreachable!());
         let trust = Arc::new(TrustGate::new(
             0xBEEF,
@@ -3874,6 +3905,7 @@ mod m2_3_tests {
         let mut cfg = AppConfig::new("node-m23");
         cfg.policy = policy;
         cfg.idle_reclaim_override = idle_override;
+        cfg.prewarm_idle_reclaim_override = prewarm_override;
         cfg.host_backup_port = Arc::clone(&backup_port) as Arc<dyn HostBackupPort>;
         let app = Arc::new(ControlPlaneApp::with_services(
             cfg,
@@ -4342,6 +4374,7 @@ mod m2_3_tests {
         let disabled = SessionResourcePolicy {
             idle_reclaim_seconds: 0,
             max_queued_inputs_per_session: 3,
+            ..SessionResourcePolicy::standard()
         };
         assert_eq!(disabled.effective_idle_timeout(None), None);
 
@@ -5442,6 +5475,280 @@ mod m2_3_tests {
                 response: CommandResponse::SessionDeleteHard(_),
             }
         ));
+
+        env.shutdown.cancel();
+        env.app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn sess_019_prewarm_rbac_ephemeral_short_ttl_upgrade_and_actor_closed_retry() {
+        // 1. 策略默认值、禁用与最小钳位。
+        let standard = SessionResourcePolicy::standard();
+        assert_eq!(
+            standard.prewarm_idle_reclaim_seconds,
+            DEFAULT_PREWARM_IDLE_RECLAIM_SECONDS
+        );
+        assert_eq!(DEFAULT_PREWARM_IDLE_RECLAIM_SECONDS, 180);
+        assert_eq!(
+            standard.effective_prewarm_idle_timeout(None, None),
+            Some(Duration::from_secs(180))
+        );
+        assert_eq!(
+            standard.effective_prewarm_idle_timeout(None, Some(Duration::ZERO)),
+            Some(Duration::from_secs(3600))
+        );
+        let prewarm_disabled = SessionResourcePolicy {
+            prewarm_idle_reclaim_seconds: 0,
+            ..standard
+        };
+        assert_eq!(
+            prewarm_disabled.effective_prewarm_idle_timeout(None, None),
+            Some(Duration::from_secs(3600))
+        );
+        // 标准阈值更短时不得被空预热窗口拉长。
+        assert_eq!(
+            standard.effective_prewarm_idle_timeout(Some(Duration::from_secs(30)), None),
+            Some(Duration::from_secs(30))
+        );
+
+        // 2. 写令牌鉴权、空白拒绝与 Ephemeral 内存幂等（零写持久表）。
+        let env = build_m23_env_with_prewarm_override(
+            standard,
+            Some(Duration::from_secs(5)),
+            Some(Duration::from_millis(80)),
+        );
+        let (admin_tx, mut admin_rx) = open_admin(&env).await;
+        let (notif_tx, mut notif_rx) = open_remote(
+            &env,
+            "notif-19",
+            PairedDeviceKind::Notifier {
+                notifier_scope_id: 1,
+            },
+        )
+        .await;
+        let mut owner = M23Client::new(open_owner(&env).await);
+
+        let (sid_a, gen_a) = owner.create_session("c-19a", "D:/ws/19a").await;
+        let (sid_b, _) = owner.create_session("c-19b", "D:/ws/19b").await;
+        assert_eq!(env.harness_state.start_calls.load(Ordering::SeqCst), 0);
+
+        for (tx, rx, rid) in [
+            (&admin_tx, &mut admin_rx, "adm-prewarm"),
+            (&notif_tx, &mut notif_rx, "notif-prewarm"),
+        ] {
+            let _ = tx
+                .send(ClientFrame::Command {
+                    request_id: rid.to_owned(),
+                    command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                        session_id: sid_a.clone(),
+                    }),
+                })
+                .await;
+            assert!(matches!(
+                recv_cmd_outcome(rx, rid).await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(env.harness_state.start_calls.load(Ordering::SeqCst), 0);
+
+        // 空白 sessionId 拒绝。
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-blank".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: "   ".to_owned(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("prewarm-blank").await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        // 首次冷预热会话 A：返回 alreadyWarm == false 且零写持久幂等表。
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-a-1".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: sid_a.clone(),
+                }),
+            })
+            .await;
+        match owner.recv_cmd_outcome("prewarm-a-1").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(res),
+            } => {
+                assert_eq!(res.session_id, sid_a);
+                assert_eq!(res.generation, gen_a);
+                assert!(!res.already_warm);
+            }
+            other => panic!("unexpected prewarm-a-1 outcome: {other:?}"),
+        }
+        assert_eq!(env.harness_state.start_calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            env.store.check_persistent_idempotency(
+                "local:owner",
+                "prewarm-a-1",
+                "any",
+                0,
+                1_000_000
+            ),
+            Ok(crate::ports::control_store::PersistentIdempotencyLookup::Fresh)
+        ));
+
+        // 同一 requestId 重复发送走 Ephemeral 重放（不重复进入 Actor）。
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-a-1".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: sid_a.clone(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("prewarm-a-1").await,
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(res),
+            } if !res.already_warm
+        ));
+
+        // 3. 空预热 80ms 短 TTL 自动卸载，随后再次预热通过 resume_session 唤醒。
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(env.harness_state.shutdown_calls.load(Ordering::SeqCst), 1);
+
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-a-resume".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: sid_a.clone(),
+                }),
+            })
+            .await;
+        match owner.recv_cmd_outcome("prewarm-a-resume").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(res),
+            } => {
+                assert!(!res.already_warm);
+            }
+            other => panic!("unexpected prewarm-a-resume outcome: {other:?}"),
+        }
+        assert_eq!(env.harness_state.resume_calls.load(Ordering::SeqCst), 1);
+        // 让空预热恢复后的会话 A 也完成短 TTL 卸载，避免干扰后续会话 B 的计数基线。
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(env.harness_state.shutdown_calls.load(Ordering::SeqCst), 2);
+
+        // 4. 会话 B 预热后立即发送 Prompt -> 切回标准阈值（5s），跨越 200ms 不被误杀；二次预热返回 alreadyWarm == true 且不缩短阈值。
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-b-1".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: sid_b.clone(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("prewarm-b-1").await,
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(res),
+            } if !res.already_warm
+        ));
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prompt-b-1".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_b.clone(),
+                    text: "hello".to_owned(),
+                    attachment_blob_ids: vec![],
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("prompt-b-1").await,
+            CommandOutcome::Ok { .. }
+        ));
+        let shutdowns_before_wait = env.harness_state.shutdown_calls.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            env.harness_state.shutdown_calls.load(Ordering::SeqCst),
+            shutdowns_before_wait,
+            "已受理 Prompt 的会话必须切回标准长阈值，不得被 80ms 空预热阈值误杀"
+        );
+
+        // 对已热会话 B 二次调用 session_prewarm：返回 alreadyWarm == true 且绝不缩短标准阈值。
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-b-2".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: sid_b.clone(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("prewarm-b-2").await,
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(res),
+            } if res.already_warm
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            env.harness_state.shutdown_calls.load(Ordering::SeqCst),
+            shutdowns_before_wait,
+            "已热会话二次预热不得将标准阈值降级为短阈值"
+        );
+
+        // 5. 并发 TryIdleShutdown 与 Prewarm 确定性命中 ActorClosed 重试一次（prewarm_actor_closed_retries >= 1）。
+        let (sid_c, _) = owner.create_session("c-19c", "D:/ws/19c").await;
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-c-1".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: sid_c.clone(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            owner.recv_cmd_outcome("prewarm-c-1").await,
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(res),
+            } if !res.already_warm
+        ));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        env.harness_state
+            .set_shutdown_barrier(Arc::clone(&started), Arc::clone(&release));
+        // 等待空闲协调器触发 TryIdleShutdown 并进入 handle_shutdown 屏障。
+        started.notified().await;
+        // 此时旧 Actor 尚未退出，mailbox 未关闭；发送预热命令使其入队并阻塞等待 reply_rx。
+        owner
+            .send(ClientFrame::Command {
+                request_id: "prewarm-c-race".to_owned(),
+                command: CommandPayload::SessionPrewarm(SessionPrewarmParams {
+                    session_id: sid_c.clone(),
+                }),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        // 放行旧 Actor 退出，使旧 Actor drop rx -> reply_rx 收到 ActorClosed -> 触发重试一次并重建就绪。
+        release.notify_one();
+        match owner.recv_cmd_outcome("prewarm-c-race").await {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(res),
+            } => {
+                assert_eq!(res.session_id, sid_c);
+                assert!(!res.already_warm);
+            }
+            other => panic!("unexpected prewarm-c-race outcome: {other:?}"),
+        }
+        assert!(
+            env.app.prewarm_actor_closed_retries() >= 1,
+            "必须真实命中并记录 ActorClosed 重试跃迁"
+        );
 
         env.shutdown.cancel();
         env.app.shutdown_sessions().await;

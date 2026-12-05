@@ -50,11 +50,20 @@ export type MockReconnectOutcome =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
+export interface MockPrewarmOptions {
+  readonly delayMs?: number | undefined;
+  readonly failNext?: boolean | undefined;
+  readonly failAll?: boolean | undefined;
+  readonly alreadyWarm?: boolean | undefined;
+}
+
 export interface MockHostTestHandle {
   getCommandCalls(): readonly RecordedCommandCall[];
+  getFrameTrace(): readonly string[];
   getReleasedBlobIds(): readonly string[];
   getSpawnedProcessCount(): number;
   setApprovalDelayMs(delayMs: number): void;
+  setPrewarmOptions(opts: MockPrewarmOptions): void;
   injectXssSamples(sessionId?: string): void;
   injectWideOverflowSamples(sessionId?: string): void;
   pushDeltaItem(
@@ -253,8 +262,13 @@ export function createMockWorkbenchTransport(
   const remoteFrameListeners = new Set<(event: RemoteServerFrameEvent) => void>();
   const remoteNodeStateListeners = new Set<(snapshot: RemoteNodeSnapshot) => void>();
   const commandCalls: RecordedCommandCall[] = [];
+  const frameTrace: string[] = [];
   const releasedBlobIds: string[] = [];
   let approvalDelayMs = 0;
+  let prewarmDelayMs = 0;
+  let prewarmFailNext = false;
+  let prewarmFailAll = false;
+  let prewarmAlreadyWarm = false;
   let watchRevision = 1;
   let eventSeqCounter = 200;
   let nextAnchorSeq = 200;
@@ -718,10 +732,23 @@ export function createMockWorkbenchTransport(
     },
   ];
 
-  const betaItems: TimelineHistoryItem[] = [
+  const betaOlderItems: TimelineHistoryItem[] = [
     {
       stamp: { generation: GEN_BETA, eventSeq: 1, anchorSeq: 1 },
       turnIndex: 0,
+      itemKey: "beta-older-0",
+      kind: "user_prompt",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "Beta 第 1 页更早冷历史提示词（零进程翻页验证）。",
+      subagentSessionId: null,
+    },
+  ];
+
+  const betaItems: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_BETA, eventSeq: 2, anchorSeq: 2 },
+      turnIndex: 1,
       itemKey: "beta-msg-1",
       kind: "assistant_message",
       mergeMode: "replace",
@@ -733,7 +760,7 @@ export function createMockWorkbenchTransport(
 
   const mainHistoryBySession = new Map<string, TimelineHistoryItem[][]>([
     ["sess-alpha", [alphaOlderItems, alphaLatestItems]],
-    ["sess-beta", [betaItems]],
+    ["sess-beta", [betaOlderItems, betaItems]],
     ["sess-archived", []],
   ]);
 
@@ -1035,6 +1062,58 @@ export function createMockWorkbenchTransport(
           data: { sessionId: newId, generation: newGen },
         });
         broadcastSessionsSummary();
+        return;
+      }
+
+      case "session_prewarm": {
+        if (!requireWrite()) return;
+        const p = command.payload;
+        const sid = p.sessionId.trim();
+        const sess = sessions.find((s) => s.sessionId === sid);
+        if (!sid || !sess) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: `未找到会话：${p.sessionId}`,
+            },
+          });
+          return;
+        }
+        const finishPrewarm = () => {
+          const shouldFail = prewarmFailAll || prewarmFailNext;
+          prewarmFailNext = false;
+          if (shouldFail) {
+            emitFrame({
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "internal_unavailable",
+                message: "模拟预热唤醒失败",
+              },
+            });
+            return;
+          }
+          if (!prewarmAlreadyWarm) {
+            spawnedProcessCount += 1;
+          }
+          respondOk(requestId, {
+            action: "session_prewarm",
+            data: {
+              sessionId: sid,
+              generation: sess.generation,
+              alreadyWarm: prewarmAlreadyWarm,
+            },
+          });
+        };
+        if (prewarmDelayMs > 0) {
+          setTimeout(finishPrewarm, prewarmDelayMs);
+        } else {
+          finishPrewarm();
+        }
         return;
       }
 
@@ -1714,6 +1793,7 @@ export function createMockWorkbenchTransport(
               return;
             }
             streamSubscriptions.set(frame.subscriptionId, frame.target.streamId);
+            frameTrace.push(`subscribe:cursor_stream:${frame.target.streamId}`);
           }
           return;
         }
@@ -1723,6 +1803,7 @@ export function createMockWorkbenchTransport(
           return;
         }
         if (frame.type === "command") {
+          frameTrace.push(`command:${frame.command.action}`);
           queueMicrotask(() => {
             handleCommand(frame.requestId, frame.command);
           });
@@ -1748,10 +1829,17 @@ export function createMockWorkbenchTransport(
 
   const host: MockHostTestHandle = {
     getCommandCalls: () => [...commandCalls],
+    getFrameTrace: () => [...frameTrace],
     getReleasedBlobIds: () => [...releasedBlobIds],
     getSpawnedProcessCount: () => spawnedProcessCount,
     setApprovalDelayMs: (delayMs) => {
       approvalDelayMs = delayMs;
+    },
+    setPrewarmOptions: (opts) => {
+      if (opts.delayMs !== undefined) prewarmDelayMs = opts.delayMs;
+      if (opts.failNext !== undefined) prewarmFailNext = opts.failNext;
+      if (opts.failAll !== undefined) prewarmFailAll = opts.failAll;
+      if (opts.alreadyWarm !== undefined) prewarmAlreadyWarm = opts.alreadyWarm;
     },
     injectXssSamples: (sessionId = "sess-alpha") => {
       sessions = sessions.map((s) =>
@@ -2211,6 +2299,43 @@ export function createMockWorkbenchTransport(
               },
             });
             return;
+
+          case "session_prewarm": {
+            if (!canWriteRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: { status: "err", category: "unauthorized", message: "无会话预热权限" },
+              });
+              return;
+            }
+            const sid = command.payload.sessionId.trim();
+            const targetSess = nodeSessions.find((s) => s.sessionId === sid);
+            if (!sid || !targetSess) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: { status: "err", category: "invalid_request", message: "未找到会话" },
+              });
+              return;
+            }
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "ok",
+                response: {
+                  action: "session_prewarm",
+                  data: {
+                    sessionId: sid,
+                    generation: targetSess.generation,
+                    alreadyWarm: prewarmAlreadyWarm,
+                  },
+                },
+              },
+            });
+            return;
+          }
 
           default:
             emitRemoteFrame(targetNodeId, {

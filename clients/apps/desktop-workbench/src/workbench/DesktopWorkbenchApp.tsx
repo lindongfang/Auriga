@@ -45,8 +45,12 @@ import { RemotePairingModal } from "./RemotePairingModal.js";
 import { StartupModeDialog } from "./StartupModeDialog.js";
 import { formatDisconnectCategoryLabel } from "./pairing-helpers.js";
 import {
+  DEFAULT_PREWARM_COOLDOWN_MS,
+  buildPrewarmScopeKey,
   loadWorkspacePresets,
   saveWorkspacePresets,
+  shouldTriggerSessionPrewarm,
+  type SessionPrewarmTrigger,
   type WorkspacePreset,
 } from "./ops-helpers.js";
 import {
@@ -143,6 +147,11 @@ export function DesktopWorkbenchApp() {
   let mounted = true;
   let fileInputRef: HTMLInputElement | undefined;
   let lastProbeTriggerMs = 0;
+  const prewarmInFlightKeys = new Set<string>();
+  const prewarmedAtByKey = new Map<string, number>();
+  let suppressFocusPrewarmUntilMs = 0;
+  let lastComposerPointerGestureMs = 0;
+  let lastGlobalTabGestureMs = 0;
   const [localTransport, setLocalTransport] = createSignal<SessionTransportPort | null>(null);
   const [remoteTransportVersion, setRemoteTransportVersion] = createSignal(0);
 
@@ -179,6 +188,100 @@ export function DesktopWorkbenchApp() {
       activeStream.stop();
       activeStream = null;
     }
+  };
+
+  const clearSessionPrewarmState = (
+    nodeId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ) => {
+    const key = buildPrewarmScopeKey(nodeId, sessionId);
+    if (!key) return;
+    prewarmInFlightKeys.delete(key);
+    prewarmedAtByKey.delete(key);
+  };
+
+  const clearNodePrewarmState = (nodeId: string | null | undefined) => {
+    const nid = nodeId?.trim();
+    if (!nid) return;
+    const prefix = `${nid}\u0000`;
+    for (const k of [...prewarmInFlightKeys]) {
+      if (k.startsWith(prefix)) prewarmInFlightKeys.delete(k);
+    }
+    for (const k of [...prewarmedAtByKey.keys()]) {
+      if (k.startsWith(prefix)) prewarmedAtByKey.delete(k);
+    }
+  };
+
+  const triggerSessionPrewarm = (
+    trigger: SessionPrewarmTrigger,
+    opts?: {
+      readonly nodeId?: string | null | undefined;
+      readonly sessionId?: string | null | undefined;
+      readonly isUserInitiatedFocus?: boolean | undefined;
+      readonly suppressFocusPrewarm?: boolean | undefined;
+      readonly prevDraftText?: string | undefined;
+      readonly nextDraftText?: string | undefined;
+    },
+  ) => {
+    const nid = opts?.nodeId ?? store.state.nodeId;
+    const sid = opts?.sessionId ?? store.state.selectedSessionId;
+    const nodeEntry = nid ? (store.state.nodesById[nid] ?? null) : null;
+    const t =
+      nid && store.state.localNodeId && nid === store.state.localNodeId
+        ? localTransport()
+        : nid
+          ? (remoteRuntimes.get(nid)?.transport ?? activeTransport())
+          : activeTransport();
+    if (!t || !nid || !sid || !nodeEntry) {
+      return;
+    }
+    const sess = nodeEntry.sessions.find((s) => s.sessionId === sid) ?? null;
+    const shouldPrewarm = shouldTriggerSessionPrewarm({
+      nodeId: nid,
+      sessionId: sid,
+      connected: nodeEntry.connected,
+      canWrite: canWriteSessions(nodeEntry.grantedScope),
+      isRunning: sess?.isRunning ?? false,
+      trigger,
+      isUserInitiatedFocus: opts?.isUserInitiatedFocus ?? false,
+      suppressFocusPrewarm: opts?.suppressFocusPrewarm ?? false,
+      prevDraftText: opts?.prevDraftText ?? "",
+      nextDraftText: opts?.nextDraftText ?? "",
+      inFlightKeys: prewarmInFlightKeys,
+      warmedAtByKey: prewarmedAtByKey,
+      nowMs: Date.now(),
+      cooldownMs: DEFAULT_PREWARM_COOLDOWN_MS,
+    });
+    if (!shouldPrewarm) {
+      return;
+    }
+    const key = buildPrewarmScopeKey(nid, sid);
+    if (!key) {
+      return;
+    }
+    prewarmInFlightKeys.add(key);
+    void t
+      .sendCommand(nextRequestId(), "session_prewarm", { sessionId: sid })
+      .then(() => {
+        prewarmInFlightKeys.delete(key);
+        if (!mounted) return;
+        const latestNode = store.state.nodesById[nid];
+        const stillExists = Boolean(
+          latestNode &&
+            latestNode.connected &&
+            latestNode.sessions.some((s) => s.sessionId === sid),
+        );
+        if (stillExists) {
+          prewarmedAtByKey.set(key, Date.now());
+        } else {
+          prewarmedAtByKey.delete(key);
+        }
+      })
+      .catch(() => {
+        // 预热失败静默降级：清理在途与冷却标记允许后续重试，严禁弹出 statusBanner 或阻塞发送。
+        prewarmInFlightKeys.delete(key);
+        prewarmedAtByKey.delete(key);
+      });
   };
 
   const nextRequestId = () => {
@@ -336,6 +439,7 @@ export function DesktopWorkbenchApp() {
     if (isSameNode && store.state.selectedSessionId === sessionId) {
       return;
     }
+    suppressFocusPrewarmUntilMs = Date.now() + 250;
     if (targetNodeId && targetNodeId !== store.state.nodeId) {
       store.selectNodeAndSession(targetNodeId, sessionId);
       if (activeView() !== "chat" && !canManage()) {
@@ -352,6 +456,7 @@ export function DesktopWorkbenchApp() {
     if (store.state.activeNodeId === targetNodeId) {
       return;
     }
+    suppressFocusPrewarmUntilMs = Date.now() + 250;
     stopActiveStream();
     store.switchActiveNode(targetNodeId);
     if (activeView() !== "chat" && !canManage()) {
@@ -364,6 +469,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const teardownRemoteRuntime = (targetNodeId: string) => {
+    clearNodePrewarmState(targetNodeId);
     const existing = remoteRuntimes.get(targetNodeId);
     if (!existing) return;
     existing.unsubSessions?.();
@@ -523,6 +629,7 @@ export function DesktopWorkbenchApp() {
       const handle = createTauriFrameTransport(bridge);
       disposeTransportHandle = () => handle.dispose();
       handle.transport.onDisconnected((reason) => {
+        clearNodePrewarmState(store.state.localNodeId);
         store.setDisconnected(reason, store.state.localNodeId ?? undefined);
       });
       return handle.transport;
@@ -532,6 +639,7 @@ export function DesktopWorkbenchApp() {
       : createMockWorkbenchTransport(mockScope, mockBootOpts).transport;
     disposeTransportHandle = () => rebuilt.dispose();
     rebuilt.onDisconnected((reason) => {
+      clearNodePrewarmState(store.state.localNodeId);
       store.setDisconnected(reason, store.state.localNodeId ?? undefined);
     });
     return rebuilt;
@@ -583,6 +691,11 @@ export function DesktopWorkbenchApp() {
     let alive = true;
     const onWindowOnline = () => triggerThrottledRemoteProbe();
     const onWindowFocus = () => triggerThrottledRemoteProbe();
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab") {
+        lastGlobalTabGestureMs = Date.now();
+      }
+    };
     const onVisibilityChange = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         triggerThrottledRemoteProbe();
@@ -592,6 +705,7 @@ export function DesktopWorkbenchApp() {
     if (typeof window !== "undefined") {
       window.addEventListener("online", onWindowOnline);
       window.addEventListener("focus", onWindowFocus);
+      window.addEventListener("keydown", onWindowKeyDown, true);
     }
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
@@ -634,6 +748,7 @@ export function DesktopWorkbenchApp() {
       if (typeof window !== "undefined") {
         window.removeEventListener("online", onWindowOnline);
         window.removeEventListener("focus", onWindowFocus);
+        window.removeEventListener("keydown", onWindowKeyDown, true);
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -693,6 +808,7 @@ export function DesktopWorkbenchApp() {
       disposeTransportHandle?.();
       disposeTransportHandle = null;
       setLocalTransport(null);
+      clearNodePrewarmState(store.state.localNodeId);
       store.resetForReconnect();
 
       const boot = await bridge.reconnectHost();
@@ -852,6 +968,10 @@ export function DesktopWorkbenchApp() {
       setShowCreateForm(false);
       setNewSessionTitle("");
       await loadSessionFirstScreenAndSubscribe(created.sessionId);
+      triggerSessionPrewarm("post_create", {
+        nodeId: store.state.nodeId,
+        sessionId: created.sessionId,
+      });
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -884,6 +1004,7 @@ export function DesktopWorkbenchApp() {
         activeStream?.stop();
         activeStream = null;
       }
+      clearSessionPrewarmState(store.state.nodeId, targetId);
       store.removeSessionLocally(store.state.nodeId, targetId);
       setDeleteTargetId(null);
       if (store.state.selectedSessionId) {
@@ -1655,7 +1776,32 @@ export function DesktopWorkbenchApp() {
                   data-testid="workbench-prompt-input"
                   placeholder="输入提示词（运行中自动入队，绝不顶号）…"
                   value={draftText()}
-                  onInput={(e) => setDraftText(e.currentTarget.value)}
+                  onPointerDown={() => {
+                    lastComposerPointerGestureMs = Date.now();
+                  }}
+                  onMouseDown={() => {
+                    lastComposerPointerGestureMs = Date.now();
+                  }}
+                  onFocus={() => {
+                    const now = Date.now();
+                    const isUserInitiatedFocus =
+                      now - lastComposerPointerGestureMs <= 250 ||
+                      now - lastGlobalTabGestureMs <= 250;
+                    const suppressFocusPrewarm = now < suppressFocusPrewarmUntilMs;
+                    triggerSessionPrewarm("composer_focus", {
+                      isUserInitiatedFocus,
+                      suppressFocusPrewarm,
+                    });
+                  }}
+                  onInput={(e) => {
+                    const prev = draftText();
+                    const next = e.currentTarget.value;
+                    setDraftText(next);
+                    triggerSessionPrewarm("composer_first_input", {
+                      prevDraftText: prev,
+                      nextDraftText: next,
+                    });
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();

@@ -471,6 +471,15 @@ harnessId: string,
 title: string | null, };
 
 /**
+ * `session_prewarm` 指令参数。
+ */
+export type SessionPrewarmParams = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string, };
+
+/**
  * `session_prompt` 指令参数。
  */
 export type SessionPromptParams = {
@@ -752,7 +761,7 @@ approve: boolean, };
 /**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prewarm", "payload": SessionPrewarmParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1008,6 +1017,23 @@ sessionId: string,
  * 会话初始时间线代际令牌。
  */
 generation: TimelineGenerationToken, };
+
+/**
+ * `session_prewarm` 成功响应载荷。
+ */
+export type SessionPrewarmResult = {
+/**
+ * 目标会话标识。
+ */
+sessionId: string,
+/**
+ * 会话当前时间线代际令牌。
+ */
+generation: TimelineGenerationToken,
+/**
+ * 调用前会话底层进程是否已处于就绪热态。
+ */
+alreadyWarm: boolean, };
 
 /**
  * `session_prompt` 成功响应载荷。
@@ -1302,7 +1328,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prewarm", "data": SessionPrewarmResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。

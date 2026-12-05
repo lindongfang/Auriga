@@ -1601,6 +1601,11 @@ fn v2_cancelled_reply(id: &Value) -> Value {
 }
 
 fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl Write) {
+    if let Ok(ms_str) = env::var("AURIGA_MOCK_EXTERNAL_TIMEOUT_MS")
+        && let Ok(ms) = ms_str.parse::<u64>()
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1") {
         write_json(
             stdout,
@@ -1608,6 +1613,17 @@ fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl W
                 "jsonrpc": "2.0",
                 "id": id,
                 "error": { "code": -32601, "message": "Method not found: session/list" }
+            }),
+        );
+        return;
+    }
+    if env::var("AURIGA_MOCK_EXTERNAL_RPC_ERROR").as_deref() == Ok("1") {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "Simulated external RPC failure" }
             }),
         );
         return;
@@ -1657,12 +1673,109 @@ fn handle_mock_session_list(msg: &Value, id: Option<&Value>, stdout: &mut impl W
     );
 }
 
+fn emit_mock_cross_scope_noise(active_session: &str, stdout: &mut impl Write) {
+    // 混入前次会话 A、未声明第三方 sessionId、纯空白、以及自环/非法父节点委派噪声。
+    for (noise_sid, update_val) in [
+        (
+            "ext-nat-1",
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "LEAK_FROM_SESSION_A" }
+            }),
+        ),
+        (
+            "ext-undeclared-99",
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "LEAK_FROM_UNDECLARED" }
+            }),
+        ),
+        (
+            "   ",
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "LEAK_FROM_BLANK" }
+            }),
+        ),
+        (
+            active_session,
+            serde_json::json!({
+                "sessionUpdate": "subagent_delegated",
+                "subagentSessionId": active_session,
+                "parentSessionId": active_session,
+                "title": "SELF_LOOP_ROOT"
+            }),
+        ),
+        (
+            active_session,
+            serde_json::json!({
+                "sessionUpdate": "subagent_delegated",
+                "subagentSessionId": "ext-bad-child",
+                "parentSessionId": "nonexistent-parent",
+                "title": "FORGED_PARENT"
+            }),
+        ),
+    ] {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": noise_sid,
+                    "update": update_val
+                }
+            }),
+        );
+    }
+    // 发送合法委派及其子会话增量。
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": active_session,
+                "update": {
+                    "sessionUpdate": "subagent_delegated",
+                    "delegationId": "ext-del-1",
+                    "subagentSessionId": "ext-sub-1",
+                    "parentSessionId": active_session,
+                    "title": "Valid External Child",
+                    "status": "completed"
+                }
+            }
+        }),
+    );
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "ext-sub-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "itemKey": "sub_msg_1",
+                    "isComplete": true,
+                    "content": { "type": "text", "text": "valid-child-output" }
+                }
+            }
+        }),
+    );
+}
+
 fn handle_mock_session_load(
     msg: &Value,
     id: Option<&Value>,
     active_session: &mut String,
     stdout: &mut impl Write,
 ) {
+    if let Ok(ms_str) = env::var("AURIGA_MOCK_EXTERNAL_TIMEOUT_MS")
+        && let Ok(ms) = ms_str.parse::<u64>()
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     if env::var("AURIGA_MOCK_UNSUPPORTED_EXTERNAL").as_deref() == Ok("1")
         || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
     {
@@ -1672,6 +1785,17 @@ fn handle_mock_session_load(
                 "jsonrpc": "2.0",
                 "id": id,
                 "error": { "code": -32601, "message": "Method not found: session/load" }
+            }),
+        );
+        return;
+    }
+    if env::var("AURIGA_MOCK_EXTERNAL_RPC_ERROR").as_deref() == Ok("1") {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "Simulated load RPC failure" }
             }),
         );
         return;
@@ -1688,6 +1812,11 @@ fn handle_mock_session_load(
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2);
+    let inject_cross_scope = env::var("AURIGA_MOCK_LOAD_CROSS_SCOPE_NOISE").as_deref() == Ok("1")
+        && active_session == "ext-nat-2";
+    if inject_cross_scope {
+        emit_mock_cross_scope_noise(active_session, stdout);
+    }
     for idx in 0..update_count {
         let update_kind = if idx == 0 {
             "user_message_chunk"
@@ -1722,6 +1851,32 @@ fn handle_mock_session_load(
             "result": { "sessionId": active_session }
         }),
     );
+    emit_trailing_self_b_after_a(active_session, stdout);
+}
+
+fn emit_trailing_self_b_after_a(active_session: &str, stdout: &mut impl Write) {
+    if env::var("AURIGA_MOCK_TRAIL_SELF_B_AFTER_A").as_deref() == Ok("1")
+        && active_session == "ext-nat-1"
+    {
+        // 在 A 的 session/load 返回、连接归还入池之后延迟推入携带 B 自身 ID 的滞留尾通知。
+        std::thread::sleep(Duration::from_millis(20));
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ext-nat-2",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "itemKey": "stale_self_b",
+                        "isComplete": true,
+                        "content": { "type": "text", "text": "STALE_SELF_B_TRAIL" }
+                    }
+                }
+            }),
+        );
+    }
 }
 
 fn handle_mock_session_delete(msg: &Value, id: Option<&Value>, stdout: &mut impl Write) {

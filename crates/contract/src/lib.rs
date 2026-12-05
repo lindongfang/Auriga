@@ -700,6 +700,15 @@ pub struct SessionCancelParams {
     pub session_id: String,
 }
 
+/// `session_prewarm` 指令参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPrewarmParams {
+    /// 目标会话标识。
+    pub session_id: String,
+}
+
 /// 严格权限审批候选项的线格式描述（保留 ACP 原始 `optionId` 词法与完整原始 JSON）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1107,6 +1116,8 @@ pub enum CommandPayload {
     HostDoctor(EmptyCommandParams),
     /// 在已注册工作区创建新会话。
     SessionCreate(SessionCreateParams),
+    /// 非阻塞后台预热已登记会话底层进程。
+    SessionPrewarm(SessionPrewarmParams),
     /// 向指定会话提交用户输入。
     SessionPrompt(SessionPromptParams),
     /// 请求取消指定会话当前运行中任务。
@@ -1233,6 +1244,20 @@ pub struct SessionCreatedResult {
     /// 会话初始时间线代际令牌。
     #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
     pub generation: TimelineGeneration,
+}
+
+/// `session_prewarm` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPrewarmResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 会话当前时间线代际令牌。
+    #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
+    pub generation: TimelineGeneration,
+    /// 调用前会话底层进程是否已处于就绪热态。
+    pub already_warm: bool,
 }
 
 /// `session_prompt` 成功响应载荷。
@@ -1567,6 +1592,8 @@ pub enum CommandResponse {
     HostDoctor(HostDoctorSummary),
     /// `session_create` 响应。
     SessionCreate(SessionCreatedResult),
+    /// `session_prewarm` 响应。
+    SessionPrewarm(SessionPrewarmResult),
     /// `session_prompt` 响应。
     SessionPrompt(SessionPromptAcceptedResult),
     /// `session_cancel` 响应。
@@ -3371,6 +3398,89 @@ mod tests {
         assert!(!cargo_toml.contains("rustls"));
         assert!(!cargo_toml.contains("tokio"));
     }
+
+    #[test]
+    fn prot_018_session_prewarm_roundtrip_codec_and_validation() {
+        let cmd = CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: "sess-prewarm-01".to_owned(),
+        });
+        let raw_cmd = serde_json::to_string(&cmd).unwrap_or_default();
+        let cmd_json: serde_json::Value =
+            serde_json::from_str(&raw_cmd).unwrap_or(serde_json::Value::Null);
+        assert_eq!(cmd_json["action"], "session_prewarm");
+        assert_eq!(cmd_json["payload"]["sessionId"], "sess-prewarm-01");
+        assert!(cmd_json.get("durability").is_none());
+        assert!(cmd_json.get("controlEpoch").is_none());
+        assert_eq!(
+            serde_json::from_str::<CommandPayload>(&raw_cmd).ok(),
+            Some(cmd.clone())
+        );
+
+        let client_frame = ClientFrame::Command {
+            request_id: "req-prewarm-1".to_owned(),
+            command: cmd,
+        };
+        let encoded_client = codec::encode_frame_bytes(&client_frame).unwrap_or_default();
+        let decoded_client = codec::read_frame::<_, ClientFrame>(&mut encoded_client.as_slice())
+            .unwrap_or_else(|e| panic!("client codec 往返失败：{e}"));
+        assert_eq!(decoded_client, client_frame);
+
+        for already_warm in [false, true] {
+            let outcome = CommandOutcome::Ok {
+                response: CommandResponse::SessionPrewarm(SessionPrewarmResult {
+                    session_id: "sess-prewarm-01".to_owned(),
+                    generation: g1(),
+                    already_warm,
+                }),
+            };
+            let raw_resp = serde_json::to_string(&outcome).unwrap_or_default();
+            let resp_json: serde_json::Value =
+                serde_json::from_str(&raw_resp).unwrap_or(serde_json::Value::Null);
+            assert_eq!(resp_json["status"], "ok");
+            assert_eq!(resp_json["response"]["action"], "session_prewarm");
+            assert_eq!(
+                resp_json["response"]["data"]["sessionId"],
+                "sess-prewarm-01"
+            );
+            assert_eq!(resp_json["response"]["data"]["alreadyWarm"], already_warm);
+            assert!(resp_json.get("durability").is_none());
+            assert!(resp_json.get("controlEpoch").is_none());
+            assert_eq!(
+                serde_json::from_str::<CommandOutcome>(&raw_resp).ok(),
+                Some(outcome.clone())
+            );
+
+            let server_frame = ServerFrame::CommandResult {
+                request_id: "req-prewarm-1".to_owned(),
+                outcome,
+            };
+            let encoded_server = codec::encode_frame_bytes(&server_frame).unwrap_or_default();
+            let decoded_server =
+                codec::read_frame::<_, ServerFrame>(&mut encoded_server.as_slice())
+                    .unwrap_or_else(|e| panic!("server codec 往返失败：{e}"));
+            assert_eq!(decoded_server, server_frame);
+        }
+
+        for bad in [
+            r#"{"action":"session_prewarm","payload":{}}"#,
+            r#"{"action":"session_prewarm","payload":{"sessionId":123}}"#,
+            r#"{"action":"session_prewarm_unknown","payload":{"sessionId":"s1"}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<CommandPayload>(bad).is_err(),
+                "非法 session_prewarm 请求必须拒绝：{bad}"
+            );
+        }
+        for bad_outcome in [
+            r#"{"status":"ok","response":{"action":"session_prewarm","data":{"sessionId":"s1","generation":"tg1_00000000000000a1_0000000000000001"}}}"#,
+            r#"{"status":"ok","response":{"action":"session_prewarm","data":{"sessionId":"s1","generation":"tg1_00000000000000a1_0000000000000001","alreadyWarm":"false"}}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<CommandOutcome>(bad_outcome).is_err(),
+                "非法 session_prewarm 响应必须拒绝：{bad_outcome}"
+            );
+        }
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -3476,6 +3586,7 @@ mod ts_bindings {
     fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
         push_decl::<EmptyCommandParams>(cfg, out);
         push_decl::<SessionCreateParams>(cfg, out);
+        push_decl::<SessionPrewarmParams>(cfg, out);
         push_decl::<SessionPromptParams>(cfg, out);
         push_decl::<SessionCancelParams>(cfg, out);
         push_decl::<PermissionDecisionInput>(cfg, out);
@@ -3507,6 +3618,7 @@ mod ts_bindings {
         push_decl::<PairingRequestsListResult>(cfg, out);
         push_decl::<PairingRequestDecidedResult>(cfg, out);
         push_decl::<SessionCreatedResult>(cfg, out);
+        push_decl::<SessionPrewarmResult>(cfg, out);
         push_decl::<SessionPromptAcceptedResult>(cfg, out);
         push_decl::<ApprovalDecidedResult>(cfg, out);
         push_decl::<SessionHistoryPageResult>(cfg, out);

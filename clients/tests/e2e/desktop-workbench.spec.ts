@@ -1222,3 +1222,190 @@ test.describe("WKBN-011~013: M4 多节点、纯远程引导与宿主远程运维
     guards.assertZeroErrors();
   });
 });
+
+test.describe("WKBN-014: 桌面工作台无阻塞后台预热、纯浏览零拉起与双内核验证", () => {
+  test("WKBN-014: 新建挂流后异步预热、冷历史零预热、手势聚焦/首字防抖、静默降级与防溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 1. 只读与管理态（local_admin / remote_notifier）零预热与零写入口。
+    for (const scope of ["local_admin", "remote_notifier"]) {
+      await page.goto(`/?scope=${scope}`);
+      await expect(page.getByTestId("workbench-prompt-input")).toHaveCount(0);
+      const prewarmCalls = await page.evaluate(() =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+          (c) => c.action === "session_prewarm",
+        ),
+      );
+      expect(prewarmCalls).toHaveLength(0);
+    }
+
+    // 2. 新建会话：注入 300ms session_prewarm 延迟，验证 session_create -> Subscribe(CursorStream) -> session_prewarm 序且不阻塞实时流。
+    await page.goto("/?scope=local_owner");
+    await expect(page.getByTestId("host-status-badge")).toHaveAttribute("data-state", "connected");
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setPrewarmOptions({ delayMs: 300 });
+    });
+    await page.getByTestId("open-create-session-btn").click();
+    await page.getByTestId("create-title-input").fill("预热挂流顺序验证");
+    await page.getByTestId("submit-create-session-btn").click();
+    await expect(page.getByTestId("active-session-header")).toContainText("预热挂流顺序验证");
+
+    const createFlowInfo = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      const createdCall = calls.find((c) => c.action === "session_create");
+      const trace = window.__aurigaMockHost?.getFrameTrace() ?? [];
+      const createIdx = trace.indexOf("command:session_create");
+      const subIdx = trace.findIndex((t) => t.startsWith("subscribe:cursor_stream:sess-created-"));
+      const prewarmIdx = trace.lastIndexOf("command:session_prewarm");
+      const streamTarget = subIdx >= 0 ? trace[subIdx]?.replace("subscribe:cursor_stream:", "") : "";
+      if (streamTarget) {
+        window.__aurigaMockHost?.pushDeltaItem(
+          streamTarget,
+          "live-during-prewarm-delay",
+          "预热延迟期间首屏增量实时抵达",
+        );
+      }
+      return {
+        createdCount: createdCall ? 1 : 0,
+        createIdx,
+        subIdx,
+        prewarmIdx,
+        streamTarget,
+      };
+    });
+    expect(createFlowInfo.createdCount).toBe(1);
+    expect(createFlowInfo.createIdx).toBeGreaterThanOrEqual(0);
+    expect(createFlowInfo.subIdx).toBeGreaterThan(createFlowInfo.createIdx);
+    expect(createFlowInfo.prewarmIdx).toBeGreaterThan(createFlowInfo.subIdx);
+    // 在 prewarm 尚未返回期间，CursorStream 增量必须已经立即渲染。
+    await expect(page.getByTestId("timeline-item-live-during-prewarm-delay")).toBeVisible();
+    await page.waitForTimeout(350);
+
+    // 3. 点击侧栏既有冷会话 sess-beta 纯浏览多页历史并等待自动聚焦抑制窗口经过：零触发 session_prewarm 与零进程拉起。
+    const beforeColdBrowse = await page.evaluate(() => ({
+      spawned: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
+      prewarms: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    }));
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("timeline-item-beta-msg-1")).toBeVisible();
+    await page.getByTestId("load-older-turns-btn").click();
+    await expect(page.getByTestId("timeline-item-beta-older-0")).toBeVisible();
+    await page.waitForTimeout(320);
+
+    const afterColdBrowse = await page.evaluate(() => ({
+      spawned: window.__aurigaMockHost?.getSpawnedProcessCount() ?? 0,
+      prewarms: (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    }));
+    expect(afterColdBrowse).toEqual(beforeColdBrowse);
+
+    // 4. 程序性聚焦（无手势 el.focus()）与空白字符输入均零触发；随后输入首个非空字符触发单次预热；运行态不触发。
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="workbench-prompt-input"]');
+      if (el instanceof HTMLInputElement) {
+        el.focus();
+      }
+    });
+    await page.keyboard.type("   ");
+    await page.waitForTimeout(50);
+    const afterProgFocusAndSpaces = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    );
+    expect(afterProgFocusAndSpaces).toBe(beforeColdBrowse.prewarms);
+
+    await page.keyboard.type("a");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_prewarm",
+          ).length,
+        ),
+      )
+      .toBe(beforeColdBrowse.prewarms + 1);
+
+    // 冷却窗内继续输入多个字符绝不重复发送。
+    await page.keyboard.type("bcde");
+    await page.waitForTimeout(50);
+    const afterMoreChars = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    );
+    expect(afterMoreChars).toBe(beforeColdBrowse.prewarms + 1);
+
+    // 5. 全新页面：冷会话通过真实用户点击主动聚焦触发单次预热，且切换至运行态会话后零触发预热。
+    await page.goto("/?scope=local_owner");
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("timeline-item-beta-msg-1")).toBeVisible();
+    await page.waitForTimeout(300);
+
+    await page.getByTestId("workbench-prompt-input").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_prewarm",
+          ).length,
+        ),
+      )
+      .toBe(1);
+
+    // 通过 session_prompt 进入运行态，确认运行态下再次聚焦/输入不发送 session_prewarm。
+    await page.getByTestId("workbench-prompt-input").fill("进入运行态");
+    await page.getByTestId("workbench-send-btn").click();
+    await expect(page.getByTestId("active-running-indicator")).toBeVisible();
+
+    await page.getByTestId("workbench-prompt-input").click();
+    await page.getByTestId("workbench-prompt-input").fill("运行中排队输入");
+    await page.waitForTimeout(60);
+    const prewarmsDuringRunning = await page.evaluate(() =>
+      (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+        (c) => c.action === "session_prewarm",
+      ).length,
+    );
+    expect(prewarmsDuringRunning).toBe(1);
+
+    // 6. 全新页面：通过 Tab 键盘手势聚焦冷会话并注入预热失败，验证静默降级（无 banner/断连）且后续可正常发送。
+    await page.goto("/?scope=local_owner");
+    await page.getByTestId("session-select-sess-beta").click();
+    await expect(page.getByTestId("timeline-item-beta-msg-1")).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.setPrewarmOptions({ failNext: true });
+    });
+    await page.getByTestId("attach-file-btn").focus();
+    await page.keyboard.press("Tab");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_prewarm",
+          ).length,
+        ),
+      )
+      .toBe(1);
+    await page.waitForTimeout(80);
+    await expect(page.getByTestId("workbench-banner")).toHaveCount(0);
+    await expect(page.getByTestId("host-disconnect-banner")).toHaveCount(0);
+
+    await page.getByTestId("workbench-prompt-input").fill("预热失败降级后继续发送");
+    await page.getByTestId("workbench-send-btn").click();
+    await expect(page.getByTestId("timeline-scroll-region")).toContainText("预热失败降级后继续发送");
+
+    // 7. 窄视口 (390x600) 与宽视口 (1280x800) 零溢出与零原生 select 核验。
+    await assertZeroOverflow(page);
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+});
