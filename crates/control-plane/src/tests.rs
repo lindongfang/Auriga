@@ -2973,4 +2973,192 @@ mod runtime_tests {
         assert!(matches!(p3, CommandOutcome::Ok { .. }));
         app.shutdown_sessions().await;
     }
+
+    #[test]
+    fn push_target_record_debug_redacts_sensitive_fields() {
+        let rec = crate::ports::control_store::PushTargetRecord {
+            client_device_id: "phone-1".to_owned(),
+            notifier_device_id: "notifier-1".to_owned(),
+            push_target_id: "pt_0123456789abcdef0123456789abcdef".to_owned(),
+            hpke_public_key_b64: "BSECRET_HPKE_PUBKEY_BASE64_VALUE".to_owned(),
+            auth_generation: 3,
+            record_signature: "SECRET_ES256_RECORD_SIGNATURE".to_owned(),
+            updated_at_ms: 1_760_000_000_000,
+        };
+        let debug_str = format!("{rec:?}");
+        assert!(debug_str.contains("phone-1"));
+        assert!(debug_str.contains("notifier-1"));
+        assert!(debug_str.contains("[REDACTED]"));
+        assert!(!debug_str.contains("pt_0123456789abcdef0123456789abcdef"));
+        assert!(!debug_str.contains("BSECRET_HPKE_PUBKEY_BASE64_VALUE"));
+        assert!(!debug_str.contains("SECRET_ES256_RECORD_SIGNATURE"));
+    }
+
+    #[tokio::test]
+    async fn queued_prompt_dispatch_failure_clears_remaining_queue_and_syncs_attention() {
+        use crate::domain::session_hub::{SessionHub, SessionResourcePolicy};
+        use crate::ports::harness::{
+            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+            HarnessStreamEvent, OpenedHarnessSession,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        struct QueueFailSession {
+            prompt_count: Arc<AtomicUsize>,
+            release_first: Arc<Notify>,
+            tx: mpsc::Sender<HarnessStreamEvent>,
+        }
+
+        impl HarnessSessionHandle for QueueFailSession {
+            fn prompt(
+                &self,
+                _text: &str,
+                _attachment_blob_ids: &[String],
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                let n = self.prompt_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    let release = Arc::clone(&self.release_first);
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        release.notified().await;
+                        let _ = tx
+                            .send(HarnessStreamEvent::TurnFinished {
+                                stop_reason: "end_turn".to_owned(),
+                            })
+                            .await;
+                    });
+                    Box::pin(async { Ok(()) })
+                } else {
+                    Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) })
+                }
+            }
+
+            fn cancel(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn shutdown(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct QueueFailPort {
+            release_first: Arc<Notify>,
+        }
+
+        impl HarnessPort for QueueFailPort {
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+
+            fn start_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                let release_first = Arc::clone(&self.release_first);
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(32);
+                    let handle = Arc::new(QueueFailSession {
+                        prompt_count: Arc::new(AtomicUsize::new(0)),
+                        release_first,
+                        tx,
+                    });
+                    Ok(OpenedHarnessSession {
+                        native_session_id: Some("nat-qfail".to_owned()),
+                        handle,
+                        events: rx,
+                    })
+                })
+            }
+
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                self.start_session(spec)
+            }
+        }
+
+        let release_first = Arc::new(Notify::new());
+        let hub = Arc::new(SessionHub::new(
+            0xF00D,
+            SessionResourcePolicy::standard(),
+            64,
+            Arc::new(InMemoryControlStore::default()),
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::new(QueueFailPort {
+                release_first: Arc::clone(&release_first),
+            }),
+        ));
+        let mut watch_rx = hub.subscribe_watch_revisions();
+        let ws = env!("CARGO_MANIFEST_DIR").to_owned();
+        let created = hub
+            .create_session(ws, "codex".to_owned(), Some("qfail".to_owned()))
+            .await
+            .unwrap_or_else(|e| unreachable!("create_session 失败：{e:?}"));
+
+        // 入队 1 条执行中 + 2 条等待排队提示词。
+        for label in ["turn-1", "queued-2-will-fail", "queued-3-must-clear"] {
+            hub.prompt_session(
+                &created.session_id,
+                label.to_owned(),
+                Vec::new(),
+                "owner".to_owned(),
+            )
+            .await
+            .unwrap_or_else(|e| unreachable!("prompt `{label}` 入队失败：{e:?}"));
+        }
+        let mid = hub.live_summaries();
+        let mid_summary = mid
+            .get(&created.session_id)
+            .unwrap_or_else(|| unreachable!("缺少实时摘要"));
+        assert_eq!(mid_summary.queued_inputs, 2);
+        let rev_before = *watch_rx.borrow_and_update();
+
+        // 放行第一回合结束，触发出队派发第二条失败。
+        release_first.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let attn = hub.attention_tracker().subscribe_with_snapshot().0;
+            if attn.plaintext.failed_run_count == 1
+                && hub
+                    .live_summaries()
+                    .get(&created.session_id)
+                    .is_some_and(|s| !s.is_running && s.queued_inputs == 0)
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "排队派发失败后超时未清零 queued_inputs 或同步 failed_run_count"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            *watch_rx.borrow() > rev_before,
+            "排队派发失败后必须推进 Watch 修订广播"
+        );
+        hub.shutdown_all().await;
+    }
 }

@@ -1691,4 +1691,140 @@ test.describe("WKBN-015: 桌面工作台无阻塞后台预热、纯浏览零拉�
     await expect(page.locator("select")).toHaveCount(0);
     guards.assertZeroErrors();
   });
+
+  test("WKBN-017: HostOpsPanel RemoteNotifier 2A 角色审批警示、推送绑定脱敏摘要、分级撤销及视图隔离", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+
+    // 1. remote_client 与 remote_notifier 严格隔离，HostOpsPanel 及远程治理控件计数必须为 0
+    for (const scope of ["remote_client", "remote_notifier"]) {
+      await page.goto(`/?scope=${scope}`);
+      await expect(page.getByTestId("host-ops-panel")).toHaveCount(0);
+      await expect(page.getByTestId("remote-pending-requests-section")).toHaveCount(0);
+      await expect(page.getByTestId("remote-paired-devices-section")).toHaveCount(0);
+      await expect(page.getByTestId("remote-devices-role-counts")).toHaveCount(0);
+    }
+
+    // 2. local_owner 下加载多端推送绑定治理测试夹具并校验 2A 待审角色警示与弹窗
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scope=local_owner");
+    await page.getByTestId("nav-tab-ops").click();
+    await expect(page.getByTestId("host-ops-remote-card")).toBeVisible();
+
+    const secrets = await page.evaluate(() => window.__aurigaMockHost?.injectPushGovernanceFixture());
+    expect(secrets).toBeTruthy();
+
+    await expect(page.getByTestId("pending-role-badge-req-pair-alpha")).toContainText("client");
+    await expect(page.getByTestId("pending-role-warning-req-pair-alpha")).toHaveCount(0);
+    await expect(page.getByTestId("pending-role-badge-req-pair-beta")).toContainText("notifier");
+    await expect(page.getByTestId("pending-role-warning-req-pair-beta")).toContainText(
+      "RemoteNotifier",
+    );
+
+    // 点击批准 notifier 弹出确认弹窗：验证最小作用域提示 + 分段 SPKI 指纹，先取消再确认批准
+    await page.getByTestId("pairing-approve-btn-req-pair-beta").click();
+    const approveDialog = page.getByTestId("pairing-approve-confirm-dialog");
+    await expect(approveDialog).toContainText("RemoteNotifier");
+    await expect(approveDialog).toContainText("AttentionDigest");
+    await expect(approveDialog).toContainText("9999 8888 7777 6666");
+    await page.getByTestId("pairing-approve-confirm-dialog-cancel").click();
+    await expect(page.getByTestId("pending-pairing-req-pair-beta")).toBeVisible();
+
+    await page.getByTestId("pairing-approve-btn-req-pair-beta").click();
+    await page.getByTestId("pairing-approve-confirm-dialog-confirm").click();
+    await expect(page.getByTestId("pending-pairing-req-pair-beta")).toHaveCount(0);
+
+    // 3. 验证已配对设备角色分布计数与脱敏推送绑定徽章，及 paired_devices 实时 Watch 推送刷新
+    await expect(page.getByTestId("remote-devices-role-counts")).toContainText(
+      "客户端 2 · 通知中继 1（有效 1）",
+    );
+    await expect(page.getByTestId("device-push-binding-badge-dev_notifier_beta")).toContainText(
+      "托管推送目标：1 台",
+    );
+    await expect(page.getByTestId("device-push-binding-badge-dev_mobile_bound")).toContainText(
+      "推送已绑定中继：dev_notifier_beta",
+    );
+
+    await page.evaluate(() => {
+      window.__aurigaMockHost?.pushPairedDevicesWatchSnapshot([
+        {
+          deviceId: "dev_existing_workstation",
+          role: "client",
+          revoked: false,
+          authGeneration: 1,
+          publicKeyFingerprint: "abcdef0123456789".repeat(4),
+          pushTargetConfigured: false,
+          pushBindingNotifierId: null,
+        },
+        {
+          deviceId: "dev_mobile_bound",
+          role: "client",
+          revoked: false,
+          authGeneration: 2,
+          publicKeyFingerprint: "1122334455667788".repeat(4),
+          pushTargetConfigured: true,
+          pushBindingNotifierId: "dev_notifier_beta",
+        },
+        {
+          deviceId: "dev_notifier_beta",
+          role: "notifier",
+          revoked: false,
+          authGeneration: 1,
+          publicKeyFingerprint: "9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff",
+          boundPushTargetCount: 2,
+        },
+      ]);
+    });
+    await expect(page.getByTestId("device-push-binding-badge-dev_notifier_beta")).toContainText(
+      "托管推送目标：2 台",
+    );
+
+    // 4. 全量 DOM 与属性零泄漏核验：原始 HPKE 公钥与 pt_<32hex> 出现次数严格为 0
+    const domAudit = await page.evaluate(
+      ({ pub, pt }) => {
+        const html = document.documentElement.outerHTML;
+        const text = document.body.innerText;
+        return {
+          hasPub: html.includes(pub) || text.includes(pub),
+          hasPt:
+            html.includes(pt) ||
+            text.includes(pt) ||
+            /pt_[0-9a-f]{32}/i.test(html) ||
+            /pt_[0-9a-f]{32}/i.test(text),
+        };
+      },
+      {
+        pub: secrets!.secretHpkePubkey,
+        pt: secrets!.secretPushTargetId,
+      },
+    );
+    expect(domAudit).toEqual({ hasPub: false, hasPt: false });
+
+    // 5. 分级撤销弹窗核验：client 强调清除 HPKE 公钥 -> 取消 -> notifier 强调级联擦除并联动刷新
+    await page.getByTestId("device-revoke-btn-dev_mobile_bound").click();
+    const revokeDialog = page.getByTestId("device-revoke-confirm-dialog");
+    await expect(revokeDialog).toContainText("HPKE 公钥");
+    await page.getByTestId("device-revoke-confirm-dialog-cancel").click();
+    await expect(page.getByTestId("device-status-pill-dev_mobile_bound")).toContainText("已授权");
+
+    await page.getByTestId("device-revoke-btn-dev_notifier_beta").click();
+    await expect(revokeDialog).toContainText("级联擦除");
+    await page.getByTestId("device-revoke-confirm-dialog-confirm").click();
+
+    await expect(page.getByTestId("device-status-pill-dev_notifier_beta")).toContainText("已撤销");
+    await expect(page.getByTestId("device-push-binding-badge-dev_notifier_beta")).toContainText(
+      "托管推送目标：0 台",
+    );
+    await expect(page.getByTestId("device-push-binding-badge-dev_mobile_bound")).toContainText(
+      "推送绑定：未配置",
+    );
+    await expect(page.getByTestId("remote-devices-role-counts")).toContainText("有效 0");
+
+    // 6. 窄视口 390x600 跨内核防溢出、零原生 <select> 与零控制台报错核验
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertZeroOverflow(page);
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
 });

@@ -330,3 +330,14 @@
 - **影响**：
   - `auriga-contract` 继续保持 `PROTOCOL_VERSION = 1` 并通过 `wire_samples.json` 与 `ts-rs` 契约漂移门禁保证向后解析兼容；
   - 外部移动端与推送中继项目通过检查 `Welcome.acceptedFeatures` 即可精准识别节点是否支持 `push_target_binding_v1` 与 `attention_digest_hpke_v1`，无需协调多主版本回退分支。
+
+## ADR-0025 公开协议 JSON Schema 单一真源导出与本地确定性模拟协议探针 `auri probe` 隔离决策
+
+- **状态**：已采纳（2026-12-05）
+- **背景**：随着 Milestone 5-1 落地外部推送中继与 HPKE 加密通知链路，独立外部移动端与中继项目需要跨语言消费 Auriga v1 客户端协议的结构定义，并希望在不配置任何外部 AI 凭据与第三方 CLI 的前提下本地联调完整配对、流式增量、子 Agent 审批、慢连接降级恢复与外部原生会话协议流。
+- **决策**：
+  1. **单一真源 JSON Schema（Draft 2020-12）**：在 `crates/contract/Cargo.toml` 仅于 `[dev-dependencies]` 引入 `schemars = "1.2.3"`（`default-features = false, features = ["derive", "std"]`），通过 `#[cfg_attr(test, derive(schemars::JsonSchema))]` 与 `TimelineGeneration`/21 个 `#[serde(other)]` 开放枚举的显式实现，在 `cargo test -p auriga-contract` 中产出并逐字门禁检验 `schemas/protocol/v1/auriga-protocol.v1.schema.json`；严格维持 `auriga-contract` 生产 `[dependencies]` 与 `auriga-remote-gateway` 零新增外部运行时依赖。
+  2. **本地确定性模拟协议探针 `auri probe`**：在 `auriga-host` 新增 `ProbeHarnessPort: HarnessPort` 与隔离 CLI 子命令 `auri probe`，严格复用真实 `HeadlessHost`、`ControlPlaneApp`、`TrustGate`、`SqliteControlStore` 与 Direct TLS 1.3 `RemoteGateway`，仅替换下行驱动为进程内零 AI 凭据/零子进程确定性模拟驱动（覆盖标准 3-delta、`[PROBE_SUBAGENT_APPROVAL]`、`[PROBE_FAIL]`、`[PROBE_LAG]` `560` 帧驱逐 `512` 重放环及外部原生会话分页/预览/登记）；默认仅绑定 `127.0.0.1:0`（未显式传 `--allow-non-loopback` 拒绝非回环监听）、自动建删隔离临时目录、关闭硬件密钥偏好与注入空 `LoginEnvProvider`，并在五步停机后经 `RotatingLogWriter::close_and_disable` 释放日志句柄以保证 Windows/macOS/Linux 三平台目录清理。
+- **影响**：
+  - 外部项目可直接消费仓内版本化 `schemas/protocol/v1/auriga-protocol.v1.schema.json` 与 `auri probe` 独立联调，无需逆向或引入多语言手工维护副本；
+  - `auri daemon` 与桌面工作台生产运行链路严格保持隔离，绝不激活 `ProbeHarnessPort`。

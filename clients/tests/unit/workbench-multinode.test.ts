@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
 import {
+  describeDeviceRevokeConfirm,
+  describePairingApproveConfirm,
+  formatDevicePushBindingBadge,
   formatDisconnectCategoryLabel,
+  formatPairingRoleLabel,
   formatSpkiGrouped,
   parsePairingCodeClientSide,
+  summarizePairedDevicesRoles,
   validatePairingIssueParams,
 } from "../../apps/desktop-workbench/src/workbench/pairing-helpers.js";
 import {
@@ -225,5 +230,119 @@ describe("WP4 desktop-workbench multi-node store, pairing validation & blob URL"
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("RemoteNotifier 治理辅助函数精准区分角色、脱敏推送摘要与分级撤销提示", () => {
+    const counts = summarizePairedDevicesRoles([
+      {
+        deviceId: "dev-c1",
+        role: "client",
+        revoked: false,
+        authGeneration: 1,
+        publicKeyFingerprint: "aaaa".repeat(16),
+        pushTargetConfigured: true,
+        pushBindingNotifierId: "dev-n1",
+      },
+      {
+        deviceId: "dev-n1",
+        role: "notifier",
+        revoked: false,
+        authGeneration: 1,
+        publicKeyFingerprint: "bbbb".repeat(16),
+        boundPushTargetCount: 2,
+      },
+      {
+        deviceId: "dev-n2",
+        role: "notifier",
+        revoked: true,
+        authGeneration: 2,
+        publicKeyFingerprint: "cccc".repeat(16),
+        boundPushTargetCount: 0,
+      },
+    ]);
+    expect(counts).toEqual({
+      totalCount: 3,
+      clientCount: 1,
+      notifierCount: 2,
+      activeNotifierCount: 1,
+    });
+
+    expect(formatPairingRoleLabel("notifier")).toContain("notifier");
+    expect(formatPairingRoleLabel("client")).toContain("client");
+    expect(formatPairingRoleLabel("other_role")).toContain("unknown");
+
+    const notifierConfirm = describePairingApproveConfirm({
+      requestId: "req-n1",
+      deviceId: "dev-n1",
+      role: "notifier",
+      publicKeyFingerprint: "0123456789abcdef".repeat(4),
+      status: "pending",
+      createdAtMs: 1_700_000_000_000,
+      expiresAtMs: 1_700_000_300_000,
+    });
+    expect(notifierConfirm.roleWarning).toContain("RemoteNotifier");
+    expect(notifierConfirm.description).toContain("AttentionDigest");
+    expect(notifierConfirm.description).toContain("0123 4567 89ab cdef");
+
+    const clientConfirm = describePairingApproveConfirm({
+      requestId: "req-c1",
+      deviceId: "dev-c1",
+      role: "client",
+      publicKeyFingerprint: "fedcba9876543210".repeat(4),
+      status: "pending",
+      createdAtMs: 1_700_000_000_000,
+      expiresAtMs: 1_700_000_300_000,
+    });
+    expect(clientConfirm.roleWarning).toBeNull();
+    expect(clientConfirm.description).toContain("RemoteClient");
+
+    const notifierBadge = formatDevicePushBindingBadge({
+      deviceId: "dev-n1",
+      role: "notifier",
+      revoked: false,
+      authGeneration: 1,
+      boundPushTargetCount: 3,
+    });
+    expect(notifierBadge).toEqual({ label: "托管推送目标：3 台", configured: true });
+
+    const clientBoundBadge = formatDevicePushBindingBadge({
+      deviceId: "dev-c1",
+      role: "client",
+      revoked: false,
+      authGeneration: 1,
+      pushTargetConfigured: true,
+      pushBindingNotifierId: "dev-n1",
+    });
+    expect(clientBoundBadge).toEqual({ label: "推送已绑定中继：dev-n1", configured: true });
+
+    const clientUnboundBadge = formatDevicePushBindingBadge({
+      deviceId: "dev-c2",
+      role: "client",
+      revoked: false,
+      authGeneration: 1,
+      pushTargetConfigured: false,
+    });
+    expect(clientUnboundBadge).toEqual({ label: "推送绑定：未配置", configured: false });
+
+    const revokeNotifier = describeDeviceRevokeConfirm({
+      deviceId: "dev-n1",
+      role: "notifier",
+      revoked: false,
+      authGeneration: 1,
+      boundPushTargetCount: 3,
+    });
+    expect(revokeNotifier.description).toContain("级联擦除");
+    expect(revokeNotifier.description).toContain("3 条");
+
+    const revokeClient = describeDeviceRevokeConfirm({
+      deviceId: "dev-c1",
+      role: "client",
+      revoked: false,
+      authGeneration: 1,
+      pushTargetConfigured: true,
+      pushBindingNotifierId: "dev-n1",
+    });
+    expect(revokeClient.description).toContain("HPKE 公钥");
+    expect(revokeClient.description).toContain("dev-n1");
   });
 });

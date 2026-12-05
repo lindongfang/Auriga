@@ -14,8 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    CommandPayload, CommandResponse, EmptyCommandParams, HarnessCircuitStateWire,
-    HarnessDoctorEntry, HostBackupCreateParams, KeyProtectionLevel, RemotePeerRole,
+    ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse, EmptyCommandParams,
+    HarnessCircuitStateWire, HarnessDoctorEntry, HelloFrame, HostBackupCreateParams,
+    KeyProtectionLevel, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole, ServerFrame,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult,
 };
 use auriga_host::{
@@ -30,6 +31,8 @@ use auriga_host::{
         resolve_allow_linux_keyfile_fallback,
     },
     logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text},
+    login_env::LoginEnvProvider,
+    probe_harness::ProbeHarnessPort,
     remote_cli::{self, format_tls_mode},
     storage_ops::{
         collect_storage_stats_readonly, compact_offline_locked, load_storage_ops_config,
@@ -47,6 +50,7 @@ use serde::Serialize;
 struct CliOptions {
     data_dir: Option<PathBuf>,
     log_dir: Option<PathBuf>,
+    workspace_dir: Option<PathBuf>,
     output: Option<PathBuf>,
     input: Option<PathBuf>,
     device_id: Option<String>,
@@ -63,6 +67,7 @@ struct CliOptions {
     foreground: bool,
     json: bool,
     allow_linux_keyfile_fallback: bool,
+    allow_non_loopback: bool,
     probe_acp: bool,
     harness_bins: Vec<String>,
 }
@@ -73,6 +78,7 @@ enum CliAction {
     PrintHelp,
     MissingCommand,
     DaemonStart(CliOptions),
+    Probe(CliOptions),
     Status(CliOptions),
     Stop(CliOptions),
     Doctor(CliOptions),
@@ -117,11 +123,12 @@ where
             "--foreground" => opts.foreground = true,
             "--json" => opts.json = true,
             "--allow-linux-keyfile-fallback" => opts.allow_linux_keyfile_fallback = true,
+            "--allow-non-loopback" => opts.allow_non_loopback = true,
             "--probe-acp" => opts.probe_acp = true,
-            "--data-dir" | "--log-dir" | "--output" | "--input" | "--device-id" | "--role"
-            | "--pubkey" | "--pubkey-b64" | "--request-id" | "--listen" | "--tls-cert"
-            | "--tls-key" | "--ttl" | "--archived-days" | "--subagent-days" | "--advertise-url"
-            | "--harness" => {
+            "--data-dir" | "--log-dir" | "--workspace-dir" | "--output" | "--input"
+            | "--device-id" | "--role" | "--pubkey" | "--pubkey-b64" | "--request-id"
+            | "--listen" | "--tls-cert" | "--tls-key" | "--ttl" | "--archived-days"
+            | "--subagent-days" | "--advertise-url" | "--harness" => {
                 i += 1;
                 if let Err(msg) = parse_value_option(arg, raw.get(i), &mut opts) {
                     return CliAction::InvalidUsage(msg);
@@ -151,6 +158,7 @@ fn parse_value_option(
     match flag {
         "--data-dir" => opts.data_dir = Some(PathBuf::from(val)),
         "--log-dir" => opts.log_dir = Some(PathBuf::from(val)),
+        "--workspace-dir" => opts.workspace_dir = Some(PathBuf::from(val)),
         "--output" => opts.output = Some(PathBuf::from(val)),
         "--input" => opts.input = Some(PathBuf::from(val)),
         "--device-id" => opts.device_id = Some(val.clone()),
@@ -195,6 +203,7 @@ fn dispatch_positionals(positionals: &[String], opts: CliOptions) -> CliAction {
         "status" => CliAction::Status(opts),
         "stop" => CliAction::Stop(opts),
         "doctor" => CliAction::Doctor(opts),
+        "probe" => CliAction::Probe(opts),
         "daemon" => match positionals.get(1).map(String::as_str) {
             Some("start") => CliAction::DaemonStart(opts),
             Some("status") => CliAction::Status(opts),
@@ -367,6 +376,326 @@ fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: boo
         };
         host.run_until_shutdown(wait_os_shutdown_signal()).await;
         ExitCode::SUCCESS
+    })
+}
+
+const DEFAULT_PROBE_LISTEN_ADDR: &str = "127.0.0.1:0";
+static PROBE_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeReadyOutput {
+    mode: &'static str,
+    node_id: String,
+    identity_fingerprint: String,
+    remote_listen_addr: String,
+    tls_spki_fingerprint: String,
+    pairing_code: String,
+    pairing_expires_at_ms: i64,
+    local_owner_endpoint: String,
+    data_dir: String,
+    log_dir: String,
+    workspace_dir: String,
+    scenarios: [&'static str; 5],
+}
+
+struct ProbeTempDirGuard {
+    managed_roots: Vec<PathBuf>,
+    paths: HostPaths,
+    workspace_dir: PathBuf,
+    isolation_namespace: String,
+}
+
+impl ProbeTempDirGuard {
+    fn prepare(opts: &CliOptions) -> Result<Self, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0_u128, |d| d.as_nanos());
+        let seq = PROBE_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
+        let isolation_namespace = format!("auriga-probe-{pid}-{nanos}-{seq}");
+        let mut managed_roots = Vec::new();
+        let auto_base = env::temp_dir().join(&isolation_namespace);
+        let need_auto_base =
+            opts.data_dir.is_none() || opts.log_dir.is_none() || opts.workspace_dir.is_none();
+        if need_auto_base {
+            std::fs::create_dir_all(&auto_base)
+                .map_err(|err| format!("创建隔离探针临时根目录失败：{err}"))?;
+            managed_roots.push(auto_base.clone());
+        }
+
+        let data_dir = opts
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| auto_base.join("data"));
+        let log_dir = opts
+            .log_dir
+            .clone()
+            .unwrap_or_else(|| auto_base.join("logs"));
+        let workspace_dir = opts
+            .workspace_dir
+            .clone()
+            .unwrap_or_else(|| auto_base.join("workspace"));
+
+        std::fs::create_dir_all(&workspace_dir)
+            .map_err(|err| format!("创建隔离探针临时工作区失败：{err}"))?;
+        let paths = HostPaths::from_data_dir(&data_dir, &log_dir)
+            .map_err(|err| format!("解析隔离探针宿主目录失败：{err}"))?;
+        Ok(Self {
+            managed_roots,
+            paths,
+            workspace_dir,
+            isolation_namespace,
+        })
+    }
+
+    fn cleanup(&mut self) -> Result<(), String> {
+        let roots = std::mem::take(&mut self.managed_roots);
+        for root in roots {
+            if root.exists() {
+                std::fs::remove_dir_all(&root).map_err(|err| {
+                    format!("清理隔离探针临时目录 `{}` 失败：{err}", root.display())
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ProbeTempDirGuard {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+    }
+}
+
+fn validate_probe_listen_addr(
+    raw: Option<&str>,
+    allow_non_loopback: bool,
+) -> Result<String, String> {
+    let trimmed = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PROBE_LISTEN_ADDR);
+    if allow_non_loopback {
+        return Ok(trimmed.to_owned());
+    }
+    if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
+        if sock.ip().is_loopback() {
+            return Ok(trimmed.to_owned());
+        }
+        return Err(format!(
+            "默认禁止绑定非回环监听地址 `{trimmed}`；请改用 `127.0.0.1:0`/`[::1]:0`，或显式传入 --allow-non-loopback"
+        ));
+    }
+    let host_part = trimmed
+        .rsplit_once(':')
+        .map(|(host, _port)| host.trim_start_matches('[').trim_end_matches(']'));
+    if matches!(host_part, Some(host) if host.eq_ignore_ascii_case("localhost")) {
+        return Ok(trimmed.to_owned());
+    }
+    Err(format!(
+        "无法确认 `{trimmed}` 为本机回环地址，出于安全隔离默认拒绝绑定；请使用 `127.0.0.1:0` 或显式传入 --allow-non-loopback"
+    ))
+}
+
+async fn send_in_process_probe_command(
+    tx: &tokio::sync::mpsc::Sender<ClientFrame>,
+    rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
+    req_id: &str,
+    command: CommandPayload,
+) -> Result<CommandResponse, String> {
+    tx.send(ClientFrame::Command {
+        request_id: req_id.to_owned(),
+        command,
+    })
+    .await
+    .map_err(|_| format!("向控制面发送探针初始化指令 `{req_id}` 失败"))?;
+
+    while let Some(frame) = rx.recv().await {
+        if let ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        } = frame
+            && request_id == req_id
+        {
+            return match outcome {
+                CommandOutcome::Ok { response } => Ok(response),
+                CommandOutcome::Err { category, message } => Err(format!(
+                    "探针初始化指令 `{req_id}` 被拒绝 ({category:?}): {message}"
+                )),
+            };
+        }
+    }
+    Err(format!("等待探针初始化指令 `{req_id}` 响应时连接提前关闭"))
+}
+
+async fn probe_bootstrap_remote_gateway(
+    host: &HeadlessHost,
+    listen_addr: String,
+    ttl: Option<u32>,
+    advertise_url: Option<String>,
+) -> Result<(String, String, String, i64), String> {
+    let (tx, mut rx) = host.open_in_process_channel();
+    tx.send(ClientFrame::Hello {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        device_assertion: None,
+    })
+    .await
+    .map_err(|_| "探针进程内握手发送 Hello 失败".to_owned())?;
+    match rx.recv().await {
+        Some(ServerFrame::Welcome { .. }) => {}
+        other => {
+            return Err(format!("探针进程内握手未收到 Welcome，实际收到：{other:?}"));
+        }
+    }
+
+    let enable_resp = send_in_process_probe_command(
+        &tx,
+        &mut rx,
+        "probe-init-remote-enable",
+        CommandPayload::RemoteEnable(RemoteEnableParams {
+            listen_addr: Some(listen_addr),
+            tls_cert_pem_path: None,
+            tls_key_pem_path: None,
+        }),
+    )
+    .await?;
+    let CommandResponse::RemoteEnable(status) = enable_resp else {
+        return Err("probe-init-remote-enable 返回响应类型不匹配".to_owned());
+    };
+    let remote_listen_addr = status
+        .listen_addr
+        .ok_or_else(|| "探针启用远程网关后未返回 listenAddr".to_owned())?;
+
+    let pairing_resp = send_in_process_probe_command(
+        &tx,
+        &mut rx,
+        "probe-init-pairing-code",
+        CommandPayload::RemotePairingCode(RemotePairingCodeParams {
+            advertise_url,
+            ttl_seconds: ttl,
+        }),
+    )
+    .await?;
+    let CommandResponse::RemotePairingCode(pairing) = pairing_resp else {
+        return Err("probe-init-pairing-code 返回响应类型不匹配".to_owned());
+    };
+    drop(tx);
+    drop(rx);
+    Ok((
+        remote_listen_addr,
+        pairing.tls_spki_fingerprint,
+        pairing.pairing_code,
+        pairing.expires_at_ms,
+    ))
+}
+
+fn run_probe(opts: &CliOptions) -> ExitCode {
+    let listen_addr =
+        match validate_probe_listen_addr(opts.listen.as_deref(), opts.allow_non_loopback) {
+            Ok(addr) => addr,
+            Err(msg) => {
+                eprintln!("{CLI_NAME}: {msg}");
+                return ExitCode::from(2);
+            }
+        };
+
+    let mut dirs = match ProbeTempDirGuard::prepare(opts) {
+        Ok(d) => d,
+        Err(msg) => {
+            eprintln!("{CLI_NAME}: {msg}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let log_writer =
+        init_host_logging(RotatingLogConfig::for_dir(&dirs.paths.log_dir), false, None);
+    let result = run_probe_runtime(&dirs, listen_addr, opts.ttl, opts.advertise_url.clone());
+    log_writer.close_and_disable();
+
+    let cleanup_res = dirs.cleanup();
+    match (result, cleanup_res) {
+        (Ok(()), Ok(())) => ExitCode::SUCCESS,
+        (Err(err), Ok(())) => {
+            eprintln!("{CLI_NAME}: {err}");
+            ExitCode::from(1)
+        }
+        (Ok(()), Err(clean_err)) => {
+            eprintln!("{CLI_NAME}: {clean_err}");
+            ExitCode::from(1)
+        }
+        (Err(err), Err(clean_err)) => {
+            eprintln!("{CLI_NAME}: {err}；同时 {clean_err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_probe_runtime(
+    dirs: &ProbeTempDirGuard,
+    listen_addr: String,
+    ttl: Option<u32>,
+    advertise_url: Option<String>,
+) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("创建 Tokio 运行时失败：{err}"))?;
+
+    let paths = dirs.paths.clone();
+    let workspace_dir = dirs.workspace_dir.clone();
+    let isolation_ns = dirs.isolation_namespace.clone();
+    rt.block_on(async move {
+        let local_endpoint = LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
+            .map_err(|err| format!("计算本机探针通道端点失败：{err}"))?;
+        let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+        cfg.keyvault_prefer_hardware = false;
+        cfg.allow_linux_keyfile_fallback = true;
+        cfg.keyvault_isolated_namespace = Some(isolation_ns);
+        cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(
+            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        )));
+        cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+
+        let host = HeadlessHost::start(cfg).map_err(|err| format!("启动探针宿主失败：{err}"))?;
+        let bootstrap =
+            probe_bootstrap_remote_gateway(&host, listen_addr, ttl, advertise_url).await;
+        let (remote_listen_addr, tls_spki_fingerprint, pairing_code, pairing_expires_at_ms) =
+            match bootstrap {
+                Ok(v) => v,
+                Err(err) => {
+                    host.shutdown().await;
+                    return Err(err);
+                }
+            };
+
+        let ready = ProbeReadyOutput {
+            mode: "probe",
+            node_id: host.node_id().to_owned(),
+            identity_fingerprint: host.identity_fingerprint().to_owned(),
+            remote_listen_addr,
+            tls_spki_fingerprint,
+            pairing_code,
+            pairing_expires_at_ms,
+            local_owner_endpoint: local_endpoint.as_display_path(),
+            data_dir: paths.data_dir.display().to_string(),
+            log_dir: paths.log_dir.display().to_string(),
+            workspace_dir: workspace_dir.display().to_string(),
+            scenarios: [
+                "standard",
+                "subagent_approval",
+                "fail",
+                "lag",
+                "external_sessions",
+            ],
+        };
+        let ready_line = serde_json::to_string(&ready)
+            .map_err(|err| format!("序列化探针就绪 JSON 失败：{err}"))?;
+        println!("{ready_line}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+
+        host.run_until_shutdown(wait_os_shutdown_signal()).await;
+        Ok(())
     })
 }
 
@@ -1533,6 +1862,7 @@ fn help_text() -> String {
            {CLI_NAME} [选项] <命令>\n\n\
          管理与应急命令组（会话交互请使用桌面工作台或已配对远程客户端）:\n  \
            daemon    无头守护生命周期管理：start [--foreground] [--allow-linux-keyfile-fallback] | status | stop（默认配置 {DEFAULT_CONFIG_FILE}）\n  \
+           probe     启动隔离的本地模拟协议探针宿主（默认 127.0.0.1:0 + 自动临时目录，仅联调与客户端验收）\n  \
            status    通过本机 Owner 通道查询运行中宿主状态（兼容桌面宿主与无头宿主）\n  \
            stop      请求运行中宿主按确定性五步顺序收敛子进程组与双轨存储后退出\n  \
            doctor    离线/在线本机环境、密钥保管、只读存储账单与 Harness 可执行探测摘要（支持 --json）\n  \
@@ -1543,13 +1873,15 @@ fn help_text() -> String {
          选项:\n  \
            --data-dir <PATH>               指定宿主数据目录\n  \
            --log-dir <PATH>                指定宿主轮转日志目录\n  \
+           --workspace-dir <PATH>          配合 probe 指定模拟工作区目录\n  \
            --output <PATH>                 配合 backup create 指定导出备份封包路径\n  \
            --input <PATH>                  配合 backup verify / restore 指定备份封包路径\n  \
            --device-id <ID>                配合 device approve / revoke 指定设备标识\n  \
            --role <client|notifier>        配合 device approve 指定设备授权角色\n  \
            --pubkey <SPKI_B64>             配合 device approve 指定 Base64 SPKI 公钥\n  \
            --request-id <ID>               配合 device approve 批准在线 2A 待审配对请求（与 --device-id 等参数互斥）\n  \
-           --listen <HOST:PORT>            配合 remote enable 指定远程网关监听地址（默认 127.0.0.1:0）\n  \
+           --listen <HOST:PORT>            配合 remote enable / probe 指定远程网关监听地址（默认 127.0.0.1:0）\n  \
+           --allow-non-loopback            配合 probe 显式允许绑定非回环监听地址（存在局域网暴露风险）\n  \
            --tls-cert <PATH>               配合 remote enable 指定自定义 PEM 证书链路径（须与 --tls-key 成对）\n  \
            --tls-key <PATH>                配合 remote enable 指定自定义 PEM 私钥路径（须与 --tls-cert 成对）\n  \
            --ttl <SEC>                     配合 remote pairing-code 指定短期配对窗口有效秒数\n  \
@@ -1582,6 +1914,7 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         CliAction::DaemonStart(ref opts) => run_daemon_start(opts),
+        CliAction::Probe(ref opts) => run_probe(opts),
         CliAction::Status(ref opts) => run_status(opts),
         CliAction::Stop(ref opts) => run_stop(opts),
         CliAction::Doctor(ref opts) => run_doctor(opts),
@@ -1841,5 +2174,46 @@ mod tests {
             parse_args(["storage", "compact", "--yes"]),
             CliAction::UnknownFlag("--yes".to_owned())
         );
+    }
+
+    #[test]
+    fn parses_probe_command_and_enforces_loopback_default() {
+        assert!(matches!(parse_args(["probe"]), CliAction::Probe(_)));
+        assert!(matches!(
+            parse_args([
+                "probe",
+                "--listen",
+                "0.0.0.0:8443",
+                "--allow-non-loopback",
+                "--ttl",
+                "90",
+            ]),
+            CliAction::Probe(o)
+                if o.listen.as_deref() == Some("0.0.0.0:8443")
+                    && o.allow_non_loopback
+                    && o.ttl == Some(90)
+        ));
+        assert_eq!(
+            validate_probe_listen_addr(None, false).as_deref(),
+            Ok("127.0.0.1:0")
+        );
+        assert_eq!(
+            validate_probe_listen_addr(Some("[::1]:0"), false).as_deref(),
+            Ok("[::1]:0")
+        );
+        assert_eq!(
+            validate_probe_listen_addr(Some("localhost:9443"), false).as_deref(),
+            Ok("localhost:9443")
+        );
+        assert!(
+            validate_probe_listen_addr(Some("0.0.0.0:0"), false).is_err(),
+            "未显式传入 --allow-non-loopback 时必须拒绝 0.0.0.0:0"
+        );
+        assert_eq!(
+            validate_probe_listen_addr(Some("0.0.0.0:0"), true).as_deref(),
+            Ok("0.0.0.0:0")
+        );
+        assert!(help_text().contains("probe"));
+        assert!(help_text().contains("--allow-non-loopback"));
     }
 }

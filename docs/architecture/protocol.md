@@ -60,3 +60,4 @@
 - 接收方忽略未知字段；线上枚举为未知值提供兜底分支，安全相关枚举一律失败关闭。
 - 主版本保持严格相等（Milestone 5 复评已确认维持 `PROTOCOL_VERSION = 1` 严格相等与 `features` 协商，暂不引入多主版本区间协商），确需破坏兼容时提升主版本，旧端收到明确的 `ProtocolIncompatible`。
 - CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息。
+- 面向外部移动端与中继客户端，仓库单一真源 `auriga-contract` 同步导出并逐字门禁校验 Draft 2020-12 标准 JSON Schema：[auriga-protocol.v1.schema.json](../../schemas/protocol/v1/auriga-protocol.v1.schema.json) 与生成说明 [README](../../schemas/protocol/v1/README.md)（见 [ADR-0025](decisions.md)）。

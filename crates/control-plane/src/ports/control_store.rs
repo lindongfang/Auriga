@@ -104,8 +104,8 @@ pub struct PairedDeviceRecord {
     pub updated_at_ms: i64,
 }
 
-/// 持久化推送目标绑定记录（`control.db` `push_targets` 表，v5 引入）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// 持久化推送目标绑定记录（`control.db` `push_targets` 表，v5 引入；`Debug` 强制脱敏敏感字段）。
+#[derive(Clone, Eq, PartialEq)]
 pub struct PushTargetRecord {
     /// 绑定所属移动客户端设备标识（主键，强制匹配 `RemoteClient` 的 `device_id`）。
     pub client_device_id: String,
@@ -121,6 +121,20 @@ pub struct PushTargetRecord {
     pub record_signature: String,
     /// 最近更新时间戳（Unix 毫秒）。
     pub updated_at_ms: i64,
+}
+
+impl fmt::Debug for PushTargetRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PushTargetRecord")
+            .field("client_device_id", &self.client_device_id)
+            .field("notifier_device_id", &self.notifier_device_id)
+            .field("push_target_id", &"[REDACTED]")
+            .field("hpke_public_key_b64", &"[REDACTED]")
+            .field("auth_generation", &self.auth_generation)
+            .field("record_signature", &"[REDACTED]")
+            .field("updated_at_ms", &self.updated_at_ms)
+            .finish()
+    }
 }
 
 /// 校验 [`PushTargetRecord`] 的必填字段非空白且 `auth_generation > 0`。
