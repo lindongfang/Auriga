@@ -46,7 +46,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案、规格、用例与计划） | 独立 `reviewer`（R1 → 不继承 R1 的 R2 冷启动收敛审） | `[Lens-Platform]`（跨平台 RFC 8089 `file://` URI 盘符/UNC/空格/Unicode 编码、`open_readonly_share_delete` 与 `spawn_blocking` 非阻塞读取）；`[Lens-Contract]`（v1/v2 `submit_prompt` 超时职责拆分、`AcpPromptCapabilities` 默认回退策略、`image`/`resource`/`resource_link` 标准块与 `4 MiB` 单行防爆）；`[Lens-Security]`（同锁 `PendingPermissions` `watch` 计数的竞态防误挂起、未绑定来源噪声/审批隔离、主动载荷 SVG/HTML 防伪装、`tz-*`/路径穿越拒绝与错误/日志零泄漏、7-Crate 依赖隔离） | `verify-suite.mjs` 与 `npm run check:spec` 通过，且 R1（或 R1 -> R2）零未闭环 `blocker`/`major` | passed | `R1 -> R2 (clean-pass)`：R1 关闭 `PRE-F1`–`PRE-F4`（移除 `root_requires_action` 防锁死、拆出 `MappedUpdate { owned, events }` + `biased;` + 二次复核、拆清 `ACP-025` ④a/④b 两层边界与 URI/读取防坑）；独立冷启动 R2 复核达成 0 新增高危，放行编码 |
-| 集成交付门禁（受测 `commit SHA` 实装与验收） | 独立 `reviewer`（不继承 `coder` 对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`：核查受测 `commit SHA` `git diff`、超时看门狗状态机与审批挂起归零重起算竞态、`observe_delegation` 预筛转义等价性、附件透传拒绝不伤及健康连接及测试断言防假阳性与进程回收 | 全部必需验收用例通过且有效高危问题完成两步收敛闭环 | pending | 编码前门禁通过后于 `WP4` 绑定受测 `commit SHA` 执行 |
+| 集成交付门禁（受测 `commit SHA` 实装与验收） | 独立 `reviewer`（不继承 `coder` 对话） | `[Lens-Platform]`、`[Lens-Contract]`、`[Lens-Security]`：核查受测 `commit SHA` `git diff`、超时看门狗状态机与审批挂起归零重起算竞态、`observe_delegation` 预筛转义等价性、附件透传拒绝不伤及健康连接及测试断言防假阳性与进程回收 | 全部必需验收用例通过且有效高危问题完成两步收敛闭环 | passed | `R1 (0 findings / passed)`：独立 `reviewer` 针对 `a433677e9a946c90298b8862004fd933bb6ec126` 只读完成 `[Lens-Platform]`/`[Lens-Contract]`/`[Lens-Security]` 与测试防假阳性核查，无有效 `blocker`/`major`/`minor` 发现；联合独立 `tester` 全套实测闭环通过 |
 
 ## Main E2E
 
@@ -66,29 +66,36 @@ mode: required
 ## Handoff
 
 - **编码前交接约束**：编码实施须在独立的 `coder` 对话上下文中进行（不得沿用起草 `tests.md` 的 `tester` 会话）；启动前须确认 `## Code Review` 编码前门禁行 `Status` 为 `passed`。
-- **集成交付交接格式（`WP4` 完成后由 `coder` 填入）**：固定本地功能分支干净 `commit SHA`（`git status` 无未跟踪临时产物）、变更产物路径与受测范围、以及待执行的验收条目与检查命令；绝不向独立 `tester` / `reviewer` 传递开发对话历史。
+- **集成交付交接记录（`WP4` 已闭环）**：
+  - 锁定受测集成提交：`a433677e9a946c90298b8862004fd933bb6ec126`（分支 `feat/acp-turn-watchdog-and-attachments`，基线 `main` `4c42d29f84e3c2bf4cbe3db39e29b67b719b1367`）。
+  - 变更代码与测试范围：`crates/harness-driver/src/{lib.rs,protocol.rs,connection.rs}`、`crates/harness-driver/tests/acp_driver_integration.rs`、`crates/host/src/{runtime.rs,harness_adapter.rs}`、`crates/host/tests/{codex_acp_interop.rs,mock_acp_harness.rs}`；`crates/contract/`、`clients/`、`Cargo.toml`、`Cargo.lock` 零改动。
+  - 交接结论：独立 `tester` 与独立 `reviewer` 已针对同一干净受测 SHA 完成 `PV1`–`PV4`、`ACP-022`..`ACP-025`、`ACP-015`..`ACP-017` 验收及 R1 审查闭环，待后续归档收尾。
 
 ## Findings
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| PRE-F1 | R1 pre-code reviewer (`[Lens-Contract]`) | major | planning-snapshot | `design.md` §D2.2 将 `root_requires_action` 纳入 `is_approval_suspended()`，在审批归零后若对端不发 `"running"` 直接继续或仅发 `requires_action` 无权限请求时会永久锁死看门狗，且 `ACP-023` ① 缺审批归零后不发 `running` 仍能超时的断言 | planning-r1-fix | closed | R1 核验 `proposal.md`、`design.md` 与 `tests.md` 修复且清理 `tasks.md` 残留后闭环 |
-| PRE-F2 | R1 pre-code reviewer (`[Lens-Contract]`) | major | planning-snapshot | `design.md` §D2.2 将 `map_update` 返回 `[None, None]` 混同于未绑定噪声导致漏重置合法非文本进展，且 `tokio::select!` 分支守卫缺 `biased;` 与分支首行二次复核及通道关闭守卫 | planning-r1-fix | closed | R1 增量复核确认 `design.md` §D2.2 修复闭环且无副作用 |
-| PRE-F3 | R1 pre-code reviewer (`[Lens-Security]`) | major | planning-snapshot | `tests.md` `ACP-025` ④(c) 经 `HeadlessHost` 提交 `../`/`tz-*`/缺失 `blob_id` 会被控制面 `claim_for_session` 提前拦截，导致适配器防线代码存在测试假阳性，且同 `blob_id` 被 `claim` 消耗后未隔离 | planning-r1-fix | closed | R1 增量复核确认 `tests.md` `ACP-025` ④a/④b 分层拆分闭环且无副作用 |
-| PRE-F4 | R1 pre-code reviewer (`[Lens-Platform]` / `[Lens-Contract]`) | minor | planning-snapshot | `WP1` 写范围缺 `crates/harness-driver/src/lib.rs`、`codex_acp_interop::Fixture` 需独立构造支持 `"approval-timeout"`、`PendingPermissions` 异步回调需 `Drop` 守卫、且需明确 `seek(0)` + `take` 与 `Component::Normal` 普通冒号 `%3A` 编码 | planning-r1-fix | closed | R1 增量复核确认 `plan.md`、`tasks.md`、`design.md` 与 `tests.md` 修复关闭 |
+| PRE-F1 | R1 pre-code reviewer (`[Lens-Contract]`) | major | pre-code (planning-snapshot) | `design.md` §D2.2 将 `root_requires_action` 纳入 `is_approval_suspended()`，在审批归零后若对端不发 `"running"` 直接继续或仅发 `requires_action` 无权限请求时会永久锁死看门狗，且 `ACP-023` ① 缺审批归零后不发 `running` 仍能超时的断言 | planning-r1-fix | closed | R1 核验 `proposal.md`、`design.md` 与 `tests.md` 修复且清理 `tasks.md` 残留后闭环 |
+| PRE-F2 | R1 pre-code reviewer (`[Lens-Contract]`) | major | pre-code (planning-snapshot) | `design.md` §D2.2 将 `map_update` 返回 `[None, None]` 混同于未绑定噪声导致漏重置合法非文本进展，且 `tokio::select!` 分支守卫缺 `biased;` 与分支首行二次复核及通道关闭守卫 | planning-r1-fix | closed | R1 增量复核确认 `design.md` §D2.2 修复闭环且无副作用 |
+| PRE-F3 | R1 pre-code reviewer (`[Lens-Security]`) | major | pre-code (planning-snapshot) | `tests.md` `ACP-025` ④(c) 经 `HeadlessHost` 提交 `../`/`tz-*`/缺失 `blob_id` 会被控制面 `claim_for_session` 提前拦截，导致适配器防线代码存在测试假阳性，且同 `blob_id` 被 `claim` 消耗后未隔离 | planning-r1-fix | closed | R1 增量复核确认 `tests.md` `ACP-025` ④a/④b 分层拆分闭环且无副作用 |
+| PRE-F4 | R1 pre-code reviewer (`[Lens-Platform]` / `[Lens-Contract]`) | minor | pre-code (planning-snapshot) | `WP1` 写范围缺 `crates/harness-driver/src/lib.rs`、`codex_acp_interop::Fixture` 需独立构造支持 `"approval-timeout"`、`PendingPermissions` 异步回调需 `Drop` 守卫、且需明确 `seek(0)` + `take` 与 `Component::Normal` 普通冒号 `%3A` 编码 | planning-r1-fix | closed | R1 增量复核确认 `plan.md`、`tasks.md`、`design.md` 与 `tests.md` 修复关闭 |
 
 ## Verification Results
 
-- 受测版本：待实施并锁定受测集成 `commit SHA` 后回填
-- 执行者与环境：待定
-- 验证命令及退出码：待定
+- 受测版本：`a433677e9a946c90298b8862004fd933bb6ec126`（分支 `feat/acp-turn-watchdog-and-attachments`）
+- 执行者与环境：独立 `wp4_tester` 与独立 `wp4_reviewer`（不继承开发对话；Windows 独立 worktree，受跟踪工作区在验收期间保持零修改干净）
+- 验证命令及退出码（原始日志位于本地被忽略目录 `testing/runs/acp-turn-watchdog-and-attachments/`）：
+  - `PV1`：`node testing/suites/verify-suite.mjs --change acp-turn-watchdog-and-attachments`（exit `0`，`4 cases`）与 `npm run check:spec`（exit `0`，`13 passed, 0 failed`，`12 durable suite(s) / 155 cases / 116/116 scenarios mapped`），日志 `testing/runs/acp-turn-watchdog-and-attachments/pv1-spec.log`
+  - `PV2`：`cargo test -p auriga-harness-driver --locked`（exit `0`，`lib` 单测 `3 passed` + `acp_driver_integration` `13 passed`），日志 `testing/runs/acp-turn-watchdog-and-attachments/pv2-driver.log`
+  - `PV3`：`cargo test -p auriga-host --locked`（exit `0`，全套件含 `codex_acp_interop` `19 passed`、`lib` `14 passed` 及 M1–M4 零失败）与 `cargo test -p auriga-host --test workspace_dependency_rules --locked`（exit `0`，`8 passed`），日志 `testing/runs/acp-turn-watchdog-and-attachments/pv3-host.log`
+  - `PV4`：`npm run check:rust`（exit `0`，含 `build:web` `115 modules`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`、`cargo test --workspace --all-targets --all-features --locked` 与 `cargo test --workspace --doc --locked` 全绿），日志 `testing/runs/acp-turn-watchdog-and-attachments/pv4-check-rust.log`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-022 | - | - | not-run | 待编码实施后执行 |
-| ACP-023 | - | - | not-run | 待编码实施后执行 |
-| ACP-024 | - | - | not-run | 待编码实施后执行 |
-| ACP-025 | - | - | not-run | 待编码实施后执行 |
+| ACP-022 | 独立 `wp4_tester` | `a433677e9a946c90298b8862004fd933bb6ec126` | passed | `acp_driver_integration::ACP-022_023_025_wp1_timeout_split_permissions_and_prompt_caps`、`auriga_host::harness_adapter::tests::adapter_turn_idle_timeout_clamps_zero_and_sets_defaults` 与 `codex_acp_interop::acp_022_split_rpc_timeout_and_v1_v2_watchdog_reset` 全通过；实证 v1/v2 超时拆分、看门狗进展重置、`drain_foreground` 重置与旧 PID 回收 |
+| ACP-023 | 独立 `wp4_tester` | `a433677e9a946c90298b8862004fd933bb6ec126` | passed | `pending_permission_registry_syncs_watch_and_recovers_on_panic_drop`、`acp_driver_integration` WP1 用例与 `codex_acp_interop::acp_023_approval_suspension_reset_anti_deadlock_and_unbound_isolation` 全通过；实证主子在途审批免计时挂起、多审批部分取消、归零防锁死、空 `requires_action` 与未绑定来源隔离 |
+| ACP-024 | 独立 `wp4_tester` | `a433677e9a946c90298b8862004fd933bb6ec126` | passed | `auriga_host::harness_adapter::tests::acp_024_observe_delegation_prefilter_unicode_mixed_and_malformed_parity` 与 `codex_acp_interop::acp_024_unicode_escaped_and_mixed_delegation_end_to_end` 全通过，兼顾 `ACP-015` 取消回归 |
+| ACP-025 | 独立 `wp4_tester` | `a433677e9a946c90298b8862004fd933bb6ec126` | passed | `prompt_capabilities_parse_baseline_v2_v1_fallback_and_malformed`、`acp_driver_integration` WP1 用例、`acp_025_cross_platform_file_uri_encoding_and_relative_fallback`、`acp_025_attachment_builder_enforces_tz_prefix_traversal_missing_and_bounds`、`acp_025_4a_direct_adapter_rejections_preserve_healthy_connection`、`acp_025_4b_staged_attachments_tiering_active_payloads_and_budget_e2e` 与 `workspace_dependency_rules`（`8 passed`）全通过；同时 `ACP-015`..`ACP-017` 在 `codex_acp_interop`（`19 passed`）全通过 |
 
-- 未执行项与已知限制：当前处于规划与编码前门禁阶段，尚未进入编码实施。
-- 问题关闭依据：none
+- 未执行项与已知限制：`Main E2E` 通过 `HeadlessHost` 与确定性跨进程 ACP stdio 模拟桩完成闭环；既有 `#[ignore]` 的外部真实 Agent 探针与性能基线（如 `acp_009_real_codex_acp_probe`、`acp_009_real_pi_acp_probe`、`daem_006_*`、`daem_007_real_*`、`m2_3_baseline_*`、`sess_013_cold_snapshot_*`、`desk_003_*`、`desk_009_*`、`windows_physical_tpm_non_exportable_probe` 等）按默认配置保持忽略；Windows 已实际运行盘符与 UNC 用例，macOS / Linux 真机执行依赖对应平台 CI 验证（Unix 路径分段与普通冒号 `%3A` 编码已在当前单测中验证）。
+- 问题关闭依据：R1 编码前关闭 `PRE-F1`–`PRE-F4` 并经 R2 冷启动清零；集成交付门禁经独立 `wp4_reviewer` R1 审阅达成 `0 findings / passed`（见 `## Code Review`）。

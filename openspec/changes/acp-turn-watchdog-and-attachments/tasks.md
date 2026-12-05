@@ -15,7 +15,7 @@
 
 ## 4. WP4 集成验收与独立交付检视
 
-- [ ] 4.1 WP4 在开发任务（`1.x`–`3.x`）全部勾选并提交干净本地功能分支集成 `commit SHA` 后，交接不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成 `ACP-022`..`ACP-025`、`ACP-015`..`ACP-017` 与 `PV1`–`PV4` 验收及 `R1`/`R2` 交付收敛检视；完成判据：全部必需测试与工程门禁通过、有效高危问题闭环、精简摘要写入 `plan.md` `## Verification Results` 且 `## Code Review` 集成交付门禁标为 `passed`。
+- [x] 4.1 WP4 在开发任务（`1.x`–`3.x`）全部勾选并提交干净本地功能分支集成 `commit SHA` 后，交接不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成 `ACP-022`..`ACP-025`、`ACP-015`..`ACP-017` 与 `PV1`–`PV4` 验收及 `R1`/`R2` 交付收敛检视；完成判据：全部必需测试与工程门禁通过、有效高危问题闭环、精简摘要写入 `plan.md` `## Verification Results` 且 `## Code Review` 集成交付门禁标为 `passed`。
 
 ## Workflow follow-up
 
