@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP3 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成 `ACP-031`..`ACP-035` 验收（含本机 L6 探针实测或准确 `not-run`）与目标 `[Lens-*]` 收敛检视；完成判据：全部阻断问题闭环、`Code Review` 标为 `passed` 且摘要写入 `plan.md`
+- [x] 2.1 WP3 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成 `ACP-031`..`ACP-035` 验收（含本机 L6 探针实测或准确 `not-run`）与目标 `[Lens-*]` 收敛检视；完成判据：全部阻断问题闭环、`Code Review` 标为 `passed` 且摘要写入 `plan.md`
 
 ## Workflow follow-up
 
