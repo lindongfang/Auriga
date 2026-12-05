@@ -1,0 +1,442 @@
+//! 展示快照写入防爆截断、内联安全光栅图像去重、Zstd 紧凑预览与流式限长解压。
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::io::Read;
+use std::path::Path;
+
+use auriga_contract::TimelineItemKind;
+use auriga_platform::open_readonly_share_delete;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::blob::blob_file_path;
+
+/// 过程时间线条目默认单条目落盘硬上限（`1 MiB`）。
+pub const DEFAULT_MAX_ITEM_PERSIST_BYTES: usize = 1_048_576;
+
+/// 单条目落盘硬上限允许配置的最小下限（`4 KiB`），禁止通过设 `0` 绕过防爆限制。
+pub const MIN_ITEM_PERSIST_BYTES: usize = 4_096;
+
+/// 下行文本触发 Zstd 透明外置的默认行内阈值（`16 KiB`）。
+pub const DEFAULT_INLINE_OFFLOAD_THRESHOLD_BYTES: usize = 16_384;
+
+/// 下行文本行内外置阈值允许配置的最小下限（`512 B`）。
+pub const MIN_INLINE_OFFLOAD_THRESHOLD_BYTES: usize = 512;
+
+/// 默认 Zstd 压缩等级。
+pub const DEFAULT_ZSTD_COMPRESSION_LEVEL: i32 = 3;
+
+/// 只读分页与过程条目还原的默认最大解压字节限制（`8 MiB`）。
+pub const DEFAULT_MAX_DECOMPRESS_BYTES: usize = 8 * 1024 * 1024;
+
+/// 单条目允许解压的绝对安全内存天花板（`64 MiB`），防止 L0 正文配置下限或磁盘篡改引发 OOM。
+pub const HARD_MAX_DECOMPRESS_BYTES: usize = 64 * 1024 * 1024;
+
+/// 内联 Base64 光栅图像触发剥离落盘的默认最小原始二进制阈值（`4 KiB`）。
+pub const DEFAULT_INLINE_MEDIA_MIN_BYTES: usize = 4_096;
+
+/// 正文外置至 `tz-*` 后保留在 SQLite 行内的紧凑预览最大字节数。
+pub const COMPACT_PREVIEW_MAX_BYTES: usize = 1_024;
+
+/// WP3 首尾滑动截断插入的显式标记。
+pub const TRUNCATION_MARKER: &str = "\n...[truncated by auriga-transcript]...\n";
+
+/// WP2 行内紧凑预览首尾折叠插入的显式标记。
+pub const OFFLOAD_PREVIEW_MARKER: &str = "\n...[offloaded]...\n";
+
+/// 已从时间线正文中剥离并原子落盘的内联安全光栅图像元数据引用。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedBlobRef {
+    /// 内容寻址 `Blob` 标识（`cm-<32 hex>`）。
+    pub blob_id: String,
+    /// 经过魔数二次校验的规范化安全光栅图 MIME 类型。
+    pub media_type: String,
+    /// 解码后的原始二进制字节数。
+    pub raw_bytes: u64,
+    /// 原始二进制内容的完整 SHA-256 十六进制摘要。
+    pub sha256_hex: String,
+}
+
+/// 从正文中成功提取并待持久化的内联光栅图像二进制载荷。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ExtractedInlineMedia {
+    pub(crate) meta: ExtractedBlobRef,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// `tz-*` 流式限长解压失败分类（用于触发保守降级预览而不泄露正文）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DecompressError {
+    InvalidBlobId,
+    NotFound,
+    IoError,
+    LimitExceeded,
+    CorruptStream,
+    InvalidUtf8,
+}
+
+/// 判断给定条目类型是否属于允许有损 Head+Tail 防爆截断的过程条目。
+///
+/// 主/子对话核心条目（`UserPrompt`、`AssistantMessage`、`SubagentDelegation`、`ApprovalCard`）
+/// 严禁任何有损内容截断。
+#[must_use]
+pub const fn is_truncatable_kind(kind: TimelineItemKind) -> bool {
+    matches!(
+        kind,
+        TimelineItemKind::ToolCall | TimelineItemKind::ReasoningBlock | TimelineItemKind::Unknown
+    )
+}
+
+/// 计算原始字节内容的完整小写十六进制 SHA-256 摘要。
+#[must_use]
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+/// 对超长正文执行 UTF-8 字符边界安全的 Head+Tail（`40%` 头 + `60%` 尾）单次截断。
+///
+/// 返回 `(截断后正文, 本次丢弃的原始字节数)`；输出总字节数严格不超过 `limit`。
+#[must_use]
+pub fn truncate_head_tail(text: &str, limit: usize) -> (String, u64) {
+    if text.len() <= limit {
+        return (text.to_owned(), 0);
+    }
+    let marker_len = TRUNCATION_MARKER.len();
+    if limit <= marker_len {
+        let end = text.floor_char_boundary(limit);
+        let dropped = u64::try_from(text.len().saturating_sub(end)).unwrap_or(u64::MAX);
+        return (text[..end].to_owned(), dropped);
+    }
+
+    let budget = limit - marker_len;
+    let head_budget = (budget * 40) / 100;
+    let tail_budget = budget - head_budget;
+
+    let head_end = text.floor_char_boundary(head_budget.min(text.len()));
+    let raw_tail_start = text.len().saturating_sub(tail_budget).max(head_end);
+    let tail_start = text.ceil_char_boundary(raw_tail_start);
+
+    let head = &text[..head_end];
+    let tail = &text[tail_start..];
+    let dropped = u64::try_from(
+        text.len()
+            .saturating_sub(head.len())
+            .saturating_sub(tail.len()),
+    )
+    .unwrap_or(u64::MAX);
+    (format!("{head}{TRUNCATION_MARKER}{tail}"), dropped)
+}
+
+/// 在保留既有锁定头部前缀的前提下，对滑动窗口尾部执行 UTF-8 安全裁切。
+///
+/// 若因配置调小导致 `old_head + marker` 本身已达到或超出 `limit`，返回 `None` 以便退化为整段重截断。
+#[must_use]
+pub(crate) fn truncate_tail_keeping_head(
+    old_head: &str,
+    tail_combined: &str,
+    limit: usize,
+) -> Option<(String, u64)> {
+    let prefix_len = old_head.len().checked_add(TRUNCATION_MARKER.len())?;
+    if prefix_len >= limit {
+        return None;
+    }
+    let available_tail_budget = limit - prefix_len;
+    if tail_combined.len() <= available_tail_budget {
+        return Some((format!("{old_head}{TRUNCATION_MARKER}{tail_combined}"), 0));
+    }
+
+    let raw_start = tail_combined.len() - available_tail_budget;
+    let tail_start = tail_combined.ceil_char_boundary(raw_start);
+    let kept_tail = &tail_combined[tail_start..];
+    let dropped = u64::try_from(tail_start).unwrap_or(u64::MAX);
+    Some((format!("{old_head}{TRUNCATION_MARKER}{kept_tail}"), dropped))
+}
+
+/// 为外置至 `tz-*` 的正文构造总字节严格不超过 `max_bytes`（默认 `1024 B`）的 UTF-8 安全首尾紧凑预览。
+#[must_use]
+pub fn build_compact_preview(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let marker_len = OFFLOAD_PREVIEW_MARKER.len();
+    if max_bytes <= marker_len {
+        let end = text.floor_char_boundary(max_bytes);
+        return text[..end].to_owned();
+    }
+
+    let budget = max_bytes - marker_len;
+    let head_budget = (budget / 2).min(450);
+    let tail_budget = (budget - head_budget).min(450);
+
+    let head_end = text.floor_char_boundary(head_budget.min(text.len()));
+    let raw_tail_start = text.len().saturating_sub(tail_budget).max(head_end);
+    let tail_start = text.ceil_char_boundary(raw_tail_start);
+
+    format!(
+        "{}{OFFLOAD_PREVIEW_MARKER}{}",
+        &text[..head_end],
+        &text[tail_start..]
+    )
+}
+
+/// 按条目类别与核验后的原始长度计算只读还原与跨批追加的有效流式解压上限。
+///
+/// - 可截断过程条目或未核验原始长度的条目严格限定为 `config_max_decompress`；
+/// - L0 核心条目仅在 `payload_raw_bytes > 0` 且与 `blobs.raw_byte_len` 一致时，允许放宽至
+///   `max(config_max_decompress, verified_raw_bytes).min(HARD_MAX_DECOMPRESS_BYTES)`。
+#[must_use]
+pub fn compute_effective_decompress_limit(
+    kind: TimelineItemKind,
+    payload_raw_bytes: u64,
+    blob_raw_byte_len: Option<u64>,
+    config_max_decompress: usize,
+) -> usize {
+    if !is_truncatable_kind(kind)
+        && payload_raw_bytes > 0
+        && blob_raw_byte_len == Some(payload_raw_bytes)
+    {
+        let verified = usize::try_from(payload_raw_bytes).unwrap_or(HARD_MAX_DECOMPRESS_BYTES);
+        return config_max_decompress
+            .max(verified)
+            .min(HARD_MAX_DECOMPRESS_BYTES);
+    }
+    config_max_decompress
+}
+
+/// 扫描并提取下行正文中的安全光栅图像 Base64 Data URI（`image/png`、`image/jpeg`、`image/gif`、`image/webp`）。
+///
+/// 严格执行标准 Base64 解码、最小字节阈值检查与原始二进制魔数二次核验；
+/// 任何 SVG/HTML/XML 主动载荷、魔数不符、非法编码或过小载荷均原样保留不提取。
+#[must_use]
+pub(crate) fn extract_inline_raster_media(
+    text: &str,
+    min_bytes: usize,
+) -> (String, Vec<ExtractedInlineMedia>) {
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let mut extracted = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut copied_up_to = 0_usize;
+    let mut scan_pos = 0_usize;
+
+    while let Some(rel_start) = find_ascii_case_insensitive(&bytes[scan_pos..], b"data:image/") {
+        let start = scan_pos + rel_start;
+        // 仅从合法 UTF-8 边界且紧随前缀后匹配受支持光栅图子类型。
+        if !text.is_char_boundary(start) {
+            scan_pos = start + 1;
+            continue;
+        }
+        let Some((canonical_mime, payload_start)) = parse_raster_data_uri_header(bytes, start)
+        else {
+            scan_pos = start + b"data:image/".len();
+            continue;
+        };
+
+        let payload_end = scan_base64_payload_end(bytes, payload_start);
+        let b64_slice = &bytes[payload_start..payload_end];
+        if b64_slice.is_empty() {
+            scan_pos = payload_start;
+            continue;
+        }
+
+        let Ok(decoded) = STANDARD.decode(b64_slice) else {
+            scan_pos = payload_end;
+            continue;
+        };
+        if decoded.len() < min_bytes || sniff_raster_magic(&decoded) != Some(canonical_mime) {
+            scan_pos = payload_end;
+            continue;
+        }
+
+        let digest_hex = sha256_hex(&decoded);
+        let blob_id = format!("cm-{}", &digest_hex[..32]);
+        let raw_bytes = u64::try_from(decoded.len()).unwrap_or(u64::MAX);
+
+        out.push_str(&text[copied_up_to..start]);
+        let _ = write!(out, "[auriga-blob:{blob_id} {canonical_mime} {raw_bytes}B]");
+
+        if seen_ids.insert(blob_id.clone()) {
+            extracted.push(ExtractedInlineMedia {
+                meta: ExtractedBlobRef {
+                    blob_id,
+                    media_type: canonical_mime.to_owned(),
+                    raw_bytes,
+                    sha256_hex: digest_hex,
+                },
+                bytes: decoded,
+            });
+        }
+        copied_up_to = payload_end;
+        scan_pos = payload_end;
+    }
+
+    if extracted.is_empty() {
+        return (text.to_owned(), Vec::new());
+    }
+    out.push_str(&text[copied_up_to..]);
+    (out, extracted)
+}
+
+fn find_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn parse_raster_data_uri_header(bytes: &[u8], start: usize) -> Option<(&'static str, usize)> {
+    let prefix_len = b"data:image/".len();
+    let after_prefix = start.checked_add(prefix_len)?;
+    let rest = bytes.get(after_prefix..)?;
+
+    let candidates: &[(&[u8], &str)] = &[
+        (b"png;base64,", "image/png"),
+        (b"jpeg;base64,", "image/jpeg"),
+        (b"jpg;base64,", "image/jpeg"),
+        (b"gif;base64,", "image/gif"),
+        (b"webp;base64,", "image/webp"),
+    ];
+    for (pat, mime) in candidates {
+        if rest.len() >= pat.len() && rest[..pat.len()].eq_ignore_ascii_case(pat) {
+            return Some((*mime, after_prefix + pat.len()));
+        }
+    }
+    None
+}
+
+fn scan_base64_payload_end(bytes: &[u8], start: usize) -> usize {
+    let mut idx = start;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=') {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    idx
+}
+
+fn sniff_raster_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+/// 在有效字节上限内流式解压 `tz-*` 外置正文文件，防解压炸弹 OOM。
+pub(crate) fn decompress_tz_blob_bounded(
+    blobs_dir: &Path,
+    blob_id: &str,
+    effective_limit: usize,
+) -> Result<String, DecompressError> {
+    let path = blob_file_path(blobs_dir, blob_id).map_err(|_| DecompressError::InvalidBlobId)?;
+    let file = match open_readonly_share_delete(&path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DecompressError::NotFound);
+        }
+        Err(_) => return Err(DecompressError::IoError),
+    };
+
+    let decoder = zstd::stream::Decoder::new(file).map_err(|_| DecompressError::CorruptStream)?;
+    let take_cap = u64::try_from(effective_limit)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut limited = decoder.take(take_cap);
+    let mut raw = Vec::new();
+    limited
+        .read_to_end(&mut raw)
+        .map_err(|_| DecompressError::CorruptStream)?;
+
+    if raw.len() > effective_limit {
+        return Err(DecompressError::LimitExceeded);
+    }
+    String::from_utf8(raw).map_err(|_| DecompressError::InvalidUtf8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_head_tail_preserves_utf8_boundaries_and_byte_budget() {
+        let chunk = "中🦀文";
+        let text = chunk.repeat(600);
+        let limit = 4096;
+        let (out, dropped) = truncate_head_tail(&text, limit);
+        assert!(out.len() <= limit);
+        assert!(out.contains(TRUNCATION_MARKER));
+        assert_eq!(
+            u64::try_from(text.len() - (out.len() - TRUNCATION_MARKER.len())).unwrap_or(0),
+            dropped
+        );
+    }
+
+    #[test]
+    fn extract_inline_raster_media_accepts_valid_and_rejects_svg_or_fake_magic() {
+        let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[1_u8; 64]].concat();
+        let png_b64 = STANDARD.encode(&png);
+        let svg_b64 = STANDARD.encode(b"<svg><script>alert(1)</script></svg>");
+        let fake_png_b64 = STANDARD.encode(b"<svg>fake-png-payload-not-png</svg>");
+
+        let input = format!(
+            "ok: DATA:IMAGE/PNG;BASE64,{png_b64} svg: data:image/svg+xml;base64,{svg_b64} fake: data:image/png;base64,{fake_png_b64}"
+        );
+        let (rewritten, media) = extract_inline_raster_media(&input, 64);
+        assert_eq!(media.len(), 1);
+        assert!(media[0].meta.blob_id.starts_with("cm-"));
+        assert_eq!(media[0].meta.media_type, "image/png");
+        assert!(rewritten.contains(&format!("[auriga-blob:{}", media[0].meta.blob_id)));
+        assert!(rewritten.contains(&format!("data:image/svg+xml;base64,{svg_b64}")));
+        assert!(rewritten.contains(&format!("data:image/png;base64,{fake_png_b64}")));
+    }
+
+    #[test]
+    fn compute_effective_decompress_limit_respects_l0_and_hard_cap() {
+        assert_eq!(
+            compute_effective_decompress_limit(
+                TimelineItemKind::ToolCall,
+                32768,
+                Some(32768),
+                4096
+            ),
+            4096
+        );
+        assert_eq!(
+            compute_effective_decompress_limit(
+                TimelineItemKind::AssistantMessage,
+                32768,
+                Some(32768),
+                4096
+            ),
+            32768
+        );
+        assert_eq!(
+            compute_effective_decompress_limit(
+                TimelineItemKind::AssistantMessage,
+                32768,
+                Some(99999),
+                4096
+            ),
+            4096
+        );
+    }
+}

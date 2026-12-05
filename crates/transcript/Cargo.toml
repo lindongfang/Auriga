@@ -9,10 +9,13 @@ license.workspace = true
 [dependencies]
 auriga-contract.workspace = true
 auriga-platform.workspace = true
+base64.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tracing.workspace = true
+zstd.workspace = true
 
 [lints]
 workspace = true

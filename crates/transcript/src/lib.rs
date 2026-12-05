@@ -10,18 +10,27 @@
 //! 恢复依据由 `auriga-host` 适配注入 `auriga_control_plane::ports::snapshot::SnapshotRecoverySource`。
 
 pub mod blob;
+pub mod compaction;
 pub mod error;
 pub mod schema;
 pub mod store;
 
 pub use auriga_contract::TimelineEventStamp;
-pub use blob::{blob_file_path, validate_blob_id};
+pub use blob::{blob_file_path, is_reserved_internal_blob_id, validate_blob_id};
+pub use compaction::{
+    COMPACT_PREVIEW_MAX_BYTES, DEFAULT_INLINE_MEDIA_MIN_BYTES,
+    DEFAULT_INLINE_OFFLOAD_THRESHOLD_BYTES, DEFAULT_MAX_DECOMPRESS_BYTES,
+    DEFAULT_MAX_ITEM_PERSIST_BYTES, DEFAULT_ZSTD_COMPRESSION_LEVEL, ExtractedBlobRef,
+    HARD_MAX_DECOMPRESS_BYTES, MIN_INLINE_OFFLOAD_THRESHOLD_BYTES, MIN_ITEM_PERSIST_BYTES,
+    OFFLOAD_PREVIEW_MARKER, TRUNCATION_MARKER, build_compact_preview,
+    compute_effective_decompress_limit, is_truncatable_kind, truncate_head_tail,
+};
 pub use error::TranscriptError;
 pub use schema::CURRENT_TRANSCRIPT_SCHEMA_VERSION;
 pub use store::{
-    DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, StoredBlobMeta, StoredSubagentRecord, StoredTimelineItem,
-    TranscriptDeltaEntry, TranscriptRecoverySnapshot, TranscriptStore, TranscriptStoreConfig,
-    TranscriptWatermark, TurnPage, WriteAcceptance,
+    DEFAULT_MAX_EPHEMERAL_BLOB_BYTES, IdleMaintenanceReport, StoredBlobMeta, StoredSubagentRecord,
+    StoredTimelineItem, TranscriptDeltaEntry, TranscriptRecoverySnapshot, TranscriptStore,
+    TranscriptStoreConfig, TranscriptWatermark, TurnPage, WriteAcceptance,
 };
 
 /// 默认单页轮次数量。
