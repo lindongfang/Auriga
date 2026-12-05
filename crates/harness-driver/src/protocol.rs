@@ -414,6 +414,95 @@ pub struct AcpNegotiatedInfo {
     pub supports_resume_session: bool,
 }
 
+/// 对端在 `initialize` 中协商声明的 `promptCapabilities` 只读能力摘要。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AcpPromptCapabilities {
+    /// 是否支持在提示词中内联光栅图 `image` 块。
+    pub image: bool,
+    /// 是否支持内嵌文本上下文 `resource` 块。
+    pub embedded_context: bool,
+    /// 是否支持标准资源链接 `resource_link` 块（省略 `promptCapabilities` 时按基线默认为 `true`）。
+    pub resource_link: bool,
+}
+
+impl Default for AcpPromptCapabilities {
+    fn default() -> Self {
+        Self {
+            image: false,
+            embedded_context: false,
+            resource_link: true,
+        }
+    }
+}
+
+impl AcpPromptCapabilities {
+    /// 从 `initialize` 响应解析对端声明的提示词内容块能力。
+    ///
+    /// 优先读取 `result.agent_capabilities`，缺失时回退至 `result.extra["agentCapabilities"]`；
+    /// 缺失或非布尔字段维持 [`Default`] 基线（`image = false`、`embedded_context = false`、`resource_link = true`）。
+    #[must_use]
+    pub fn from_initialize(result: &InitializeResult) -> Self {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AgentCapsProbe<'a> {
+            #[serde(borrow)]
+            prompt_capabilities: Option<&'a RawValue>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PromptCapsProbe<'a> {
+            #[serde(borrow)]
+            image: Option<&'a RawValue>,
+            #[serde(borrow)]
+            embedded_context: Option<&'a RawValue>,
+            #[serde(borrow)]
+            resource_link: Option<&'a RawValue>,
+        }
+
+        let mut caps = Self::default();
+        let raw_agent_caps = result
+            .agent_capabilities
+            .as_deref()
+            .or_else(|| result.extra.get("agentCapabilities").map(Box::as_ref));
+        let Some(raw_agent_caps) = raw_agent_caps else {
+            return caps;
+        };
+        let Ok(agent_caps) = serde_json::from_str::<AgentCapsProbe<'_>>(raw_agent_caps.get())
+        else {
+            return caps;
+        };
+        let Some(raw_prompt_caps) = agent_caps.prompt_capabilities else {
+            return caps;
+        };
+        if !raw_prompt_caps.get().starts_with('{') {
+            return caps;
+        }
+        let Ok(prompt_caps) = serde_json::from_str::<PromptCapsProbe<'_>>(raw_prompt_caps.get())
+        else {
+            return caps;
+        };
+        if let Some(val) = parse_strict_bool_raw(prompt_caps.image) {
+            caps.image = val;
+        }
+        if let Some(val) = parse_strict_bool_raw(prompt_caps.embedded_context) {
+            caps.embedded_context = val;
+        }
+        if let Some(val) = parse_strict_bool_raw(prompt_caps.resource_link) {
+            caps.resource_link = val;
+        }
+        caps
+    }
+}
+
+fn parse_strict_bool_raw(raw: Option<&RawValue>) -> Option<bool> {
+    match raw?.get() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
 impl_extensible_json_struct! {
     /// ACP `session/new` 请求参数。
     #[derive(Debug)]
@@ -943,5 +1032,71 @@ pub(crate) fn parse_incoming_rpc_line(line: &[u8]) -> Result<IncomingRpcMessage,
             }
         }
         _ => Err(invalid()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_capabilities_parse_baseline_v2_v1_fallback_and_malformed() {
+        // 缺失 capabilities 时默认基线：仅开启 resource_link。
+        let missing: InitializeResult =
+            serde_json::from_str(r#"{"protocolVersion":2}"#).expect("parse minimal");
+        assert_eq!(
+            AcpPromptCapabilities::from_initialize(&missing),
+            AcpPromptCapabilities {
+                image: false,
+                embedded_context: false,
+                resource_link: true,
+            }
+        );
+
+        // v2 capabilities.promptCapabilities 完整解析。
+        let v2: InitializeResult = serde_json::from_str(
+            r#"{
+                "protocolVersion": 2,
+                "capabilities": {
+                    "promptCapabilities": {
+                        "image": true,
+                        "embeddedContext": true,
+                        "resourceLink": false
+                    }
+                }
+            }"#,
+        )
+        .expect("parse v2");
+        assert_eq!(
+            AcpPromptCapabilities::from_initialize(&v2),
+            AcpPromptCapabilities {
+                image: true,
+                embedded_context: true,
+                resource_link: false,
+            }
+        );
+
+        // v1 及回退 agentCapabilities.promptCapabilities，同时容忍非法类型字段。
+        let fallback_and_mixed: InitializeResult = serde_json::from_str(
+            r#"{
+                "protocolVersion": 2,
+                "agentCapabilities": {
+                    "promptCapabilities": {
+                        "image": "yes",
+                        "embeddedContext": true,
+                        "resourceLink": 0
+                    }
+                }
+            }"#,
+        )
+        .expect("parse fallback");
+        assert_eq!(
+            AcpPromptCapabilities::from_initialize(&fallback_and_mixed),
+            AcpPromptCapabilities {
+                image: false,
+                embedded_context: true,
+                resource_link: true,
+            }
+        );
     }
 }

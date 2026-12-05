@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 
 use auriga_harness_driver::{
     AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
-    AcpPromptResponse, AcpProtocolGeneration, JsonRpcId, MAX_ACP_LINE_BYTES, PermissionCallback,
-    PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams, SessionListParams,
-    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, connect_acp,
+    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, JsonRpcId, MAX_ACP_LINE_BYTES,
+    PermissionCallback, PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams,
+    SessionListParams, SessionLoadParams, SessionNewParams, SessionPromptParams,
+    SessionResumeParams, connect_acp,
 };
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use serde_json::Value;
@@ -77,6 +78,10 @@ fn main() {
         (
             "ACP-021_session_list_delete_raw_extensions_and_32601",
             test_acp_021_session_list_delete_and_unsupported,
+        ),
+        (
+            "ACP-022_023_025_wp1_timeout_split_permissions_and_prompt_caps",
+            test_wp1_timeout_split_permissions_and_prompt_caps,
         ),
     ];
 
@@ -405,58 +410,81 @@ fn mock_handle_initialize(
         }
 
         let info = r#"{"name":"strict-mock","version":"1","x_large":900719925474099312345}"#;
-        let result = match mode {
-            "v2_agent_info" => serde_json::json!({
-                "protocolVersion": 2,
-                "agentInfo": {
-                    "name": "codex-acp",
-                    "title": "Codex ACP",
-                    "version": "1.2.3",
-                    "xVendorTier": "plus"
-                },
-                "agentCapabilities": {
-                    "loadSession": true,
-                    "sessionCapabilities": { "resume": {} }
-                }
-            })
-            .to_string(),
-            "v2_agent_info_no_ver" => serde_json::json!({
-                "protocolVersion": 2,
-                "agentInfo": {
-                    "name": "pi-acp-adapter",
-                    "title": "Pi ACP"
-                },
-                "agentCapabilities": { "loadSession": false }
-            })
-            .to_string(),
-            "pi_acp_compat" => serde_json::json!({
-                "protocolVersion": 1,
-                "agentInfo": {
-                    "name": "pi-acp",
-                    "title": "Pi External ACP",
-                    "version": "0.99.0-custom"
-                },
-                "agentCapabilities": { "loadSession": true }
-            })
-            .to_string(),
-            _ if reply_ver == 1 => {
-                let capabilities = match mode {
-                    "v1_load_only" => r#"{"loadSession":true}"#,
-                    "v1_no_capability" => "{}",
-                    _ => r#"{"loadSession":true,"sessionCapabilities":{"resume":{}}}"#,
-                };
-                format!(
-                    r#"{{"protocolVersion":1,"agentInfo":{info},"agentCapabilities":{capabilities},"x_trace":900719925474099312345}}"#
-                )
-            }
-            _ if reply_ver == 2 => format!(
-                r#"{{"protocolVersion":2,"info":{info},"capabilities":{{"session":{{}},"x_large":900719925474099312345}},"x_trace":900719925474099312345}}"#
-            ),
-            _ => format!(r#"{{"protocolVersion":{reply_ver}}}"#),
-        };
+        let result = mock_initialize_result_json(mode, info, reply_ver);
         writeln!(stdout, r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#)
             .expect("write initialize response");
         stdout.flush().expect("flush initialize response");
+    }
+}
+
+fn mock_initialize_result_json(mode: &str, info: &str, reply_ver: u64) -> String {
+    match mode {
+        "v2_agent_info" => serde_json::json!({
+            "protocolVersion": 2,
+            "agentInfo": {
+                "name": "codex-acp",
+                "title": "Codex ACP",
+                "version": "1.2.3",
+                "xVendorTier": "plus"
+            },
+            "agentCapabilities": {
+                "loadSession": true,
+                "sessionCapabilities": { "resume": {} }
+            }
+        })
+        .to_string(),
+        "v2_agent_info_no_ver" => serde_json::json!({
+            "protocolVersion": 2,
+            "agentInfo": {
+                "name": "pi-acp-adapter",
+                "title": "Pi ACP"
+            },
+            "agentCapabilities": { "loadSession": false }
+        })
+        .to_string(),
+        "pi_acp_compat" => serde_json::json!({
+            "protocolVersion": 1,
+            "agentInfo": {
+                "name": "pi-acp",
+                "title": "Pi External ACP",
+                "version": "0.99.0-custom"
+            },
+            "agentCapabilities": { "loadSession": true }
+        })
+        .to_string(),
+        "v1_long_turn" => {
+            let capabilities = r#"{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":false,"resourceLink":true}}"#;
+            format!(
+                r#"{{"protocolVersion":1,"agentInfo":{info},"agentCapabilities":{capabilities}}}"#
+            )
+        }
+        _ if reply_ver == 1 => {
+            let capabilities = match mode {
+                "v1_load_only" => r#"{"loadSession":true}"#,
+                "v1_no_capability" => "{}",
+                _ => r#"{"loadSession":true,"sessionCapabilities":{"resume":{}}}"#,
+            };
+            format!(
+                r#"{{"protocolVersion":1,"agentInfo":{info},"agentCapabilities":{capabilities},"x_trace":900719925474099312345}}"#
+            )
+        }
+        "v2_prompt_caps" => serde_json::json!({
+            "protocolVersion": 2,
+            "info": { "name": "strict-mock", "version": "1" },
+            "capabilities": {
+                "session": {},
+                "promptCapabilities": {
+                    "image": true,
+                    "embeddedContext": true,
+                    "resourceLink": false
+                }
+            }
+        })
+        .to_string(),
+        _ if reply_ver == 2 => format!(
+            r#"{{"protocolVersion":2,"info":{info},"capabilities":{{"session":{{}},"x_large":900719925474099312345}},"x_trace":900719925474099312345}}"#
+        ),
+        _ => format!(r#"{{"protocolVersion":{reply_ver}}}"#),
     }
 }
 
@@ -608,7 +636,18 @@ fn mock_handle_prompt(
         std::thread::sleep(Duration::from_secs(10));
         return;
     }
-
+    if mode == "v1_long_turn" {
+        let sid = msg["params"]["sessionId"]
+            .as_str()
+            .unwrap_or(active_session);
+        return mock_handle_prompt_v1_long_turn(sid, prompt_text, id, stdout);
+    }
+    if mode == "permission_watch_count" {
+        let sid = msg["params"]["sessionId"]
+            .as_str()
+            .unwrap_or(active_session);
+        return mock_handle_prompt_watch_count(sid, id, reader, stdout);
+    }
     let sid = msg["params"]["sessionId"]
         .as_str()
         .unwrap_or(active_session);
@@ -620,6 +659,16 @@ fn mock_handle_prompt(
         mock_handle_prompt_pi_compat(sid, id, reader, stdout);
         return;
     }
+    mock_handle_prompt_default(mode, sid, id, reader, stdout);
+}
+
+fn mock_handle_prompt_default(
+    mode: &str,
+    sid: &str,
+    id: Option<&Value>,
+    reader: &mut impl BufRead,
+    stdout: &mut impl Write,
+) {
     let update_message_id = if mock_uses_v1(mode) {
         ""
     } else {
@@ -2125,4 +2174,319 @@ fn test_fatal_transport() {
             conn.shutdown().await.expect("shutdown");
         }
     });
+}
+
+fn test_wp1_timeout_split_permissions_and_prompt_caps() {
+    build_rt().block_on(async {
+        verify_wp1_v1_timeout_split().await;
+        verify_wp1_v2_prompt_caps().await;
+        verify_wp1_permission_watch_count().await;
+    });
+}
+
+fn mock_handle_prompt_v1_long_turn(
+    sid: &str,
+    prompt_text: &str,
+    id: Option<&Value>,
+    stdout: &mut impl Write,
+) {
+    if prompt_text == "HANG_LONG_TURN" {
+        std::thread::sleep(Duration::from_secs(5));
+        return;
+    }
+    std::thread::sleep(Duration::from_millis(380));
+    let upd = format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{sid}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"v1-slow-chunk"}}}}}}}}"#
+    );
+    let _ = writeln!(stdout, "{upd}");
+    let _ = stdout.flush();
+    std::thread::sleep(Duration::from_millis(380));
+    write_rpc(
+        stdout,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+    );
+}
+
+fn mock_handle_prompt_watch_count(
+    sid: &str,
+    id: Option<&Value>,
+    reader: &mut impl BufRead,
+    stdout: &mut impl Write,
+) {
+    for (perm_id, target_sid, tool_id) in [
+        ("watch-1", sid, "tc-w1"),
+        ("watch-2", sid, "tc-w2"),
+        ("watch-foreign", "foreign-session", "tc-wf"),
+    ] {
+        write_rpc(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": perm_id,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": target_sid,
+                    "title": perm_id,
+                    "subject": { "type": "tool_call", "toolCall": { "toolCallId": tool_id, "title": tool_id } },
+                    "options": [{ "optionId": "allow_w", "kind": "allow_once", "name": "Allow" }]
+                }
+            }),
+        );
+    }
+    let mut got_foreign = false;
+    let mut got_barrier = false;
+    while !(got_foreign && got_barrier) {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).expect("read setup replies") > 0);
+        let msg: Value = serde_json::from_str(&line).expect("setup json");
+        if msg.get("id") == Some(&Value::from("watch-foreign")) {
+            assert_eq!(msg["result"]["outcome"]["outcome"], "cancelled");
+            got_foreign = true;
+        } else if msg.get("method") == Some(&Value::from("session/cancel")) {
+            got_barrier = true;
+        } else {
+            panic!("unexpected setup message before cancel barrier: {msg}");
+        }
+    }
+    write_rpc(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancel_request",
+            "params": { "requestId": "watch-1" }
+        }),
+    );
+    let mut got_w1 = false;
+    let mut got_w2 = false;
+    while !(got_w1 && got_w2) {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).expect("read perm replies") > 0);
+        let reply: Value = serde_json::from_str(&line).expect("perm reply json");
+        if reply["id"] == "watch-1" {
+            assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+            got_w1 = true;
+        } else if reply["id"] == "watch-2" {
+            assert_eq!(reply["result"]["outcome"]["outcome"], "selected");
+            got_w2 = true;
+        }
+    }
+    write_rpc(
+        stdout,
+        &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "messageId": "user-watch" } }),
+    );
+}
+
+async fn verify_wp1_v1_timeout_split() {
+    let mut cfg_v1 = AcpLaunchConfig::new(mock_spec("v1_long_turn", None));
+    cfg_v1.request_timeout = Duration::from_millis(250);
+    let (conn_v1, mut updates_v1) = connect_acp(ManagedProcessRegistry::new(), cfg_v1)
+        .await
+        .expect("v1 connect");
+    assert_eq!(
+        conn_v1.prompt_capabilities(),
+        AcpPromptCapabilities {
+            image: true,
+            embedded_context: false,
+            resource_link: true,
+        }
+    );
+    let created_v1 = conn_v1
+        .session_new(&SessionNewParams {
+            cwd: "/tmp".to_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect("v1 session/new");
+
+    let oversized_text = "x".repeat(MAX_ACP_LINE_BYTES);
+    let err = conn_v1
+        .submit_prompt(&SessionPromptParams {
+            session_id: created_v1.session_id.clone(),
+            prompt: vec![raw(
+                &serde_json::json!({ "type": "text", "text": oversized_text }).to_string(),
+            )],
+            extra: BTreeMap::new(),
+        })
+        .err()
+        .expect("oversized outgoing prompt must fail before enqueue");
+    assert_eq!(
+        err,
+        AcpDriverError::LineTooLarge {
+            limit: MAX_ACP_LINE_BYTES
+        }
+    );
+
+    let started = Instant::now();
+    let outcome = conn_v1
+        .submit_prompt(&SessionPromptParams {
+            session_id: created_v1.session_id.clone(),
+            prompt: vec![raw(r#"{"type":"text","text":"slow-v1-turn"}"#)],
+            extra: BTreeMap::new(),
+        })
+        .expect("enqueue v1 prompt")
+        .await
+        .expect("v1 submit_prompt must outlive request_timeout");
+    assert!(started.elapsed() > Duration::from_millis(500));
+    assert!(matches!(
+        outcome,
+        AcpPromptResponse::Finished(ref f) if f.stop_reason == "end_turn"
+    ));
+    let upd = timeout(Duration::from_secs(1), updates_v1.recv())
+        .await
+        .expect("receive v1 update")
+        .expect("v1 update event");
+    assert!(upd.update.get().contains("v1-slow-chunk"));
+
+    let err = conn_v1
+        .session_prompt(&SessionPromptParams {
+            session_id: created_v1.session_id,
+            prompt: vec![raw(r#"{"type":"text","text":"HANG_LONG_TURN"}"#)],
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect_err("direct session_prompt must still timeout");
+    assert!(matches!(
+        err,
+        AcpDriverError::Timeout {
+            operation: "session/prompt"
+        }
+    ));
+    conn_v1.shutdown().await.expect("shutdown v1");
+}
+
+async fn verify_wp1_v2_prompt_caps() {
+    let mut cfg_v2 = AcpLaunchConfig::new(mock_spec("v2_prompt_caps", None));
+    cfg_v2.request_timeout = Duration::from_secs(2);
+    let (conn_v2, _) = connect_acp(ManagedProcessRegistry::new(), cfg_v2)
+        .await
+        .expect("v2 prompt_caps connect");
+    assert_eq!(
+        conn_v2.prompt_capabilities(),
+        AcpPromptCapabilities {
+            image: true,
+            embedded_context: true,
+            resource_link: false,
+        }
+    );
+    conn_v2.shutdown().await.expect("shutdown v2 prompt_caps");
+}
+
+fn build_watch_permission_callback(
+    gate_rx: Arc<tokio::sync::Mutex<Option<oneshot::Receiver<()>>>>,
+    w1_started_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    w2_started_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+) -> PermissionCallback {
+    Arc::new(move |req| {
+        let gate_rx = Arc::clone(&gate_rx);
+        let w1_started_tx = Arc::clone(&w1_started_tx);
+        let w2_started_tx = Arc::clone(&w2_started_tx);
+        Box::pin(async move {
+            match &req.request_id {
+                JsonRpcId::String(id) if id == "watch-1" => {
+                    if let Ok(mut guard) = w1_started_tx.lock()
+                        && let Some(tx) = guard.take()
+                    {
+                        let _ = tx.send(());
+                    }
+                    req.cancellation.cancelled().await;
+                    AcpPermissionDecision {
+                        outcome: PermissionDecisionOutcome::Cancelled,
+                        extra: BTreeMap::new(),
+                    }
+                }
+                JsonRpcId::String(id) if id == "watch-2" => {
+                    if let Ok(mut guard) = w2_started_tx.lock()
+                        && let Some(tx) = guard.take()
+                    {
+                        let _ = tx.send(());
+                    }
+                    let rx = gate_rx.lock().await.take();
+                    if let Some(rx) = rx {
+                        let _ = rx.await;
+                    }
+                    AcpPermissionDecision {
+                        outcome: PermissionDecisionOutcome::Selected {
+                            option_id: raw(r#""allow_w2""#),
+                        },
+                        extra: BTreeMap::new(),
+                    }
+                }
+                _ => AcpPermissionDecision {
+                    outcome: PermissionDecisionOutcome::Cancelled,
+                    extra: BTreeMap::new(),
+                },
+            }
+        })
+    })
+}
+
+async fn verify_wp1_permission_watch_count() {
+    let mut cfg_watch = AcpLaunchConfig::new(mock_spec("permission_watch_count", None));
+    cfg_watch.request_timeout = Duration::from_secs(4);
+    let (gate_tx, gate_rx) = oneshot::channel::<()>();
+    let (w1_started_tx, w1_started_rx) = oneshot::channel::<()>();
+    let (w2_started_tx, w2_started_rx) = oneshot::channel::<()>();
+    let owner_callback = build_watch_permission_callback(
+        Arc::new(tokio::sync::Mutex::new(Some(gate_rx))),
+        Arc::new(Mutex::new(Some(w1_started_tx))),
+        Arc::new(Mutex::new(Some(w2_started_tx))),
+    );
+    cfg_watch.permission_router = Some(Arc::new(move |params| {
+        if params.session_id == "foreign-session" {
+            None
+        } else {
+            Some(Arc::clone(&owner_callback))
+        }
+    }));
+    let (conn_watch, _) = connect_acp(ManagedProcessRegistry::new(), cfg_watch)
+        .await
+        .expect("watch connect");
+    let mut perm_rx = conn_watch.subscribe_pending_permissions();
+    assert_eq!(*perm_rx.borrow_and_update(), 0);
+    let created_watch = conn_watch
+        .session_new(&SessionNewParams {
+            cwd: "/tmp".to_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        })
+        .await
+        .expect("watch session/new");
+    let prompt_fut = conn_watch
+        .submit_prompt(&SessionPromptParams {
+            session_id: created_watch.session_id.clone(),
+            prompt: vec![raw(r#"{"type":"text","text":"watch"}"#)],
+            extra: BTreeMap::new(),
+        })
+        .expect("enqueue watch prompt");
+    timeout(Duration::from_secs(2), w1_started_rx)
+        .await
+        .expect("watch-1 started")
+        .expect("w1 tx");
+    timeout(Duration::from_secs(2), w2_started_rx)
+        .await
+        .expect("watch-2 started")
+        .expect("w2 tx");
+    let _ = timeout(Duration::from_secs(2), perm_rx.wait_for(|&c| c == 2))
+        .await
+        .expect("pending count must reach 2 and ignore foreign-session")
+        .expect("watch open");
+    conn_watch
+        .session_cancel(&SessionCancelParams {
+            session_id: created_watch.session_id,
+            extra: BTreeMap::new(),
+        })
+        .expect("send barrier");
+    let _ = timeout(Duration::from_secs(2), perm_rx.wait_for(|&c| c == 1))
+        .await
+        .expect("pending count must drop 2 -> 1 on $/cancel_request")
+        .expect("watch open");
+    let _ = gate_tx.send(());
+    let _ = timeout(Duration::from_secs(2), perm_rx.wait_for(|&c| c == 0))
+        .await
+        .expect("pending count must drop 1 -> 0 after selection")
+        .expect("watch open");
+    let watch_resp = prompt_fut.await.expect("watch prompt inserted");
+    assert!(matches!(watch_resp, AcpPromptResponse::Inserted(_)));
+    conn_watch.shutdown().await.expect("shutdown watch");
 }

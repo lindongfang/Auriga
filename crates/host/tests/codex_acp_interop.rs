@@ -6,14 +6,23 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use auriga_contract::{
-    ApprovalCardPayload, ApprovalCardStatus, ClientFrame, CommandPayload, CommandResponse,
-    ContractErrorCategory, CursorStreamFrame, PermissionDecisionInput, ServerFrame,
-    SessionCancelParams, SessionCreateParams, SessionPromptParams, TimelineDelta, TimelineItemKind,
+    ApprovalCardPayload, ApprovalCardStatus, ClientFrame, ClientKind, CommandPayload,
+    CommandResponse, ContractErrorCategory, CursorStreamFrame, HelloFrame, PermissionDecisionInput,
+    ServerFrame, SessionCancelParams, SessionCreateParams, SessionPromptParams, TimelineDelta,
+    TimelineItemKind,
 };
+use auriga_control_plane::domain::trust::LocalPeerEvidence;
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
+use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort, HarnessStreamEvent};
+use auriga_harness_driver::MAX_ACP_LINE_BYTES;
+use auriga_host::harness_adapter::HostHarnessAdapter;
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
+use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::process::ManagedProcessRegistry;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use serde_json::Value;
 use support::{InProcessProtocolClient, TempTestDir, mock_harness_registry, read_mock_counters};
 
 type Delta = CursorStreamFrame<TimelineDelta>;
@@ -33,10 +42,36 @@ struct Fixture {
 
 impl Fixture {
     async fn open(mode: &str, request_timeout: Duration) -> Self {
-        Self::open_harness(mode, request_timeout, "mock").await
+        Self::open_with_options(mode, request_timeout, request_timeout, true, "mock").await
     }
 
     async fn open_harness(mode: &str, request_timeout: Duration, harness_id: &str) -> Self {
+        Self::open_with_options(mode, request_timeout, request_timeout, true, harness_id).await
+    }
+
+    async fn open_with_approval_suspension(
+        mode: &str,
+        request_timeout: Duration,
+        turn_idle_timeout: Duration,
+        suspend_timeout_during_approval: bool,
+    ) -> Self {
+        Self::open_with_options(
+            mode,
+            request_timeout,
+            turn_idle_timeout,
+            suspend_timeout_during_approval,
+            "mock",
+        )
+        .await
+    }
+
+    async fn open_with_options(
+        mode: &str,
+        request_timeout: Duration,
+        turn_idle_timeout: Duration,
+        suspend_timeout_during_approval: bool,
+        harness_id: &str,
+    ) -> Self {
         let tmp = TempTestDir::new("acp-interop");
         let workspace = tmp.sub("workspace");
         std::fs::create_dir_all(&workspace).expect("create workspace");
@@ -74,6 +109,8 @@ impl Fixture {
             config.harness_registry.register(harness_id, mock);
         }
         config.harness_request_timeout = request_timeout;
+        config.harness_turn_idle_timeout = turn_idle_timeout;
+        config.harness_suspend_timeout_during_approval = suspend_timeout_during_approval;
         let host = HeadlessHost::start(config).expect("start host");
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
         let CommandResponse::SessionCreate(created) = client
@@ -918,7 +955,7 @@ async fn acp_016_017_fatal_turns_are_isolated_from_recovery() {
         ("oversized", "超过安全上限"),
         ("stop-error", "前台运行失败"),
     ] {
-        let mut f = Fixture::open("AURIGA_MOCK_ACP_V2", Duration::from_secs(2)).await;
+        let mut f = open_fatal_fixture(scenario).await;
         f.prompt(scenario).await;
         let native = f.native_id();
         let old_pid = native
@@ -1003,6 +1040,20 @@ async fn acp_016_017_fatal_turns_are_isolated_from_recovery() {
     }
 }
 
+async fn open_fatal_fixture(scenario: &str) -> Fixture {
+    if scenario == "approval-timeout" {
+        Fixture::open_with_approval_suspension(
+            "AURIGA_MOCK_ACP_V2",
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            false,
+        )
+        .await
+    } else {
+        Fixture::open("AURIGA_MOCK_ACP_V2", Duration::from_secs(2)).await
+    }
+}
+
 async fn recover_after_fatal_turn(mut f: Fixture, scenario: &str) {
     let native_id = f.native_id();
     f.prompt("recovered").await;
@@ -1080,4 +1131,935 @@ async fn expect_v1_turn(f: &mut Fixture, expected: &[&str]) -> Delta {
             received.push(frame.delta.text_delta.expect("v1 text delta"));
         }
     }
+}
+
+#[tokio::test]
+async fn acp_022_split_rpc_timeout_and_v1_v2_watchdog_reset() {
+    verify_acp022_v1_watchdog().await;
+    verify_acp022_v2_watchdog().await;
+    verify_acp022_no_ack_short_timeout().await;
+}
+
+async fn verify_acp022_v1_watchdog() {
+    let mut f_v1 = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_REPLAY",
+        Duration::from_millis(250),
+        Duration::from_millis(700),
+        true,
+    )
+    .await;
+    f_v1.prompt("[ACP022_V1_LONG_TURN]").await;
+    expect_v1_turn(
+        &mut f_v1,
+        &["v1-step-0|", "v1-step-1|", "v1-step-2|", "v1-step-3|"],
+    )
+    .await;
+    f_v1.quiet().await;
+
+    let native_v1 = f_v1.native_id();
+    let old_v1_pid: u32 = native_v1
+        .split('-')
+        .nth(2)
+        .expect("v1 mock pid")
+        .parse()
+        .expect("numeric pid");
+    f_v1.prompt("[ACP022_V1_IDLE_STALL]").await;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let delta = f_v1.delta(deadline).await.delta;
+        if delta.kind == TimelineItemKind::AssistantMessage
+            && delta.text_delta.as_deref() == Some("v1-stalled-start")
+        {
+            break;
+        }
+    }
+    f_v1.expect_terminal(Some("超时")).await;
+    assert!(!f_v1.host.process_registry().is_pid_managed(old_v1_pid));
+    f_v1.stop().await;
+}
+
+async fn verify_acp022_v2_watchdog() {
+    let mut f_v2 = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_V2",
+        Duration::from_millis(250),
+        Duration::from_millis(700),
+        true,
+    )
+    .await;
+    f_v2.prompt("acp022-v2-long-turn").await;
+    let deadline = Instant::now() + WAIT;
+    let mut root_text = String::new();
+    let mut child_text = String::new();
+    let mut saw_child_end = false;
+    loop {
+        let delta = f_v2.delta(deadline).await.delta;
+        if delta.item_key.ends_with(":turn_end") {
+            if delta.subagent_session_id.as_deref() == Some("watch-child") {
+                saw_child_end = true;
+            } else if delta.subagent_session_id.is_none() {
+                break;
+            }
+        } else if delta.kind == TimelineItemKind::AssistantMessage
+            && let Some(t) = delta.text_delta.as_deref()
+        {
+            if delta.subagent_session_id.as_deref() == Some("watch-child") {
+                child_text.push_str(t);
+            } else if delta.subagent_session_id.is_none() {
+                root_text.push_str(t);
+            }
+        }
+    }
+    assert_eq!(root_text, "v2-step-0|v2-step-2|v2-step-4|");
+    assert_eq!(child_text, "child-progress|");
+    assert!(saw_child_end);
+    f_v2.expect_stop_reason("end_turn");
+
+    f_v2.prompt("start-autonomous-drain-watchdog").await;
+    f_v2.expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    f_v2.expect_terminal(None).await;
+    f_v2.expect_stop_reason("end_turn");
+    f_v2.release("start-autonomous-drain-watchdog");
+    f_v2.expect_text(&["drain-started|"]).await;
+    f_v2.prompt("follow-up-after-drain-watchdog").await;
+    f_v2.expect_text(&[
+        "drain-step-0|",
+        "drain-step-1|",
+        "drain-step-2|",
+        "drain-step-3|",
+    ])
+    .await;
+    f_v2.expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    f_v2.expect_terminal(None).await;
+    f_v2.expect_stop_reason("end_turn");
+    f_v2.stop().await;
+}
+
+async fn verify_acp022_no_ack_short_timeout() {
+    let mut f_no_ack = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_V2",
+        Duration::from_millis(300),
+        Duration::from_millis(1500),
+        true,
+    )
+    .await;
+    let t0 = Instant::now();
+    f_no_ack.prompt("no-ack").await;
+    f_no_ack
+        .expect_text(&[
+            "assistant-part-1",
+            "assistant-part-2",
+            "terminal-without-ack",
+        ])
+        .await;
+    f_no_ack.expect_terminal(Some("超时")).await;
+    assert!(
+        t0.elapsed() < Duration::from_millis(1200),
+        "v2 no-ack must fail on short request_timeout, elapsed={:?}",
+        t0.elapsed()
+    );
+    f_no_ack.stop().await;
+}
+
+#[tokio::test]
+async fn acp_023_approval_suspension_reset_anti_deadlock_and_unbound_isolation() {
+    let req_timeout = Duration::from_millis(300);
+    let idle_timeout = Duration::from_millis(600);
+    verify_acp023_v1_suspend(req_timeout, idle_timeout).await;
+    verify_acp023_v2_suspend_and_multi(req_timeout, idle_timeout).await;
+    verify_acp023_anti_deadlock_and_unbound(req_timeout, idle_timeout).await;
+}
+
+async fn verify_acp023_v1_suspend(req_timeout: Duration, idle_timeout: Duration) {
+    let mut f_v1 = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_REPLAY",
+        req_timeout,
+        idle_timeout,
+        true,
+    )
+    .await;
+    f_v1.prompt("[ACP023_V1_APPROVAL_SUSPEND]").await;
+    let card_v1 = f_v1.expect_pending_approval("tc-v1-susp").await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    f_v1.approve(&card_v1.approval_id).await;
+    expect_v1_turn(&mut f_v1, &["v1-after-suspend"]).await;
+    let v1_audit = f_v1
+        .host
+        .control_store()
+        .list_approval_audits(&f_v1.session_id)
+        .expect("v1 audits");
+    assert!(v1_audit.iter().any(|a| {
+        a.approval_id == card_v1.approval_id
+            && a.decision == ApprovalAuditDecision::Selected
+            && a.selected_option_id.as_deref() == Some("second-option")
+    }));
+    f_v1.stop().await;
+}
+
+async fn verify_acp023_v2_suspend_and_multi(req_timeout: Duration, idle_timeout: Duration) {
+    let mut f_v2 = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_V2",
+        req_timeout,
+        idle_timeout,
+        true,
+    )
+    .await;
+    f_v2.prompt("acp023-v2-root-approval-normal").await;
+    let card_v2 = f_v2.expect_pending_approval("root-susp-tool").await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    f_v2.approve(&card_v2.approval_id).await;
+    f_v2.expect_text(&["v2-root-resumed"]).await;
+    f_v2.expect_terminal(None).await;
+
+    f_v2.prompt("acp023-v2-child-approval-normal").await;
+    let child_card = f_v2.expect_pending_approval("child-susp-tool").await;
+    assert_eq!(
+        child_card.subagent_session_id.as_deref(),
+        Some("susp-child")
+    );
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    f_v2.approve(&child_card.approval_id).await;
+    let deadline = Instant::now() + WAIT;
+    let mut saw_child_resumed = false;
+    loop {
+        let delta = f_v2.delta(deadline).await.delta;
+        if delta.kind == TimelineItemKind::AssistantMessage
+            && delta.subagent_session_id.as_deref() == Some("susp-child")
+            && delta.text_delta.as_deref() == Some("child-resumed")
+        {
+            saw_child_resumed = true;
+        }
+        if delta.item_key.ends_with(":turn_end") && delta.subagent_session_id.is_none() {
+            break;
+        }
+    }
+    assert!(saw_child_resumed);
+
+    f_v2.prompt("start-autonomous-drain-approval").await;
+    f_v2.expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    f_v2.expect_terminal(None).await;
+    f_v2.release("start-autonomous-drain-approval");
+    let drain_card = f_v2.expect_pending_approval("drain-susp-tool").await;
+    f_v2.prompt("after-drain-approval").await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    f_v2.approve(&drain_card.approval_id).await;
+    f_v2.expect_text(&["drain-approved-step"]).await;
+    f_v2.expect_text(&["assistant-part-1", "assistant-part-2"])
+        .await;
+    f_v2.expect_terminal(None).await;
+
+    f_v2.prompt("acp023-v2-multi-approval-cancel").await;
+    let c1 = f_v2.expect_pending_approval("multi-tool-1").await;
+    let c2 = f_v2.expect_pending_approval("multi-tool-2").await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    f_v2.release("cancel-multi-1");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let delta = f_v2.delta(deadline).await.delta;
+        if let Some(card) = delta.approval_card
+            && card.approval_id == c1.approval_id
+            && card.status == ApprovalCardStatus::Cancelled
+        {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    f_v2.approve(&c2.approval_id).await;
+    f_v2.expect_text(&["multi-done"]).await;
+    f_v2.expect_terminal(None).await;
+    f_v2.stop().await;
+}
+
+async fn verify_acp023_anti_deadlock_and_unbound(req_timeout: Duration, idle_timeout: Duration) {
+    let mut f_stall = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_V2",
+        req_timeout,
+        idle_timeout,
+        true,
+    )
+    .await;
+    f_stall
+        .prompt("acp023-v2-requires-action-stall-after-clear")
+        .await;
+    let stall_card = f_stall.expect_pending_approval("stall-after-tool").await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    f_stall.approve(&stall_card.approval_id).await;
+    f_stall.expect_terminal(Some("超时")).await;
+    f_stall.stop().await;
+
+    let mut f_empty_req = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_V2",
+        req_timeout,
+        idle_timeout,
+        true,
+    )
+    .await;
+    f_empty_req
+        .prompt("acp023-v2-requires-action-without-permission")
+        .await;
+    f_empty_req.expect_terminal(Some("超时")).await;
+    f_empty_req.stop().await;
+
+    let mut f_foreign = Fixture::open_with_approval_suspension(
+        "AURIGA_MOCK_ACP_V2",
+        req_timeout,
+        idle_timeout,
+        true,
+    )
+    .await;
+    f_foreign.prompt("acp023-v2-foreign-approval-idle").await;
+    f_foreign.expect_terminal(Some("超时")).await;
+    assert!(
+        f_foreign
+            .host
+            .control_store()
+            .list_approval_audits(&f_foreign.session_id)
+            .expect("audits")
+            .is_empty()
+    );
+    f_foreign.stop().await;
+}
+
+#[tokio::test]
+async fn acp_024_unicode_escaped_and_mixed_delegation_end_to_end() {
+    let mut f = Fixture::v2().await;
+    f.prompt("acp024-unicode-mixed-delegation").await;
+    let deadline = Instant::now() + WAIT;
+    let mut saw_uni_text = false;
+    let mut saw_std_text = false;
+    let mut approved_uni = false;
+    let mut approved_std = false;
+    let mut saw_std_end = false;
+    loop {
+        let delta = f.delta(deadline).await.delta;
+        if let Some(card) = &delta.approval_card
+            && card.status == ApprovalCardStatus::Pending
+        {
+            match card.subagent_session_id.as_deref() {
+                Some("child-uni") => {
+                    f.approve(&card.approval_id).await;
+                    approved_uni = true;
+                }
+                Some("child\"std") => {
+                    f.approve(&card.approval_id).await;
+                    approved_std = true;
+                }
+                other => panic!("unexpected child approval scope: {other:?}"),
+            }
+        }
+        if delta.kind == TimelineItemKind::AssistantMessage {
+            match (
+                delta.subagent_session_id.as_deref(),
+                delta.text_delta.as_deref(),
+            ) {
+                (Some("child-uni"), Some("uni-child-text")) => saw_uni_text = true,
+                (Some("child\"std"), Some("std-child-text")) => saw_std_text = true,
+                _ => {}
+            }
+        }
+        if delta.item_key.ends_with(":turn_end") {
+            if delta.subagent_session_id.as_deref() == Some("child\"std") {
+                saw_std_end = true;
+            } else if delta.subagent_session_id.is_none() {
+                break;
+            }
+        }
+    }
+    assert!(saw_uni_text && saw_std_text);
+    assert!(approved_uni && approved_std);
+    assert!(saw_std_end);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
+    let tmp = TempTestDir::new("acp025-4a");
+    let workspace = tmp.sub("ws space 中文");
+    let blobs_dir = tmp.sub("blobs space 中文");
+    std::fs::create_dir_all(&workspace).expect("mkdir ws");
+    std::fs::create_dir_all(&blobs_dir).expect("mkdir blobs");
+
+    let env = BTreeMap::from([("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned())]);
+    let reg = mock_harness_registry(env);
+    let launch_spec = HarnessLaunchSpec {
+        harness_id: "mock".to_owned(),
+        workspace_path: workspace.to_string_lossy().into_owned(),
+    };
+
+    // 1) 未注入 blobs_dir（None）时，非空 attachment_blob_ids 返回 InternalUnavailable 且保持健康连接。
+    let adapter_no_blobs = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        reg.clone(),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(4),
+    );
+    let mut opened_none = adapter_no_blobs
+        .start_session(launch_spec.clone())
+        .await
+        .expect("start without blobs_dir");
+    assert_eq!(
+        opened_none
+            .handle
+            .prompt("reject-no-blobs", &["ab1234567890cdef".to_owned()])
+            .await
+            .err(),
+        Some(ContractErrorCategory::InternalUnavailable)
+    );
+    opened_none
+        .handle
+        .prompt("healthy-after-none", &[])
+        .await
+        .expect("healthy connection after None blobs_dir");
+    let mut saw_end = false;
+    while let Some(ev) = tokio::time::timeout(WAIT, opened_none.events.recv())
+        .await
+        .expect("event timeout")
+    {
+        if matches!(ev, HarnessStreamEvent::TurnFinished { .. }) {
+            saw_end = true;
+            break;
+        }
+    }
+    assert!(saw_end);
+    opened_none.handle.shutdown().await.expect("shutdown none");
+
+    // 2) 注入 blobs_dir 后直调绕过控制面，拦截 ../、tz-*、缺失 blob_id 以及纯降级超 3.75 MiB 预算，
+    //    每次拒绝后同一健康连接仍可继续完成正常回合。
+    let small_blob_id = "ab1234567890ok01";
+    let small_path = auriga_transcript::blob_file_path(&blobs_dir, small_blob_id).expect("path");
+    std::fs::create_dir_all(small_path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&small_path, b"tiny-binary-\x00\xff").expect("write small blob");
+
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        ManagedProcessRegistry::new(),
+        reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(4),
+    )
+    .with_blobs_dir(blobs_dir);
+    let mut opened = adapter
+        .start_session(launch_spec)
+        .await
+        .expect("start with blobs_dir");
+
+    for bad_id in ["../escape", "tz-1234567890abcdef", "ab1234567890missing"] {
+        assert_eq!(
+            opened
+                .handle
+                .prompt("reject-bad-id", &[bad_id.to_owned()])
+                .await
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest),
+            "bad_id={bad_id}"
+        );
+    }
+
+    // 即使全部附件降级为 resource_link，总出站帧超过 3.75 MiB 预算时也必须在写入下行前返回 InvalidRequest。
+    let huge_text = "A".repeat(MAX_ACP_LINE_BYTES - 256 * 1024 - 128);
+    assert_eq!(
+        opened
+            .handle
+            .prompt(&huge_text, &[small_blob_id.to_owned()])
+            .await
+            .err(),
+        Some(ContractErrorCategory::InvalidRequest)
+    );
+
+    opened
+        .handle
+        .prompt("healthy-after-4a", &[])
+        .await
+        .expect("healthy connection after 4a rejections");
+    let mut saw_end = false;
+    while let Some(ev) = tokio::time::timeout(WAIT, opened.events.recv())
+        .await
+        .expect("event timeout")
+    {
+        if matches!(ev, HarnessStreamEvent::TurnFinished { .. }) {
+            saw_end = true;
+            break;
+        }
+    }
+    assert!(saw_end);
+    opened.handle.shutdown().await.expect("shutdown 4a");
+}
+
+struct AttachmentHostHarness {
+    host: HeadlessHost,
+    client: InProcessProtocolClient,
+    session_id: String,
+    owner_grant: auriga_control_plane::domain::trust::ConnectionGrant,
+    tmp: TempTestDir,
+    captured_prompts_file: std::path::PathBuf,
+    last_seq: u64,
+    next_blob_seq: u64,
+    _log_guard: tracing::subscriber::DefaultGuard,
+}
+
+impl AttachmentHostHarness {
+    async fn open(prompt_caps_json: Option<&str>) -> Self {
+        let tmp = TempTestDir::new("acp025 附件 中文");
+        let data_dir = tmp.sub("data space 中文");
+        let log_dir = tmp.sub("logs space 中文");
+        let workspace = tmp.sub("ws space 中文");
+        std::fs::create_dir_all(&workspace).expect("create workspace");
+        std::fs::create_dir_all(&log_dir).expect("create log dir");
+        let captured_prompts_file = tmp.sub("captured_prompts.jsonl");
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(RotatingLogWriter::new(
+                RotatingLogConfig::for_dir(log_dir.clone()),
+                false,
+            ))
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let log_guard = tracing::subscriber::set_default(subscriber);
+
+        let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("isolated paths");
+        let mut env = BTreeMap::from([
+            ("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned()),
+            (
+                "AURIGA_MOCK_CAPTURED_PROMPTS_FILE".to_owned(),
+                captured_prompts_file.to_string_lossy().into_owned(),
+            ),
+        ]);
+        if let Some(caps) = prompt_caps_json {
+            env.insert("AURIGA_MOCK_PROMPT_CAPS_JSON".to_owned(), caps.to_owned());
+        }
+        let mut cfg = HeadlessHostConfig::for_paths(paths);
+        cfg.keyvault_prefer_hardware = false;
+        cfg.harness_registry = mock_harness_registry(env);
+        cfg.harness_request_timeout = Duration::from_secs(4);
+        cfg.harness_turn_idle_timeout = Duration::from_secs(4);
+        let host = HeadlessHost::start(cfg).expect("start host");
+
+        let owner_grant = host
+            .trust_gate()
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .expect("admit owner grant");
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let CommandResponse::SessionCreate(created) = client
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: workspace.to_string_lossy().into_owned(),
+                harness_id: "mock".to_owned(),
+                title: None,
+            }))
+            .await
+            .expect("create session")
+        else {
+            panic!("expected SessionCreate");
+        };
+        let session_id = created.session_id;
+        assert!(
+            client
+                .subscribe_cursor(SUBSCRIPTION, &session_id, None)
+                .await
+                .is_none()
+        );
+
+        Self {
+            host,
+            client,
+            session_id,
+            owner_grant,
+            tmp,
+            captured_prompts_file,
+            last_seq: 0,
+            next_blob_seq: 1,
+            _log_guard: log_guard,
+        }
+    }
+
+    async fn stage_blob(&mut self, media_type: &str, bytes: Vec<u8>) -> String {
+        let id = format!("b0000000000000{:04}", self.next_blob_seq);
+        self.next_blob_seq += 1;
+        self.host
+            .stage_ephemeral_blob_for_grant(
+                &self.owner_grant,
+                id.clone(),
+                media_type.to_owned(),
+                bytes,
+                i64::MAX / 2,
+            )
+            .await
+            .expect("stage blob");
+        id
+    }
+
+    async fn send_prompt_with_blobs(
+        &mut self,
+        text: &str,
+        blob_ids: Vec<String>,
+    ) -> Result<(), ContractErrorCategory> {
+        let res = self
+            .client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: self.session_id.clone(),
+                text: text.to_owned(),
+                attachment_blob_ids: blob_ids,
+            }))
+            .await;
+        match res {
+            Ok(_) => Ok(()),
+            Err((cat, _)) => Err(cat),
+        }
+    }
+
+    async fn wait_turn_finished(&mut self) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let frame = self
+                .client
+                .next_frame(rem)
+                .await
+                .expect("stream frame before deadline");
+            if let ServerFrame::StreamDelta { frame, .. } = frame {
+                let seq = frame.stamp.event_seq().get();
+                assert!(seq > self.last_seq);
+                self.last_seq = seq;
+                if terminal(&frame.delta) {
+                    assert!(frame.delta.item_key.ends_with(":turn_end"), "{frame:?}");
+                    return;
+                }
+            }
+        }
+    }
+
+    fn read_captured_prompts(&self) -> Vec<(usize, Value)> {
+        let raw = std::fs::read_to_string(&self.captured_prompts_file).unwrap_or_default();
+        raw.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                assert!(
+                    l.len() < MAX_ACP_LINE_BYTES,
+                    "outgoing ACP line exceeded 4 MiB: {}",
+                    l.len()
+                );
+                let val: Value = serde_json::from_str(l).expect("valid captured prompt json");
+                (l.len(), val)
+            })
+            .collect()
+    }
+
+    async fn stop(self) {
+        drop(self.client);
+        self.host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn acp_025_4b_staged_attachments_tiering_active_payloads_and_budget_e2e() {
+    verify_acp025_inline_degrade_and_overbudget().await;
+    verify_acp025_active_payloads_and_unsupported().await;
+}
+
+async fn verify_acp025_inline_degrade_and_overbudget() {
+    let mut h_all = AttachmentHostHarness::open(Some(
+        r#"{"image":true,"embeddedContext":true,"resourceLink":true}"#,
+    ))
+    .await;
+
+    let mut png_bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    png_bytes.extend_from_slice(b"png-body-secret-9001");
+    let mut jpg_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    jpg_bytes.extend_from_slice(b"jpg-body");
+    let mut gif_bytes = b"GIF89a".to_vec();
+    gif_bytes.extend_from_slice(b"gif-body");
+    let mut webp_bytes = b"RIFF\x00\x00\x00\x00WEBP".to_vec();
+    webp_bytes.extend_from_slice(b"webp-body");
+
+    let text_secret = "AURIGA_SECRET_ATTACHMENT_TEXT_7731 测试文本";
+    let svg_secret =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>AURIGA_SECRET_SVG_7731</script></svg>";
+
+    let id_png = h_all.stage_blob("text/plain", png_bytes.clone()).await;
+    let id_jpg = h_all
+        .stage_blob("application/octet-stream", jpg_bytes)
+        .await;
+    let id_gif = h_all
+        .stage_blob("application/octet-stream", gif_bytes)
+        .await;
+    let id_webp = h_all
+        .stage_blob("application/octet-stream", webp_bytes)
+        .await;
+    let id_txt = h_all
+        .stage_blob("text/plain", text_secret.as_bytes().to_vec())
+        .await;
+    let id_svg = h_all
+        .stage_blob("image/svg+xml", svg_secret.as_bytes().to_vec())
+        .await;
+
+    h_all
+        .send_prompt_with_blobs(
+            "inspect attachments",
+            vec![id_png, id_jpg, id_gif, id_webp, id_txt, id_svg],
+        )
+        .await
+        .expect("send inline attachments");
+    h_all.wait_turn_finished().await;
+
+    let captured = h_all.read_captured_prompts();
+    assert_eq!(captured.len(), 1);
+    let prompt = captured[0].1["params"]["prompt"]
+        .as_array()
+        .expect("prompt array");
+    assert_eq!(prompt.len(), 7);
+    assert_eq!(prompt[0]["type"], "text");
+    assert_eq!(prompt[0]["text"], "inspect attachments");
+    assert_eq!(prompt[1]["type"], "image");
+    assert_eq!(prompt[1]["mimeType"], "image/png");
+    assert_eq!(
+        BASE64_STANDARD
+            .decode(prompt[1]["data"].as_str().expect("b64"))
+            .expect("decode png"),
+        png_bytes
+    );
+    assert_eq!(prompt[2]["type"], "image");
+    assert_eq!(prompt[2]["mimeType"], "image/jpeg");
+    assert_eq!(prompt[3]["type"], "image");
+    assert_eq!(prompt[3]["mimeType"], "image/gif");
+    assert_eq!(prompt[4]["type"], "image");
+    assert_eq!(prompt[4]["mimeType"], "image/webp");
+    assert_eq!(prompt[5]["type"], "resource");
+    assert_eq!(
+        prompt[5]["resource"]["mimeType"],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(prompt[5]["resource"]["text"], text_secret);
+    let text_uri = prompt[5]["resource"]["uri"].as_str().expect("resource uri");
+    assert!(text_uri.starts_with("file:///"), "{text_uri}");
+    assert!(text_uri.contains("%E9%99%84%E4%BB%B6"), "{text_uri}");
+    assert_eq!(prompt[6]["type"], "resource");
+    assert_eq!(
+        prompt[6]["resource"]["mimeType"],
+        "text/plain; charset=utf-8"
+    );
+
+    verify_acp025_degrade_and_overbudget_cases(&mut h_all, text_secret).await;
+    h_all.stop().await;
+}
+
+async fn verify_acp025_degrade_and_overbudget_cases(
+    h_all: &mut AttachmentHostHarness,
+    text_secret: &str,
+) {
+    let mut big_png = b"\x89PNG\r\n\x1a\n".to_vec();
+    big_png.resize(2 * 1024 * 1024 + 1, 0x33);
+    let mut tail_bad_utf8 = vec![b'U'; 4500];
+    tail_bad_utf8.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x01]);
+    let mut near_2m_png_1 = b"\x89PNG\r\n\x1a\n".to_vec();
+    near_2m_png_1.resize(1_950_000, 0x41);
+    let mut near_2m_png_2 = b"\x89PNG\r\n\x1a\n".to_vec();
+    near_2m_png_2.resize(1_950_000, 0x42);
+
+    let id_big_png = h_all.stage_blob("image/png", big_png).await;
+    let id_zero = h_all
+        .stage_blob("application/octet-stream", Vec::new())
+        .await;
+    let id_tail_bad = h_all.stage_blob("text/plain", tail_bad_utf8).await;
+    let id_bin = h_all
+        .stage_blob("application/octet-stream", vec![0x00, 0x80, 0xFF])
+        .await;
+    let id_near_1 = h_all.stage_blob("image/png", near_2m_png_1).await;
+    let id_near_2 = h_all.stage_blob("image/png", near_2m_png_2).await;
+
+    h_all
+        .send_prompt_with_blobs(
+            "degrade boundary",
+            vec![
+                id_big_png.clone(),
+                id_zero,
+                id_tail_bad,
+                id_bin,
+                id_near_1,
+                id_near_2,
+            ],
+        )
+        .await
+        .expect("send degrade boundary");
+    h_all.wait_turn_finished().await;
+
+    let captured = h_all.read_captured_prompts();
+    assert_eq!(captured.len(), 2);
+    let (frame_len, ref msg2) = captured[1];
+    assert!(frame_len < MAX_ACP_LINE_BYTES);
+    let p2 = msg2["params"]["prompt"].as_array().expect("prompt 2");
+    assert_eq!(p2.len(), 7);
+    assert_eq!(p2[1]["type"], "resource_link");
+    assert_eq!(p2[1]["mimeType"], "image/png");
+    assert_eq!(p2[1]["name"], id_big_png);
+    assert_eq!(p2[1]["size"], 2 * 1024 * 1024 + 1);
+    assert_eq!(p2[2]["type"], "resource_link");
+    assert_eq!(p2[2]["mimeType"], "application/octet-stream");
+    assert_eq!(p2[2]["size"], 0);
+    assert_eq!(p2[3]["type"], "resource_link");
+    assert_eq!(p2[3]["mimeType"], "application/octet-stream");
+    assert_eq!(p2[4]["type"], "resource_link");
+    assert_eq!(p2[4]["mimeType"], "application/octet-stream");
+    assert_eq!(p2[5]["type"], "image");
+    assert_eq!(p2[6]["type"], "resource_link");
+    assert_eq!(p2[6]["mimeType"], "image/png");
+
+    let mut big_txt = "T".repeat(1_310_000);
+    big_txt.push_str(text_secret);
+    let mut over_ids = vec![
+        h_all
+            .stage_blob(
+                "image/png",
+                b"\x89PNG\r\n\x1a\n"
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat_n(0x41, 1_950_000))
+                    .collect(),
+            )
+            .await,
+        h_all.stage_blob("text/plain", big_txt.into_bytes()).await,
+    ];
+    for _ in 0..160 {
+        over_ids.push(
+            h_all
+                .stage_blob("application/octet-stream", vec![0x00, 0x01])
+                .await,
+        );
+    }
+    assert_eq!(
+        h_all
+            .send_prompt_with_blobs("budget overflow", over_ids)
+            .await
+            .err(),
+        Some(ContractErrorCategory::InvalidRequest)
+    );
+    h_all
+        .send_prompt_with_blobs("still healthy after overbudget", Vec::new())
+        .await
+        .expect("healthy after overbudget");
+    h_all.wait_turn_finished().await;
+    assert_eq!(h_all.read_captured_prompts().len(), 3);
+
+    let log_text = std::fs::read_to_string(h_all.tmp.sub("logs space 中文").join("auriga.log"))
+        .expect("read log");
+    assert!(!log_text.contains("AURIGA_SECRET_ATTACHMENT_TEXT_7731"));
+    assert!(!log_text.contains("AURIGA_SECRET_SVG_7731"));
+    assert!(!log_text.contains("png-body-secret-9001"));
+    assert!(!log_text.contains("b0000000000000"));
+}
+
+async fn verify_acp025_active_payloads_and_unsupported() {
+    let mut png_bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    png_bytes.extend_from_slice(b"png-body-secret-9001");
+    let svg_secret =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>AURIGA_SECRET_SVG_7731</script></svg>";
+    let html_secret = "<!DOCTYPE html><html><body>AURIGA_SECRET_HTML_7731</body></html>";
+    let xml_secret = "<?xml version=\"1.0\"?><root>AURIGA_SECRET_XML_7731</root>";
+
+    let mut h_img_link = AttachmentHostHarness::open(Some(
+        r#"{"image":true,"embeddedContext":false,"resourceLink":true}"#,
+    ))
+    .await;
+    let id_svg2 = h_img_link
+        .stage_blob("image/png", svg_secret.as_bytes().to_vec())
+        .await;
+    let id_html = h_img_link
+        .stage_blob("text/html", html_secret.as_bytes().to_vec())
+        .await;
+    let id_xml = h_img_link
+        .stage_blob("application/xml", xml_secret.as_bytes().to_vec())
+        .await;
+    h_img_link
+        .send_prompt_with_blobs("active payloads", vec![id_svg2, id_html, id_xml])
+        .await
+        .expect("send active payloads");
+    h_img_link.wait_turn_finished().await;
+    let cap_il = h_img_link.read_captured_prompts();
+    assert_eq!(cap_il.len(), 1);
+    let pil = cap_il[0].1["params"]["prompt"].as_array().expect("pil");
+    for block in &pil[1..=3] {
+        assert_eq!(block["type"], "resource_link");
+        assert_eq!(block["mimeType"], "text/plain; charset=utf-8");
+    }
+    h_img_link.stop().await;
+
+    let mut h_none = AttachmentHostHarness::open(Some(
+        r#"{"image":false,"embeddedContext":false,"resourceLink":false}"#,
+    ))
+    .await;
+    let id_n1 = h_none.stage_blob("image/png", png_bytes).await;
+    assert_eq!(
+        h_none
+            .send_prompt_with_blobs("unsup-png", vec![id_n1])
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let id_n2 = h_none
+        .stage_blob("text/plain", b"plain text".to_vec())
+        .await;
+    assert_eq!(
+        h_none
+            .send_prompt_with_blobs("unsup-txt", vec![id_n2])
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let id_n3 = h_none
+        .stage_blob("image/svg+xml", svg_secret.as_bytes().to_vec())
+        .await;
+    assert_eq!(
+        h_none
+            .send_prompt_with_blobs("unsup-svg", vec![id_n3])
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    h_none
+        .send_prompt_with_blobs("still healthy after unsupported", Vec::new())
+        .await
+        .expect("healthy after unsupported");
+    h_none.wait_turn_finished().await;
+    assert_eq!(h_none.read_captured_prompts().len(), 1);
+    h_none.stop().await;
+
+    verify_acp025_img_only_unsupported(svg_secret).await;
+}
+
+/// 验证仅开启 `image=true`（关闭 `embeddedContext` 与 `resourceLink`）时超限 PNG 与虚假 SVG 均被显式拒绝且连接保持健康。
+async fn verify_acp025_img_only_unsupported(svg_secret: &str) {
+    let mut h_img_only = AttachmentHostHarness::open(Some(
+        r#"{"image":true,"embeddedContext":false,"resourceLink":false}"#,
+    ))
+    .await;
+    let mut over_png = b"\x89PNG\r\n\x1a\n".to_vec();
+    over_png.resize(2 * 1024 * 1024 + 1, 0x55);
+    let id_over = h_img_only.stage_blob("image/png", over_png).await;
+    assert_eq!(
+        h_img_only
+            .send_prompt_with_blobs("unsup-over-png", vec![id_over])
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    let id_svg3 = h_img_only
+        .stage_blob("image/png", svg_secret.as_bytes().to_vec())
+        .await;
+    assert_eq!(
+        h_img_only
+            .send_prompt_with_blobs("unsup-svg-img-only", vec![id_svg3])
+            .await
+            .err(),
+        Some(ContractErrorCategory::CapabilityUnsupported)
+    );
+    h_img_only
+        .send_prompt_with_blobs("healthy after img-only reject", Vec::new())
+        .await
+        .expect("healthy after img-only reject");
+    h_img_only.wait_turn_finished().await;
+    assert_eq!(h_img_only.read_captured_prompts().len(), 1);
+    h_img_only.stop().await;
 }
