@@ -1903,7 +1903,16 @@ impl AcpSessionPump {
             tokio::select! {
                 biased;
                 update = self.update_rx.recv() => {
-                    let update = update.ok_or_else(|| self.conn.transport_error())?;
+                    let Some(update) = update else {
+                        return self
+                            .finish_turn_on_update_eof(
+                                waiting_response,
+                                response.as_mut(),
+                                v2.as_mut(),
+                                &mut watchdog,
+                            )
+                            .await;
+                    };
                     if self.observe_with_ownership(&update, v2.as_mut()).await? {
                         watchdog.reset_on_activity();
                         idle_sleep.as_mut().reset(watchdog.sleep_deadline());
@@ -1969,6 +1978,36 @@ impl AcpSessionPump {
                 return Ok(stop_reason.to_owned());
             }
         }
+    }
+
+    /// 更新通道提前关闭时收口尚在等待的 `session/prompt` 响应，避免截断对端风控或结束响应。
+    async fn finish_turn_on_update_eof(
+        &mut self,
+        waiting_response: bool,
+        response: std::pin::Pin<
+            &mut impl Future<Output = Result<AcpPromptResponse, AcpDriverError>>,
+        >,
+        mut v2: Option<&mut V2Turn>,
+        watchdog: &mut TurnIdleWatchdog,
+    ) -> Result<String, AcpDriverError> {
+        if waiting_response {
+            let result = response.await;
+            if let Some(stop_reason) = self
+                .handle_prompt_response(result, v2.as_deref_mut(), watchdog)
+                .await?
+            {
+                return Ok(stop_reason);
+            }
+            if let Some(stop_reason) = v2
+                .as_deref()
+                .and_then(|turn| turn.terminal(self.foreground_active))
+            {
+                tracing::debug!(stop_reason, "acp_turn_finished");
+                self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
+                return Ok(stop_reason.to_owned());
+            }
+        }
+        Err(self.conn.transport_error())
     }
 
     /// 排空伴随 `session/prompt` 响应同时到达的更新，并推进 ACP v1/v2 回合状态机。
