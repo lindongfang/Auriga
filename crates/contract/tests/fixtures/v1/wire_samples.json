@@ -315,6 +315,33 @@
       }
     },
     {
+      "type": "command",
+      "requestId": "req-storage-stats",
+      "command": {
+        "action": "storage_stats",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-storage-compact-default",
+      "command": {
+        "action": "storage_compact_cold",
+        "payload": {}
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-storage-compact-custom",
+      "command": {
+        "action": "storage_compact_cold",
+        "payload": {
+          "archivedMinAgeDays": 30,
+          "subagentMinAgeDays": 7
+        }
+      }
+    },
+    {
       "type": "subscribe",
       "subscriptionId": "sub-1",
       "target": {
@@ -1012,6 +1039,76 @@
       "type": "goodbye",
       "reason": "future_disconnect_reason",
       "extra": { "code": 4001 }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-storage-stats",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "storage_stats",
+          "data": {
+            "controlDbBytes": 1024,
+            "transcriptDbBytes": 4096,
+            "transcriptWalBytes": 0,
+            "transcriptUsedBytes": 4096,
+            "transcriptFreelistBytes": 0,
+            "transcriptFreelistPages": 0,
+            "transcriptPageCount": 1,
+            "transcriptPageSize": 4096,
+            "subagentEventsBytes": 512,
+            "subagentShareBps": 2500,
+            "blobsTotalBytes": 0,
+            "blobsAttachmentsBytes": 0,
+            "blobsInlineMediaBytes": 0,
+            "blobsOffloadedTextBytes": 0,
+            "blobsEphemeralBytes": 0,
+            "aurigaManagedTotalBytes": 5120,
+            "diskAvailableBytes": null,
+            "nativeHarnessDirs": [
+              {
+                "harnessId": "codex",
+                "displayPath": null,
+                "byteLen": 1024,
+                "fileCount": 3,
+                "truncated": false
+              }
+            ],
+            "softWarnings": [
+              {
+                "kind": "future_storage_warning",
+                "thresholdBytes": 100,
+                "actualBytes": 200,
+                "message": "future"
+              }
+            ],
+            "eligibleArchivedSessions": 1,
+            "eligibleSettledSubagents": 2,
+            "alreadyCompactedItems": 0,
+            "autoCompactEnabled": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-storage-compact-default",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "storage_compact_cold",
+          "data": {
+            "compactedItems": 5,
+            "compactedSessions": 1,
+            "compactedSubagents": 2,
+            "freedLogicalBytes": 20480,
+            "freedBlobBytes": 4096,
+            "freedBlobFiles": 1,
+            "skippedActiveSessions": 0,
+            "vacuumReclaimedPages": 2
+          }
+        }
+      }
     }
   ]
 }

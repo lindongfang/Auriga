@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -26,6 +26,7 @@
 | openspec/specs/desktop-workbench/spec.md | 桌面首次启动二选一引导、纯远程无本机视图与多节点会话工作台 | 首次引导选择纯远程、启用本机与多节点分组侧栏在双内核下无溢出渲染 | WKBN-011 |
 | openspec/specs/desktop-workbench/spec.md | 桌面端发起远程配对连接与断开重连及权限范围视图裁剪 | 粘贴配对码验证指纹提交 2A 配对、状态轮询反馈与重连删除 | WKBN-012 |
 | openspec/specs/desktop-workbench/spec.md | 本机宿主远程网关热开关、配对码签发、2A 待审审批与已配对设备撤销界面 | 宿主运维面板热启远程网关、签发配对码、核对指纹审批 2A 请求与撤销设备 | WKBN-013 |
+| openspec/specs/desktop-workbench/spec.md | 多节点存储拆解账单、软水位提醒与权限裁剪的一键冷态瘦身界面 | 本机与远程节点存储账单展示、软水位提示、二次确认瘦身及远程权限严格裁剪 | WKBN-014 |
 
 ## Cases
 
@@ -106,3 +107,9 @@
 - 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
 - 操作步骤：在 Playwright `chromium` 与 `webkit` 双内核（含 `390×600` 窄视口与 `1280×800` 视口）及 Vitest 单元测试下验证宿主远程运维 UI：① **权限隐藏对照**：以 `grantedScope = "remote_client"`（及 `"remote_notifier"`）加载，确认彻底隐藏整个 `HostOpsPanel` 及全部远程开关、配对码、2A 审批与设备撤销按钮；② **热开关默认地址 `127.0.0.1:0` 与自定义证书预检弹窗**：以 `local_owner`（对照 `local_admin`）进入运维面板远程区，留空监听地址以自签名点击「开启远程网关」确认弹窗回显默认 `127.0.0.1:0`、`SelfSignedSpkiPinned` 与 `hostStatus.identityFingerprint` 分组 SPKI；再填写自定义监听地址与模拟 PEM 路径，验证通过 `inspectTlsCert` 预检返回真实叶证书 SPKI 指纹后再弹出 `ConfirmDialog`（先点取消零发送 `remote_enable`，再确认后发送 `remote_enable` 并显示 `listenAddr` 与「关闭远程网关」）；点击关闭验证 `remote_disable`；③ **短期配对码生成与安全复制**：输入可选通告地址（校验页面存在无中继、需自行保障网络可达性的提示文案）与 TTL（测 `<30` / `>600` 前端与校验拦截），生成后观测倒计时、调用受控剪贴板复制并核验不显示永久私钥；④ **2A 轮询队列真实契约审批/拒绝**：通过 `pairing_requests_list` 轮询获取真实字段（`requestId`、`deviceId`、`role`、4 字符分组 `publicKeyFingerprint`、`createdAtMs`、`expiresAtMs`，无虚构设备名），经 `ConfirmDialog` 批准第一条触发 `pairing_request_decide(Approve)`，拒绝第二条触发 `Reject`；⑤ **已配对设备清单与二次确认撤销**：合并 `WatchTopic::PairedDevices` 与 `device_list`（展示 `deviceId`、`role`、`revoked`、`authGeneration`、`publicKeyFingerprint`、`tamperedRecordCount`），点击撤销先测弹窗取消再确认触发 `device_revoke` 并核验列表刷新为 `revoked: true`；全程检验零 `<select>`、零 `innerHTML`、窄视口无溢出与零报错。
 - 预期结果：① `remote_client`/`remote_notifier` 下远程运维彻底不可见；② 开启默认回退 `127.0.0.1:0`，自签名与自定义 PEM 均经受控 `ConfirmDialog` 展示真实监听地址、模式与叶证书 SPKI 指纹后才执行；③ 短期配对码显示倒计时与无中继提示、边界拦截有效且可复制；④ 2A 队列字段完全对齐 `auriga-contract`，审批与拒绝即时更新列表；⑤ 设备撤销经二次确认生效；双内核零原生 `<select>`、零 `innerHTML`、窄/宽视口零溢出及零 `console.error`/`pageerror`。
+
+### WKBN-014 本机与远程节点存储账单展示、软水位提示、二次确认瘦身及远程权限严格裁剪
+
+- 用例级别：L3/L5（Windows 本地双内核 + 三平台 CI）
+- 操作步骤：在 `clients/` 下先运行纯逻辑单元测试与全量静态门禁（`npm --prefix clients run check:static && npm --prefix clients run test:unit`，验证 `storage-helpers.ts` 的 `formatBytes`、`formatBpsPercent`、`summarizeSoftWarnings`、未知 `StorageSoftWarningKind::Unknown` 兜底展示与路径脱敏辅助），再通过 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核在 `900×700` 窄视口及 `1280×800` 标准视口下验证完整工作台多节点存储交互（同时保持既有 `desktop-smoke.spec.ts` 与既有面板零退化）：① **本机 `local_owner` 存储账单、软水位横幅与二次确认瘦身**：在 `HostOpsPanel` 下确认渲染 `NodeStoragePanel`，校验展示 `aurigaManagedTotalBytes`、卷可用空间、`control.db`、`transcript.db` 有效数据页与 Freelist 空闲页、WAL 体积、子代理万分比占比、`blobs/` 四分类占用的数值、本机原生参考目录 `displayPath` 与 `[data-testid="storage-soft-warning-banner"]` / `[data-testid="node-storage-warning-pill"]` 软水位提醒；点击 `[data-testid="storage-compact-btn"]` 弹出 `@kobalte/core` `[data-testid="storage-compact-confirm-dialog"]`（核对确认文案明确告知仅折叠已归档会话与已完结子代理过程输出并永久保留全部主对话与图像附件），先点击取消核对未派发 `storage_compact_cold`；再次打开并点击确认，验证发出 `storage_compact_cold`、页面展示释放字节与折叠条数反馈并自动触发 `storage_stats` 刷新账单；② **`remote_client` 远程节点脱敏账单与严苛权限裁剪**：切换至 `grantedScope === "remote_client"` 的已配对远程节点，点击节点存储视图入口加载 `<NodeStoragePanel />`，校验脱敏账单正确呈现且原生目录 `displayPath === null` 处仅显示脱敏占位说明（DOM 全文严禁包含宿主机本地绝对路径如 `C:\Users\...` 或 `/home/...`），完成一次二次确认瘦身交互；**同时严格断言**在 `remote_client` 节点下 DOM 中 `HostOpsPanel` 容器及全部本机专属运维入口（远程网关开关、配对码签发、待审配对审批、设备列表/撤销、一致性备份、宿主停机按钮）元素计数严格等于 `0`；③ **`remote_notifier` 不可见存储视图**：切换至 `grantedScope === "remote_notifier"` 的远程节点，断言工作台不渲染存储入口与 `NodeStoragePanel` 内容，且传输层未对该节点发出 `storage_stats` 或 `storage_compact_cold`；④ **跨内核零原语违规与无溢出守卫**：在双内核各视口下统计全局原生 `<select>` 计数、检测零 `innerHTML` 违规、测量 `document.documentElement` 与 `[data-testid="desktop-shell"]` 满足 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight` 零双轴溢出，且存储面板所在内部 `.scroll-region` 与卡片容器满足 `scrollWidth <= clientWidth`（零水平溢出、无截断遮挡），并全程采集 `console.error` 与 `pageerror`。
+- 预期结果：① `storage-helpers.ts` 单元测试与 `check:static`（含 `tsc`、`eslint-plugin-solid`、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs`）全绿通过；② 本机 `local_owner` 与 `remote_client` 均可准确呈现存储账单拆解与纯提示性软水位横幅/徽标，取消确认弹窗零发送指令，确认瘦身后即时派发 `storage_compact_cold` 并刷新账单与释放摘要；③ `remote_client` 下脱敏路径严禁泄露宿主机本地绝对路径，且 `HostOpsPanel` 及全部本机专属管理按钮计数严格为 `0`；`remote_notifier` 彻底隐藏存储视图且零发送存储指令；④ `chromium` 与 `webkit` 双内核窄/宽视口下全程无水平或垂直未约束溢出、全局零原生 `<select>`、零 `innerHTML`、零 `console.error` 与零 `pageerror`。

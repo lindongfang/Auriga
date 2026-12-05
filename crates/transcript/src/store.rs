@@ -24,10 +24,11 @@ use crate::compaction::{
     COMPACT_PREVIEW_MAX_BYTES, DEFAULT_INLINE_MEDIA_MIN_BYTES,
     DEFAULT_INLINE_OFFLOAD_THRESHOLD_BYTES, DEFAULT_MAX_DECOMPRESS_BYTES,
     DEFAULT_MAX_ITEM_PERSIST_BYTES, DEFAULT_ZSTD_COMPRESSION_LEVEL, ExtractedBlobRef,
-    ExtractedInlineMedia, HARD_MAX_DECOMPRESS_BYTES, MIN_INLINE_OFFLOAD_THRESHOLD_BYTES,
-    MIN_ITEM_PERSIST_BYTES, TRUNCATION_MARKER, build_compact_preview,
-    compute_effective_decompress_limit, decompress_tz_blob_bounded, extract_inline_raster_media,
-    is_truncatable_kind, sha256_hex, truncate_head_tail, truncate_tail_keeping_head,
+    ExtractedInlineMedia, HARD_MAX_DECOMPRESS_BYTES, MIN_COLD_COMPACT_MIN_INLINE_BYTES,
+    MIN_INLINE_OFFLOAD_THRESHOLD_BYTES, MIN_ITEM_PERSIST_BYTES, TRUNCATION_MARKER,
+    build_cold_compacted_preview, build_compact_preview, compute_effective_decompress_limit,
+    decompress_tz_blob_bounded, extract_inline_raster_media, is_truncatable_kind, sha256_hex,
+    truncate_head_tail, truncate_tail_keeping_head,
 };
 use crate::error::TranscriptError;
 use crate::schema::{check_newer_schema_read_only, initialize_schema, map_open_or_corrupt};
@@ -185,6 +186,10 @@ pub struct StoredTimelineItem {
     pub payload_blob_id: Option<String>,
     /// 已从正文提取剥离并去重落盘的 `cm-*` 内联光栅图像引用清单。
     pub extracted_blobs: Vec<ExtractedBlobRef>,
+    /// 原始未压缩正文逻辑字节数（外置或冷态折叠前统计，未触发时为 `0`）。
+    pub payload_raw_bytes: u64,
+    /// L1 冷态折叠完成时间戳（Unix 毫秒；未折叠时为 `None`）。
+    pub compacted_at_ms: Option<i64>,
 }
 
 /// 存储在 `transcript.db` `session_subagents` 侧表中的子 Agent 委派索引记录。
@@ -264,6 +269,81 @@ pub struct IdleMaintenanceReport {
     pub wal_busy: bool,
 }
 
+/// L1 冷态过程条目无损折叠请求参数。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColdCompactionRequest {
+    /// 待执行整根会话范围冷态折叠的已归档根会话 ID 列表。
+    pub archived_session_ids: Vec<String>,
+    /// 可选已完结子代理截止时间戳（Unix 毫秒；`Some(cutoff)` 时匹配 `updated_at_ms <= cutoff` 的完结态子代理）。
+    pub subagent_cutoff_ms: Option<i64>,
+    /// 行内未外置过程条目触发折叠的最小字节门槛（内部钳制 `>= 256`）。
+    pub min_inline_bytes: usize,
+    /// 事务提交后允许执行的增量真空回收最大页数（`0` 表示跳过，`> 4096` 钳制至 `4096`）。
+    pub max_vacuum_pages: u32,
+    /// 本轮折叠记账时间戳（Unix 毫秒）。
+    pub now_ms: i64,
+}
+
+/// L1 冷态过程条目折叠执行结果报告。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ColdCompactionReport {
+    /// 本轮实际被冷态折叠的过程条目总数。
+    pub compacted_items: u64,
+    /// 本轮实际发生条目折叠的独立根会话数。
+    pub compacted_sessions: u64,
+    /// 本轮实际被折叠的独立子代理作用域数量。
+    pub compacted_subagents: u64,
+    /// 原始逻辑正文与折叠后紧凑预览字节差值累计释放量。
+    pub freed_logical_bytes: u64,
+    /// 全局引用归零并从磁盘删除的 `tz-*` 物理字节总和。
+    pub freed_blob_bytes: u64,
+    /// 全局引用归零并从磁盘删除的 `tz-*` 文件个数。
+    pub freed_blob_files: u64,
+    /// 因仍处于 `active_dirty_sessions` 或写线程未提交批次而被完整跳过的根会话数。
+    pub skipped_active_sessions: u64,
+    /// 本轮通过有界 `PRAGMA incremental_vacuum` 实际回收的空闲页数。
+    pub vacuum_reclaimed_pages: u32,
+}
+
+/// 展示快照库只读存储拆解账单统计结果。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TranscriptStorageStats {
+    /// `transcript.db` 主数据库文件物理字节数。
+    pub transcript_db_bytes: u64,
+    /// `transcript.db-wal` 侧车文件物理字节数。
+    pub transcript_wal_bytes: u64,
+    /// SQLite 有效数据页总字节数（`(page_count - freelist_count) * page_size`）。
+    pub transcript_used_bytes: u64,
+    /// SQLite Freelist 空闲页总字节数（`freelist_count * page_size`）。
+    pub transcript_freelist_bytes: u64,
+    /// SQLite Freelist 空闲页数。
+    pub transcript_freelist_pages: u64,
+    /// SQLite 数据库总页数。
+    pub transcript_page_count: u64,
+    /// SQLite 单页字节大小。
+    pub transcript_page_size: u64,
+    /// 全部子代理时间线条目原始逻辑字节总和。
+    pub subagent_events_bytes: u64,
+    /// 子代理时间线条目占全库时间线逻辑体积万分比（`0..=10000`）。
+    pub subagent_share_bps: u32,
+    /// `blobs/` 四分类记录占用字节总和。
+    pub blobs_total_bytes: u64,
+    /// 持久上行附件占用字节数。
+    pub blobs_attachments_bytes: u64,
+    /// 已提取内联安全光栅图（`cm-*`）占用字节数。
+    pub blobs_inline_media_bytes: u64,
+    /// 外置 Zstd 压缩正文（`tz-*`）占用字节数。
+    pub blobs_offloaded_text_bytes: u64,
+    /// 尚未认领转正的临时附件占用字节数。
+    pub blobs_ephemeral_bytes: u64,
+    /// 传入已归档会话列表中仍存在未折叠重型过程条目的根会话数。
+    pub eligible_archived_sessions: u64,
+    /// 满足完结态与截止时间戳且仍存在未折叠重型过程条目的子代理作用域数。
+    pub eligible_settled_subagents: u64,
+    /// 全库已完成 L1 冷态折叠的条目总数。
+    pub already_compacted_items: u64,
+}
+
 /// 按 `(root_session_id, generation)` 记录内存态不可逆 `has_write_gap`。
 type GapMap = Arc<Mutex<HashMap<String, String>>>;
 
@@ -323,6 +403,10 @@ enum WriteCmd {
     IdleMaintenance {
         max_pages: u32,
         reply: mpsc::SyncSender<Result<IdleMaintenanceReport, TranscriptError>>,
+    },
+    CompactColdHistory {
+        request: ColdCompactionRequest,
+        reply: mpsc::SyncSender<Result<ColdCompactionReport, TranscriptError>>,
     },
     Shutdown {
         reply: mpsc::SyncSender<Result<(), TranscriptError>>,
@@ -1074,6 +1158,63 @@ impl TranscriptStore {
         })
     }
 
+    /// 经专用单写线程对已归档会话与超期已完结子代理执行幂等、原子的 L1 冷态过程条目折叠。
+    ///
+    /// 绝对豁免 L0 核心对话、`session_subagents` 元数据与全部 `cm-*` / 上行附件；
+    /// 处于 `active_dirty_sessions` 或写线程未提交批次的目标根会话将被完整跳过并计入 `skipped_active_sessions`。
+    ///
+    /// # Errors
+    ///
+    /// 写线程已关闭或数据库/文件系统维护异常时返回 [`TranscriptError`]。
+    pub fn compact_cold_history(
+        &self,
+        request: ColdCompactionRequest,
+    ) -> Result<ColdCompactionReport, TranscriptError> {
+        self.send_sync_cmd(|reply| WriteCmd::CompactColdHistory { request, reply })
+    }
+
+    /// 只读查询当前展示快照库的存储拆解账单统计（无任何写入或建库副作用）。
+    ///
+    /// # Errors
+    ///
+    /// 数据库版本高于支持版本、库损坏或只读查询失败时返回 [`TranscriptError`]。
+    pub fn storage_stats(
+        &self,
+        archived_session_ids: &[String],
+        subagent_cutoff_ms: Option<i64>,
+        min_inline_bytes: usize,
+    ) -> Result<TranscriptStorageStats, TranscriptError> {
+        query_storage_stats_at(
+            &self.db_path,
+            archived_session_ids,
+            subagent_cutoff_ms,
+            min_inline_bytes,
+        )
+    }
+
+    /// 静态纯只读查询指定数据目录（或 `transcript.db` 文件路径）的存储拆解账单。
+    ///
+    /// 若目标库尚不存在则直接返回全零 [`TranscriptStorageStats`]，严禁新建 `transcript.db` 或 `-wal`/`-shm` 侧车文件；
+    /// 若库版本高于支持版本则返回 [`TranscriptError::IncompatibleNewerSchema`] 且保持字节级只读。
+    ///
+    /// # Errors
+    ///
+    /// 数据库版本高于支持版本、库损坏或只读查询失败时返回 [`TranscriptError`]。
+    pub fn query_storage_stats_readonly(
+        db_dir_or_path: impl AsRef<Path>,
+        archived_session_ids: &[String],
+        subagent_cutoff_ms: Option<i64>,
+        min_inline_bytes: usize,
+    ) -> Result<TranscriptStorageStats, TranscriptError> {
+        let db_path = resolve_readonly_db_path(db_dir_or_path.as_ref());
+        query_storage_stats_at(
+            &db_path,
+            archived_session_ids,
+            subagent_cutoff_ms,
+            min_inline_bytes,
+        )
+    }
+
     /// 有序排空全部队列并等待专用单写线程退出。
     ///
     /// # Errors
@@ -1262,7 +1403,7 @@ fn load_turn_items(
             "SELECT te.anchor_seq, te.event_seq, te.turn_index, te.item_kind, te.merge_mode, te.is_complete,
                     te.payload_json, te.approval_card_json, te.subagent_session_id, te.delegation_json,
                     te.payload_blob_id, te.payload_raw_bytes, te.truncated_bytes, te.extracted_blobs_json,
-                    b.raw_byte_len
+                    b.raw_byte_len, te.compacted_at_ms
              FROM transcript_events te
              LEFT JOIN blobs b ON b.blob_id = te.payload_blob_id
              WHERE te.root_session_id = ?1 AND te.generation = ?2
@@ -1318,6 +1459,7 @@ struct TurnRawRow {
     truncated_bytes_i64: i64,
     extracted_blobs_json: Option<String>,
     blob_raw_byte_len_i64: Option<i64>,
+    compacted_at_ms: Option<i64>,
 }
 
 fn map_turn_raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRawRow> {
@@ -1337,6 +1479,7 @@ fn map_turn_raw_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRawRow> {
         truncated_bytes_i64: row.get(12)?,
         extracted_blobs_json: row.get(13)?,
         blob_raw_byte_len_i64: row.get(14)?,
+        compacted_at_ms: row.get(15)?,
     })
 }
 
@@ -1366,28 +1509,34 @@ fn decode_turn_row(
     let merge_mode: DeltaMergeMode =
         serde_json::from_str(&format!("\"{}\"", raw.merge_str)).unwrap_or(DeltaMergeMode::Unknown);
     let inline_preview = delta.text_delta.unwrap_or_default();
-    let text = match raw.payload_blob_id.as_deref() {
-        Some(blob_id) => {
-            let effective_limit = compute_effective_decompress_limit(
-                kind,
-                u64::try_from(raw.payload_raw_bytes_i64).unwrap_or(0),
-                raw.blob_raw_byte_len_i64
-                    .and_then(|v| u64::try_from(v).ok()),
-                max_decompress_bytes,
-            );
-            match decompress_tz_blob_bounded(blobs_dir, blob_id, effective_limit) {
-                Ok(full) => full,
-                Err(err) => {
-                    tracing::warn!(
-                        blob_id = %blob_id,
-                        reason = ?err,
-                        "只读分页解压外置 tz-* 正文失败，已降级返回行内预览"
-                    );
-                    inline_preview
+    let payload_raw_bytes = u64::try_from(raw.payload_raw_bytes_i64).unwrap_or(0);
+    // 已冷态折叠条目直接返回行内紧凑预览，绝不再尝试解压或读取旧 tz-* 磁盘文件。
+    let text = if raw.compacted_at_ms.is_some() {
+        inline_preview
+    } else {
+        match raw.payload_blob_id.as_deref() {
+            Some(blob_id) => {
+                let effective_limit = compute_effective_decompress_limit(
+                    kind,
+                    payload_raw_bytes,
+                    raw.blob_raw_byte_len_i64
+                        .and_then(|v| u64::try_from(v).ok()),
+                    max_decompress_bytes,
+                );
+                match decompress_tz_blob_bounded(blobs_dir, blob_id, effective_limit) {
+                    Ok(full) => full,
+                    Err(err) => {
+                        tracing::warn!(
+                            blob_id = %blob_id,
+                            reason = ?err,
+                            "只读分页解压外置 tz-* 正文失败，已降级返回行内预览"
+                        );
+                        inline_preview
+                    }
                 }
             }
+            None => inline_preview,
         }
-        None => inline_preview,
     };
     let extracted_blobs = decode_extracted_blobs(raw.extracted_blobs_json.as_deref());
     Ok(StoredTimelineItem {
@@ -1407,6 +1556,8 @@ fn decode_turn_row(
         truncated_bytes: u64::try_from(raw.truncated_bytes_i64).unwrap_or(0),
         payload_blob_id: raw.payload_blob_id,
         extracted_blobs,
+        payload_raw_bytes,
+        compacted_at_ms: raw.compacted_at_ms,
     })
 }
 
@@ -1648,6 +1799,14 @@ fn handle_writer_command(
             let _ = reply.send(res);
             false
         }
+        WriteCmd::CompactColdHistory { request, reply } => {
+            // 严禁提前刷写未提交批次，直接核对批内未落盘与数据库活跃脏会话状态。
+            let pending_roots: HashSet<String> =
+                acc.batch.keys().map(|(sid, _, _)| sid.clone()).collect();
+            let res = exec_compact_cold_history(ctx, &pending_roots, &request);
+            let _ = reply.send(res);
+            false
+        }
         WriteCmd::Shutdown { reply } => {
             acc.flush_into(ctx);
             let _ = reply.send(exec_shutdown_clean(ctx));
@@ -1731,6 +1890,7 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
         | WriteCmd::FlushPendingKeepDirty { .. }
         | WriteCmd::DeleteSessionHard { .. }
         | WriteCmd::IdleMaintenance { .. }
+        | WriteCmd::CompactColdHistory { .. }
         | WriteCmd::Shutdown { .. } => {}
     }
 }
@@ -3252,6 +3412,613 @@ fn exec_idle_maintenance(
         freelist_after,
         wal_checkpointed,
         wal_busy,
+    })
+}
+
+// ================================= L1 冷态折叠与只读存储账单拆解 =================================
+
+struct ColdCandidateEventRow {
+    generation: String,
+    anchor_seq_i64: i64,
+    subagent_session_id: String,
+    payload_json: String,
+    payload_blob_id: Option<String>,
+    payload_raw_bytes_i64: i64,
+}
+
+fn load_active_dirty_session_set(
+    conn: &Connection,
+    pending_batch_roots: &HashSet<String>,
+) -> Result<HashSet<String>, TranscriptError> {
+    let mut dirty = pending_batch_roots.clone();
+    let mut stmt = conn
+        .prepare("SELECT root_session_id FROM active_dirty_sessions")
+        .map_err(|err| TranscriptError::sqlite("查询活跃脏会话集合", err))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|err| TranscriptError::sqlite("遍历活跃脏会话集合", err))?;
+    for row in rows {
+        let sid = row.map_err(|err| TranscriptError::sqlite("读取活跃脏会话 ID", err))?;
+        dirty.insert(sid);
+    }
+    Ok(dirty)
+}
+
+fn load_eligible_subagent_scopes(
+    conn: &Connection,
+    cutoff_ms: i64,
+) -> Result<HashSet<(String, String, String)>, TranscriptError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT root_session_id, generation, subagent_session_id
+             FROM session_subagents
+             WHERE status IN ('completed', 'failed', 'cancelled')
+               AND updated_at_ms <= ?1
+               AND subagent_session_id != ''",
+        )
+        .map_err(|err| TranscriptError::sqlite("查询超期已完结子代理作用域", err))?;
+    let rows = stmt
+        .query_map(params![cutoff_ms], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|err| TranscriptError::sqlite("遍历超期已完结子代理作用域", err))?;
+    let mut scopes = HashSet::new();
+    for row in rows {
+        scopes
+            .insert(row.map_err(|err| TranscriptError::sqlite("读取超期已完结子代理作用域", err))?);
+    }
+    Ok(scopes)
+}
+
+fn collect_cold_candidate_events_for_root(
+    tx: &rusqlite::Transaction<'_>,
+    root_session_id: &str,
+    min_inline_bytes_i64: i64,
+) -> Result<Vec<ColdCandidateEventRow>, TranscriptError> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT generation, anchor_seq, subagent_session_id, payload_json,
+                    payload_blob_id, payload_raw_bytes
+             FROM transcript_events
+             WHERE root_session_id = ?1
+               AND compacted_at_ms IS NULL
+               AND item_kind IN ('tool_call', 'reasoning_block', 'unknown')
+               AND (payload_blob_id IS NOT NULL OR length(CAST(payload_json AS BLOB)) > ?2)",
+        )
+        .map_err(|err| TranscriptError::sqlite("准备冷态折叠候选条目查询", err))?;
+    let rows = stmt
+        .query_map(params![root_session_id, min_inline_bytes_i64], |r| {
+            Ok(ColdCandidateEventRow {
+                generation: r.get(0)?,
+                anchor_seq_i64: r.get(1)?,
+                subagent_session_id: r.get(2)?,
+                payload_json: r.get(3)?,
+                payload_blob_id: r.get(4)?,
+                payload_raw_bytes_i64: r.get(5)?,
+            })
+        })
+        .map_err(|err| TranscriptError::sqlite("执行冷态折叠候选条目查询", err))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|err| TranscriptError::sqlite("读取冷态折叠候选条目", err))
+}
+
+fn cleanup_compacted_tz_blobs_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    candidates: &HashSet<(String, String)>,
+) -> Result<Vec<(String, u64)>, TranscriptError> {
+    let mut files_to_remove = Vec::new();
+    for (sid, old_tz_id) in candidates {
+        let still_referenced: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM transcript_events
+                 WHERE root_session_id = ?1 AND payload_blob_id = ?2
+                 LIMIT 1",
+                params![sid, old_tz_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| TranscriptError::sqlite("检查冷态折叠旧 tz-* 会话引用", err))?;
+        if still_referenced.is_some() {
+            continue;
+        }
+
+        tx.execute(
+            "DELETE FROM session_blob_refs WHERE root_session_id = ?1 AND blob_id = ?2",
+            params![sid, old_tz_id],
+        )
+        .map_err(|err| TranscriptError::sqlite("解除冷态折叠旧 tz-* 会话引用", err))?;
+
+        let blob_byte_len: Option<i64> = tx
+            .query_row(
+                "SELECT byte_len FROM blobs
+                 WHERE blob_id = ?1
+                   AND blob_id LIKE 'tz-%'
+                   AND is_ephemeral = 0
+                   AND NOT EXISTS (SELECT 1 FROM session_blob_refs r WHERE r.blob_id = blobs.blob_id)
+                   AND NOT EXISTS (SELECT 1 FROM transcript_events te WHERE te.payload_blob_id = blobs.blob_id)",
+                params![old_tz_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| TranscriptError::sqlite("查询归零 tz-* 字节数", err))?;
+
+        if let Some(byte_len_i64) = blob_byte_len {
+            let deleted = tx
+                .execute(
+                    "DELETE FROM blobs
+                     WHERE blob_id = ?1
+                       AND blob_id LIKE 'tz-%'
+                       AND is_ephemeral = 0
+                       AND NOT EXISTS (SELECT 1 FROM session_blob_refs r WHERE r.blob_id = blobs.blob_id)
+                       AND NOT EXISTS (SELECT 1 FROM transcript_events te WHERE te.payload_blob_id = blobs.blob_id)",
+                    params![old_tz_id],
+                )
+                .map_err(|err| TranscriptError::sqlite("删除归零 tz-* 元数据", err))?;
+            if deleted > 0 {
+                files_to_remove.push((old_tz_id.clone(), u64::try_from(byte_len_i64).unwrap_or(0)));
+            }
+        }
+    }
+    Ok(files_to_remove)
+}
+
+fn compact_single_candidate_row(
+    tx: &rusqlite::Transaction<'_>,
+    root_session_id: &str,
+    row: ColdCandidateEventRow,
+    now_ms: i64,
+) -> Result<(u64, Option<String>), TranscriptError> {
+    let mut delta: TimelineDelta =
+        serde_json::from_str(&row.payload_json).map_err(|_| TranscriptError::CorruptDatabase {
+            reason: "冷态折叠反序列化 payload_json 失败".to_owned(),
+        })?;
+    let current_text = delta.text_delta.as_deref().unwrap_or("");
+    let compacted_text = build_cold_compacted_preview(current_text, COMPACT_PREVIEW_MAX_BYTES);
+    let prev_raw = u64::try_from(row.payload_raw_bytes_i64).unwrap_or(0);
+    let raw_bytes = prev_raw.max(u64::try_from(current_text.len()).unwrap_or(u64::MAX));
+    let compacted_len = u64::try_from(compacted_text.len()).unwrap_or(0);
+    let freed_logical = raw_bytes.saturating_sub(compacted_len);
+
+    delta.text_delta = Some(compacted_text);
+    let new_payload_json =
+        serde_json::to_string(&delta).map_err(|_| TranscriptError::InvalidArgument {
+            context: "冷态折叠序列化 TimelineDelta 失败",
+        })?;
+
+    tx.execute(
+        "UPDATE transcript_events
+         SET payload_json = ?1,
+             payload_blob_id = NULL,
+             payload_raw_bytes = ?2,
+             compacted_at_ms = ?3
+         WHERE root_session_id = ?4
+           AND generation = ?5
+           AND anchor_seq = ?6",
+        params![
+            new_payload_json,
+            i64::try_from(raw_bytes).unwrap_or(i64::MAX),
+            now_ms,
+            root_session_id,
+            row.generation,
+            row.anchor_seq_i64,
+        ],
+    )
+    .map_err(|err| TranscriptError::sqlite("更新冷态折叠时间线条目", err))?;
+
+    Ok((freed_logical, row.payload_blob_id))
+}
+
+fn run_bounded_vacuum_after_compaction(
+    conn: &Connection,
+    max_vacuum_pages: u32,
+) -> Result<u32, TranscriptError> {
+    if max_vacuum_pages == 0 {
+        return Ok(0);
+    }
+    let freelist_before = query_freelist_count(conn)?;
+    if freelist_before == 0 {
+        return Ok(0);
+    }
+    let vacuum_sql = format!("PRAGMA incremental_vacuum({max_vacuum_pages});");
+    let mut stmt = conn
+        .prepare(&vacuum_sql)
+        .map_err(|err| TranscriptError::sqlite("准备冷态折叠 PRAGMA incremental_vacuum", err))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|err| TranscriptError::sqlite("执行冷态折叠 PRAGMA incremental_vacuum", err))?;
+    while rows
+        .next()
+        .map_err(|err| TranscriptError::sqlite("迭代冷态折叠 PRAGMA incremental_vacuum", err))?
+        .is_some()
+    {}
+    drop(rows);
+    drop(stmt);
+    let freelist_after = query_freelist_count(conn)?;
+    Ok(u32::try_from(freelist_before.saturating_sub(freelist_after)).unwrap_or(u32::MAX))
+}
+
+fn remove_obsolete_tz_files_from_disk(
+    blobs_dir: &Path,
+    files_to_remove: Vec<(String, u64)>,
+) -> (u64, u64) {
+    let mut freed_blob_bytes = 0_u64;
+    let mut freed_blob_files = 0_u64;
+    for (blob_id, db_byte_len) in files_to_remove {
+        if let Ok(path) = blob_file_path(blobs_dir, &blob_id) {
+            let physical_bytes = std::fs::metadata(&path).map_or(db_byte_len, |m| m.len());
+            if path.is_file() && remove_blob_file(blobs_dir, &blob_id).is_ok() {
+                freed_blob_files = freed_blob_files.saturating_add(1);
+                freed_blob_bytes = freed_blob_bytes.saturating_add(physical_bytes);
+            }
+        }
+    }
+    (freed_blob_bytes, freed_blob_files)
+}
+
+fn exec_compact_cold_history(
+    ctx: &mut WriterLoopContext,
+    pending_batch_roots: &HashSet<String>,
+    request: &ColdCompactionRequest,
+) -> Result<ColdCompactionReport, TranscriptError> {
+    let min_inline_bytes = request
+        .min_inline_bytes
+        .max(MIN_COLD_COMPACT_MIN_INLINE_BYTES);
+    let min_inline_bytes_i64 = i64::try_from(min_inline_bytes).unwrap_or(i64::MAX);
+    let max_vacuum_pages = request.max_vacuum_pages.min(4096);
+
+    let active_dirty_set = load_active_dirty_session_set(&ctx.conn, pending_batch_roots)?;
+    let archived_set: HashSet<String> = request
+        .archived_session_ids
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .collect();
+    let eligible_subagents = match request.subagent_cutoff_ms {
+        Some(cutoff) => load_eligible_subagent_scopes(&ctx.conn, cutoff)?,
+        None => HashSet::new(),
+    };
+
+    let mut candidate_roots = archived_set.clone();
+    for (root_sid, _, _) in &eligible_subagents {
+        candidate_roots.insert(root_sid.clone());
+    }
+
+    let mut safe_roots = Vec::new();
+    let mut skipped_active_sessions = 0_u64;
+    for sid in candidate_roots {
+        if active_dirty_set.contains(&sid) {
+            skipped_active_sessions = skipped_active_sessions.saturating_add(1);
+        } else {
+            safe_roots.push(sid);
+        }
+    }
+    safe_roots.sort();
+
+    if safe_roots.is_empty() {
+        return Ok(ColdCompactionReport {
+            skipped_active_sessions,
+            ..ColdCompactionReport::default()
+        });
+    }
+
+    let mut compacted_items = 0_u64;
+    let mut compacted_roots: HashSet<String> = HashSet::new();
+    let mut compacted_subagents: HashSet<(String, String, String)> = HashSet::new();
+    let mut freed_logical_bytes = 0_u64;
+    let mut obsolete_tz_candidates: HashSet<(String, String)> = HashSet::new();
+
+    let tx = ctx
+        .conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启 L1 冷态折叠事务", err))?;
+
+    for root_sid in &safe_roots {
+        let is_archived_root = archived_set.contains(root_sid);
+        let rows = collect_cold_candidate_events_for_root(&tx, root_sid, min_inline_bytes_i64)?;
+        for row in rows {
+            let gen_copy = row.generation.clone();
+            let sub_copy = row.subagent_session_id.clone();
+            let in_scope = is_archived_root
+                || (!sub_copy.is_empty()
+                    && eligible_subagents.contains(&(
+                        root_sid.clone(),
+                        gen_copy.clone(),
+                        sub_copy.clone(),
+                    )));
+            if !in_scope {
+                continue;
+            }
+            let (freed_logical, old_blob_opt) =
+                compact_single_candidate_row(&tx, root_sid, row, request.now_ms)?;
+            compacted_items = compacted_items.saturating_add(1);
+            compacted_roots.insert(root_sid.clone());
+            if !sub_copy.is_empty() {
+                compacted_subagents.insert((root_sid.clone(), gen_copy, sub_copy));
+            }
+            freed_logical_bytes = freed_logical_bytes.saturating_add(freed_logical);
+            if let Some(old_tz) = old_blob_opt {
+                obsolete_tz_candidates.insert((root_sid.clone(), old_tz));
+            }
+        }
+    }
+
+    let files_to_remove = cleanup_compacted_tz_blobs_in_tx(&tx, &obsolete_tz_candidates)?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交 L1 冷态折叠事务", err))?;
+
+    let (freed_blob_bytes, freed_blob_files) =
+        remove_obsolete_tz_files_from_disk(&ctx.blobs_dir, files_to_remove);
+
+    let vacuum_reclaimed_pages = if compacted_items > 0 {
+        run_bounded_vacuum_after_compaction(&ctx.conn, max_vacuum_pages)?
+    } else {
+        0
+    };
+
+    Ok(ColdCompactionReport {
+        compacted_items,
+        compacted_sessions: u64::try_from(compacted_roots.len()).unwrap_or(u64::MAX),
+        compacted_subagents: u64::try_from(compacted_subagents.len()).unwrap_or(u64::MAX),
+        freed_logical_bytes,
+        freed_blob_bytes,
+        freed_blob_files,
+        skipped_active_sessions,
+        vacuum_reclaimed_pages,
+    })
+}
+
+fn resolve_readonly_db_path(db_dir_or_path: &Path) -> PathBuf {
+    if db_dir_or_path.is_file() || db_dir_or_path.extension().and_then(|e| e.to_str()) == Some("db")
+    {
+        db_dir_or_path.to_path_buf()
+    } else {
+        db_dir_or_path.join("transcript.db")
+    }
+}
+
+fn wal_sidecar_path(db_path: &Path) -> PathBuf {
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    PathBuf::from(wal_os)
+}
+
+fn aggregate_blob_category_bytes(
+    conn: &Connection,
+) -> Result<(u64, u64, u64, u64, u64), TranscriptError> {
+    let mut stmt = conn
+        .prepare("SELECT is_ephemeral, storage_kind, blob_id, byte_len FROM blobs")
+        .map_err(|err| map_open_or_corrupt("查询 blobs 分类字节统计", err))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|err| map_open_or_corrupt("遍历 blobs 分类字节统计", err))?;
+
+    let mut attachments = 0_u64;
+    let mut inline_media = 0_u64;
+    let mut offloaded_text = 0_u64;
+    let mut ephemeral = 0_u64;
+
+    for row in rows {
+        let (is_eph, storage_kind, blob_id, byte_len_i64) =
+            row.map_err(|err| map_open_or_corrupt("读取 blobs 分类行", err))?;
+        let byte_len = u64::try_from(byte_len_i64).unwrap_or(0);
+        if is_eph != 0 {
+            ephemeral = ephemeral.saturating_add(byte_len);
+        } else if storage_kind == "inline_media" || blob_id.starts_with("cm-") {
+            inline_media = inline_media.saturating_add(byte_len);
+        } else if storage_kind == "offload_text" || blob_id.starts_with("tz-") {
+            offloaded_text = offloaded_text.saturating_add(byte_len);
+        } else {
+            attachments = attachments.saturating_add(byte_len);
+        }
+    }
+
+    let total = attachments
+        .saturating_add(inline_media)
+        .saturating_add(offloaded_text)
+        .saturating_add(ephemeral);
+    Ok((total, attachments, inline_media, offloaded_text, ephemeral))
+}
+
+fn count_eligible_compaction_candidates(
+    conn: &Connection,
+    archived_session_ids: &[String],
+    subagent_cutoff_ms: Option<i64>,
+    min_inline_bytes_i64: i64,
+) -> Result<(u64, u64), TranscriptError> {
+    let archived_set: HashSet<&str> = archived_session_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+
+    let eligible_archived_sessions = if archived_set.is_empty() {
+        0_u64
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT root_session_id
+                 FROM transcript_events
+                 WHERE compacted_at_ms IS NULL
+                   AND item_kind IN ('tool_call', 'reasoning_block', 'unknown')
+                   AND (payload_blob_id IS NOT NULL OR length(CAST(payload_json AS BLOB)) > ?1)",
+            )
+            .map_err(|err| map_open_or_corrupt("统计待折叠归档会话数", err))?;
+        let rows = stmt
+            .query_map(params![min_inline_bytes_i64], |r| r.get::<_, String>(0))
+            .map_err(|err| map_open_or_corrupt("遍历待折叠归档会话", err))?;
+        let mut count = 0_u64;
+        for row in rows {
+            let sid = row.map_err(|err| map_open_or_corrupt("读取待折叠归档会话 ID", err))?;
+            if archived_set.contains(sid.as_str()) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    };
+
+    let eligible_settled_subagents = if let Some(cutoff) = subagent_cutoff_ms {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT te.root_session_id, te.generation, te.subagent_session_id
+                 FROM transcript_events te
+                 WHERE te.subagent_session_id != ''
+                   AND te.compacted_at_ms IS NULL
+                   AND te.item_kind IN ('tool_call', 'reasoning_block', 'unknown')
+                   AND (te.payload_blob_id IS NOT NULL OR length(CAST(te.payload_json AS BLOB)) > ?1)
+                   AND EXISTS (
+                     SELECT 1 FROM session_subagents ss
+                     WHERE ss.root_session_id = te.root_session_id
+                       AND ss.generation = te.generation
+                       AND ss.subagent_session_id = te.subagent_session_id
+                       AND ss.status IN ('completed', 'failed', 'cancelled')
+                       AND ss.updated_at_ms <= ?2
+                   )",
+            )
+            .map_err(|err| map_open_or_corrupt("统计待折叠完结子代理数", err))?;
+        let rows = stmt
+            .query_map(params![min_inline_bytes_i64, cutoff], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|err| map_open_or_corrupt("遍历待折叠完结子代理", err))?;
+        let mut scopes = HashSet::new();
+        for row in rows {
+            scopes
+                .insert(row.map_err(|err| map_open_or_corrupt("读取待折叠完结子代理作用域", err))?);
+        }
+        u64::try_from(scopes.len()).unwrap_or(u64::MAX)
+    } else {
+        0_u64
+    };
+
+    Ok((eligible_archived_sessions, eligible_settled_subagents))
+}
+
+fn query_storage_stats_at(
+    db_path: &Path,
+    archived_session_ids: &[String],
+    subagent_cutoff_ms: Option<i64>,
+    min_inline_bytes: usize,
+) -> Result<TranscriptStorageStats, TranscriptError> {
+    let Ok(meta) = std::fs::metadata(db_path) else {
+        return Ok(TranscriptStorageStats::default());
+    };
+    if meta.len() == 0 {
+        return Ok(TranscriptStorageStats::default());
+    }
+
+    check_newer_schema_read_only(db_path)?;
+
+    let transcript_db_bytes = meta.len();
+    let transcript_wal_bytes = std::fs::metadata(wal_sidecar_path(db_path)).map_or(0, |m| m.len());
+
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|err| map_open_or_corrupt("只读打开存储账单统计", err))?;
+    let _ = conn.busy_timeout(Duration::from_millis(200));
+
+    let page_size = u64::try_from(
+        conn.query_row("PRAGMA page_size;", [], |r| r.get::<_, i64>(0))
+            .map_err(|err| map_open_or_corrupt("查询 PRAGMA page_size", err))?,
+    )
+    .unwrap_or(0);
+    let page_count = u64::try_from(
+        conn.query_row("PRAGMA page_count;", [], |r| r.get::<_, i64>(0))
+            .map_err(|err| map_open_or_corrupt("查询 PRAGMA page_count", err))?,
+    )
+    .unwrap_or(0);
+    let freelist_pages = u64::try_from(
+        conn.query_row("PRAGMA freelist_count;", [], |r| r.get::<_, i64>(0))
+            .map_err(|err| map_open_or_corrupt("查询 PRAGMA freelist_count", err))?,
+    )
+    .unwrap_or(0);
+
+    let transcript_freelist_bytes = freelist_pages.saturating_mul(page_size);
+    let transcript_used_bytes = page_count
+        .saturating_sub(freelist_pages)
+        .saturating_mul(page_size);
+
+    let (total_events_i64, subagent_events_i64): (i64, i64) = conn
+        .query_row(
+            "SELECT
+               COALESCE(SUM(CASE WHEN payload_raw_bytes > 0 THEN payload_raw_bytes ELSE length(CAST(payload_json AS BLOB)) END), 0),
+               COALESCE(SUM(CASE WHEN subagent_session_id != '' THEN (CASE WHEN payload_raw_bytes > 0 THEN payload_raw_bytes ELSE length(CAST(payload_json AS BLOB)) END) ELSE 0 END), 0)
+             FROM transcript_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|err| map_open_or_corrupt("统计时间线与子代理逻辑字节", err))?;
+
+    let total_events_bytes = u64::try_from(total_events_i64).unwrap_or(0);
+    let subagent_events_bytes = u64::try_from(subagent_events_i64).unwrap_or(0);
+    let subagent_share_bps = if total_events_bytes == 0 {
+        0
+    } else {
+        let raw_bps = (u128::from(subagent_events_bytes) * 10_000) / u128::from(total_events_bytes);
+        u32::try_from(raw_bps.min(10_000)).unwrap_or(10_000)
+    };
+
+    let (
+        blobs_total_bytes,
+        blobs_attachments_bytes,
+        blobs_inline_media_bytes,
+        blobs_offloaded_text_bytes,
+        blobs_ephemeral_bytes,
+    ) = aggregate_blob_category_bytes(&conn)?;
+
+    let already_compacted_i64: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM transcript_events WHERE compacted_at_ms IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|err| map_open_or_corrupt("统计已折叠条目数", err))?;
+    let already_compacted_items = u64::try_from(already_compacted_i64).unwrap_or(0);
+
+    let clamped_min_inline = min_inline_bytes.max(MIN_COLD_COMPACT_MIN_INLINE_BYTES);
+    let min_inline_i64 = i64::try_from(clamped_min_inline).unwrap_or(i64::MAX);
+    let (eligible_archived_sessions, eligible_settled_subagents) =
+        count_eligible_compaction_candidates(
+            &conn,
+            archived_session_ids,
+            subagent_cutoff_ms,
+            min_inline_i64,
+        )?;
+
+    Ok(TranscriptStorageStats {
+        transcript_db_bytes,
+        transcript_wal_bytes,
+        transcript_used_bytes,
+        transcript_freelist_bytes,
+        transcript_freelist_pages: freelist_pages,
+        transcript_page_count: page_count,
+        transcript_page_size: page_size,
+        subagent_events_bytes,
+        subagent_share_bps,
+        blobs_total_bytes,
+        blobs_attachments_bytes,
+        blobs_inline_media_bytes,
+        blobs_offloaded_text_bytes,
+        blobs_ephemeral_bytes,
+        eligible_archived_sessions,
+        eligible_settled_subagents,
+        already_compacted_items,
     })
 }
 

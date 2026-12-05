@@ -350,7 +350,15 @@ delegation?: SubagentDelegationPayload | null,
 /**
  * 可选严格权限审批卡片载荷（仅 `ApprovalCard` 条目携带）。
  */
-approvalCard?: ApprovalCardPayload | null, };
+approvalCard?: ApprovalCardPayload | null,
+/**
+ * L1 冷态过程条目折叠时间戳（Unix 毫秒；未折叠或旧版样本为 `None`）。
+ */
+compactedAtMs?: number | null,
+/**
+ * 外置或冷态折叠前的原始未压缩正文逻辑字节数（未触发或旧版样本为 `None`）。
+ */
+payloadRawBytes?: number | null, };
 
 /**
  * 单条结构化对话时间线条目投影模型（单一真源）。
@@ -750,9 +758,73 @@ requestId: string,
 approve: boolean, };
 
 /**
+ * `storage_compact_cold` 显式无损 L1 冷态过程条目瘦身指令参数。
+ */
+export type StorageCompactColdParams = {
+/**
+ * 已归档会话的最小归档留存天数（省略或 `0` 表示立即折叠全部符合条件已归档会话）。
+ */
+archivedMinAgeDays?: number | null,
+/**
+ * 已完结子代理的最小完结留存天数（省略或 `0` 表示立即折叠全部已完结子代理过程条目）。
+ */
+subagentMinAgeDays?: number | null, };
+
+/**
+ * 存储软水位告警类型（纯提示，绝不触发自动淘汰；未知未来值安全收口至 `Unknown`）。
+ */
+export type StorageSoftWarningKind = "snapshot_exceeds_soft_limit" | "disk_low_space" | "unknown";
+
+/**
+ * 存储软水位纯提示性告警条目。
+ */
+export type StorageSoftWarning = {
+/**
+ * 告警分类。
+ */
+kind: StorageSoftWarningKind,
+/**
+ * 触发对比的配置阈值（字节）。
+ */
+thresholdBytes: number,
+/**
+ * 当前实际观测值（字节）。
+ */
+actualBytes: number,
+/**
+ * 面向用户展示的脱敏提示文案。
+ */
+message: string, };
+
+/**
+ * 已知外部 Harness 原生目录只读参考体积统计条目。
+ */
+export type NativeHarnessStorageRef = {
+/**
+ * 外部 Harness 标识（如 `"codex"`、`"pi"`）。
+ */
+harnessId: string,
+/**
+ * 本机可读展示路径（`RemoteClient` 远程视角强制脱敏为 `None`）。
+ */
+displayPath: string | null,
+/**
+ * 统计得到的目录字节占用总和。
+ */
+byteLen: number,
+/**
+ * 统计扫描到的文件总数。
+ */
+fileCount: number,
+/**
+ * 是否因触及深度或条目数安全上限而提前截断。
+ */
+truncated: boolean, };
+
+/**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams } | { "action": "storage_stats", "payload": EmptyCommandParams } | { "action": "storage_compact_cold", "payload": StorageCompactColdParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -995,6 +1067,140 @@ status: PairingRequestStatusWire,
  * 当批准生效时返回已落库的信任设备摘要。
  */
 approvedDevice?: PairedDeviceSummary | null, };
+
+/**
+ * `storage_stats` 只读存储拆解账单响应载荷。
+ */
+export type StorageStatsResult = {
+/**
+ * `control.db` 主库文件字节数。
+ */
+controlDbBytes: number,
+/**
+ * `transcript.db` 主库文件字节数。
+ */
+transcriptDbBytes: number,
+/**
+ * `transcript.db-wal` 侧车文件字节数。
+ */
+transcriptWalBytes: number,
+/**
+ * SQLite 有效数据页字节总和。
+ */
+transcriptUsedBytes: number,
+/**
+ * SQLite Freelist 空闲页字节总和。
+ */
+transcriptFreelistBytes: number,
+/**
+ * SQLite Freelist 空闲页数量。
+ */
+transcriptFreelistPages: number,
+/**
+ * SQLite 总页数。
+ */
+transcriptPageCount: number,
+/**
+ * SQLite 单页大小（字节）。
+ */
+transcriptPageSize: number,
+/**
+ * 子代理时间线条目原始逻辑占用字节总和。
+ */
+subagentEventsBytes: number,
+/**
+ * 子代理时间线条目占全库时间线比例（万分比 `0..=10000`）。
+ */
+subagentShareBps: number,
+/**
+ * `blobs/` 四分类记录字节总和。
+ */
+blobsTotalBytes: number,
+/**
+ * 持久上行附件占用字节数。
+ */
+blobsAttachmentsBytes: number,
+/**
+ * 提取去重后的内联光栅图（`cm-*`）占用字节数。
+ */
+blobsInlineMediaBytes: number,
+/**
+ * 外置 Zstd 压缩正文（`tz-*`）占用字节数。
+ */
+blobsOffloadedTextBytes: number,
+/**
+ * 未认领转正的临时附件占用字节数。
+ */
+blobsEphemeralBytes: number,
+/**
+ * Auriga 托管总占用字节数。
+ */
+aurigaManagedTotalBytes: number,
+/**
+ * 数据目录所在磁盘卷当前可用剩余空间（字节；探测不可用时为 `None`）。
+ */
+diskAvailableBytes: number | null,
+/**
+ * 已知外部 Harness 原生目录只读参考统计列表。
+ */
+nativeHarnessDirs: Array<NativeHarnessStorageRef>,
+/**
+ * 当前触发的纯提示性软水位告警列表。
+ */
+softWarnings: Array<StorageSoftWarning>,
+/**
+ * 待冷态折叠的候选已归档会话数量。
+ */
+eligibleArchivedSessions: number,
+/**
+ * 待冷态折叠的候选已完结子代理作用域数量。
+ */
+eligibleSettledSubagents: number,
+/**
+ * 全库已完成 L1 冷态折叠的条目总数。
+ */
+alreadyCompactedItems: number,
+/**
+ * 当前是否开启后台自动冷态折叠。
+ */
+autoCompactEnabled: boolean, };
+
+/**
+ * `storage_compact_cold` L1 冷态无损瘦身响应载荷。
+ */
+export type StorageCompactColdResult = {
+/**
+ * 本轮被折叠的过程条目总数。
+ */
+compactedItems: number,
+/**
+ * 本轮发生折叠的根会话总数。
+ */
+compactedSessions: number,
+/**
+ * 本轮被折叠的独立子代理作用域数量。
+ */
+compactedSubagents: number,
+/**
+ * 逻辑文本折叠释放的字节差值累计。
+ */
+freedLogicalBytes: number,
+/**
+ * 全局引用归零并从磁盘删除的 `tz-*` 物理字节总和。
+ */
+freedBlobBytes: number,
+/**
+ * 全局引用归零并从磁盘删除的 `tz-*` 文件个数。
+ */
+freedBlobFiles: number,
+/**
+ * 因仍处于活跃脏状态而被安全跳过的根会话数量。
+ */
+skippedActiveSessions: number,
+/**
+ * 本轮有界增量真空回收释放的空闲页数。
+ */
+vacuumReclaimedPages: number, };
 
 /**
  * `session_create` 成功响应载荷。
@@ -1302,7 +1508,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "storage_stats", "data": StorageStatsResult } | { "action": "storage_compact_cold", "data": StorageCompactColdResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。

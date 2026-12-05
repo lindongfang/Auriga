@@ -2266,3 +2266,370 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
 
     shutdown.cancel();
 }
+
+struct MockStorageMaintenancePort {
+    stats_calls: std::sync::atomic::AtomicUsize,
+    compact_calls: std::sync::atomic::AtomicUsize,
+    last_compact_archived: std::sync::Mutex<Vec<String>>,
+}
+
+impl MockStorageMaintenancePort {
+    fn new() -> Self {
+        Self {
+            stats_calls: std::sync::atomic::AtomicUsize::new(0),
+            compact_calls: std::sync::atomic::AtomicUsize::new(0),
+            last_compact_archived: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl crate::ports::snapshot::StorageMaintenancePort for MockStorageMaintenancePort {
+    fn query_storage_stats(
+        &self,
+        archived_session_ids: &[String],
+    ) -> Result<auriga_contract::StorageStatsResult, ContractErrorCategory> {
+        self.stats_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(auriga_contract::StorageStatsResult {
+            control_db_bytes: 2048,
+            transcript_db_bytes: 8192,
+            eligible_archived_sessions: u64::try_from(archived_session_ids.len()).unwrap_or(0),
+            native_harness_dirs: vec![auriga_contract::NativeHarnessStorageRef {
+                harness_id: "codex".to_owned(),
+                display_path: Some(r"C:\Users\secret\.codex".to_owned()),
+                byte_len: 4096,
+                file_count: 10,
+                truncated: false,
+            }],
+            ..auriga_contract::StorageStatsResult::default()
+        })
+    }
+
+    fn compact_cold_history(
+        &self,
+        archived_session_ids: &[String],
+        _params: auriga_contract::StorageCompactColdParams,
+    ) -> Result<auriga_contract::StorageCompactColdResult, ContractErrorCategory> {
+        self.compact_calls.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = self.last_compact_archived.lock() {
+            *guard = archived_session_ids.to_vec();
+        }
+        Ok(auriga_contract::StorageCompactColdResult {
+            compacted_items: 4,
+            compacted_sessions: u64::try_from(archived_session_ids.len()).unwrap_or(0),
+            ..auriga_contract::StorageCompactColdResult::default()
+        })
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn cstr_storage_ops_four_role_rbac_path_redaction_and_ephemeral_durability() {
+    use crate::domain::ops::{CommandDurability, command_durability};
+    use auriga_contract::{
+        HostBackupCreateParams, StorageCompactColdParams, StorageCompactColdResult,
+        StorageStatsResult,
+    };
+
+    assert_eq!(
+        command_durability(&CommandPayload::StorageStats(EmptyCommandParams {})),
+        CommandDurability::Ephemeral
+    );
+    assert_eq!(
+        command_durability(&CommandPayload::StorageCompactCold(
+            StorageCompactColdParams::default()
+        )),
+        CommandDurability::Ephemeral
+    );
+
+    let signer = node_signer(77);
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1_796_400_000_i64, |d| {
+            i64::try_from(d.as_secs()).unwrap_or(1_796_400_000)
+        });
+    let now_ms = now_sec.saturating_mul(1000);
+
+    let dev_client = TestDeviceKey::from_byte(81);
+    let dev_notifier = TestDeviceKey::from_byte(82);
+    let verifier =
+        P256DeviceSignatureVerifier::new(signer.node_id(), signer.identity_fingerprint());
+    let trust = Arc::new(TrustGate::new(77, test_owner(), Box::new(verifier)));
+
+    let records = vec![
+        PairedDeviceRecord {
+            device_id: "dev-client".to_owned(),
+            role: "client".to_owned(),
+            public_key_b64: dev_client.spki_b64.clone(),
+            auth_generation: 1,
+            revoked: false,
+            push_target_id: None,
+            record_signature: Some(
+                sign_trust_record(
+                    signer.as_ref(),
+                    "dev-client",
+                    "client",
+                    &dev_client.spki_b64,
+                    1,
+                    false,
+                    None,
+                )
+                .unwrap_or_else(|e| panic!("{e:?}")),
+            ),
+            updated_at_ms: 1,
+        },
+        PairedDeviceRecord {
+            device_id: "dev-notifier".to_owned(),
+            role: "notifier".to_owned(),
+            public_key_b64: dev_notifier.spki_b64.clone(),
+            auth_generation: 1,
+            revoked: false,
+            push_target_id: Some("pt-82".to_owned()),
+            record_signature: Some(
+                sign_trust_record(
+                    signer.as_ref(),
+                    "dev-notifier",
+                    "notifier",
+                    &dev_notifier.spki_b64,
+                    1,
+                    false,
+                    Some("pt-82"),
+                )
+                .unwrap_or_else(|e| panic!("{e:?}")),
+            ),
+            updated_at_ms: 1,
+        },
+    ];
+    trust
+        .load_verified_records(signer.node_id(), signer.spki_der(), &records)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+
+    let store = Arc::new(InMemoryControlStore::new());
+    store
+        .register_workspace(crate::ports::control_store::WorkspaceRecord {
+            workspace_id: "ws-1".to_owned(),
+            canonical_path: "D:/repo".to_owned(),
+            display_name: "repo".to_owned(),
+            created_at_ms: 100,
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    for (sid, archived, updated_at_ms) in [
+        ("sess-arch-old", true, 1_000_i64),
+        ("sess-arch-recent", true, now_ms),
+        ("sess-live", false, 1_000_i64),
+    ] {
+        store
+            .create_session(crate::ports::control_store::SessionRecord {
+                session_id: sid.to_owned(),
+                workspace_id: "ws-1".to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: None,
+                title: None,
+                archived,
+                created_at_ms: 100,
+                updated_at_ms,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    let storage_port = Arc::new(MockStorageMaintenancePort::new());
+    let mut cfg = AppConfig::new(signer.node_id());
+    cfg.node_key_signer = Some(Arc::clone(&signer) as Arc<dyn NodeKeySigner>);
+    cfg.storage_maintenance_port =
+        Arc::clone(&storage_port) as Arc<dyn crate::ports::snapshot::StorageMaintenancePort>;
+    let app = ControlPlaneApp::new(
+        cfg,
+        Arc::clone(&trust),
+        Arc::clone(&store) as Arc<dyn ControlStore>,
+        Arc::new(NoopRecovery),
+        Arc::new(NoopWriteSink),
+        Arc::new(DummyHarness),
+    );
+
+    let owner_grant = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let admin_grant = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalAdminCli),
+            &LocalPeerEvidence::OsPeerCredential(test_owner()),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let client_grant = trust
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
+            &DeviceAssertion {
+                device_id: "dev-client".to_owned(),
+                compact_jws: dev_client.sign_standard_jws(
+                    "dev-client",
+                    signer.node_id(),
+                    signer.identity_fingerprint(),
+                    now_sec,
+                    now_sec + 60,
+                    "jti-storage-client-001",
+                    "ws",
+                ),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let notifier_grant = trust
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            &DeviceAssertion {
+                device_id: "dev-notifier".to_owned(),
+                compact_jws: dev_notifier.sign_standard_jws(
+                    "dev-notifier",
+                    signer.node_id(),
+                    signer.identity_fingerprint(),
+                    now_sec,
+                    now_sec + 60,
+                    "jti-storage-notifier-001",
+                    "ws",
+                ),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+
+    // 1. LocalOwner & LocalAdmin 获取完整含展示路径的存储账单，并可执行瘦身
+    for (label, grant) in [("owner", &owner_grant), ("admin", &admin_grant)] {
+        let stats_out = app
+            .execute_idempotent_command(
+                grant,
+                &format!("req-stats-{label}"),
+                CommandPayload::StorageStats(EmptyCommandParams {}),
+            )
+            .await;
+        assert!(matches!(
+            stats_out,
+            CommandOutcome::Ok {
+                response: CommandResponse::StorageStats(StorageStatsResult {
+                    eligible_archived_sessions: 2,
+                    ref native_harness_dirs,
+                    ..
+                }),
+            } if native_harness_dirs[0].display_path.as_deref() == Some(r"C:\Users\secret\.codex")
+        ));
+
+        let compact_out = app
+            .execute_idempotent_command(
+                grant,
+                &format!("req-compact-{label}"),
+                CommandPayload::StorageCompactCold(StorageCompactColdParams::default()),
+            )
+            .await;
+        assert!(matches!(
+            compact_out,
+            CommandOutcome::Ok {
+                response: CommandResponse::StorageCompactCold(StorageCompactColdResult {
+                    compacted_sessions: 2,
+                    ..
+                }),
+            }
+        ));
+    }
+
+    // 2. RemoteClient 获准查看脱敏账单（display_path 强置 None），可按超期天数触发瘦身，但仍禁止本机专属管理操作
+    let remote_stats_out = app
+        .execute_idempotent_command(
+            &client_grant,
+            "req-stats-remote",
+            CommandPayload::StorageStats(EmptyCommandParams {}),
+        )
+        .await;
+    let remote_json = serde_json::to_string(&remote_stats_out).unwrap_or_default();
+    assert!(!remote_json.contains(r"C:\Users\secret") && !remote_json.contains(".codex"));
+    assert!(matches!(
+        remote_stats_out,
+        CommandOutcome::Ok {
+            response: CommandResponse::StorageStats(StorageStatsResult {
+                ref native_harness_dirs,
+                ..
+            }),
+        } if native_harness_dirs[0].display_path.is_none()
+    ));
+
+    let remote_compact_out = app
+        .execute_idempotent_command(
+            &client_grant,
+            "req-compact-remote-aged",
+            CommandPayload::StorageCompactCold(StorageCompactColdParams {
+                archived_min_age_days: Some(1),
+                subagent_min_age_days: Some(7),
+            }),
+        )
+        .await;
+    assert!(matches!(
+        remote_compact_out,
+        CommandOutcome::Ok {
+            response: CommandResponse::StorageCompactCold(StorageCompactColdResult {
+                compacted_sessions: 1,
+                ..
+            }),
+        }
+    ));
+    assert_eq!(
+        storage_port
+            .last_compact_archived
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .as_slice(),
+        &["sess-arch-old".to_owned()]
+    );
+
+    for (idx, forbidden) in [
+        CommandPayload::HostDoctor(EmptyCommandParams {}),
+        CommandPayload::HostBackupCreate(HostBackupCreateParams {
+            output_path: "D:/tmp/x.bak".to_owned(),
+        }),
+        CommandPayload::HostShutdown(EmptyCommandParams {}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let res = app
+            .execute_idempotent_command(&client_grant, &format!("req-forbidden-{idx}"), forbidden)
+            .await;
+        assert!(matches!(
+            res,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+    }
+
+    // 3. RemoteNotifier 严禁调用 storage_stats 与 storage_compact_cold，且不触发端口调用
+    let before_stats = storage_port.stats_calls.load(Ordering::SeqCst);
+    let before_compact = storage_port.compact_calls.load(Ordering::SeqCst);
+    for (rid, cmd) in [
+        (
+            "req-notif-stats",
+            CommandPayload::StorageStats(EmptyCommandParams {}),
+        ),
+        (
+            "req-notif-compact",
+            CommandPayload::StorageCompactCold(StorageCompactColdParams::default()),
+        ),
+    ] {
+        let out = app
+            .execute_idempotent_command(&notifier_grant, rid, cmd)
+            .await;
+        assert!(matches!(
+            out,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+    }
+    assert_eq!(
+        storage_port.stats_calls.load(Ordering::SeqCst),
+        before_stats
+    );
+    assert_eq!(
+        storage_port.compact_calls.load(Ordering::SeqCst),
+        before_compact
+    );
+}

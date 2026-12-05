@@ -22,6 +22,7 @@ import {
   type SessionSubagentsListResult,
   type SessionSummary,
   type SessionTimelineState,
+  type StorageStatsResult,
   type SubagentDelegationPayload,
   type SubagentIndexEntry,
   type SubagentTimelineState,
@@ -53,6 +54,7 @@ export interface WorkbenchNodeEntry {
   grantedScope: AccessScope;
   acceptedFeatures: string[];
   hostStatus: HostStatusSnapshot | null;
+  storageStats: StorageStatsResult | null;
   sessions: SessionSummary[];
   selectedSessionId: string | null;
   autoReconnectAttempts: number;
@@ -229,6 +231,7 @@ export function createWorkbenchStore() {
         grantedScope: defaults?.grantedScope ?? "unknown",
         acceptedFeatures: defaults?.acceptedFeatures ?? [],
         hostStatus: defaults?.hostStatus ?? null,
+        storageStats: defaults?.storageStats ?? null,
         sessions: defaults?.sessions ?? [],
         selectedSessionId: defaults?.selectedSessionId ?? null,
         autoReconnectAttempts: defaults?.autoReconnectAttempts ?? 0,
@@ -383,6 +386,12 @@ export function createWorkbenchStore() {
     }
     if (!nid || nid === state.activeNodeId || nid === state.nodeId) {
       setState("hostStatus", snapshot);
+    }
+  };
+
+  const setNodeStorageStats = (nodeId: string, stats: StorageStatsResult | null) => {
+    if (nodeId && state.nodesById[nodeId]) {
+      setState("nodesById", nodeId, "storageStats", stats);
     }
   };
 
@@ -655,6 +664,7 @@ export function createWorkbenchStore() {
         status: "disconnected",
         disconnectReason: null,
         hostStatus: null,
+        storageStats: null,
       });
     }
     setState({
@@ -676,6 +686,7 @@ export function createWorkbenchStore() {
     setConnected,
     setDisconnected,
     setHostStatus,
+    setNodeStorageStats,
     setSessions,
     setIncludeArchived,
     selectSession,
