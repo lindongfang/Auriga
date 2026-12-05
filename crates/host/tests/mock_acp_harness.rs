@@ -1206,8 +1206,82 @@ fn v2_initial_response(
             let _ = stdout.flush();
             Some(true)
         }
+        "soft-cancel-hang" => v2_run_soft_cancel_hang(stdout, sid, message_id),
+        "acp029-ansi-dup-delegation" => {
+            Some(v2_run_acp029_ansi_dup_delegation(stdout, sid, message_id))
+        }
         _ => None,
     }
+}
+
+fn v2_run_soft_cancel_hang(stdout: &mut impl Write, sid: &str, message_id: &str) -> Option<bool> {
+    v2_user(stdout, sid, message_id, false);
+    v2_state(stdout, sid, "running", None);
+    if let Ok(exe) = env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--role=grandchild-sleep")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Some(gate_dir) = env::var_os("AURIGA_MOCK_ACP_GATE_DIR") {
+            let pid_file = PathBuf::from(gate_dir).join("grandchild.pid");
+            cmd.env("AURIGA_GRANDCHILD_PID_FILE", pid_file);
+        }
+        let _ = cmd.spawn();
+    }
+    v2_text(stdout, sid, "hanging-turn-started");
+    // 故意忽略后续所有 stdin 通知（含 session/cancel）并阻塞保持进程树存活，验证后台泵宽限强杀。
+    loop {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+fn v2_run_acp029_ansi_dup_delegation(stdout: &mut impl Write, sid: &str, message_id: &str) -> bool {
+    v2_user(stdout, sid, message_id, false);
+    v2_state(stdout, sid, "running", None);
+    let huge_ansi = format!(
+        r#"{{"sessionUpdate":"tool_call_update","toolCallId":"tc-ansi","content":{{"text":"\u001b[38;5;196m{}\u4e2d\u001b[0m"}}}}"#,
+        "A".repeat(64 * 1024)
+    );
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": serde_json::value::RawValue::from_string(huge_ansi).expect("raw huge ansi"),
+            }
+        }),
+    );
+    let dup_subagent = format!(
+        r#"{{"sessionUpdate":"agent_message_chunk","meta":{{"sessionUpdate":"tool_call"}},"content":{{"text":"\u001b[32m{}\u001b[0m"}},"\u0073essionUpdate":"\u0073ubagent_update","sessionId":"ansi-dup-child","title":"ANSI Dup Child","state":{{"state":"running"}}}}"#,
+        "B".repeat(32 * 1024)
+    );
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": serde_json::value::RawValue::from_string(dup_subagent).expect("raw dup subagent"),
+            }
+        }),
+    );
+    v2_text(stdout, "ansi-dup-child", "ansi-dup-child-ok");
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "ansi-dup-child",
+            "state": { "state": "idle", "stopReason": "end_turn" }
+        }),
+    );
+    v2_text(stdout, sid, "ansi-dup-root-ok");
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+    true
 }
 
 fn v2_handle_approvals(

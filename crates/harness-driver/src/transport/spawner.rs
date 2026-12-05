@@ -11,7 +11,7 @@ use auriga_platform::PlatformError;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, SpawnedManagedProcess};
 use tokio::sync::oneshot;
 
-use crate::error::AcpDriverError;
+use crate::error::DriverError;
 
 struct SpawnCommand {
     registry: Arc<ManagedProcessRegistry>,
@@ -20,7 +20,7 @@ struct SpawnCommand {
 }
 
 /// 返回进程内唯一的常驻子进程拉起通道。
-fn spawner_tx() -> Result<&'static mpsc::SyncSender<SpawnCommand>, AcpDriverError> {
+fn spawner_tx() -> Result<&'static mpsc::SyncSender<SpawnCommand>, DriverError> {
     static SPAWNER: OnceLock<Result<mpsc::SyncSender<SpawnCommand>, String>> = OnceLock::new();
     let res = SPAWNER.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel::<SpawnCommand>(64);
@@ -37,7 +37,7 @@ fn spawner_tx() -> Result<&'static mpsc::SyncSender<SpawnCommand>, AcpDriverErro
     });
     match res {
         Ok(tx) => Ok(tx),
-        Err(reason) => Err(AcpDriverError::ProcessSpawnFailed {
+        Err(reason) => Err(DriverError::ProcessSpawnFailed {
             reason: reason.clone(),
         }),
     }
@@ -47,11 +47,11 @@ fn spawner_tx() -> Result<&'static mpsc::SyncSender<SpawnCommand>, AcpDriverErro
 ///
 /// # Errors
 ///
-/// 当监督通道不可用或底层平台进程创建失败时返回 [`AcpDriverError::ProcessSpawnFailed`]。
-pub(crate) async fn spawn_managed_process_async(
+/// 当监督通道不可用或底层平台进程创建失败时返回 [`DriverError::ProcessSpawnFailed`]。
+pub async fn spawn_managed_process_async(
     registry: Arc<ManagedProcessRegistry>,
     spec: ManagedProcessSpec,
-) -> Result<SpawnedManagedProcess, AcpDriverError> {
+) -> Result<SpawnedManagedProcess, DriverError> {
     let tx = spawner_tx()?;
     let (reply_tx, reply_rx) = oneshot::channel();
     tx.send(SpawnCommand {
@@ -59,16 +59,16 @@ pub(crate) async fn spawn_managed_process_async(
         spec,
         reply: reply_tx,
     })
-    .map_err(|_| AcpDriverError::ProcessSpawnFailed {
+    .map_err(|_| DriverError::ProcessSpawnFailed {
         reason: "常驻进程监督通道已断开".to_owned(),
     })?;
 
     let platform_res = reply_rx
         .await
-        .map_err(|_| AcpDriverError::ProcessSpawnFailed {
+        .map_err(|_| DriverError::ProcessSpawnFailed {
             reason: "常驻进程监督线程未返回结果".to_owned(),
         })?;
-    platform_res.map_err(|err| AcpDriverError::ProcessSpawnFailed {
+    platform_res.map_err(|err| DriverError::ProcessSpawnFailed {
         reason: err.to_string(),
     })
 }
