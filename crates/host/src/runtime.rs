@@ -73,7 +73,7 @@ use crate::storage_ops::{
 
 /// 无头守护宿主启动配置。
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HeadlessHostConfig {
     /// 跨平台目录布局。
     pub paths: HostPaths,
@@ -125,6 +125,29 @@ pub struct HeadlessHostConfig {
     pub auto_compact_interval_override: Option<Duration>,
     /// 测试可控的外部 Harness 原生目录路径覆写（`None` 时按 `$CODEX_HOME` / `$PI_CODING_AGENT_DIR` 默认探测）。
     pub native_harness_dir_overrides: Option<Vec<(String, PathBuf)>>,
+    /// 可选进程内确定性模拟探针驱动覆写（`auri probe` 与联调测试专用，生产保持 `None`）。
+    pub probe_harness: Option<Arc<dyn HarnessPort>>,
+}
+
+impl fmt::Debug for HeadlessHostConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeadlessHostConfig")
+            .field("paths", &self.paths)
+            .field("node_id", &self.node_id)
+            .field("policy", &self.policy)
+            .field("bind_local_ipc", &self.bind_local_ipc)
+            .field("keyvault_prefer_hardware", &self.keyvault_prefer_hardware)
+            .field(
+                "allow_linux_keyfile_fallback",
+                &self.allow_linux_keyfile_fallback,
+            )
+            .field(
+                "keyvault_isolated_namespace",
+                &self.keyvault_isolated_namespace.as_ref().map(|_| "[SET]"),
+            )
+            .field("has_probe_harness", &self.probe_harness.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HeadlessHostConfig {
@@ -160,6 +183,7 @@ impl HeadlessHostConfig {
             storage_policy,
             auto_compact_interval_override: None,
             native_harness_dir_overrides: None,
+            probe_harness: None,
         }
     }
 }
@@ -297,6 +321,7 @@ impl HeadlessHost {
             node_key_signer,
             Arc::clone(&login_env_provider),
             &harness_adapter,
+            config.probe_harness.clone(),
         );
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
         let listeners = bind_listeners_or_cleanup(
@@ -1191,6 +1216,7 @@ fn assemble_host_control_plane(
     node_key_signer: Arc<dyn NodeKeySigner>,
     login_env_provider: Arc<LoginEnvProvider>,
     harness_adapter: &Arc<HostHarnessAdapter>,
+    probe_harness: Option<Arc<dyn HarnessPort>>,
 ) -> (AssembledControlPlane, Arc<HostRemoteGatewayController>) {
     let remote_gateway = Arc::new(HostRemoteGatewayController::new(
         Arc::clone(&persist.signing_key),
@@ -1216,6 +1242,7 @@ fn assemble_host_control_plane(
             Arc::clone(harness_adapter),
             Arc::clone(&persist.blob_lease_adapter),
         ),
+        probe_harness,
     );
     remote_gateway.bind_runtime(
         Arc::downgrade(&assembled.app),
@@ -1247,6 +1274,7 @@ fn assemble_control_plane_runtime(
     ),
     transcript_store: Option<Arc<TranscriptStore>>,
     io_adapters: (Arc<HostHarnessAdapter>, Arc<HostBlobLeaseAdapter>),
+    probe_harness: Option<Arc<dyn HarnessPort>>,
 ) -> AssembledControlPlane {
     let (recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) = snapshot_adapters;
     let (harness_adapter, blob_lease_adapter) = io_adapters;
@@ -1283,7 +1311,8 @@ fn assemble_control_plane_runtime(
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
     let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
     let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter;
-    let harness_port: Arc<dyn HarnessPort> = harness_adapter;
+    let harness_port: Arc<dyn HarnessPort> =
+        probe_harness.unwrap_or(harness_adapter as Arc<dyn HarnessPort>);
     let registry = ConnectionRegistry::new();
     let shutdown_token = CancellationToken::new();
     let conn_threads = Arc::new(Mutex::new(Vec::new()));

@@ -1,0 +1,1496 @@
+//! Milestone 5-2 `auri probe` 隔离边界、五剧本闭环及三方同连并发抢批总验收集成测试。
+//!
+//! 覆盖范围：`DAEM-028`、`DAEM-029`。
+
+mod support;
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use auriga_contract::{
+    AccessScope, ApprovalCardStatus, ApprovalDecideParams, AttentionDigestEnvelope,
+    AttentionUrgency, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, DeviceApproveParams, DeviceAssertion, DeviceRevokeParams,
+    DisconnectReason, ExternalSessionPreviewParams, ExternalSessionPromptParams,
+    ExternalSessionsListParams, FEATURE_ATTENTION_DIGEST_HPKE_V1, FEATURE_PUSH_TARGET_BINDING_V1,
+    HelloFrame, PairingRequestDecideParams, PermissionDecisionInput, PushTargetRegisterParams,
+    RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCancelParams, SessionCreateParams,
+    SessionHistoryPageParams, SessionListParams, SessionPromptParams, StreamResumeCursor,
+    SubscriptionCloseReason, SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire,
+    WatchState, WatchTopic,
+};
+use auriga_control_plane::domain::hpke_digest::{
+    ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
+};
+use auriga_host::logging::{RotatingLogConfig, init_host_logging};
+use auriga_host::probe_harness::{
+    PROBE_TRIGGER_FAIL, PROBE_TRIGGER_LAG, PROBE_TRIGGER_SUBAGENT_APPROVAL,
+    PROBE_UNSUPPORTED_HARNESS_ID, ProbeHarnessPort,
+};
+use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
+use auriga_platform::HostPaths;
+use auriga_platform::ipc::LocalOwnerEndpoint;
+use auriga_remote_gateway::{
+    PAIR_ROUTE_PATH, RemotePairingSubmitOutcome, extract_cert_spki_der, sha256_hex,
+};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use bytes::Bytes;
+use futures_util::{SinkExt as _, StreamExt as _};
+use hpke::{Kem as KemTrait, Serializable as _, kem::DhP256HkdfSha256};
+use http::{Method, Request};
+use http_body_util::{BodyExt as _, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use p256::SecretKey;
+use p256::ecdsa::signature::hazmat::PrehashSigner as _;
+use p256::ecdsa::{Signature, SigningKey};
+use p256::pkcs8::{EncodePrivateKey as _, EncodePublicKey as _};
+use rustls::ClientConfig;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::verify_tls13_signature;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use tokio::net::TcpStream;
+use tokio_rustls::{TlsConnector, client::TlsStream};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+
+use auriga_host::harness_adapter::HarnessRegistryConfig;
+use support::{InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences};
+
+fn auri_bin_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_auri"))
+}
+
+fn current_unix_secs() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+fn generate_p256_device_material(seed_byte: u8) -> (SigningKey, String, String) {
+    let mut seed = [seed_byte; 32];
+    seed[0] = seed_byte.wrapping_add(7).max(1);
+    let secret = SecretKey::from_slice(&seed).expect("valid p256 seed");
+    let spki_doc = secret.public_key().to_public_key_der().expect("spki der");
+    let spki_b64 = STANDARD.encode(spki_doc.as_bytes());
+    let pkcs8_der = secret.to_pkcs8_der().expect("pkcs8 der");
+    let pkcs8_b64 = STANDARD.encode(pkcs8_der.as_bytes());
+    (SigningKey::from(secret), spki_b64, pkcs8_b64)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_device_es256_jws(
+    signing_key: &SigningKey,
+    device_id: &str,
+    node_id: &str,
+    tls_spki_hex: &str,
+    iat: i64,
+    exp: i64,
+    jti: &str,
+    scope: &str,
+) -> String {
+    let header_json =
+        serde_json::to_vec(&json!({ "alg": "ES256", "typ": "auriga-device+jwt" })).expect("hdr");
+    let claims_json = serde_json::to_vec(&json!({
+        "iss": device_id,
+        "aud": node_id,
+        "spki": tls_spki_hex,
+        "iat": iat,
+        "exp": exp,
+        "jti": jti,
+        "scope": scope,
+    }))
+    .expect("claims");
+
+    let h_b64 = URL_SAFE_NO_PAD.encode(header_json);
+    let p_b64 = URL_SAFE_NO_PAD.encode(claims_json);
+    let signing_input = format!("{h_b64}.{p_b64}");
+    let digest = Sha256::digest(signing_input.as_bytes());
+    let sig: Signature = signing_key.sign_prehash(&digest).expect("sign");
+    let s_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+    format!("{signing_input}.{s_b64}")
+}
+
+#[derive(Debug)]
+struct SpkiPinnedVerifier {
+    expected_spki_hex: String,
+}
+
+impl ServerCertVerifier for SpkiPinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let spki = extract_cert_spki_der(end_entity.as_ref()).map_err(|_| {
+            rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+        })?;
+        if sha256_hex(&spki) == self.expected_spki_hex {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::Tls12NotOffered,
+        ))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        #[allow(deprecated)]
+        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        verify_tls13_signature(message, cert, dss, &algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            SignatureScheme::RSA_PSS_SHA256,
+        ]
+    }
+}
+
+async fn connect_tls13_pinned(
+    addr: SocketAddr,
+    expected_spki_hex: &str,
+) -> Result<TlsStream<TcpStream>, String> {
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("tls 1.3 client config")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(SpkiPinnedVerifier {
+            expected_spki_hex: expected_spki_hex.to_owned(),
+        }))
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(cfg));
+    let tcp = TcpStream::connect(addr)
+        .await
+        .map_err(|e| format!("tcp connect failed: {e}"))?;
+    let server_name = ServerName::try_from("localhost").expect("localhost");
+    connector
+        .connect(server_name, tcp)
+        .await
+        .map_err(|e| format!("tls 1.3 handshake failed: {e}"))
+}
+
+async fn connect_remote_wss(
+    addr: SocketAddr,
+    expected_spki_hex: &str,
+) -> WebSocketStream<TlsStream<TcpStream>> {
+    let tls = connect_tls13_pinned(addr, expected_spki_hex)
+        .await
+        .expect("tls 1.3 handshake");
+    let (ws, _resp) = tokio_tungstenite::client_async("wss://localhost/api/access/v1/ws", tls)
+        .await
+        .expect("ws upgrade");
+    ws
+}
+
+async fn http_post_json(
+    addr: SocketAddr,
+    expected_spki_hex: &str,
+    path: &str,
+    body_json: &serde_json::Value,
+) -> (u16, String) {
+    let tls = connect_tls13_pinned(addr, expected_spki_hex)
+        .await
+        .expect("tls for http post");
+    let (mut sender, conn) = http1::handshake(TokioIo::new(tls))
+        .await
+        .expect("http1 handshake");
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let payload = serde_json::to_vec(body_json).expect("serialize json body");
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(http::header::HOST, "localhost")
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(payload)))
+        .expect("build http post");
+    let resp = sender.send_request(req).await.expect("send http post");
+    let status = resp.status().as_u16();
+    let body_bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect body")
+        .to_bytes();
+    (status, String::from_utf8_lossy(&body_bytes).into_owned())
+}
+
+async fn ws_send_frame(ws: &mut WebSocketStream<TlsStream<TcpStream>>, frame: &ClientFrame) {
+    let json_text = serde_json::to_string(frame).expect("serialize client frame");
+    ws.send(Message::Text(json_text.into()))
+        .await
+        .expect("ws send frame");
+}
+
+async fn ws_recv_server_frame(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    timeout: Duration,
+) -> Option<ServerFrame> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let next = tokio::time::timeout(deadline - now, ws.next()).await.ok()?;
+        match next {
+            Some(Ok(Message::Text(text))) => {
+                if let Ok(frame) = serde_json::from_str::<ServerFrame>(text.as_str()) {
+                    return Some(frame);
+                }
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            _ => return None,
+        }
+    }
+}
+
+async fn ws_send_command_collecting(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    request_id: &str,
+    command: CommandPayload,
+    buffered: &mut Vec<ServerFrame>,
+) -> Result<CommandResponse, (ContractErrorCategory, String)> {
+    ws_send_frame(
+        ws,
+        &ClientFrame::Command {
+            request_id: request_id.to_owned(),
+            command,
+        },
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let now = tokio::time::Instant::now();
+        assert!(
+            now < deadline,
+            "timed out waiting ws command `{request_id}`"
+        );
+        let frame = ws_recv_server_frame(ws, deadline - now)
+            .await
+            .unwrap_or_else(|| panic!("ws closed while waiting command `{request_id}`"));
+        if let ServerFrame::CommandResult {
+            request_id: rid,
+            outcome,
+        } = &frame
+            && rid == request_id
+        {
+            return match outcome.clone() {
+                CommandOutcome::Ok { response } => Ok(response),
+                CommandOutcome::Err { category, message } => Err((category, message)),
+            };
+        }
+        buffered.push(frame);
+    }
+}
+
+async fn ws_send_command(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    request_id: &str,
+    command: CommandPayload,
+) -> Result<CommandResponse, (ContractErrorCategory, String)> {
+    let mut ignored = Vec::new();
+    ws_send_command_collecting(ws, request_id, command, &mut ignored).await
+}
+
+struct WsEndpoint<'a> {
+    addr: SocketAddr,
+    spki: &'a str,
+    node_id: &'a str,
+}
+
+async fn connect_authenticated_ws(
+    endpoint: &WsEndpoint<'_>,
+    signing_key: &SigningKey,
+    device_id: &str,
+    kind: ClientKind,
+    features: Vec<String>,
+    expected_scope: AccessScope,
+    jti: &str,
+) -> (WebSocketStream<TlsStream<TcpStream>>, Vec<String>, String) {
+    let mut ws = connect_remote_wss(endpoint.addr, endpoint.spki).await;
+    let now = current_unix_secs();
+    let jws = sign_device_es256_jws(
+        signing_key,
+        device_id,
+        endpoint.node_id,
+        endpoint.spki,
+        now,
+        now + 60,
+        jti,
+        "ws",
+    );
+    let mut hello = HelloFrame::current(kind);
+    hello.features = features;
+    ws_send_frame(
+        &mut ws,
+        &ClientFrame::Hello {
+            hello,
+            device_assertion: Some(DeviceAssertion {
+                device_id: device_id.to_owned(),
+                compact_jws: jws.clone(),
+            }),
+        },
+    )
+    .await;
+    match ws_recv_server_frame(&mut ws, Duration::from_secs(3)).await {
+        Some(ServerFrame::Welcome { welcome }) => {
+            assert_eq!(welcome.granted_scope, expected_scope);
+            (ws, welcome.accepted_features, jws)
+        }
+        other => panic!("expected Welcome for {device_id}, got {other:?}"),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeReadyJson {
+    mode: String,
+    node_id: String,
+    identity_fingerprint: String,
+    remote_listen_addr: String,
+    tls_spki_fingerprint: String,
+    pairing_code: String,
+    pairing_expires_at_ms: i64,
+    local_owner_endpoint: String,
+    data_dir: String,
+    log_dir: String,
+    workspace_dir: String,
+    scenarios: Vec<String>,
+}
+
+struct ChildKillGuard {
+    child: Option<Child>,
+    managed_dirs: Vec<PathBuf>,
+}
+
+impl ChildKillGuard {
+    fn new(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            managed_dirs: Vec::new(),
+        }
+    }
+
+    fn track_dir(&mut self, dir: PathBuf) {
+        self.managed_dirs.push(dir);
+    }
+
+    fn wait_exit(&mut self) -> std::process::ExitStatus {
+        let mut child = self.child.take().expect("child already taken");
+        child.wait().expect("wait child process")
+    }
+}
+
+impl Drop for ChildKillGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for dir in &self.managed_dirs {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn spawn_isolated_probe(extra_args: &[&str]) -> (ChildKillGuard, ProbeReadyJson, String) {
+    let mut cmd = Command::new(auri_bin_path());
+    cmd.arg("probe");
+    for arg in extra_args {
+        cmd.arg(arg);
+    }
+    for key in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "CODEX_HOME",
+        "PI_CODING_AGENT_DIR",
+        "AURIGA_KEYVAULT_PREFER_HARDWARE",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().expect("spawn auri probe");
+    let stdout = child.stdout.take().expect("probe stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).expect("read ready json line");
+    assert!(n > 0, "auri probe 必须向 stdout 输出单行就绪 JSON");
+    let parsed: ProbeReadyJson =
+        serde_json::from_str(line.trim()).expect("解析 auri probe 就绪 JSON");
+    let guard = ChildKillGuard::new(child);
+    (guard, parsed, line)
+}
+
+fn decode_pairing_token_from_code(code: &str) -> String {
+    let payload_b64 = code
+        .strip_prefix("auriga-pair:v1:")
+        .expect("pairing code prefix");
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .expect("decode base64url pairing payload");
+    let val: serde_json::Value = serde_json::from_slice(&decoded).expect("parse pairing payload");
+    val.get("pairingToken")
+        .and_then(serde_json::Value::as_str)
+        .expect("pairingToken")
+        .to_owned()
+}
+
+fn run_auri_cli(args: &[&str]) -> (i32, String, String) {
+    let mut cmd = Command::new(auri_bin_path());
+    for arg in args {
+        cmd.arg(arg);
+    }
+    cmd.env("AURIGA_KEYVAULT_PREFER_HARDWARE", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = cmd.output().expect("run auri cli");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+async fn wait_ws_turn_complete_and_collect_items(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    session_id: &str,
+    prebuffered: Vec<ServerFrame>,
+) -> (
+    Vec<auriga_contract::TimelineItemKind>,
+    Vec<(u64, String)>,
+    Option<String>,
+) {
+    let mut kinds = Vec::new();
+    let mut seqs = Vec::new();
+    let mut queue: std::collections::VecDeque<ServerFrame> = prebuffered.into();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let now = tokio::time::Instant::now();
+        assert!(now < deadline, "等待探针回合结束超时");
+        let next = if let Some(f) = queue.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(ws, Duration::from_millis(250)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next {
+            kinds.push(frame.delta.kind);
+            seqs.push((frame.stamp.event_seq().get(), frame.delta.item_key.clone()));
+            if let Some(card) = frame.delta.approval_card
+                && card.status == ApprovalCardStatus::Pending
+            {
+                assert_eq!(card.options.len(), 3);
+                assert!(card.subagent_session_id.is_some());
+                return (kinds, seqs, Some(card.approval_id));
+            }
+            if frame.delta.kind == TimelineItemKind::AssistantMessage
+                && frame.delta.is_complete
+                && (frame.delta.text_delta.is_none()
+                    || frame
+                        .delta
+                        .text_delta
+                        .as_deref()
+                        .is_some_and(|t| t.contains("[probe-reply:") || t.contains("Root summary")))
+            {
+                return (kinds, seqs, None);
+            }
+        } else if next.is_none() {
+            let mut poll_buf = Vec::new();
+            let poll_res = ws_send_command_collecting(
+                ws,
+                &format!("poll-idle-{}", current_unix_secs()),
+                CommandPayload::SessionList(SessionListParams::default()),
+                &mut poll_buf,
+            )
+            .await;
+            queue.extend(poll_buf);
+            if let Ok(CommandResponse::SessionList(list)) = poll_res
+                && list
+                    .sessions
+                    .iter()
+                    .find(|s| s.session_id == session_id)
+                    .is_some_and(|s| !s.is_running)
+                && queue.is_empty()
+            {
+                return (kinds, seqs, None);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cleanup() {
+    // 1. 未显式允许 --allow-non-loopback 绑定 0.0.0.0:0 时必须启动即拒斥。
+    let (bad_code, _bad_out, bad_err) = run_auri_cli(&["probe", "--listen", "0.0.0.0:0"]);
+    assert_ne!(
+        bad_code, 0,
+        "0.0.0.0:0 未加 --allow-non-loopback 必须非零失败"
+    );
+    assert!(
+        bad_err.contains("回环") || bad_err.contains("allow-non-loopback"),
+        "stderr 应清晰说明回环安全限制：{bad_err}"
+    );
+
+    // 2. 启动隔离 auri probe，验证单行脱敏就绪 JSON。
+    let (mut probe_guard, ready, raw_ready_line) = spawn_isolated_probe(&[]);
+    let auto_root = Path::new(&ready.data_dir)
+        .parent()
+        .expect("auto temp root")
+        .to_path_buf();
+    probe_guard.track_dir(auto_root.clone());
+
+    assert_eq!(ready.mode, "probe");
+    assert!(!ready.node_id.is_empty());
+    assert!(!ready.identity_fingerprint.is_empty());
+    assert!(ready.remote_listen_addr.starts_with("127.0.0.1:"));
+    assert_eq!(ready.tls_spki_fingerprint.len(), 64);
+    assert!(ready.pairing_code.starts_with("auriga-pair:v1:"));
+    assert!(ready.pairing_expires_at_ms > 0);
+    assert!(!ready.local_owner_endpoint.is_empty());
+    assert!(Path::new(&ready.data_dir).exists());
+    assert!(Path::new(&ready.log_dir).exists());
+    assert!(Path::new(&ready.workspace_dir).exists());
+    assert_eq!(ready.scenarios.len(), 5);
+    assert!(!raw_ready_line.contains("PRIVATE KEY"));
+
+    // 3. 用就绪 JSON 中的配对码完成真实 2A 在线配对与批准。
+    let listen_addr: SocketAddr = ready.remote_listen_addr.parse().expect("parse listen addr");
+    let pairing_token = decode_pairing_token_from_code(&ready.pairing_code);
+    let (client_key, client_spki_b64, _pkcs8) = generate_p256_device_material(21);
+    let (pair_status, pair_body) = http_post_json(
+        listen_addr,
+        &ready.tls_spki_fingerprint,
+        PAIR_ROUTE_PATH,
+        &json!({
+            "pairingToken": pairing_token,
+            "deviceId": "probe-mobile-1",
+            "role": "client",
+            "publicKeyB64": client_spki_b64,
+        }),
+    )
+    .await;
+    assert_eq!(pair_status, 202, "2A pair submit failed: {pair_body}");
+    let submit_out: RemotePairingSubmitOutcome =
+        serde_json::from_str(&pair_body).expect("parse 2A submit outcome");
+
+    let data_dir_path = PathBuf::from(&ready.data_dir);
+    let req_id_clone = submit_out.request_id.clone();
+    let decide_res = tokio::task::spawn_blocking(move || {
+        let ep = LocalOwnerEndpoint::for_data_dir(&data_dir_path).expect("local owner endpoint");
+        execute_local_admin_rpc(
+            &ep,
+            CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                request_id: req_id_clone,
+                approve: true,
+            }),
+            Duration::from_secs(3),
+        )
+    })
+    .await
+    .expect("approve join")
+    .expect("pairing_request_decide via local IPC");
+    assert!(matches!(
+        decide_res,
+        CommandResponse::PairingRequestDecide(_)
+    ));
+
+    // 4. 经真实 Direct TLS 1.3 + ES256 JWS 连接探针节点，演练全五类剧本。
+    let endpoint = WsEndpoint {
+        addr: listen_addr,
+        spki: &ready.tls_spki_fingerprint,
+        node_id: &ready.node_id,
+    };
+    let (mut ws, _, _) = connect_authenticated_ws(
+        &endpoint,
+        &client_key,
+        "probe-mobile-1",
+        ClientKind::RemoteSessionClient,
+        vec![],
+        AccessScope::RemoteClient,
+        "jti-daem028-probe-0001",
+    )
+    .await;
+
+    // 剧本 (a): 常规提示词 3-delta
+    let CommandResponse::SessionCreate(created) = ws_send_command(
+        &mut ws,
+        "daem028-create",
+        CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: "codex".to_owned(),
+            title: Some("Probe E2E".to_owned()),
+        }),
+    )
+    .await
+    .expect("create probe session") else {
+        panic!("expected SessionCreate");
+    };
+    ws_send_frame(
+        &mut ws,
+        &ClientFrame::Subscribe {
+            subscription_id: "sub-main".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: None,
+            },
+        },
+    )
+    .await;
+    let mut buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-std-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: "hello probe world".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+        &mut buf,
+    )
+    .await
+    .expect("std prompt");
+    let (std_kinds, std_seqs, _) =
+        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    assert!(std_kinds.contains(&TimelineItemKind::ReasoningBlock));
+    assert!(std_kinds.contains(&TimelineItemKind::ToolCall));
+    assert!(std_kinds.contains(&TimelineItemKind::AssistantMessage));
+    let early_seq = std_seqs.first().map_or(1, |(s, _)| *s);
+
+    // 剧本 (b): [PROBE_SUBAGENT_APPROVAL] 批准收口 + 取消收口
+    let mut buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-sub-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("run {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
+            attachment_blob_ids: Vec::new(),
+        }),
+        &mut buf,
+    )
+    .await
+    .expect("subagent approval prompt");
+    let (_, _, apr_id) =
+        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let apr_id = apr_id.expect("pending approval id");
+    let mut buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-sub-decide",
+        CommandPayload::ApprovalDecide(ApprovalDecideParams {
+            session_id: created.session_id.clone(),
+            approval_id: apr_id,
+            decision: PermissionDecisionInput::Selected {
+                option_id: "allow_once".to_owned(),
+            },
+        }),
+        &mut buf,
+    )
+    .await
+    .expect("approval decide ok");
+    let _ = wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+
+    // 剧本 (b-cancel): 再次触发审批后取消收口
+    let mut buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-sub-cancel-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("cancel check {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
+            attachment_blob_ids: Vec::new(),
+        }),
+        &mut buf,
+    )
+    .await
+    .expect("subagent cancel prompt");
+    let (_, _, apr_cancel_id) =
+        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    assert!(apr_cancel_id.is_some());
+    let _ = ws_send_command(
+        &mut ws,
+        "daem028-cancel",
+        CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: created.session_id.clone(),
+        }),
+    )
+    .await
+    .expect("cancel session");
+
+    // 剧本 (c): [PROBE_FAIL]
+    let mut buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-fail-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("trigger {PROBE_TRIGGER_FAIL}"),
+            attachment_blob_ids: Vec::new(),
+        }),
+        &mut buf,
+    )
+    .await
+    .expect("fail prompt");
+    let _ = wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+
+    // 剧本 (d): [PROBE_LAG] -> 退订 -> 发射 560 帧独立 Delta 驱逐 512 重放环 -> 过期游标重续触发 StreamLagged
+    ws_send_frame(
+        &mut ws,
+        &ClientFrame::Unsubscribe {
+            subscription_id: "sub-main".to_owned(),
+        },
+    )
+    .await;
+    for _ in 0..64 {
+        match ws_recv_server_frame(&mut ws, Duration::from_secs(2)).await {
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: SubscriptionCloseReason::Unsubscribed,
+            }) if subscription_id == "sub-main" => break,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let _ = ws_send_command(
+        &mut ws,
+        "daem028-lag-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("trigger {PROBE_TRIGGER_LAG}"),
+            attachment_blob_ids: Vec::new(),
+        }),
+    )
+    .await
+    .expect("lag prompt");
+
+    let lag_idle_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < lag_idle_deadline,
+            "560帧滞后回合未完结"
+        );
+        if let Ok(CommandResponse::SessionList(list)) = ws_send_command(
+            &mut ws,
+            &format!("lag-wait-{}", current_unix_secs()),
+            CommandPayload::SessionList(SessionListParams::default()),
+        )
+        .await
+            && list
+                .sessions
+                .iter()
+                .find(|s| s.session_id == created.session_id)
+                .is_some_and(|s| !s.is_running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    ws_send_frame(
+        &mut ws,
+        &ClientFrame::Subscribe {
+            subscription_id: "sub-lag-resume".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: Some(StreamResumeCursor {
+                    generation: created.generation,
+                    last_event_seq: early_seq,
+                }),
+            },
+        },
+    )
+    .await;
+    let mut saw_lagged = false;
+    let mut saw_closed_lagged = false;
+    for _ in 0..8 {
+        match ws_recv_server_frame(&mut ws, Duration::from_secs(2)).await {
+            Some(ServerFrame::StreamLagged { notice, .. }) => {
+                saw_lagged = true;
+                assert!(notice.watermark_event_seq > early_seq);
+            }
+            Some(ServerFrame::SubscriptionClosed {
+                reason: SubscriptionCloseReason::Lagged,
+                ..
+            }) => {
+                saw_closed_lagged = true;
+            }
+            Some(_) => {}
+            None => break,
+        }
+        if saw_lagged && saw_closed_lagged {
+            break;
+        }
+    }
+    assert!(
+        saw_lagged && saw_closed_lagged,
+        "携过期游标必须触发 StreamLagged 与 SubscriptionClosed(Lagged)"
+    );
+
+    let CommandResponse::SessionHistoryPage(page) = ws_send_command(
+        &mut ws,
+        "daem028-hist-page",
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: created.session_id.clone(),
+            generation: None,
+            cursor_turn: None,
+            turns_per_page: Some(20),
+            subagent_session_id: None,
+            direction: Some(TurnPageDirectionWire::BackwardFromLatest),
+        }),
+    )
+    .await
+    .expect("session history page catchup") else {
+        panic!("expected SessionHistoryPage");
+    };
+    assert!(
+        page.items
+            .iter()
+            .any(|it| it.text.contains("lag-frame-559")),
+        "快照补齐必须包含最新 lag 增量"
+    );
+
+    // 剧本 (e): 外部原生会话分页 / 预览 / 登记 + unsupported-harness -> CapabilityUnsupported
+    let CommandResponse::ExternalSessionsList(ext_p1) = ws_send_command(
+        &mut ws,
+        "daem028-ext-1",
+        CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: "codex".to_owned(),
+            cursor: None,
+        }),
+    )
+    .await
+    .expect("ext page 1") else {
+        panic!("expected ExternalSessionsList");
+    };
+    assert_eq!(ext_p1.sessions.len(), 2);
+    assert_eq!(ext_p1.next_cursor.as_deref(), Some("page-2"));
+
+    let CommandResponse::ExternalSessionsList(ext_p2) = ws_send_command(
+        &mut ws,
+        "daem028-ext-2",
+        CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: "codex".to_owned(),
+            cursor: ext_p1.next_cursor,
+        }),
+    )
+    .await
+    .expect("ext page 2") else {
+        panic!("expected ExternalSessionsList page 2");
+    };
+    assert_eq!(ext_p2.sessions[0].native_session_id, "probe-ext-03");
+
+    let CommandResponse::ExternalSessionPreview(ext_prev) = ws_send_command(
+        &mut ws,
+        "daem028-ext-preview",
+        CommandPayload::ExternalSessionPreview(ExternalSessionPreviewParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: "codex".to_owned(),
+            native_session_id: "probe-ext-01".to_owned(),
+        }),
+    )
+    .await
+    .expect("ext preview") else {
+        panic!("expected ExternalSessionPreview");
+    };
+    assert!(
+        ext_prev
+            .items
+            .iter()
+            .any(|i| i.kind == TimelineItemKind::ToolCall)
+    );
+
+    let CommandResponse::ExternalSessionPrompt(ext_reg) = ws_send_command(
+        &mut ws,
+        "daem028-ext-prompt",
+        CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: "codex".to_owned(),
+            native_session_id: "probe-ext-01".to_owned(),
+            title: Some("Resumed Probe External".to_owned()),
+            text: Some("continue external".to_owned()),
+            attachment_blob_ids: Vec::new(),
+        }),
+    )
+    .await
+    .expect("ext resume prompt") else {
+        panic!("expected ExternalSessionPrompt");
+    };
+    assert!(!ext_reg.session_id.is_empty());
+
+    let unsup_err = ws_send_command(
+        &mut ws,
+        "daem028-unsupported-ext",
+        CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: PROBE_UNSUPPORTED_HARNESS_ID.to_owned(),
+            cursor: None,
+        }),
+    )
+    .await
+    .expect_err("unsupported harness external_sessions_list must fail");
+    assert_eq!(unsup_err.0, ContractErrorCategory::CapabilityUnsupported);
+
+    let unsup_prev_err = ws_send_command(
+        &mut ws,
+        "daem028-unsupported-preview",
+        CommandPayload::ExternalSessionPreview(ExternalSessionPreviewParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: PROBE_UNSUPPORTED_HARNESS_ID.to_owned(),
+            native_session_id: "probe-ext-01".to_owned(),
+        }),
+    )
+    .await
+    .expect_err("unsupported harness preview must fail");
+    assert_eq!(
+        unsup_prev_err.0,
+        ContractErrorCategory::CapabilityUnsupported
+    );
+
+    drop(ws);
+
+    // 5. 优雅停机（auri stop）后校验进程正常退出且自动临时目录完全清除。
+    let d_stop = ready.data_dir.clone();
+    let l_stop = ready.log_dir.clone();
+    let (stop_code, _stop_out, stop_err) = tokio::task::spawn_blocking(move || {
+        run_auri_cli(&["stop", "--data-dir", &d_stop, "--log-dir", &l_stop])
+    })
+    .await
+    .expect("stop join");
+    assert_eq!(stop_code, 0, "auri stop 失败：{stop_err}");
+
+    let exit_status = tokio::task::spawn_blocking(move || probe_guard.wait_exit())
+        .await
+        .expect("wait probe exit");
+    assert!(
+        exit_status.success(),
+        "auri probe 停机退出码必须为 0：{exit_status}"
+    );
+    assert!(
+        !auto_root.exists(),
+        "auri probe 正常退出后隔离临时目录必须彻底清除：{}",
+        auto_root.display()
+    );
+}
+
+async fn setup_daem029_host(
+    tmp: &TempTestDir,
+) -> (
+    HeadlessHost,
+    auriga_host::logging::RotatingLogWriter,
+    InProcessProtocolClient,
+    SocketAddr,
+    String,
+) {
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("paths");
+    let log_writer = init_host_logging(
+        RotatingLogConfig {
+            dir: paths.log_dir.clone(),
+            file_name: "auriga.log".to_owned(),
+            max_file_bytes: 1024,
+            retention_days: 7,
+            max_rotated_files: 10,
+        },
+        false,
+        None,
+    );
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    cfg.allow_linux_keyfile_fallback = true;
+    cfg.keyvault_isolated_namespace = Some("m5-2-daem029-test".to_owned());
+    cfg.harness_registry = HarnessRegistryConfig::new();
+    cfg.trusted_desktop_executables = Some(Vec::new());
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+
+    let host = HeadlessHost::start(cfg).expect("start HeadlessHost with ProbeHarnessPort");
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let CommandResponse::RemoteEnable(rg) = owner
+        .send_command(CommandPayload::RemoteEnable(RemoteEnableParams::default()))
+        .await
+        .expect("remote enable")
+    else {
+        panic!("expected RemoteEnable");
+    };
+    let addr: SocketAddr = rg.listen_addr.expect("listen addr").parse().expect("addr");
+    let spki = rg.tls_spki_fingerprint.expect("spki");
+    (host, log_writer, owner, addr, spki)
+}
+
+async fn recv_attention_envelopes(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    timeout: Duration,
+) -> Vec<AttentionDigestEnvelope> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let now = tokio::time::Instant::now();
+        assert!(now < deadline, "timed out waiting AttentionDigest");
+        if let Some(ServerFrame::WatchUpdate {
+            state: WatchState::AttentionDigest(envs),
+            ..
+        }) = ws_recv_server_frame(ws, deadline - now).await
+        {
+            return envs;
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak() {
+    let tmp = TempTestDir::new("daem029");
+    let log_dir = tmp.sub("logs");
+    let ws_dir = tmp.sub("ws");
+    fs::create_dir_all(&ws_dir).expect("create ws dir");
+
+    let (host, log_writer, mut owner, addr, spki) = setup_daem029_host(&tmp).await;
+    let node_id = host.node_id().to_owned();
+    let endpoint = WsEndpoint {
+        addr,
+        spki: &spki,
+        node_id: &node_id,
+    };
+
+    let (client_key, client_spki, _) = generate_p256_device_material(31);
+    let (notifier_key, notifier_spki, _) = generate_p256_device_material(32);
+
+    for (dev_id, role, pk) in [
+        (
+            "mobile-daem029",
+            RemotePeerRole::Client,
+            client_spki.as_str(),
+        ),
+        (
+            "relay-daem029",
+            RemotePeerRole::Notifier,
+            notifier_spki.as_str(),
+        ),
+    ] {
+        let CommandResponse::DeviceApprove(_) = owner
+            .send_command(CommandPayload::DeviceApprove(DeviceApproveParams {
+                device_id: dev_id.to_owned(),
+                role,
+                public_key_b64: pk.to_owned(),
+            }))
+            .await
+            .expect("approve device")
+        else {
+            panic!("expected DeviceApprove");
+        };
+    }
+
+    let (mut ws_client, _, client_jws) = connect_authenticated_ws(
+        &endpoint,
+        &client_key,
+        "mobile-daem029",
+        ClientKind::RemoteSessionClient,
+        vec![FEATURE_PUSH_TARGET_BINDING_V1.to_owned()],
+        AccessScope::RemoteClient,
+        "jti-daem029-client",
+    )
+    .await;
+    let (mut ws_notifier, _, notifier_jws) = connect_authenticated_ws(
+        &endpoint,
+        &notifier_key,
+        "relay-daem029",
+        ClientKind::RemoteNotifierRelay,
+        vec![FEATURE_ATTENTION_DIGEST_HPKE_V1.to_owned()],
+        AccessScope::RemoteNotifier,
+        "jti-daem029-notifier",
+    )
+    .await;
+
+    let (sk_hpke, pk_hpke) = DhP256HkdfSha256::gen_keypair();
+    let sk_hpke_secret_b64 = STANDARD.encode(sk_hpke.to_bytes());
+    let (sk_hpke_ref, k_hpke_secret_b64) = (&sk_hpke, STANDARD.encode(pk_hpke.to_bytes()));
+    let _ = sk_hpke_ref;
+    let CommandResponse::PushTargetRegister(reg) = ws_send_command(
+        &mut ws_client,
+        "daem029-bind",
+        CommandPayload::PushTargetRegister(PushTargetRegisterParams {
+            notifier_device_id: "relay-daem029".to_owned(),
+            hpke_public_key_b64: k_hpke_secret_b64.clone(),
+        }),
+    )
+    .await
+    .expect("push target register") else {
+        panic!("expected PushTargetRegister");
+    };
+    let pt_secret_id = reg.push_target_id;
+    assert!(pt_secret_id.starts_with("pt_"));
+
+    ws_send_frame(
+        &mut ws_notifier,
+        &ClientFrame::Subscribe {
+            subscription_id: "sub-attn".to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::AttentionDigest,
+            },
+        },
+    )
+    .await;
+    let init_envs = recv_attention_envelopes(&mut ws_notifier, Duration::from_secs(3)).await;
+    assert!(
+        init_envs.is_empty(),
+        "初始空闲态订阅 AttentionDigest 必须静默不发多余加密信封"
+    );
+
+    // 1. LocalOwner + RemoteClient 交错提示词（含敏感文本哨兵）免顶号排队 + RemoteNotifier 零噪声
+    let CommandResponse::SessionCreate(created) = owner
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws_dir.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Three-Party".to_owned()),
+        }))
+        .await
+        .expect("session create")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let owner_secret_prompt = "AURIGA_M52_PROMPT_SECRET_887766";
+    let client_secret_prompt = "AURIGA_M52_CLIENT_SECRET_554433";
+    let _ = owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: owner_secret_prompt.to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("owner prompt");
+    let _ = ws_send_command(
+        &mut ws_client,
+        "daem029-client-p1",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: client_secret_prompt.to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+    )
+    .await
+    .expect("remote client queued prompt");
+
+    assert!(
+        ws_recv_server_frame(&mut ws_notifier, Duration::from_millis(120))
+            .await
+            .is_none(),
+        "常规提示词与流式期间 RemoteNotifier 不得收到推送帧"
+    );
+
+    // 2. [PROBE_SUBAGENT_APPROVAL] -> Alert HPKE 解密 -> tokio::join! 双端并发抢批 -> Silent HPKE 解密
+    owner
+        .send_raw(ClientFrame::Subscribe {
+            subscription_id: "owner-s1".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: None,
+            },
+        })
+        .await;
+    let _ = owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("need review {PROBE_TRIGGER_SUBAGENT_APPROVAL}"),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("subagent prompt");
+
+    let alert_envs = recv_attention_envelopes(&mut ws_notifier, Duration::from_secs(4)).await;
+    assert_eq!(alert_envs[0].urgency, AttentionUrgency::Alert);
+    assert_eq!(
+        alert_envs[0].ciphertext.len(),
+        ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS
+    );
+    let alert_plain =
+        open_attention_digest_envelope(&node_id, &sk_hpke, &alert_envs[0]).expect("open alert");
+    assert_eq!(alert_plain.pending_approval_count, 1);
+
+    let approval_id = loop {
+        if let Some(ServerFrame::StreamDelta { frame, .. }) =
+            owner.next_frame(Duration::from_secs(4)).await
+            && let Some(card) = frame.delta.approval_card
+            && card.status == ApprovalCardStatus::Pending
+        {
+            break card.approval_id;
+        }
+    };
+
+    let (owner_res, remote_res) = tokio::join!(
+        owner.approval_decide(
+            &created.session_id,
+            &approval_id,
+            PermissionDecisionInput::Selected {
+                option_id: "allow_once".to_owned(),
+            },
+        ),
+        ws_send_command(
+            &mut ws_client,
+            "daem029-race-remote",
+            CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                session_id: created.session_id.clone(),
+                approval_id: approval_id.clone(),
+                decision: PermissionDecisionInput::Selected {
+                    option_id: "reject_once".to_owned(),
+                },
+            }),
+        )
+    );
+    let ok_count = usize::from(owner_res.is_ok()) + usize::from(remote_res.is_ok());
+    let err_count = usize::from(owner_res.is_err()) + usize::from(remote_res.is_err());
+    assert_eq!(ok_count, 1, "并发抢批必须恰好一方成功");
+    assert_eq!(err_count, 1, "并发抢批后到一方必须明确失败");
+
+    let silent_envs = recv_attention_envelopes(&mut ws_notifier, Duration::from_secs(4)).await;
+    assert_eq!(silent_envs[0].urgency, AttentionUrgency::Silent);
+    let silent_plain =
+        open_attention_digest_envelope(&node_id, &sk_hpke, &silent_envs[0]).expect("open silent");
+    assert_eq!(silent_plain.pending_approval_count, 0);
+
+    // 2.5 [PROBE_LAG] RemoteClient 记录早期游标后退订 -> 发射 560 帧独立 Delta 滚出 512 环 -> StreamLagged + 快照恢复
+    ws_send_frame(
+        &mut ws_client,
+        &ClientFrame::Subscribe {
+            subscription_id: "client-s1".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: None,
+            },
+        },
+    )
+    .await;
+    let client_early_seq = loop {
+        if let Some(ServerFrame::StreamDelta { frame, .. }) =
+            ws_recv_server_frame(&mut ws_client, Duration::from_secs(3)).await
+        {
+            break frame.stamp.event_seq();
+        }
+    };
+    ws_send_frame(
+        &mut ws_client,
+        &ClientFrame::Unsubscribe {
+            subscription_id: "client-s1".to_owned(),
+        },
+    )
+    .await;
+    for _ in 0..128 {
+        match ws_recv_server_frame(&mut ws_client, Duration::from_secs(2)).await {
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: SubscriptionCloseReason::Unsubscribed,
+            }) if subscription_id == "client-s1" => break,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let _ = owner
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("daem029 lag {PROBE_TRIGGER_LAG}"),
+            attachment_blob_ids: Vec::new(),
+        }))
+        .await
+        .expect("daem029 lag prompt");
+    let lag_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < lag_deadline,
+            "daem029 lag 等待超时"
+        );
+        if let Ok(CommandResponse::SessionList(list)) = owner
+            .send_command(CommandPayload::SessionList(SessionListParams::default()))
+            .await
+            && list
+                .sessions
+                .iter()
+                .find(|s| s.session_id == created.session_id)
+                .is_some_and(|s| !s.is_running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    ws_send_frame(
+        &mut ws_client,
+        &ClientFrame::Subscribe {
+            subscription_id: "client-s1-lag".to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: Some(StreamResumeCursor {
+                    generation: created.generation,
+                    last_event_seq: client_early_seq.get(),
+                }),
+            },
+        },
+    )
+    .await;
+    let mut client_saw_lag = false;
+    for _ in 0..64 {
+        match ws_recv_server_frame(&mut ws_client, Duration::from_secs(2)).await {
+            Some(ServerFrame::StreamLagged {
+                subscription_id, ..
+            }) if subscription_id == "client-s1-lag" => {
+                client_saw_lag = true;
+            }
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: SubscriptionCloseReason::Lagged,
+            }) if subscription_id == "client-s1-lag" => {
+                if client_saw_lag {
+                    break;
+                }
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    assert!(
+        client_saw_lag,
+        "daem029 RemoteClient 携过期游标重续必须触发 StreamLagged"
+    );
+    let CommandResponse::SessionHistoryPage(lag_page) = ws_send_command(
+        &mut ws_client,
+        "daem029-lag-hist",
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: created.session_id.clone(),
+            generation: None,
+            cursor_turn: None,
+            turns_per_page: Some(20),
+            subagent_session_id: None,
+            direction: Some(TurnPageDirectionWire::BackwardFromLatest),
+        }),
+    )
+    .await
+    .expect("daem029 history page") else {
+        panic!("expected SessionHistoryPage");
+    };
+    assert!(
+        lag_page
+            .items
+            .iter()
+            .any(|i| i.text.contains("lag-frame-559"))
+    );
+
+    // 3. [PROBE_FAIL] 触发异常 Alert 摘要并真实解密
+    let _ = ws_send_command(
+        &mut ws_client,
+        "daem029-fail",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("trigger {PROBE_TRIGGER_FAIL}"),
+            attachment_blob_ids: Vec::new(),
+        }),
+    )
+    .await
+    .expect("fail prompt");
+    let fail_envs = recv_attention_envelopes(&mut ws_notifier, Duration::from_secs(4)).await;
+    assert_eq!(fail_envs[0].urgency, AttentionUrgency::Alert);
+    let fail_plain =
+        open_attention_digest_envelope(&node_id, &sk_hpke, &fail_envs[0]).expect("open fail");
+    assert_eq!(fail_plain.failed_run_count, 1);
+
+    // 4. 撤销 RemoteNotifier -> 校验活跃中继收到 Goodbye(DeviceRevoked) 且客户端推送绑定级联清除
+    let CommandResponse::DeviceRevoke(_) = owner
+        .send_command(CommandPayload::DeviceRevoke(DeviceRevokeParams {
+            device_id: "relay-daem029".to_owned(),
+        }))
+        .await
+        .expect("revoke relay")
+    else {
+        panic!("expected DeviceRevoke");
+    };
+    let mut saw_revoked_goodbye = false;
+    for _ in 0..5 {
+        match ws_recv_server_frame(&mut ws_notifier, Duration::from_secs(2)).await {
+            Some(ServerFrame::Goodbye {
+                reason: DisconnectReason::DeviceRevoked,
+                ..
+            }) => {
+                saw_revoked_goodbye = true;
+                break;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    assert!(
+        saw_revoked_goodbye,
+        "撤销中继后活跃 WS 连接必须收到 Goodbye(DeviceRevoked)"
+    );
+
+    let CommandResponse::DeviceList(dev_list) = owner
+        .send_command(CommandPayload::DeviceList(
+            auriga_contract::EmptyCommandParams {},
+        ))
+        .await
+        .expect("device list after revoke")
+    else {
+        panic!("expected DeviceList");
+    };
+    let mobile = dev_list
+        .devices
+        .iter()
+        .find(|d| d.device_id == "mobile-daem029")
+        .expect("mobile device present");
+    assert_eq!(mobile.push_target_configured, Some(false));
+
+    drop(ws_client);
+    drop(ws_notifier);
+    drop(owner);
+    host.shutdown().await;
+    log_writer.close_and_disable();
+
+    // 5. 全目录日志扫雷：敏感提示词、HPKE 公私钥、pt_* 与紧凑 JWS 原文出现次数严格为 0
+    assert_dir_zero_secret_occurrences(
+        &log_dir,
+        &[
+            owner_secret_prompt,
+            client_secret_prompt,
+            &pt_secret_id,
+            &k_hpke_secret_b64,
+            &sk_hpke_secret_b64,
+            &client_jws,
+            &notifier_jws,
+        ],
+    );
+}

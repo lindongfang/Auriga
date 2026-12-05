@@ -1,0 +1,4682 @@
+{
+  "$defs": {
+    "AccessScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "local_owner",
+            "local_admin",
+            "remote_client",
+            "remote_notifier"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ApprovalCardPayload": {
+      "description": "随 [`TimelineDelta`] 承载的结构化严格权限审批卡片载荷。",
+      "properties": {
+        "approvalId": {
+          "description": "权限审批唯一标识。",
+          "type": "string"
+        },
+        "options": {
+          "description": "完整保留词法的候选选项列表。",
+          "items": {
+            "$ref": "#/$defs/PermissionOptionWire"
+          },
+          "type": "array"
+        },
+        "selectedOptionId": {
+          "description": "若已批准，记录所选定的规范 `optionId`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ApprovalCardStatus",
+          "description": "当前审批状态。"
+        },
+        "subagentSessionId": {
+          "description": "可选归属子 Agent 会话标识（根主会话发起时为 `None`，兼容旧版省略）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toolCallId": {
+          "description": "关联工具调用标识。",
+          "type": "string"
+        },
+        "toolName": {
+          "description": "脱敏工具名称或操作摘要（严禁含未脱敏敏感正文）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approvalId",
+        "toolCallId",
+        "toolName",
+        "status",
+        "options"
+      ],
+      "type": "object"
+    },
+    "ApprovalCardStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "approved",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ApprovalDecideParams": {
+      "description": "`approval_decide` 指令参数。",
+      "properties": {
+        "approvalId": {
+          "description": "待决权限审批标识。",
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/$defs/PermissionDecisionInput",
+          "description": "提交的审批裁决。"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "approvalId",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "ApprovalDecidedResult": {
+      "description": "`approval_decide` 成功响应载荷。",
+      "properties": {
+        "applied": {
+          "description": "裁决是否已被控制面唯一受理应用。",
+          "type": "boolean"
+        },
+        "approvalId": {
+          "description": "已裁决的权限审批标识。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "approvalId",
+        "applied"
+      ],
+      "type": "object"
+    },
+    "AttentionDigestEnvelope": {
+      "description": "面向 `RemoteNotifier` 按中继管辖范围下发的端到端 HPKE 加密提醒信封。",
+      "properties": {
+        "ciphertext": {
+          "description": "经定长填充并绑定 AAD 的 RFC 9180 HPKE 密文（Base64URL 编码，严禁含会话敏感正文）。",
+          "type": "string"
+        },
+        "notificationId": {
+          "description": "推送去重标识。",
+          "type": "string"
+        },
+        "pushTargetId": {
+          "description": "独立于真实 `deviceId` 的随机不透明推送路由标识（防多中继枚举设备列表）。",
+          "type": "string"
+        },
+        "revision": {
+          "default": 0,
+          "description": "目标 `pushTargetId` 作用域内的单调递增修订号（参与绑定 HPKE AAD，防重放与旧样本兼容默认 `0`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "urgency": {
+          "$ref": "#/$defs/AttentionUrgency",
+          "description": "外层投递紧急度提示（`Alert` 或 `Silent`）。"
+        }
+      },
+      "required": [
+        "pushTargetId",
+        "notificationId",
+        "urgency",
+        "ciphertext"
+      ],
+      "type": "object"
+    },
+    "AttentionDigestPlaintext": {
+      "description": "端到端 HPKE 加密提醒信封解密后的内层结构化明文（供接收端 SDK 解码，严禁含提示词、参数、路径或正文）。",
+      "properties": {
+        "failedRunCount": {
+          "description": "当前存在异常中断终态的会话总计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "generatedAtMs": {
+          "description": "摘要生成时的宿主 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": "integer"
+        },
+        "pendingApprovalCount": {
+          "description": "当前活跃待决严格权限审批总计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pendingApprovalIds": {
+          "description": "可选不透明待决审批短标识列表（超长裁剪后可能截断末尾，仅辅助客户端定位）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "schemaVersion": {
+          "description": "明文契约版本号（当前固定为 `1`）。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionIds": {
+          "description": "可选不透明关联会话短标识列表（超长裁剪后可能截断末尾，严禁含路径或标题正文）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "pendingApprovalCount",
+        "failedRunCount",
+        "generatedAtMs"
+      ],
+      "type": "object"
+    },
+    "AttentionUrgency": {
+      "anyOf": [
+        {
+          "enum": [
+            "alert",
+            "silent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "BlobLeaseReleaseParams": {
+      "description": "`blob_lease_release` 指令参数。",
+      "properties": {
+        "blobId": {
+          "description": "待释放的临时 `Blob` 标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "blobId"
+      ],
+      "type": "object"
+    },
+    "ClientFrame": {
+      "description": "客户端 → 宿主 统一上行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。",
+      "oneOf": [
+        {
+          "description": "首帧版本与能力握手（远程连接另附设备签名断言）。",
+          "properties": {
+            "deviceAssertion": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeviceAssertion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "远程连接提交的设备签名断言（本机连接传 `None`）。"
+            },
+            "hello": {
+              "$ref": "#/$defs/HelloFrame",
+              "description": "握手声明载荷。"
+            },
+            "type": {
+              "const": "hello",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "hello"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "两级有界幂等强类型控制指令。",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/CommandPayload",
+              "description": "强类型指令载荷。"
+            },
+            "requestId": {
+              "description": "客户端生成的幂等请求标识（同键异参返回 `InvalidRequest`）。",
+              "type": "string"
+            },
+            "type": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "订阅 `Watch` 或 `CursorStream`。",
+          "properties": {
+            "subscriptionId": {
+              "description": "连接内由客户端生成的唯一订阅标识。",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/SubscriptionTarget",
+              "description": "订阅目标与可选游标。"
+            },
+            "type": {
+              "const": "subscribe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "退订已有订阅。",
+          "properties": {
+            "subscriptionId": {
+              "description": "要关闭的订阅标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "unsubscribe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "local_workbench",
+            "local_admin_cli",
+            "remote_session_client",
+            "remote_notifier_relay"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CommandOutcome": {
+      "description": "指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。",
+      "oneOf": [
+        {
+          "description": "指令执行成功。",
+          "properties": {
+            "response": {
+              "$ref": "#/$defs/CommandResponse",
+              "description": "强类型响应数据。"
+            },
+            "status": {
+              "const": "ok",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "response"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "指令被拒绝或执行失败。",
+          "properties": {
+            "category": {
+              "$ref": "#/$defs/ContractErrorCategory",
+              "description": "公开错误分类。"
+            },
+            "message": {
+              "description": "不含内部路径与敏感正文的公开错误描述。",
+              "type": "string"
+            },
+            "status": {
+              "const": "err",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "category",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommandPayload": {
+      "description": "首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。",
+      "oneOf": [
+        {
+          "description": "查询宿主实时概要状态。",
+          "properties": {
+            "action": {
+              "const": "host_status",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "请求宿主执行确定性五步停机。",
+          "properties": {
+            "action": {
+              "const": "host_shutdown",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "执行宿主脱敏环境诊断。",
+          "properties": {
+            "action": {
+              "const": "host_doctor",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "在已注册工作区创建新会话。",
+          "properties": {
+            "action": {
+              "const": "session_create",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionCreateParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "非阻塞后台预热已登记会话底层进程。",
+          "properties": {
+            "action": {
+              "const": "session_prewarm",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionPrewarmParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "向指定会话提交用户输入。",
+          "properties": {
+            "action": {
+              "const": "session_prompt",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionPromptParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "请求取消指定会话当前运行中任务。",
+          "properties": {
+            "action": {
+              "const": "session_cancel",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionCancelParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "对待决权限审批提交唯一裁决。",
+          "properties": {
+            "action": {
+              "const": "approval_decide",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ApprovalDecideParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "显式释放未转正的临时上传 `Blob` 租约。",
+          "properties": {
+            "action": {
+              "const": "blob_lease_release",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/BlobLeaseReleaseParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。",
+          "properties": {
+            "action": {
+              "const": "session_history_page",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionHistoryPageParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。",
+          "properties": {
+            "action": {
+              "const": "session_subagents_list",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionSubagentsListParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "只读查询已登记会话摘要列表（支持归档筛选，零进程拉起）。",
+          "properties": {
+            "action": {
+              "const": "session_list",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionListParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "切换指定会话归档状态（零进程拉起）。",
+          "properties": {
+            "action": {
+              "const": "session_archive",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionArchiveParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "彻底硬删除指定会话（停进程、通知订阅关闭、排空清理展示快照及 `Blob`、删除控制面会话并尽力原生删除）。",
+          "properties": {
+            "action": {
+              "const": "session_delete_hard",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionDeleteHardParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "零副作用只读列举指定工作区下的外部原生会话。",
+          "properties": {
+            "action": {
+              "const": "external_sessions_list",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ExternalSessionsListParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "零副作用只读预览指定外部原生会话内容。",
+          "properties": {
+            "action": {
+              "const": "external_session_preview",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ExternalSessionPreviewParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "自动登记（若未登记）并恢复或提示外部原生会话。",
+          "properties": {
+            "action": {
+              "const": "external_session_prompt",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ExternalSessionPromptParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "由宿主在线写线程生成 `control.db` 一致性备份封包。",
+          "properties": {
+            "action": {
+              "const": "host_backup_create",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HostBackupCreateParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "查询可信与已撤销设备列表及离线篡改告警计数。",
+          "properties": {
+            "action": {
+              "const": "device_list",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "批准新设备配对或重配对已有设备（推进代际并触发旧连接断连）。",
+          "properties": {
+            "action": {
+              "const": "device_approve",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/DeviceApproveParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "撤销指定已配对设备并广播断连。",
+          "properties": {
+            "action": {
+              "const": "device_revoke",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/DeviceRevokeParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "查询远程纯协议网关实时运行状态（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "remote_status",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "热开启 Direct TLS 1.3 纯协议远程网关（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "remote_enable",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/RemoteEnableParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "热关闭远程网关并排空释放端口（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "remote_disable",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "签发短期 2A 在线配对窗口码（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "remote_pairing_code",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/RemotePairingCodeParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "查询当前未过期待审在线配对请求列表（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "pairing_requests_list",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "本机管理端核对指纹后批准或拒绝指定在线待审配对请求（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "pairing_request_decide",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/PairingRequestDecideParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "移动客户端（`RemoteClient`）为自身自助登记/覆盖 HPKE 推送目标（绑定所属 `notifier` 中继）。",
+          "properties": {
+            "action": {
+              "const": "push_target_register",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/PushTargetRegisterParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "移动客户端（`RemoteClient`）自助注销自身的 HPKE 推送目标绑定。",
+          "properties": {
+            "action": {
+              "const": "push_target_unregister",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "查询本机节点内置 Harness 配置与风控熔断状态（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "harness_config_list",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "更新本机节点指定 Harness 配置与并发上限（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "harness_config_update",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HarnessConfigUpdateParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "手动重置本机节点指定 Harness 风控熔断器（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "harness_circuit_reset",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HarnessCircuitResetParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "只读查询节点存储拆解账单与软水位提示（对 `RemoteClient` 自动脱敏隐匿宿主机本地路径）。",
+          "properties": {
+            "action": {
+              "const": "storage_stats",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/EmptyCommandParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "触发无损 L1 冷态过程条目折叠与独占 `tz-*` 清理（豁免全部主对话与图像附件）。",
+          "properties": {
+            "action": {
+              "const": "storage_compact_cold",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/StorageCompactColdParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommandResponse": {
+      "description": "强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。",
+      "oneOf": [
+        {
+          "description": "`host_status` 响应。",
+          "properties": {
+            "action": {
+              "const": "host_status",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HostStatusSnapshot"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`host_shutdown` 响应。",
+          "properties": {
+            "action": {
+              "const": "host_shutdown",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/EmptyCommandAck"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`host_doctor` 响应。",
+          "properties": {
+            "action": {
+              "const": "host_doctor",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HostDoctorSummary"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_create` 响应。",
+          "properties": {
+            "action": {
+              "const": "session_create",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionCreatedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_prewarm` 响应。",
+          "properties": {
+            "action": {
+              "const": "session_prewarm",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionPrewarmResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_prompt` 响应。",
+          "properties": {
+            "action": {
+              "const": "session_prompt",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionPromptAcceptedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_cancel` 响应。",
+          "properties": {
+            "action": {
+              "const": "session_cancel",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/EmptyCommandAck"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`approval_decide` 响应。",
+          "properties": {
+            "action": {
+              "const": "approval_decide",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ApprovalDecidedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`blob_lease_release` 响应。",
+          "properties": {
+            "action": {
+              "const": "blob_lease_release",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/EmptyCommandAck"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_history_page` 只读历史分页响应。",
+          "properties": {
+            "action": {
+              "const": "session_history_page",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionHistoryPageResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_subagents_list` 只读子 Agent 侧表响应。",
+          "properties": {
+            "action": {
+              "const": "session_subagents_list",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionSubagentsListResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_list` 会话摘要列表响应。",
+          "properties": {
+            "action": {
+              "const": "session_list",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionListResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_archive` 会话归档状态响应。",
+          "properties": {
+            "action": {
+              "const": "session_archive",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionArchivedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_delete_hard` 彻底硬删除响应。",
+          "properties": {
+            "action": {
+              "const": "session_delete_hard",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionDeletedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`external_sessions_list` 外部原生会话列表响应。",
+          "properties": {
+            "action": {
+              "const": "external_sessions_list",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ExternalSessionsListResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`external_session_preview` 外部原生会话预览响应。",
+          "properties": {
+            "action": {
+              "const": "external_session_preview",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ExternalSessionPreviewResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`external_session_prompt` 外部原生会话自动登记与恢复响应。",
+          "properties": {
+            "action": {
+              "const": "external_session_prompt",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ExternalSessionPromptResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`host_backup_create` 宿主一致性备份创建响应。",
+          "properties": {
+            "action": {
+              "const": "host_backup_create",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HostBackupCreatedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`device_list` 设备列表查询响应。",
+          "properties": {
+            "action": {
+              "const": "device_list",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/DeviceListResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`device_approve` 设备配对/重配对审批响应。",
+          "properties": {
+            "action": {
+              "const": "device_approve",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/PairedDeviceSummary"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`device_revoke` 设备撤销响应。",
+          "properties": {
+            "action": {
+              "const": "device_revoke",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/DeviceRevokeResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`remote_status` 响应。",
+          "properties": {
+            "action": {
+              "const": "remote_status",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/RemoteGatewayStatusResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`remote_enable` 响应。",
+          "properties": {
+            "action": {
+              "const": "remote_enable",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/RemoteGatewayStatusResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`remote_disable` 响应。",
+          "properties": {
+            "action": {
+              "const": "remote_disable",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/RemoteGatewayStatusResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`remote_pairing_code` 响应。",
+          "properties": {
+            "action": {
+              "const": "remote_pairing_code",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/RemotePairingCodeResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`pairing_requests_list` 响应。",
+          "properties": {
+            "action": {
+              "const": "pairing_requests_list",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/PairingRequestsListResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`pairing_request_decide` 响应。",
+          "properties": {
+            "action": {
+              "const": "pairing_request_decide",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/PairingRequestDecidedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`push_target_register` 响应。",
+          "properties": {
+            "action": {
+              "const": "push_target_register",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/PushTargetRegisteredResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`push_target_unregister` 响应。",
+          "properties": {
+            "action": {
+              "const": "push_target_unregister",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/PushTargetUnregisteredResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`harness_config_list` 响应。",
+          "properties": {
+            "action": {
+              "const": "harness_config_list",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HarnessConfigListResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`harness_config_update` 响应。",
+          "properties": {
+            "action": {
+              "const": "harness_config_update",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HarnessRuntimeConfigItem"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`harness_circuit_reset` 响应。",
+          "properties": {
+            "action": {
+              "const": "harness_circuit_reset",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HarnessRuntimeConfigItem"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`storage_stats` 存储拆解账单响应。",
+          "properties": {
+            "action": {
+              "const": "storage_stats",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/StorageStatsResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`storage_compact_cold` L1 冷态瘦身响应。",
+          "properties": {
+            "action": {
+              "const": "storage_compact_cold",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/StorageCompactColdResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContractErrorCategory": {
+      "anyOf": [
+        {
+          "enum": [
+            "protocol_incompatible",
+            "unauthorized",
+            "invalid_request",
+            "capability_unsupported",
+            "internal_unavailable",
+            "harness_auth_required",
+            "harness_tos_restricted",
+            "harness_quota_exhausted",
+            "harness_circuit_open"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CursorStreamFrame": {
+      "description": "`CursorStream` 原语的线上有序增量帧。\n\n线上 `eventSeq` 严格单调递增但**不保证连续**：积压合并会折叠同锚点的中间事件，\n客户端续接时只依赖 `(generation, lastEventSeq)` 水位比较。",
+      "properties": {
+        "coalesced": {
+          "description": "该帧是否由积压窗口内多条增量折叠而成。",
+          "type": "boolean"
+        },
+        "delta": {
+          "$ref": "#/$defs/TimelineDelta",
+          "description": "增量载荷。"
+        },
+        "mergeMode": {
+          "$ref": "#/$defs/DeltaMergeMode",
+          "description": "客户端应用该增量时采用的合并语义。"
+        },
+        "stamp": {
+          "$ref": "#/$defs/TimelineEventStamp",
+          "description": "统一事件定序戳。"
+        },
+        "streamId": {
+          "description": "流标识（会话时间线或子 Agent 步骤流）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "streamId",
+        "stamp",
+        "mergeMode",
+        "coalesced",
+        "delta"
+      ],
+      "type": "object"
+    },
+    "DeltaMergeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "append",
+            "replace"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DeviceApproveParams": {
+      "description": "`device_approve` 配对或重配对设备审批参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "deviceId": {
+          "description": "目标设备标识。",
+          "type": "string"
+        },
+        "publicKeyB64": {
+          "description": "标准 Base64 编码的 P-256 SPKI DER 公钥。",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/RemotePeerRole",
+          "description": "授予的远程对端角色（`client` / `notifier`）。"
+        }
+      },
+      "required": [
+        "deviceId",
+        "role",
+        "publicKeyB64"
+      ],
+      "type": "object"
+    },
+    "DeviceAssertion": {
+      "description": "远程连接随首帧提交的设备签名断言（原样交由宿主信任闸门核验；`Debug` 强制脱敏）。",
+      "properties": {
+        "compactJws": {
+          "description": "设备私钥签发的 JWS 紧凑序列化断言（严禁写入日志或错误信息）。",
+          "type": "string"
+        },
+        "deviceId": {
+          "description": "配对时由宿主登记的设备标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "compactJws"
+      ],
+      "type": "object"
+    },
+    "DeviceListResult": {
+      "description": "`device_list` 查询已配对设备列表响应载荷。",
+      "properties": {
+        "devices": {
+          "description": "已载入并完成验签（或运行期已批准）的设备摘要列表。",
+          "items": {
+            "$ref": "#/$defs/PairedDeviceSummary"
+          },
+          "type": "array"
+        },
+        "tamperedRecordCount": {
+          "description": "启动加载信任账本时检出的篡改或无效签名记录计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "devices",
+        "tamperedRecordCount"
+      ],
+      "type": "object"
+    },
+    "DeviceRevokeParams": {
+      "description": "`device_revoke` 撤销已配对设备参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "deviceId": {
+          "description": "待撤销的设备标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId"
+      ],
+      "type": "object"
+    },
+    "DeviceRevokeResult": {
+      "description": "`device_revoke` 设备撤销操作响应载荷。",
+      "properties": {
+        "authGeneration": {
+          "description": "撤销生效后的新认证代际（仅当 `revoked == true` 时提供）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "deviceId": {
+          "description": "目标设备标识。",
+          "type": "string"
+        },
+        "revoked": {
+          "description": "本次调用是否实际撤销了一台此前未撤销的设备。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deviceId",
+        "revoked"
+      ],
+      "type": "object"
+    },
+    "DisconnectReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "host_shutdown",
+            "device_revoked",
+            "repairing_invalidated",
+            "protocol_incompatible",
+            "unauthorized",
+            "heartbeat_timeout"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "EmptyCommandAck": {
+      "description": "简单受理型指令统一确认载荷。",
+      "properties": {
+        "accepted": {
+          "description": "指令是否已被宿主受理。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "accepted"
+      ],
+      "type": "object"
+    },
+    "EmptyCommandParams": {
+      "description": "无参指令统一使用的空载荷结构体（线上固定序列化为 `{}`）。",
+      "type": "object"
+    },
+    "ExternalNativeSessionSummary": {
+      "description": "外部原生会话摘要条目（零落库只读列举）。",
+      "properties": {
+        "harnessId": {
+          "description": "Harness 配置标识。",
+          "type": "string"
+        },
+        "nativeSessionId": {
+          "description": "Harness 原生会话标识。",
+          "type": "string"
+        },
+        "registeredSessionId": {
+          "description": "若已登记到 Auriga 控制面则回填对应逻辑 `sessionId`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "可选原生标题。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "description": "可选最近更新时间字符串。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspacePath": {
+          "description": "规范化工作区物理路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nativeSessionId",
+        "workspacePath",
+        "harnessId"
+      ],
+      "type": "object"
+    },
+    "ExternalPreviewItem": {
+      "description": "外部原生会话只读预览条目模型。",
+      "properties": {
+        "isComplete": {
+          "description": "条目是否已完结。",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/TimelineItemKind",
+          "description": "原子时间线条目类型。"
+        },
+        "subagentSessionId": {
+          "description": "可选归属子 Agent 会话标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "预览展示文本内容。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "isComplete"
+      ],
+      "type": "object"
+    },
+    "ExternalSessionPreviewParams": {
+      "description": "`external_session_preview` 外部原生会话只读预览参数（零落库）。",
+      "properties": {
+        "harnessId": {
+          "description": "目标下行 Harness 配置标识。",
+          "type": "string"
+        },
+        "nativeSessionId": {
+          "description": "原生会话标识。",
+          "type": "string"
+        },
+        "workspacePath": {
+          "description": "目标工作区路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspacePath",
+        "harnessId",
+        "nativeSessionId"
+      ],
+      "type": "object"
+    },
+    "ExternalSessionPreviewResult": {
+      "description": "`external_session_preview` 只读预览响应载荷。",
+      "properties": {
+        "items": {
+          "description": "从原生 `session/load` 重放聚合的只读预览条目列表。",
+          "items": {
+            "$ref": "#/$defs/ExternalPreviewItem"
+          },
+          "type": "array"
+        },
+        "nativeSessionId": {
+          "description": "原生会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nativeSessionId",
+        "items"
+      ],
+      "type": "object"
+    },
+    "ExternalSessionPromptParams": {
+      "description": "`external_session_prompt` 外部原生会话自动登记与恢复/提示参数。",
+      "properties": {
+        "attachmentBlobIds": {
+          "default": [],
+          "description": "可选上行临时附件 `Blob` 标识列表（`text` 为 `None` 时必须为空）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "harnessId": {
+          "description": "目标下行 Harness 配置标识。",
+          "type": "string"
+        },
+        "nativeSessionId": {
+          "description": "原生会话标识。",
+          "type": "string"
+        },
+        "text": {
+          "description": "可选提示词正文（省略时仅自动登记并 `session/resume` 唤醒确认，存在时须非空白）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "可选首次自动登记标题。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspacePath": {
+          "description": "目标工作区路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspacePath",
+        "harnessId",
+        "nativeSessionId"
+      ],
+      "type": "object"
+    },
+    "ExternalSessionPromptResult": {
+      "description": "`external_session_prompt` 自动登记与恢复/提示响应载荷。",
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "当前会话时间线代际。"
+        },
+        "newlyRegistered": {
+          "description": "是否由本次调用首次自动登记入 `control.db`。",
+          "type": "boolean"
+        },
+        "runId": {
+          "description": "若提交了提示词则返回关联的平台 `Run` 标识；仅恢复唤醒时为 `None`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "绑定或复用的宿主逻辑会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "generation",
+        "newlyRegistered"
+      ],
+      "type": "object"
+    },
+    "ExternalSessionsListParams": {
+      "description": "`external_sessions_list` 外部原生会话列举参数（零落库只读浏览）。",
+      "properties": {
+        "cursor": {
+          "description": "可选分页游标。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harnessId": {
+          "description": "目标下行 Harness 配置标识。",
+          "type": "string"
+        },
+        "workspacePath": {
+          "description": "目标工作区路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspacePath",
+        "harnessId"
+      ],
+      "type": "object"
+    },
+    "ExternalSessionsListResult": {
+      "description": "`external_sessions_list` 外部原生会话列表响应载荷。",
+      "properties": {
+        "nextCursor": {
+          "description": "下一页分页游标（无更多页时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "外部原生会话列表。",
+          "items": {
+            "$ref": "#/$defs/ExternalNativeSessionSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "HarnessCircuitReasonWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "none",
+            "auth_required",
+            "tos_restricted",
+            "quota_exhausted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HarnessCircuitResetParams": {
+      "description": "`harness_circuit_reset` 手动重置指定 Harness 风控熔断器参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "harnessId": {
+          "description": "待重置的 Harness 标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "harnessId"
+      ],
+      "type": "object"
+    },
+    "HarnessCircuitStateWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "closed",
+            "open"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HarnessConfigListResult": {
+      "description": "`harness_config_list` 查询响应载荷。",
+      "properties": {
+        "harnesses": {
+          "description": "本机节点受管 Harness 运行配置与熔断状态列表。",
+          "items": {
+            "$ref": "#/$defs/HarnessRuntimeConfigItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "harnesses"
+      ],
+      "type": "object"
+    },
+    "HarnessConfigUpdateParams": {
+      "description": "`harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "customProgram": {
+          "description": "可选自定义原生可执行文件路径（空字符串将被宿主归一化为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "是否允许在该节点启用该 Harness。",
+          "type": "boolean"
+        },
+        "harnessId": {
+          "description": "目标 Harness 标识（如 `codex`、`pi`、`agy`）。",
+          "type": "string"
+        },
+        "maxConcurrentProcesses": {
+          "description": "该 Harness 在当前节点允许的最大并发受管 ACP 子进程数（`agy` 受 `1..=3` 硬钳制）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "harnessId",
+        "enabled",
+        "maxConcurrentProcesses"
+      ],
+      "type": "object"
+    },
+    "HarnessDeploymentAdvisoryWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "local_single_tenant",
+            "remote_headless_byok_recommended"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HarnessDoctorEntry": {
+      "description": "单个内置 Harness 的脱敏健康诊断明细。",
+      "properties": {
+        "acpProbeOk": {
+          "description": "可选 ACP 握手探针结果（未执行探针时为 `None`，熔断开启跳过时为 `Some(false)`）。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "activeProcesses": {
+          "description": "当前活跃占用的受管 ACP 子进程数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "binaryFound": {
+          "description": "是否探测到可用的原生可执行程序。",
+          "type": "boolean"
+        },
+        "binaryPath": {
+          "description": "探测到的可执行路径（不含任意环境变量值或密钥）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "circuitOpenedAtMs": {
+          "description": "熔断器打开时的 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "circuitReason": {
+          "$ref": "#/$defs/HarnessCircuitReasonWire",
+          "default": "none",
+          "description": "触发熔断的归一化原因分类。"
+        },
+        "circuitState": {
+          "$ref": "#/$defs/HarnessCircuitStateWire",
+          "default": "closed",
+          "description": "当前风控熔断器状态。"
+        },
+        "deploymentAdvisory": {
+          "$ref": "#/$defs/HarnessDeploymentAdvisoryWire",
+          "default": "local_single_tenant",
+          "description": "本地单租户 vs 远程无头 BYOK 部署合规建议。"
+        },
+        "enabled": {
+          "description": "是否已在本地节点配置中启用。",
+          "type": "boolean"
+        },
+        "guardrailNotice": {
+          "description": "面向运维人员的脱敏合规与风控提示文案。",
+          "type": "string"
+        },
+        "harnessId": {
+          "description": "Harness 标识（如 `codex`、`pi`、`agy`）。",
+          "type": "string"
+        },
+        "maxConcurrentProcesses": {
+          "description": "当前配置的节点级最大并发 ACP 子进程上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versionSummary": {
+          "description": "可选脱敏版本或对端 `agentInfo` 摘要。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "harnessId",
+        "enabled",
+        "binaryFound",
+        "maxConcurrentProcesses",
+        "activeProcesses",
+        "guardrailNotice"
+      ],
+      "type": "object"
+    },
+    "HarnessRuntimeConfigItem": {
+      "description": "单个 Harness 的本地运行配置、探测路径与熔断状态视图（用于本地节点运维面板）。",
+      "properties": {
+        "activeProcesses": {
+          "description": "当前正在运行/占用门控的活跃受管子进程数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "circuitDetail": {
+          "description": "归一化白名单安全熔断详情文案（严禁包含原始错误自由文本或凭证）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "circuitOpenedAtMs": {
+          "description": "熔断器打开时的 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "circuitReason": {
+          "$ref": "#/$defs/HarnessCircuitReasonWire",
+          "default": "none",
+          "description": "当前熔断原因分类。"
+        },
+        "circuitState": {
+          "$ref": "#/$defs/HarnessCircuitStateWire",
+          "default": "closed",
+          "description": "当前风控熔断状态。"
+        },
+        "customProgram": {
+          "description": "管理员显式配置的自定义原生可执行路径。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deploymentAdvisory": {
+          "$ref": "#/$defs/HarnessDeploymentAdvisoryWire",
+          "default": "local_single_tenant",
+          "description": "本地单租户 vs 远程无头 BYOK 部署合规建议。"
+        },
+        "detectedProgram": {
+          "description": "自动探测（环境变量注册表或 `PATH`）到的原生可执行路径。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "是否启用。",
+          "type": "boolean"
+        },
+        "harnessId": {
+          "description": "Harness 标识。",
+          "type": "string"
+        },
+        "maxConcurrentProcesses": {
+          "description": "当前生效的节点级并发进程上限。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxConcurrentProcessesLimit": {
+          "description": "允许配置的并发上限最大值（`agy` 固定为 `3`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minConcurrentProcesses": {
+          "description": "允许配置的并发上限最小值。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "harnessId",
+        "enabled",
+        "maxConcurrentProcesses",
+        "minConcurrentProcesses",
+        "maxConcurrentProcessesLimit",
+        "activeProcesses"
+      ],
+      "type": "object"
+    },
+    "HelloFrame": {
+      "description": "连接首帧强制执行的协议版本与客户端身份能力握手帧。",
+      "properties": {
+        "clientKind": {
+          "$ref": "#/$defs/ClientKind",
+          "description": "客户端类型声明（自报，仅用于交叉校验）。"
+        },
+        "features": {
+          "default": [],
+          "description": "客户端声明支持的可选协议能力标识（未知能力由宿主忽略，不报错；旧客户端可省略）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "productVersion": {
+          "description": "客户端产品语义版本号（仅供诊断展示，不做兼容性硬锁）。",
+          "type": "string"
+        },
+        "protocolVersion": {
+          "description": "客户端支持的共享通信协议主版本号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "productVersion",
+        "clientKind"
+      ],
+      "type": "object"
+    },
+    "HostBackupCreateParams": {
+      "description": "`host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "outputPath": {
+          "description": "目标一致性备份封包输出路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outputPath"
+      ],
+      "type": "object"
+    },
+    "HostBackupCreatedResult": {
+      "description": "`host_backup_create` 一致性备份创建响应载荷。",
+      "properties": {
+        "byteLen": {
+          "description": "生成的完整备份封包字节长度。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "controlDbSha256": {
+          "description": "一致性 `control.db` 负载 SHA-256 十六进制摘要。",
+          "type": "string"
+        },
+        "controlSchemaVersion": {
+          "description": "`control.db` 结构版本号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identityFingerprint": {
+          "description": "源节点身份密钥指纹。",
+          "type": "string"
+        },
+        "nodeId": {
+          "description": "源节点权威标识。",
+          "type": "string"
+        },
+        "outputPath": {
+          "description": "生成的备份封包输出路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outputPath",
+        "nodeId",
+        "identityFingerprint",
+        "controlSchemaVersion",
+        "controlDbSha256",
+        "byteLen"
+      ],
+      "type": "object"
+    },
+    "HostDoctorSummary": {
+      "description": "`host_doctor` 返回的脱敏环境诊断概要。",
+      "properties": {
+        "arch": {
+          "description": "处理器架构。",
+          "type": "string"
+        },
+        "dataDirOk": {
+          "description": "宿主应用数据目录与独占锁检查是否就绪。",
+          "type": "boolean"
+        },
+        "harnesses": {
+          "default": [],
+          "description": "内置 Harness（`codex`/`pi`/`agy`）的脱敏诊断、并发配额与熔断明细（向后兼容旧版样本）。",
+          "items": {
+            "$ref": "#/$defs/HarnessDoctorEntry"
+          },
+          "type": "array"
+        },
+        "identityFingerprint": {
+          "description": "节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyDegraded": {
+          "default": false,
+          "description": "当前节点密钥是否处于降级文件保护状态。",
+          "type": "boolean"
+        },
+        "keyProtection": {
+          "$ref": "#/$defs/KeyProtectionLevel",
+          "default": "unknown",
+          "description": "节点身份私钥保护级别（缺省为 `Unknown`）。"
+        },
+        "keyringAvailable": {
+          "description": "操作系统密钥环/安全硬件是否可用。",
+          "type": "boolean"
+        },
+        "os": {
+          "description": "操作系统名称。",
+          "type": "string"
+        },
+        "pathEntriesCount": {
+          "description": "生效检索 `PATH` 条目数量（不含任何环境变量值）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trustTamperedCount": {
+          "default": 0,
+          "description": "信任账本启动校验发现的篡改或无效签名记录计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "os",
+        "arch",
+        "dataDirOk",
+        "pathEntriesCount",
+        "keyringAvailable"
+      ],
+      "type": "object"
+    },
+    "HostStatusSnapshot": {
+      "description": "宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。",
+      "properties": {
+        "activeSessions": {
+          "description": "当前活跃主会话数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identityFingerprint": {
+          "description": "节点身份 SPKI 公钥 SHA-256 指纹（可选，向后兼容旧版样本）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyProtection": {
+          "$ref": "#/$defs/KeyProtectionLevel",
+          "default": "unknown",
+          "description": "节点身份私钥保护级别（缺省为 `Unknown`）。"
+        },
+        "nodeId": {
+          "description": "宿主权威节点标识。",
+          "type": "string"
+        },
+        "productVersion": {
+          "description": "当前宿主产品语义版本号。",
+          "type": "string"
+        },
+        "protocolVersion": {
+          "description": "当前通信协议主版本号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remoteGatewayEnabled": {
+          "description": "远程网关热插拔开启状态。",
+          "type": "boolean"
+        },
+        "remoteListenAddr": {
+          "description": "当前远程网关实际监听地址（仅远程网关开启时提供，向后兼容旧版样本）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remoteTlsSpkiFingerprint": {
+          "description": "当前活跃远程 TLS 叶证书 SPKI SHA-256 指纹（仅远程网关开启时提供，向后兼容旧版样本）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trustTamperedCount": {
+          "default": 0,
+          "description": "启动加载信任账本时检出的离线篡改或损坏记录数（未清除前持续上报）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "nodeId",
+        "protocolVersion",
+        "productVersion",
+        "activeSessions",
+        "remoteGatewayEnabled"
+      ],
+      "type": "object"
+    },
+    "KeyProtectionLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "hardware_non_exportable",
+            "os_protected_user_store",
+            "degraded_key_file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "NativeHarnessStorageRef": {
+      "description": "已知外部 Harness 原生目录只读参考体积统计条目。",
+      "properties": {
+        "byteLen": {
+          "description": "统计得到的目录字节占用总和。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "displayPath": {
+          "default": null,
+          "description": "本机可读展示路径（`RemoteClient` 远程视角强制脱敏为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fileCount": {
+          "description": "统计扫描到的文件总数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "harnessId": {
+          "description": "外部 Harness 标识（如 `\"codex\"`、`\"pi\"`）。",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "是否因触及深度或条目数安全上限而提前截断。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "harnessId",
+        "byteLen",
+        "fileCount",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PairedDeviceSummary": {
+      "description": "已配对设备摘要条目（用于 `WatchTopic::PairedDevices` 与 `device_list` / `device_approve` 响应）。",
+      "properties": {
+        "authGeneration": {
+          "description": "当前认证代际。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "boundPushTargetCount": {
+          "description": "脱敏状态：仅对 `Notifier` 角色统计当前委托给该中继的有效客户端推送目标数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "deviceId": {
+          "description": "宿主分配的设备标识。",
+          "type": "string"
+        },
+        "publicKeyFingerprint": {
+          "description": "设备 SPKI 公钥 64 位小写十六进制 SHA-256 指纹（可选，向后兼容旧版样本）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pushBindingNotifierId": {
+          "description": "脱敏状态：仅对已配置推送绑定的 `Client` 角色显示其委托的中继设备标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pushTargetConfigured": {
+          "description": "脱敏状态：仅对 `Client` 角色指示是否已配置有效的 HPKE 推送绑定（不含公钥与 `pushTargetId`）。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "revoked": {
+          "description": "是否已被撤销。",
+          "type": "boolean"
+        },
+        "role": {
+          "$ref": "#/$defs/RemotePeerRole",
+          "description": "配对审批时登记的远程角色。"
+        }
+      },
+      "required": [
+        "deviceId",
+        "role",
+        "revoked",
+        "authGeneration"
+      ],
+      "type": "object"
+    },
+    "PairingRequestDecideParams": {
+      "description": "`pairing_request_decide` 裁决在线提交待审配对请求参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "approve": {
+          "description": "`true` 批准写入持久化信任账本；`false` 拒绝。",
+          "type": "boolean"
+        },
+        "requestId": {
+          "description": "目标待审配对请求标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "approve"
+      ],
+      "type": "object"
+    },
+    "PairingRequestDecidedResult": {
+      "description": "`pairing_request_decide` 审批待审配对请求响应载荷。",
+      "properties": {
+        "approvedDevice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PairedDeviceSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当批准生效时返回已落库的信任设备摘要。"
+        },
+        "requestId": {
+          "description": "已裁决的请求标识。",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PairingRequestStatusWire",
+          "description": "裁决后的请求终态。"
+        }
+      },
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "PairingRequestStatusWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "approved",
+            "rejected",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PairingRequestsListResult": {
+      "description": "`pairing_requests_list` 查询待审配对请求列表响应载荷。",
+      "properties": {
+        "requests": {
+          "description": "当前待审配对请求列表。",
+          "items": {
+            "$ref": "#/$defs/PendingPairingRequestSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "requests"
+      ],
+      "type": "object"
+    },
+    "PendingPairingRequestSummary": {
+      "description": "在线待审配对请求摘要条目（严禁携带任何 `pollToken` 或 `pairingToken`）。",
+      "properties": {
+        "createdAtMs": {
+          "description": "提交请求时的 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": "integer"
+        },
+        "deviceId": {
+          "description": "申请配对的设备标识。",
+          "type": "string"
+        },
+        "expiresAtMs": {
+          "description": "请求过期 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": "integer"
+        },
+        "publicKeyFingerprint": {
+          "description": "设备提交的 P-256 公钥 SHA-256 64 位小写十六进制指纹。",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "待审请求唯一标识。",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/RemotePeerRole",
+          "description": "申请授予的远程角色。"
+        },
+        "status": {
+          "$ref": "#/$defs/PairingRequestStatusWire",
+          "description": "当前审核状态。"
+        }
+      },
+      "required": [
+        "requestId",
+        "deviceId",
+        "role",
+        "publicKeyFingerprint",
+        "status",
+        "createdAtMs",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
+    "PermissionDecisionInput": {
+      "description": "客户端提交的权限审批裁决输入。",
+      "oneOf": [
+        {
+          "description": "选择某个候选 [`PermissionOptionWire::option_id`]。",
+          "properties": {
+            "optionId": {
+              "description": "选定的规范选项标识。",
+              "type": "string"
+            },
+            "outcome": {
+              "const": "selected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "optionId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "取消或拒绝该权限审批请求。",
+          "properties": {
+            "outcome": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PermissionOptionWire": {
+      "description": "严格权限审批候选项的线格式描述（保留 ACP 原始 `optionId` 词法与完整原始 JSON）。",
+      "properties": {
+        "kind": {
+          "description": "可选选项类型（如 `\"allow_once\"`、`\"reject_once\"` 等）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "可选展示标签。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "optionId": {
+          "description": "用于展示与匹配用的规范选项标识（若原始 `optionId` 为 JSON 字符串则取解析后原串，否则取 `option_id_raw_json` 原始字面量）。",
+          "type": "string"
+        },
+        "optionIdRawJson": {
+          "description": "ACP 原始 `optionId` 字段的精确 JSON 字面量文本（如 `\"\\\"allow_once\\\"\"` 或 `\"42\"`）。",
+          "type": "string"
+        },
+        "rawJson": {
+          "description": "原始 ACP `PermissionOption` 对象的完整 JSON 文本。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "optionId",
+        "optionIdRawJson",
+        "rawJson"
+      ],
+      "type": "object"
+    },
+    "PrimitiveKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "command",
+            "watch",
+            "cursor_stream"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PushTargetRegisterParams": {
+      "description": "`push_target_register` 移动客户端自助登记/覆盖 HPKE 推送公钥与委托中继参数（强制绑定连接自身 `deviceId`）。\n\n自定义 `Debug` 强制脱敏 `hpke_public_key_b64`，严禁写入日志或错误文本。",
+      "properties": {
+        "hpkePublicKeyB64": {
+          "description": "标准 Base64 编码的 65 字节未压缩 P-256 HPKE 通知公钥（`0x04 || X || Y`）。",
+          "type": "string"
+        },
+        "notifierDeviceId": {
+          "description": "委托接收该客户端加密提醒的中继设备标识（须为已配对且未撤销的 `notifier`）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "notifierDeviceId",
+        "hpkePublicKeyB64"
+      ],
+      "type": "object"
+    },
+    "PushTargetRegisteredResult": {
+      "description": "`push_target_register` 成功响应载荷。",
+      "properties": {
+        "notifierDeviceId": {
+          "description": "绑定受理投递的中继设备标识。",
+          "type": "string"
+        },
+        "pushTargetId": {
+          "description": "宿主通过密码学安全随机源签发的随机不透明推送路由标识（`pt_<32 位十六进制>`）。",
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "description": "绑定写入完成时的 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pushTargetId",
+        "notifierDeviceId",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "PushTargetUnregisteredResult": {
+      "description": "`push_target_unregister` 成功响应载荷。",
+      "properties": {
+        "pushTargetId": {
+          "description": "若实际移除了绑定，返回被注销的原 `pushTargetId`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removed": {
+          "description": "本次注销是否实际移除了先前存在的推送绑定。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "removed"
+      ],
+      "type": "object"
+    },
+    "RemoteEnableParams": {
+      "description": "`remote_enable` 热开启免配证书 Direct TLS 1.3 远程网关参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "listenAddr": {
+          "description": "可选监听地址（`HOST:PORT`，省略时默认使用 `127.0.0.1:0`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tlsCertPemPath": {
+          "description": "可选自定义 PEM 证书链文件路径（须与 `tlsKeyPemPath` 成对提供）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tlsKeyPemPath": {
+          "description": "可选自定义 PEM 私钥文件路径（须与 `tlsCertPemPath` 成对提供）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RemoteGatewayStatusResult": {
+      "description": "`remote_status` / `remote_enable` / `remote_disable` 共用的远程网关运行状态结果载荷。",
+      "properties": {
+        "activePairingWindows": {
+          "description": "当前未过期的短期配对窗口数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "activeRemoteConnections": {
+          "description": "当前活跃远程传输连接数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "远程网关是否处于开启监听状态。",
+          "type": "boolean"
+        },
+        "listenAddr": {
+          "description": "当前监听地址（关闭时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tlsMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteTlsProvisioningModeWire"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当前 TLS 证书供应模式（关闭时为 `None`）。"
+        },
+        "tlsSpkiFingerprint": {
+          "description": "当前活跃 TLS 叶证书 SPKI SHA-256 64 位十六进制指纹（关闭时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "activeRemoteConnections",
+        "activePairingWindows"
+      ],
+      "type": "object"
+    },
+    "RemotePairingCodeParams": {
+      "description": "`remote_pairing_code` 生成短期 2A 在线配对窗口参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "advertiseUrl": {
+          "description": "可选对外通告访问地址（如 `https://192.168.1.10:8443`；省略时按当前活跃网关地址派生）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ttlSeconds": {
+          "description": "可选窗口有效时长秒数（默认 `300` 秒，区间受控制面最小阈值至 `600` 秒约束）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RemotePairingCodeResult": {
+      "description": "`remote_pairing_code` 返回的短期 2A 在线配对码结果（`Debug` 强制脱敏隐匿配对码与令牌原文）。",
+      "properties": {
+        "advertiseUrl": {
+          "description": "对外通告的 HTTPS 访问地址。",
+          "type": "string"
+        },
+        "expiresAtMs": {
+          "description": "配对窗口到期 Unix 毫秒时间戳。",
+          "format": "int64",
+          "type": "integer"
+        },
+        "nodeId": {
+          "description": "宿主权威节点标识。",
+          "type": "string"
+        },
+        "pairingCode": {
+          "description": "完整 `auriga-pair:v1:...` 配对码字符串（严禁写入日志或调试文本）。",
+          "type": "string"
+        },
+        "pairingToken": {
+          "description": "短期高熵配对令牌原文（严禁写入日志或调试文本）。",
+          "type": "string"
+        },
+        "tlsSpkiFingerprint": {
+          "description": "绑定当前活跃 TLS 证书的 SPKI SHA-256 指纹。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pairingCode",
+        "pairingToken",
+        "advertiseUrl",
+        "nodeId",
+        "tlsSpkiFingerprint",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
+    "RemotePeerRole": {
+      "anyOf": [
+        {
+          "enum": [
+            "client",
+            "notifier"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RemoteTlsProvisioningModeWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "self_signed_spki_pinned",
+            "custom_certificate"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ServerFrame": {
+      "description": "宿主 → 客户端 统一下行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。",
+      "oneOf": [
+        {
+          "description": "握手准入确认帧。",
+          "properties": {
+            "type": {
+              "const": "welcome",
+              "type": "string"
+            },
+            "welcome": {
+              "$ref": "#/$defs/WelcomeFrame",
+              "description": "确认详情与授予权限范围。"
+            }
+          },
+          "required": [
+            "type",
+            "welcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "与 `Command.requestId` 一一对应的结果帧。",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/CommandOutcome",
+              "description": "强类型执行结果。"
+            },
+            "requestId": {
+              "description": "关联请求的幂等标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "command_result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`Watch` 状态最新快照覆盖更新帧。",
+          "properties": {
+            "revision": {
+              "description": "主题内单调修订号。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/$defs/WatchState",
+              "description": "最新状态快照。"
+            },
+            "subscriptionId": {
+              "description": "关联订阅标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "watch_update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "revision",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`CursorStream` 有序时间线增量帧。",
+          "properties": {
+            "frame": {
+              "$ref": "#/$defs/CursorStreamFrame",
+              "description": "增量帧载荷。"
+            },
+            "subscriptionId": {
+              "description": "关联订阅标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "stream_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "frame"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "时间线换代重置通知帧。",
+          "properties": {
+            "generation": {
+              "$ref": "#/$defs/TimelineGeneration",
+              "description": "新的不透明时间线代际令牌。"
+            },
+            "subscriptionId": {
+              "description": "关联订阅标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "stream_reset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "慢连接待发缓冲触顶降级通知帧。",
+          "properties": {
+            "notice": {
+              "$ref": "#/$defs/StreamLaggedNotice",
+              "description": "滞后水位通知。"
+            },
+            "subscriptionId": {
+              "description": "关联订阅标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "stream_lagged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "notice"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "单个订阅请求被拒绝（权限不足或超出单连接并发上限），不影响同连接既有订阅。",
+          "properties": {
+            "category": {
+              "$ref": "#/$defs/ContractErrorCategory",
+              "description": "公开错误分类。"
+            },
+            "message": {
+              "description": "不含内部路径与敏感正文的公开拒绝说明。",
+              "type": "string"
+            },
+            "subscriptionId": {
+              "description": "关联订阅标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "subscription_rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "category",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "单个订阅关闭通知帧。",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/SubscriptionCloseReason",
+              "description": "关闭原因。"
+            },
+            "subscriptionId": {
+              "description": "关联订阅标识。",
+              "type": "string"
+            },
+            "type": {
+              "const": "subscription_closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "subscriptionId",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "带明确原因主动断开连接通知帧。",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/DisconnectReason",
+              "description": "断连原因。"
+            },
+            "type": {
+              "const": "goodbye",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SessionArchiveParams": {
+      "description": "`session_archive` 会话归档状态切换参数（零进程拉起）。",
+      "properties": {
+        "archived": {
+          "description": "目标归档状态（`true` 归档隐藏，`false` 取消归档）。",
+          "type": "boolean"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "SessionArchivedResult": {
+      "description": "`session_archive` 会话归档状态切换响应载荷。",
+      "properties": {
+        "archived": {
+          "description": "更新后的归档状态。",
+          "type": "boolean"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "SessionCancelParams": {
+      "description": "`session_cancel` 指令参数。",
+      "properties": {
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionCreateParams": {
+      "description": "`session_create` 指令参数。",
+      "properties": {
+        "harnessId": {
+          "description": "目标 Harness 配置标识。",
+          "type": "string"
+        },
+        "title": {
+          "description": "可选会话标题。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspacePath": {
+          "description": "目标工作区物理路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspacePath",
+        "harnessId"
+      ],
+      "type": "object"
+    },
+    "SessionCreatedResult": {
+      "description": "`session_create` 成功响应载荷。",
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "会话初始时间线代际令牌。"
+        },
+        "sessionId": {
+          "description": "宿主分配的新会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "SessionDeleteHardParams": {
+      "description": "`session_delete_hard` 彻底硬删除会话参数。",
+      "properties": {
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionDeletedResult": {
+      "description": "`session_delete_hard` 彻底硬删除响应载荷。",
+      "properties": {
+        "deleted": {
+          "description": "本地会话记录与快照是否已删除。",
+          "type": "boolean"
+        },
+        "nativeDeleteAttempted": {
+          "description": "是否尝试调用底层原生 `session/delete`。",
+          "type": "boolean"
+        },
+        "nativeDeleteSucceeded": {
+          "description": "底层原生 `session/delete` 是否成功（不支持或失败时为 `false`，不阻断本地清理）。",
+          "type": "boolean"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "deleted",
+        "nativeDeleteAttempted",
+        "nativeDeleteSucceeded"
+      ],
+      "type": "object"
+    },
+    "SessionHistoryPageParams": {
+      "description": "`session_history_page` 只读历史分页查询参数（零进程拉起）。",
+      "properties": {
+        "cursorTurn": {
+          "description": "可选轮次游标起点。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnPageDirectionWire"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选分页方向（主会话默认 `backward_from_latest`，子会话默认 `forward_from_first`）。"
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimelineGeneration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选目标时间线代际（省略时取当前快照水位最新代际）。"
+        },
+        "sessionId": {
+          "description": "目标根主会话标识。",
+          "type": "string"
+        },
+        "subagentSessionId": {
+          "description": "可选子会话作用域标识（省略查询根主会话；传 `Some(\"\")` 或空白返回非法请求）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turnsPerPage": {
+          "description": "可选单页轮次上限（服务端钳制 `1..=50`，默认 `10`）。",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionHistoryPageResult": {
+      "description": "`session_history_page` 只读历史分页查询响应载荷。",
+      "properties": {
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimelineGeneration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "实际命中的快照时间线代际（无快照时为 `None`）。"
+        },
+        "hasWriteGap": {
+          "description": "当前快照代际内是否发生过持久化写入缺口。",
+          "type": "boolean"
+        },
+        "items": {
+          "description": "当前页内始终按时间正序排列的历史条目列表。",
+          "items": {
+            "$ref": "#/$defs/TimelineHistoryItem"
+          },
+          "type": "array"
+        },
+        "nextCursorTurn": {
+          "description": "下一页轮次游标（无更多页时为 `None`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "persistedWatermarkSeq": {
+          "description": "当前查询快照代际中已确定落盘的最大 `eventSeq`（无已落盘记录时为 `0`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "description": "目标根主会话标识。",
+          "type": "string"
+        },
+        "subagentSessionId": {
+          "description": "所查询的子会话作用域标识（主会话查询为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "items",
+        "persistedWatermarkSeq",
+        "hasWriteGap"
+      ],
+      "type": "object"
+    },
+    "SessionListParams": {
+      "description": "`session_list` 会话列表查询参数（零进程拉起）。",
+      "properties": {
+        "includeArchived": {
+          "default": false,
+          "description": "是否包含已归档会话。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SessionListResult": {
+      "description": "`session_list` 会话列表查询响应载荷。",
+      "properties": {
+        "sessions": {
+          "description": "会话摘要列表。",
+          "items": {
+            "$ref": "#/$defs/SessionSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "SessionPrewarmParams": {
+      "description": "`session_prewarm` 指令参数。",
+      "properties": {
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionPrewarmResult": {
+      "description": "`session_prewarm` 成功响应载荷。",
+      "properties": {
+        "alreadyWarm": {
+          "description": "调用前会话底层进程是否已处于就绪热态。",
+          "type": "boolean"
+        },
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "会话当前时间线代际令牌。"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "generation",
+        "alreadyWarm"
+      ],
+      "type": "object"
+    },
+    "SessionPromptAcceptedResult": {
+      "description": "`session_prompt` 成功响应载荷。",
+      "properties": {
+        "runId": {
+          "description": "宿主关联的平台 `Run` 标识。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "runId"
+      ],
+      "type": "object"
+    },
+    "SessionPromptParams": {
+      "description": "`session_prompt` 指令参数。",
+      "properties": {
+        "attachmentBlobIds": {
+          "description": "经大载荷旁路预先上传的临时 Blob 标识列表。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        },
+        "text": {
+          "description": "提示词正文。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text",
+        "attachmentBlobIds"
+      ],
+      "type": "object"
+    },
+    "SessionSubagentsListParams": {
+      "description": "`session_subagents_list` 只读子 Agent 侧表查询参数（零进程拉起）。",
+      "properties": {
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimelineGeneration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选目标时间线代际（省略时取当前快照水位最新代际）。"
+        },
+        "parentSessionId": {
+          "description": "可选直接父节点标识（省略查根直属子级，传入 `subagentSessionId` 查下级嵌套子委派）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "目标根主会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionSubagentsListResult": {
+      "description": "`session_subagents_list` 只读子 Agent 侧表查询响应载荷。",
+      "properties": {
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimelineGeneration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "实际命中的快照时间线代际（无快照时为 `None`）。"
+        },
+        "sessionId": {
+          "description": "目标根主会话标识。",
+          "type": "string"
+        },
+        "subagents": {
+          "description": "匹配父作用域的子 Agent 委派侧表索引条目（按 `parent_anchor_seq` 升序排列）。",
+          "items": {
+            "$ref": "#/$defs/SubagentIndexEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessionId",
+        "subagents"
+      ],
+      "type": "object"
+    },
+    "SessionSummary": {
+      "description": "会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。",
+      "properties": {
+        "archived": {
+          "default": false,
+          "description": "会话是否已归档（兼容旧版缺失时默认为 `false`）。",
+          "type": "boolean"
+        },
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "当前时间线代际。"
+        },
+        "harnessId": {
+          "description": "关联 Harness 配置标识。",
+          "type": "string"
+        },
+        "isRunning": {
+          "description": "是否存在活跃运行中 `Run`。",
+          "type": "boolean"
+        },
+        "pendingApprovals": {
+          "description": "待决权限审批数量。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queuedInputs": {
+          "default": 0,
+          "description": "当前共享排队待执行输入数量（兼容旧版缺失时默认为 `0`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "description": "会话标识。",
+          "type": "string"
+        },
+        "title": {
+          "description": "可选会话展示标题。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspacePath": {
+          "description": "关联工作区物理路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "workspacePath",
+        "harnessId",
+        "generation",
+        "isRunning",
+        "pendingApprovals"
+      ],
+      "type": "object"
+    },
+    "StorageCompactColdParams": {
+      "description": "`storage_compact_cold` 显式无损 L1 冷态过程条目瘦身指令参数。",
+      "properties": {
+        "archivedMinAgeDays": {
+          "description": "已归档会话的最小归档留存天数（省略或 `0` 表示立即折叠全部符合条件已归档会话）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subagentMinAgeDays": {
+          "description": "已完结子代理的最小完结留存天数（省略或 `0` 表示立即折叠全部已完结子代理过程条目）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StorageCompactColdResult": {
+      "description": "`storage_compact_cold` L1 冷态无损瘦身响应载荷。",
+      "properties": {
+        "compactedItems": {
+          "description": "本轮被折叠的过程条目总数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "compactedSessions": {
+          "description": "本轮发生折叠的根会话总数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "compactedSubagents": {
+          "description": "本轮被折叠的独立子代理作用域数量。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "freedBlobBytes": {
+          "description": "全局引用归零并从磁盘删除的 `tz-*` 物理字节总和。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "freedBlobFiles": {
+          "description": "全局引用归零并从磁盘删除的 `tz-*` 文件个数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "freedLogicalBytes": {
+          "description": "逻辑文本折叠释放的字节差值累计。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skippedActiveSessions": {
+          "description": "因仍处于活跃脏状态而被安全跳过的根会话数量。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "vacuumReclaimedPages": {
+          "description": "本轮有界增量真空回收释放的空闲页数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "compactedItems",
+        "compactedSessions",
+        "compactedSubagents",
+        "freedLogicalBytes",
+        "freedBlobBytes",
+        "freedBlobFiles",
+        "skippedActiveSessions",
+        "vacuumReclaimedPages"
+      ],
+      "type": "object"
+    },
+    "StorageSoftWarning": {
+      "description": "存储软水位纯提示性告警条目。",
+      "properties": {
+        "actualBytes": {
+          "description": "当前实际观测值（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/StorageSoftWarningKind",
+          "description": "告警分类。"
+        },
+        "message": {
+          "description": "面向用户展示的脱敏提示文案。",
+          "type": "string"
+        },
+        "thresholdBytes": {
+          "description": "触发对比的配置阈值（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "thresholdBytes",
+        "actualBytes",
+        "message"
+      ],
+      "type": "object"
+    },
+    "StorageSoftWarningKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "snapshot_exceeds_soft_limit",
+            "disk_low_space"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StorageStatsResult": {
+      "description": "`storage_stats` 只读存储拆解账单响应载荷。",
+      "properties": {
+        "alreadyCompactedItems": {
+          "description": "全库已完成 L1 冷态折叠的条目总数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "aurigaManagedTotalBytes": {
+          "description": "Auriga 托管总占用字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "autoCompactEnabled": {
+          "description": "当前是否开启后台自动冷态折叠。",
+          "type": "boolean"
+        },
+        "blobsAttachmentsBytes": {
+          "description": "持久上行附件占用字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blobsEphemeralBytes": {
+          "description": "未认领转正的临时附件占用字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blobsInlineMediaBytes": {
+          "description": "提取去重后的内联光栅图（`cm-*`）占用字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blobsOffloadedTextBytes": {
+          "description": "外置 Zstd 压缩正文（`tz-*`）占用字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blobsTotalBytes": {
+          "description": "`blobs/` 四分类记录字节总和。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "controlDbBytes": {
+          "description": "`control.db` 主库文件字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "diskAvailableBytes": {
+          "default": null,
+          "description": "数据目录所在磁盘卷当前可用剩余空间（字节；探测不可用时为 `None`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "eligibleArchivedSessions": {
+          "description": "待冷态折叠的候选已归档会话数量。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eligibleSettledSubagents": {
+          "description": "待冷态折叠的候选已完结子代理作用域数量。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nativeHarnessDirs": {
+          "description": "已知外部 Harness 原生目录只读参考统计列表。",
+          "items": {
+            "$ref": "#/$defs/NativeHarnessStorageRef"
+          },
+          "type": "array"
+        },
+        "softWarnings": {
+          "description": "当前触发的纯提示性软水位告警列表。",
+          "items": {
+            "$ref": "#/$defs/StorageSoftWarning"
+          },
+          "type": "array"
+        },
+        "subagentEventsBytes": {
+          "description": "子代理时间线条目原始逻辑占用字节总和。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagentShareBps": {
+          "description": "子代理时间线条目占全库时间线比例（万分比 `0..=10000`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcriptDbBytes": {
+          "description": "`transcript.db` 主库文件字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcriptFreelistBytes": {
+          "description": "SQLite Freelist 空闲页字节总和。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcriptFreelistPages": {
+          "description": "SQLite Freelist 空闲页数量。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcriptPageCount": {
+          "description": "SQLite 总页数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcriptPageSize": {
+          "description": "SQLite 单页大小（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcriptUsedBytes": {
+          "description": "SQLite 有效数据页字节总和。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transcriptWalBytes": {
+          "description": "`transcript.db-wal` 侧车文件字节数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "controlDbBytes",
+        "transcriptDbBytes",
+        "transcriptWalBytes",
+        "transcriptUsedBytes",
+        "transcriptFreelistBytes",
+        "transcriptFreelistPages",
+        "transcriptPageCount",
+        "transcriptPageSize",
+        "subagentEventsBytes",
+        "subagentShareBps",
+        "blobsTotalBytes",
+        "blobsAttachmentsBytes",
+        "blobsInlineMediaBytes",
+        "blobsOffloadedTextBytes",
+        "blobsEphemeralBytes",
+        "aurigaManagedTotalBytes",
+        "nativeHarnessDirs",
+        "softWarnings",
+        "eligibleArchivedSessions",
+        "eligibleSettledSubagents",
+        "alreadyCompactedItems",
+        "autoCompactEnabled"
+      ],
+      "type": "object"
+    },
+    "StreamLaggedNotice": {
+      "description": "慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。",
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "当前活跃时间线代际。"
+        },
+        "watermarkEventSeq": {
+          "description": "丢弃积压缓冲时的最新事件水位序号。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation",
+        "watermarkEventSeq"
+      ],
+      "type": "object"
+    },
+    "StreamResumeCursor": {
+      "description": "订阅 `CursorStream` 时提交的增量游标续接水位。",
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration",
+          "description": "客户端已持有的时间线代际（仅做相等比较）。"
+        },
+        "lastEventSeq": {
+          "description": "客户端已应用的最后事件序号。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation",
+        "lastEventSeq"
+      ],
+      "type": "object"
+    },
+    "SubagentDelegationPayload": {
+      "description": "随父步骤时间线增量及快照侧表承载的派生子 Agent 委派元数据载荷。",
+      "properties": {
+        "delegationId": {
+          "description": "本次委派唯一标识（同一可靠子身份的多次委派各自持有独立 `delegation_id`）。",
+          "type": "string"
+        },
+        "parentSessionId": {
+          "description": "直接父节点标识（根直属委派归一化为根逻辑 `session_id`）。",
+          "type": "string"
+        },
+        "parentToolCallId": {
+          "description": "可选关联父工具调用标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/SubagentStatus",
+          "description": "当前委派执行状态。"
+        },
+        "subagentSessionId": {
+          "description": "可靠非空的子 Agent 原生或宿主子会话标识。",
+          "type": "string"
+        },
+        "title": {
+          "description": "委派展示标题或脱敏摘要。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delegationId",
+        "subagentSessionId",
+        "parentSessionId",
+        "title",
+        "status"
+      ],
+      "type": "object"
+    },
+    "SubagentIndexEntry": {
+      "description": "子 Agent 侧表（`session_subagents`）只读索引条目模型。",
+      "properties": {
+        "delegationId": {
+          "description": "本次委派唯一标识。",
+          "type": "string"
+        },
+        "hasHistory": {
+          "description": "本地展示快照库中是否已存在该子会话的正文历史记录。",
+          "type": "boolean"
+        },
+        "parentAnchorSeq": {
+          "description": "父步骤时间线锚点序号（用于父步骤内展开定位）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parentSessionId": {
+          "description": "直接父节点标识。",
+          "type": "string"
+        },
+        "parentToolCallId": {
+          "description": "可选关联父工具调用标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentTurnIndex": {
+          "description": "所属父会话轮次索引。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/SubagentStatus",
+          "description": "当前委派状态。"
+        },
+        "subagentSessionId": {
+          "description": "关联的可靠子会话标识。",
+          "type": "string"
+        },
+        "title": {
+          "description": "委派展示标题或脱敏摘要。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delegationId",
+        "subagentSessionId",
+        "parentSessionId",
+        "parentAnchorSeq",
+        "parentTurnIndex",
+        "title",
+        "status",
+        "hasHistory"
+      ],
+      "type": "object"
+    },
+    "SubagentStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SubscriptionCloseReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unsubscribed",
+            "session_deleted",
+            "lagged",
+            "stream_ended"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SubscriptionTarget": {
+      "description": "`Subscribe` 帧订阅目标联合。",
+      "oneOf": [
+        {
+          "description": "状态覆盖流。",
+          "properties": {
+            "kind": {
+              "const": "watch",
+              "type": "string"
+            },
+            "topic": {
+              "$ref": "#/$defs/WatchTopic",
+              "description": "目标订阅主题。"
+            }
+          },
+          "required": [
+            "kind",
+            "topic"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "有序时间线或子 Agent 增量流。",
+          "properties": {
+            "kind": {
+              "const": "cursor_stream",
+              "type": "string"
+            },
+            "resumeCursor": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StreamResumeCursor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "可选游标续接水位。"
+            },
+            "streamId": {
+              "description": "目标流标识。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "streamId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TimelineDelta": {
+      "description": "`CursorStream` 下发的时间线增量载荷（承载文本增量或状态原位更新）。",
+      "properties": {
+        "approvalCard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalCardPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选严格权限审批卡片载荷（非审批卡条目省略序列化，兼容旧版缺失时默认为 `None`）。"
+        },
+        "delegation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentDelegationPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选派生子 Agent 委派元数据载荷（仅 `SubagentDelegation` 条目携带，兼容旧版省略）。"
+        },
+        "isComplete": {
+          "description": "该条目是否已结束流式输出并定稿。",
+          "type": "boolean"
+        },
+        "itemKey": {
+          "description": "当前代际内用于原位更新定位的稳定条目键。",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TimelineItemKind",
+          "description": "目标时间线条目原子类型。"
+        },
+        "subagentSessionId": {
+          "description": "可选归属子 Agent 会话标识（根主会话条目省略为 `None`，兼容旧版）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "textDelta": {
+          "description": "可选文本增量片段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turnIndex": {
+          "description": "所属对话轮次索引（从 0 开始）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "itemKey",
+        "kind",
+        "turnIndex",
+        "isComplete"
+      ],
+      "type": "object"
+    },
+    "TimelineEventStamp": {
+      "description": "会话接入层统一签发的时间线事件定序戳（实时 `CursorStream` 推送与 `transcript.db` 历史快照共用）。",
+      "properties": {
+        "anchorSeq": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "eventSeq": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration"
+        }
+      },
+      "required": [
+        "generation",
+        "eventSeq",
+        "anchorSeq"
+      ],
+      "type": "object"
+    },
+    "TimelineGeneration": {
+      "description": "宿主启动作用域时间线代际不透明令牌（tg1_<16hex>_<16hex>）。",
+      "pattern": "^tg1_[0-9a-f]{16}_[0-9a-f]{16}$",
+      "type": "string"
+    },
+    "TimelineHistoryItem": {
+      "description": "只读展示快照轮次分页返回的结构化历史条目模型。",
+      "properties": {
+        "approvalCard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalCardPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选严格权限审批卡片载荷（仅 `ApprovalCard` 条目携带）。"
+        },
+        "compactedAtMs": {
+          "description": "L1 冷态过程条目折叠时间戳（Unix 毫秒；未折叠或旧版样本为 `None`）。",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "delegation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentDelegationPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选委派卡片载荷（仅 `SubagentDelegation` 条目携带）。"
+        },
+        "isComplete": {
+          "description": "是否已完成输出定稿。",
+          "type": "boolean"
+        },
+        "itemKey": {
+          "description": "当前代际内稳定条目键。",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TimelineItemKind",
+          "description": "原子条目类型。"
+        },
+        "mergeMode": {
+          "$ref": "#/$defs/DeltaMergeMode",
+          "description": "合并模式语义。"
+        },
+        "payloadRawBytes": {
+          "description": "外置或冷态折叠前的原始未压缩正文逻辑字节数（未触发或旧版样本为 `None`）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stamp": {
+          "$ref": "#/$defs/TimelineEventStamp",
+          "description": "统一事件定序戳。"
+        },
+        "subagentSessionId": {
+          "description": "可选归属子 Agent 会话标识（根主会话条目为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "合并后的文本内容。",
+          "type": "string"
+        },
+        "turnIndex": {
+          "description": "所属轮次索引（主会话与各子会话各自独立计轮次）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stamp",
+        "turnIndex",
+        "itemKey",
+        "kind",
+        "mergeMode",
+        "isComplete",
+        "text"
+      ],
+      "type": "object"
+    },
+    "TimelineItemKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "user_prompt",
+            "assistant_message",
+            "reasoning_block",
+            "tool_call",
+            "subagent_delegation",
+            "approval_card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "TurnPageDirectionWire": {
+      "anyOf": [
+        {
+          "enum": [
+            "backward_from_latest",
+            "forward_from_first"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WatchState": {
+      "description": "`WatchUpdate` 帧下发的强类型状态快照联合。",
+      "oneOf": [
+        {
+          "description": "宿主运行状态快照。",
+          "properties": {
+            "snapshot": {
+              "$ref": "#/$defs/HostStatusSnapshot"
+            },
+            "topic": {
+              "const": "host_status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "可信设备列表快照。",
+          "properties": {
+            "snapshot": {
+              "items": {
+                "$ref": "#/$defs/PairedDeviceSummary"
+              },
+              "type": "array"
+            },
+            "topic": {
+              "const": "paired_devices",
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "会话摘要列表快照。",
+          "properties": {
+            "snapshot": {
+              "items": {
+                "$ref": "#/$defs/SessionSummary"
+              },
+              "type": "array"
+            },
+            "topic": {
+              "const": "sessions_summary",
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "推送中继提醒信封快照。",
+          "properties": {
+            "snapshot": {
+              "items": {
+                "$ref": "#/$defs/AttentionDigestEnvelope"
+              },
+              "type": "array"
+            },
+            "topic": {
+              "const": "attention_digest",
+              "type": "string"
+            }
+          },
+          "required": [
+            "topic",
+            "snapshot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WatchTopic": {
+      "anyOf": [
+        {
+          "enum": [
+            "host_status",
+            "paired_devices",
+            "sessions_summary",
+            "attention_digest"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WelcomeFrame": {
+      "description": "宿主对首帧 `Hello` 准入成功后回送的握手确认帧。",
+      "properties": {
+        "acceptedFeatures": {
+          "description": "宿主接受的可选协议能力标识（客户端声明能力与宿主支持能力的交集）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "grantedScope": {
+          "$ref": "#/$defs/AccessScope",
+          "description": "该连接经认证后被授予的权限范围（以平台凭据或信任账本为准，而非 `Hello` 自报）。"
+        },
+        "nodeId": {
+          "description": "由宿主节点身份公钥确定性派生的权威节点标识（用于多节点跨地址去重、本机自连回环拦截及绑定推送 HPKE AAD）。",
+          "type": "string"
+        },
+        "productVersion": {
+          "description": "宿主产品语义版本号（仅供诊断展示）。",
+          "type": "string"
+        },
+        "protocolVersion": {
+          "description": "宿主实际采用的共享通信协议主版本号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "nodeId",
+        "protocolVersion",
+        "productVersion",
+        "grantedScope",
+        "acceptedFeatures"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ClientFrame"
+    },
+    {
+      "$ref": "#/$defs/ServerFrame"
+    },
+    {
+      "$ref": "#/$defs/WatchState"
+    },
+    {
+      "$ref": "#/$defs/AttentionDigestPlaintext"
+    },
+    {
+      "$ref": "#/$defs/CommandPayload"
+    },
+    {
+      "$ref": "#/$defs/CommandResponse"
+    }
+  ],
+  "title": "AurigaProtocolV1"
+}
