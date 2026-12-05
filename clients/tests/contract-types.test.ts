@@ -18,7 +18,14 @@ import type {
   HostStatusSnapshot,
   KeyProtectionLevel,
   PairedDeviceSummary,
+  PairingRequestDecidedResult,
+  PairingRequestsListResult,
+  PairingRequestStatusWire,
+  PendingPairingRequestSummary,
   PermissionOptionWire,
+  RemoteGatewayStatusResult,
+  RemotePairingCodeResult,
+  RemoteTlsProvisioningModeWire,
   SessionArchivedResult,
   SessionCreatedResult,
   SessionDeletedResult,
@@ -173,6 +180,57 @@ export async function verifyStrongCommandAndWatchTypes(
       deviceId: "dev-phone",
     },
   );
+  // 正向匹配（PROT-017）：远程网关热插拔与待审配对请求 6 类强类型指令。
+  const remoteStatus: RemoteGatewayStatusResult = await port.sendCommand(
+    "req-remote-status",
+    "remote_status",
+    {},
+  );
+  const remoteEnabledDefault: RemoteGatewayStatusResult = await port.sendCommand(
+    "req-remote-enable-def",
+    "remote_enable",
+    {},
+  );
+  const remoteEnabledCustom: RemoteGatewayStatusResult = await port.sendCommand(
+    "req-remote-enable-custom",
+    "remote_enable",
+    {
+      listenAddr: "127.0.0.1:8443",
+      tlsCertPemPath: "/etc/auriga/cert.pem",
+      tlsKeyPemPath: "/etc/auriga/key.pem",
+    },
+  );
+  const remoteDisabled: RemoteGatewayStatusResult = await port.sendCommand(
+    "req-remote-disable",
+    "remote_disable",
+    {},
+  );
+  const pairingCode: RemotePairingCodeResult = await port.sendCommand(
+    "req-remote-pair-code",
+    "remote_pairing_code",
+    {
+      advertiseUrl: "https://127.0.0.1:8443",
+      ttlSeconds: 300,
+    },
+  );
+  const pendingList: PairingRequestsListResult = await port.sendCommand(
+    "req-pair-list",
+    "pairing_requests_list",
+    {},
+  );
+  const decidedPair: PairingRequestDecidedResult = await port.sendCommand(
+    "req-pair-decide",
+    "pairing_request_decide",
+    {
+      requestId: "preq_01",
+      approve: true,
+    },
+  );
+  const tlsModeWire: RemoteTlsProvisioningModeWire | null | undefined = remoteStatus.tlsMode;
+  const firstPending: PendingPairingRequestSummary | undefined = pendingList.requests[0];
+  const pendingStatusWire: PairingRequestStatusWire | undefined = firstPending?.status;
+  const remoteListenAddr: string | null | undefined = hostStatus.remoteListenAddr;
+  const remoteSpkiFp: string | null | undefined = hostStatus.remoteTlsSpkiFingerprint;
   const doctorSummary: HostDoctorSummary = await port.sendCommand("req-doctor", "host_doctor", {});
   const keyProt: KeyProtectionLevel = hostStatus.keyProtection;
   const tamperedCount: number = hostStatus.trustTamperedCount;
@@ -198,6 +256,17 @@ export async function verifyStrongCommandAndWatchTypes(
   void devList;
   void devApproved;
   void devRevoked;
+  void remoteStatus;
+  void remoteEnabledDefault;
+  void remoteEnabledCustom;
+  void remoteDisabled;
+  void pairingCode;
+  void pendingList;
+  void decidedPair;
+  void tlsModeWire;
+  void pendingStatusWire;
+  void remoteListenAddr;
+  void remoteSpkiFp;
   void keyProt;
   void tamperedCount;
   void docDegraded;
@@ -321,5 +390,19 @@ export async function verifyStrongCommandAndWatchTypes(
     // @ts-expect-error paired_devices 的状态为 PairedDeviceSummary[] 而非 SessionSummary[]
     const wrongDevicesState: ReadonlyArray<SessionSummary> = frame.state;
     void wrongDevicesState;
+  });
+
+  // 负向断言 9（PROT-017）：远程网关与配对审批指令参数及返回类型错配必须在编译期报错。
+  // @ts-expect-error remote_pairing_code 响应为 RemotePairingCodeResult，不能赋值给 RemoteGatewayStatusResult
+  const wrongRemotePairRes: RemoteGatewayStatusResult = await port.sendCommand(
+    "req-bad-remote-pair-res",
+    "remote_pairing_code",
+    {},
+  );
+  void wrongRemotePairRes;
+  await port.sendCommand("req-bad-pair-decide", "pairing_request_decide", {
+    requestId: "preq_01",
+    // @ts-expect-error pairing_request_decide 的 approve 必须为 boolean
+    approve: "yes",
   });
 }

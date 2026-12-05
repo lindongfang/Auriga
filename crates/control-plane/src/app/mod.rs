@@ -16,12 +16,14 @@ use auriga_contract::{
     ExternalSessionPromptParams, ExternalSessionPromptResult, ExternalSessionsListParams,
     ExternalSessionsListResult, HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary,
     HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
-    RemotePeerRole, SessionArchiveParams, SessionArchivedResult, SessionCancelParams,
-    SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult,
-    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
-    SessionPromptAcceptedResult, SessionPromptParams, SessionSubagentsListParams,
-    SessionSubagentsListResult, SessionSummary, StreamResumeCursor, TimelineGeneration,
-    TurnPageDirectionWire, WatchState, WatchTopic,
+    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
+    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
+    SessionCancelParams, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
+    SessionDeletedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
+    SessionListResult, SessionPromptAcceptedResult, SessionPromptParams,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary, StreamResumeCursor,
+    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -36,7 +38,9 @@ use crate::domain::session_hub::{
     WorkspaceCanonicalizer, default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
-    ClientReadToken, ConnectionGrant, LocalAdminToken, NodeKeySigner, SessionWriteToken, TrustGate,
+    ClientReadToken, ConnectionGrant, DEFAULT_MIN_PAIRING_TTL_SECONDS, DEFAULT_PAIRING_TTL_SECONDS,
+    LocalAdminToken, NodeKeySigner, PairingPollError, PairingPollOutcome, PairingSubmitError,
+    PairingSubmitOutcome, PendingPairingRegistry, SessionWriteToken, TrustGate,
     decode_and_canonicalize_p256_spki_b64, sign_trust_record,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
@@ -44,6 +48,9 @@ use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
 };
 use crate::ports::harness::{HarnessLaunchSpec, HarnessPort};
+use crate::ports::remote_gateway::{
+    DisabledRemoteGatewayPort, RemoteEnableRequest, RemoteGatewayPort, RemoteGatewayStatusSnapshot,
+};
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
 };
@@ -82,6 +89,10 @@ pub struct AppConfig {
     pub max_in_flight_commands_per_conn: usize,
     /// 远程网关当前热开关状态探测回调。
     pub remote_gateway_enabled_probe: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// 远程纯协议网关热插拔窄端口（默认占位禁用，由 `auriga-host` 注入控制器）。
+    pub remote_gateway_port: Arc<dyn RemoteGatewayPort>,
+    /// 2A 短期配对窗口最小允许有效期（默认 30 秒，测试夹具可显式下调以加速过期验证）。
+    pub min_pairing_ttl_seconds: u32,
     /// 脱敏环境诊断信息异步探测回调。
     pub doctor_probe: AsyncDoctorProbe,
     /// 可选节点身份密钥签名端口（宿主装配时注入真实平台密钥；未注入时设备写操作失败关闭）。
@@ -104,6 +115,8 @@ impl AppConfig {
             max_concurrent_subscriptions_per_conn: 16,
             max_in_flight_commands_per_conn: 16,
             remote_gateway_enabled_probe: Arc::new(|| false),
+            remote_gateway_port: Arc::new(DisabledRemoteGatewayPort),
+            min_pairing_ttl_seconds: DEFAULT_MIN_PAIRING_TTL_SECONDS,
             doctor_probe: Arc::new(|| {
                 Box::pin(async {
                     HostDoctorSummary {
@@ -135,6 +148,7 @@ pub struct ControlPlaneApp {
     snapshot_reader: Arc<dyn SnapshotReadSource>,
     idempotency: Arc<TwoTierIdempotencyService>,
     session_hub: Arc<SessionHub>,
+    pending_pairings: Arc<PendingPairingRegistry>,
     trust_write_lock: Mutex<()>,
     shutdown_trigger: CancellationToken,
 }
@@ -221,9 +235,23 @@ impl ControlPlaneApp {
             snapshot_reader: Arc::new(NoopSnapshotReadSource),
             idempotency,
             session_hub,
+            pending_pairings: Arc::new(PendingPairingRegistry::new()),
             trust_write_lock: Mutex::new(()),
             shutdown_trigger: CancellationToken::new(),
         }
+    }
+
+    /// 注入自定义 2A 配对请求注册表（供测试注入确定性时钟或共享状态）。
+    #[must_use]
+    pub fn with_pending_pairings(mut self, pending_pairings: Arc<PendingPairingRegistry>) -> Self {
+        self.pending_pairings = pending_pairings;
+        self
+    }
+
+    /// 返回当前应用内置 2A 待审配对注册表引用。
+    #[must_use]
+    pub const fn pending_pairings(&self) -> &Arc<PendingPairingRegistry> {
+        &self.pending_pairings
     }
 
     /// 注入持久化快照零进程只读端口（由 `auriga-host` 运行时装配调用）。
@@ -305,7 +333,13 @@ impl ControlPlaneApp {
             }
             CommandPayload::DeviceList(_)
             | CommandPayload::DeviceApprove(_)
-            | CommandPayload::DeviceRevoke(_) => {
+            | CommandPayload::DeviceRevoke(_)
+            | CommandPayload::RemoteStatus(_)
+            | CommandPayload::RemoteEnable(_)
+            | CommandPayload::RemoteDisable(_)
+            | CommandPayload::RemotePairingCode(_)
+            | CommandPayload::PairingRequestsList(_)
+            | CommandPayload::PairingRequestDecide(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
             CommandPayload::SessionCreate(params) => {
@@ -533,6 +567,36 @@ impl ControlPlaneApp {
                 CommandResponse::DeviceRevoke,
                 "撤销设备授权失败",
             ),
+            CommandPayload::RemoteStatus(_) => CommandOutcome::Ok {
+                response: CommandResponse::RemoteStatus(self.remote_status(admin)),
+            },
+            CommandPayload::RemoteEnable(params) => match self.remote_enable(admin, params).await {
+                Ok(res) => CommandOutcome::Ok {
+                    response: CommandResponse::RemoteEnable(res),
+                },
+                Err((cat, msg)) => err_outcome(cat, &msg),
+            },
+            CommandPayload::RemoteDisable(_) => match self.remote_disable(admin).await {
+                Ok(res) => CommandOutcome::Ok {
+                    response: CommandResponse::RemoteDisable(res),
+                },
+                Err((cat, msg)) => err_outcome(cat, &msg),
+            },
+            CommandPayload::RemotePairingCode(params) => map_outcome(
+                self.remote_pairing_code(admin, params),
+                CommandResponse::RemotePairingCode,
+                "生成远程配对窗口码失败",
+            ),
+            CommandPayload::PairingRequestsList(_) => map_outcome(
+                self.pairing_requests_list(admin),
+                CommandResponse::PairingRequestsList,
+                "查询待审配对请求列表失败",
+            ),
+            CommandPayload::PairingRequestDecide(params) => map_outcome(
+                self.pairing_request_decide(admin, params).await,
+                CommandResponse::PairingRequestDecide,
+                "裁决待审配对请求失败",
+            ),
             _ => unreachable!("仅设备管理指令应进入设备管理分发路由"),
         }
     }
@@ -567,15 +631,20 @@ impl ControlPlaneApp {
                     )
                 },
             );
+        let remote_snap = self.config.remote_gateway_port.current_status();
+        let remote_gateway_enabled =
+            remote_snap.enabled || (self.config.remote_gateway_enabled_probe)();
         HostStatusSnapshot {
             node_id: self.config.node_id.clone(),
             protocol_version: PROTOCOL_VERSION,
             product_version: PRODUCT_VERSION.to_owned(),
             active_sessions,
-            remote_gateway_enabled: (self.config.remote_gateway_enabled_probe)(),
+            remote_gateway_enabled,
             identity_fingerprint,
             key_protection,
             trust_tampered_count: self.trust.tampered_record_count(),
+            remote_listen_addr: remote_snap.listen_addr,
+            remote_tls_spki_fingerprint: remote_snap.tls_spki_fingerprint,
         }
     }
 
@@ -636,6 +705,15 @@ impl ControlPlaneApp {
         admin: &LocalAdminToken,
         params: DeviceApproveParams,
     ) -> Result<PairedDeviceSummary, ContractErrorCategory> {
+        let _write_guard = self.trust_write_lock.lock().await;
+        self.device_approve_holding_lock(admin, params).await
+    }
+
+    async fn device_approve_holding_lock(
+        &self,
+        admin: &LocalAdminToken,
+        params: DeviceApproveParams,
+    ) -> Result<PairedDeviceSummary, ContractErrorCategory> {
         if params.device_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -665,7 +743,6 @@ impl ControlPlaneApp {
             None
         };
 
-        let _write_guard = self.trust_write_lock.lock().await;
         let now_ms = current_unix_ms();
         let store = Arc::clone(&self.control_store);
         let write_req = PairedDeviceWrite {
@@ -701,6 +778,190 @@ impl ControlPlaneApp {
             .apply_persisted_device_record(admin, &persisted)?;
         self.session_hub.notify_watch_updated();
         Ok(summary)
+    }
+
+    fn map_remote_status_snapshot(
+        &self,
+        snap: RemoteGatewayStatusSnapshot,
+    ) -> RemoteGatewayStatusResult {
+        RemoteGatewayStatusResult {
+            enabled: snap.enabled,
+            listen_addr: snap.listen_addr,
+            tls_mode: snap.tls_mode,
+            tls_spki_fingerprint: snap.tls_spki_fingerprint,
+            active_remote_connections: snap.active_remote_connections,
+            active_pairing_windows: self.pending_pairings.active_window_count(),
+        }
+    }
+
+    /// 查询远程纯协议网关当前运行状态（需持 [`LocalAdminToken`]）。
+    #[must_use]
+    pub fn remote_status(&self, _admin: &LocalAdminToken) -> RemoteGatewayStatusResult {
+        let snap = self.config.remote_gateway_port.current_status();
+        self.map_remote_status_snapshot(snap)
+    }
+
+    /// 热开启 Direct TLS 1.3 纯协议远程网关（需持 [`LocalAdminToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、证书加载或端口绑定失败时返回 `(ContractErrorCategory, String)`。
+    pub async fn remote_enable(
+        &self,
+        _admin: &LocalAdminToken,
+        params: RemoteEnableParams,
+    ) -> Result<RemoteGatewayStatusResult, (ContractErrorCategory, String)> {
+        let req = RemoteEnableRequest {
+            listen_addr: params.listen_addr,
+            tls_cert_pem_path: params.tls_cert_pem_path,
+            tls_key_pem_path: params.tls_key_pem_path,
+        };
+        let snap = self.config.remote_gateway_port.enable(req).await?;
+        self.session_hub.notify_watch_updated();
+        Ok(self.map_remote_status_snapshot(snap))
+    }
+
+    /// 热关闭远程纯协议网关、排空并释放监听端口（需持 [`LocalAdminToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 网关排空关闭失败时返回 `(ContractErrorCategory, String)`。
+    pub async fn remote_disable(
+        &self,
+        _admin: &LocalAdminToken,
+    ) -> Result<RemoteGatewayStatusResult, (ContractErrorCategory, String)> {
+        let snap = self.config.remote_gateway_port.disable().await?;
+        self.session_hub.notify_watch_updated();
+        Ok(self.map_remote_status_snapshot(snap))
+    }
+
+    /// 签发短期 2A 在线配对码窗口（需持 [`LocalAdminToken`] 且远程网关处于开启状态）。
+    ///
+    /// # Errors
+    ///
+    /// 远程网关未开启或 `ttl_seconds` 超出 `[min_pairing_ttl_seconds, 600]` 返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub fn remote_pairing_code(
+        &self,
+        _admin: &LocalAdminToken,
+        params: RemotePairingCodeParams,
+    ) -> Result<RemotePairingCodeResult, ContractErrorCategory> {
+        let snap = self.config.remote_gateway_port.current_status();
+        if !snap.enabled {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let spki_hex = snap
+            .tls_spki_fingerprint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(ContractErrorCategory::InternalUnavailable)?;
+        let advertise_url = if let Some(url) = params.advertise_url {
+            let trimmed = url.trim().to_owned();
+            if trimmed.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            trimmed
+        } else {
+            let listen_addr = snap
+                .listen_addr
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(ContractErrorCategory::InvalidRequest)?;
+            format!("https://{listen_addr}")
+        };
+        let ttl = params.ttl_seconds.unwrap_or(DEFAULT_PAIRING_TTL_SECONDS);
+        self.pending_pairings.issue_window(
+            &self.config.node_id,
+            &advertise_url,
+            spki_hex,
+            ttl,
+            self.config.min_pairing_ttl_seconds,
+        )
+    }
+
+    /// 查询当前未过期在线待审配对请求列表（需持 [`LocalAdminToken`]，绝不含 `pollToken`）。
+    ///
+    /// # Errors
+    ///
+    /// 内部锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn pairing_requests_list(
+        &self,
+        _admin: &LocalAdminToken,
+    ) -> Result<PairingRequestsListResult, ContractErrorCategory> {
+        let requests = self.pending_pairings.list_pending_summaries()?;
+        Ok(PairingRequestsListResult { requests })
+    }
+
+    /// 在本机管理端裁决待审在线配对请求（无死锁、先原子写签名信任账本后再移出待审队列）。
+    ///
+    /// # Errors
+    ///
+    /// 请求不存在/已过期返回 [`ContractErrorCategory::InvalidRequest`]；写库失败保持原 `Pending` 状态并返回对应错误。
+    pub async fn pairing_request_decide(
+        &self,
+        admin: &LocalAdminToken,
+        params: PairingRequestDecideParams,
+    ) -> Result<PairingRequestDecidedResult, ContractErrorCategory> {
+        let _write_guard = self.trust_write_lock.lock().await;
+        let pending = self
+            .pending_pairings
+            .get_pending_for_decision(&params.request_id)?;
+
+        if params.approve {
+            let summary = self
+                .device_approve_holding_lock(
+                    admin,
+                    DeviceApproveParams {
+                        device_id: pending.device_id.clone(),
+                        role: pending.role,
+                        public_key_b64: pending.public_key_b64.clone(),
+                    },
+                )
+                .await?;
+            let status = self.pending_pairings.finalize_approved_decision(pending)?;
+            Ok(PairingRequestDecidedResult {
+                request_id: params.request_id,
+                status,
+                approved_device: Some(summary),
+            })
+        } else {
+            let status = self
+                .pending_pairings
+                .mark_decided(&params.request_id, false)?;
+            Ok(PairingRequestDecidedResult {
+                request_id: params.request_id,
+                status,
+                approved_device: None,
+            })
+        }
+    }
+
+    /// 供宿主远程网关适配器提交在线 2A 待审配对请求（无任何控制面授权）。
+    ///
+    /// # Errors
+    ///
+    /// 转发 [`PendingPairingRegistry::submit_request`] 的结构化 HTTP 映射错误。
+    pub fn submit_remote_pairing_request(
+        &self,
+        pairing_token: &str,
+        device_id: &str,
+        role_raw: &str,
+        public_key_b64: &str,
+    ) -> Result<PairingSubmitOutcome, PairingSubmitError> {
+        self.pending_pairings
+            .submit_request(pairing_token, device_id, role_raw, public_key_b64)
+    }
+
+    /// 供宿主远程网关适配器查询在线 2A 配对请求状态（需携带匹配的 `poll_token`）。
+    ///
+    /// # Errors
+    ///
+    /// 转发 [`PendingPairingRegistry::poll_request`] 的结构化 HTTP 映射错误。
+    pub fn poll_remote_pairing_request(
+        &self,
+        request_id: &str,
+        poll_token: &str,
+    ) -> Result<PairingPollOutcome, PairingPollError> {
+        self.pending_pairings.poll_request(request_id, poll_token)
     }
 
     /// 撤销指定已配对设备并广播 `DeviceRevoked` 主动断开活跃连接（持 `trust_write_lock` 串行化）。

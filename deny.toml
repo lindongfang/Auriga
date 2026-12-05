@@ -65,10 +65,12 @@ skip = [
   { crate = "cpufeatures@0.2.17", reason = "workspace sha2 0.10.9 uses cpufeatures 0.2 while sha2 0.11 uses cpufeatures 0.3" },
   { crate = "crypto-common@0.1.7", reason = "workspace sha2 0.10.9 uses crypto-common 0.1 while sha2 0.11 uses crypto-common 0.2" },
   { crate = "digest@0.10.7", reason = "workspace sha2 0.10.9 uses digest 0.10 while tauri-utils uses sha2 0.11 / digest 0.11" },
+  { crate = "getrandom@0.2.17", reason = "ring 0.17.14 transitive dep depends on getrandom 0.2 alongside tauri getrandom 0.3 and workspace getrandom 0.4" },
   { crate = "getrandom@0.3.4", reason = "tauri / wry transitive deps depend on getrandom 0.3 while workspace uses getrandom 0.4" },
   { crate = "miniz_oxide@0.8.9", reason = "tauri image/png toolchain uses miniz_oxide 0.8 alongside flate2 miniz_oxide 0.9" },
   { crate = "sha2@0.10.9", reason = "workspace uses sha2 0.10.9 while tauri-utils 2.11.0 depends on sha2 0.11" },
   { crate = "system-deps@7.0.8", reason = "Linux WebKitGTK / GTK 3 build-time bindings use system-deps 7 alongside newer build deps" },
+  { crate = "windows-sys@0.52.0", reason = "ring 0.17.14 on aarch64-pc-windows-msvc depends on windows-sys 0.52 alongside workspace windows-sys 0.61" },
 ]
 
 [sources]

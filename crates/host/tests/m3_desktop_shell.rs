@@ -1388,6 +1388,8 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                 identity_fingerprint: None,
                 key_protection: auriga_contract::KeyProtectionLevel::Unknown,
                 trust_tampered_count: 0,
+                remote_listen_addr: None,
+                remote_tls_spki_fingerprint: None,
             }),
         },
         ServerFrame::StreamDelta {

@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
@@ -29,7 +28,7 @@ use auriga_host::keyvault_adapter::{
     resolve_allow_linux_keyfile_fallback_with_env,
 };
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter, redact_sensitive_text};
-use auriga_host::{HeadlessHost, HeadlessHostConfig, HostRemoteBackend, RemoteBackend};
+use auriga_host::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::HostPaths;
 use auriga_platform::keyvault::KeyVaultPolicy;
 use base64::Engine as _;
@@ -304,9 +303,9 @@ async fn assert_restarted_host_trust_gate(
     assert_eq!(host2.trust_gate().tampered_record_count(), 0);
 
     let now_s = current_unix_secs();
-    let remote_backend = HostRemoteBackend::new(Arc::clone(host2.trust_gate()));
-    let admitted = remote_backend
-        .authenticate(
+    let trust2 = host2.trust_gate();
+    let admitted = trust2
+        .admit_remote(
             &HelloFrame::current(ClientKind::RemoteSessionClient),
             &DeviceAssertion {
                 device_id: "dev-client-1".to_owned(),
@@ -324,10 +323,10 @@ async fn assert_restarted_host_trust_gate(
             },
         )
         .expect("restarted host must admit K2");
-    assert_eq!(admitted.into_session().client_id(), "device:dev-client-1");
+    assert_eq!(admitted.client_id(), "device:dev-client-1");
 
     assert!(matches!(
-        remote_backend.authenticate(
+        trust2.admit_remote(
             &HelloFrame::current(ClientKind::RemoteSessionClient),
             &DeviceAssertion {
                 device_id: "dev-client-1".to_owned(),
@@ -346,8 +345,8 @@ async fn assert_restarted_host_trust_gate(
         ),
         Err(ContractErrorCategory::Unauthorized)
     ));
-    let notifier_ok = remote_backend
-        .authenticate(
+    let notifier_ok = trust2
+        .admit_remote(
             &HelloFrame::current(ClientKind::RemoteNotifierRelay),
             &DeviceAssertion {
                 device_id: "dev-notifier-1".to_owned(),
@@ -365,9 +364,9 @@ async fn assert_restarted_host_trust_gate(
             },
         )
         .expect("restarted host must admit notifier");
-    assert_eq!(notifier_ok.role(), RemotePeerRole::Notifier);
+    assert_eq!(notifier_ok.remote_role(), Some(RemotePeerRole::Notifier));
     assert!(matches!(
-        remote_backend.authenticate(
+        trust2.admit_remote(
             &HelloFrame::current(ClientKind::RemoteSessionClient),
             &DeviceAssertion {
                 device_id: "dev-revoked-1".to_owned(),

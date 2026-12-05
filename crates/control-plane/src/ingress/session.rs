@@ -298,7 +298,6 @@ pub fn open_in_process_channel(
 }
 
 /// 控制面统一连接处理循环：强制首帧 `Hello` 握手、能力令牌校验、并发限流、两级幂等与撤销断连。
-#[allow(clippy::too_many_lines)]
 pub async fn serve_connection(
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
@@ -312,7 +311,69 @@ pub async fn serve_connection(
     else {
         return;
     };
-    let grant = Arc::new(grant);
+    run_authenticated_connection_loop(
+        app,
+        registry,
+        Arc::new(grant),
+        rx_frames,
+        tx_frames,
+        shutdown_token,
+    )
+    .await;
+}
+
+/// 打开一条已由外围网关完成首帧 `Hello` 握手与身份核验的预认证帧通道（直接发送 `Welcome` 并复用主循环，不再等待二次 `Hello`）。
+///
+/// # Errors
+///
+/// 协议主版本不兼容返回 [`ContractErrorCategory::ProtocolIncompatible`]；
+/// 授权范围未知或设备已在入网前被撤销/淘汰返回 [`ContractErrorCategory::Unauthorized`]；
+/// 通道初始化异常返回 [`ContractErrorCategory::InternalUnavailable`]。
+pub fn open_pre_authenticated_channel(
+    app: Arc<ControlPlaneApp>,
+    registry: Arc<ConnectionRegistry>,
+    grant: ConnectionGrant,
+    hello: &HelloFrame,
+    shutdown: CancellationToken,
+) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), ContractErrorCategory> {
+    hello.validate_version()?;
+    if !grant.access_scope().is_known() || app.trust().check_grant_invalidation(&grant).is_some() {
+        return Err(ContractErrorCategory::Unauthorized);
+    }
+
+    let (client_tx, server_rx) = mpsc::channel(64);
+    let (server_tx, client_rx) = mpsc::channel(64);
+    let welcome = WelcomeFrame {
+        node_id: app.config().node_id.clone(),
+        protocol_version: PROTOCOL_VERSION,
+        product_version: PRODUCT_VERSION.to_owned(),
+        granted_scope: grant.access_scope(),
+        accepted_features: accepted_features(hello),
+    };
+    server_tx
+        .try_send(ServerFrame::Welcome { welcome })
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+
+    tokio::spawn(run_authenticated_connection_loop(
+        app,
+        registry,
+        Arc::new(grant),
+        server_rx,
+        server_tx,
+        shutdown,
+    ));
+    Ok((client_tx, client_rx))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_authenticated_connection_loop(
+    app: Arc<ControlPlaneApp>,
+    registry: Arc<ConnectionRegistry>,
+    grant: Arc<ConnectionGrant>,
+    mut rx_frames: mpsc::Receiver<ClientFrame>,
+    tx_frames: mpsc::Sender<ServerFrame>,
+    shutdown_token: CancellationToken,
+) {
     let conn_cancel = shutdown_token.child_token();
     let goodbye_sent = Arc::new(AtomicBool::new(false));
     let conn_id = registry
@@ -330,6 +391,14 @@ pub async fn serve_connection(
     let mut subscriptions: HashMap<String, CancellationToken> = HashMap::new();
     let is_remote = grant.device_id().is_some();
     let mut invalidation_rx = is_remote.then(|| app.trust().subscribe_invalidations());
+
+    // 登记并订阅失效广播后立即二次复核授权有效性，关闭入表与订阅之间的调度间隙漏踢竞态。
+    if let Some(reason) = app.trust().check_grant_invalidation(&grant) {
+        send_goodbye_once(&tx_frames, &goodbye_sent, reason);
+        conn_cancel.cancel();
+        let _ = registry.unregister(conn_id).await;
+        return;
+    }
 
     loop {
         tokio::select! {

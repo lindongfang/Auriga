@@ -12,5 +12,6 @@ pub use coalescer::{
 };
 pub use session::{
     ConnectionRegistry, HANDSHAKE_TIMEOUT, IngressPeerAuth, MAX_CONCURRENT_SUBSCRIPTIONS_PER_CONN,
-    MAX_IN_FLIGHT_COMMANDS_PER_CONN, open_in_process_channel, serve_connection,
+    MAX_IN_FLIGHT_COMMANDS_PER_CONN, open_in_process_channel, open_pre_authenticated_channel,
+    serve_connection,
 };

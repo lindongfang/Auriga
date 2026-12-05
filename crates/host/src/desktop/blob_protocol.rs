@@ -2,25 +2,19 @@
 //!
 //! - Windows 主窗口 `Origin` 为 `http://tauri.localhost`，Linux / macOS 为 `tauri://localhost`；
 //! - 仅放行主窗口（`webview_label == "main"`）+ 单一匹配 `Origin` + `GET` 请求；
-//! - 复用 `auriga_transcript::blob_file_path` 做无扩展名两级分片定位与防路径穿越；
-//! - 使用 `auriga_platform::open_readonly_share_delete` 支持并发删后读完；
-//! - 基于文件魔数与合法 UTF-8 判定 `Content-Type`，将 `<svg>`/`<html>`/`<?xml>` 等主动载荷强制降级为 `text/plain; charset=utf-8`。
+//! - 底层两级分片定位、`share-delete` 只读句柄、安全魔数降级与单区间 `Range` 解析统一委托给 [`crate::blob_read`]。
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::Path;
 
-use auriga_platform::open_readonly_share_delete;
-use auriga_transcript::blob_file_path;
-
+pub use crate::blob_read::MAX_BLOB_RESPONSE_BYTES;
+use crate::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
 /// 当前平台 Tauri 主窗口精确 `Origin`。
 pub const MAIN_ORIGIN: &str = if cfg!(windows) {
     "http://tauri.localhost"
 } else {
     "tauri://localhost"
 };
-
-/// 单次下行响应硬上限（`2 MiB`）。
-pub const MAX_BLOB_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// `auriga-blob` 结构化响应对象（便于单元测试与 Tauri 异步协议桥接共用）。
 #[derive(Debug, Eq, PartialEq)]
@@ -82,128 +76,49 @@ pub fn handle_blob_request(
     ]);
 
     let raw_id = uri_path.strip_prefix('/').unwrap_or(uri_path);
-    let Ok(target_path) = blob_file_path(blobs_dir, raw_id) else {
-        return Ok(BlobProtocolResponse {
+    match read_blob_range_from_dir(blobs_dir, raw_id, range)? {
+        BlobReadOutcome::InvalidId => Ok(BlobProtocolResponse {
             status: 400,
             headers,
             body: Vec::new(),
-        });
-    };
-
-    let mut file = match open_readonly_share_delete(&target_path) {
-        Ok(f) => f,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(BlobProtocolResponse {
-                status: 404,
+        }),
+        BlobReadOutcome::NotFound => Ok(BlobProtocolResponse {
+            status: 404,
+            headers,
+            body: Vec::new(),
+        }),
+        BlobReadOutcome::RangeNotSatisfiable { len, content_type } => {
+            headers.push(("Content-Type", content_type));
+            headers.push(("Content-Range", format!("bytes */{len}")));
+            Ok(BlobProtocolResponse {
+                status: 416,
                 headers,
                 body: Vec::new(),
-            });
+            })
         }
-        Err(err) => return Err(err),
-    };
-
-    let len = file.metadata()?.len();
-    let content_type = sniff_safe_content_type(&mut file)?;
-    headers.push(("Content-Type", content_type.to_owned()));
-
-    let (status, offset, count) = match range {
-        Some(raw_range) => {
-            let Some((start, end)) = parse_byte_range(raw_range, len) else {
-                headers.push(("Content-Range", format!("bytes */{len}")));
-                return Ok(BlobProtocolResponse {
-                    status: 416,
-                    headers,
-                    body: Vec::new(),
-                });
-            };
-            headers.push(("Content-Range", format!("bytes {start}-{end}/{len}")));
-            (206, start, end - start + 1)
-        }
-        None if len <= MAX_BLOB_RESPONSE_BYTES => (200, 0, len),
-        None => {
-            return Ok(BlobProtocolResponse {
+        BlobReadOutcome::PayloadTooLarge { content_type } => {
+            headers.push(("Content-Type", content_type));
+            Ok(BlobProtocolResponse {
                 status: 413,
                 headers,
                 body: Vec::new(),
-            });
+            })
         }
-    };
-
-    let count_usize = usize::try_from(count).map_err(io::Error::other)?;
-    file.seek(SeekFrom::Start(offset))?;
-    let mut body = vec![0_u8; count_usize];
-    file.read_exact(&mut body)?;
-    Ok(BlobProtocolResponse {
-        status,
-        headers,
-        body,
-    })
-}
-
-/// 基于文件开头魔数安全白名单判定响应 `Content-Type`（绝不信任文件名或盲目放行 SVG/HTML/XML）。
-fn sniff_safe_content_type(file: &mut std::fs::File) -> io::Result<&'static str> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut head = [0_u8; 4096];
-    let n = file.read(&mut head)?;
-    let sample = &head[..n];
-
-    if sample.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Ok("image/png");
-    }
-    if sample.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Ok("image/jpeg");
-    }
-    if sample.starts_with(b"GIF87a") || sample.starts_with(b"GIF89a") {
-        return Ok("image/gif");
-    }
-    if sample.len() >= 12 && &sample[0..4] == b"RIFF" && &sample[8..12] == b"WEBP" {
-        return Ok("image/webp");
-    }
-
-    if is_valid_utf8_prefix(sample) {
-        return Ok("text/plain; charset=utf-8");
-    }
-
-    Ok("application/octet-stream")
-}
-
-fn is_valid_utf8_prefix(sample: &[u8]) -> bool {
-    if sample.is_empty() {
-        return false;
-    }
-    match std::str::from_utf8(sample) {
-        Ok(_) => true,
-        // 若恰好在 4 KiB 边界截断了一个多字节 UTF-8 字符，只要有效前缀存在且剩余尾部 <= 3 字节视为 UTF-8 文本。
-        Err(err) => err.error_len().is_none() && sample.len() - err.valid_up_to() <= 3,
-    }
-}
-
-fn parse_byte_range(raw: &str, len: u64) -> Option<(u64, u64)> {
-    let (start_raw, end_raw) = raw.strip_prefix("bytes=")?.split_once('-')?;
-    let last = len.checked_sub(1)?;
-    let (start, end) = if start_raw.is_empty() {
-        let suffix = end_raw.parse::<u64>().ok()?;
-        if suffix == 0 {
-            return None;
+        BlobReadOutcome::Found {
+            status,
+            content_type,
+            content_range,
+            body,
+        } => {
+            headers.push(("Content-Type", content_type));
+            if let Some(cr) = content_range {
+                headers.push(("Content-Range", cr));
+            }
+            Ok(BlobProtocolResponse {
+                status,
+                headers,
+                body,
+            })
         }
-        (len.saturating_sub(suffix), last)
-    } else {
-        let start = start_raw.parse::<u64>().ok()?;
-        if start > last {
-            return None;
-        }
-        let end = if end_raw.is_empty() {
-            last
-        } else {
-            end_raw.parse::<u64>().ok()?.min(last)
-        };
-        (start, end)
-    };
-    if start > end {
-        return None;
     }
-    Some((
-        start,
-        end.min(start.saturating_add(MAX_BLOB_RESPONSE_BYTES - 1)),
-    ))
 }

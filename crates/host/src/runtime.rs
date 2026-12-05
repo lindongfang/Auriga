@@ -31,6 +31,7 @@ use auriga_control_plane::ingress::{
 use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
 use auriga_control_plane::ports::harness::HarnessPort;
+use auriga_control_plane::ports::remote_gateway::RemoteGatewayPort;
 use auriga_control_plane::ports::snapshot::{
     SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink,
 };
@@ -44,6 +45,7 @@ use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::random::generate_host_boot_id;
+use auriga_remote_gateway::RemoteGatewayConfig;
 use auriga_transcript::{TranscriptStore, TranscriptStoreConfig};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -60,6 +62,7 @@ use crate::keyvault_adapter::{
     resolve_allow_linux_keyfile_fallback,
 };
 use crate::login_env::LoginEnvProvider;
+use crate::remote_gateway_adapter::HostRemoteGatewayController;
 use crate::snapshot_adapter::{
     HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
 };
@@ -93,6 +96,10 @@ pub struct HeadlessHostConfig {
     pub allow_linux_keyfile_fallback: bool,
     /// 密钥存储隔离命名空间（供测试隔离操作系统密钥库条目）。
     pub keyvault_isolated_namespace: Option<String>,
+    /// 远程纯协议网关运行期参数（允许测试缩短心跳/握手超时）。
+    pub remote_gateway_config: RemoteGatewayConfig,
+    /// 可选 2A 在线配对窗口最小 TTL 秒数覆写（默认使用控制面 30 秒下限）。
+    pub min_pairing_ttl_seconds: Option<u32>,
 }
 
 impl HeadlessHostConfig {
@@ -115,6 +122,8 @@ impl HeadlessHostConfig {
             keyvault_prefer_hardware: true,
             allow_linux_keyfile_fallback,
             keyvault_isolated_namespace: None,
+            remote_gateway_config: RemoteGatewayConfig::default(),
+            min_pairing_ttl_seconds: None,
         }
     }
 }
@@ -171,6 +180,7 @@ pub struct HeadlessHost {
     trust: Arc<TrustGate>,
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
+    remote_gateway: Arc<HostRemoteGatewayController>,
     shutdown_token: CancellationToken,
     stop_flag: Arc<AtomicBool>,
     env_cancel_flag: Arc<AtomicBool>,
@@ -219,46 +229,37 @@ impl HeadlessHost {
         let (trust, node_id, identity_fingerprint, key_protection_level, node_key_signer) =
             init_trust_and_signer(&config, &persist, verifier_override)?;
 
+        let assembly_inputs = HostRuntimeAssemblyInputs {
+            data_dir: &config.paths.data_dir,
+            blobs_dir: &config.paths.blobs_dir,
+            node_id: &node_id,
+            policy: config.policy,
+            idle_reclaim_override: config.idle_reclaim_override,
+            purge_interval: config.ephemeral_blob_purge_interval,
+            key_protection: key_protection_level,
+            identity_fingerprint: &identity_fingerprint,
+            min_pairing_ttl_seconds: config.min_pairing_ttl_seconds,
+        };
+
         let process_registry = ManagedProcessRegistry::new();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let env_cancel_flag = Arc::new(AtomicBool::new(false));
-        let login_env_provider = config.login_env_provider.unwrap_or_else(|| {
-            Arc::new(LoginEnvProvider::managed(
-                Arc::clone(&process_registry),
-                Arc::clone(&env_cancel_flag),
-                Duration::from_secs(3),
-            ))
-        });
-        let harness_adapter = Arc::new(HostHarnessAdapter::with_env_provider_and_timeout(
-            Arc::clone(&process_registry),
+        let (login_env_provider, harness_adapter) = build_harness_and_env(
+            &process_registry,
+            &env_cancel_flag,
+            config.login_env_provider,
             config.harness_registry,
-            Arc::clone(&login_env_provider),
             config.harness_request_timeout,
-        ));
+        );
 
-        let assembled = assemble_control_plane_runtime(
-            HostRuntimeAssemblyInputs {
-                data_dir: &config.paths.data_dir,
-                node_id: &node_id,
-                policy: config.policy,
-                idle_reclaim_override: config.idle_reclaim_override,
-                purge_interval: config.ephemeral_blob_purge_interval,
-                key_protection: key_protection_level,
-                identity_fingerprint: &identity_fingerprint,
-            },
-            Arc::clone(&persist.control_store),
-            Arc::clone(&trust),
+        let (assembled, remote_gateway) = assemble_host_control_plane(
+            assembly_inputs,
+            config.remote_gateway_config,
+            &persist,
+            &trust,
             node_key_signer,
             Arc::clone(&login_env_provider),
-            (
-                Arc::clone(&persist.recovery_adapter),
-                Arc::clone(&persist.snapshot_read_adapter),
-                Arc::clone(&persist.snapshot_write_adapter),
-            ),
-            (
-                Arc::clone(&harness_adapter),
-                Arc::clone(&persist.blob_lease_adapter),
-            ),
+            Arc::clone(&harness_adapter),
         );
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
         let listeners = bind_listeners_or_cleanup(
@@ -307,6 +308,7 @@ impl HeadlessHost {
             trust,
             app: assembled.app,
             registry: assembled.registry,
+            remote_gateway,
             shutdown_token: assembled.shutdown_token,
             stop_flag,
             env_cancel_flag,
@@ -403,6 +405,12 @@ impl HeadlessHost {
         &self.blob_lease_adapter
     }
 
+    /// 返回远程纯协议网关热插拔控制器引用。
+    #[must_use]
+    pub const fn remote_gateway(&self) -> &Arc<HostRemoteGatewayController> {
+        &self.remote_gateway
+    }
+
     /// 开启一条直接接入本宿主控制面的进程内双工测试/内部通道。
     #[must_use]
     pub fn open_in_process_channel(
@@ -491,7 +499,8 @@ impl HeadlessHost {
             return;
         }
 
-        // Step 1: 停止受理新连接并立即唤醒主本机监听与 Blob 上行旁路监听线程。
+        // Step 1: 停止受理新连接并立即唤醒主本机监听、Blob 上行旁路监听与远程网关监听器。
+        self.remote_gateway.stop_accepting().await;
         self.stop_flag.store(true, Ordering::Release);
         self.env_cancel_flag.store(true, Ordering::Release);
         LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
@@ -509,7 +518,7 @@ impl HeadlessHost {
             let _ = tokio::task::spawn_blocking(move || handle.join()).await;
         }
 
-        // Step 2: 广播停机取消令牌并在宽限窗口内等待各通道送出 Goodbye 并排空注销。
+        // Step 2: 广播停机取消令牌并在宽限窗口内等待各通道送出 Goodbye 并排空注销（含远程 WSS）。
         self.shutdown_token.cancel();
         let bg_joins = self
             .bg_tasks
@@ -524,6 +533,9 @@ impl HeadlessHost {
                 auriga_contract::DisconnectReason::HostShutdown,
                 Duration::from_secs(1),
             )
+            .await;
+        self.remote_gateway
+            .drain_and_close(Duration::from_secs(1))
             .await;
         let conn_joins = self
             .conn_threads
@@ -566,6 +578,7 @@ impl HeadlessHost {
 impl Drop for HeadlessHost {
     fn drop(&mut self) {
         if !self.shutdown_completed.swap(true, Ordering::AcqRel) {
+            self.remote_gateway.cancel_now();
             self.stop_flag.store(true, Ordering::Release);
             self.env_cancel_flag.store(true, Ordering::Release);
             LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
@@ -1006,12 +1019,14 @@ fn bind_listeners_or_cleanup(
 #[derive(Clone, Copy)]
 struct HostRuntimeAssemblyInputs<'a> {
     data_dir: &'a std::path::Path,
+    blobs_dir: &'a std::path::Path,
     node_id: &'a str,
     policy: SessionResourcePolicy,
     idle_reclaim_override: Option<Duration>,
     purge_interval: Duration,
     key_protection: KeyProtectionLevel,
     identity_fingerprint: &'a str,
+    min_pairing_ttl_seconds: Option<u32>,
 }
 
 struct AssembledControlPlane {
@@ -1022,6 +1037,69 @@ struct AssembledControlPlane {
     bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
+fn build_harness_and_env(
+    process_registry: &Arc<ManagedProcessRegistry>,
+    env_cancel_flag: &Arc<AtomicBool>,
+    login_env_override: Option<Arc<LoginEnvProvider>>,
+    harness_registry: HarnessRegistryConfig,
+    request_timeout: Duration,
+) -> (Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>) {
+    let login_env_provider = login_env_override.unwrap_or_else(|| {
+        Arc::new(LoginEnvProvider::managed(
+            Arc::clone(process_registry),
+            Arc::clone(env_cancel_flag),
+            Duration::from_secs(3),
+        ))
+    });
+    let harness_adapter = Arc::new(HostHarnessAdapter::with_env_provider_and_timeout(
+        Arc::clone(process_registry),
+        harness_registry,
+        Arc::clone(&login_env_provider),
+        request_timeout,
+    ));
+    (login_env_provider, harness_adapter)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_host_control_plane(
+    inputs: HostRuntimeAssemblyInputs<'_>,
+    remote_gateway_config: RemoteGatewayConfig,
+    persist: &HostPersistenceState,
+    trust: &Arc<TrustGate>,
+    node_key_signer: Arc<dyn NodeKeySigner>,
+    login_env_provider: Arc<LoginEnvProvider>,
+    harness_adapter: Arc<HostHarnessAdapter>,
+) -> (AssembledControlPlane, Arc<HostRemoteGatewayController>) {
+    let remote_gateway = Arc::new(HostRemoteGatewayController::new(
+        Arc::clone(&persist.signing_key),
+        inputs.blobs_dir,
+        remote_gateway_config,
+    ));
+    let remote_gateway_port: Arc<dyn RemoteGatewayPort> =
+        Arc::clone(&remote_gateway) as Arc<dyn RemoteGatewayPort>;
+    let assembled = assemble_control_plane_runtime(
+        inputs,
+        Arc::clone(&persist.control_store),
+        Arc::clone(trust),
+        node_key_signer,
+        login_env_provider,
+        remote_gateway_port,
+        (
+            Arc::clone(&persist.recovery_adapter),
+            Arc::clone(&persist.snapshot_read_adapter),
+            Arc::clone(&persist.snapshot_write_adapter),
+        ),
+        (harness_adapter, Arc::clone(&persist.blob_lease_adapter)),
+    );
+    remote_gateway.bind_runtime(
+        Arc::downgrade(&assembled.app),
+        Arc::clone(trust),
+        Arc::clone(&assembled.registry),
+        assembled.shutdown_token.child_token(),
+    );
+    (assembled, remote_gateway)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn assemble_control_plane_runtime(
     inputs: HostRuntimeAssemblyInputs<'_>,
@@ -1029,6 +1107,7 @@ fn assemble_control_plane_runtime(
     trust: Arc<TrustGate>,
     node_key_signer: Arc<dyn NodeKeySigner>,
     login_env_provider: Arc<LoginEnvProvider>,
+    remote_gateway_port: Arc<dyn RemoteGatewayPort>,
     snapshot_adapters: (
         Arc<HostSnapshotRecoveryAdapter>,
         Arc<HostSnapshotReadAdapter>,
@@ -1052,6 +1131,8 @@ fn assemble_control_plane_runtime(
         Arc::clone(&trust),
         inputs.key_protection,
         inputs.identity_fingerprint.to_owned(),
+        remote_gateway_port,
+        inputs.min_pairing_ttl_seconds,
     );
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
     let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
@@ -1101,12 +1182,18 @@ fn build_app_config(
     trust_for_probe: Arc<TrustGate>,
     key_protection: KeyProtectionLevel,
     identity_fingerprint: String,
+    remote_gateway_port: Arc<dyn RemoteGatewayPort>,
+    min_pairing_ttl_seconds: Option<u32>,
 ) -> AppConfig {
     let mut app_cfg = AppConfig::new(node_id);
     app_cfg.policy = policy;
     app_cfg.idle_reclaim_override = idle_reclaim_override;
     app_cfg.host_backup_port = host_backup_port;
     app_cfg.node_key_signer = Some(node_key_signer);
+    app_cfg.remote_gateway_port = remote_gateway_port;
+    if let Some(min_ttl) = min_pairing_ttl_seconds {
+        app_cfg.min_pairing_ttl_seconds = min_ttl;
+    }
     app_cfg.workspace_canonicalizer = Arc::new(|raw: &str| {
         let trimmed = raw.trim();
         if trimmed.is_empty() {

@@ -51,9 +51,19 @@ export type ClientKind = "local_workbench" | "local_admin_cli" | "remote_session
 export type RemotePeerRole = "client" | "notifier" | "unknown";
 
 /**
- * 宿主或设备密钥的底层保管保护级别（安全枚举：未知值一律收口至 `Unknown`）。
+ * 节点身份私钥保护级别（安全枚举：未知值一律收口至 `Unknown`）。
  */
 export type KeyProtectionLevel = "hardware_non_exportable" | "os_protected_user_store" | "degraded_key_file" | "unknown";
+
+/**
+ * 远程网关 TLS 证书供应模式（安全兜底枚举：未知值一律收口至 `Unknown`）。
+ */
+export type RemoteTlsProvisioningModeWire = "self_signed_spki_pinned" | "custom_certificate" | "unknown";
+
+/**
+ * 2A 短期配对窗口在线提交的待审请求状态（安全兜底枚举：未知值一律收口至 `Unknown`）。
+ */
+export type PairingRequestStatusWire = "pending" | "approved" | "rejected" | "expired" | "unknown";
 
 /**
  * `CursorStream` 在待发缓冲出现积压时对同一 `anchor_seq` 条目的跨交错帧合并语义。
@@ -697,9 +707,52 @@ export type DeviceRevokeParams = {
 deviceId: string, };
 
 /**
+ * `remote_enable` 热开启免配证书 Direct TLS 1.3 远程网关参数（仅本机管理/所有者授权可用）。
+ */
+export type RemoteEnableParams = {
+/**
+ * 可选监听地址（`HOST:PORT`，省略时默认使用 `127.0.0.1:0`）。
+ */
+listenAddr?: string | null,
+/**
+ * 可选自定义 PEM 证书链文件路径（须与 `tlsKeyPemPath` 成对提供）。
+ */
+tlsCertPemPath?: string | null,
+/**
+ * 可选自定义 PEM 私钥文件路径（须与 `tlsCertPemPath` 成对提供）。
+ */
+tlsKeyPemPath?: string | null, };
+
+/**
+ * `remote_pairing_code` 生成短期 2A 在线配对窗口参数（仅本机管理/所有者授权可用）。
+ */
+export type RemotePairingCodeParams = {
+/**
+ * 可选对外通告访问地址（如 `https://192.168.1.10:8443`；省略时按当前活跃网关地址派生）。
+ */
+advertiseUrl?: string | null,
+/**
+ * 可选窗口有效时长秒数（默认 `300` 秒，区间受控制面最小阈值至 `600` 秒约束）。
+ */
+ttlSeconds?: number | null, };
+
+/**
+ * `pairing_request_decide` 裁决在线提交待审配对请求参数（仅本机管理/所有者授权可用）。
+ */
+export type PairingRequestDecideParams = {
+/**
+ * 目标待审配对请求标识。
+ */
+requestId: string,
+/**
+ * `true` 批准写入持久化信任账本；`false` 拒绝。
+ */
+approve: boolean, };
+
+/**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -736,7 +789,15 @@ keyProtection: KeyProtectionLevel,
 /**
  * 启动加载信任账本时检出的离线篡改或损坏记录数（未清除前持续上报）。
  */
-trustTamperedCount: number, };
+trustTamperedCount: number,
+/**
+ * 当前远程网关实际监听地址（仅远程网关开启时提供，向后兼容旧版样本）。
+ */
+remoteListenAddr?: string | null,
+/**
+ * 当前活跃远程 TLS 叶证书 SPKI SHA-256 指纹（仅远程网关开启时提供，向后兼容旧版样本）。
+ */
+remoteTlsSpkiFingerprint?: string | null, };
 
 /**
  * 简单受理型指令统一确认载荷。
@@ -817,6 +878,123 @@ revoked: boolean,
  * 撤销生效后的新认证代际（仅当 `revoked == true` 时提供）。
  */
 authGeneration?: number | null, };
+
+/**
+ * `remote_status` / `remote_enable` / `remote_disable` 共用的远程网关运行状态结果载荷。
+ */
+export type RemoteGatewayStatusResult = {
+/**
+ * 远程网关是否处于开启监听状态。
+ */
+enabled: boolean,
+/**
+ * 当前监听地址（关闭时为 `None`）。
+ */
+listenAddr?: string | null,
+/**
+ * 当前 TLS 证书供应模式（关闭时为 `None`）。
+ */
+tlsMode?: RemoteTlsProvisioningModeWire | null,
+/**
+ * 当前活跃 TLS 叶证书 SPKI SHA-256 64 位十六进制指纹（关闭时为 `None`）。
+ */
+tlsSpkiFingerprint?: string | null,
+/**
+ * 当前活跃远程传输连接数。
+ */
+activeRemoteConnections: number,
+/**
+ * 当前未过期的短期配对窗口数。
+ */
+activePairingWindows: number, };
+
+/**
+ * `remote_pairing_code` 返回的短期 2A 在线配对码结果（`Debug` 强制脱敏隐匿配对码与令牌原文）。
+ */
+export type RemotePairingCodeResult = {
+/**
+ * 完整 `auriga-pair:v1:...` 配对码字符串（严禁写入日志或调试文本）。
+ */
+pairingCode: string,
+/**
+ * 短期高熵配对令牌原文（严禁写入日志或调试文本）。
+ */
+pairingToken: string,
+/**
+ * 对外通告的 HTTPS 访问地址。
+ */
+advertiseUrl: string,
+/**
+ * 宿主权威节点标识。
+ */
+nodeId: string,
+/**
+ * 绑定当前活跃 TLS 证书的 SPKI SHA-256 指纹。
+ */
+tlsSpkiFingerprint: string,
+/**
+ * 配对窗口到期 Unix 毫秒时间戳。
+ */
+expiresAtMs: number, };
+
+/**
+ * 在线待审配对请求摘要条目（严禁携带任何 `pollToken` 或 `pairingToken`）。
+ */
+export type PendingPairingRequestSummary = {
+/**
+ * 待审请求唯一标识。
+ */
+requestId: string,
+/**
+ * 申请配对的设备标识。
+ */
+deviceId: string,
+/**
+ * 申请授予的远程角色。
+ */
+role: RemotePeerRole,
+/**
+ * 设备提交的 P-256 公钥 SHA-256 64 位小写十六进制指纹。
+ */
+publicKeyFingerprint: string,
+/**
+ * 当前审核状态。
+ */
+status: PairingRequestStatusWire,
+/**
+ * 提交请求时的 Unix 毫秒时间戳。
+ */
+createdAtMs: number,
+/**
+ * 请求过期 Unix 毫秒时间戳。
+ */
+expiresAtMs: number, };
+
+/**
+ * `pairing_requests_list` 查询待审配对请求列表响应载荷。
+ */
+export type PairingRequestsListResult = {
+/**
+ * 当前待审配对请求列表。
+ */
+requests: Array<PendingPairingRequestSummary>, };
+
+/**
+ * `pairing_request_decide` 审批待审配对请求响应载荷。
+ */
+export type PairingRequestDecidedResult = {
+/**
+ * 已裁决的请求标识。
+ */
+requestId: string,
+/**
+ * 裁决后的请求终态。
+ */
+status: PairingRequestStatusWire,
+/**
+ * 当批准生效时返回已落库的信任设备摘要。
+ */
+approvedDevice?: PairedDeviceSummary | null, };
 
 /**
  * `session_create` 成功响应载荷。
@@ -1124,7 +1302,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。

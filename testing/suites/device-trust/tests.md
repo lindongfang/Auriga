@@ -1,8 +1,8 @@
 # device-trust 长期验收套件
 
 - 对应长期规格：openspec/specs/device-trust/spec.md
-- Stable IDs: TRST-001, TRST-002, TRST-003, TRST-004
-- Source definitions: openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md
+- Stable IDs: TRST-001, TRST-002, TRST-003, TRST-004, TRST-005, TRST-006
+- Source definitions: openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -21,6 +21,8 @@
 | openspec/specs/device-trust/spec.md | P-256 ES256 远程设备断言验签与防重放 | 拒绝签名篡改、算法降级、跨节点/跨指纹冒用、过期与重放断言 | TRST-003 |
 | openspec/specs/device-trust/spec.md | 设备重配对、撤销主动断连与编译期能力隔离 | 重配对与撤销原子推进代际并触发活跃连接主动断开 | TRST-004 |
 | openspec/specs/device-trust/spec.md | 设备重配对、撤销主动断连与编译期能力隔离 | 非本机管理权限拒绝调用设备管理与准入隔离保持 | TRST-004 |
+| openspec/specs/device-trust/spec.md | 按接入作用域与活跃证书指纹校验远程断言及短期配对请求队列管理 | 严格隔离 ws 与 blob 作用域及绑定活跃 TLS 证书指纹 | TRST-005 |
+| openspec/specs/device-trust/spec.md | 按接入作用域与活跃证书指纹校验远程断言及短期配对请求队列管理 | 短期配对窗口签发、有界队列入队与本机管理端审批裁决 | TRST-006 |
 
 ## Cases
 
@@ -47,3 +49,15 @@
 - 用例级别：L3/L5
 - 操作步骤：在隔离临时 `--data-dir` 中装配含 `ControlPlaneApp`、`ConnectionRegistry`、`SqliteControlStore` 与 `TrustGate` 的完整运行态（并开启多客户端接入）：① 远程设备 `dev-race` 通过合法 ES256 断言建立两条活跃会话订阅连接（分别记为 `conn_a` 持 `auth_generation = 1`），同时由一个 `LocalOwner` 通道订阅 `WatchTopic::PairedDevices` 并记录初始快照修订；② 并发/先后触发两条冲突管理指令与边界：先对 `dev-race` 执行同设备重配对（`DeviceApprove` 更换公钥 K2），观察 `conn_a` 通道事件流、`WatchTopic::PairedDevices` 推送修订及后续以 `conn_a` 旧授权发起的 `SessionPrompt`/`SessionCreate`；再用新代际重连建立 `conn_b`（`auth_generation = 2`），随后并发拉起两个任务同时对 `dev-race` 执行 `device_approve`（K3）与 `device_revoke`（验证单事务序列化不会导致内存代际与库内 `record_signature` 错位）；③ 分别通过已授权的 `RemoteClient` 与 `RemoteNotifier` 通道发起 `device_list`、`device_approve`、`device_revoke` 指令及 `Subscribe(WatchTopic::PairedDevices)` 请求；④ 在仓库根目录执行 `cargo test --workspace --doc --locked`，验证 `crates/control-plane/src/domain/trust.rs` 中所有防伪造令牌与不可绕过 `TrustGate` 的 `compile_fail` doctest，停机清理临时目录。
 - 预期结果：① 重配对后 `conn_a` 实时收到包含 `DisconnectReason::RepairingInvalidated` 的 `ServerFrame::Goodbye` 并关闭连接，撤销后 `conn_b` 实时收到包含 `DisconnectReason::DeviceRevoked` 的 `ServerFrame::Goodbye` 并关闭连接；旧授权在 `TrustGate::is_grant_current` 复核阶段立即被拒；② 每次成功变更后 `WatchTopic::PairedDevices` 均向 `LocalOwner` 推送递增修订的最新设备列表快照；③ 并发审批与撤销同一设备后，重启再次加载 `control.db` 全部记录 `record_signature` 仍与最终落库 `auth_generation` 100% 匹配通过验签，无代际错位或 TOCTOU 撕裂；④ `RemoteClient` 与 `RemoteNotifier` 调用三类 `device_*` 指令一律返回 `CommandOutcome::Err { category: Unauthorized, .. }`，订阅 `PairedDevices` 返回 `SubscriptionRejected(Unauthorized)`，账本零改动；⑤ 全部 `compile_fail` doctest 通过，证实 `pub(in crate::domain::trust)` 编译期边界无任何退化。
+
+### TRST-005 严格隔离 `ws` 与 `blob` 作用域及动态绑定活跃 TLS 证书 SPKI 指纹核验
+
+- 用例级别：L2/L3（Windows/macOS/Linux）
+- 操作步骤：在 `crates/control-plane` 单元测试（`crates/control-plane/src/domain/trust.rs`）中为 `TrustGate` 装配真实 `P256DeviceSignatureVerifier`（初始节点指纹 `SPKI_SELF`）与受信任设备 `dev-client`（`RemotePeerRole::Client`）及 `dev-notifier`（`RemotePeerRole::Notifier`）：① **作用域严格隔离**：使用 `dev-client` 私钥分别签发匹配 `SPKI_SELF` 的 `scope = "ws"` 断言 `jws_ws` 与 `scope = "blob"` 断言 `jws_blob`（不同 `jti`），依次调用 `TrustGate::admit_remote_with_context(..., SPKI_SELF, "ws")`（分别传入 `jws_ws` 与交叉传入 `jws_blob`）以及 `TrustGate::authorize_remote_blob_access(..., SPKI_SELF)`（分别传入 `jws_blob` 与交叉传入 `jws_ws`），同时测试 `dev-notifier` 签发 `jws_notifier_blob` 调用 `authorize_remote_blob_access` 后检查返回的 `ConnectionGrant` 是否持有 `read_token()`/`write_token()`；② **自定义 TLS 证书动态 SPKI 切换绑定**：模拟宿主机热切换至自定义 TLS 证书（新叶证书指纹 `SPKI_CUSTOM != SPKI_SELF`），分别以绑定旧 `SPKI_SELF` 的断言与绑定新 `SPKI_CUSTOM` 的断言调用 `admit_remote_with_context(..., SPKI_CUSTOM, "ws")` 与 `authorize_remote_blob_access(..., SPKI_CUSTOM)`；③ **错域/错指纹不污染 `(device_id, jti)` 滑窗校验**：先将有效 `jws_ws` 误发往 `"blob"` 上下文（确认被拒后），立即再将该同一 `jws_ws` 发往正确的 `"ws"` 上下文（`SPKI_SELF`）检验首次放行与随后再次重放时的拦截，同时确认错误输出零泄漏 `compact_jws`。
+- 预期结果：① `admit_remote_with_context(..., "ws")` 仅允许 `scope == "ws"` 断言通过、`scope == "blob"` 立即返回 `Err(ContractErrorCategory::Unauthorized)`；`authorize_remote_blob_access` 仅允许 `scope == "blob"` 断言通过、`scope == "ws"` 立即返回 `Err(ContractErrorCategory::Unauthorized)`；`dev-notifier` 虽通过签名校验但返回的 `ConnectionGrant` 严格为 `AccessScope::RemoteNotifier`（`read_token()` 与 `write_token()` 均为 `None`）；② 当传入 `SPKI_CUSTOM` 时，旧 `SPKI_SELF` 断言立即被拒绝（`Unauthorized`），无需重新构造 `TrustGate` 即可使 `SPKI_CUSTOM` 断言获准；③ 因 `scope` 或 `spki` 不匹配被拒的失败断言**不得**写入 `(device_id, jti)` 防重放滑窗，故 `jws_ws` 随后提交至正确 `"ws"` 上下文 MUST 仍能成功通过一次，再次重放同一 `(device_id, jti)` 则被防重放滑窗拒绝；全部 `Debug` 与错误消息零出现 `compact_jws` 原文。
+
+### TRST-006 控制面 2A 短期配对窗口签发、常量时间防刷有界待审队列与本机管理端审批裁决
+
+- 用例级别：L3/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/control-plane` 与 `ControlPlaneApp`（配合 `SqliteControlStore`、`TrustGate` 及默认配置 `min_pairing_ttl_seconds = 30`）中执行以下测试：① **权限隔离、网关门控与 TTL 边界校验**：分别通过已授权 `RemoteClient`、`RemoteNotifier`、`LocalAdmin` 与 `LocalOwner` 的 `ConnectionGrant` 调用 `issue_pairing_code`、`pairing_requests_list` 与 `pairing_request_decide`；验证网关未启用时 `issue_pairing_code` 返回 `InvalidRequest`，启用后在默认下限 `30` 下传入 `ttl_seconds = 0`、`ttl_seconds = 29` 与 `ttl_seconds = 601` 验证精确返回 `InvalidRequest` 拒绝（同时另测测试配置 `min_pairing_ttl_seconds = 1` 下 `ttl = 1` 通过）；② **常量时间核验与有界排队/限流**：开启窗口后提交合法配对请求生成 `requestId` 与 `pollToken`，验证常量时间比较 `ct_eq` 对不等长、首字节不同与末字节不同的错误 `pairingToken` 一律返回 `false`；持续入队 `8` 条 `Pending` 待审请求（`MAX_PENDING_PAIRING_REQUESTS = 8`）后尝试提交第 `9` 条（并测试过期请求先行惰性淘汰后恢复入队，以及同设备重复提交不刷爆队列），另测试同一分钟内超过提交速率上限的请求；③ **本机审批无死锁原子落库与轮询缓存独立验证**：订阅 `WatchTopic::PairedDevices` 后，经 `LocalOwner`/`LocalAdmin` 调用 `pairing_request_decide(..., approve: true)` 批准目标请求（同时另测落库失败时原 `Pending` 状态保持不变不丢失）与 `pairing_request_decide(..., approve: false)` 拒绝另一请求，验证释出名额后仍可继续接纳新 `Pending` 请求不被历史轮询记录挤占；检查 `control.db` `paired_devices` 行与 `record_signature`、信任账本状态、`WatchTopic::PairedDevices` 推送修订及远端轮询终态；停机重开 `SqliteControlStore` 验证批准设备可经 `TrustGate` 验签入网，被拒绝设备仍零权限。
+- 预期结果：① `RemoteClient` 与 `RemoteNotifier` 调用 `issue_pairing_code`、`pairing_requests_list` 与 `pairing_request_decide` 一律返回 `Err(ContractErrorCategory::Unauthorized)`；仅 `LocalOwner` / `LocalAdmin` 可操作，未开远程网关及 `ttl_seconds` 超出 `[min_pairing_ttl_seconds, 600]` 范围一律返回 `Err(ContractErrorCategory::InvalidRequest)`；② `Pending` 队列满 `8` 条及触发滑窗速率上限均拒绝并返回限流错误（对应 HTTP `429`），过期项或已裁决项离队后可重新入队，非法/错误 `pairingToken` 经常量时间核对拒绝；③ 本机批准在 `trust_write_lock` 内无死锁原子写入带节点签名 `paired_devices` 记录（写失败保持原 `Pending` 不丢单）、同步激活 `TrustGate` 内存条目、递增 `WatchTopic::PairedDevices` 快照并更新独立轮询态为 `Approved`（跨重启仍持久有效）；拒绝裁决将轮询态置为 `Rejected` 且不写入 `paired_devices`，待审列表绝不暴露 `poll_token` 或 `pairing_token`。

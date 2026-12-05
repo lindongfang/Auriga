@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     CommandPayload, CommandResponse, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
-    DeviceRevokeResult, EmptyCommandParams, PairedDeviceSummary, RemotePeerRole,
+    DeviceRevokeResult, EmptyCommandParams, PairedDeviceSummary, PairingRequestDecideParams,
+    PairingRequestsListResult, RemotePeerRole,
 };
 use auriga_control_plane::domain::trust::{
     compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64, sign_trust_record,
@@ -340,6 +341,118 @@ pub fn approve_device_with_policy_and_terminal(
         Err(LocalAdminRpcError::Connect(_)) => {
             approve_device_offline_locked_norm(data_dir, keyvault_policy, &norm)
         }
+    }
+}
+
+/// 本机 `auri device` 命令（仅支持经本机 Owner 通道查询在线待审 2A 配对请求列表）。
+///
+/// # Errors
+///
+/// 端点计算失败、本机宿主未运行或控制面拒绝时返回脱敏错误文本。
+pub fn list_pending_pairing_requests(data_dir: &Path) -> Result<PairingRequestsListResult, String> {
+    let endpoint = LocalOwnerEndpoint::for_data_dir(data_dir)
+        .map_err(|err| redact_sensitive_text(&format!("无法计算本机通道端点：{err}")))?;
+    match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::PairingRequestsList(EmptyCommandParams {}),
+        Duration::from_secs(5),
+    ) {
+        Ok(CommandResponse::PairingRequestsList(res)) => Ok(res),
+        Ok(other) => Err(format!("收到非预期在线待审列表响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => Err(redact_sensitive_text(&msg)),
+        Err(LocalAdminRpcError::Connect(err)) => Err(redact_sensitive_text(&format!(
+            "连接本机 Auriga 宿主失败（2A 待审配对仅限在线运行中宿主核对确认）：{err}"
+        ))),
+    }
+}
+
+/// 核对指定在线 2A 配对请求指纹并由交互终端确认后批准落库（`auri device approve --request-id <ID>`）。
+///
+/// # Errors
+///
+/// 非交互式终端、请求不存在/已过期、宿主离线、确认口令不匹配或落库失败时返回脱敏错误文本。
+pub fn approve_pending_with_terminal(
+    data_dir: &Path,
+    request_id: &str,
+    is_terminal: bool,
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+) -> Result<auriga_contract::PairingRequestDecidedResult, String> {
+    let clean_id = request_id.trim();
+    if clean_id.is_empty() {
+        return Err("待审配对请求标识 (--request-id) 不能为空".to_owned());
+    }
+    if !is_terminal {
+        return Err(
+            "安全拒启：auri device approve --request-id 必须在交互式终端（TTY）运行并由本人核对指纹后键入 APPROVE 确认"
+                .to_owned(),
+        );
+    }
+
+    let pending_list = list_pending_pairing_requests(data_dir)?;
+    let Some(target) = pending_list
+        .requests
+        .into_iter()
+        .find(|item| item.request_id == clean_id)
+    else {
+        return Err(format!(
+            "未找到待审配对请求 '{clean_id}'（可能尚未收到、已过期或已完成裁决）"
+        ));
+    };
+
+    let grouped = format_fingerprint_grouped(&target.public_key_fingerprint);
+    let role_str = match target.role {
+        RemotePeerRole::Client => "client",
+        RemotePeerRole::Notifier => "notifier",
+        RemotePeerRole::Unknown => "unknown",
+    };
+
+    writeln!(
+        writer,
+        "即将批准在线 2A 远程设备配对（请与对端设备屏幕核对一致）："
+    )
+    .map_err(|err| redact_sensitive_text(&format!("写入终端提示失败：{err}")))?;
+    writeln!(
+        writer,
+        "  请求标识: {}\n  设备标识: {}\n  申请角色: {}\n  SPKI 指纹: {}\n  SHA-256:  {}",
+        target.request_id, target.device_id, role_str, grouped, target.public_key_fingerprint
+    )
+    .map_err(|err| redact_sensitive_text(&format!("写入待审配对摘要失败：{err}")))?;
+    write!(
+        writer,
+        "确认以上指纹完全一致并授权接入，请精确输入 {APPROVE_CONFIRM_PHRASE} 后回车: "
+    )
+    .map_err(|err| redact_sensitive_text(&format!("写入确认口令提示失败：{err}")))?;
+    writer
+        .flush()
+        .map_err(|err| redact_sensitive_text(&format!("刷新终端输出失败：{err}")))?;
+
+    let mut line = String::new();
+    let read_bytes = reader
+        .read_line(&mut line)
+        .map_err(|err| redact_sensitive_text(&format!("读取终端确认输入失败：{err}")))?;
+    if read_bytes == 0 || line.trim_end_matches(['\r', '\n']) != APPROVE_CONFIRM_PHRASE {
+        return Err(
+            "配对确认口令不匹配（必须精确输入 APPROVE），操作已中止且账本未受任何改动".to_owned(),
+        );
+    }
+
+    let endpoint = LocalOwnerEndpoint::for_data_dir(data_dir)
+        .map_err(|err| redact_sensitive_text(&format!("无法计算本机通道端点：{err}")))?;
+    match execute_local_admin_rpc_detailed(
+        &endpoint,
+        CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+            request_id: clean_id.to_owned(),
+            approve: true,
+        }),
+        Duration::from_secs(5),
+    ) {
+        Ok(CommandResponse::PairingRequestDecide(res)) => Ok(res),
+        Ok(other) => Err(format!("收到非预期配对请求裁决响应：{other:?}")),
+        Err(LocalAdminRpcError::Command(msg)) => Err(redact_sensitive_text(&msg)),
+        Err(LocalAdminRpcError::Connect(err)) => Err(redact_sensitive_text(&format!(
+            "连接本机 Auriga 宿主失败：{err}"
+        ))),
     }
 }
 

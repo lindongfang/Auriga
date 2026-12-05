@@ -1378,3 +1378,891 @@ async fn trst_004_watch_paired_devices_concurrent_race_rbac_and_goodbye_disconne
 
     shutdown.cancel();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn trst_005_scope_isolation_dynamic_spki_and_no_replay_pollution() {
+    let now = 1_796_400_000_i64;
+    let clock = Arc::new(move || now);
+    let spki_self = "11".repeat(32);
+    let spki_custom = "22".repeat(32);
+
+    let verifier =
+        P256DeviceSignatureVerifier::new("node_trst_005", spki_self.clone()).with_clock(clock);
+    let trust = TrustGate::new(7, test_owner(), Box::new(verifier));
+
+    let k_client = TestDeviceKey::from_byte(11);
+    let k_notifier = TestDeviceKey::from_byte(12);
+    let local_admin = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalAdminCli),
+            &LocalPeerEvidence::OsPeerCredential(test_owner()),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let admin = local_admin.admin_token().unwrap_or_else(|| unreachable!());
+    trust
+        .approve_pairing(
+            admin,
+            crate::domain::trust::PairedDevice {
+                device_id: "dev-client".to_owned(),
+                kind: crate::domain::trust::PairedDeviceKind::Client,
+                public_key: k_client.spki_der.clone(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    trust
+        .approve_pairing(
+            admin,
+            crate::domain::trust::PairedDevice {
+                device_id: "dev-notifier".to_owned(),
+                kind: crate::domain::trust::PairedDeviceKind::Notifier {
+                    notifier_scope_id: 99,
+                },
+                public_key: k_notifier.spki_der.clone(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+
+    let jws_ws = k_client.sign_standard_jws(
+        "dev-client",
+        "node_trst_005",
+        &spki_self,
+        now,
+        now + 60,
+        "jti-ws-only-000001",
+        "ws",
+    );
+    let jws_blob = k_client.sign_standard_jws(
+        "dev-client",
+        "node_trst_005",
+        &spki_self,
+        now,
+        now + 60,
+        "jti-blob-only-0001",
+        "blob",
+    );
+    let jws_notifier_blob = k_notifier.sign_standard_jws(
+        "dev-notifier",
+        "node_trst_005",
+        &spki_self,
+        now,
+        now + 60,
+        "jti-notifier-blob1",
+        "blob",
+    );
+
+    let ws_hello = HelloFrame::current(ClientKind::RemoteSessionClient);
+    let assert_ws = DeviceAssertion {
+        device_id: "dev-client".to_owned(),
+        compact_jws: jws_ws.clone(),
+    };
+    let assert_blob = DeviceAssertion {
+        device_id: "dev-client".to_owned(),
+        compact_jws: jws_blob.clone(),
+    };
+
+    // 1. 错域（ws 断言发往 blob 上下文）被拒且不得污染 (device_id, jti) 防重放滑窗。
+    assert_eq!(
+        trust
+            .authorize_remote_blob_access(&assert_ws, &spki_self)
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+    assert_eq!(
+        trust
+            .admit_remote_with_context(&ws_hello, &assert_blob, &spki_self, "ws")
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+
+    // 同一 jws_ws / jws_blob 在正确上下文首次仍必须获准，再次重放则被拒。
+    let ws_grant = trust
+        .admit_remote_with_context(&ws_hello, &assert_ws, &spki_self, "ws")
+        .unwrap_or_else(|e| panic!("错域未污染防重放窗，正确 ws 上下文必须首次通过：{e:?}"));
+    assert_eq!(ws_grant.access_scope(), AccessScope::RemoteClient);
+    assert!(
+        !format!("{assert_ws:?}").contains(&jws_ws),
+        "Debug 输出绝不泄漏 compact_jws"
+    );
+    assert_eq!(
+        trust
+            .admit_remote_with_context(&ws_hello, &assert_ws, &spki_self, "ws")
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+
+    let blob_grant = trust
+        .authorize_remote_blob_access(&assert_blob, &spki_self)
+        .unwrap_or_else(|e| panic!("blob 上下文首次必须通过：{e:?}"));
+    assert!(blob_grant.read_token().is_some());
+    assert!(blob_grant.write_token().is_some());
+
+    // RemoteNotifier 虽通过 blob 验签，但绝无 read_token / write_token（供网关返 403）。
+    let notifier_grant = trust
+        .authorize_remote_blob_access(
+            &DeviceAssertion {
+                device_id: "dev-notifier".to_owned(),
+                compact_jws: jws_notifier_blob,
+            },
+            &spki_self,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(notifier_grant.access_scope(), AccessScope::RemoteNotifier);
+    assert!(notifier_grant.read_token().is_none());
+    assert!(notifier_grant.write_token().is_none());
+
+    // 2. 动态切换至自定义证书 SPKI_CUSTOM：旧 SPKI_SELF 断言被拒（不污染滑窗），新 SPKI_CUSTOM 立即获准。
+    let jws_old_spki = k_client.sign_standard_jws(
+        "dev-client",
+        "node_trst_005",
+        &spki_self,
+        now,
+        now + 60,
+        "jti-custom-switch1",
+        "ws",
+    );
+    let jws_new_spki_ws = k_client.sign_standard_jws(
+        "dev-client",
+        "node_trst_005",
+        &spki_custom,
+        now,
+        now + 60,
+        "jti-custom-ws-0001",
+        "ws",
+    );
+    let jws_new_spki_blob = k_client.sign_standard_jws(
+        "dev-client",
+        "node_trst_005",
+        &spki_custom,
+        now,
+        now + 60,
+        "jti-custom-blob-01",
+        "blob",
+    );
+    assert_eq!(
+        trust
+            .admit_remote_with_context(
+                &ws_hello,
+                &DeviceAssertion {
+                    device_id: "dev-client".to_owned(),
+                    compact_jws: jws_old_spki,
+                },
+                &spki_custom,
+                "ws",
+            )
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+    assert!(
+        trust
+            .admit_remote_with_context(
+                &ws_hello,
+                &DeviceAssertion {
+                    device_id: "dev-client".to_owned(),
+                    compact_jws: jws_new_spki_ws,
+                },
+                &spki_custom,
+                "ws",
+            )
+            .is_ok()
+    );
+    assert!(
+        trust
+            .authorize_remote_blob_access(
+                &DeviceAssertion {
+                    device_id: "dev-client".to_owned(),
+                    compact_jws: jws_new_spki_blob,
+                },
+                &spki_custom,
+            )
+            .is_ok()
+    );
+}
+
+struct MockToggleRemotePort {
+    status: std::sync::Mutex<crate::ports::remote_gateway::RemoteGatewayStatusSnapshot>,
+}
+
+impl MockToggleRemotePort {
+    fn new(spki_hex: String) -> Self {
+        Self {
+            status: std::sync::Mutex::new(
+                crate::ports::remote_gateway::RemoteGatewayStatusSnapshot {
+                    enabled: false,
+                    listen_addr: None,
+                    tls_mode: None,
+                    tls_spki_fingerprint: Some(spki_hex),
+                    active_remote_connections: 0,
+                },
+            ),
+        }
+    }
+}
+
+impl crate::ports::remote_gateway::RemoteGatewayPort for MockToggleRemotePort {
+    fn current_status(&self) -> crate::ports::remote_gateway::RemoteGatewayStatusSnapshot {
+        self.status.lock().map_or_else(
+            |_| crate::ports::remote_gateway::RemoteGatewayStatusSnapshot::default(),
+            |g| g.clone(),
+        )
+    }
+
+    fn enable(
+        &self,
+        req: crate::ports::remote_gateway::RemoteEnableRequest,
+    ) -> crate::ports::harness::BoxFuture<
+        '_,
+        Result<
+            crate::ports::remote_gateway::RemoteGatewayStatusSnapshot,
+            (ContractErrorCategory, String),
+        >,
+    > {
+        Box::pin(async move {
+            let mut g = self.status.lock().map_err(|_| {
+                (
+                    ContractErrorCategory::InternalUnavailable,
+                    "锁异常".to_owned(),
+                )
+            })?;
+            g.enabled = true;
+            g.listen_addr = Some(
+                req.listen_addr
+                    .unwrap_or_else(|| "127.0.0.1:9443".to_owned()),
+            );
+            g.tls_mode = Some(auriga_contract::RemoteTlsProvisioningModeWire::SelfSignedSpkiPinned);
+            if g.tls_spki_fingerprint.is_none() {
+                g.tls_spki_fingerprint = Some("aa".repeat(32));
+            }
+            Ok(g.clone())
+        })
+    }
+
+    fn disable(
+        &self,
+    ) -> crate::ports::harness::BoxFuture<
+        '_,
+        Result<
+            crate::ports::remote_gateway::RemoteGatewayStatusSnapshot,
+            (ContractErrorCategory, String),
+        >,
+    > {
+        Box::pin(async move {
+            let mut g = self.status.lock().map_err(|_| {
+                (
+                    ContractErrorCategory::InternalUnavailable,
+                    "锁异常".to_owned(),
+                )
+            })?;
+            g.enabled = false;
+            g.listen_addr = None;
+            g.tls_mode = None;
+            Ok(g.clone())
+        })
+    }
+}
+
+struct FailOnApproveStore {
+    inner: Arc<InMemoryControlStore>,
+    fail_approve: std::sync::atomic::AtomicBool,
+}
+
+impl ControlStore for FailOnApproveStore {
+    fn readiness(
+        &self,
+    ) -> Result<crate::ports::control_store::StoreReadiness, ContractErrorCategory> {
+        self.inner.readiness()
+    }
+
+    fn register_workspace(
+        &self,
+        record: crate::ports::control_store::WorkspaceRecord,
+    ) -> Result<crate::ports::control_store::WorkspaceRecord, ControlStoreError> {
+        self.inner.register_workspace(record)
+    }
+
+    fn get_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Option<crate::ports::control_store::WorkspaceRecord>, ControlStoreError> {
+        self.inner.get_workspace(workspace_id)
+    }
+
+    fn list_workspaces(
+        &self,
+    ) -> Result<Vec<crate::ports::control_store::WorkspaceRecord>, ControlStoreError> {
+        self.inner.list_workspaces()
+    }
+
+    fn create_session(
+        &self,
+        record: crate::ports::control_store::SessionRecord,
+    ) -> Result<crate::ports::control_store::SessionRecord, ControlStoreError> {
+        self.inner.create_session(record)
+    }
+
+    fn get_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<crate::ports::control_store::SessionRecord>, ControlStoreError> {
+        self.inner.get_session(session_id)
+    }
+
+    fn list_sessions(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<crate::ports::control_store::SessionRecord>, ControlStoreError> {
+        self.inner.list_sessions(include_archived)
+    }
+
+    fn update_session_title(
+        &self,
+        session_id: &str,
+        title: Option<String>,
+        updated_at_ms: i64,
+    ) -> Result<crate::ports::control_store::SessionRecord, ControlStoreError> {
+        self.inner
+            .update_session_title(session_id, title, updated_at_ms)
+    }
+
+    fn bind_native_session_id(
+        &self,
+        session_id: &str,
+        native_session_id: &str,
+        updated_at_ms: i64,
+    ) -> Result<crate::ports::control_store::SessionRecord, ControlStoreError> {
+        self.inner
+            .bind_native_session_id(session_id, native_session_id, updated_at_ms)
+    }
+
+    fn check_persistent_idempotency(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        fingerprint: &str,
+        now_ms: i64,
+        window_ms: i64,
+    ) -> Result<crate::ports::control_store::PersistentIdempotencyLookup, ControlStoreError> {
+        self.inner.check_persistent_idempotency(
+            client_id,
+            request_id,
+            fingerprint,
+            now_ms,
+            window_ms,
+        )
+    }
+
+    fn record_persistent_idempotency(
+        &self,
+        entry: crate::ports::control_store::PersistentIdempotencyEntry,
+        max_per_client: usize,
+        prune_before_ms: i64,
+    ) -> Result<(), ControlStoreError> {
+        self.inner
+            .record_persistent_idempotency(entry, max_per_client, prune_before_ms)
+    }
+
+    fn record_approval_audit(
+        &self,
+        record: crate::ports::control_store::ApprovalAuditRecord,
+    ) -> Result<(), ControlStoreError> {
+        self.inner.record_approval_audit(record)
+    }
+
+    fn finalize_approval_audit(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        committed: bool,
+    ) -> Result<(), ControlStoreError> {
+        self.inner
+            .finalize_approval_audit(session_id, approval_id, committed)
+    }
+
+    fn list_approval_audits(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::ports::control_store::ApprovalAuditRecord>, ControlStoreError> {
+        self.inner.list_approval_audits(session_id)
+    }
+
+    fn set_session_archived(
+        &self,
+        session_id: &str,
+        archived: bool,
+        updated_at_ms: i64,
+    ) -> Result<crate::ports::control_store::SessionRecord, ControlStoreError> {
+        self.inner
+            .set_session_archived(session_id, archived, updated_at_ms)
+    }
+
+    fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
+        self.inner.delete_session_hard(session_id)
+    }
+
+    fn find_session_by_native_id(
+        &self,
+        workspace_id: &str,
+        harness_id: &str,
+        native_session_id: &str,
+    ) -> Result<Option<crate::ports::control_store::SessionRecord>, ControlStoreError> {
+        self.inner
+            .find_session_by_native_id(workspace_id, harness_id, native_session_id)
+    }
+
+    fn get_or_init_node_identity(
+        &self,
+        default_node_id: &str,
+        default_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<crate::ports::control_store::NodeIdentityRecord, ControlStoreError> {
+        self.inner
+            .get_or_init_node_identity(default_node_id, default_fingerprint, now_ms)
+    }
+
+    fn rotate_node_identity_and_clear_paired_devices(
+        &self,
+        new_node_id: &str,
+        new_fingerprint: &str,
+        now_ms: i64,
+    ) -> Result<crate::ports::control_store::NodeIdentityRecord, ControlStoreError> {
+        self.inner.rotate_node_identity_and_clear_paired_devices(
+            new_node_id,
+            new_fingerprint,
+            now_ms,
+        )
+    }
+
+    fn upsert_paired_device_record(
+        &self,
+        record: PairedDeviceRecord,
+    ) -> Result<(), ControlStoreError> {
+        self.inner.upsert_paired_device_record(record)
+    }
+
+    fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
+        self.inner.list_paired_device_records()
+    }
+
+    fn approve_or_repair_device_record(
+        &self,
+        write: PairedDeviceWrite,
+        sign_fn: crate::ports::control_store::TrustRecordSignFn,
+    ) -> Result<PairedDeviceRecord, ControlStoreError> {
+        if self.fail_approve.load(Ordering::Acquire) {
+            return Err(ControlStoreError::Unavailable("模拟落库失败".to_owned()));
+        }
+        self.inner.approve_or_repair_device_record(write, sign_fn)
+    }
+
+    fn revoke_paired_device_record(
+        &self,
+        device_id: &str,
+        updated_at_ms: i64,
+        sign_fn: crate::ports::control_store::TrustRecordSignFn,
+    ) -> Result<Option<PairedDeviceRecord>, ControlStoreError> {
+        self.inner
+            .revoke_paired_device_record(device_id, updated_at_ms, sign_fn)
+    }
+
+    fn backup_online_to_path(
+        &self,
+        dest_sqlite_path: &std::path::Path,
+    ) -> Result<crate::ports::control_store::ControlBackupMetadata, ControlStoreError> {
+        self.inner.backup_online_to_path(dest_sqlite_path)
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel() {
+    use crate::domain::ops::{CommandDurability, command_durability};
+    use crate::domain::trust::{
+        PairingPollError, PairingSubmitError, PendingPairingRegistry, ct_eq,
+    };
+    use auriga_contract::{
+        PairingRequestDecideParams, PairingRequestStatusWire, RemoteEnableParams,
+        RemotePairingCodeParams,
+    };
+
+    // 1. 常量时间比较验证 + 持久级别静态判定校验。
+    assert!(ct_eq(b"token-abc", b"token-abc"));
+    assert!(!ct_eq(b"token-abc", b"token-abd"));
+    assert!(!ct_eq(b"token-ab", b"token-abc"));
+    assert!(!ct_eq(b"xoken-abc", b"token-abc"));
+    assert_eq!(
+        command_durability(&CommandPayload::PairingRequestDecide(
+            PairingRequestDecideParams {
+                request_id: "r1".to_owned(),
+                approve: true,
+            }
+        )),
+        CommandDurability::Persistent
+    );
+    for cmd in [
+        CommandPayload::RemoteStatus(EmptyCommandParams {}),
+        CommandPayload::RemoteEnable(RemoteEnableParams::default()),
+        CommandPayload::RemoteDisable(EmptyCommandParams {}),
+        CommandPayload::RemotePairingCode(RemotePairingCodeParams::default()),
+        CommandPayload::PairingRequestsList(EmptyCommandParams {}),
+    ] {
+        assert_eq!(command_durability(&cmd), CommandDurability::Ephemeral);
+    }
+
+    let signer = Arc::new(
+        InMemoryNodeKeySigner::from_seed([21_u8; 32], KeyProtectionLevel::DegradedKeyFile)
+            .unwrap_or_else(|e| panic!("{e:?}")),
+    );
+    let now_ms = Arc::new(AtomicI64::new(1_796_400_000_000));
+    let clock_for_reg = {
+        let now_ms = Arc::clone(&now_ms);
+        Arc::new(move || now_ms.load(Ordering::Acquire))
+    };
+    let clock_for_jws = {
+        let now_ms = Arc::clone(&now_ms);
+        Arc::new(move || now_ms.load(Ordering::Acquire) / 1000)
+    };
+
+    let verifier =
+        P256DeviceSignatureVerifier::new(signer.node_id(), signer.identity_fingerprint())
+            .with_clock(clock_for_jws);
+    let trust = Arc::new(TrustGate::new(9, test_owner(), Box::new(verifier)));
+    let store = Arc::new(FailOnApproveStore {
+        inner: Arc::new(InMemoryControlStore::new()),
+        fail_approve: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    let mut cfg = AppConfig::new(signer.node_id());
+    cfg.node_key_signer = Some(Arc::clone(&signer) as Arc<dyn NodeKeySigner>);
+    cfg.remote_gateway_port = Arc::new(MockToggleRemotePort::new(
+        signer.identity_fingerprint().to_owned(),
+    ));
+    let pending_reg = Arc::new(PendingPairingRegistry::new().with_clock(clock_for_reg));
+    let app = Arc::new(
+        ControlPlaneApp::new(
+            cfg,
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(NoopRecovery),
+            Arc::new(NoopWriteSink),
+            Arc::new(DummyHarness),
+        )
+        .with_pending_pairings(pending_reg),
+    );
+    let registry = ConnectionRegistry::new();
+    let shutdown = CancellationToken::new();
+
+    let local_owner = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let owner_admin = local_owner.admin_token().unwrap_or_else(|| unreachable!());
+
+    // 2. 网关未开时 issue_pairing_code 报错；开启后默认 30s 下限校验；RemoteClient / Notifier 越权一律拒绝。
+    assert_eq!(
+        app.remote_pairing_code(owner_admin, RemotePairingCodeParams::default())
+            .err(),
+        Some(ContractErrorCategory::InvalidRequest)
+    );
+    let enabled = app
+        .remote_enable(owner_admin, RemoteEnableParams::default())
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(enabled.enabled);
+    for bad_ttl in [0, 29, 601] {
+        assert_eq!(
+            app.remote_pairing_code(
+                owner_admin,
+                RemotePairingCodeParams {
+                    advertise_url: None,
+                    ttl_seconds: Some(bad_ttl),
+                },
+            )
+            .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+    }
+    let code = app
+        .remote_pairing_code(
+            owner_admin,
+            RemotePairingCodeParams {
+                advertise_url: Some("https://127.0.0.1:9443".to_owned()),
+                ttl_seconds: Some(30),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(code.pairing_code.starts_with("auriga-pair:v1:"));
+    let code_dbg = format!("{code:?}");
+    assert!(!code_dbg.contains(&code.pairing_token));
+    assert!(!code_dbg.contains(&code.pairing_code));
+
+    // 3. 占满 Pending 8 条后第 9 条 429；错 token 返回 InvalidPairingToken；批准与拒绝释放 Pending 名额且独立轮询缓存不挤占。
+    let k1 = TestDeviceKey::from_byte(31);
+    let first = app
+        .submit_remote_pairing_request(&code.pairing_token, "dev-p0", "client", &k1.spki_b64)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        app.submit_remote_pairing_request("wrong-token", "dev-bad", "client", &k1.spki_b64)
+            .err(),
+        Some(PairingSubmitError::InvalidPairingToken)
+    );
+    for idx in 1..8 {
+        let kd = TestDeviceKey::from_byte(40 + u8::try_from(idx).unwrap_or(1));
+        app.submit_remote_pairing_request(
+            &code.pairing_token,
+            &format!("dev-p{idx}"),
+            "client",
+            &kd.spki_b64,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    }
+    assert_eq!(
+        app.submit_remote_pairing_request(&code.pairing_token, "dev-p8", "client", &k1.spki_b64)
+            .err(),
+        Some(PairingSubmitError::RateLimitedOrFull)
+    );
+
+    // 模拟写库失败时不丢失 Pending 记录。
+    store.fail_approve.store(true, Ordering::Release);
+    assert_eq!(
+        app.pairing_request_decide(
+            owner_admin,
+            PairingRequestDecideParams {
+                request_id: first.request_id.clone(),
+                approve: true,
+            },
+        )
+        .await
+        .err(),
+        Some(ContractErrorCategory::InternalUnavailable)
+    );
+    assert_eq!(
+        app.pairing_requests_list(owner_admin)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .requests
+            .len(),
+        8
+    );
+
+    // 恢复落库后批准 first（同时拒绝 dev-p1）并验证释放名额与独立轮询缓存。
+    store.fail_approve.store(false, Ordering::Release);
+    let watch_rx = app.subscribe_watch_revisions();
+    let decided_ok = app
+        .pairing_request_decide(
+            owner_admin,
+            PairingRequestDecideParams {
+                request_id: first.request_id.clone(),
+                approve: true,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(decided_ok.status, PairingRequestStatusWire::Approved);
+    assert!(watch_rx.has_changed().unwrap_or(false));
+
+    let list_after = app
+        .pairing_requests_list(owner_admin)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(list_after.requests.len(), 7);
+    let reject_id = list_after.requests[0].request_id.clone();
+    let decided_rej = app
+        .pairing_request_decide(
+            owner_admin,
+            PairingRequestDecideParams {
+                request_id: reject_id.clone(),
+                approve: false,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(decided_rej.status, PairingRequestStatusWire::Rejected);
+
+    // 释出槽位后仍可接纳新请求。
+    app.submit_remote_pairing_request(&code.pairing_token, "dev-p-new", "notifier", &k1.spki_b64)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let polled = app
+        .poll_remote_pairing_request(&first.request_id, &first.poll_token)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(polled.status, PairingRequestStatusWire::Approved);
+    assert_eq!(
+        app.poll_remote_pairing_request(&first.request_id, "bad-poll")
+            .err(),
+        Some(PairingPollError::Unauthorized)
+    );
+
+    // 4. 批准设备以单次 Hello 走 open_pre_authenticated_channel 直接收 Welcome，且验证远程无法调用管控命令与撤销即刻断开。
+    let sec_now = now_ms.load(Ordering::Acquire) / 1000;
+    let ws_jws = k1.sign_standard_jws(
+        "dev-p0",
+        signer.node_id(),
+        signer.identity_fingerprint(),
+        sec_now,
+        sec_now + 60,
+        "jti-preauth-000001",
+        "ws",
+    );
+    let ws_hello = HelloFrame::current(ClientKind::RemoteSessionClient);
+    let remote_grant = trust
+        .admit_remote_with_context(
+            &ws_hello,
+            &DeviceAssertion {
+                device_id: "dev-p0".to_owned(),
+                compact_jws: ws_jws,
+            },
+            signer.identity_fingerprint(),
+            "ws",
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let (in_tx, mut out_rx) = crate::ingress::open_pre_authenticated_channel(
+        Arc::clone(&app),
+        Arc::clone(&registry),
+        remote_grant,
+        &ws_hello,
+        shutdown.clone(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+
+    // 首帧必须直接是 Welcome，无需客户端发第二次 Hello。
+    let first_frame = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("timeout waiting welcome"))
+        .unwrap_or_else(|| unreachable!());
+    assert!(matches!(first_frame, ServerFrame::Welcome { .. }));
+
+    // 远程客户端调用管控指令（如 pairing_requests_list / remote_status）必须返 Unauthorized。
+    in_tx
+        .send(ClientFrame::Command {
+            request_id: "req-unauth-remote".to_owned(),
+            command: CommandPayload::PairingRequestsList(EmptyCommandParams {}),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let cmd_res = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("timeout waiting cmd_res"))
+        .unwrap_or_else(|| unreachable!());
+    assert!(matches!(
+        cmd_res,
+        ServerFrame::CommandResult {
+            outcome: CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            },
+            ..
+        }
+    ));
+
+    // 撤销 dev-p0 后应实时收到 Goodbye(DeviceRevoked)。
+    app.device_revoke(
+        owner_admin,
+        DeviceRevokeParams {
+            device_id: "dev-p0".to_owned(),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let bye = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("timeout waiting goodbye"))
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        bye,
+        ServerFrame::Goodbye {
+            reason: DisconnectReason::DeviceRevoked
+        }
+    );
+
+    // 5. 推进时钟越过 TTL 验证所有配对窗口关闭后提交返 WindowClosed (404)，且超过滑窗限流返 RateLimitedOrFull。
+    now_ms.fetch_add(40_000, Ordering::AcqRel);
+    assert_eq!(
+        app.submit_remote_pairing_request(&code.pairing_token, "dev-late", "client", &k1.spki_b64)
+            .err(),
+        Some(PairingSubmitError::WindowClosed)
+    );
+
+    // 滑窗速率限制验证：16 次以内不触发限流，第 17 次触发 RateLimitedOrFull。
+    let mut cfg_short = AppConfig::new(signer.node_id());
+    cfg_short.min_pairing_ttl_seconds = 1;
+    cfg_short.remote_gateway_port = Arc::new(MockToggleRemotePort::new(
+        signer.identity_fingerprint().to_owned(),
+    ));
+    let reg_rate = Arc::new(PendingPairingRegistry::new());
+    let app_rate = Arc::new(
+        ControlPlaneApp::new(
+            cfg_short,
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(NoopRecovery),
+            Arc::new(NoopWriteSink),
+            Arc::new(DummyHarness),
+        )
+        .with_pending_pairings(reg_rate),
+    );
+    app_rate
+        .remote_enable(owner_admin, RemoteEnableParams::default())
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let short_code = app_rate
+        .remote_pairing_code(
+            owner_admin,
+            RemotePairingCodeParams {
+                advertise_url: None,
+                ttl_seconds: Some(1),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    for _ in 0..16 {
+        let _ = app_rate.submit_remote_pairing_request("wrong", "dev-rate", "client", &k1.spki_b64);
+    }
+    assert_eq!(
+        app_rate
+            .submit_remote_pairing_request(
+                &short_code.pairing_token,
+                "dev-rate",
+                "client",
+                &k1.spki_b64
+            )
+            .err(),
+        Some(PairingSubmitError::RateLimitedOrFull)
+    );
+
+    // 写库提交后若原 Pending 记录在异步窗口期恰好过期，finalize_approved_decision 仍须保持账本与轮询一致。
+    let race_now_ms = Arc::new(AtomicI64::new(10_000));
+    let race_clock = {
+        let race_now_ms = Arc::clone(&race_now_ms);
+        Arc::new(move || race_now_ms.load(Ordering::Acquire))
+    };
+    let race_reg = Arc::new(PendingPairingRegistry::new().with_clock(race_clock));
+    let race_code = race_reg
+        .issue_window(
+            signer.node_id(),
+            "https://127.0.0.1:9443",
+            signer.identity_fingerprint(),
+            30,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let race_sub = race_reg
+        .submit_request(
+            &race_code.pairing_token,
+            "dev-race-ttl",
+            "client",
+            &k1.spki_b64,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let snapshot = race_reg
+        .get_pending_for_decision(&race_sub.request_id)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    race_now_ms.store(snapshot.expires_at_ms.saturating_add(1), Ordering::Release);
+    assert_eq!(
+        race_reg.finalize_approved_decision(snapshot),
+        Ok(PairingRequestStatusWire::Approved)
+    );
+    let race_poll = race_reg
+        .poll_request(&race_sub.request_id, &race_sub.poll_token)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(race_poll.status, PairingRequestStatusWire::Approved);
+
+    shutdown.cancel();
+}

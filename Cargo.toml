@@ -25,18 +25,32 @@ auriga-control-plane = { version = "0.1.0", path = "crates/control-plane" }
 auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }
 auriga-host = { version = "0.1.0", path = "crates/host" }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+bytes = { version = "1.12.2", default-features = false, features = ["std"] }
+der = { version = "0.8.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
+http = { version = "1.6.0", default-features = false, features = ["std"] }
+http-body-util = { version = "0.1.5", default-features = false }
+hyper = { version = "1.13.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 libc = { version = "0.2.190", default-features = false, features = ["std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
+ring = { version = "0.17.14", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "backup"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = { version = "1.15.1", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value"] }
 sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
-tokio = { version = "1.45.0", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "signal"] }
+tokio = { version = "1.45.0", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "signal", "net", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.15", default-features = false }
 tracing = { version = "0.1.41", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.22", default-features = false, features = ["std", "fmt"] }
 ts-rs = { version = "12.0.1", default-features = false, features = ["serde-compat"] }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_IO",

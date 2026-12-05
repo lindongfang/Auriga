@@ -3,4 +3,5 @@
 pub mod blob;
 pub mod control_store;
 pub mod harness;
+pub mod remote_gateway;
 pub mod snapshot;
