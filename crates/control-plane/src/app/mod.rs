@@ -1459,6 +1459,7 @@ impl ControlPlaneApp {
                 let spec = HarnessLaunchSpec {
                     harness_id,
                     workspace_path,
+                    root_session_id: None,
                 };
                 match self
                     .harness_port
@@ -1501,6 +1502,7 @@ impl ControlPlaneApp {
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id.clone(),
             workspace_path: canonical_ws,
+            root_session_id: None,
         };
         let page = self
             .harness_port
@@ -1562,6 +1564,7 @@ impl ControlPlaneApp {
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id,
             workspace_path: canonical_ws,
+            root_session_id: None,
         };
         let raw_items = self
             .harness_port

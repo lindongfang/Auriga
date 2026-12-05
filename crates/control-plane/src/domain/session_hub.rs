@@ -926,6 +926,7 @@ impl ActorContext {
         let spec = HarnessLaunchSpec {
             harness_id: self.harness_id.clone(),
             workspace_path: self.workspace_path.clone(),
+            root_session_id: Some(self.session_id.clone()),
         };
         let opened = if let Some(native_id) = &self.native_session_id {
             self.harness_port

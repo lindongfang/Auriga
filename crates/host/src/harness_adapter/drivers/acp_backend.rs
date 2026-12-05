@@ -6,9 +6,9 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsString;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::fmt;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -17,8 +17,7 @@ use auriga_contract::{ContractErrorCategory, DeltaMergeMode, SubagentStatus, Tim
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalSessionEntry, ExternalSessionPage,
     HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
-    OpenedHarnessSession,
+    HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_harness_driver::{
     AcpConnection, AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
@@ -27,194 +26,42 @@ use auriga_harness_driver::{
     SessionDeleteParams, SessionListParams, SessionLoadParams, SessionNewParams,
     SessionPromptParams, SessionResumeParams, connect_acp,
 };
-use auriga_platform::env::LoginEnvSnapshot;
-use auriga_platform::open_readonly_share_delete;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
-use auriga_transcript::{blob_file_path, validate_blob_id};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use serde::Deserialize;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::harness_adapter::HarnessRegistryConfig;
+use crate::harness_adapter::blob_bridge::{
+    AttachmentAccessGuard, BlobPromptBudget, build_prompt_blocks_with_attachments,
+    build_text_prompt_block, validate_outgoing_prompt_frame_len,
+};
+use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use crate::harness_adapter::watchdog::TurnIdleWatchdog;
 use crate::logging::redact_sensitive_text;
-use crate::login_env::LoginEnvProvider;
 
 static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// 宿主 ACP 回合流式空闲看门狗默认超时（5 分钟）。
-const DEFAULT_TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// 外部原生会话只读连接池默认空闲回收阈值（45 秒，`Duration::ZERO` 表示禁用缓存）。
 pub const DEFAULT_EXTERNAL_READ_WARMER_TTL: Duration = Duration::from_secs(45);
-/// 单个附件内联（`image` Base64 / `resource` UTF-8 文本）原始字节上限（`2 MiB`）。
-const MAX_INLINE_ATTACHMENT_BYTES: u64 = 2 * 1024 * 1024;
-/// 出站 `session/prompt` 帧最大安全字节数（在 `4 MiB` 行上限基础上预留 JSON-RPC 信封安全余量）。
-const MAX_OUTGOING_PROMPT_FRAME_BYTES: usize = MAX_ACP_LINE_BYTES - 256 * 1024;
 
-/// 单个已知 Harness 的可执行路径、固定参数及可选覆写环境变量配置。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HarnessCommandSpec {
-    /// Harness 可执行文件路径（直接以 `Command::new` 拉起，禁止 Shell 字符串拼接）。
-    pub program: PathBuf,
-    /// 启动附带参数列表。
-    pub args: Vec<OsString>,
-    /// 测试或诊断覆写环境变量（严禁打印至日志）。
-    pub env_overrides: BTreeMap<String, String>,
-}
-
-/// 宿主可配置 Harness 命令注册表。
-#[derive(Clone, Debug, Default)]
-pub struct HarnessRegistryConfig {
-    entries: BTreeMap<String, HarnessCommandSpec>,
-}
-
-impl HarnessRegistryConfig {
-    /// 创建空的注册表。
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 从标准环境变量构建默认注册表（支持 `AURIGA_CODEX_ACP_CMD` 与 `AURIGA_PI_ACP_CMD`/`AURIGA_PI_ACP_ARGS`）。
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self::from_lookup(|k| std::env::var(k).ok())
-    }
-
-    /// 基于给定键值读取回调构建注册表（内部及无竞态测试共用）。
-    #[must_use]
-    pub fn from_lookup<F>(lookup: F) -> Self
-    where
-        F: Fn(&str) -> Option<String>,
-    {
-        let mut cfg = Self::new();
-        if let Some(cmd) = lookup("AURIGA_CODEX_ACP_CMD") {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                cfg.register(
-                    "codex",
-                    HarnessCommandSpec {
-                        program: PathBuf::from(trimmed),
-                        args: Vec::new(),
-                        env_overrides: BTreeMap::new(),
-                    },
-                );
-            }
-        }
-        if let Some(cmd) = lookup("AURIGA_PI_ACP_CMD") {
-            let trimmed = cmd.trim();
-            if !trimmed.is_empty() {
-                let args = parse_env_args(lookup("AURIGA_PI_ACP_ARGS").as_deref());
-                cfg.register(
-                    "pi",
-                    HarnessCommandSpec {
-                        program: PathBuf::from(trimmed),
-                        args,
-                        env_overrides: BTreeMap::new(),
-                    },
-                );
-            }
-        }
-        cfg
-    }
-
-    /// 登记或覆盖指定 `harness_id` 的可执行启动配置。
-    pub fn register(&mut self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
-        self.entries.insert(harness_id.into(), spec);
-    }
-
-    /// 查询指定 `harness_id` 的启动配置。
-    #[must_use]
-    pub fn get(&self, harness_id: &str) -> Option<&HarnessCommandSpec> {
-        self.entries.get(harness_id)
-    }
-}
-
-fn parse_env_args(raw: Option<&str>) -> Vec<OsString> {
-    let Some(raw) = raw else {
-        return Vec::new();
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    if trimmed.starts_with('[')
-        && let Ok(items) = serde_json::from_str::<Vec<String>>(trimmed)
-    {
-        return items.into_iter().map(OsString::from).collect();
-    }
-    trimmed.split_whitespace().map(OsString::from).collect()
-}
-
-/// 基于 `auriga-harness-driver` 与 [`ManagedProcessRegistry`] 的宿主下行适配器。
-pub struct HostHarnessAdapter {
-    registry: Arc<ManagedProcessRegistry>,
-    commands: RwLock<HarnessRegistryConfig>,
-    login_env: Arc<LoginEnvProvider>,
-    request_timeout: Duration,
-    turn_idle_timeout: Duration,
-    suspend_timeout_during_approval: bool,
-    blobs_dir: Option<PathBuf>,
+/// 标准 ACP（v1/v2）协议下行后端实现。
+pub struct AcpBackend {
+    commands: Arc<RwLock<HarnessRegistryConfig>>,
     read_warmer: Arc<ExternalReadWarmer>,
 }
 
-impl HostHarnessAdapter {
-    /// 构造默认宿主下行适配器（托管异步登录环境变量提供器，默认请求超时 30 秒、回合空闲看门狗 300 秒）。
+impl AcpBackend {
+    /// 创建共享命令注册表的标准 ACP 后端。
     #[must_use]
-    pub fn new(registry: Arc<ManagedProcessRegistry>, commands: HarnessRegistryConfig) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let login_env = Arc::new(LoginEnvProvider::managed(
-            Arc::clone(&registry),
-            cancel,
-            Duration::from_secs(3),
-        ));
+    pub fn new(commands: Arc<RwLock<HarnessRegistryConfig>>) -> Self {
         Self {
-            registry,
-            commands: RwLock::new(commands),
-            login_env,
-            request_timeout: Duration::from_secs(30),
-            turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
-            suspend_timeout_during_approval: true,
-            blobs_dir: None,
-            read_warmer: Arc::new(ExternalReadWarmer::new(DEFAULT_EXTERNAL_READ_WARMER_TTL)),
-        }
-    }
-
-    /// 以显式环境快照和请求超时构造适配器（便于加速集成测试）。
-    #[must_use]
-    pub fn with_env_and_timeout(
-        registry: Arc<ManagedProcessRegistry>,
-        commands: HarnessRegistryConfig,
-        login_env: LoginEnvSnapshot,
-        request_timeout: Duration,
-    ) -> Self {
-        Self::with_env_provider_and_timeout(
-            registry,
             commands,
-            Arc::new(LoginEnvProvider::ready(login_env)),
-            request_timeout,
-        )
-    }
-
-    /// 以共享异步 [`LoginEnvProvider`] 与请求超时构造适配器（供冷启动后台预热使用）。
-    #[must_use]
-    pub fn with_env_provider_and_timeout(
-        registry: Arc<ManagedProcessRegistry>,
-        commands: HarnessRegistryConfig,
-        login_env: Arc<LoginEnvProvider>,
-        request_timeout: Duration,
-    ) -> Self {
-        Self {
-            registry,
-            commands: RwLock::new(commands),
-            login_env,
-            request_timeout,
-            turn_idle_timeout: DEFAULT_TURN_IDLE_TIMEOUT,
-            suspend_timeout_during_approval: true,
-            blobs_dir: None,
             read_warmer: Arc::new(ExternalReadWarmer::new(DEFAULT_EXTERNAL_READ_WARMER_TTL)),
         }
     }
@@ -232,55 +79,20 @@ impl HostHarnessAdapter {
         self.read_warmer.ttl()
     }
 
-    /// 配置回合流式空闲看门狗超时（零值将被安全钳制为 `1ms` 避免假超时）。
-    #[must_use]
-    pub fn with_turn_idle_timeout(mut self, timeout: Duration) -> Self {
-        self.turn_idle_timeout = timeout.max(Duration::from_millis(1));
-        self
-    }
-
-    /// 配置在存在合法在途待决权限审批时是否暂停看门狗计时。
-    #[must_use]
-    pub const fn with_suspend_timeout_during_approval(mut self, enabled: bool) -> Self {
-        self.suspend_timeout_during_approval = enabled;
-        self
-    }
-
-    /// 注入宿主本地 `Blob` 持久化目录（用于已转正附件块的只读加载与分级透传）。
-    #[must_use]
-    pub fn with_blobs_dir(mut self, blobs_dir: PathBuf) -> Self {
-        self.blobs_dir = Some(blobs_dir);
-        self
-    }
-
-    /// 返回关联的受管进程树注册表。
-    #[must_use]
-    pub fn process_registry(&self) -> &Arc<ManagedProcessRegistry> {
-        &self.registry
-    }
-
-    /// 停机排空全部外部只读连接池槽位并等待全部后台回收任务退出。
-    pub async fn shutdown(&self) {
-        self.read_warmer.shutdown().await;
-    }
-
     /// 同步取消外部只读连接池后台回收任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用）。
     pub fn cancel_read_warmer_now(&self) {
         self.read_warmer.cancel_now();
     }
 
-    /// 动态更新指定 Harness 命令配置（仅用于测试或运行时热更新配置），并立即失效对应只读池旧连接。
-    pub fn set_command(&self, harness_id: impl Into<String>, spec: HarnessCommandSpec) {
-        let harness_id = harness_id.into();
-        if let Ok(mut guard) = self.commands.write() {
-            guard.register(harness_id.clone(), spec);
-        }
-        self.read_warmer.bump_harness_generation(&harness_id);
+    /// 递增指定 Harness 的命令代际，立即失效只读池内旧连接。
+    pub fn bump_harness_generation(&self, harness_id: &str) {
+        self.read_warmer.bump_harness_generation(harness_id);
     }
 
     async fn build_base_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
         let cmd_spec = {
             let guard = self
@@ -293,7 +105,7 @@ impl HostHarnessAdapter {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         };
 
-        let env_snap = self.login_env.get_or_capture().await;
+        let env_snap = runtime.login_env.get_or_capture().await;
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
         proc_spec.args.clone_from(&cmd.args);
         proc_spec.cwd = Some(PathBuf::from(&spec.workspace_path));
@@ -302,17 +114,18 @@ impl HostHarnessAdapter {
         proc_spec.inherit_parent_env = false;
 
         let mut cfg = AcpLaunchConfig::new(proc_spec);
-        cfg.request_timeout = self.request_timeout;
+        cfg.request_timeout = runtime.request_timeout;
         Ok(cfg)
     }
 
     async fn build_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
         events_tx: mpsc::Sender<HarnessStreamEvent>,
         native_root: Arc<OnceLock<NativeSessionRoute>>,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
-        let mut cfg = self.build_base_launch_config(spec).await?;
+        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
         let allow_legacy_subagents = spec.harness_id != "codex";
         let established_root = Arc::clone(&native_root);
         cfg.session_established_observer = Some(Arc::new(move |id, generation| {
@@ -332,7 +145,7 @@ impl HostHarnessAdapter {
             Box::pin(async move { forward_permission_request(req, events_tx, None).await })
         });
         let child_root = Arc::clone(&native_root);
-        let publication_timeout = self.request_timeout;
+        let publication_timeout = runtime.request_timeout;
         let child_callback: PermissionCallback = Arc::new(move |req| {
             let events_tx = events_tx.clone();
             let child_root = Arc::clone(&child_root);
@@ -374,8 +187,9 @@ impl HostHarnessAdapter {
     async fn build_short_lived_launch_config(
         &self,
         spec: &HarnessLaunchSpec,
+        runtime: &DriverRuntimeConfig,
     ) -> Result<AcpLaunchConfig, ContractErrorCategory> {
-        let mut cfg = self.build_base_launch_config(spec).await?;
+        let mut cfg = self.build_base_launch_config(spec, runtime).await?;
         cfg.permission_handler = Some(Arc::new(|_req: AcpPermissionRequest| {
             Box::pin(async {
                 AcpPermissionDecision {
@@ -431,23 +245,11 @@ impl NativeSessionRoute {
     }
 
     fn observe_delegation(&self, event: &AcpUpdateEvent) {
-        #[derive(Deserialize)]
-        struct DelegationUpdateProbe<'a> {
-            #[serde(borrow, rename = "sessionUpdate")]
-            session_update: Option<&'a RawValue>,
-            #[serde(borrow, rename = "sessionId")]
-            session_id: Option<&'a RawValue>,
-            #[serde(borrow, rename = "subagentSessionId")]
-            subagent_session_id: Option<&'a RawValue>,
-            #[serde(borrow, rename = "childSessionId")]
-            child_session_id: Option<&'a RawValue>,
-            #[serde(borrow, rename = "parentSessionId")]
-            parent_session_id: Option<&'a RawValue>,
-        }
-
-        // 字节级快速短路：排除既不含 "subagent_" 也不含 "\u" 转义的 99%+ 常规增量。
+        // 数学完备的零分配字节预筛：
+        // 既不含 "subagent_"、也不含除 ANSI ESC (\u001b/\u001B) 之外的 \u00 转义时，
+        // 无论存在多少嵌套对象或重复键，整条 JSON 绝对不可能解码出 subagent_update / subagent_delegated。
         let raw = event.update.get();
-        if !raw.contains("subagent_") && !raw.contains("\\u") {
+        if !may_contain_delegation_escape(raw) {
             return;
         }
         let Ok(probe) = serde_json::from_str::<DelegationUpdateProbe<'_>>(raw) else {
@@ -497,7 +299,11 @@ impl NativeSessionRoute {
     }
 }
 
-impl HarnessPort for HostHarnessAdapter {
+impl HarnessDriverBackend for AcpBackend {
+    fn track(&self) -> DriverTrack {
+        DriverTrack::StandardAcp
+    }
+
     fn connection_health(
         &self,
         _connection_id: &str,
@@ -508,8 +314,9 @@ impl HarnessPort for HostHarnessAdapter {
     fn start_session(
         &self,
         spec: HarnessLaunchSpec,
+        runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        let registry = Arc::clone(&self.registry);
+        let registry = Arc::clone(&runtime.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
         Box::pin(async move {
@@ -517,7 +324,7 @@ impl HarnessPort for HostHarnessAdapter {
                 .evict(&spec.workspace_path, &spec.harness_id)
                 .await;
             let cfg = self
-                .build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root))
+                .build_launch_config(&spec, &runtime, events_tx.clone(), Arc::clone(&native_root))
                 .await?;
             let (conn, update_rx) = connect_acp(registry, cfg)
                 .await
@@ -541,9 +348,13 @@ impl HarnessPort for HostHarnessAdapter {
                 update_rx,
                 events_tx,
                 events_rx,
-                self.turn_idle_timeout,
-                self.suspend_timeout_during_approval,
-                self.blobs_dir.clone(),
+                spec.root_session_id,
+                runtime.turn_idle_timeout,
+                runtime.approval_timeout,
+                runtime.soft_cancel_grace_timeout,
+                runtime.blobs_dir,
+                runtime.attachment_guard,
+                runtime.attachment_budget,
                 InitialActivity::default(),
             ))
         })
@@ -553,8 +364,9 @@ impl HarnessPort for HostHarnessAdapter {
         &self,
         spec: HarnessLaunchSpec,
         native_session_id: String,
+        runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
-        let registry = Arc::clone(&self.registry);
+        let registry = Arc::clone(&runtime.registry);
         let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
         let native_root = Arc::new(OnceLock::new());
         Box::pin(async move {
@@ -562,7 +374,7 @@ impl HarnessPort for HostHarnessAdapter {
                 .evict(&spec.workspace_path, &spec.harness_id)
                 .await;
             let cfg = self
-                .build_launch_config(&spec, events_tx.clone(), Arc::clone(&native_root))
+                .build_launch_config(&spec, &runtime, events_tx.clone(), Arc::clone(&native_root))
                 .await?;
             let (conn, mut update_rx) = connect_acp(registry, cfg)
                 .await
@@ -605,9 +417,13 @@ impl HarnessPort for HostHarnessAdapter {
                 update_rx,
                 events_tx,
                 events_rx,
-                self.turn_idle_timeout,
-                self.suspend_timeout_during_approval,
-                self.blobs_dir.clone(),
+                spec.root_session_id,
+                runtime.turn_idle_timeout,
+                runtime.approval_timeout,
+                runtime.soft_cancel_grace_timeout,
+                runtime.blobs_dir,
+                runtime.attachment_guard,
+                runtime.attachment_budget,
                 activity,
             ))
         })
@@ -617,12 +433,14 @@ impl HarnessPort for HostHarnessAdapter {
         &self,
         spec: HarnessLaunchSpec,
         cursor: Option<String>,
+        runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<ExternalSessionPage, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             let mut borrowed = self
                 .read_warmer
-                .acquire(&spec, &self.registry, || {
-                    self.build_short_lived_launch_config(&spec)
+                .acquire(&spec, &registry, || {
+                    self.build_short_lived_launch_config(&spec, &runtime)
                 })
                 .await?;
             let (conn, update_rx) = borrowed.conn_and_rx_mut();
@@ -657,12 +475,14 @@ impl HarnessPort for HostHarnessAdapter {
         &self,
         spec: HarnessLaunchSpec,
         native_session_id: String,
+        runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<Vec<ExternalPreviewEntry>, ContractErrorCategory>> {
+        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             let mut borrowed = self
                 .read_warmer
-                .acquire(&spec, &self.registry, || {
-                    self.build_short_lived_launch_config(&spec)
+                .acquire(&spec, &registry, || {
+                    self.build_short_lived_launch_config(&spec, &runtime)
                 })
                 .await?;
             let mut tracker = PreviewScopeTracker::new(native_session_id.clone());
@@ -713,13 +533,16 @@ impl HarnessPort for HostHarnessAdapter {
         &self,
         spec: HarnessLaunchSpec,
         native_session_id: String,
+        runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
-        let registry = Arc::clone(&self.registry);
+        let registry = Arc::clone(&runtime.registry);
         Box::pin(async move {
             self.read_warmer
                 .evict(&spec.workspace_path, &spec.harness_id)
                 .await;
-            let cfg = self.build_short_lived_launch_config(&spec).await?;
+            let cfg = self
+                .build_short_lived_launch_config(&spec, &runtime)
+                .await?;
             let (conn, _update_rx) = connect_acp(registry, cfg)
                 .await
                 .map_err(|err| map_driver_error(&err))?;
@@ -732,6 +555,20 @@ impl HarnessPort for HostHarnessAdapter {
             close_connection(&conn).await;
             let deleted = rpc_res.map_err(|err| map_driver_error(&err))?;
             Ok(deleted.deleted.unwrap_or(true))
+        })
+    }
+
+    fn evict_read_cache(&self, harness_id: &str, workspace_path: &str) -> BoxFuture<'_, ()> {
+        let harness_id = harness_id.to_owned();
+        let workspace = workspace_path.to_owned();
+        Box::pin(async move {
+            self.read_warmer.evict(&workspace, &harness_id).await;
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.read_warmer.shutdown().await;
         })
     }
 }
@@ -1171,9 +1008,13 @@ fn wrap_opened_session(
     update_rx: mpsc::Receiver<AcpUpdateEvent>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
+    root_session_id: Option<String>,
     turn_idle_timeout: Duration,
-    suspend_timeout_during_approval: bool,
+    approval_timeout: Option<Duration>,
+    soft_cancel_grace_timeout: Duration,
     blobs_dir: Option<PathBuf>,
+    attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
+    attachment_budget: BlobPromptBudget,
     activity: InitialActivity,
 ) -> OpenedHarnessSession {
     let requested_version = AcpProtocolGeneration::preferred_highest().as_u32();
@@ -1184,13 +1025,17 @@ fn wrap_opened_session(
     let native_session_id = route.id.clone();
     let pending_permissions_rx = conn.subscribe_pending_permissions();
     let prompt_capabilities = conn.prompt_capabilities();
+    let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
     let pump = AcpSessionPump {
         conn: Arc::clone(&conn),
         route,
         update_rx,
         events_tx: events_tx.clone(),
         turn_idle_timeout,
-        suspend_timeout_during_approval,
+        approval_timeout,
+        soft_cancel_grace_timeout,
+        soft_cancel_rx,
+        soft_cancel_baseline: 0,
         pending_permissions_rx,
         submission: Arc::clone(&submission),
         seq_counter: 0,
@@ -1221,11 +1066,15 @@ fn wrap_opened_session(
     let handle: Arc<dyn HarnessSessionHandle> = Arc::new(AcpHarnessSessionHandle {
         conn,
         native_session_id: native_session_id.clone(),
+        root_session_id,
         prompt_tx,
         submission,
+        soft_cancel_tx,
         stop,
         pump_task: Mutex::new(Some(pump_task)),
         blobs_dir,
+        attachment_guard,
+        attachment_budget,
         prompt_capabilities,
     });
     OpenedHarnessSession {
@@ -1251,11 +1100,15 @@ enum PromptSubmission {
 struct AcpHarnessSessionHandle {
     conn: Arc<AcpConnection>,
     native_session_id: String,
+    root_session_id: Option<String>,
     prompt_tx: mpsc::Sender<PromptRequest>,
     submission: Arc<Mutex<PromptSubmission>>,
+    soft_cancel_tx: watch::Sender<u64>,
     stop: CancellationToken,
     pump_task: Mutex<Option<JoinHandle<bool>>>,
     blobs_dir: Option<PathBuf>,
+    attachment_guard: Option<Arc<dyn AttachmentAccessGuard>>,
+    attachment_budget: BlobPromptBudget,
     prompt_capabilities: AcpPromptCapabilities,
 }
 
@@ -1274,25 +1127,32 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
         let text = text.to_owned();
         let attachment_blob_ids = attachment_blob_ids.to_vec();
         let native_session_id = self.native_session_id.clone();
+        let root_session_id = self.root_session_id.clone();
         let blobs_dir = self.blobs_dir.clone();
+        let attachment_guard = self.attachment_guard.clone();
+        let attachment_budget = self.attachment_budget;
         let prompt_capabilities = self.prompt_capabilities;
         Box::pin(async move {
             let blocks = if attachment_blob_ids.is_empty() {
                 let block = build_text_prompt_block(&text)?;
                 let blocks = vec![block];
-                validate_outgoing_prompt_frame_len(&native_session_id, &blocks)?;
+                validate_outgoing_prompt_frame_len(
+                    &native_session_id,
+                    &blocks,
+                    attachment_budget.max_outgoing_frame_bytes,
+                )?;
                 blocks
             } else {
-                let Some(blobs_dir) = blobs_dir else {
-                    return Err(ContractErrorCategory::InternalUnavailable);
-                };
                 tokio::task::spawn_blocking(move || {
                     build_prompt_blocks_with_attachments(
                         &native_session_id,
+                        root_session_id.as_deref(),
                         &text,
                         &attachment_blob_ids,
-                        &blobs_dir,
+                        blobs_dir.as_deref(),
+                        attachment_guard.as_deref(),
                         prompt_capabilities,
+                        attachment_budget,
                     )
                 })
                 .await
@@ -1324,6 +1184,9 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
             if *submission == PromptSubmission::Deferred {
                 *submission = PromptSubmission::Cancelled;
             }
+            self.soft_cancel_tx.send_modify(|seq| {
+                *seq = seq.wrapping_add(1);
+            });
             Ok(())
         })
     }
@@ -1352,7 +1215,10 @@ struct AcpSessionPump {
     update_rx: mpsc::Receiver<AcpUpdateEvent>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     turn_idle_timeout: Duration,
-    suspend_timeout_during_approval: bool,
+    approval_timeout: Option<Duration>,
+    soft_cancel_grace_timeout: Duration,
+    soft_cancel_rx: watch::Receiver<u64>,
+    soft_cancel_baseline: u64,
     pending_permissions_rx: watch::Receiver<usize>,
     submission: Arc<Mutex<PromptSubmission>>,
     seq_counter: u64,
@@ -1481,6 +1347,7 @@ impl AcpSessionPump {
         queued: oneshot::Sender<Result<(), ContractErrorCategory>>,
         pending: MappedEvents,
     ) -> Result<(), PumpFailure> {
+        self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
         let preceding = self.take_preceding_updates(pending)?;
         let params = SessionPromptParams {
             session_id: self.route.id.clone(),
@@ -1600,10 +1467,6 @@ impl AcpSessionPump {
         }
     }
 
-    fn is_approval_suspended(&self) -> bool {
-        self.suspend_timeout_during_approval && *self.pending_permissions_rx.borrow() > 0
-    }
-
     async fn drain_foreground(
         &mut self,
         preceding: Vec<HarnessStreamEvent>,
@@ -1611,11 +1474,21 @@ impl AcpSessionPump {
         if !self.forward_preceding(preceding).await {
             return Ok(false);
         }
-        let _ = self.pending_permissions_rx.borrow_and_update();
-        let idle_sleep = tokio::time::sleep(self.turn_idle_timeout);
+        let initial_pending = *self.pending_permissions_rx.borrow_and_update();
+        let mut watchdog = TurnIdleWatchdog::new(
+            self.turn_idle_timeout,
+            self.approval_timeout,
+            initial_pending,
+        );
+        let idle_sleep = tokio::time::sleep_until(watchdog.sleep_deadline());
         tokio::pin!(idle_sleep);
         let mut watch_open = true;
-        // 即使被本地取消，延迟中的新提示词也需等待旧前台活动回到 idle；期间受有效更新与审批挂起控制。
+        let mut grace_deadline = (*self.soft_cancel_rx.borrow_and_update()
+            != self.soft_cancel_baseline)
+            .then(|| tokio::time::Instant::now() + self.soft_cancel_grace_timeout);
+        let mut soft_cancel_open = true;
+
+        // 即使被本地取消，延迟中的新提示词也需等待旧前台活动回到 idle；期间受看门狗与软取消宽限期控制。
         while self.foreground_active {
             tokio::select! {
                 biased;
@@ -1623,9 +1496,8 @@ impl AcpSessionPump {
                     let update = update.ok_or_else(|| self.conn.transport_error())?;
                     let mapped = self.map_update_with_ownership(&update, None)?;
                     if mapped.owned {
-                        idle_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + self.turn_idle_timeout);
+                        watchdog.reset_on_activity();
+                        idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                     }
                     for event in mapped.events.into_iter().flatten() {
                         if !self.send_event(event).await {
@@ -1633,28 +1505,49 @@ impl AcpSessionPump {
                         }
                     }
                 }
-                changed = self.pending_permissions_rx.changed(), if self.suspend_timeout_during_approval && watch_open => {
+                changed = self.pending_permissions_rx.changed(), if watch_open => {
                     match changed {
                         Ok(()) => {
-                            if !self.is_approval_suspended() {
-                                idle_sleep
-                                    .as_mut()
-                                    .reset(tokio::time::Instant::now() + self.turn_idle_timeout);
-                            }
+                            let count = *self.pending_permissions_rx.borrow_and_update();
+                            watchdog.sync_pending_approvals(count);
+                            idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                         }
                         Err(_) => watch_open = false,
                     }
                 }
-                () = &mut idle_sleep, if !self.is_approval_suspended() => {
-                    if self.is_approval_suspended() {
+                changed = self.soft_cancel_rx.changed(), if grace_deadline.is_none() && soft_cancel_open => {
+                    match changed {
+                        Ok(()) => {
+                            if *self.soft_cancel_rx.borrow_and_update() != self.soft_cancel_baseline {
+                                grace_deadline = Some(
+                                    tokio::time::Instant::now() + self.soft_cancel_grace_timeout,
+                                );
+                            }
+                        }
+                        Err(_) => soft_cancel_open = false,
+                    }
+                }
+                () = async {
+                    if let Some(deadline) = grace_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                }, if grace_deadline.is_some() => {
+                    tracing::warn!("acp_soft_cancel_grace_expired_in_drain");
+                    return Err(AcpDriverError::Timeout {
+                        operation: "ACP 软取消宽限期超时，已强杀受管进程组",
+                    });
+                }
+                () = &mut idle_sleep, if !watchdog.is_suspended() => {
+                    if watchdog.is_suspended() {
                         continue;
                     }
-                    return Err(AcpDriverError::Timeout {
-                        operation: "ACP 上一轮前台空闲超时",
-                    });
+                    return Err(watchdog.timeout_error(true));
                 }
             }
         }
+        self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
         Ok(true)
     }
 
@@ -1666,80 +1559,79 @@ impl AcpSessionPump {
         let mut v2 =
             (self.conn.protocol_generation() == AcpProtocolGeneration::V2).then(V2Turn::default);
         let mut waiting_response = true;
-        let _ = self.pending_permissions_rx.borrow_and_update();
-        let idle_sleep = tokio::time::sleep(self.turn_idle_timeout);
+        let initial_pending = *self.pending_permissions_rx.borrow_and_update();
+        let mut watchdog = TurnIdleWatchdog::new(
+            self.turn_idle_timeout,
+            self.approval_timeout,
+            initial_pending,
+        );
+        let idle_sleep = tokio::time::sleep_until(watchdog.sleep_deadline());
         tokio::pin!(idle_sleep);
         let mut watch_open = true;
+        let mut grace_deadline = (*self.soft_cancel_rx.borrow_and_update()
+            != self.soft_cancel_baseline)
+            .then(|| tokio::time::Instant::now() + self.soft_cancel_grace_timeout);
+        let mut soft_cancel_open = true;
+
         loop {
             tokio::select! {
                 biased;
                 update = self.update_rx.recv() => {
                     let update = update.ok_or_else(|| self.conn.transport_error())?;
                     if self.observe_with_ownership(&update, v2.as_mut()).await? {
-                        idle_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + self.turn_idle_timeout);
+                        watchdog.reset_on_activity();
+                        idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                     }
                 }
-                changed = self.pending_permissions_rx.changed(), if self.suspend_timeout_during_approval && watch_open => {
+                changed = self.pending_permissions_rx.changed(), if watch_open => {
                     match changed {
                         Ok(()) => {
-                            if !self.is_approval_suspended() {
-                                idle_sleep
-                                    .as_mut()
-                                    .reset(tokio::time::Instant::now() + self.turn_idle_timeout);
-                            }
+                            let count = *self.pending_permissions_rx.borrow_and_update();
+                            watchdog.sync_pending_approvals(count);
+                            idle_sleep.as_mut().reset(watchdog.sleep_deadline());
                         }
                         Err(_) => watch_open = false,
                     }
                 }
-                result = &mut response, if waiting_response => {
-                    waiting_response = false;
-                    let mut saw_owned = false;
-                    for _ in 0..self.update_rx.len() {
-                        if let Ok(update) = self.update_rx.try_recv()
-                            && self.observe_with_ownership(&update, v2.as_mut()).await?
-                        {
-                            saw_owned = true;
-                        }
-                    }
-                    match result {
-                        Ok(AcpPromptResponse::Finished(finished)) => return Ok(finished.stop_reason),
-                        Ok(AcpPromptResponse::Inserted(inserted)) => {
-                            let turn = v2.as_mut().ok_or(AcpDriverError::InvalidPayload {
-                                context: "ACP v1 收到 v2 提示词确认",
-                            })?;
-                            tracing::debug!("acp_prompt_inserted");
-                            turn.message_stops.retain(|id, _| id == &inserted.message_id);
-                            turn.unconfirmed_message_bytes = turn.message_stops.keys().map(String::len).sum();
-                            turn.inserted_id = Some(inserted.message_id);
-                            idle_sleep
-                                .as_mut()
-                                .reset(tokio::time::Instant::now() + self.turn_idle_timeout);
-                        }
-                        Err(AcpDriverError::JsonRpcError { code: -32800, .. }) if v2.is_some() => {
-                            if let Some(turn) = &mut v2 {
-                                turn.cancelled_before_insertion = true;
+                changed = self.soft_cancel_rx.changed(), if grace_deadline.is_none() && soft_cancel_open => {
+                    match changed {
+                        Ok(()) => {
+                            if *self.soft_cancel_rx.borrow_and_update() != self.soft_cancel_baseline {
+                                grace_deadline = Some(
+                                    tokio::time::Instant::now() + self.soft_cancel_grace_timeout,
+                                );
                             }
-                            idle_sleep
-                                .as_mut()
-                                .reset(tokio::time::Instant::now() + self.turn_idle_timeout);
                         }
-                        Err(err) => return Err(err),
-                    }
-                    if saw_owned {
-                        idle_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + self.turn_idle_timeout);
+                        Err(_) => soft_cancel_open = false,
                     }
                 }
-                () = &mut idle_sleep, if !self.is_approval_suspended() => {
-                    if self.is_approval_suspended() {
+                () = async {
+                    if let Some(deadline) = grace_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                }, if grace_deadline.is_some() => {
+                    tracing::warn!("acp_soft_cancel_grace_expired_in_turn");
+                    return Err(AcpDriverError::Timeout {
+                        operation: "ACP 软取消宽限期超时，已强杀受管进程组",
+                    });
+                }
+                result = &mut response, if waiting_response => {
+                    waiting_response = false;
+                    if let Some(stop_reason) = self
+                        .handle_prompt_response(result, v2.as_mut(), &mut watchdog)
+                        .await?
+                    {
+                        return Ok(stop_reason);
+                    }
+                    idle_sleep.as_mut().reset(watchdog.sleep_deadline());
+                }
+                () = &mut idle_sleep, if !watchdog.is_suspended() => {
+                    if watchdog.is_suspended() {
                         continue;
                     }
-                    return Err(AcpDriverError::Timeout {
-                        operation: "ACP 回合空闲超时",
-                    });
+                    return Err(watchdog.timeout_error(false));
                 }
             }
             if let Some(stop_reason) = v2
@@ -1747,9 +1639,57 @@ impl AcpSessionPump {
                 .and_then(|turn| turn.terminal(self.foreground_active))
             {
                 tracing::debug!(stop_reason, "acp_turn_finished");
+                self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
                 return Ok(stop_reason.to_owned());
             }
         }
+    }
+
+    /// 排空伴随 `session/prompt` 响应同时到达的更新，并推进 ACP v1/v2 回合状态机。
+    async fn handle_prompt_response(
+        &mut self,
+        result: Result<AcpPromptResponse, AcpDriverError>,
+        mut v2: Option<&mut V2Turn>,
+        watchdog: &mut TurnIdleWatchdog,
+    ) -> Result<Option<String>, AcpDriverError> {
+        let mut saw_owned = false;
+        for _ in 0..self.update_rx.len() {
+            if let Ok(update) = self.update_rx.try_recv()
+                && self
+                    .observe_with_ownership(&update, v2.as_deref_mut())
+                    .await?
+            {
+                saw_owned = true;
+            }
+        }
+        match result {
+            Ok(AcpPromptResponse::Finished(finished)) => {
+                self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
+                return Ok(Some(finished.stop_reason));
+            }
+            Ok(AcpPromptResponse::Inserted(inserted)) => {
+                let turn = v2.ok_or(AcpDriverError::InvalidPayload {
+                    context: "ACP v1 收到 v2 提示词确认",
+                })?;
+                tracing::debug!("acp_prompt_inserted");
+                turn.message_stops
+                    .retain(|id, _| id == &inserted.message_id);
+                turn.unconfirmed_message_bytes = turn.message_stops.keys().map(String::len).sum();
+                turn.inserted_id = Some(inserted.message_id);
+                watchdog.reset_on_activity();
+            }
+            Err(AcpDriverError::JsonRpcError { code: -32800, .. }) if v2.is_some() => {
+                if let Some(turn) = v2 {
+                    turn.cancelled_before_insertion = true;
+                }
+                watchdog.reset_on_activity();
+            }
+            Err(err) => return Err(err),
+        }
+        if saw_owned {
+            watchdog.reset_on_activity();
+        }
+        Ok(None)
     }
 
     async fn observe_with_ownership(
@@ -2393,308 +2333,74 @@ const fn map_driver_error(err: &AcpDriverError) -> ContractErrorCategory {
     }
 }
 
-fn to_raw_value_block(value: &serde_json::Value) -> Result<Box<RawValue>, ContractErrorCategory> {
-    RawValue::from_string(value.to_string()).map_err(|_| ContractErrorCategory::InvalidRequest)
-}
-
-fn build_text_prompt_block(text: &str) -> Result<Box<RawValue>, ContractErrorCategory> {
-    to_raw_value_block(&serde_json::json!({ "type": "text", "text": text }))
-}
-
-fn validate_outgoing_prompt_frame_len(
-    native_session_id: &str,
-    blocks: &[Box<RawValue>],
-) -> Result<usize, ContractErrorCategory> {
-    #[derive(serde::Serialize)]
-    struct FrameEnvelope<'a> {
-        jsonrpc: &'static str,
-        id: u64,
-        method: &'static str,
-        params: SessionPromptParamsRef<'a>,
+/// 数学完备的零分配字节预筛：
+/// 仅当存在 `"subagent_"` 或存在除 ANSI ESC (`\u001b` / `\u001B`) 之外的 `\u00` 转义时返回 `true`。
+#[must_use]
+fn may_contain_delegation_escape(raw: &str) -> bool {
+    if raw.contains("subagent_") {
+        return true;
     }
-
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct SessionPromptParamsRef<'a> {
-        session_id: &'a str,
-        prompt: &'a [Box<RawValue>],
-    }
-
-    let envelope = FrameEnvelope {
-        jsonrpc: "2.0",
-        id: u64::MAX,
-        method: "session/prompt",
-        params: SessionPromptParamsRef {
-            session_id: native_session_id,
-            prompt: blocks,
-        },
-    };
-    let bytes = serde_json::to_vec(&envelope).map_err(|_| ContractErrorCategory::InvalidRequest)?;
-    if bytes.len() > MAX_OUTGOING_PROMPT_FRAME_BYTES {
-        return Err(ContractErrorCategory::InvalidRequest);
-    }
-    Ok(bytes.len())
-}
-
-fn build_prompt_blocks_with_attachments(
-    native_session_id: &str,
-    text: &str,
-    attachment_blob_ids: &[String],
-    blobs_dir: &Path,
-    caps: AcpPromptCapabilities,
-) -> Result<Vec<Box<RawValue>>, ContractErrorCategory> {
-    let text_block = build_text_prompt_block(text)?;
-    let mut blocks = Vec::with_capacity(1 + attachment_blob_ids.len());
-    blocks.push(text_block);
-    let base_len = validate_outgoing_prompt_frame_len(native_session_id, &blocks)?;
-    let mut remaining_budget = MAX_OUTGOING_PROMPT_FRAME_BYTES - base_len;
-
-    for blob_id in attachment_blob_ids {
-        // 严禁把内部 Zstd 压缩外置帧（tz-*）当作外部附件透传；非法或路径穿越 ID 一律拒绝。
-        if blob_id.starts_with("tz-") || validate_blob_id(blob_id).is_err() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        let path = blob_file_path(blobs_dir, blob_id)
-            .map_err(|_| ContractErrorCategory::InvalidRequest)?;
-        let mut file = open_readonly_share_delete(&path).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                ContractErrorCategory::InvalidRequest
-            } else {
-                ContractErrorCategory::InternalUnavailable
-            }
-        })?;
-        let len = file
-            .metadata()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .len();
-        let mut mime = if len == 0 {
-            "application/octet-stream"
-        } else {
-            crate::blob_read::sniff_safe_content_type(&mut file)
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-        };
-
-        let block = match mime {
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
-                build_image_or_fallback_block(
-                    &mut file,
-                    &path,
-                    blob_id,
-                    mime,
-                    len,
-                    caps,
-                    remaining_budget,
-                )?
-            }
-            "text/plain; charset=utf-8" => build_text_or_fallback_block(
-                &mut file,
-                &path,
-                blob_id,
-                &mut mime,
-                len,
-                caps,
-                remaining_budget,
-            )?,
-            _ => build_resource_link_if_supported(&path, blob_id, mime, len, caps)?,
-        };
-
-        let needed = 1 + block.get().len();
-        if needed > remaining_budget {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        remaining_budget -= needed;
-        blocks.push(block);
-    }
-
-    let _ = validate_outgoing_prompt_frame_len(native_session_id, &blocks)?;
-    Ok(blocks)
-}
-
-fn read_bounded_inline_bytes(
-    file: &mut std::fs::File,
-) -> Result<Option<Vec<u8>>, ContractErrorCategory> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-    let mut buf = Vec::new();
-    file.by_ref()
-        .take(MAX_INLINE_ATTACHMENT_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-    if buf.len() as u64 > MAX_INLINE_ATTACHMENT_BYTES {
-        return Ok(None);
-    }
-    Ok(Some(buf))
-}
-
-fn build_image_or_fallback_block(
-    file: &mut std::fs::File,
-    path: &Path,
-    blob_id: &str,
-    mime: &str,
-    len: u64,
-    caps: AcpPromptCapabilities,
-    remaining_budget: usize,
-) -> Result<Box<RawValue>, ContractErrorCategory> {
-    if caps.image && len <= MAX_INLINE_ATTACHMENT_BYTES {
-        let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
-        let est_b64 = len_usize.div_ceil(3).saturating_mul(4);
-        if est_b64.saturating_add(64) <= remaining_budget
-            && let Some(bytes) = read_bounded_inline_bytes(file)?
+    let bytes = raw.as_bytes();
+    let mut i = 0_usize;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'\\' && bytes[i + 1] == b'u' && bytes[i + 2] == b'0' && bytes[i + 3] == b'0'
         {
-            let encoded = BASE64_STANDARD.encode(&bytes);
-            let block = to_raw_value_block(&serde_json::json!({
-                "type": "image",
-                "data": encoded,
-                "mimeType": mime,
-            }))?;
-            if block.get().len() < remaining_budget {
-                return Ok(block);
+            if i + 5 < bytes.len() && bytes[i + 4] == b'1' && matches!(bytes[i + 5], b'b' | b'B') {
+                i += 6;
+                continue;
             }
+            return true;
         }
+        i += 1;
     }
-    build_resource_link_if_supported(path, blob_id, mime, len, caps)
+    false
 }
 
-fn build_text_or_fallback_block(
-    file: &mut std::fs::File,
-    path: &Path,
-    blob_id: &str,
-    mime: &mut &'static str,
-    len: u64,
-    caps: AcpPromptCapabilities,
-    remaining_budget: usize,
-) -> Result<Box<RawValue>, ContractErrorCategory> {
-    if caps.embedded_context && len <= MAX_INLINE_ATTACHMENT_BYTES {
-        let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
-        if len_usize.saturating_add(128) <= remaining_budget
-            && let Some(bytes) = read_bounded_inline_bytes(file)?
-        {
-            match std::str::from_utf8(&bytes) {
-                Ok(utf8_text) => {
-                    let uri = path_to_file_uri(path)?;
-                    let block = to_raw_value_block(&serde_json::json!({
-                        "type": "resource",
-                        "resource": {
-                            "uri": uri,
-                            "mimeType": *mime,
-                            "text": utf8_text,
+/// 手动实现 JSON last-wins 语义与未知字段零分配跳过的委托探针。
+struct DelegationUpdateProbe<'a> {
+    session_update: Option<&'a RawValue>,
+    session_id: Option<&'a RawValue>,
+    subagent_session_id: Option<&'a RawValue>,
+    child_session_id: Option<&'a RawValue>,
+    parent_session_id: Option<&'a RawValue>,
+}
+
+impl<'de> Deserialize<'de> for DelegationUpdateProbe<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ProbeVisitor;
+
+        impl<'de> Visitor<'de> for ProbeVisitor {
+            type Value = DelegationUpdateProbe<'de>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("JSON object for delegation update probe")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut probe = DelegationUpdateProbe {
+                    session_update: None,
+                    session_id: None,
+                    subagent_session_id: None,
+                    child_session_id: None,
+                    parent_session_id: None,
+                };
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "sessionUpdate" => probe.session_update = Some(map.next_value()?),
+                        "sessionId" => probe.session_id = Some(map.next_value()?),
+                        "subagentSessionId" => probe.subagent_session_id = Some(map.next_value()?),
+                        "childSessionId" => probe.child_session_id = Some(map.next_value()?),
+                        "parentSessionId" => probe.parent_session_id = Some(map.next_value()?),
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
                         }
-                    }))?;
-                    if block.get().len() < remaining_budget {
-                        return Ok(block);
                     }
                 }
-                Err(_) => {
-                    // 前 4 KiB 看似合法 UTF-8 但后续存在非 UTF-8 字节：按二进制降级，避免伪造文本 MIME。
-                    *mime = "application/octet-stream";
-                }
+                Ok(probe)
             }
         }
-    }
-    build_resource_link_if_supported(path, blob_id, mime, len, caps)
-}
 
-fn build_resource_link_if_supported(
-    path: &Path,
-    blob_id: &str,
-    mime: &str,
-    len: u64,
-    caps: AcpPromptCapabilities,
-) -> Result<Box<RawValue>, ContractErrorCategory> {
-    if !caps.resource_link {
-        return Err(ContractErrorCategory::CapabilityUnsupported);
-    }
-    let uri = path_to_file_uri(path)?;
-    to_raw_value_block(&serde_json::json!({
-        "type": "resource_link",
-        "uri": uri,
-        "name": blob_id,
-        "mimeType": mime,
-        "size": len,
-    }))
-}
-
-fn path_to_file_uri(path: &Path) -> Result<String, ContractErrorCategory> {
-    let resolved = match std::fs::canonicalize(path) {
-        Ok(canon) => canon,
-        Err(_) if path.is_relative() => std::env::current_dir()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .join(path),
-        Err(_) => path.to_path_buf(),
-    };
-    components_to_file_uri(resolved.components())
-}
-
-fn components_to_file_uri<'a>(
-    components: impl Iterator<Item = Component<'a>>,
-) -> Result<String, ContractErrorCategory> {
-    let mut uri = String::from("file://");
-    let mut has_root_or_drive = false;
-    let mut has_segments = false;
-
-    for comp in components {
-        match comp {
-            Component::Prefix(prefix) => match prefix.kind() {
-                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
-                    let letter = (drive as char).to_ascii_uppercase();
-                    uri.push('/');
-                    uri.push(letter);
-                    uri.push(':');
-                    has_root_or_drive = true;
-                }
-                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
-                    let server_str = server
-                        .to_str()
-                        .ok_or(ContractErrorCategory::InvalidRequest)?;
-                    let share_str = share
-                        .to_str()
-                        .ok_or(ContractErrorCategory::InvalidRequest)?;
-                    pct_encode_segment_into(&mut uri, server_str);
-                    uri.push('/');
-                    pct_encode_segment_into(&mut uri, share_str);
-                    has_root_or_drive = true;
-                }
-                _ => return Err(ContractErrorCategory::InvalidRequest),
-            },
-            Component::RootDir => {
-                if uri == "file://" || !uri.ends_with('/') {
-                    uri.push('/');
-                }
-                has_root_or_drive = true;
-            }
-            Component::CurDir => {}
-            Component::ParentDir => return Err(ContractErrorCategory::InvalidRequest),
-            Component::Normal(seg) => {
-                let seg_str = seg.to_str().ok_or(ContractErrorCategory::InvalidRequest)?;
-                if !uri.ends_with('/') {
-                    uri.push('/');
-                }
-                pct_encode_segment_into(&mut uri, seg_str);
-                has_segments = true;
-            }
-        }
-    }
-
-    if !has_root_or_drive {
-        return Err(ContractErrorCategory::InvalidRequest);
-    }
-    if !has_segments && !uri.ends_with('/') {
-        uri.push('/');
-    }
-    Ok(uri)
-}
-
-fn pct_encode_segment_into(out: &mut String, segment: &str) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for &b in segment.as_bytes() {
-        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
-        if unreserved {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
-        }
+        deserializer.deserialize_map(ProbeVisitor)
     }
 }
 
@@ -2713,16 +2419,18 @@ mod tests {
 
     #[test]
     fn adapter_turn_idle_timeout_clamps_zero_and_sets_defaults() {
+        use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
+        use auriga_platform::process::ManagedProcessRegistry;
         let reg = ManagedProcessRegistry::new();
         let adapter = HostHarnessAdapter::new(Arc::clone(&reg), HarnessRegistryConfig::new());
-        assert_eq!(adapter.turn_idle_timeout, Duration::from_secs(300));
-        assert!(adapter.suspend_timeout_during_approval);
+        assert_eq!(adapter.turn_idle_timeout(), Duration::from_secs(300));
+        assert!(adapter.approval_timeout().is_none());
 
         let clamped = adapter
             .with_turn_idle_timeout(Duration::ZERO)
             .with_suspend_timeout_during_approval(false);
-        assert_eq!(clamped.turn_idle_timeout, Duration::from_millis(1));
-        assert!(!clamped.suspend_timeout_during_approval);
+        assert_eq!(clamped.turn_idle_timeout(), Duration::from_millis(1));
+        assert_eq!(clamped.approval_timeout(), Some(Duration::from_millis(1)));
     }
 
     #[test]
@@ -2730,13 +2438,19 @@ mod tests {
         let route_v2 =
             NativeSessionRoute::new("root-1".to_owned(), AcpProtocolGeneration::V2, true);
 
-        // 1) 普通流式更新短路放行且不误注册。
+        // 1) 普通流式更新（含大体积 ANSI \u001b 与非 ASCII \u4e2d 转义）短路放行且不误注册。
+        let big_ansi = format!(
+            r#"{{"sessionUpdate":"tool_call_update","content":{{"text":"\u001b[38;5;196m{}\u4e2d\u001B[0m"}}}}"#,
+            "X".repeat(128 * 1024)
+        );
+        assert!(!may_contain_delegation_escape(&big_ansi));
         for normal in [
             r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}"#,
             r#"{"sessionUpdate":"agent_thought_chunk","text":"thinking"}"#,
             r#"{"sessionUpdate":"tool_call","toolCallId":"tc-1"}"#,
             r#"{"sessionUpdate":"state_update","state":"running"}"#,
             r#"{"sessionUpdate":"user_message_chunk","messageId":"u1"}"#,
+            big_ansi.as_str(),
         ] {
             route_v2.observe_delegation(&update_event("root-1", normal));
         }
@@ -2756,14 +2470,23 @@ mod tests {
         assert!(route_v2.owns_subagent("child\"std\\1"));
         assert!(route_v2.owns_standard_child("child\"std\\1", "root-1"));
 
-        // 3) 同帧混杂非字符串/null/对象干扰字段时依然不丢失有效委派。
+        // 3) 大体积 ANSI \u001b + 尾部重复键（含 Unicode 转义覆写键名与值）按 JSON last-wins 无损识别。
+        let dup_overwrite = format!(
+            r#"{{"sessionUpdate":"agent_message_chunk","meta":{{"sessionUpdate":"tool_call"}},"content":{{"text":"\u001b[32m{}\u001b[0m"}},"\u0073essionUpdate":"\u0073ubagent_update","sessionId":"child-dup-uni"}}"#,
+            "Y".repeat(64 * 1024)
+        );
+        assert!(may_contain_delegation_escape(&dup_overwrite));
+        route_v2.observe_delegation(&update_event("root-1", &dup_overwrite));
+        assert!(route_v2.owns_standard_child("child-dup-uni", "root-1"));
+
+        // 4) 同帧混杂非字符串/null/对象干扰字段时依然不丢失有效委派。
         route_v2.observe_delegation(&update_event(
             "root-1",
             r#"{"sessionUpdate":"subagent_delegated","sessionId":123,"parentSessionId":null,"meta":{"arr":[1,true]},"subagentSessionId":" child-mixed "}"#,
         ));
         assert!(route_v2.owns_subagent("child-mixed"));
 
-        // 4) 畸形边界：缺失/空串/纯空白/数字子ID/同名根/未知父会话均不得注册。
+        // 5) 畸形边界：缺失/空串/纯空白/数字子ID/同名根/未知父会话均不得注册。
         let before = route_v2.subagents.read().expect("read").len();
         for malformed in [
             r#"{"sessionUpdate":"subagent_delegated","title":"missing"}"#,
@@ -2779,134 +2502,6 @@ mod tests {
         }
         assert_eq!(route_v2.subagents.read().expect("read").len(), before);
     }
-
-    #[test]
-    fn acp_025_cross_platform_file_uri_encoding_and_relative_fallback() {
-        // 含空格与 Unicode 真实临时文件 canonicalize 验证。
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("auriga uri 中文-{nanos}"));
-        std::fs::create_dir_all(&dir).expect("create temp uri dir");
-        let file = dir.join("sample file.png");
-        std::fs::write(&file, b"png").expect("write temp file");
-        let uri = path_to_file_uri(&file).expect("canonical file uri");
-        assert!(uri.starts_with("file:///"), "{uri}");
-        assert!(uri.contains("auriga%20uri%20%E4%B8%AD%E6%96%87-"), "{uri}");
-        assert!(uri.ends_with("/sample%20file.png"), "{uri}");
-        let _ = std::fs::remove_dir_all(&dir);
-
-        // canonicalize 失败时的相对路径补全验证。
-        let rel_uri = path_to_file_uri(Path::new("nonexistent dir/中文:name.bin"))
-            .expect("relative fallback uri");
-        assert!(rel_uri.starts_with("file:///"), "{rel_uri}");
-        assert!(rel_uri.ends_with("/nonexistent%20dir/%E4%B8%AD%E6%96%87%3Aname.bin"));
-
-        // Unix 风格绝对路径含普通冒号与空格（所有平台均可验证 Normal 段中的 ':' 编码）。
-        let unix_uri =
-            components_to_file_uri(Path::new("/tmp/my:dir/hello world/测试.txt").components())
-                .expect("unix uri");
-        assert_eq!(
-            unix_uri,
-            "file:///tmp/my%3Adir/hello%20world/%E6%B5%8B%E8%AF%95.txt"
-        );
-
-        #[cfg(windows)]
-        {
-            let disk_uri =
-                components_to_file_uri(Path::new(r"\\?\c:\dir name\中文\blob:1.dat").components())
-                    .expect("windows verbatim disk uri");
-            assert_eq!(
-                disk_uri,
-                "file:///C:/dir%20name/%E4%B8%AD%E6%96%87/blob%3A1.dat"
-            );
-
-            let unc_uri = components_to_file_uri(
-                Path::new(r"\\?\UNC\file server\shared folder\中文.txt").components(),
-            )
-            .expect("windows unc uri");
-            assert_eq!(
-                unc_uri,
-                "file://file%20server/shared%20folder/%E4%B8%AD%E6%96%87.txt"
-            );
-        }
-    }
-
-    #[test]
-    fn acp_025_attachment_builder_enforces_tz_prefix_traversal_missing_and_bounds() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let blobs_dir = std::env::temp_dir().join(format!("auriga-att-unit-{nanos}"));
-        std::fs::create_dir_all(&blobs_dir).expect("create blobs dir");
-
-        let caps = AcpPromptCapabilities {
-            image: true,
-            embedded_context: true,
-            resource_link: true,
-        };
-
-        // 1) tz-* 保留前缀、路径穿越、不存在的 blob_id 均返回 InvalidRequest。
-        for bad_id in [
-            "tz-1234567890abcdef",
-            "../etc/passwd",
-            "ab1234567890missing",
-        ] {
-            assert_eq!(
-                build_prompt_blocks_with_attachments(
-                    "nat-1",
-                    "hi",
-                    &[bad_id.to_owned()],
-                    &blobs_dir,
-                    caps,
-                )
-                .err(),
-                Some(ContractErrorCategory::InvalidRequest),
-                "bad_id={bad_id}"
-            );
-        }
-
-        // 2) 零字节文件、超 2 MiB、前 4 KiB 合法 UTF-8 后段含非法字节、以及 2 MiB 内联边界验证。
-        let write_blob = |id: &str, bytes: &[u8]| {
-            let p = blob_file_path(&blobs_dir, id).expect("valid test blob id");
-            std::fs::create_dir_all(p.parent().expect("shard dir")).expect("mkdir");
-            std::fs::write(&p, bytes).expect("write blob");
-        };
-
-        write_blob("00zero0000000001", &[]);
-        write_blob("00over0000000002", &vec![b'A'; 2 * 1024 * 1024 + 1]);
-        let mut mixed_bin = vec![b'a'; 5000];
-        mixed_bin[4500] = 0xFF;
-        mixed_bin[4501] = 0xFE;
-        write_blob("00mixb0000000003", &mixed_bin);
-
-        let blocks = build_prompt_blocks_with_attachments(
-            "nat-1",
-            "check",
-            &[
-                "00zero0000000001".to_owned(),
-                "00over0000000002".to_owned(),
-                "00mixb0000000003".to_owned(),
-            ],
-            &blobs_dir,
-            caps,
-        )
-        .expect("mixed degradation succeeds");
-        assert_eq!(blocks.len(), 4);
-        let parsed: Vec<Value> = blocks
-            .iter()
-            .map(|b| serde_json::from_str(b.get()).expect("json"))
-            .collect();
-        assert_eq!(parsed[1]["type"], "resource_link");
-        assert_eq!(parsed[1]["mimeType"], "application/octet-stream");
-        assert_eq!(parsed[2]["type"], "resource_link");
-        assert_eq!(parsed[2]["mimeType"], "text/plain; charset=utf-8");
-        assert_eq!(parsed[3]["type"], "resource_link");
-        assert_eq!(parsed[3]["mimeType"], "application/octet-stream");
-
-        let _ = std::fs::remove_dir_all(&blobs_dir);
-    }
-
     #[test]
     fn sess_016_preview_scope_tracker_isolates_cross_session_and_rejects_self_loops() {
         let mut tracker = PreviewScopeTracker::new("ext-b".to_owned());

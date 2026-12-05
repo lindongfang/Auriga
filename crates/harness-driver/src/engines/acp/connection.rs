@@ -1,12 +1,11 @@
 //! ACP 受管进程异步连接引擎、三线程同步管道桥接与防 OOM 换行读取。
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -19,8 +18,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::AcpDriverError;
-use crate::protocol::{
+use crate::engines::acp::protocol::{
     AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
     AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, ClientInfo,
     IncomingRpcMessage, InitializeParams, InitializeResult, JSONRPC_METHOD_NOT_FOUND, JsonRpcId,
@@ -28,14 +26,18 @@ use crate::protocol::{
     OutgoingRpcResponse, PermissionDecisionOutcome, RpcErrorObject, SessionCancelParams,
     SessionCreated, SessionDeleteParams, SessionDeleteResult, SessionListParams, SessionListResult,
     SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
-    parse_incoming_rpc_line,
+    StandardAcpCodec,
 };
-use crate::spawner::spawn_managed_process_async;
+use crate::error::DriverError;
+use crate::transport::framing::read_jsonl_stream;
+use crate::transport::router::{
+    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, ReaderSyncState,
+    RpcCorrelationId, RpcRouter, RpcTimeout, StdinWriterQueue, WireEnvelopeCodec,
+};
+use crate::transport::spawner::spawn_managed_process_async;
 
 /// 有界输入写队列最大帧数。
 const STDIN_QUEUE_CAPACITY: usize = 256;
-/// `stdout` 每次系统读调用块大小（`16 KiB`）。
-const STDOUT_READ_CHUNK_BYTES: usize = 16 * 1024;
 
 /// 异步反向权限审批回调签名。
 pub type PermissionCallback = Arc<
@@ -99,312 +101,10 @@ impl AcpLaunchConfig {
     }
 }
 
-/// 带显式关闭标志的有界同步写队列（避免阻塞 Tokio worker 及 `shutdown()` `join()` 死锁）。
-struct StdinQueueState {
-    queue: VecDeque<Vec<u8>>,
-    closed: bool,
-    max_capacity: usize,
-}
-
-#[derive(Clone)]
-struct StdinWriterQueue {
-    inner: Arc<(Mutex<StdinQueueState>, Condvar)>,
-}
-
-impl StdinWriterQueue {
-    fn new(max_capacity: usize) -> Self {
-        Self {
-            inner: Arc::new((
-                Mutex::new(StdinQueueState {
-                    queue: VecDeque::new(),
-                    closed: false,
-                    max_capacity,
-                }),
-                Condvar::new(),
-            )),
-        }
-    }
-
-    fn push_line(&self, mut line: Vec<u8>) -> Result<(), AcpDriverError> {
-        line.push(b'\n');
-        let (lock, cv) = &*self.inner;
-        let Ok(mut state) = lock.lock() else {
-            return Err(AcpDriverError::TransportClosed {
-                stderr_summary: None,
-            });
-        };
-        if state.closed || state.queue.len() >= state.max_capacity {
-            return Err(AcpDriverError::TransportClosed {
-                stderr_summary: None,
-            });
-        }
-        state.queue.push_back(line);
-        cv.notify_one();
-        Ok(())
-    }
-
-    fn close(&self) {
-        let (lock, cv) = &*self.inner;
-        if let Ok(mut state) = lock.lock() {
-            state.closed = true;
-            state.queue.clear();
-            cv.notify_all();
-        }
-    }
-
-    fn pop_blocking(&self) -> Option<Vec<u8>> {
-        let (lock, cv) = &*self.inner;
-        let mut state = lock.lock().ok()?;
-        loop {
-            if state.closed {
-                return None;
-            }
-            if let Some(msg) = state.queue.pop_front() {
-                return Some(msg);
-            }
-            state = cv.wait(state).ok()?;
-        }
-    }
-}
-
-type RpcResult<T> = Result<T, AcpDriverError>;
-type PendingRpcMap = Mutex<HashMap<u64, PendingRpcSender>>;
-
-/// 在途待决反向权限审批注册表。
-///
-/// 所有对内部映射表的插入、移除与清空操作，均在同一把 `Mutex` 锁作用域内计算最新
-/// `entries.len()` 并调用 `count_tx.send_replace(count)`，保证多线程下的计数一致性。
-struct PendingPermissionRegistry {
-    next_seq: AtomicU64,
-    entries: Mutex<HashMap<JsonRpcId, (u64, CancellationToken)>>,
-    count_tx: watch::Sender<usize>,
-}
-
-impl Default for PendingPermissionRegistry {
-    fn default() -> Self {
-        Self {
-            next_seq: AtomicU64::new(1),
-            entries: Mutex::new(HashMap::new()),
-            count_tx: watch::Sender::new(0),
-        }
-    }
-}
-
-impl PendingPermissionRegistry {
-    fn subscribe(&self) -> watch::Receiver<usize> {
-        self.count_tx.subscribe()
-    }
-
-    fn contains(&self, id: &JsonRpcId) -> bool {
-        self.entries
-            .lock()
-            .is_ok_and(|entries| entries.contains_key(id))
-    }
-
-    /// 尝试登记一条新的在途权限请求；若同名 `id` 已存在则返回 `None`。
-    fn try_insert(&self, id: &JsonRpcId, cancellation: &CancellationToken) -> Option<u64> {
-        let mut entries = self.entries.lock().ok()?;
-        if entries.contains_key(id) {
-            return None;
-        }
-        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        entries.insert(id.clone(), (seq, cancellation.clone()));
-        self.count_tx.send_replace(entries.len());
-        Some(seq)
-    }
-
-    /// 对端发来 `$/cancel_request` 时按 `id` 移除并同步刷新计数。
-    fn remove_by_peer_cancel(&self, id: &JsonRpcId) -> Option<CancellationToken> {
-        let mut entries = self.entries.lock().ok()?;
-        let (_, token) = entries.remove(id)?;
-        self.count_tx.send_replace(entries.len());
-        Some(token)
-    }
-
-    /// 在同一把锁内校验令牌并完成回调提交；一旦成功提交或发现已被取消即同步移除并刷新计数。
-    fn complete_if_active(
-        &self,
-        id: &JsonRpcId,
-        seq: u64,
-        cancellation: &CancellationToken,
-        try_send: impl FnOnce() -> bool,
-    ) -> bool {
-        let Ok(mut entries) = self.entries.lock() else {
-            return false;
-        };
-        if cancellation.is_cancelled() {
-            if entries.get(id).is_some_and(|(s, _)| *s == seq) {
-                entries.remove(id);
-                self.count_tx.send_replace(entries.len());
-            }
-            return false;
-        }
-        let Some((current_seq, _)) = entries.get(id) else {
-            return false;
-        };
-        if *current_seq != seq {
-            return false;
-        }
-        entries.remove(id);
-        self.count_tx.send_replace(entries.len());
-        try_send()
-    }
-
-    /// 供异步任务 `Drop` 守卫使用：仅当仍持有同 `seq` 槽位时移除并归还计数（防 ID 重用误删）。
-    fn remove_if_seq(&self, id: &JsonRpcId, seq: u64) {
-        if let Ok(mut entries) = self.entries.lock()
-            && entries.get(id).is_some_and(|(s, _)| *s == seq)
-        {
-            entries.remove(id);
-            self.count_tx.send_replace(entries.len());
-        }
-    }
-
-    /// 传输关闭或连接停机时清空全部待决权限并通知计数归零。
-    fn clear_all(&self) {
-        if let Ok(mut entries) = self.entries.lock()
-            && !entries.is_empty()
-        {
-            for (_, (_, token)) in entries.drain() {
-                token.cancel();
-            }
-            self.count_tx.send_replace(0);
-        }
-    }
-}
-
-struct PendingPermissionGuard {
-    registry: Arc<PendingPermissionRegistry>,
-    id: JsonRpcId,
-    seq: u64,
-    cancellation: CancellationToken,
-    armed: bool,
-}
-
-impl PendingPermissionGuard {
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PendingPermissionGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cancellation.cancel();
-            self.registry.remove_if_seq(&self.id, self.seq);
-        }
-    }
-}
-
-struct PendingRpcSender {
-    method: &'static str,
-    response: PendingRpcResponse,
-}
-
-enum PendingRpcResponse {
-    Raw(oneshot::Sender<RpcResult<Box<RawValue>>>),
-    SessionCreated(oneshot::Sender<RpcResult<SessionCreated>>),
-    SessionRestored(oneshot::Sender<RpcResult<SessionResumed>>, String),
-}
-
-impl PendingRpcResponse {
-    fn complete(self, outcome: RpcResult<Box<RawValue>>, ctx: Option<&mut StdoutReaderContext>) {
-        match self {
-            Self::Raw(tx) => {
-                let _ = tx.send(outcome);
-            }
-            Self::SessionCreated(tx) => {
-                let result = outcome.and_then(|raw| decode_rpc_result::<SessionCreated>(&raw));
-                if let (Some(ctx), Ok(created)) = (ctx, &result) {
-                    ctx.observe_session(&created.session_id);
-                }
-                let _ = tx.send(result);
-            }
-            Self::SessionRestored(tx, requested_id) => {
-                let result = outcome.and_then(|raw| decode_rpc_result::<SessionResumed>(&raw));
-                if let (Some(ctx), Ok(restored)) = (ctx, &result) {
-                    ctx.observe_session(restored.session_id.as_deref().unwrap_or(&requested_id));
-                }
-                let _ = tx.send(result);
-            }
-        }
-    }
-}
-
-fn decode_rpc_result<R: serde::de::DeserializeOwned>(raw: &RawValue) -> RpcResult<R> {
-    serde_json::from_str(raw.get()).map_err(|_| AcpDriverError::InvalidPayload {
+fn decode_rpc_result<R: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<R, DriverError> {
+    serde_json::from_str(raw.get()).map_err(|_| DriverError::InvalidPayload {
         context: "反序列化 ACP 响应结果失败",
     })
-}
-
-struct PendingRpc<'a, R> {
-    id: u64,
-    connection: &'a ConnectionIo,
-    rx: oneshot::Receiver<RpcResult<R>>,
-    deadline: Option<tokio::time::Instant>,
-    method: &'static str,
-}
-
-impl<R> PendingRpc<'_, R> {
-    async fn wait(mut self) -> RpcResult<R> {
-        match self.deadline {
-            Some(deadline) => match tokio::time::timeout_at(deadline, &mut self.rx).await {
-                Ok(Ok(outcome)) => outcome,
-                Ok(Err(_)) => Err(self.connection.transport.error()),
-                Err(_) => Err(AcpDriverError::Timeout {
-                    operation: self.method,
-                }),
-            },
-            None => match (&mut self.rx).await {
-                Ok(outcome) => outcome,
-                Err(_) => Err(self.connection.transport.error()),
-            },
-        }
-    }
-}
-
-impl<R> Drop for PendingRpc<'_, R> {
-    fn drop(&mut self) {
-        if let Ok(mut map) = self.connection.transport.pending.lock() {
-            map.remove(&self.id);
-        }
-    }
-}
-
-#[derive(Default)]
-struct Transport {
-    pending: PendingRpcMap,
-    pending_permissions: Arc<PendingPermissionRegistry>,
-    session_established_observer: Option<SessionEstablishedObserver>,
-    fatal_error: OnceLock<AcpDriverError>,
-    stderr_seen: AtomicBool,
-}
-
-impl Transport {
-    fn error(&self) -> AcpDriverError {
-        self.fatal_error
-            .get()
-            .cloned()
-            .unwrap_or_else(|| AcpDriverError::TransportClosed {
-                stderr_summary: self
-                    .stderr_seen
-                    .load(Ordering::Relaxed)
-                    .then(|| "Harness 在 stderr 上输出了诊断".to_owned()),
-            })
-    }
-
-    fn fail_pending(&self) {
-        self.pending_permissions.clear_all();
-        let Ok(mut pending) = self.pending.lock() else {
-            return;
-        };
-        if !pending.is_empty() {
-            let error = self.error();
-            for (_, sender) in pending.drain() {
-                sender.response.complete(Err(error.clone()), None);
-            }
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -428,10 +128,9 @@ struct ConnectionIo {
     request_timeout: Duration,
     shutdown_grace_timeout: Duration,
     shutdown_force_timeout: Duration,
-    next_id: AtomicU64,
-    cancel: CancellationToken,
-    stdin_queue: StdinWriterQueue,
-    transport: Arc<Transport>,
+    router: Arc<RpcRouter>,
+    session_established_observer: Option<SessionEstablishedObserver>,
+    negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
     state: Mutex<Option<LiveResources>>,
 }
 
@@ -443,11 +142,11 @@ struct LiveResources {
 }
 
 impl LiveResources {
-    fn terminate_and_join(mut self, force: Duration) -> Result<(), AcpDriverError> {
+    fn terminate_and_join(mut self, force: Duration) -> Result<(), DriverError> {
         // If the process tree did not exit, its pipes may still hold the I/O threads open.
         self.group
             .terminate_and_wait(force)
-            .map_err(|err| AcpDriverError::ShutdownFailed {
+            .map_err(|err| DriverError::ShutdownFailed {
                 reason: err.to_string(),
             })?;
         let _ = self.writer_thread.join();
@@ -463,11 +162,11 @@ impl LiveResources {
 ///
 /// # Errors
 ///
-/// 进程拉起失败、协议握手不兼容或超时时返回 [`AcpDriverError`]（失败时自动回收受管进程树）。
+/// 进程拉起失败、协议握手不兼容或超时时返回 [`DriverError`]（失败时自动回收受管进程树）。
 pub async fn connect_acp(
     registry: Arc<ManagedProcessRegistry>,
     mut config: AcpLaunchConfig,
-) -> Result<(AcpConnection, mpsc::Receiver<AcpUpdateEvent>), AcpDriverError> {
+) -> Result<(AcpConnection, mpsc::Receiver<AcpUpdateEvent>), DriverError> {
     config.spec.stdin = ProcessStdio::Piped;
     config.spec.stdout = ProcessStdio::Piped;
     config.spec.stderr = ProcessStdio::Piped;
@@ -476,7 +175,7 @@ pub async fn connect_acp(
     let Some(stdin_file) = spawned.stdin.take() else {
         let mut group = spawned.group;
         let _ = group.terminate_and_wait(config.shutdown_force_timeout);
-        return Err(AcpDriverError::ProcessSpawnFailed {
+        return Err(DriverError::ProcessSpawnFailed {
             reason: "未返回受管进程 stdin 管道写端".to_owned(),
         });
     };
@@ -484,7 +183,7 @@ pub async fn connect_acp(
         drop(stdin_file);
         let mut group = spawned.group;
         let _ = group.terminate_and_wait(config.shutdown_force_timeout);
-        return Err(AcpDriverError::ProcessSpawnFailed {
+        return Err(DriverError::ProcessSpawnFailed {
             reason: "未返回受管进程 stdout 管道读端".to_owned(),
         });
     };
@@ -492,41 +191,40 @@ pub async fn connect_acp(
 
     let runtime_handle = Handle::current();
     let cancel = CancellationToken::new();
-    let stdin_queue = StdinWriterQueue::new(STDIN_QUEUE_CAPACITY);
-    let transport = Arc::new(Transport {
-        session_established_observer: config.session_established_observer,
-        ..Transport::default()
-    });
+    let router = Arc::new(RpcRouter::new(STDIN_QUEUE_CAPACITY, cancel));
     let negotiated_generation = Arc::new(OnceLock::new());
     let (update_tx, update_rx) = mpsc::channel(config.event_channel_capacity.max(16));
 
     let stderr_thread = stderr_file
-        .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&transport)))
+        .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&router)))
         .transpose()?;
-    let stdout_thread = spawn_stdout_reader_thread(StdoutReaderContext {
+    let stdout_thread = spawn_stdout_reader_thread(
         stdout_file,
-        runtime_handle,
-        cancel: cancel.clone(),
-        stdin_queue: stdin_queue.clone(),
-        transport: Arc::clone(&transport),
-        negotiated_generation: Arc::clone(&negotiated_generation),
-        after_session_established: false,
-        pending_permissions: Arc::clone(&transport.pending_permissions),
-        update_tx,
-        permission_handler: config.permission_handler,
-        update_observer: config.update_observer,
-        permission_router: config.permission_router,
-    })?;
+        StdoutDispatchContext {
+            runtime_handle,
+            router: Arc::clone(&router),
+            negotiated_generation: Arc::clone(&negotiated_generation),
+            sync_state: ReaderSyncState::default(),
+            pending_permissions: Arc::clone(router.pending_permissions()),
+            update_tx,
+            permission_handler: config.permission_handler,
+            update_observer: config.update_observer,
+            permission_router: config.permission_router,
+        },
+    )?;
 
-    let writer_thread = spawn_stdin_writer_thread(stdin_file, stdin_queue.clone(), cancel.clone())?;
+    let writer_thread = spawn_stdin_writer_thread(
+        stdin_file,
+        router.stdin_queue().clone(),
+        router.cancel_token().clone(),
+    )?;
     let io = ConnectionIo {
         request_timeout: config.request_timeout,
         shutdown_grace_timeout: config.shutdown_grace_timeout,
         shutdown_force_timeout: config.shutdown_force_timeout,
-        next_id: AtomicU64::new(1),
-        cancel,
-        stdin_queue,
-        transport,
+        router,
+        session_established_observer: config.session_established_observer,
+        negotiated_generation: Arc::clone(&negotiated_generation),
         state: Mutex::new(Some(LiveResources {
             group: spawned.group,
             writer_thread,
@@ -581,7 +279,7 @@ impl AcpConnection {
     /// 订阅当前在途待决反向权限审批数量（与待决映射表同锁同步更新）。
     #[must_use]
     pub fn subscribe_pending_permissions(&self) -> watch::Receiver<usize> {
-        self.io.transport.pending_permissions.subscribe()
+        self.io.router.subscribe_pending_permissions()
     }
 
     /// 返回对端实现信息及实际协商的会话能力。
@@ -603,8 +301,8 @@ impl AcpConnection {
 
     /// 返回导致更新流关闭的传输错误。
     #[must_use]
-    pub fn transport_error(&self) -> AcpDriverError {
-        self.io.transport.error()
+    pub fn transport_error(&self) -> DriverError {
+        self.io.router.transport_error()
     }
 
     /// 返回受管主进程的操作系统 PID（若连接尚未关闭）。
@@ -618,77 +316,95 @@ impl AcpConnection {
     ///
     /// # Errors
     ///
-    /// 超时、对端拒绝或通道关闭时返回 [`AcpDriverError`]。
+    /// 超时、对端拒绝或通道关闭时返回 [`DriverError`]。
     pub async fn session_new(
         &self,
         params: &SessionNewParams,
-    ) -> Result<SessionCreated, AcpDriverError> {
+    ) -> Result<SessionCreated, DriverError> {
         let mcp_servers_missing =
             params.mcp_servers.is_none() && !params.extra.contains_key("mcpServers");
-        self.call_session_rpc(
-            "session/new",
-            params,
-            mcp_servers_missing,
-            PendingRpcResponse::SessionCreated,
-        )
-        .await
+        let hook = self.make_session_sync_hook(|raw| {
+            decode_rpc_result::<SessionCreated>(raw)
+                .ok()
+                .map(|c| c.session_id)
+        });
+        let raw = self
+            .call_session_rpc("session/new", params, mcp_servers_missing, Some(hook))
+            .await?;
+        decode_rpc_result(&raw)
     }
 
     /// 恢复既有原生 ACP 会话（`session/resume`）。
     ///
     /// # Errors
     ///
-    /// 当对端不支持 `session/resume` 时精确返回 [`AcpDriverError::CapabilityUnsupported`]。
+    /// 当对端不支持 `session/resume` 时精确返回 [`DriverError::CapabilityUnsupported`]。
     pub async fn session_resume(
         &self,
         params: &SessionResumeParams,
-    ) -> Result<SessionResumed, AcpDriverError> {
+    ) -> Result<SessionResumed, DriverError> {
         if !self.session_capabilities.resume {
-            return Err(AcpDriverError::CapabilityUnsupported {
+            return Err(DriverError::CapabilityUnsupported {
                 capability: "session/resume".to_owned(),
             });
         }
-        self.call_session_rpc(
-            "session/resume",
-            params,
-            !params.extra.contains_key("mcpServers"),
-            |tx| PendingRpcResponse::SessionRestored(tx, params.session_id.clone()),
-        )
-        .await
+        let requested_id = params.session_id.clone();
+        let hook = self.make_session_sync_hook(move |raw| {
+            decode_rpc_result::<SessionResumed>(raw)
+                .ok()
+                .map(|r| r.session_id.unwrap_or(requested_id))
+        });
+        let raw = self
+            .call_session_rpc(
+                "session/resume",
+                params,
+                !params.extra.contains_key("mcpServers"),
+                Some(hook),
+            )
+            .await?;
+        decode_rpc_result(&raw)
     }
 
     /// 加载并重放既有原生 ACP 会话（`session/load`）。
     ///
     /// # Errors
     ///
-    /// 当对端不支持 `session/load` 时精确返回 [`AcpDriverError::CapabilityUnsupported`]。
+    /// 当对端不支持 `session/load` 时精确返回 [`DriverError::CapabilityUnsupported`]。
     pub async fn session_load(
         &self,
         params: &SessionLoadParams,
-    ) -> Result<SessionResumed, AcpDriverError> {
+    ) -> Result<SessionResumed, DriverError> {
         if !self.session_capabilities.load {
-            return Err(AcpDriverError::CapabilityUnsupported {
+            return Err(DriverError::CapabilityUnsupported {
                 capability: "session/load".to_owned(),
             });
         }
-        self.call_session_rpc(
-            "session/load",
-            params,
-            !params.extra.contains_key("mcpServers"),
-            |tx| PendingRpcResponse::SessionRestored(tx, params.session_id.clone()),
-        )
-        .await
+        let requested_id = params.session_id.clone();
+        let hook = self.make_session_sync_hook(move |raw| {
+            decode_rpc_result::<SessionResumed>(raw)
+                .ok()
+                .map(|r| r.session_id.unwrap_or(requested_id))
+        });
+        let raw = self
+            .call_session_rpc(
+                "session/load",
+                params,
+                !params.extra.contains_key("mcpServers"),
+                Some(hook),
+            )
+            .await?;
+        decode_rpc_result(&raw)
     }
 
     /// 枚举指定工作区下的原生 ACP 会话列表（`session/list`）。
     ///
     /// # Errors
     ///
-    /// 当对端不支持 `session/list`（`-32601`）时精确返回 [`AcpDriverError::CapabilityUnsupported`]。
+    /// 当对端不支持 `session/list`（`-32601`）时精确返回 [`DriverError::CapabilityUnsupported`]。
     pub async fn session_list(
         &self,
         params: &SessionListParams,
-    ) -> Result<SessionListResult, AcpDriverError> {
+    ) -> Result<SessionListResult, DriverError> {
         self.io.call_rpc("session/list", params).await
     }
 
@@ -696,11 +412,11 @@ impl AcpConnection {
     ///
     /// # Errors
     ///
-    /// 当对端不支持 `session/delete`（`-32601`）时精确返回 [`AcpDriverError::CapabilityUnsupported`]。
+    /// 当对端不支持 `session/delete`（`-32601`）时精确返回 [`DriverError::CapabilityUnsupported`]。
     pub async fn session_delete(
         &self,
         params: &SessionDeleteParams,
-    ) -> Result<SessionDeleteResult, AcpDriverError> {
+    ) -> Result<SessionDeleteResult, DriverError> {
         self.io.call_rpc("session/delete", params).await
     }
 
@@ -708,11 +424,11 @@ impl AcpConnection {
     ///
     /// # Errors
     ///
-    /// 超时、对端返回错误或管道意外断开时返回 [`AcpDriverError`]。
+    /// 超时、对端返回错误或管道意外断开时返回 [`DriverError`]。
     pub async fn session_prompt(
         &self,
         params: &SessionPromptParams,
-    ) -> Result<AcpPromptResponse, AcpDriverError> {
+    ) -> Result<AcpPromptResponse, DriverError> {
         self.submit_prompt_with_timeout(params, Some(self.io.request_timeout))?
             .await
     }
@@ -724,13 +440,13 @@ impl AcpConnection {
     ///
     /// # Errors
     ///
-    /// 请求无法加入写队列、超单行上限或序列化失败时返回 [`AcpDriverError`]。
+    /// 请求无法加入写队列、超单行上限或序列化失败时返回 [`DriverError`]。
     pub fn submit_prompt<'a>(
         &'a self,
         params: &SessionPromptParams,
     ) -> Result<
-        impl Future<Output = Result<AcpPromptResponse, AcpDriverError>> + Send + use<'a>,
-        AcpDriverError,
+        impl Future<Output = Result<AcpPromptResponse, DriverError>> + Send + use<'a>,
+        DriverError,
     > {
         let timeout = match self.protocol_generation() {
             AcpProtocolGeneration::V2 => Some(self.io.request_timeout),
@@ -743,20 +459,20 @@ impl AcpConnection {
     ///
     /// # Errors
     ///
-    /// 请求无法加入写队列、单行超过 [`MAX_ACP_LINE_BYTES`] 或序列化失败时返回 [`AcpDriverError`]。
+    /// 请求无法加入写队列、单行超过 [`MAX_ACP_LINE_BYTES`] 或序列化失败时返回 [`DriverError`]。
     pub fn submit_prompt_with_timeout<'a>(
         &'a self,
         params: &SessionPromptParams,
         timeout: Option<Duration>,
     ) -> Result<
-        impl Future<Output = Result<AcpPromptResponse, AcpDriverError>> + Send + use<'a>,
-        AcpDriverError,
+        impl Future<Output = Result<AcpPromptResponse, DriverError>> + Send + use<'a>,
+        DriverError,
     > {
         let pending = self.io.enqueue_rpc_with_timeout(
             "session/prompt",
             params,
-            timeout,
-            PendingRpcResponse::Raw,
+            RpcTimeout::from_opt(timeout),
+            None,
         )?;
         let generation = self.protocol_generation();
         Ok(async move {
@@ -776,29 +492,52 @@ impl AcpConnection {
     ///
     /// # Errors
     ///
-    /// 当输出队列已关闭或序列化失败时返回 [`AcpDriverError`]。
-    pub fn session_cancel(&self, params: &SessionCancelParams) -> Result<(), AcpDriverError> {
+    /// 当输出队列已关闭或序列化失败时返回 [`DriverError`]。
+    pub fn session_cancel(&self, params: &SessionCancelParams) -> Result<(), DriverError> {
         let notif = OutgoingRpcNotification {
             jsonrpc: "2.0",
             method: "session/cancel",
             params,
         };
-        let bytes = serde_json::to_vec(&notif).map_err(|_| AcpDriverError::InvalidPayload {
+        let bytes = serde_json::to_vec(&notif).map_err(|_| DriverError::InvalidPayload {
             context: "序列化 session/cancel 通知失败",
         })?;
         self.io
-            .stdin_queue
+            .router
+            .stdin_queue()
             .push_line(bytes)
             .map_err(|_| self.transport_error())
     }
 
-    async fn call_session_rpc<P: Serialize, R>(
+    fn make_session_sync_hook(
+        &self,
+        extract_id: impl FnOnce(&RawValue) -> Option<String> + Send + 'static,
+    ) -> OnResponseSync {
+        let observer = self.io.session_established_observer.clone();
+        let negotiated = Arc::clone(&self.io.negotiated_generation);
+        Box::new(move |raw, sync_state| {
+            let Some(session_id) = extract_id(raw) else {
+                return;
+            };
+            if session_id.trim().is_empty() {
+                return;
+            }
+            sync_state.after_session_established = true;
+            if let Some(obs) = observer
+                && let Some(&generation) = negotiated.get()
+            {
+                obs(&session_id, generation);
+            }
+        })
+    }
+
+    async fn call_session_rpc<P: Serialize>(
         &self,
         method: &'static str,
         params: &P,
         mcp_servers_missing: bool,
-        response: impl FnOnce(oneshot::Sender<RpcResult<R>>) -> PendingRpcResponse,
-    ) -> Result<R, AcpDriverError> {
+        on_response_sync: Option<OnResponseSync>,
+    ) -> Result<Box<RawValue>, DriverError> {
         if self.protocol_generation() == AcpProtocolGeneration::V1 && mcp_servers_missing {
             self.io
                 .enqueue_rpc(
@@ -807,12 +546,15 @@ impl AcpConnection {
                         params,
                         mcp_servers: [],
                     },
-                    response,
+                    on_response_sync,
                 )?
                 .wait()
                 .await
         } else {
-            self.io.enqueue_rpc(method, params, response)?.wait().await
+            self.io
+                .enqueue_rpc(method, params, on_response_sync)?
+                .wait()
+                .await
         }
     }
 
@@ -820,8 +562,8 @@ impl AcpConnection {
     ///
     /// # Errors
     ///
-    /// 若受管进程树强杀等待超限则返回 [`AcpDriverError::ShutdownFailed`]。
-    pub async fn shutdown(&self) -> Result<(), AcpDriverError> {
+    /// 若受管进程树强杀等待超限则返回 [`DriverError::ShutdownFailed`]。
+    pub async fn shutdown(&self) -> Result<(), DriverError> {
         self.io.shutdown().await
     }
 }
@@ -829,7 +571,7 @@ impl AcpConnection {
 impl ConnectionIo {
     async fn negotiate_initialize(
         &self,
-    ) -> Result<(AcpProtocolGeneration, InitializeResult), AcpDriverError> {
+    ) -> Result<(AcpProtocolGeneration, InitializeResult), DriverError> {
         let params = InitializeParams {
             protocol_version: AcpProtocolGeneration::preferred_highest().as_u32(),
             client_info: Some(ClientInfo {
@@ -841,13 +583,13 @@ impl ConnectionIo {
         };
         let result: InitializeResult = match self.call_rpc("initialize", &params).await {
             Ok(result) => result,
-            Err(AcpDriverError::JsonRpcError { code, .. }) => {
-                return Err(AcpDriverError::ProtocolIncompatible {
+            Err(DriverError::JsonRpcError { code, .. }) => {
+                return Err(DriverError::ProtocolIncompatible {
                     detail: format!("初始化被对端拒绝 (code={code})"),
                 });
             }
-            Err(AcpDriverError::CapabilityUnsupported { .. }) => {
-                return Err(AcpDriverError::ProtocolIncompatible {
+            Err(DriverError::CapabilityUnsupported { .. }) => {
+                return Err(DriverError::ProtocolIncompatible {
                     detail: "对端不支持 initialize".to_owned(),
                 });
             }
@@ -855,7 +597,7 @@ impl ConnectionIo {
         };
         let generation =
             AcpProtocolGeneration::from_u32(result.protocol_version).ok_or_else(|| {
-                AcpDriverError::ProtocolIncompatible {
+                DriverError::ProtocolIncompatible {
                     detail: format!("不支持的 ACP 协议版本 {}", result.protocol_version),
                 }
             })?;
@@ -866,79 +608,60 @@ impl ConnectionIo {
         &self,
         method: &'static str,
         params: &P,
-    ) -> Result<R, AcpDriverError> {
-        let result = self
-            .enqueue_rpc(method, params, PendingRpcResponse::Raw)?
-            .wait()
-            .await?;
+    ) -> Result<R, DriverError> {
+        let result = self.enqueue_rpc(method, params, None)?.wait().await?;
         decode_rpc_result(&result)
     }
 
-    fn enqueue_rpc<P: Serialize, R>(
+    fn enqueue_rpc<P: Serialize>(
         &self,
         method: &'static str,
         params: &P,
-        response: impl FnOnce(oneshot::Sender<RpcResult<R>>) -> PendingRpcResponse,
-    ) -> Result<PendingRpc<'_, R>, AcpDriverError> {
-        self.enqueue_rpc_with_timeout(method, params, Some(self.request_timeout), response)
+        on_response_sync: Option<OnResponseSync>,
+    ) -> Result<crate::transport::router::PendingRpc<'_>, DriverError> {
+        self.enqueue_rpc_with_timeout(
+            method,
+            params,
+            RpcTimeout::Bounded(self.request_timeout),
+            on_response_sync,
+        )
     }
 
-    fn enqueue_rpc_with_timeout<P: Serialize, R>(
+    fn enqueue_rpc_with_timeout<P: Serialize>(
         &self,
         method: &'static str,
         params: &P,
-        timeout: Option<Duration>,
-        response: impl FnOnce(oneshot::Sender<RpcResult<R>>) -> PendingRpcResponse,
-    ) -> Result<PendingRpc<'_, R>, AcpDriverError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        timeout: RpcTimeout,
+        on_response_sync: Option<OnResponseSync>,
+    ) -> Result<crate::transport::router::PendingRpc<'_>, DriverError> {
+        let id = self.router.next_u64_id();
         let req = OutgoingRpcRequest {
             jsonrpc: "2.0",
             id,
             method,
             params,
         };
-        let bytes = serde_json::to_vec(&req).map_err(|_| AcpDriverError::InvalidPayload {
+        let bytes = serde_json::to_vec(&req).map_err(|_| DriverError::InvalidPayload {
             context: "序列化 JSON-RPC 请求失败",
         })?;
-        // 拦截超单行硬上限的出站请求（预留末尾换行符之前检查，避免污染写队列）。
         if bytes.len() > MAX_ACP_LINE_BYTES {
-            return Err(AcpDriverError::LineTooLarge {
+            return Err(DriverError::LineTooLarge {
                 limit: MAX_ACP_LINE_BYTES,
             });
         }
-
-        let (tx, rx) = oneshot::channel();
-        let mut pending = self
-            .transport
-            .pending
-            .lock()
-            .map_err(|_| self.transport.error())?;
-        if self.cancel.is_cancelled() {
-            return Err(self.transport.error());
-        }
-        self.stdin_queue
-            .push_line(bytes)
-            .map_err(|_| self.transport.error())?;
-        pending.insert(
-            id,
-            PendingRpcSender {
-                method,
-                response: response(tx),
-            },
-        );
-        Ok(PendingRpc {
-            id,
-            connection: self,
-            rx,
+        self.router.enqueue_rpc(
+            RpcCorrelationId::U64(id),
             method,
-            deadline: timeout.map(|dur| tokio::time::Instant::now() + dur),
-        })
+            bytes,
+            timeout,
+            on_response_sync,
+        )
     }
 
-    async fn shutdown(&self) -> Result<(), AcpDriverError> {
-        self.cancel.cancel();
-        self.stdin_queue.close();
-        self.transport.fail_pending();
+    async fn shutdown(&self) -> Result<(), DriverError> {
+        self.router.cancel_token().cancel();
+        self.router.stdin_queue().close();
+        self.router.fail_pending();
 
         let taken = {
             let Ok(mut guard) = self.state.lock() else {
@@ -960,7 +683,7 @@ impl ConnectionIo {
 
         match res {
             Ok(inner) => inner,
-            Err(err) => Err(AcpDriverError::ShutdownFailed {
+            Err(err) => Err(DriverError::ShutdownFailed {
                 reason: format!("回收任务异常退出：{err}"),
             }),
         }
@@ -969,9 +692,9 @@ impl ConnectionIo {
 
 impl Drop for ConnectionIo {
     fn drop(&mut self) {
-        self.cancel.cancel();
-        self.stdin_queue.close();
-        self.transport.fail_pending();
+        self.router.cancel_token().cancel();
+        self.router.stdin_queue().close();
+        self.router.fail_pending();
         if let Ok(mut guard) = self.state.lock()
             && let Some(live) = guard.take()
         {
@@ -1047,7 +770,7 @@ fn spawn_stdin_writer_thread(
     mut stdin_file: File,
     stdin_queue: StdinWriterQueue,
     cancel: CancellationToken,
-) -> Result<JoinHandle<()>, AcpDriverError> {
+) -> Result<JoinHandle<()>, DriverError> {
     std::thread::Builder::new()
         .name("acp-stdin-writer".to_owned())
         .spawn(move || {
@@ -1059,15 +782,15 @@ fn spawn_stdin_writer_thread(
             }
             drop(stdin_file);
         })
-        .map_err(|err| AcpDriverError::ProcessSpawnFailed {
+        .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("无法创建 stdin 写线程：{err}"),
         })
 }
 
 fn spawn_stderr_reader_thread(
     mut stderr_file: File,
-    transport: Arc<Transport>,
-) -> Result<JoinHandle<()>, AcpDriverError> {
+    router: Arc<RpcRouter>,
+) -> Result<JoinHandle<()>, DriverError> {
     std::thread::Builder::new()
         .name("acp-stderr-reader".to_owned())
         .spawn(move || {
@@ -1075,155 +798,82 @@ fn spawn_stderr_reader_thread(
             loop {
                 match stderr_file.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(_) => transport.stderr_seen.store(true, Ordering::Relaxed),
+                    Ok(_) => router.mark_stderr_seen(),
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
         })
-        .map_err(|err| AcpDriverError::ProcessSpawnFailed {
+        .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("无法创建 stderr 读线程：{err}"),
         })
 }
 
-struct StdoutReaderContext {
-    stdout_file: File,
+struct StdoutDispatchContext {
     runtime_handle: Handle,
-    cancel: CancellationToken,
-    stdin_queue: StdinWriterQueue,
-    transport: Arc<Transport>,
+    router: Arc<RpcRouter>,
     negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
-    after_session_established: bool,
-    pending_permissions: Arc<PendingPermissionRegistry>,
+    sync_state: ReaderSyncState,
+    pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
     update_tx: mpsc::Sender<AcpUpdateEvent>,
     permission_handler: Option<PermissionCallback>,
     update_observer: Option<UpdateObserver>,
     permission_router: Option<PermissionRouter>,
 }
 
-impl StdoutReaderContext {
-    fn observe_session(&mut self, session_id: &str) {
-        if session_id.trim().is_empty() {
-            return;
-        }
-        self.after_session_established = true;
-        if let Some(observer) = &self.transport.session_established_observer
-            && let Some(&generation) = self.negotiated_generation.get()
-        {
-            observer(session_id, generation);
-        }
-    }
-}
-
 fn spawn_stdout_reader_thread(
-    mut ctx: StdoutReaderContext,
-) -> Result<JoinHandle<()>, AcpDriverError> {
+    mut stdout_file: File,
+    mut ctx: StdoutDispatchContext,
+) -> Result<JoinHandle<()>, DriverError> {
     std::thread::Builder::new()
         .name("acp-stdout-reader".to_owned())
         .spawn(move || {
-            let mut chunk = [0_u8; STDOUT_READ_CHUNK_BYTES];
-            let mut line_buf: Vec<u8> = Vec::new();
-            let mut fatal_err: Option<AcpDriverError> = None;
-
-            'read_loop: loop {
-                if ctx.cancel.is_cancelled() {
-                    break;
-                }
-                let n = match ctx.stdout_file.read(&mut chunk) {
-                    Ok(0) => {
-                        if !line_buf.is_empty() && !ctx.cancel.is_cancelled() {
-                            fatal_err = Some(AcpDriverError::InvalidPayload {
-                                context: "标准输出在 JSON-RPC 行报文中途关闭",
-                            });
-                        }
-                        break;
-                    }
-                    Ok(n) => n,
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                };
-
-                let mut start = 0_usize;
-                for idx in 0..n {
-                    if chunk[idx] == b'\n' {
-                        let seg = &chunk[start..idx];
-                        if line_buf.len() + seg.len() > MAX_ACP_LINE_BYTES {
-                            fatal_err = Some(AcpDriverError::LineTooLarge {
-                                limit: MAX_ACP_LINE_BYTES,
-                            });
-                            line_buf.clear();
-                            break 'read_loop;
-                        }
-                        line_buf.extend_from_slice(seg);
-                        if line_buf.last() == Some(&b'\r') {
-                            line_buf.pop();
-                        }
-                        if let Err(err) = handle_incoming_line(&mut ctx, &line_buf) {
-                            fatal_err = Some(err);
-                            break 'read_loop;
-                        }
-                        line_buf.clear();
-                        start = idx + 1;
-                    }
-                }
-
-                if start < n {
-                    let tail = &chunk[start..n];
-                    if line_buf.len() + tail.len() > MAX_ACP_LINE_BYTES {
-                        fatal_err = Some(AcpDriverError::LineTooLarge {
-                            limit: MAX_ACP_LINE_BYTES,
-                        });
-                        line_buf.clear();
-                        break 'read_loop;
-                    }
-                    line_buf.extend_from_slice(tail);
-                }
+            let cancel = ctx.router.cancel_token().clone();
+            let stream_res = read_jsonl_stream(
+                &mut stdout_file,
+                &cancel,
+                StandardAcpCodec::ALLOW_BLANK_LINES,
+                |line| handle_incoming_line(&mut ctx, line),
+            );
+            if let Err(err) = stream_res {
+                ctx.router.set_fatal_error(err);
             }
-
-            if let Some(err) = fatal_err {
-                let _ = ctx.transport.fatal_error.set(err);
-            }
-            ctx.cancel.cancel();
-            ctx.stdin_queue.close();
-            ctx.transport.fail_pending();
+            ctx.router.cancel_token().cancel();
+            ctx.router.stdin_queue().close();
+            ctx.router.fail_pending();
         })
-        .map_err(|err| AcpDriverError::ProcessSpawnFailed {
+        .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("无法创建 stdout 读线程：{err}"),
         })
 }
 
-fn handle_incoming_line(ctx: &mut StdoutReaderContext, line: &[u8]) -> Result<(), AcpDriverError> {
-    let msg = parse_incoming_rpc_line(line)?;
+fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<(), DriverError> {
+    let msg = StandardAcpCodec::parse_line(line)?;
     match msg {
         IncomingRpcMessage::Response { id, outcome } => {
-            let JsonRpcId::Number(num_id) = id else {
-                return Ok(());
-            };
-            let sender = {
-                let Ok(mut map) = ctx.transport.pending.lock() else {
-                    return Ok(());
-                };
-                map.remove(&num_id)
-            };
-            if let Some(sender) = sender {
-                let mapped = outcome.map_err(|error| map_rpc_error(error.code, sender.method));
-                sender.response.complete(mapped, Some(ctx));
-            }
+            let corr_id = RpcCorrelationId::from(&id);
+            let mapped_outcome = outcome.map_err(|err| (err.code, err.message, "rpc"));
+            ctx.router.complete_response(
+                &corr_id,
+                mapped_outcome,
+                Some(&mut ctx.sync_state),
+                |code, _msg, method| map_rpc_error(code, method),
+            );
         }
         IncomingRpcMessage::Notification { method, params } => {
             if method == "session/update" {
                 let mut event: AcpUpdateEvent = params
                     .as_deref()
                     .and_then(|raw| serde_json::from_str(raw.get()).ok())
-                    .ok_or(AcpDriverError::InvalidPayload {
+                    .ok_or(DriverError::InvalidPayload {
                         context: "无效的 session/update 载荷",
                     })?;
-                event.after_session_established = ctx.after_session_established;
+                event.after_session_established = ctx.sync_state.after_session_established;
                 if let Some(observer) = &ctx.update_observer {
                     observer(&event);
                 }
                 let tx = &ctx.update_tx;
-                let cancel = &ctx.cancel;
+                let cancel = ctx.router.cancel_token();
                 let _ = ctx.runtime_handle.block_on(async {
                     tokio::select! {
                         biased;
@@ -1234,18 +884,18 @@ fn handle_incoming_line(ctx: &mut StdoutReaderContext, line: &[u8]) -> Result<()
             } else if method == "$/cancel_request"
                 && let Some(params) = params
                 && is_raw_object(&params)
-                && let Ok(cancel) = serde_json::from_str::<CancelRequest>(params.get())
-                && let Some(token) = ctx
-                    .pending_permissions
-                    .remove_by_peer_cancel(&cancel.request_id)
+                && let Ok(cancel_req) = serde_json::from_str::<CancelRequest>(params.get())
             {
-                token.cancel();
-                if !ctx.cancel.is_cancelled() {
-                    send_permission_decision(
-                        &ctx.stdin_queue,
-                        &cancel.request_id,
-                        &cancelled_permission(),
-                    )?;
+                let corr_id = RpcCorrelationId::from(&cancel_req.request_id);
+                if let Some(token) = ctx.pending_permissions.remove_by_peer_cancel(&corr_id) {
+                    token.cancel();
+                    if !ctx.router.cancel_token().is_cancelled() {
+                        send_permission_decision(
+                            ctx.router.stdin_queue(),
+                            &cancel_req.request_id,
+                            &cancelled_permission(),
+                        )?;
+                    }
                 }
             }
         }
@@ -1253,7 +903,7 @@ fn handle_incoming_line(ctx: &mut StdoutReaderContext, line: &[u8]) -> Result<()
             if method == "session/request_permission" {
                 handle_permission_request(ctx, id, params);
             } else {
-                send_method_not_found(&ctx.stdin_queue, &id);
+                send_method_not_found(ctx.router.stdin_queue(), &id);
             }
         }
         IncomingRpcMessage::UncorrelatedError => {}
@@ -1268,15 +918,16 @@ struct CancelRequest {
 }
 
 fn handle_permission_request(
-    ctx: &StdoutReaderContext,
+    ctx: &StdoutDispatchContext,
     id: JsonRpcId,
     params: Option<Box<RawValue>>,
 ) {
-    if ctx.cancel.is_cancelled() || ctx.pending_permissions.contains(&id) {
+    let corr_id = RpcCorrelationId::from(&id);
+    if ctx.router.cancel_token().is_cancelled() || ctx.pending_permissions.contains(&corr_id) {
         return;
     }
     let Some(raw) = params else {
-        send_invalid_params(&ctx.stdin_queue, &id);
+        send_invalid_params(ctx.router.stdin_queue(), &id);
         return;
     };
     let generation = ctx
@@ -1285,7 +936,7 @@ fn handle_permission_request(
         .copied()
         .unwrap_or(AcpProtocolGeneration::preferred_highest());
     let Ok(parsed) = AcpPermissionParams::parse(&raw, generation) else {
-        send_invalid_params(&ctx.stdin_queue, &id);
+        send_invalid_params(ctx.router.stdin_queue(), &id);
         return;
     };
 
@@ -1294,11 +945,11 @@ fn handle_permission_request(
         None => ctx.permission_handler.clone(),
     };
     let Some(handler) = handler else {
-        let _ = send_permission_decision(&ctx.stdin_queue, &id, &cancelled_permission());
+        let _ = send_permission_decision(ctx.router.stdin_queue(), &id, &cancelled_permission());
         return;
     };
     let cancellation = CancellationToken::new();
-    let Some(seq) = ctx.pending_permissions.try_insert(&id, &cancellation) else {
+    let Some(seq) = ctx.pending_permissions.try_insert(&corr_id, &cancellation) else {
         return;
     };
     let (committed_tx, response_committed) = oneshot::channel();
@@ -1309,29 +960,29 @@ fn handle_permission_request(
         response_committed,
     };
 
-    let stdin_queue = ctx.stdin_queue.clone();
-    let cancel = ctx.cancel.clone();
+    let stdin_queue = ctx.router.stdin_queue().clone();
+    let cancel = ctx.router.cancel_token().clone();
     let pending_permissions = Arc::clone(&ctx.pending_permissions);
     ctx.runtime_handle.spawn(async move {
-        let mut guard = PendingPermissionGuard {
-            registry: Arc::clone(&pending_permissions),
-            id: id.clone(),
+        let mut guard = PendingPermissionGuard::new(
+            Arc::clone(&pending_permissions),
+            corr_id.clone(),
             seq,
-            cancellation: cancellation.clone(),
-            armed: true,
-        };
+            cancellation.clone(),
+        );
         let decision = tokio::select! {
             biased;
             () = cancellation.cancelled() => None,
             () = cancel.cancelled() => None,
             decision = async { handler(req).await } => Some(decision),
         };
-        let committed = pending_permissions.complete_if_active(&id, seq, &cancellation, || {
-            !cancel.is_cancelled()
-                && decision.is_some_and(|decision| {
-                    send_permission_decision(&stdin_queue, &id, &decision).is_ok()
-                })
-        });
+        let committed =
+            pending_permissions.complete_if_active(&corr_id, seq, &cancellation, || {
+                !cancel.is_cancelled()
+                    && decision.is_some_and(|decision| {
+                        send_permission_decision(&stdin_queue, &id, &decision).is_ok()
+                    })
+            });
         guard.disarm();
         if !committed {
             cancellation.cancel();
@@ -1351,13 +1002,13 @@ fn send_permission_decision(
     stdin_queue: &StdinWriterQueue,
     id: &JsonRpcId,
     decision: &AcpPermissionDecision,
-) -> Result<(), AcpDriverError> {
+) -> Result<(), DriverError> {
     let resp = OutgoingRpcResponse {
         jsonrpc: "2.0",
         id,
         result: decision,
     };
-    let bytes = serde_json::to_vec(&resp).map_err(|_| AcpDriverError::InvalidPayload {
+    let bytes = serde_json::to_vec(&resp).map_err(|_| DriverError::InvalidPayload {
         context: "序列化权限响应失败",
     })?;
     stdin_queue.push_line(bytes)
@@ -1391,13 +1042,13 @@ fn send_invalid_params(stdin_queue: &StdinWriterQueue, id: &JsonRpcId) {
     }
 }
 
-fn map_rpc_error(code: i64, method: &'static str) -> AcpDriverError {
+fn map_rpc_error(code: i64, method: &'static str) -> DriverError {
     if code == JSONRPC_METHOD_NOT_FOUND {
-        return AcpDriverError::CapabilityUnsupported {
+        return DriverError::CapabilityUnsupported {
             capability: method.to_owned(),
         };
     }
-    AcpDriverError::JsonRpcError {
+    DriverError::JsonRpcError {
         code,
         message: "对端拒绝请求".to_owned(),
     }
@@ -1413,41 +1064,30 @@ mod tests {
         let mut rx = registry.subscribe();
         assert_eq!(*rx.borrow_and_update(), 0);
 
+        let k1 = RpcCorrelationId::U64(1);
         let t1 = CancellationToken::new();
-        let seq1 = registry
-            .try_insert(&JsonRpcId::Number(1), &t1)
-            .expect("insert 1");
+        let seq1 = registry.try_insert(&k1, &t1).expect("insert 1");
         assert_eq!(*rx.borrow_and_update(), 1);
 
         // 相同 ID 不得重复插入。
-        assert!(registry.try_insert(&JsonRpcId::Number(1), &t1).is_none());
+        assert!(registry.try_insert(&k1, &t1).is_none());
         assert_eq!(*rx.borrow_and_update(), 1);
 
+        let k2 = RpcCorrelationId::Str(Box::from("two"));
         let t2 = CancellationToken::new();
-        let _seq2 = registry
-            .try_insert(&JsonRpcId::String("two".to_owned()), &t2)
-            .expect("insert 2");
+        let _seq2 = registry.try_insert(&k2, &t2).expect("insert 2");
         assert_eq!(*rx.borrow_and_update(), 2);
 
         // 对端取消与显式完成同步递减。
-        assert!(
-            registry
-                .remove_by_peer_cancel(&JsonRpcId::String("two".to_owned()))
-                .is_some()
-        );
+        assert!(registry.remove_by_peer_cancel(&k2).is_some());
         assert_eq!(*rx.borrow_and_update(), 1);
 
         // 异步回调异常终止（panic）时 Drop 守卫必须回收计数并取消令牌。
         let reg_panic = Arc::clone(&registry);
         let t1_clone = t1.clone();
+        let k1_clone = k1.clone();
         let handle = tokio::spawn(async move {
-            let _guard = PendingPermissionGuard {
-                registry: reg_panic,
-                id: JsonRpcId::Number(1),
-                seq: seq1,
-                cancellation: t1_clone,
-                armed: true,
-            };
+            let _guard = PendingPermissionGuard::new(reg_panic, k1_clone, seq1, t1_clone);
             panic!("模拟回调任务异常退出");
         });
         assert!(handle.await.is_err());
@@ -1456,11 +1096,9 @@ mod tests {
 
         // 验证 seq 隔离：如果 ID 被新请求复用，旧 seq 的 Drop 守卫不得误删新槽位。
         let t_new = CancellationToken::new();
-        let _seq_new = registry
-            .try_insert(&JsonRpcId::Number(1), &t_new)
-            .expect("reuse id 1");
+        let _seq_new = registry.try_insert(&k1, &t_new).expect("reuse id 1");
         assert_eq!(*rx.borrow_and_update(), 1);
-        registry.remove_if_seq(&JsonRpcId::Number(1), seq1);
+        registry.remove_if_seq(&k1, seq1);
         assert_eq!(*rx.borrow_and_update(), 1);
         registry.clear_all();
         assert!(t_new.is_cancelled());

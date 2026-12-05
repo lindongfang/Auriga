@@ -482,6 +482,55 @@ impl TranscriptStore {
         })
     }
 
+    /// 只读核验指定 `blob_id` 是否已归属目标 `root_session_id` 且为未压缩、非临时 `attachment`。
+    ///
+    /// 用于阻断跨会话越权读取、临时未转正 `Blob` 以及内部媒体/压缩外置帧（`cm-*`/`tz-*`）。
+    ///
+    /// # Errors
+    ///
+    /// 若 `transcript.db` 缺失或只读查询失败则返回 [`TranscriptError`]。
+    pub fn is_claimed_session_attachment(
+        &self,
+        root_session_id: &str,
+        blob_id: &str,
+    ) -> Result<bool, TranscriptError> {
+        if root_session_id.trim().is_empty()
+            || is_reserved_internal_blob_id(blob_id)
+            || validate_blob_id(blob_id).is_err()
+        {
+            return Ok(false);
+        }
+        if !self.db_path.exists() {
+            return Err(TranscriptError::CorruptDatabase {
+                reason: "transcript.db 文件不存在".to_owned(),
+            });
+        }
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|err| map_open_or_corrupt("只读打开附件归属核验", err))?;
+        let _ = conn.busy_timeout(Duration::from_millis(200));
+        let found: bool = conn
+            .query_row(
+                "SELECT 1
+                 FROM session_blob_refs r
+                 INNER JOIN blobs b ON b.blob_id = r.blob_id
+                 WHERE r.root_session_id = ?1
+                   AND r.blob_id = ?2
+                   AND b.storage_kind = 'attachment'
+                   AND b.is_ephemeral = 0
+                   AND b.compression = 'none'
+                 LIMIT 1",
+                params![root_session_id, blob_id],
+                |_row| Ok(true),
+            )
+            .optional()
+            .map_err(|err| map_open_or_corrupt("查询附件会话归属", err))?
+            .unwrap_or(false);
+        Ok(found)
+    }
+
     /// 排空写线程待写批量缓冲并同步落盘，但**保留 `active_dirty_sessions` 活跃脏标记不变**。
     ///
     /// 供运行中 `StreamLagged` 降级后立即只读查询 `SessionHistoryPage` 前对齐队列，绝不破坏崩溃恢复语义。
@@ -3204,4 +3253,114 @@ fn exec_idle_maintenance(
         wal_checkpointed,
         wal_busy,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_claimed_session_attachment_enforces_ownership_kind_and_prefix() {
+        let unique = format!(
+            "auriga-store-att-check-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let root = std::env::temp_dir().join(unique);
+        let db_path = root.join("transcript.db");
+        let blobs_dir = root.join("blobs");
+        let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+            .expect("open transcript store");
+
+        // 1) 已认领附件返回 true；跨会话返回 false。
+        store
+            .stage_ephemeral_blob(
+                "00aa000000000001",
+                "cli-a",
+                "text/plain",
+                b"hello",
+                i64::MAX / 2,
+            )
+            .expect("stage att a");
+        store
+            .claim_for_session(&["00aa000000000001".to_owned()], "sess-a", "cli-a", 1000)
+            .expect("claim att a");
+        assert!(
+            store
+                .is_claimed_session_attachment("sess-a", "00aa000000000001")
+                .expect("claimed ok")
+        );
+        assert!(
+            !store
+                .is_claimed_session_attachment("sess-b", "00aa000000000001")
+                .expect("cross-session rejected")
+        );
+
+        // 2) 未转正临时 Blob 返回 false。
+        store
+            .stage_ephemeral_blob(
+                "00ee000000000002",
+                "cli-a",
+                "text/plain",
+                b"temp",
+                i64::MAX / 2,
+            )
+            .expect("stage ephemeral");
+        assert!(
+            !store
+                .is_claimed_session_attachment("sess-a", "00ee000000000002")
+                .expect("ephemeral rejected")
+        );
+
+        // 3) 内部保留前缀与非法 ID 直接返回 false（不查库）。
+        assert!(
+            !store
+                .is_claimed_session_attachment("sess-a", "tz-1234567890abcdef")
+                .expect("tz rejected")
+        );
+        assert!(
+            !store
+                .is_claimed_session_attachment("sess-a", "cm-1234567890abcdef")
+                .expect("cm rejected")
+        );
+        assert!(
+            !store
+                .is_claimed_session_attachment("sess-a", "../etc/passwd")
+                .expect("traversal rejected")
+        );
+        assert!(
+            !store
+                .is_claimed_session_attachment("   ", "00aa000000000001")
+                .expect("empty session rejected")
+        );
+
+        // 4) storage_kind = 'offload_text' / compression = 'zstd' 的 CAS 对象同样被 SQL 拒绝。
+        store
+            .put_blob(
+                "00cc000000000003",
+                Some("sess-a"),
+                "text/plain",
+                b"offload",
+                None,
+            )
+            .expect("seed blob row");
+        {
+            let conn = Connection::open(&db_path).expect("reopen rw");
+            conn.execute(
+                "UPDATE blobs SET storage_kind = 'offload_text', compression = 'zstd' WHERE blob_id = '00cc000000000003'",
+                [],
+            )
+            .expect("mark offload_text");
+        }
+        assert!(
+            !store
+                .is_claimed_session_attachment("sess-a", "00cc000000000003")
+                .expect("offload_text zstd rejected")
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
