@@ -36,7 +36,7 @@ flowchart TD
   M2 --> M3["Milestone 3：Tauri v2 桌面工作台"]
   S1 -.-> M3
   M3 --> M4["Milestone 4（已归档）：远程接入与桌面多节点"]
-  M4 -.-> M5["Milestone 5：外部移动端与推送中继对接（外部项目启动时触发）"]
+  M4 -.-> M5["Milestone 5（已完成）：外部移动端与推送中继对接"]
 ```
 
 ### Milestone 1：三平台无头宿主单会话端到端闭环（M1-1 / M1-2 / M1-3 已完成并归档）
@@ -82,12 +82,12 @@ flowchart TD
   4. `auriga-host` & `clients`：桌面 Rust 侧多节点远程连接（SPKI 固定、设备签名、断线重连与 `/blobs` 代理）、`@auriga/contract-client` 多节点连接、`@auriga/desktop-workbench` 多节点会话汇总视图与纯远程客户端模式（[ADR-0010](architecture/decisions.md)）。
 - **验收判据**：SPKI 指纹固定握手与篡改拒绝、跨版本 `Hello` 与伪报角色拒绝、撤销主动发 `Goodbye` 即时断连、离线篡改信任账本作废告警、非交互环境拒绝配对与开启远程；无图形界面服务器仅凭 CLI 完成配对开启；桌面同时连接本机与至少两个远程节点（含无头服务器）隔离运行；纯远程模式零本机数据库与管道创建。
 
-### Milestone 5：外部移动端与推送中继对接
+### Milestone 5：外部移动端与推送中继对接（M5-1 / M5-2 已完成并归档）
 - **触发条件**：独立外部移动端或推送中继项目正式启动。
 - **交付范围**：
-  - **M5-1（控制面、存储与 HPKE 零中心推送，已落地）**：登记 `RemoteClient` 移动端的 `pushTargetId`（`pt_<32hex>`）与 65B 未压缩 P-256 HPKE 公钥（绑定活跃 `notifier`）并支持同事务双向级联撤销；落地 `control.db` v5 `push_targets` 签名账本；落地 `RemoteNotifier` 中继作用域过滤、静默抑制与 `256 B` 定长填充 RFC 9180 HPKE（`DHKEM(P-256)` + `ChaCha20Poly1305`）加密 `Watch<AttentionDigest>`（`AttentionDigestEnvelope.revision` + `AttentionDigestPlaintext`）；按 [ADR-0007](architecture/decisions.md) 完成跨端协议升级策略复评（`ADR-0024`）。
-  - **M5-2（跨仓 Schema、协议探针与桌面审批 UI，待后续推进）**：导出对外标准 JSON Schema（`schemars`）并提供仓库内本地模拟**协议探针宿主**；补齐桌面端 `notifier` 设备审批与推送绑定摘要界面。
-- **验收判据**：`RemoteNotifier` 中继隔离、静默抑制与定长 HPKE 摘要防篡改/防重放验证通过；外部移动端与桌面工作台同时接入同一节点免顶号串行协同。
+  - **M5-1（控制面、存储与 HPKE 零中心推送，已完成并归档）**：登记 `RemoteClient` 移动端的 `pushTargetId`（`pt_<32hex>`）与 65B 未压缩 P-256 HPKE 公钥（绑定活跃 `notifier`）并支持同事务双向级联撤销；落地 `control.db` v5 `push_targets` 签名账本；落地 `RemoteNotifier` 中继作用域过滤、静默抑制与 `256 B` 定长填充 RFC 9180 HPKE（`DHKEM(P-256)` + `ChaCha20Poly1305`）加密 `Watch<AttentionDigest>`（`AttentionDigestEnvelope.revision` + `AttentionDigestPlaintext`）；按 [ADR-0007](architecture/decisions.md) 完成跨端协议升级策略复评（`ADR-0024`）。
+  - **M5-2（跨仓 Schema、协议探针与桌面审批 UI，已完成）**：导出对外标准 Draft 2020-12 JSON Schema（`schemas/protocol/v1/auriga-protocol.v1.schema.json`，`schemars` 仅位于 `dev-dependencies`）并提供仓库内本地确定性模拟**协议探针宿主** `auri probe`（复用真实网关与控制面，覆盖常规/子审批/失败/超缓冲滞后/外部会话 5 类剧本）；补齐桌面端 `RemoteNotifier` 2A 角色审批警示、脱敏推送绑定摘要与分级撤销界面（[ADR-0025](architecture/decisions.md)）。
+- **验收判据**：`RemoteNotifier` 中继隔离、静默抑制与定长 HPKE 摘要防篡改/防重放验证通过；外部移动端、`RemoteNotifier` 与桌面工作台同时接入同一节点免顶号串行协同、并发抢批互斥与停机零泄露。
 
 ## 4. 后续演进待办池（Backlog）
 

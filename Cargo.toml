@@ -41,6 +41,7 @@ ring = { version = "0.17.14", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "backup"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = { version = "1.15.1", default-features = false, features = ["std"] }
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
 serde = { version = "1.0.229", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value"] }
 sha2 = { version = "0.10.9", default-features = false, features = ["std"] }

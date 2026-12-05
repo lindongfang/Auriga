@@ -379,7 +379,7 @@ pub enum WatchTopic {
 
 /// 连接首帧强制执行的协议版本与客户端身份能力握手帧。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HelloFrame {
     /// 客户端支持的共享通信协议主版本号。
@@ -421,7 +421,7 @@ impl HelloFrame {
 
 /// 宿主对首帧 `Hello` 准入成功后回送的握手确认帧。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct WelcomeFrame {
     /// 由宿主节点身份公钥确定性派生的权威节点标识（用于多节点跨地址去重、本机自连回环拦截及绑定推送 HPKE AAD）。
@@ -438,7 +438,7 @@ pub struct WelcomeFrame {
 
 /// 远程连接随首帧提交的设备签名断言（原样交由宿主信任闸门核验；`Debug` 强制脱敏）。
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceAssertion {
     /// 配对时由宿主登记的设备标识。
@@ -586,7 +586,7 @@ const fn validate_safe_seq(value: NonZeroU64) -> Result<(), EventStampError> {
 
 /// 会话接入层统一签发的时间线事件定序戳（实时 `CursorStream` 推送与 `transcript.db` 历史快照共用）。
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineEventStamp {
     #[cfg_attr(test, ts(type = "TimelineGenerationToken"))]
@@ -697,7 +697,7 @@ impl<'de> Deserialize<'de> for TimelineEventStamp {
 
 /// 慢连接待发缓冲触及字节硬上限时下发的流滞后降级通知（引导客户端走快照分页补齐后重续游标）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StreamLaggedNotice {
     /// 当前活跃时间线代际。
@@ -709,7 +709,7 @@ pub struct StreamLaggedNotice {
 
 /// 面向 `RemoteNotifier` 按中继管辖范围下发的端到端 HPKE 加密提醒信封。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionDigestEnvelope {
     /// 独立于真实 `deviceId` 的随机不透明推送路由标识（防多中继枚举设备列表）。
@@ -727,7 +727,7 @@ pub struct AttentionDigestEnvelope {
 
 /// 端到端 HPKE 加密提醒信封解密后的内层结构化明文（供接收端 SDK 解码，严禁含提示词、参数、路径或正文）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionDigestPlaintext {
     /// 明文契约版本号（当前固定为 `1`）。
@@ -748,13 +748,13 @@ pub struct AttentionDigestPlaintext {
 
 /// 无参指令统一使用的空载荷结构体（线上固定序列化为 `{}`）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct EmptyCommandParams {}
 
 /// `session_create` 指令参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCreateParams {
     /// 目标工作区物理路径。
@@ -767,7 +767,7 @@ pub struct SessionCreateParams {
 
 /// `session_prompt` 指令参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptParams {
     /// 目标会话标识。
@@ -780,7 +780,7 @@ pub struct SessionPromptParams {
 
 /// `session_cancel` 指令参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCancelParams {
     /// 目标会话标识。
@@ -789,7 +789,7 @@ pub struct SessionCancelParams {
 
 /// `session_prewarm` 指令参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPrewarmParams {
     /// 目标会话标识。
@@ -798,7 +798,7 @@ pub struct SessionPrewarmParams {
 
 /// 严格权限审批候选项的线格式描述（保留 ACP 原始 `optionId` 词法与完整原始 JSON）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionOptionWire {
     /// 用于展示与匹配用的规范选项标识（若原始 `optionId` 为 JSON 字符串则取解析后原串，否则取 `option_id_raw_json` 原始字面量）。
@@ -815,7 +815,7 @@ pub struct PermissionOptionWire {
 
 /// 客户端提交的权限审批裁决输入。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(
     tag = "outcome",
     rename_all = "snake_case",
@@ -833,7 +833,7 @@ pub enum PermissionDecisionInput {
 
 /// `approval_decide` 指令参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDecideParams {
     /// 目标会话标识。
@@ -846,7 +846,7 @@ pub struct ApprovalDecideParams {
 
 /// `blob_lease_release` 指令参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BlobLeaseReleaseParams {
     /// 待释放的临时 `Blob` 标识。
@@ -871,7 +871,7 @@ pub enum ApprovalCardStatus {
 
 /// 随 [`TimelineDelta`] 承载的结构化严格权限审批卡片载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalCardPayload {
     /// 权限审批唯一标识。
@@ -925,7 +925,7 @@ pub enum TurnPageDirectionWire {
 
 /// 随父步骤时间线增量及快照侧表承载的派生子 Agent 委派元数据载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentDelegationPayload {
     /// 本次委派唯一标识（同一可靠子身份的多次委派各自持有独立 `delegation_id`）。
@@ -945,7 +945,7 @@ pub struct SubagentDelegationPayload {
 
 /// 子 Agent 侧表（`session_subagents`）只读索引条目模型。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentIndexEntry {
     /// 本次委派唯一标识。
@@ -971,7 +971,7 @@ pub struct SubagentIndexEntry {
 
 /// 只读展示快照轮次分页返回的结构化历史条目模型。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineHistoryItem {
     /// 统一事件定序戳。
@@ -1007,7 +1007,7 @@ pub struct TimelineHistoryItem {
 
 /// `session_history_page` 只读历史分页查询参数（零进程拉起）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHistoryPageParams {
     /// 目标根主会话标识。
@@ -1032,7 +1032,7 @@ pub struct SessionHistoryPageParams {
 
 /// `session_subagents_list` 只读子 Agent 侧表查询参数（零进程拉起）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSubagentsListParams {
     /// 目标根主会话标识。
@@ -1048,7 +1048,7 @@ pub struct SessionSubagentsListParams {
 
 /// `session_list` 会话列表查询参数（零进程拉起）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionListParams {
     /// 是否包含已归档会话。
@@ -1058,7 +1058,7 @@ pub struct SessionListParams {
 
 /// `session_archive` 会话归档状态切换参数（零进程拉起）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionArchiveParams {
     /// 目标会话标识。
@@ -1069,7 +1069,7 @@ pub struct SessionArchiveParams {
 
 /// `session_delete_hard` 彻底硬删除会话参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDeleteHardParams {
     /// 目标会话标识。
@@ -1078,7 +1078,7 @@ pub struct SessionDeleteHardParams {
 
 /// `external_sessions_list` 外部原生会话列举参数（零落库只读浏览）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSessionsListParams {
     /// 目标工作区路径。
@@ -1092,7 +1092,7 @@ pub struct ExternalSessionsListParams {
 
 /// `external_session_preview` 外部原生会话只读预览参数（零落库）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSessionPreviewParams {
     /// 目标工作区路径。
@@ -1105,7 +1105,7 @@ pub struct ExternalSessionPreviewParams {
 
 /// `external_session_prompt` 外部原生会话自动登记与恢复/提示参数。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSessionPromptParams {
     /// 目标工作区路径。
@@ -1127,7 +1127,7 @@ pub struct ExternalSessionPromptParams {
 
 /// `host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HostBackupCreateParams {
     /// 目标一致性备份封包输出路径。
@@ -1136,7 +1136,7 @@ pub struct HostBackupCreateParams {
 
 /// `device_approve` 配对或重配对设备审批参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceApproveParams {
     /// 目标设备标识。
@@ -1149,7 +1149,7 @@ pub struct DeviceApproveParams {
 
 /// `device_revoke` 撤销已配对设备参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceRevokeParams {
     /// 待撤销的设备标识。
@@ -1158,7 +1158,7 @@ pub struct DeviceRevokeParams {
 
 /// `remote_enable` 热开启免配证书 Direct TLS 1.3 远程网关参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteEnableParams {
     /// 可选监听地址（`HOST:PORT`，省略时默认使用 `127.0.0.1:0`）。
@@ -1174,7 +1174,7 @@ pub struct RemoteEnableParams {
 
 /// `remote_pairing_code` 生成短期 2A 在线配对窗口参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemotePairingCodeParams {
     /// 可选对外通告访问地址（如 `https://192.168.1.10:8443`；省略时按当前活跃网关地址派生）。
@@ -1187,7 +1187,7 @@ pub struct RemotePairingCodeParams {
 
 /// `pairing_request_decide` 裁决在线提交待审配对请求参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairingRequestDecideParams {
     /// 目标待审配对请求标识。
@@ -1200,7 +1200,7 @@ pub struct PairingRequestDecideParams {
 ///
 /// 自定义 `Debug` 强制脱敏 `hpke_public_key_b64`，严禁写入日志或错误文本。
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PushTargetRegisterParams {
     /// 委托接收该客户端加密提醒的中继设备标识（须为已配对且未撤销的 `notifier`）。
@@ -1220,7 +1220,7 @@ impl fmt::Debug for PushTargetRegisterParams {
 
 /// `harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessConfigUpdateParams {
     /// 目标 Harness 标识（如 `codex`、`pi`、`agy`）。
@@ -1236,7 +1236,7 @@ pub struct HarnessConfigUpdateParams {
 
 /// `harness_circuit_reset` 手动重置指定 Harness 风控熔断器参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessCircuitResetParams {
     /// 待重置的 Harness 标识。
@@ -1245,7 +1245,7 @@ pub struct HarnessCircuitResetParams {
 
 /// `storage_compact_cold` 显式无损 L1 冷态过程条目瘦身指令参数。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StorageCompactColdParams {
     /// 已归档会话的最小归档留存天数（省略或 `0` 表示立即折叠全部符合条件已归档会话）。
@@ -1272,7 +1272,7 @@ pub enum StorageSoftWarningKind {
 
 /// 存储软水位纯提示性告警条目。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StorageSoftWarning {
     /// 告警分类。
@@ -1287,7 +1287,7 @@ pub struct StorageSoftWarning {
 
 /// 已知外部 Harness 原生目录只读参考体积统计条目。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct NativeHarnessStorageRef {
     /// 外部 Harness 标识（如 `"codex"`、`"pi"`）。
@@ -1305,7 +1305,7 @@ pub struct NativeHarnessStorageRef {
 
 /// `storage_stats` 只读存储拆解账单响应载荷。
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StorageStatsResult {
     /// `control.db` 主库文件字节数。
@@ -1359,7 +1359,7 @@ pub struct StorageStatsResult {
 
 /// `storage_compact_cold` L1 冷态无损瘦身响应载荷。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StorageCompactColdResult {
     /// 本轮被折叠的过程条目总数。
@@ -1382,7 +1382,7 @@ pub struct StorageCompactColdResult {
 
 /// 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "action", content = "payload", rename_all = "snake_case")]
 pub enum CommandPayload {
     /// 查询宿主实时概要状态。
@@ -1457,7 +1457,7 @@ pub enum CommandPayload {
 
 /// 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HostStatusSnapshot {
     /// 宿主权威节点标识。
@@ -1489,7 +1489,7 @@ pub struct HostStatusSnapshot {
 
 /// 简单受理型指令统一确认载荷。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct EmptyCommandAck {
     /// 指令是否已被宿主受理。
@@ -1498,7 +1498,7 @@ pub struct EmptyCommandAck {
 
 /// 单个内置 Harness 的脱敏健康诊断明细。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessDoctorEntry {
     /// Harness 标识（如 `codex`、`pi`、`agy`）。
@@ -1538,7 +1538,7 @@ pub struct HarnessDoctorEntry {
 
 /// 单个 Harness 的本地运行配置、探测路径与熔断状态视图（用于本地节点运维面板）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessRuntimeConfigItem {
     /// Harness 标识。
@@ -1578,7 +1578,7 @@ pub struct HarnessRuntimeConfigItem {
 
 /// `harness_config_list` 查询响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessConfigListResult {
     /// 本机节点受管 Harness 运行配置与熔断状态列表。
@@ -1587,7 +1587,7 @@ pub struct HarnessConfigListResult {
 
 /// `host_doctor` 返回的脱敏环境诊断概要。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HostDoctorSummary {
     /// 操作系统名称。
@@ -1619,7 +1619,7 @@ pub struct HostDoctorSummary {
 
 /// `session_create` 成功响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCreatedResult {
     /// 宿主分配的新会话标识。
@@ -1631,7 +1631,7 @@ pub struct SessionCreatedResult {
 
 /// `session_prewarm` 成功响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPrewarmResult {
     /// 目标会话标识。
@@ -1645,7 +1645,7 @@ pub struct SessionPrewarmResult {
 
 /// `session_prompt` 成功响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPromptAcceptedResult {
     /// 目标会话标识。
@@ -1656,7 +1656,7 @@ pub struct SessionPromptAcceptedResult {
 
 /// `approval_decide` 成功响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDecidedResult {
     /// 目标会话标识。
@@ -1669,7 +1669,7 @@ pub struct ApprovalDecidedResult {
 
 /// `session_history_page` 只读历史分页查询响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHistoryPageResult {
     /// 目标根主会话标识。
@@ -1694,7 +1694,7 @@ pub struct SessionHistoryPageResult {
 
 /// `session_subagents_list` 只读子 Agent 侧表查询响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSubagentsListResult {
     /// 目标根主会话标识。
@@ -1709,7 +1709,7 @@ pub struct SessionSubagentsListResult {
 
 /// `session_list` 会话列表查询响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionListResult {
     /// 会话摘要列表。
@@ -1718,7 +1718,7 @@ pub struct SessionListResult {
 
 /// `session_archive` 会话归档状态切换响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionArchivedResult {
     /// 目标会话标识。
@@ -1729,7 +1729,7 @@ pub struct SessionArchivedResult {
 
 /// `session_delete_hard` 彻底硬删除响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDeletedResult {
     /// 目标会话标识。
@@ -1744,7 +1744,7 @@ pub struct SessionDeletedResult {
 
 /// 外部原生会话摘要条目（零落库只读列举）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalNativeSessionSummary {
     /// Harness 原生会话标识。
@@ -1766,7 +1766,7 @@ pub struct ExternalNativeSessionSummary {
 
 /// `external_sessions_list` 外部原生会话列表响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSessionsListResult {
     /// 外部原生会话列表。
@@ -1778,7 +1778,7 @@ pub struct ExternalSessionsListResult {
 
 /// 外部原生会话只读预览条目模型。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalPreviewItem {
     /// 原子时间线条目类型。
@@ -1794,7 +1794,7 @@ pub struct ExternalPreviewItem {
 
 /// `external_session_preview` 只读预览响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSessionPreviewResult {
     /// 原生会话标识。
@@ -1805,7 +1805,7 @@ pub struct ExternalSessionPreviewResult {
 
 /// `external_session_prompt` 自动登记与恢复/提示响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalSessionPromptResult {
     /// 绑定或复用的宿主逻辑会话标识。
@@ -1822,7 +1822,7 @@ pub struct ExternalSessionPromptResult {
 
 /// `host_backup_create` 一致性备份创建响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HostBackupCreatedResult {
     /// 生成的备份封包输出路径。
@@ -1841,7 +1841,7 @@ pub struct HostBackupCreatedResult {
 
 /// `device_list` 查询已配对设备列表响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceListResult {
     /// 已载入并完成验签（或运行期已批准）的设备摘要列表。
@@ -1852,7 +1852,7 @@ pub struct DeviceListResult {
 
 /// `device_revoke` 设备撤销操作响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceRevokeResult {
     /// 目标设备标识。
@@ -1866,7 +1866,7 @@ pub struct DeviceRevokeResult {
 
 /// `remote_status` / `remote_enable` / `remote_disable` 共用的远程网关运行状态结果载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteGatewayStatusResult {
     /// 远程网关是否处于开启监听状态。
@@ -1888,7 +1888,7 @@ pub struct RemoteGatewayStatusResult {
 
 /// `remote_pairing_code` 返回的短期 2A 在线配对码结果（`Debug` 强制脱敏隐匿配对码与令牌原文）。
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RemotePairingCodeResult {
     /// 完整 `auriga-pair:v1:...` 配对码字符串（严禁写入日志或调试文本）。
@@ -1920,7 +1920,7 @@ impl fmt::Debug for RemotePairingCodeResult {
 
 /// 在线待审配对请求摘要条目（严禁携带任何 `pollToken` 或 `pairingToken`）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PendingPairingRequestSummary {
     /// 待审请求唯一标识。
@@ -1941,7 +1941,7 @@ pub struct PendingPairingRequestSummary {
 
 /// `pairing_requests_list` 查询待审配对请求列表响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairingRequestsListResult {
     /// 当前待审配对请求列表。
@@ -1950,7 +1950,7 @@ pub struct PairingRequestsListResult {
 
 /// `pairing_request_decide` 审批待审配对请求响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairingRequestDecidedResult {
     /// 已裁决的请求标识。
@@ -1964,7 +1964,7 @@ pub struct PairingRequestDecidedResult {
 
 /// `push_target_register` 成功响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PushTargetRegisteredResult {
     /// 宿主通过密码学安全随机源签发的随机不透明推送路由标识（`pt_<32 位十六进制>`）。
@@ -1977,7 +1977,7 @@ pub struct PushTargetRegisteredResult {
 
 /// `push_target_unregister` 成功响应载荷。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PushTargetUnregisteredResult {
     /// 本次注销是否实际移除了先前存在的推送绑定。
@@ -1989,7 +1989,7 @@ pub struct PushTargetUnregisteredResult {
 
 /// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "action", content = "data", rename_all = "snake_case")]
 pub enum CommandResponse {
     /// `host_status` 响应。
@@ -2064,7 +2064,7 @@ pub enum CommandResponse {
 
 /// 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(
     tag = "status",
     rename_all = "snake_case",
@@ -2087,7 +2087,7 @@ pub enum CommandOutcome {
 
 /// 订阅 `CursorStream` 时提交的增量游标续接水位。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct StreamResumeCursor {
     /// 客户端已持有的时间线代际（仅做相等比较）。
@@ -2099,7 +2099,7 @@ pub struct StreamResumeCursor {
 
 /// `Subscribe` 帧订阅目标联合。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -2122,7 +2122,7 @@ pub enum SubscriptionTarget {
 
 /// 已配对设备摘要条目（用于 `WatchTopic::PairedDevices` 与 `device_list` / `device_approve` 响应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PairedDeviceSummary {
     /// 宿主分配的设备标识。
@@ -2149,7 +2149,7 @@ pub struct PairedDeviceSummary {
 
 /// 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
     /// 会话标识。
@@ -2177,7 +2177,7 @@ pub struct SessionSummary {
 
 /// `WatchUpdate` 帧下发的强类型状态快照联合。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(tag = "topic", content = "snapshot", rename_all = "snake_case")]
 pub enum WatchState {
     /// 宿主运行状态快照。
@@ -2214,7 +2214,7 @@ pub enum TimelineItemKind {
 
 /// 单条结构化对话时间线条目投影模型（单一真源）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineItemModel {
     /// 当前代际内用于原位更新定位的稳定条目键。
@@ -2231,7 +2231,7 @@ pub struct TimelineItemModel {
 
 /// `CursorStream` 下发的时间线增量载荷（承载文本增量或状态原位更新）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineDelta {
     /// 当前代际内用于原位更新定位的稳定条目键。
@@ -2260,7 +2260,7 @@ pub struct TimelineDelta {
 /// 线上 `eventSeq` 严格单调递增但**不保证连续**：积压合并会折叠同锚点的中间事件，
 /// 客户端续接时只依赖 `(generation, lastEventSeq)` 水位比较。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CursorStreamFrame<D> {
     /// 流标识（会话时间线或子 Agent 步骤流）。
@@ -2277,7 +2277,7 @@ pub struct CursorStreamFrame<D> {
 
 /// 客户端 → 宿主 统一上行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -2314,7 +2314,7 @@ pub enum ClientFrame {
 
 /// 宿主 → 客户端 统一下行控制通道协议帧（以 `type` 为判别字段，见 ADR-0011）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -4657,5 +4657,635 @@ mod ts_bindings {
             actual == expected,
             "TypeScript 契约与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p auriga-contract` 重新生成并提交"
         );
+    }
+}
+
+#[cfg(test)]
+mod json_schema {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const UPDATE_ENV: &str = "AURIGA_UPDATE_JSON_SCHEMA";
+
+    impl schemars::JsonSchema for TimelineGeneration {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "TimelineGeneration".into()
+        }
+
+        fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+            schemars::json_schema!({
+                "type": "string",
+                "description": "宿主启动作用域时间线代际不透明令牌（tg1_<16hex>_<16hex>）。",
+                "pattern": "^tg1_[0-9a-f]{16}_[0-9a-f]{16}$"
+            })
+        }
+    }
+
+    macro_rules! impl_open_enum_json_schema {
+        ($ty:ty, $name:literal, [$($variant:literal),+ $(,)?]) => {
+            impl schemars::JsonSchema for $ty {
+                fn schema_name() -> std::borrow::Cow<'static, str> {
+                    $name.into()
+                }
+
+                fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                    schemars::json_schema!({
+                        "anyOf": [
+                            { "type": "string", "enum": [$($variant),+] },
+                            { "type": "string" }
+                        ]
+                    })
+                }
+            }
+        };
+    }
+
+    impl_open_enum_json_schema!(
+        PrimitiveKind,
+        "PrimitiveKind",
+        ["command", "watch", "cursor_stream"]
+    );
+    impl_open_enum_json_schema!(
+        AccessScope,
+        "AccessScope",
+        [
+            "local_owner",
+            "local_admin",
+            "remote_client",
+            "remote_notifier"
+        ]
+    );
+    impl_open_enum_json_schema!(
+        ClientKind,
+        "ClientKind",
+        [
+            "local_workbench",
+            "local_admin_cli",
+            "remote_session_client",
+            "remote_notifier_relay"
+        ]
+    );
+    impl_open_enum_json_schema!(RemotePeerRole, "RemotePeerRole", ["client", "notifier"]);
+    impl_open_enum_json_schema!(
+        KeyProtectionLevel,
+        "KeyProtectionLevel",
+        [
+            "hardware_non_exportable",
+            "os_protected_user_store",
+            "degraded_key_file"
+        ]
+    );
+    impl_open_enum_json_schema!(
+        RemoteTlsProvisioningModeWire,
+        "RemoteTlsProvisioningModeWire",
+        ["self_signed_spki_pinned", "custom_certificate"]
+    );
+    impl_open_enum_json_schema!(
+        PairingRequestStatusWire,
+        "PairingRequestStatusWire",
+        ["pending", "approved", "rejected", "expired"]
+    );
+    impl_open_enum_json_schema!(DeltaMergeMode, "DeltaMergeMode", ["append", "replace"]);
+    impl_open_enum_json_schema!(AttentionUrgency, "AttentionUrgency", ["alert", "silent"]);
+    impl_open_enum_json_schema!(
+        ContractErrorCategory,
+        "ContractErrorCategory",
+        [
+            "protocol_incompatible",
+            "unauthorized",
+            "invalid_request",
+            "capability_unsupported",
+            "internal_unavailable",
+            "harness_auth_required",
+            "harness_tos_restricted",
+            "harness_quota_exhausted",
+            "harness_circuit_open"
+        ]
+    );
+    impl_open_enum_json_schema!(
+        HarnessCircuitStateWire,
+        "HarnessCircuitStateWire",
+        ["closed", "open"]
+    );
+    impl_open_enum_json_schema!(
+        HarnessCircuitReasonWire,
+        "HarnessCircuitReasonWire",
+        ["none", "auth_required", "tos_restricted", "quota_exhausted"]
+    );
+    impl_open_enum_json_schema!(
+        HarnessDeploymentAdvisoryWire,
+        "HarnessDeploymentAdvisoryWire",
+        ["local_single_tenant", "remote_headless_byok_recommended"]
+    );
+    impl_open_enum_json_schema!(
+        DisconnectReason,
+        "DisconnectReason",
+        [
+            "host_shutdown",
+            "device_revoked",
+            "repairing_invalidated",
+            "protocol_incompatible",
+            "unauthorized",
+            "heartbeat_timeout"
+        ]
+    );
+    impl_open_enum_json_schema!(
+        SubscriptionCloseReason,
+        "SubscriptionCloseReason",
+        ["unsubscribed", "session_deleted", "lagged", "stream_ended"]
+    );
+    impl_open_enum_json_schema!(
+        WatchTopic,
+        "WatchTopic",
+        [
+            "host_status",
+            "paired_devices",
+            "sessions_summary",
+            "attention_digest"
+        ]
+    );
+    impl_open_enum_json_schema!(
+        ApprovalCardStatus,
+        "ApprovalCardStatus",
+        ["pending", "approved", "cancelled"]
+    );
+    impl_open_enum_json_schema!(
+        SubagentStatus,
+        "SubagentStatus",
+        ["running", "completed", "failed", "cancelled"]
+    );
+    impl_open_enum_json_schema!(
+        TurnPageDirectionWire,
+        "TurnPageDirectionWire",
+        ["backward_from_latest", "forward_from_first"]
+    );
+    impl_open_enum_json_schema!(
+        StorageSoftWarningKind,
+        "StorageSoftWarningKind",
+        ["snapshot_exceeds_soft_limit", "disk_low_space"]
+    );
+    impl_open_enum_json_schema!(
+        TimelineItemKind,
+        "TimelineItemKind",
+        [
+            "user_prompt",
+            "assistant_message",
+            "reasoning_block",
+            "tool_call",
+            "subagent_delegation",
+            "approval_card"
+        ]
+    );
+
+    #[derive(schemars::JsonSchema)]
+    #[serde(untagged)]
+    #[allow(dead_code)]
+    enum AurigaProtocolV1 {
+        ClientFrame(ClientFrame),
+        ServerFrame(Box<ServerFrame>),
+        WatchState(WatchState),
+        AttentionDigestPlaintext(AttentionDigestPlaintext),
+        CommandPayload(CommandPayload),
+        CommandResponse(CommandResponse),
+    }
+
+    fn schema_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schemas/protocol/v1/auriga-protocol.v1.schema.json")
+    }
+
+    fn render_schema_value() -> serde_json::Value {
+        let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+        // 确保未直接挂在消息联合入口上的共享基础类型也进入 $defs。
+        let _ = generator.subschema_for::<PrimitiveKind>();
+        let root = generator.into_root_schema_for::<AurigaProtocolV1>();
+        serde_json::to_value(&root)
+            .unwrap_or_else(|err| panic!("序列化 AurigaProtocolV1 JSON Schema 失败：{err}"))
+    }
+
+    fn render_schema_pretty() -> String {
+        let value = render_schema_value();
+        let mut formatted = serde_json::to_string_pretty(&value)
+            .unwrap_or_else(|err| panic!("格式化 JSON Schema 失败：{err}"));
+        formatted.push('\n');
+        formatted
+    }
+
+    fn resolve_ref<'a>(
+        root: &'a serde_json::Value,
+        ref_str: &str,
+    ) -> Result<&'a serde_json::Value, String> {
+        let pointer = ref_str
+            .strip_prefix('#')
+            .ok_or_else(|| format!("不支持非本地 $ref: {ref_str}"))?;
+        if pointer.is_empty() {
+            return Ok(root);
+        }
+        root.pointer(pointer)
+            .ok_or_else(|| format!("无法解析 $ref: {ref_str}"))
+    }
+
+    fn matches_json_type(instance: &serde_json::Value, expected_type: &str) -> bool {
+        match expected_type {
+            "string" => instance.is_string(),
+            "boolean" => instance.is_boolean(),
+            "null" => instance.is_null(),
+            "array" => instance.is_array(),
+            "object" => instance.is_object(),
+            "number" => instance.is_number(),
+            "integer" => {
+                if let Some(u) = instance.as_u64() {
+                    let _ = u;
+                    true
+                } else if let Some(i) = instance.as_i64() {
+                    let _ = i;
+                    true
+                } else {
+                    false
+                }
+            }
+            other => panic!("测试校验器遇到未知 JSON Schema type: {other}"),
+        }
+    }
+
+    fn validate_pattern(s: &str, pattern: &str, path: &str) -> Result<(), String> {
+        if pattern == "^tg1_[0-9a-f]{16}_[0-9a-f]{16}$" {
+            if TimelineGeneration::decode_token(s).is_some() {
+                return Ok(());
+            }
+            return Err(format!("{path}: `{s}` 不匹配模式 `{pattern}`"));
+        }
+        Err(format!("{path}: 校验器不支持正则模式 `{pattern}`"))
+    }
+
+    fn validate_schema_combinators(
+        root: &serde_json::Value,
+        obj: &serde_json::Map<String, serde_json::Value>,
+        instance: &serde_json::Value,
+        path: &str,
+    ) -> Result<(), String> {
+        if let Some(ref_str) = obj.get("$ref").and_then(serde_json::Value::as_str) {
+            let target = resolve_ref(root, ref_str)?;
+            validate_schema_node(root, target, instance, path)?;
+        }
+
+        if let Some(all_of) = obj.get("allOf").and_then(serde_json::Value::as_array) {
+            for sub in all_of {
+                validate_schema_node(root, sub, instance, path)?;
+            }
+        }
+
+        if let Some(any_of) = obj.get("anyOf").and_then(serde_json::Value::as_array) {
+            let mut errors = Vec::new();
+            let mut matched = false;
+            for sub in any_of {
+                match validate_schema_node(root, sub, instance, path) {
+                    Ok(()) => {
+                        matched = true;
+                        break;
+                    }
+                    Err(e) => errors.push(e),
+                }
+            }
+            if !matched {
+                return Err(format!(
+                    "{path}: 未命中 anyOf 任何分支（{} 个分支失败，首个：{:?}）",
+                    errors.len(),
+                    errors.first()
+                ));
+            }
+        }
+
+        if let Some(one_of) = obj.get("oneOf").and_then(serde_json::Value::as_array) {
+            let mut hits = 0usize;
+            let mut errors = Vec::new();
+            for sub in one_of {
+                match validate_schema_node(root, sub, instance, path) {
+                    Ok(()) => hits += 1,
+                    Err(e) => errors.push(e),
+                }
+            }
+            if hits != 1 {
+                return Err(format!(
+                    "{path}: oneOf 命中次数为 {hits}（期望恰好 1 次，错误样本：{:?}）",
+                    errors.first()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_schema_scalars(
+        obj: &serde_json::Map<String, serde_json::Value>,
+        instance: &serde_json::Value,
+        path: &str,
+    ) -> Result<(), String> {
+        if let Some(expected_const) = obj.get("const")
+            && instance != expected_const
+        {
+            return Err(format!(
+                "{path}: 值 {instance} 不等于 const {expected_const}"
+            ));
+        }
+
+        if let Some(enum_vals) = obj.get("enum").and_then(serde_json::Value::as_array)
+            && !enum_vals.iter().any(|candidate| candidate == instance)
+        {
+            return Err(format!("{path}: 值 {instance} 不在 enum 允许列表中"));
+        }
+
+        if let Some(type_val) = obj.get("type") {
+            let matched = match type_val {
+                serde_json::Value::String(s) => matches_json_type(instance, s),
+                serde_json::Value::Array(arr) => arr
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|s| matches_json_type(instance, s)),
+                _ => false,
+            };
+            if !matched {
+                return Err(format!(
+                    "{path}: 类型不匹配，期望 {type_val}，实际 {instance}"
+                ));
+            }
+        }
+
+        if let Some(pattern) = obj.get("pattern").and_then(serde_json::Value::as_str)
+            && let Some(s) = instance.as_str()
+        {
+            validate_pattern(s, pattern, path)?;
+        }
+
+        if let Some(min_val) = obj.get("minimum").and_then(serde_json::Value::as_f64)
+            && let Some(num) = instance.as_f64()
+            && num < min_val
+        {
+            return Err(format!("{path}: 数值 {num} 小于 minimum {min_val}"));
+        }
+
+        if let Some(max_val) = obj.get("maximum").and_then(serde_json::Value::as_f64)
+            && let Some(num) = instance.as_f64()
+            && num > max_val
+        {
+            return Err(format!("{path}: 数值 {num} 大于 maximum {max_val}"));
+        }
+        Ok(())
+    }
+
+    fn validate_schema_containers(
+        root: &serde_json::Value,
+        obj: &serde_json::Map<String, serde_json::Value>,
+        instance: &serde_json::Value,
+        path: &str,
+    ) -> Result<(), String> {
+        if let Some(arr) = instance.as_array()
+            && let Some(items_schema) = obj.get("items")
+        {
+            for (idx, item) in arr.iter().enumerate() {
+                let sub_path = format!("{path}[{idx}]");
+                validate_schema_node(root, items_schema, item, &sub_path)?;
+            }
+        }
+
+        if let Some(inst_obj) = instance.as_object() {
+            if let Some(req) = obj.get("required").and_then(serde_json::Value::as_array) {
+                for key_val in req {
+                    if let Some(key) = key_val.as_str()
+                        && !inst_obj.contains_key(key)
+                    {
+                        return Err(format!("{path}: 缺少必填字段 `{key}`"));
+                    }
+                }
+            }
+
+            let props = obj.get("properties").and_then(serde_json::Value::as_object);
+            let additional = obj.get("additionalProperties");
+
+            for (key, val) in inst_obj {
+                let sub_path = format!("{path}.{key}");
+                if let Some(prop_schema) = props.and_then(|p| p.get(key)) {
+                    validate_schema_node(root, prop_schema, val, &sub_path)?;
+                } else if let Some(add_schema) = additional {
+                    if add_schema.as_bool() == Some(false) {
+                        return Err(format!("{sub_path}: 不允许额外未定义字段 `{key}`"));
+                    }
+                    validate_schema_node(root, add_schema, val, &sub_path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_schema_node(
+        root: &serde_json::Value,
+        schema: &serde_json::Value,
+        instance: &serde_json::Value,
+        path: &str,
+    ) -> Result<(), String> {
+        if let Some(b) = schema.as_bool() {
+            return if b {
+                Ok(())
+            } else {
+                Err(format!("{path}: false schema 拒绝值"))
+            };
+        }
+        let obj = schema
+            .as_object()
+            .ok_or_else(|| format!("{path}: 非对象 schema"))?;
+
+        validate_schema_combinators(root, obj, instance, path)?;
+        validate_schema_scalars(obj, instance, path)?;
+        validate_schema_containers(root, obj, instance, path)
+    }
+
+    #[test]
+    fn generated_json_schema_is_up_to_date() {
+        let expected = render_schema_pretty();
+        let path = schema_path();
+        if std::env::var_os(UPDATE_ENV).is_some() {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .unwrap_or_else(|err| panic!("创建 JSON Schema 目录失败：{err}"));
+            }
+            std::fs::write(&path, &expected)
+                .unwrap_or_else(|err| panic!("写入 JSON Schema 失败：{err}"));
+            return;
+        }
+        let actual = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", path.display()))
+            .replace("\r\n", "\n");
+        assert!(
+            actual == expected,
+            "JSON Schema 与 Rust 真源不一致，请执行 `{UPDATE_ENV}=1 cargo test -p auriga-contract` 重新生成并提交"
+        );
+    }
+
+    fn assert_wire_samples_match(root: &serde_json::Value, fixtures: &serde_json::Value) {
+        let client_schema = serde_json::json!({ "$ref": "#/$defs/ClientFrame" });
+        let server_schema = serde_json::json!({ "$ref": "#/$defs/ServerFrame" });
+
+        let client_frames = fixtures
+            .get("clientFrames")
+            .and_then(serde_json::Value::as_array)
+            .expect("clientFrames 数组");
+        assert!(!client_frames.is_empty());
+        for (idx, frame) in client_frames.iter().enumerate() {
+            validate_schema_node(
+                root,
+                &client_schema,
+                frame,
+                &format!("$.clientFrames[{idx}]"),
+            )
+            .unwrap_or_else(|err| panic!("clientFrames[{idx}] 未通过 Schema 校验：{err}"));
+            validate_schema_node(root, root, frame, &format!("$.root.clientFrames[{idx}]"))
+                .unwrap_or_else(|err| panic!("根 Schema 未通过 clientFrames[{idx}]：{err}"));
+        }
+
+        let server_frames = fixtures
+            .get("serverFrames")
+            .and_then(serde_json::Value::as_array)
+            .expect("serverFrames 数组");
+        assert!(!server_frames.is_empty());
+        for (idx, frame) in server_frames.iter().enumerate() {
+            validate_schema_node(
+                root,
+                &server_schema,
+                frame,
+                &format!("$.serverFrames[{idx}]"),
+            )
+            .unwrap_or_else(|err| panic!("serverFrames[{idx}] 未通过 Schema 校验：{err}"));
+            validate_schema_node(root, root, frame, &format!("$.root.serverFrames[{idx}]"))
+                .unwrap_or_else(|err| panic!("根 Schema 未通过 serverFrames[{idx}]：{err}"));
+        }
+    }
+
+    fn assert_schema_definitions_complete(root: &serde_json::Value) {
+        let defs = root
+            .get("$defs")
+            .and_then(serde_json::Value::as_object)
+            .expect("根 Schema 必须包含 $defs");
+        let cmd_payload_schema = defs
+            .get("CommandPayload")
+            .expect("必须导出 CommandPayload schema");
+        let cmd_branches = cmd_payload_schema
+            .get("oneOf")
+            .or_else(|| cmd_payload_schema.get("anyOf"))
+            .and_then(serde_json::Value::as_array)
+            .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
+        assert_eq!(
+            cmd_branches.len(),
+            34,
+            "CommandPayload 必须覆盖全部 34 个指令变体"
+        );
+        for required_def in [
+            "HelloFrame",
+            "WelcomeFrame",
+            "ClientFrame",
+            "ServerFrame",
+            "WatchState",
+            "AttentionDigestPlaintext",
+            "CommandPayload",
+            "CommandResponse",
+            "PrimitiveKind",
+            "TimelineGeneration",
+        ] {
+            assert!(
+                defs.contains_key(required_def),
+                "$defs 缺少关键契约定义 `{required_def}`"
+            );
+        }
+    }
+
+    fn assert_invalid_samples_rejected(root: &serde_json::Value) {
+        let client_schema = serde_json::json!({ "$ref": "#/$defs/ClientFrame" });
+        let invalid_missing_req = serde_json::json!({
+            "type": "hello",
+            "hello": {
+                "protocolVersion": 1,
+                "productVersion": "0.1.0"
+            }
+        });
+        assert!(
+            validate_schema_node(
+                root,
+                &client_schema,
+                &invalid_missing_req,
+                "$.invalidMissing"
+            )
+            .is_err(),
+            "缺少 HelloFrame.clientKind 必填字段时必须校验失败"
+        );
+
+        let invalid_command = serde_json::json!({
+            "type": "command",
+            "requestId": "req-invalid",
+            "command": {
+                "action": "nonexistent_action_v99",
+                "payload": {}
+            }
+        });
+        assert!(
+            validate_schema_node(root, &client_schema, &invalid_command, "$.invalidCommand")
+                .is_err(),
+            "未知 CommandPayload action 必须被闭合 ClientFrame Schema 拒绝"
+        );
+
+        let command_schema = serde_json::json!({ "$ref": "#/$defs/CommandPayload" });
+        let invalid_payload = serde_json::json!({
+            "action": "nonexistent_action_v99",
+            "payload": {}
+        });
+        assert!(
+            validate_schema_node(root, &command_schema, &invalid_payload, "$.invalidPayload")
+                .is_err(),
+            "未知 action 必须被闭合 CommandPayload Schema 直接拒绝"
+        );
+    }
+
+    #[test]
+    fn schema_validates_wire_samples_and_rejects_invalid_samples() {
+        let root: serde_json::Value =
+            serde_json::from_str(&render_schema_pretty()).expect("解析生成的 JSON Schema");
+        assert_eq!(
+            root.get("$schema").and_then(serde_json::Value::as_str),
+            Some("https://json-schema.org/draft/2020-12/schema")
+        );
+
+        let fixture_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/wire_samples.json");
+        let fixture_raw = std::fs::read_to_string(&fixture_path)
+            .unwrap_or_else(|err| panic!("读取 {} 失败：{err}", fixture_path.display()));
+        let fixtures: serde_json::Value =
+            serde_json::from_str(&fixture_raw).expect("解析 wire_samples.json");
+
+        assert_wire_samples_match(&root, &fixtures);
+
+        let digest_plaintext = serde_json::to_value(AttentionDigestPlaintext {
+            schema_version: 1,
+            pending_approval_count: 2,
+            failed_run_count: 1,
+            pending_approval_ids: vec!["apr-1".to_owned()],
+            session_ids: vec!["s-schema-test".to_owned()],
+            generated_at_ms: 1_760_000_000_000,
+        })
+        .expect("序列化 AttentionDigestPlaintext");
+        let digest_schema = serde_json::json!({ "$ref": "#/$defs/AttentionDigestPlaintext" });
+        validate_schema_node(&root, &digest_schema, &digest_plaintext, "$.digest")
+            .expect("AttentionDigestPlaintext 应通过校验");
+
+        let gen_token = serde_json::to_value(TimelineGeneration::new(42, 7))
+            .expect("序列化 TimelineGeneration");
+        let gen_schema = serde_json::json!({ "$ref": "#/$defs/TimelineGeneration" });
+        validate_schema_node(&root, &gen_schema, &gen_token, "$.generation")
+            .expect("TimelineGeneration 应通过模式校验");
+
+        let future_scope = serde_json::json!("future_custom_scope");
+        let scope_schema = serde_json::json!({ "$ref": "#/$defs/AccessScope" });
+        validate_schema_node(&root, &scope_schema, &future_scope, "$.futureScope")
+            .expect("开放枚举应接受前向兼容字符串");
+
+        assert_schema_definitions_complete(&root);
+        assert_invalid_samples_rejected(&root);
     }
 }
