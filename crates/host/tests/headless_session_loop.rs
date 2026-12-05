@@ -343,6 +343,11 @@ async fn daem_002_local_owner_ipc_rejects_workbench_spoof_and_receives_goodbye()
                     workspace_path: ws_str,
                     harness_id: "mock".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             },
         )
@@ -443,6 +448,11 @@ async fn daem_002_in_process_session_loop_cancel_and_clean_resume() {
             workspace_path: workspace.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("m1-3-test".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
     {
@@ -642,6 +652,11 @@ async fn daem_003_log_rotation_and_zero_secret_leakage() {
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("secret-check".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
     {
@@ -710,6 +725,11 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 workspace_path: ws.to_string_lossy().into_owned(),
                 harness_id: "mock".to_owned(),
                 title: Some("bp".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }))
             .await
         {
@@ -810,6 +830,11 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 workspace_path: ws.to_string_lossy().into_owned(),
                 harness_id: "mock".to_owned(),
                 title: Some("reap".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }))
             .await
         {
@@ -1222,6 +1247,11 @@ async fn daem_006_release_performance_and_resource_baseline() {
                 workspace_path: workspace.to_string_lossy().into_owned(),
                 harness_id: "mock".to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }))
             .await
         else {
@@ -1294,6 +1324,11 @@ async fn start_acp_probe(
                 workspace_path: workspace.to_string_lossy().into_owned(),
                 harness_id: harness_id.to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .await?;

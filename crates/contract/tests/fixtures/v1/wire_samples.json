@@ -484,6 +484,126 @@
           }
         }
       }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-rename",
+      "command": {
+        "action": "session_rename",
+        "payload": {
+          "sessionId": "sess-01",
+          "title": "重构并发池"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-rename-clear",
+      "command": {
+        "action": "session_rename",
+        "payload": {
+          "sessionId": "sess-01",
+          "title": null
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-cfg-upd",
+      "command": {
+        "action": "session_config_update",
+        "payload": {
+          "sessionId": "sess-01",
+          "model": "gpt-5.4",
+          "permissionMode": "workspace-write"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-host-conc-upd",
+      "command": {
+        "action": "host_concurrency_update",
+        "payload": {
+          "globalMaxConcurrentProcesses": 8
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-harness-cfg-upd-opt",
+      "command": {
+        "action": "harness_config_update",
+        "payload": {
+          "harnessId": "codex",
+          "enabled": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-create-wt",
+      "command": {
+        "action": "session_create",
+        "payload": {
+          "workspacePath": "D:/Project/Auriga",
+          "harnessId": "codex",
+          "title": "Worktree 会话",
+          "model": "gpt-5.4",
+          "permissionMode": "workspace-write",
+          "useWorktree": true,
+          "baseBranch": "main",
+          "newBranch": "feat/wt-sample"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-fork-wt",
+      "command": {
+        "action": "session_fork",
+        "payload": {
+          "sessionId": "sess-01",
+          "useWorktree": true,
+          "baseBranch": "main",
+          "newBranch": "feat/wt-fork"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-arch-wt",
+      "command": {
+        "action": "session_archive",
+        "payload": {
+          "sessionId": "sess-01",
+          "archived": true,
+          "cleanupWorktree": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-sess-del-wt",
+      "command": {
+        "action": "session_delete_hard",
+        "payload": {
+          "sessionId": "sess-01",
+          "cleanupWorktree": true
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-pair-decide-downgrade",
+      "command": {
+        "action": "pairing_request_decide",
+        "payload": {
+          "requestId": "preq_02",
+          "approve": true,
+          "grantedRole": "notifier"
+        }
+      }
     }
   ],
   "serverFrames": [
@@ -1594,6 +1714,130 @@
           "isComplete": true,
           "textDelta": "queued but cancelled",
           "promptStatus": "cancelled_queued"
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-rename",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_rename",
+          "data": {
+            "sessionId": "sess-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex",
+            "title": "重构并发池",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "capabilities": {
+              "driverTrack": "native",
+              "supportsEffort": true,
+              "supportedEfforts": ["low", "high"],
+              "supportsSteer": true,
+              "supportsFork": true,
+              "supportsRevert": true,
+              "supportsReview": true,
+              "supportsStructuredDiff": true,
+              "supportsUsageTelemetry": true,
+              "models": ["gpt-5.4", "o4-mini"],
+              "defaultModel": "gpt-5.4",
+              "permissionModes": [
+                {
+                  "id": "workspace-write",
+                  "label": "工作区写入",
+                  "description": "受控修改工作区",
+                  "dangerous": false
+                },
+                {
+                  "id": "danger-full-access",
+                  "label": "完全访问",
+                  "description": "免确认执行",
+                  "dangerous": true
+                }
+              ],
+              "defaultPermissionMode": "workspace-write"
+            },
+            "model": "gpt-5.4",
+            "permissionMode": "workspace-write",
+            "gitBranch": "feat/wt-sample",
+            "isWorktree": true,
+            "worktreePath": "D:/Project/Auriga/.worktrees/wt-sample",
+            "worktreeCleaned": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-sess-cfg-upd",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_config_update",
+          "data": {
+            "sessionId": "sess-01",
+            "workspacePath": "D:/Project/Auriga",
+            "harnessId": "codex",
+            "title": "重构并发池",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "isRunning": false,
+            "pendingApprovals": 0,
+            "queuedInputs": 0,
+            "archived": false,
+            "capabilities": {
+              "driverTrack": "native",
+              "supportsEffort": false,
+              "supportedEfforts": [],
+              "supportsSteer": true,
+              "supportsFork": true,
+              "supportsRevert": true,
+              "supportsReview": true,
+              "supportsStructuredDiff": true,
+              "supportsUsageTelemetry": true,
+              "models": ["gpt-5.4"],
+              "defaultModel": "gpt-5.4",
+              "permissionModes": [],
+              "defaultPermissionMode": null
+            },
+            "model": "gpt-5.4",
+            "permissionMode": "workspace-write",
+            "isWorktree": false,
+            "worktreeCleaned": false
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-host-conc-upd",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "host_concurrency_update",
+          "data": {
+            "globalMaxConcurrentProcesses": 8,
+            "activeRootProcesses": 2
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-harness-cfg-list-pool",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "harness_config_list",
+          "data": {
+            "harnesses": [],
+            "globalMaxConcurrentProcesses": 8,
+            "activeRootProcesses": 1
+          }
         }
       }
     }

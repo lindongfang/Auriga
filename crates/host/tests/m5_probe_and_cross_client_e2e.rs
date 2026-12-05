@@ -623,6 +623,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
                 request_id: req_id_clone,
                 approve: true,
+                granted_role: None,
             }),
             Duration::from_secs(3),
         )
@@ -660,6 +661,11 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
             workspace_path: ready.workspace_dir.clone(),
             harness_id: "codex".to_owned(),
             title: Some("Probe E2E".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }),
     )
     .await
@@ -1284,6 +1290,11 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             workspace_path: ws_dir.to_string_lossy().into_owned(),
             harness_id: "codex".to_owned(),
             title: Some("Three-Party".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("session create")

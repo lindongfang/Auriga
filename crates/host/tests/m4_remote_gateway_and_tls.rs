@@ -803,6 +803,11 @@ async fn rmtg_002_wss_context_auth_role_caps_heartbeat_and_mock_acp_e2e() {
                 workspace_path: ws_path.to_string_lossy().into_owned(),
                 harness_id: "mock".to_owned(),
                 title: Some("remote-wss-e2e".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         },
     )
@@ -1310,6 +1315,11 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
                 workspace_path: ws_path.to_string_lossy().into_owned(),
                 harness_id: "mock".to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         },
     )

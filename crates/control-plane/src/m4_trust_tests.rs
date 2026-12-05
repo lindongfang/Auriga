@@ -1914,6 +1914,7 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
             PairingRequestDecideParams {
                 request_id: "r1".to_owned(),
                 approve: true,
+                granted_role: None,
             }
         )),
         CommandDurability::Persistent
@@ -2051,6 +2052,7 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
             PairingRequestDecideParams {
                 request_id: first.request_id.clone(),
                 approve: true,
+                granted_role: None,
             },
         )
         .await
@@ -2074,6 +2076,7 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
             PairingRequestDecideParams {
                 request_id: first.request_id.clone(),
                 approve: true,
+                granted_role: None,
             },
         )
         .await
@@ -2092,6 +2095,7 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
             PairingRequestDecideParams {
                 request_id: reject_id.clone(),
                 approve: false,
+                granted_role: None,
             },
         )
         .await
@@ -3296,6 +3300,11 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
                 workspace_path: ws_path.clone(),
                 harness_id: "mock".to_owned(),
                 title: Some("TRST-008 Session 1".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             },
         )
         .await
@@ -3470,6 +3479,11 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
                 workspace_path: ws_path,
                 harness_id: "mock".to_owned(),
                 title: Some("TRST-008 Session 2".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             },
         )
         .await
@@ -3483,6 +3497,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
         SessionArchiveParams {
             session_id: sess2.session_id.clone(),
             archived: true,
+            cleanup_worktree: false,
         },
     )
     .await
@@ -3500,6 +3515,7 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
         owner_write,
         SessionDeleteHardParams {
             session_id: sess1.session_id.clone(),
+            cleanup_worktree: false,
         },
     )
     .await

@@ -181,6 +181,10 @@ const ALLOWED_HARNESS_CAPABILITY_KEYS = new Set<string>([
   "supportsReview",
   "supportsStructuredDiff",
   "supportsUsageTelemetry",
+  "models",
+  "defaultModel",
+  "permissionModes",
+  "defaultPermissionMode",
 ]);
 
 const SENSITIVE_DOCTOR_PATTERN = /(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]+|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----)/i;

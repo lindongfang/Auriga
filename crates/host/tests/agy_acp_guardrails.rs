@@ -376,7 +376,7 @@ async fn acp_031_agy_env_sanitization_zero_credentials_agent_loop_and_subagent_g
                             .to_string_lossy()
                             .into_owned(),
                     ),
-                    max_concurrent_processes: 2,
+                    max_concurrent_processes: Some(2),
                 },
             ))
             .await
@@ -391,7 +391,7 @@ async fn acp_031_agy_env_sanitization_zero_credentials_agent_loop_and_subagent_g
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: Some(mock_exe.to_string_lossy().into_owned()),
-                max_concurrent_processes: 2,
+                max_concurrent_processes: Some(2),
             },
         ))
         .await
@@ -410,6 +410,11 @@ async fn acp_031_agy_env_sanitization_zero_credentials_agent_loop_and_subagent_g
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("agy-v2-guardrail".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create agy v2 session");
@@ -486,6 +491,11 @@ async fn acp_031_agy_env_sanitization_zero_credentials_agent_loop_and_subagent_g
             workspace_path: ws_v1.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("agy-v1-loop".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create v1 session");
@@ -568,7 +578,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
                     harness_id: "agy".to_owned(),
                     enabled: true,
                     custom_program: None,
-                    max_concurrent_processes: raw_limit,
+                    max_concurrent_processes: Some(raw_limit),
                 },
             ))
             .await
@@ -586,7 +596,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
                 harness_id: "codex".to_owned(),
                 enabled: true,
                 custom_program: None,
-                max_concurrent_processes: 12,
+                max_concurrent_processes: Some(12),
             },
         ))
         .await
@@ -676,6 +686,11 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("slot-1".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("s1")
@@ -688,6 +703,11 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("slot-2".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("s2")
@@ -700,6 +720,11 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("slot-3".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("s3")
@@ -733,7 +758,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: None,
-                max_concurrent_processes: 1,
+                max_concurrent_processes: Some(1),
             },
         ))
         .await
@@ -747,6 +772,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
     let _ = client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: s1.clone(),
+            cleanup_worktree: false,
         }))
         .await
         .expect("delete s1");
@@ -766,6 +792,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
     let _ = client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: s2.clone(),
+            cleanup_worktree: false,
         }))
         .await
         .expect("delete s2");
@@ -945,6 +972,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
                 workspace_path: ws.to_string_lossy().into_owned(),
                 harness_id: "agy".to_owned(),
                 title: Some(format!("risk-probe-{idx}")),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }))
             .await
             .expect("create session")
@@ -1006,6 +1038,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("kept-agy".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create kept agy")
@@ -1028,6 +1065,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("imm-32601-agy".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create imm_agy")
@@ -1068,6 +1110,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("cancel-agy".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create cancel_agy")
@@ -1106,6 +1153,7 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
     let _ = owner
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: cancel_agy.session_id.clone(),
+            cleanup_worktree: false,
         }))
         .await
         .expect("delete cancel_agy");
@@ -1117,6 +1165,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("trip-open-429".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create trip_open_sess")
@@ -1141,6 +1194,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("blocked-create".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect_err("blocked create");
@@ -1274,6 +1332,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "codex".to_owned(),
             title: Some("codex-isolated".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("codex 不受 agy 熔断影响")
@@ -1316,6 +1379,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("reopened-agy".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create after reset")
@@ -1356,6 +1424,11 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
             workspace_path: ws_boot.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("boot-stderr".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create boot session")
@@ -1493,7 +1566,7 @@ async fn daem_024_doctor_online_offline_probe_acp_byok_and_backup_isolation() {
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: Some(mock_exe.to_string_lossy().into_owned()),
-                max_concurrent_processes: 3,
+                max_concurrent_processes: Some(3),
             },
         ))
         .await
@@ -1601,6 +1674,11 @@ async fn daem_024_doctor_online_offline_probe_acp_byok_and_backup_isolation() {
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "agy".to_owned(),
             title: Some("doctor-trip".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create for doctor trip")

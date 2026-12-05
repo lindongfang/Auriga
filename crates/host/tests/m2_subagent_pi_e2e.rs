@@ -79,6 +79,11 @@ async fn create_session_and_sub(
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: harness_id.to_owned(),
             title: Some(format!("e2e-{sub_id}")),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("session_create ok");

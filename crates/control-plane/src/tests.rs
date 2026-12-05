@@ -1,4 +1,4 @@
-﻿use std::fs;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use auriga_contract::{
@@ -1444,6 +1444,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             ),
             (
@@ -1603,6 +1608,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: Some("one".to_owned()),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -1620,6 +1630,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo-other".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: Some("two".to_owned()),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -1663,6 +1678,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -1825,6 +1845,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -1973,6 +1998,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -2262,6 +2292,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -2732,7 +2767,9 @@ mod runtime_tests {
                 item.harness_id = params.harness_id;
                 item.enabled = params.enabled;
                 item.custom_program = params.custom_program;
-                item.max_concurrent_processes = params.max_concurrent_processes;
+                if let Some(limit) = params.max_concurrent_processes {
+                    item.max_concurrent_processes = limit;
+                }
                 Box::pin(async move { Ok(item) })
             }
 
@@ -2865,7 +2902,7 @@ mod runtime_tests {
                 harness_id: "agy".to_owned(),
                 enabled: true,
                 custom_program: None,
-                max_concurrent_processes: 2,
+                max_concurrent_processes: Some(2),
             }),
             CommandPayload::HarnessCircuitReset(HarnessCircuitResetParams {
                 harness_id: "agy".to_owned(),
@@ -2899,6 +2936,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "agy".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await
@@ -2955,6 +2997,11 @@ mod runtime_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "agy".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await;
@@ -3446,6 +3493,11 @@ mod runtime_tests {
                         workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
                         harness_id: "mock".to_owned(),
                         title: None,
+                        model: None,
+                        permission_mode: None,
+                        use_worktree: None,
+                        base_branch: None,
+                        new_branch: None,
                     }),
                 )
                 .await
@@ -3615,7 +3667,10 @@ mod runtime_tests {
             .execute_idempotent_command(
                 &grant,
                 "s020-del1",
-                CommandPayload::SessionDeleteHard(SessionDeleteHardParams { session_id: s1 }),
+                CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: s1,
+                    cleanup_worktree: false,
+                }),
             )
             .await;
 
@@ -4128,6 +4183,11 @@ mod runtime_tests {
                     workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
                     harness_id: "mock".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await
@@ -4248,6 +4308,11 @@ mod runtime_tests {
                     workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
                     harness_id: "mock".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await
@@ -4985,6 +5050,7 @@ mod superset_control_tests {
                     supports_review: true,
                     supports_structured_diff: true,
                     supports_usage_telemetry: true,
+                    ..HarnessCapabilities::default()
                 },
                 last_effort: Arc::new(Mutex::new(None)),
                 steer_calls: Arc::new(AtomicUsize::new(0)),
@@ -5153,6 +5219,11 @@ mod superset_control_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await
@@ -5242,6 +5313,11 @@ mod superset_control_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await
@@ -5314,6 +5390,9 @@ mod superset_control_tests {
                 "ro-fork",
                 CommandPayload::SessionFork(SessionForkParams {
                     session_id: created.session_id.clone(),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             ),
             (
@@ -5348,6 +5427,9 @@ mod superset_control_tests {
                 "ok-fork",
                 CommandPayload::SessionFork(SessionForkParams {
                     session_id: created.session_id.clone(),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await;
@@ -5572,6 +5654,11 @@ mod superset_control_tests {
                     workspace_path: "D:/repo".to_owned(),
                     harness_id: "codex".to_owned(),
                     title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             )
             .await
@@ -5672,6 +5759,9 @@ mod superset_control_tests {
                 "busy-fork",
                 CommandPayload::SessionFork(SessionForkParams {
                     session_id: created.session_id.clone(),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             ),
             (
@@ -5815,6 +5905,471 @@ mod superset_control_tests {
             saw_synthetic_review_prompt,
             "SessionReview 必须发射脱敏合成 UserPrompt"
         );
+
+        app.shutdown_sessions().await;
+    }
+}
+
+mod c01_contract_stubs_tests {
+    use std::sync::Arc;
+
+    use auriga_contract::{
+        ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+        DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, DeltaMergeMode, HarnessRuntimeConfigItem,
+        HelloFrame, HostConcurrencyUpdateParams, PairingRequestDecideParams, RemotePeerRole,
+        SessionArchiveParams, SessionConfigUpdateParams, SessionCreateParams,
+        SessionDeleteHardParams, SessionForkParams, SessionRenameParams, TimelineDelta,
+        TimelineEventStamp,
+    };
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::ops::{CommandDurability, command_durability};
+    use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
+    use crate::ports::control_store::InMemoryControlStore;
+    use crate::ports::harness::{
+        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+        OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
+    };
+
+    struct DefaultStubHarnessPort;
+
+    impl HarnessPort for DefaultStubHarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            _native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+
+        fn list_harness_configs(
+            &self,
+        ) -> BoxFuture<'_, Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    struct DummySessionHandle;
+
+    impl HarnessSessionHandle for DummySessionHandle {
+        fn prompt(
+            &self,
+            _text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct StubRecovery(SnapshotRecoveryState);
+
+    impl SnapshotRecoverySource for StubRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            self.0
+        }
+    }
+
+    struct StubSnapshotSink;
+
+    impl SnapshotWriteSink for StubSnapshotSink {
+        fn mark_session_active(&self, _root_session_id: &str) {}
+
+        fn append_delta(
+            &self,
+            _root_session_id: &str,
+            _stamp: TimelineEventStamp,
+            _merge_mode: DeltaMergeMode,
+            _delta: TimelineDelta,
+        ) {
+        }
+
+        fn flush_session_clean(&self, _root_session_id: &str) {}
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn prot_030_031_032_c01_control_plane_stubs_durability_and_guards() {
+        // 1. 静态持久级别归类核查。
+        assert_eq!(
+            command_durability(&CommandPayload::SessionRename(SessionRenameParams {
+                session_id: "s1".to_owned(),
+                title: Some("T".to_owned()),
+            })),
+            CommandDurability::Persistent
+        );
+        assert_eq!(
+            command_durability(&CommandPayload::SessionConfigUpdate(
+                SessionConfigUpdateParams {
+                    session_id: "s1".to_owned(),
+                    model: Some("gpt-5.4".to_owned()),
+                    permission_mode: None,
+                }
+            )),
+            CommandDurability::Persistent
+        );
+        assert_eq!(
+            command_durability(&CommandPayload::HostConcurrencyUpdate(
+                HostConcurrencyUpdateParams {
+                    global_max_concurrent_processes: 8,
+                }
+            )),
+            CommandDurability::Ephemeral
+        );
+
+        // 2. HarnessSessionHandle::set_session_config 默认返回 CapabilityUnsupported。
+        let dummy_handle = DummySessionHandle;
+        assert_eq!(
+            dummy_handle
+                .set_session_config(Some("gpt-5.4"), Some("workspace-write"))
+                .await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        // 3. 建立四类连接角色。
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xC1,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let app = Arc::new(ControlPlaneApp::new(
+            AppConfig::new("cp-c01-stubs"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn crate::ports::control_store::ControlStore>,
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSnapshotSink),
+            Arc::new(DefaultStubHarnessPort),
+        ));
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let owner_admin_tok = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                owner_admin_tok,
+                PairedDevice {
+                    device_id: "dev-client".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                owner_admin_tok,
+                PairedDevice {
+                    device_id: "dev-notifier".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 1,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("dev-client", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-notifier", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        // 4. session_rename / session_config_update 权限矩阵与占位返回。
+        let rename_cmd = CommandPayload::SessionRename(SessionRenameParams {
+            session_id: "s-any".to_owned(),
+            title: Some("新名称".to_owned()),
+        });
+        let cfg_upd_cmd = CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+            session_id: "s-any".to_owned(),
+            model: Some("gpt-5.4".to_owned()),
+            permission_mode: Some("workspace-write".to_owned()),
+        });
+        for (idx, cmd) in [rename_cmd, cfg_upd_cmd].into_iter().enumerate() {
+            for (tag, g) in [("adm", &admin_grant), ("not", &notifier_grant)] {
+                assert!(matches!(
+                    app.execute_idempotent_command(g, &format!("unauth-{tag}-{idx}"), cmd.clone())
+                        .await,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ));
+            }
+            for (tag, g) in [("own", &owner_grant), ("rem", &remote_grant)] {
+                assert!(matches!(
+                    app.execute_idempotent_command(g, &format!("unsup-{tag}-{idx}"), cmd.clone())
+                        .await,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::CapabilityUnsupported,
+                        ..
+                    }
+                ));
+            }
+        }
+
+        // 5. host_concurrency_update 权限矩阵与 harness_config_list 默认值 (8, 0)。
+        let conc_cmd = CommandPayload::HostConcurrencyUpdate(HostConcurrencyUpdateParams {
+            global_max_concurrent_processes: 10,
+        });
+        for (tag, g) in [("rem", &remote_grant), ("not", &notifier_grant)] {
+            assert!(matches!(
+                app.execute_idempotent_command(g, &format!("conc-unauth-{tag}"), conc_cmd.clone())
+                    .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+        for (tag, g) in [("own", &owner_grant), ("adm", &admin_grant)] {
+            assert!(matches!(
+                app.execute_idempotent_command(g, &format!("conc-unsup-{tag}"), conc_cmd.clone())
+                    .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+        }
+        let list_res = app
+            .execute_idempotent_command(
+                &admin_grant,
+                "hcfg-list-defaults",
+                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+            )
+            .await;
+        match list_res {
+            CommandOutcome::Ok {
+                response: CommandResponse::HarnessConfigList(res),
+            } => {
+                assert_eq!(
+                    res.global_max_concurrent_processes,
+                    DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES
+                );
+                assert_eq!(res.active_root_processes, 0);
+            }
+            other => panic!("expected HarnessConfigList Ok, got {other:?}"),
+        }
+
+        // 6. 对照：use_worktree: Some(false) 且无其余新能力参数时正常放行创建会话。
+        let ok_create = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "create-wt-false",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-c01".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: Some(false),
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await;
+        let real_sid = match ok_create {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(created),
+            } => created.session_id,
+            other => panic!("expected SessionCreate Ok, got {other:?}"),
+        };
+
+        // 7. session_create / session_fork / session_archive / session_delete_hard 入口前置非静默拒绝。
+        for (idx, bad_create) in [
+            SessionCreateParams {
+                workspace_path: "D:/repo-c01".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: Some("gpt-5.4".to_owned()),
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            SessionCreateParams {
+                workspace_path: "D:/repo-c01".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: Some("workspace-write".to_owned()),
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            },
+            SessionCreateParams {
+                workspace_path: "D:/repo-c01".to_owned(),
+                harness_id: "codex".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: Some(true),
+                base_branch: Some("main".to_owned()),
+                new_branch: Some("feat/wt".to_owned()),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &owner_grant,
+                    &format!("create-guard-{idx}"),
+                    CommandPayload::SessionCreate(bad_create),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+        }
+
+        // 不存在 session_id 与存在 real_sid 下，fork/archive/delete_hard 的未实现 Worktree 参数均前置拒收。
+        for sid in [real_sid.as_str(), "missing-session-id"] {
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &owner_grant,
+                    &format!("fork-guard-{sid}"),
+                    CommandPayload::SessionFork(SessionForkParams {
+                        session_id: sid.to_owned(),
+                        use_worktree: Some(true),
+                        base_branch: None,
+                        new_branch: None,
+                    }),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &owner_grant,
+                    &format!("arch-guard-{sid}"),
+                    CommandPayload::SessionArchive(SessionArchiveParams {
+                        session_id: sid.to_owned(),
+                        archived: true,
+                        cleanup_worktree: true,
+                    }),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &owner_grant,
+                    &format!("del-guard-{sid}"),
+                    CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                        session_id: sid.to_owned(),
+                        cleanup_worktree: true,
+                    }),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::CapabilityUnsupported,
+                    ..
+                }
+            ));
+        }
+
+        // 删除守卫未残留，cleanup_worktree: false 时仍可正常硬删除 real_sid。
+        let ok_del = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "del-ok-after-guard",
+                CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: real_sid,
+                    cleanup_worktree: false,
+                }),
+            )
+            .await;
+        assert!(matches!(ok_del, CommandOutcome::Ok { .. }));
+
+        // 8. pairing_request_decide 的 granted_role 入口前置失败关闭（含不存在 request_id 与 approve: false）。
+        for (idx, approve) in [true, false].into_iter().enumerate() {
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &owner_grant,
+                    &format!("pair-unknown-{idx}"),
+                    CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                        request_id: "nonexistent_preq".to_owned(),
+                        approve,
+                        granted_role: Some(RemotePeerRole::Unknown),
+                    }),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+            for (rtag, role) in [
+                ("cli", RemotePeerRole::Client),
+                ("not", RemotePeerRole::Notifier),
+            ] {
+                assert!(matches!(
+                    app.execute_idempotent_command(
+                        &owner_grant,
+                        &format!("pair-role-{rtag}-{idx}"),
+                        CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                            request_id: "nonexistent_preq".to_owned(),
+                            approve,
+                            granted_role: Some(role),
+                        }),
+                    )
+                    .await,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::CapabilityUnsupported,
+                        ..
+                    }
+                ));
+            }
+        }
 
         app.shutdown_sessions().await;
     }

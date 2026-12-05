@@ -485,6 +485,7 @@ pub fn approve_pending_with_terminal(
         CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
             request_id: clean_id.to_owned(),
             approve: true,
+            granted_role: None,
         }),
         Duration::from_secs(5),
     ) {

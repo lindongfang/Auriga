@@ -613,6 +613,11 @@ async fn create_active_mock_session(owner: &mut InProcessProtocolClient, ws: &Pa
             workspace_path: ws.to_string_lossy().into_owned(),
             harness_id: "mock".to_owned(),
             title: Some("idle-maint-test".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }))
         .await
         .expect("create session")

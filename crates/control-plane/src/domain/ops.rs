@@ -38,6 +38,8 @@ pub enum CommandDurability {
 pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
     match command {
         CommandPayload::SessionCreate(_)
+        | CommandPayload::SessionRename(_)
+        | CommandPayload::SessionConfigUpdate(_)
         | CommandPayload::SessionPrompt(_)
         | CommandPayload::SessionCancel(_)
         | CommandPayload::SessionSteer(_)
@@ -72,6 +74,7 @@ pub const fn command_durability(command: &CommandPayload) -> CommandDurability {
         | CommandPayload::PairingRequestsList(_)
         | CommandPayload::HarnessConfigList(_)
         | CommandPayload::HarnessConfigUpdate(_)
+        | CommandPayload::HostConcurrencyUpdate(_)
         | CommandPayload::HarnessCircuitReset(_)
         | CommandPayload::StorageStats(_)
         | CommandPayload::StorageCompactCold(_) => CommandDurability::Ephemeral,

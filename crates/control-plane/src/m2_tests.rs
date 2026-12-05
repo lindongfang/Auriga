@@ -967,6 +967,11 @@ async fn create_session_via_client(
                 workspace_path: "D:/repo".to_owned(),
                 harness_id: "codex".to_owned(),
                 title: Some("m2-test".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .await;
@@ -1098,6 +1103,11 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
         workspace_path: "D:/repo-idem".to_owned(),
         harness_id: "codex".to_owned(),
         title: Some("concurrent".to_owned()),
+        model: None,
+        permission_mode: None,
+        use_worktree: None,
+        base_branch: None,
+        new_branch: None,
     });
     let _ = local_tx
         .send(ClientFrame::Command {
@@ -1129,6 +1139,11 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 workspace_path: "D:/repo-other".to_owned(),
                 harness_id: "codex".to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .await;
@@ -1148,6 +1163,11 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 workspace_path: "D:/repo-remote".to_owned(),
                 harness_id: "codex".to_owned(),
                 title: Some("remote".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .await;
@@ -1201,6 +1221,11 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 workspace_path: "D:/repo-retry".to_owned(),
                 harness_id: "codex".to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .await;
@@ -1225,6 +1250,11 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
                 workspace_path: "D:/repo-retry".to_owned(),
                 harness_id: "codex".to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .await;
@@ -2581,6 +2611,11 @@ async fn create_and_subscribe_manual(client: &mut TestClient, sub_id: &str) -> S
                 workspace_path: "D:/repo-m22".to_owned(),
                 harness_id: "codex".to_owned(),
                 title: Some("m22-tree".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         })
         .await;
@@ -4203,6 +4238,11 @@ mod m2_3_tests {
                     workspace_path: ws_path.to_owned(),
                     harness_id: "mock".to_owned(),
                     title: Some(format!("title-{req_id}")),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -4270,6 +4310,11 @@ mod m2_3_tests {
                     workspace_path: ws_path.to_owned(),
                     harness_id: "mock".to_owned(),
                     title: Some(format!("title-{req_id}")),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
                 }),
             })
             .await;
@@ -5264,12 +5309,14 @@ mod m2_3_tests {
                     CommandPayload::SessionArchive(SessionArchiveParams {
                         session_id: sid_a.clone(),
                         archived: true,
+                        cleanup_worktree: false,
                     }),
                 ),
                 (
                     "sdel",
                     CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                         session_id: sid_a.clone(),
+                        cleanup_worktree: false,
                     }),
                 ),
             ] {
@@ -5348,6 +5395,7 @@ mod m2_3_tests {
                 command: CommandPayload::SessionArchive(SessionArchiveParams {
                     session_id: sid_a.clone(),
                     archived: true,
+                    cleanup_worktree: false,
                 }),
             })
             .await;
@@ -5422,6 +5470,7 @@ mod m2_3_tests {
                 request_id: "del-a".to_owned(),
                 command: CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                     session_id: sid_a.clone(),
+                    cleanup_worktree: false,
                 }),
             })
             .await;
@@ -5517,6 +5566,7 @@ mod m2_3_tests {
                 request_id: "del-a-2".to_owned(),
                 command: CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                     session_id: sid_a.clone(),
+                    cleanup_worktree: false,
                 }),
             })
             .await;
@@ -5532,6 +5582,7 @@ mod m2_3_tests {
                 request_id: "del-a".to_owned(),
                 command: CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                     session_id: sid_a,
+                    cleanup_worktree: false,
                 }),
             })
             .await;
