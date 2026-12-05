@@ -1,0 +1,5 @@
+/* ==========================================================================
+   Auriga Workbench Inspector Styles (desktop-workbench/src/styles/inspector.css)
+   预留给 F-06 右侧面板、双栏只读源码/Split Diff 审阅弹窗与子 Agent 详情模块独占维护。
+   分层约束：严禁反向导入 `components/` 或 `workbench/`。
+   ========================================================================== */
