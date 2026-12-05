@@ -1,4 +1,4 @@
-//! `transcript.db` 版本检查、增量回收初始化与表结构定义（v3 含 `session_subagents` 与 CAS 引用表 `session_blob_refs`）。
+//! `transcript.db` 版本检查、增量回收初始化与表结构定义（v4 含 `session_subagents`、`session_blob_refs` 与 `compacted_at_ms` 冷态折叠标记）。
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::TranscriptError;
 
 /// 当前 `transcript.db` 支持的结构版本号。
-pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 4;
 
 /// 对已存在且非空的 `transcript.db` 执行纯只读版本预检，高版本立即拒绝且零字节改写。
 pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), TranscriptError> {
@@ -36,7 +36,7 @@ pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), Transcr
     Ok(())
 }
 
-/// 在读写连接上配置增量回收、WAL、初始化完整 v3 表结构或从 v1/v2 单事务无损迁移至 v3。
+/// 在读写连接上配置增量回收、WAL、初始化完整 v4 表结构或从 v1/v2/v3 单事务无损迁移至 v4。
 pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
     let existing_ver: u32 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
@@ -63,27 +63,48 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptE
     .map_err(|err| map_open_or_corrupt("配置 WAL 与连接属性", err))?;
 
     match existing_ver {
-        0 => apply_v3_fresh_schema(conn)?,
+        0 => apply_v4_fresh_schema(conn)?,
         1 => {
             let tx = conn
                 .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v1->v3 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("开启 v1->v4 迁移事务", err))?;
             migrate_v1_to_v2_in_tx(&tx)?;
             migrate_v2_to_v3_in_tx(&tx)?;
+            migrate_v3_to_v4_in_tx(&tx)?;
             tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v1->v3 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("提交 v1->v4 迁移事务", err))?;
         }
         2 => {
             let tx = conn
                 .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v2->v3 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("开启 v2->v4 迁移事务", err))?;
             migrate_v2_to_v3_in_tx(&tx)?;
+            migrate_v3_to_v4_in_tx(&tx)?;
             tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v2->v3 迁移事务", err))?;
+                .map_err(|err| TranscriptError::sqlite("提交 v2->v4 迁移事务", err))?;
         }
-        _ => ensure_v3_schema_complete(conn)?,
+        3 => {
+            let tx = conn
+                .transaction()
+                .map_err(|err| TranscriptError::sqlite("开启 v3->v4 迁移事务", err))?;
+            migrate_v3_to_v4_in_tx(&tx)?;
+            tx.commit()
+                .map_err(|err| TranscriptError::sqlite("提交 v3->v4 迁移事务", err))?;
+        }
+        _ => ensure_v4_schema_complete(conn)?,
     }
 
+    Ok(())
+}
+
+fn ensure_v4_schema_complete(conn: &Connection) -> Result<(), TranscriptError> {
+    ensure_v3_schema_complete(conn)?;
+    ensure_column_exists(conn, "transcript_events", "compacted_at_ms", "INTEGER")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_transcript_events_compacted
+           ON transcript_events (root_session_id, generation, compacted_at_ms);",
+    )
+    .map_err(|err| TranscriptError::sqlite("校验 transcript v4 索引", err))?;
     Ok(())
 }
 
@@ -137,7 +158,7 @@ fn ensure_v3_schema_complete(conn: &Connection) -> Result<(), TranscriptError> {
     Ok(())
 }
 
-fn apply_v3_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
+fn apply_v4_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
     let tx = conn
         .transaction()
         .map_err(|err| TranscriptError::sqlite("开启建表事务", err))?;
@@ -167,6 +188,7 @@ fn apply_v3_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
            payload_raw_bytes    INTEGER NOT NULL DEFAULT 0,
            truncated_bytes      INTEGER NOT NULL DEFAULT 0,
            extracted_blobs_json TEXT,
+           compacted_at_ms      INTEGER,
            PRIMARY KEY (root_session_id, generation, anchor_seq)
          );
 
@@ -178,6 +200,9 @@ fn apply_v3_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
 
          CREATE INDEX IF NOT EXISTS idx_transcript_events_scope_turn
            ON transcript_events (root_session_id, generation, subagent_session_id, turn_index, anchor_seq);
+
+         CREATE INDEX IF NOT EXISTS idx_transcript_events_compacted
+           ON transcript_events (root_session_id, generation, compacted_at_ms);
 
          CREATE TABLE IF NOT EXISTS session_subagents (
            root_session_id     TEXT NOT NULL,
@@ -239,9 +264,9 @@ fn apply_v3_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
          CREATE INDEX IF NOT EXISTS idx_session_blob_refs_blob
            ON session_blob_refs (blob_id);
 
-         PRAGMA user_version = 3;",
+         PRAGMA user_version = 4;",
     )
-    .map_err(|err| TranscriptError::sqlite("创建 transcript v3 核心表结构", err))?;
+    .map_err(|err| TranscriptError::sqlite("创建 transcript v4 核心表结构", err))?;
     tx.commit()
         .map_err(|err| TranscriptError::sqlite("提交建表事务", err))?;
     Ok(())
@@ -340,6 +365,18 @@ fn migrate_v2_to_v3_in_tx(tx: &Connection) -> Result<(), TranscriptError> {
          PRAGMA user_version = 3;",
     )
     .map_err(|err| TranscriptError::sqlite("执行 transcript v2->v3 迁移", err))?;
+    Ok(())
+}
+
+fn migrate_v3_to_v4_in_tx(tx: &Connection) -> Result<(), TranscriptError> {
+    ensure_column_exists(tx, "transcript_events", "compacted_at_ms", "INTEGER")?;
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_transcript_events_compacted
+           ON transcript_events (root_session_id, generation, compacted_at_ms);
+
+         PRAGMA user_version = 4;",
+    )
+    .map_err(|err| TranscriptError::sqlite("执行 transcript v3->v4 迁移", err))?;
     Ok(())
 }
 

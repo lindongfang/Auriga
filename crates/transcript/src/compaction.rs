@@ -47,6 +47,15 @@ pub const TRUNCATION_MARKER: &str = "\n...[truncated by auriga-transcript]...\n"
 /// WP2 行内紧凑预览首尾折叠插入的显式标记。
 pub const OFFLOAD_PREVIEW_MARKER: &str = "\n...[offloaded]...\n";
 
+/// WP1 L1 冷态过程条目折叠插入的显式标记。
+pub const COLD_COMPACT_MARKER: &str = "\n...[cold-compacted by auriga]...\n";
+
+/// WP1 L1 冷态过程条目折叠的默认最小行内字节门槛（`1024 B`）。
+pub const DEFAULT_COLD_COMPACT_MIN_INLINE_BYTES: usize = 1_024;
+
+/// WP1 L1 冷态过程条目折叠允许配置的最小行内字节下限（`256 B`）。
+pub const MIN_COLD_COMPACT_MIN_INLINE_BYTES: usize = 256;
+
 /// 已从时间线正文中剥离并原子落盘的内联安全光栅图像元数据引用。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,6 +189,59 @@ pub fn build_compact_preview(text: &str, max_bytes: usize) -> String {
 
     format!(
         "{}{OFFLOAD_PREVIEW_MARKER}{}",
+        &text[..head_end],
+        &text[tail_start..]
+    )
+}
+
+/// 为 L1 冷态过程条目构建包含 [`COLD_COMPACT_MARKER`] 的 UTF-8 安全紧凑预览。
+///
+/// 当源文本含 [`OFFLOAD_PREVIEW_MARKER`]（已外置 `tz-*` 的行内预览）时优先直接替换或重排，
+/// 确保总字节数严格不超过 `max_bytes` 且绝不触发外置磁盘文件解压。
+#[must_use]
+pub fn build_cold_compacted_preview(text: &str, max_bytes: usize) -> String {
+    let marker_len = COLD_COMPACT_MARKER.len();
+    if max_bytes <= marker_len {
+        let end = text.floor_char_boundary(max_bytes);
+        return text[..end].to_owned();
+    }
+
+    let budget = max_bytes - marker_len;
+    if let Some((head_part, tail_part)) = text.split_once(OFFLOAD_PREVIEW_MARKER) {
+        if head_part.len().saturating_add(tail_part.len()) <= budget {
+            return format!("{head_part}{COLD_COMPACT_MARKER}{tail_part}");
+        }
+        let head_budget = (budget / 2).min(450);
+        let tail_budget = (budget - head_budget).min(450);
+        let head_end = head_part.floor_char_boundary(head_budget.min(head_part.len()));
+        let tail_start = tail_part.ceil_char_boundary(tail_part.len().saturating_sub(tail_budget));
+        return format!(
+            "{}{COLD_COMPACT_MARKER}{}",
+            &head_part[..head_end],
+            &tail_part[tail_start..]
+        );
+    }
+
+    let head_budget = (budget / 2).min(450);
+    let tail_budget = (budget - head_budget).min(450);
+    if text.len() > budget {
+        let head_end = text.floor_char_boundary(head_budget.min(text.len()));
+        let raw_tail_start = text.len().saturating_sub(tail_budget).max(head_end);
+        let tail_start = text.ceil_char_boundary(raw_tail_start);
+        return format!(
+            "{}{COLD_COMPACT_MARKER}{}",
+            &text[..head_end],
+            &text[tail_start..]
+        );
+    }
+
+    let short_head = (text.len() / 3).min(head_budget);
+    let short_tail = (text.len() / 3).min(tail_budget);
+    let head_end = text.floor_char_boundary(short_head);
+    let raw_tail_start = text.len().saturating_sub(short_tail).max(head_end);
+    let tail_start = text.ceil_char_boundary(raw_tail_start);
+    format!(
+        "{}{COLD_COMPACT_MARKER}{}",
         &text[..head_end],
         &text[tail_start..]
     )
@@ -438,5 +500,22 @@ mod tests {
             ),
             4096
         );
+    }
+
+    #[test]
+    fn build_cold_compacted_preview_preserves_utf8_and_replaces_offload_marker() {
+        let long_text = format!("START-中文🦀-{}", "中🦀文".repeat(600));
+        let compacted = build_cold_compacted_preview(&long_text, COMPACT_PREVIEW_MAX_BYTES);
+        assert!(compacted.len() <= COMPACT_PREVIEW_MAX_BYTES);
+        assert!(compacted.contains(COLD_COMPACT_MARKER));
+        assert!(compacted.starts_with("START-中文🦀-"));
+
+        let offloaded_preview = build_compact_preview(&long_text, COMPACT_PREVIEW_MAX_BYTES);
+        assert!(offloaded_preview.contains(OFFLOAD_PREVIEW_MARKER));
+        let from_offload =
+            build_cold_compacted_preview(&offloaded_preview, COMPACT_PREVIEW_MAX_BYTES);
+        assert!(from_offload.len() <= COMPACT_PREVIEW_MAX_BYTES);
+        assert!(from_offload.contains(COLD_COMPACT_MARKER));
+        assert!(!from_offload.contains(OFFLOAD_PREVIEW_MARKER));
     }
 }

@@ -1,12 +1,15 @@
-//! 跨平台只读共享删除文件打开原语。
+//! 跨平台只读文件系统原语（共享删除打开与卷可用空间探测）。
 //!
-//! 供 `auriga-blob` 协议处理器及并发读/删文件场景使用：Windows 下显式允许
-//! `FILE_SHARE_READ | FILE_SHARE_DELETE`，避免只读打开期间阻塞删除或替换文件；
-//! Unix 下基于标准只读文件描述符，天然支持已打开句柄在 `unlink` 后继续读完。
+//! - `open_readonly_share_delete`：供 `auriga-blob` 协议处理器及并发读/删文件场景使用（Windows 下显式允许
+//!   `FILE_SHARE_READ | FILE_SHARE_DELETE`；Unix 下基于标准只读文件描述符）；
+//! - `available_disk_space_bytes`：基于三平台系统原生接口（Windows `GetDiskFreeSpaceExW`、
+//!   Unix `libc::statvfs`）查询目标路径所在卷对当前普通用户的可用字节数。
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
+
+use crate::error::PlatformError;
 
 /// 以只读且允许并发读取与删除的模式打开指定路径文件。
 ///
@@ -27,6 +30,134 @@ pub fn open_readonly_share_delete(path: &Path) -> io::Result<File> {
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
     }
     options.open(path)
+}
+
+/// 查询目标路径所在磁盘卷对当前普通用户的可用剩余字节数。
+///
+/// 若 `path` 指向尚未创建的子目录，将沿 [`Path::ancestors`] 自动回溯至首个已存在的目录探测，
+/// 全程只读、绝不创建任何新目录。
+///
+/// # Errors
+///
+/// 当输入路径为空、包含空字符/空字节、没有任何可访问的存在祖先目录，或底层操作系统查询失败时，
+/// 返回语义化 [`PlatformError`]。
+pub fn available_disk_space_bytes(path: &Path) -> Result<u64, PlatformError> {
+    if path.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath {
+            context: "探测可用磁盘空间时输入路径不能为空",
+        });
+    }
+
+    // 在回溯祖先之前先拦截内部空字节/空字符，防止合法父目录掩盖非法路径。
+    validate_no_interior_nul(path)?;
+
+    let target_dir = path
+        .ancestors()
+        .find(|candidate| !candidate.as_os_str().is_empty() && candidate.is_dir())
+        .ok_or(PlatformError::InvalidPath {
+            context: "探测可用磁盘空间时未找到任何已存在的祖先目录",
+        })?;
+
+    query_available_space_platform(target_dir)
+}
+
+#[cfg(windows)]
+fn validate_no_interior_nul(path: &Path) -> Result<(), PlatformError> {
+    use std::os::windows::ffi::OsStrExt;
+    if path.as_os_str().encode_wide().any(|unit| unit == 0) {
+        return Err(PlatformError::InvalidPath {
+            context: "探测可用磁盘空间时路径包含非法空字符",
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn validate_no_interior_nul(path: &Path) -> Result<(), PlatformError> {
+    use std::os::unix::ffi::OsStrExt;
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(PlatformError::InvalidPath {
+            context: "探测可用磁盘空间时路径包含非法空字节",
+        });
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn query_available_space_platform(dir: &Path) -> Result<u64, PlatformError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(PlatformError::InvalidPath {
+            context: "探测可用磁盘空间时路径包含非法空字符",
+        });
+    }
+    wide.push(0);
+
+    let mut free_bytes_available: u64 = 0;
+    // SAFETY: `wide` 为以 `\0` 结尾的 UTF-16 目录路径，`free_bytes_available` 指向有效可写 `u64`，
+    // 其余两个输出参数按 Win32 API 文档允许传空指针。
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &raw mut free_bytes_available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(PlatformError::io(
+            "调用 GetDiskFreeSpaceExW 查询可用磁盘空间",
+            io::Error::last_os_error(),
+        ));
+    }
+    Ok(free_bytes_available)
+}
+
+#[cfg(unix)]
+fn query_available_space_platform(dir: &Path) -> Result<u64, PlatformError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path =
+        CString::new(dir.as_os_str().as_bytes()).map_err(|_| PlatformError::InvalidPath {
+            context: "探测可用磁盘空间时路径包含非法空字节",
+        })?;
+
+    // SAFETY: `libc::statvfs` 为 C POD 结构体，全零初始化后交由系统调用填充。
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path.as_ptr()` 为有效以 `\0` 结尾路径，`&raw mut stat` 指向有效可写结构体。
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), &raw mut stat) };
+    if rc != 0 {
+        return Err(PlatformError::io(
+            "调用 statvfs 查询可用磁盘空间",
+            io::Error::last_os_error(),
+        ));
+    }
+
+    #[allow(clippy::useless_conversion)]
+    let avail_blocks = u64::try_from(stat.f_bavail).map_err(|_| {
+        PlatformError::io(
+            "转换 statvfs 可用块数",
+            io::Error::new(io::ErrorKind::InvalidData, "f_bavail 为负数或超出范围"),
+        )
+    })?;
+    #[allow(clippy::useless_conversion)]
+    let fragment_size = u64::try_from(stat.f_frsize).map_err(|_| {
+        PlatformError::io(
+            "转换 statvfs 分片字节大小",
+            io::Error::new(io::ErrorKind::InvalidData, "f_frsize 为负数或超出范围"),
+        )
+    })?;
+
+    avail_blocks.checked_mul(fragment_size).ok_or_else(|| {
+        PlatformError::io(
+            "计算可用磁盘字节总数",
+            io::Error::new(io::ErrorKind::ArithmeticOverflow, "可用字节数乘法溢出"),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -73,5 +204,94 @@ mod tests {
         assert_eq!(tail.as_slice(), &payload[32 * 1024..]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plat_021_available_disk_space_bytes_handles_existing_ancestor_and_invalid_paths() {
+        let id = crate::random::generate_host_boot_id().unwrap_or(2);
+        let existing_dir =
+            std::env::temp_dir().join(format!("auriga-plat021-{}-{id:x}", std::process::id()));
+        assert!(std::fs::create_dir_all(&existing_dir).is_ok());
+
+        // 1. 已存在目录应成功返回非零可用字节数。
+        let direct_bytes = available_disk_space_bytes(&existing_dir);
+        assert!(
+            matches!(direct_bytes, Ok(bytes) if bytes > 0),
+            "已存在目录必须返回非零可用空间：{direct_bytes:?}"
+        );
+
+        // 2. 尚未创建的多级子目录应沿 ancestors() 回溯至父目录且不创建任何目录。
+        let uncreated_nested = existing_dir
+            .join("uncreated-level-1")
+            .join("uncreated-level-2");
+        assert!(!uncreated_nested.exists());
+        let nested_bytes = available_disk_space_bytes(&uncreated_nested);
+        assert!(
+            matches!(nested_bytes, Ok(bytes) if bytes > 0),
+            "未建多级子目录应成功回溯祖先并返回非零可用空间：{nested_bytes:?}"
+        );
+        assert!(
+            !existing_dir.join("uncreated-level-1").exists(),
+            "探测过程不得在磁盘创建任何新目录"
+        );
+
+        // 3. 空路径与无存在祖先的非法路径必须返回结构化 PlatformError。
+        assert!(
+            matches!(
+                available_disk_space_bytes(Path::new("")),
+                Err(PlatformError::InvalidPath { .. })
+            ),
+            "空路径必须返回 InvalidPath"
+        );
+
+        let orphan_rel = Path::new("auriga-nonexistent-relative-root/nested/leaf");
+        assert!(
+            matches!(
+                available_disk_space_bytes(orphan_rel),
+                Err(PlatformError::InvalidPath { .. })
+            ),
+            "无任何存在祖先的相对路径必须返回 InvalidPath"
+        );
+
+        #[cfg(windows)]
+        {
+            // 在 Windows 查找一个确定未挂载的盘符以验证不存在根前缀报错。
+            let missing_drive = ('Q'..='Z')
+                .map(|letter| {
+                    std::path::PathBuf::from(format!("{letter}:\\auriga-missing-vol\\sub"))
+                })
+                .find(|candidate| {
+                    !candidate
+                        .ancestors()
+                        .any(|a| !a.as_os_str().is_empty() && a.exists())
+                });
+            if let Some(missing_path) = missing_drive {
+                assert!(
+                    matches!(
+                        available_disk_space_bytes(&missing_path),
+                        Err(PlatformError::InvalidPath { .. })
+                    ),
+                    "不存在的盘符路径必须返回 InvalidPath"
+                );
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let mut bad_bytes = existing_dir.as_os_str().as_bytes().to_vec();
+            bad_bytes.extend_from_slice(b"/bad\0leaf");
+            let nul_path = Path::new(OsStr::from_bytes(&bad_bytes));
+            assert!(
+                matches!(
+                    available_disk_space_bytes(nul_path),
+                    Err(PlatformError::InvalidPath { .. })
+                ),
+                "含空字节的路径必须返回 InvalidPath"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&existing_dir);
     }
 }
