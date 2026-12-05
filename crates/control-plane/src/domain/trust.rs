@@ -175,6 +175,7 @@ use auriga_contract::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use hpke::{Deserializable as _, kem::DhP256HkdfSha256};
 use p256::SecretKey;
 use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
@@ -182,7 +183,7 @@ use p256::pkcs8::{DecodePublicKey as _, EncodePublicKey as _};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
-use crate::ports::control_store::{ApprovalSourceChannel, PairedDeviceRecord};
+use crate::ports::control_store::{ApprovalSourceChannel, PairedDeviceRecord, PushTargetRecord};
 
 /// 本机 Owner 连接绑定的固定认证代际（本机连接不经设备账本，不随撤销换代）。
 const LOCAL_OWNER_AUTH_GENERATION: u64 = 0;
@@ -851,6 +852,130 @@ pub fn verify_trust_record_signature(
     vk.verify_prehash(&digest, &sig).is_ok()
 }
 
+/// 解码并校验标准 Base64 编码的 65 字节 SEC1 未压缩 P-256 HPKE 通知公钥（`0x04 || X || Y`）。
+///
+/// 强制拒绝 33 字节压缩公钥、非 `0x04` 前缀、无穷远点及非 P-256 曲线点。
+///
+/// # Errors
+///
+/// 公钥格式或曲线点非法时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn decode_and_validate_p256_hpke_public_key_b64(
+    hpke_public_key_b64: &str,
+) -> Result<(Vec<u8>, String), ContractErrorCategory> {
+    let trimmed = hpke_public_key_b64.trim();
+    if trimmed.is_empty() {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let raw = STANDARD
+        .decode(trimmed)
+        .map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    if raw.len() != 65 || raw[0] != 0x04 {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    p256::PublicKey::from_sec1_bytes(&raw).map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    <DhP256HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(&raw)
+        .map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    let canonical_b64 = STANDARD.encode(&raw);
+    Ok((raw, canonical_b64))
+}
+
+/// 生成独立于真实 `deviceId` 的随机不透明推送路由标识（`pt_<32 位小写十六进制>`，使用 OS CSPRNG）。
+///
+/// # Errors
+///
+/// 系统随机源不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+pub fn generate_random_push_target_id() -> Result<String, ContractErrorCategory> {
+    let mut buf = [0_u8; 16];
+    getrandom::fill(&mut buf).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+    let mut out = String::with_capacity(3 + 32);
+    out.push_str("pt_");
+    for byte in buf {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+/// 构造带域分离前缀与 `u32` 大端长度定界的 `push_targets` 签名规范化载荷。
+#[must_use]
+pub fn encode_push_target_record_sign_payload(
+    node_id: &str,
+    client_device_id: &str,
+    notifier_device_id: &str,
+    push_target_id: &str,
+    hpke_public_key_b64: &str,
+    auth_generation: u64,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        64 + node_id.len()
+            + client_device_id.len()
+            + notifier_device_id.len()
+            + push_target_id.len()
+            + hpke_public_key_b64.len(),
+    );
+    out.extend_from_slice(b"auriga-push-target-record-v1\0");
+    push_len32_bytes(&mut out, node_id.as_bytes());
+    push_len32_bytes(&mut out, client_device_id.as_bytes());
+    push_len32_bytes(&mut out, notifier_device_id.as_bytes());
+    push_len32_bytes(&mut out, push_target_id.as_bytes());
+    push_len32_bytes(&mut out, hpke_public_key_b64.as_bytes());
+    out.extend_from_slice(&auth_generation.to_be_bytes());
+    out
+}
+
+/// 使用节点密钥签名器对一条推送目标绑定记录生成标准 Base64 编码的 ES256 `record_signature`。
+///
+/// # Errors
+///
+/// 签名执行失败时返回 [`ContractErrorCategory::InternalUnavailable`]。
+pub fn sign_push_target_record(
+    signer: &dyn NodeKeySigner,
+    client_device_id: &str,
+    notifier_device_id: &str,
+    push_target_id: &str,
+    hpke_public_key_b64: &str,
+    auth_generation: u64,
+) -> Result<String, ContractErrorCategory> {
+    let payload = encode_push_target_record_sign_payload(
+        signer.node_id(),
+        client_device_id,
+        notifier_device_id,
+        push_target_id,
+        hpke_public_key_b64,
+        auth_generation,
+    );
+    let sig = signer.sign_es256(&payload)?;
+    Ok(STANDARD.encode(sig))
+}
+
+/// 使用当前节点 SPKI 公钥验签一条持久化 `push_targets` 绑定记录。
+#[must_use]
+pub fn verify_push_target_record_signature(
+    node_id: &str,
+    node_spki_der: &[u8],
+    record: &PushTargetRecord,
+) -> bool {
+    let Ok(sig_bytes) = STANDARD.decode(record.record_signature.trim()) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+        return false;
+    };
+    let Ok(vk) = VerifyingKey::from_public_key_der(node_spki_der) else {
+        return false;
+    };
+    let payload = encode_push_target_record_sign_payload(
+        node_id,
+        &record.client_device_id,
+        &record.notifier_device_id,
+        &record.push_target_id,
+        &record.hpke_public_key_b64,
+        record.auth_generation,
+    );
+    let digest = Sha256::digest(&payload);
+    vk.verify_prehash(&digest, &sig).is_ok()
+}
+
 const MAX_DEVICE_JWS_BYTES: usize = 8192;
 const MAX_CLOCK_SKEW_SECS: i64 = 60;
 const MAX_ASSERTION_LIFETIME_SECS: i64 = 120;
@@ -1193,6 +1318,36 @@ struct DeviceEntry {
     revoked: bool,
 }
 
+#[derive(Clone, Debug)]
+struct StoredPushTarget {
+    client_device_id: Box<str>,
+    notifier_device_id: Box<str>,
+    notifier_scope_id: u64,
+    push_target_id: Box<str>,
+    hpke_public_key_sec1: Box<[u8]>,
+    auth_generation: u64,
+}
+
+/// 经信任账本核验且严格隔离至对应 `RemoteNotifier` 作用域的推送目标快照。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedPushTarget {
+    /// 宿主签发的随机不透明推送路由标识（`pt_<32 位十六进制>`）。
+    pub push_target_id: String,
+    /// 所属委托中继设备标识。
+    pub notifier_device_id: String,
+    /// 65 字节未压缩 P-256 HPKE 通知公钥（`0x04 || X || Y`）。
+    pub hpke_public_key_sec1: Vec<u8>,
+}
+
+/// 推送绑定表启动逐条验签加载结果报告。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PushTargetLoadReport {
+    /// 成功验签且所属客户端/中继均有效的推送绑定条目数。
+    pub loaded_count: usize,
+    /// 被拒载作废的篡改或孤立无效绑定脱敏告警列表。
+    pub tampered_notices: Vec<TamperedTrustRecordNotice>,
+}
+
 /// 设备撤销或重新配对推进认证代际时发布的实时授权失效广播事件。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuthInvalidationEvent {
@@ -1206,15 +1361,17 @@ pub struct AuthInvalidationEvent {
 
 /// 控制面唯一的连接准入与令牌签发闸门。
 ///
-/// 信任账本当前为运行期内存实现，Milestone 4（远程接入）改由 `control.db` 事务持久化，对外接口保持不变。
+/// 信任账本由 `control.db` 签名事务持久化，运行期持有已验签设备账本与隔离推送目标映射。
 pub struct TrustGate {
     host_boot_id: u64,
     owner: OsUserId,
     trusted_desktop_executables: Vec<PathBuf>,
     verifier: Box<dyn DeviceSignatureVerifier>,
     devices: RwLock<HashMap<Box<str>, DeviceEntry>>,
+    push_targets: RwLock<HashMap<Box<str>, StoredPushTarget>>,
     tampered_devices: RwLock<HashSet<Box<str>>>,
     tampered_count: AtomicU32,
+    tampered_push_target_count: AtomicU32,
     invalidation_tx: broadcast::Sender<AuthInvalidationEvent>,
 }
 
@@ -1245,8 +1402,10 @@ impl TrustGate {
             trusted_desktop_executables: Vec::new(),
             verifier,
             devices: RwLock::new(HashMap::new()),
+            push_targets: RwLock::new(HashMap::new()),
             tampered_devices: RwLock::new(HashSet::new()),
             tampered_count: AtomicU32::new(0),
+            tampered_push_target_count: AtomicU32::new(0),
             invalidation_tx,
         }
     }
@@ -1515,6 +1674,7 @@ impl TrustGate {
         let had_previous = previous.is_some();
         let auth_generation = previous.map_or(1, |prev| prev.auth_generation.saturating_add(1));
         let device_id_for_event = device.device_id.clone();
+        let is_notifier = matches!(device.kind, PairedDeviceKind::Notifier { .. });
         devices.insert(
             device.device_id.into_boxed_str(),
             DeviceEntry {
@@ -1525,6 +1685,16 @@ impl TrustGate {
             },
         );
         drop(devices);
+        if let Ok(mut targets) = self.push_targets.write() {
+            if is_notifier {
+                targets.remove(device_id_for_event.as_str());
+            } else {
+                targets.retain(|cid, pt| {
+                    cid.as_ref() != device_id_for_event
+                        && pt.notifier_device_id.as_ref() != device_id_for_event
+                });
+            }
+        }
         if had_previous {
             let _ = self.invalidation_tx.send(AuthInvalidationEvent {
                 device_id: device_id_for_event,
@@ -1558,6 +1728,13 @@ impl TrustGate {
             _ => None,
         };
         drop(devices);
+        if invalidated_gen.is_some()
+            && let Ok(mut targets) = self.push_targets.write()
+        {
+            targets.retain(|cid, pt| {
+                cid.as_ref() != device_id && pt.notifier_device_id.as_ref() != device_id
+            });
+        }
         if let Some(min_valid_generation) = invalidated_gen {
             let _ = self.invalidation_tx.send(AuthInvalidationEvent {
                 device_id: device_id.to_owned(),
@@ -1607,13 +1784,15 @@ impl TrustGate {
         self.check_grant_invalidation(grant).is_none()
     }
 
-    /// 返回启动加载信任账本时检出且尚未被管理员重新签署修复的篡改记录计数。
+    /// 返回启动加载信任账本与推送绑定表时检出且尚未修复的篡改/孤儿记录总计数。
     #[must_use]
     pub fn tampered_record_count(&self) -> u32 {
-        self.tampered_count.load(Ordering::Acquire)
+        self.tampered_count
+            .load(Ordering::Acquire)
+            .saturating_add(self.tampered_push_target_count.load(Ordering::Acquire))
     }
 
-    /// 列出当前内存中已验证（含已撤销）的设备摘要列表（按 `device_id` 升序）。
+    /// 列出当前内存中已验证（含已撤销）的设备摘要列表（按 `device_id` 升序，含脱敏推送绑定状态）。
     ///
     /// # Errors
     ///
@@ -1623,18 +1802,320 @@ impl TrustGate {
             .devices
             .read()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let targets = self
+            .push_targets
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
         let mut list: Vec<PairedDeviceSummary> = devices
             .iter()
-            .map(|(device_id, entry)| PairedDeviceSummary {
-                device_id: device_id.as_ref().to_owned(),
-                role: entry.kind.role(),
-                revoked: entry.revoked,
-                auth_generation: entry.auth_generation,
-                public_key_fingerprint: Some(compute_spki_fingerprint_hex(&entry.public_key)),
+            .map(|(device_id, entry)| {
+                let role = entry.kind.role();
+                let (push_target_configured, push_binding_notifier_id, bound_push_target_count) =
+                    match role {
+                        RemotePeerRole::Client => {
+                            if let Some(binding) = targets.get(device_id.as_ref()) {
+                                (
+                                    Some(true),
+                                    Some(binding.notifier_device_id.as_ref().to_owned()),
+                                    None,
+                                )
+                            } else {
+                                (Some(false), None, None)
+                            }
+                        }
+                        RemotePeerRole::Notifier => {
+                            let cnt = targets
+                                .values()
+                                .filter(|pt| pt.notifier_device_id.as_ref() == device_id.as_ref())
+                                .count();
+                            (None, None, Some(u32::try_from(cnt).unwrap_or(u32::MAX)))
+                        }
+                        RemotePeerRole::Unknown => (None, None, None),
+                    };
+                PairedDeviceSummary {
+                    device_id: device_id.as_ref().to_owned(),
+                    role,
+                    revoked: entry.revoked,
+                    auth_generation: entry.auth_generation,
+                    public_key_fingerprint: Some(compute_spki_fingerprint_hex(&entry.public_key)),
+                    push_target_configured,
+                    push_binding_notifier_id,
+                    bound_push_target_count,
+                }
             })
             .collect();
         list.sort_by(|a, b| a.device_id.cmp(&b.device_id));
         Ok(list)
+    }
+
+    /// 校验目标设备是否处于已配对、未撤销且角色为 `Notifier` 的活跃状态。
+    #[must_use]
+    pub fn is_active_notifier_device(&self, notifier_device_id: &str) -> bool {
+        let Ok(devices) = self.devices.read() else {
+            return false;
+        };
+        devices
+            .get(notifier_device_id)
+            .is_some_and(|entry| !entry.revoked && entry.kind.role() == RemotePeerRole::Notifier)
+    }
+
+    /// 逐条验签启动加载的 `push_targets` 持久化记录并核对关联客户端与中继仍有效。
+    ///
+    /// 任何签名缺失/失败、公钥非法、代际不一致或所属设备缺失/角色不符/已撤销的孤儿记录均拒绝加载，
+    /// 并计入 `tampered_push_target_count` 供状态与诊断告警。
+    ///
+    /// # Errors
+    ///
+    /// 内部锁损坏时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn load_verified_push_targets(
+        &self,
+        node_id: &str,
+        node_spki_der: &[u8],
+        records: &[PushTargetRecord],
+    ) -> Result<PushTargetLoadReport, ContractErrorCategory> {
+        let devices = self
+            .devices
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let mut verified_map: HashMap<Box<str>, StoredPushTarget> = HashMap::new();
+        let mut seen_push_target_ids: HashSet<String> = HashSet::new();
+        let mut notices = Vec::new();
+
+        for record in records {
+            match Self::validate_loaded_push_target_record(
+                node_id,
+                node_spki_der,
+                record,
+                &devices,
+                &mut seen_push_target_ids,
+            ) {
+                Ok(target) => {
+                    verified_map.insert(record.client_device_id.clone().into_boxed_str(), target);
+                }
+                Err(notice) => notices.push(notice),
+            }
+        }
+        drop(devices);
+
+        let loaded_count = verified_map.len();
+        let tampered_total = u32::try_from(notices.len()).unwrap_or(u32::MAX);
+        {
+            let mut targets_guard = self
+                .push_targets
+                .write()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            *targets_guard = verified_map;
+        }
+        self.tampered_push_target_count
+            .store(tampered_total, Ordering::Release);
+
+        Ok(PushTargetLoadReport {
+            loaded_count,
+            tampered_notices: notices,
+        })
+    }
+
+    fn validate_loaded_push_target_record(
+        node_id: &str,
+        node_spki_der: &[u8],
+        record: &PushTargetRecord,
+        devices: &HashMap<Box<str>, DeviceEntry>,
+        seen_push_target_ids: &mut HashSet<String>,
+    ) -> Result<StoredPushTarget, TamperedTrustRecordNotice> {
+        let make_notice = |reason: &'static str| TamperedTrustRecordNotice {
+            device_id_hash: short_device_id_hash(&record.client_device_id),
+            reason,
+        };
+        if record.client_device_id.trim().is_empty()
+            || record.notifier_device_id.trim().is_empty()
+            || record.push_target_id.trim().is_empty()
+        {
+            return Err(make_notice("invalid_push_target_fields"));
+        }
+        if !verify_push_target_record_signature(node_id, node_spki_der, record) {
+            return Err(make_notice("push_target_signature_failed"));
+        }
+        let Ok((hpke_bytes, _)) =
+            decode_and_validate_p256_hpke_public_key_b64(&record.hpke_public_key_b64)
+        else {
+            return Err(make_notice("invalid_hpke_public_key"));
+        };
+        let Some(client_entry) = devices.get(record.client_device_id.as_str()) else {
+            return Err(make_notice("orphan_push_target_missing_client"));
+        };
+        if client_entry.revoked
+            || client_entry.kind.role() != RemotePeerRole::Client
+            || client_entry.auth_generation != record.auth_generation
+        {
+            return Err(make_notice("orphan_or_stale_push_target_client"));
+        }
+        let Some(notifier_entry) = devices.get(record.notifier_device_id.as_str()) else {
+            return Err(make_notice("orphan_push_target_missing_notifier"));
+        };
+        let PairedDeviceKind::Notifier { notifier_scope_id } = notifier_entry.kind else {
+            return Err(make_notice("orphan_push_target_non_notifier"));
+        };
+        if notifier_entry.revoked {
+            return Err(make_notice("orphan_push_target_revoked_notifier"));
+        }
+        if !seen_push_target_ids.insert(record.push_target_id.clone()) {
+            return Err(make_notice("duplicate_push_target_id"));
+        }
+        Ok(StoredPushTarget {
+            client_device_id: record.client_device_id.clone().into_boxed_str(),
+            notifier_device_id: record.notifier_device_id.clone().into_boxed_str(),
+            notifier_scope_id,
+            push_target_id: record.push_target_id.clone().into_boxed_str(),
+            hpke_public_key_sec1: hpke_bytes.into_boxed_slice(),
+            auth_generation: record.auth_generation,
+        })
+    }
+
+    /// 将已落库的推送目标绑定写入内存表（仅限合法 `RemoteClient` 绑定后同步内存态）。
+    ///
+    /// # Errors
+    ///
+    /// 客户端或中继已失效、公钥非法或锁不可用时返回对应 [`ContractErrorCategory`]。
+    pub fn apply_persisted_push_target(
+        &self,
+        grant: &ConnectionGrant,
+        record: &PushTargetRecord,
+    ) -> Result<(), ContractErrorCategory> {
+        if grant.access_scope() != AccessScope::RemoteClient
+            || grant.device_id() != Some(record.client_device_id.as_str())
+        {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let (hpke_bytes, _) =
+            decode_and_validate_p256_hpke_public_key_b64(&record.hpke_public_key_b64)?;
+        let devices = self
+            .devices
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let Some(client_entry) = devices.get(record.client_device_id.as_str()) else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+        if client_entry.revoked
+            || client_entry.kind.role() != RemotePeerRole::Client
+            || client_entry.auth_generation != record.auth_generation
+        {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let Some(notifier_entry) = devices.get(record.notifier_device_id.as_str()) else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        let PairedDeviceKind::Notifier { notifier_scope_id } = notifier_entry.kind else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        if notifier_entry.revoked {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        drop(devices);
+
+        let mut targets = self
+            .push_targets
+            .write()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        targets.insert(
+            record.client_device_id.clone().into_boxed_str(),
+            StoredPushTarget {
+                client_device_id: record.client_device_id.clone().into_boxed_str(),
+                notifier_device_id: record.notifier_device_id.clone().into_boxed_str(),
+                notifier_scope_id,
+                push_target_id: record.push_target_id.clone().into_boxed_str(),
+                hpke_public_key_sec1: hpke_bytes.into_boxed_slice(),
+                auth_generation: record.auth_generation,
+            },
+        );
+        Ok(())
+    }
+
+    /// 从内存推送绑定表中移除指定 `RemoteClient` 的绑定记录。
+    ///
+    /// # Errors
+    ///
+    /// 锁不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn remove_push_target_for_client(
+        &self,
+        grant: &ConnectionGrant,
+    ) -> Result<Option<String>, ContractErrorCategory> {
+        if grant.access_scope() != AccessScope::RemoteClient {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let Some(client_id) = grant.device_id() else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+        let mut targets = self
+            .push_targets
+            .write()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        Ok(targets
+            .remove(client_id)
+            .map(|removed| removed.push_target_id.as_ref().to_owned()))
+    }
+
+    /// 严格按 [`NotifierWatchToken`] 绑定的 `notifier_scope_id` 列出该中继有权观测的推送目标（编译期隔离）。
+    ///
+    /// # Errors
+    ///
+    /// 内存锁不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn list_push_targets_for_notifier(
+        &self,
+        notifier: &NotifierWatchToken,
+    ) -> Result<Vec<VerifiedPushTarget>, ContractErrorCategory> {
+        let devices = self
+            .devices
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let targets = self
+            .push_targets
+            .read()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let scope_id = notifier.notifier_scope_id();
+        let mut out: Vec<VerifiedPushTarget> = targets
+            .values()
+            .filter(|pt| pt.notifier_scope_id == scope_id)
+            .filter(|pt| {
+                devices.get(pt.client_device_id.as_ref()).is_some_and(|c| {
+                    !c.revoked
+                        && c.kind.role() == RemotePeerRole::Client
+                        && c.auth_generation == pt.auth_generation
+                }) && devices
+                    .get(pt.notifier_device_id.as_ref())
+                    .is_some_and(|n| {
+                        !n.revoked
+                            && matches!(
+                                n.kind,
+                                PairedDeviceKind::Notifier {
+                                    notifier_scope_id: ns
+                                } if ns == scope_id && n.auth_generation == notifier.auth_generation()
+                            )
+                    })
+            })
+            .map(|pt| VerifiedPushTarget {
+                push_target_id: pt.push_target_id.as_ref().to_owned(),
+                notifier_device_id: pt.notifier_device_id.as_ref().to_owned(),
+                hpke_public_key_sec1: pt.hpke_public_key_sec1.as_ref().to_vec(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.push_target_id.cmp(&b.push_target_id));
+        Ok(out)
+    }
+
+    /// 按 [`NotifierWatchToken`] 与指定 `push_target_id` 精确查找单一受管目标（用于新绑定定向唤醒）。
+    ///
+    /// # Errors
+    ///
+    /// 内存锁不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn find_push_target_for_notifier(
+        &self,
+        notifier: &NotifierWatchToken,
+        push_target_id: &str,
+    ) -> Result<Option<VerifiedPushTarget>, ContractErrorCategory> {
+        let targets = self.list_push_targets_for_notifier(notifier)?;
+        Ok(targets
+            .into_iter()
+            .find(|target| target.push_target_id == push_target_id))
     }
 
     /// 启动加载并逐条验签持久化信任账本记录；任何签名缺失、格式非法或验签失败记录一律作废并累加告警计数。
@@ -1777,6 +2258,17 @@ impl TrustGate {
             self.tampered_count.store(new_count, Ordering::Release);
         }
 
+        if let Ok(mut targets) = self.push_targets.write() {
+            if record.revoked || kind.role() != RemotePeerRole::Notifier {
+                targets.retain(|cid, pt| {
+                    cid.as_ref() != record.device_id
+                        && pt.notifier_device_id.as_ref() != record.device_id
+                });
+            } else {
+                targets.remove(record.device_id.as_str());
+            }
+        }
+
         if record.revoked {
             let _ = self.invalidation_tx.send(AuthInvalidationEvent {
                 device_id: record.device_id.clone(),
@@ -1791,12 +2283,30 @@ impl TrustGate {
             });
         }
 
+        let (push_target_configured, push_binding_notifier_id, bound_push_target_count) =
+            match kind.role() {
+                RemotePeerRole::Client => (Some(false), None, None),
+                RemotePeerRole::Notifier => {
+                    let cnt = self.push_targets.read().map_or(0, |targets| {
+                        targets
+                            .values()
+                            .filter(|pt| pt.notifier_device_id.as_ref() == record.device_id)
+                            .count()
+                    });
+                    (None, None, Some(u32::try_from(cnt).unwrap_or(u32::MAX)))
+                }
+                RemotePeerRole::Unknown => (None, None, None),
+            };
+
         Ok(PairedDeviceSummary {
             device_id: record.device_id.clone(),
             role: kind.role(),
             revoked: record.revoked,
             auth_generation: record.auth_generation,
             public_key_fingerprint: Some(fp),
+            push_target_configured,
+            push_binding_notifier_id,
+            bound_push_target_count,
         })
     }
 }

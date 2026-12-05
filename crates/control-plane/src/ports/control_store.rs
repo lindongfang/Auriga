@@ -104,6 +104,49 @@ pub struct PairedDeviceRecord {
     pub updated_at_ms: i64,
 }
 
+/// 持久化推送目标绑定记录（`control.db` `push_targets` 表，v5 引入）。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PushTargetRecord {
+    /// 绑定所属移动客户端设备标识（主键，强制匹配 `RemoteClient` 的 `device_id`）。
+    pub client_device_id: String,
+    /// 委托接收该客户端加密摘要的中继设备标识（须为未撤销 `"notifier"`）。
+    pub notifier_device_id: String,
+    /// 宿主生成的随机不透明推送路由标识（`pt_<32 位小写十六进制>`，全局唯一）。
+    pub push_target_id: String,
+    /// 标准 Base64 编码的 65 字节未压缩 P-256 HPKE 通知公钥。
+    pub hpke_public_key_b64: String,
+    /// 绑定写入时客户端所处的认证代际（供启动与事务一致性核验）。
+    pub auth_generation: u64,
+    /// 节点身份密钥签发的标准 Base64 ES256 签名。
+    pub record_signature: String,
+    /// 最近更新时间戳（Unix 毫秒）。
+    pub updated_at_ms: i64,
+}
+
+/// 校验 [`PushTargetRecord`] 的必填字段非空白且 `auth_generation > 0`。
+///
+/// # Errors
+///
+/// 任一必填字段为空白或 `auth_generation == 0` 时返回 [`ControlStoreError::InvalidInput`]。
+pub fn validate_push_target_record(record: &PushTargetRecord) -> Result<(), ControlStoreError> {
+    if record.client_device_id.trim().is_empty()
+        || record.notifier_device_id.trim().is_empty()
+        || record.push_target_id.trim().is_empty()
+        || record.hpke_public_key_b64.trim().is_empty()
+        || record.record_signature.trim().is_empty()
+    {
+        return Err(ControlStoreError::InvalidInput(
+            "push_targets 必填字段不能为空".to_owned(),
+        ));
+    }
+    if record.auth_generation == 0 {
+        return Err(ControlStoreError::InvalidInput(
+            "push_targets.auth_generation 必须大于 0".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// `ControlStore::backup_online_to_path` 返回的在线导出数据库元信息。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ControlBackupMetadata {
@@ -723,6 +766,34 @@ pub trait ControlStore: Send + Sync {
         &self,
         dest_sqlite_path: &Path,
     ) -> Result<ControlBackupMetadata, ControlStoreError>;
+
+    /// 在单事务内登记或覆盖指定客户端的 HPKE 推送目标绑定（事务内强校验 `client` 未撤销且代际匹配、`notifier` 存在且未撤销）。
+    ///
+    /// # Errors
+    ///
+    /// 字段非法或 `push_target_id` 碰撞返回 [`ControlStoreError::InvalidInput`] / [`ControlStoreError::AlreadyExists`]，
+    /// 设备不存在或已撤销返回 [`ControlStoreError::NotFound`] / [`ControlStoreError::InvalidInput`]。
+    fn upsert_push_target_record(
+        &self,
+        record: PushTargetRecord,
+    ) -> Result<PushTargetRecord, ControlStoreError>;
+
+    /// 按移动客户端设备标识注销其推送目标绑定；若原先存在记录则返回被删除的原 `push_target_id`。
+    ///
+    /// # Errors
+    ///
+    /// `client_device_id` 空白返回 [`ControlStoreError::InvalidInput`]。
+    fn delete_push_target_for_client(
+        &self,
+        client_device_id: &str,
+    ) -> Result<Option<String>, ControlStoreError>;
+
+    /// 列出全部持久化的推送目标绑定记录（含完整 `record_signature` 供启动验签，按 `client_device_id` 升序）。
+    ///
+    /// # Errors
+    ///
+    /// 存储不可用返回 [`ControlStoreError::Unavailable`]。
+    fn list_push_target_records(&self) -> Result<Vec<PushTargetRecord>, ControlStoreError>;
 }
 
 /// 控制面向宿主注入的“在线一致性备份封包”窄端口（确保 `HostBackupCreate` IPC 产出完整 `AURIGABK\x00\x01` 封包）。
@@ -762,6 +833,7 @@ struct MemoryState {
     next_audit_id: u64,
     node_identity: Option<NodeIdentityRecord>,
     paired_devices: BTreeMap<String, PairedDeviceRecord>,
+    push_targets: BTreeMap<String, PushTargetRecord>,
 }
 
 /// 线程安全、零磁盘 I/O 的纯内存 [`ControlStore`] 参考实现。
@@ -777,10 +849,10 @@ impl Default for InMemoryControlStore {
 }
 
 impl InMemoryControlStore {
-    /// 构造默认结构版本为 `4` 的纯内存控制面存储（与 `control.db` v4 契约对齐）。
+    /// 构造默认结构版本为 `5` 的纯内存控制面存储（与 `control.db` v5 契约对齐）。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(4)
+        Self::with_schema_version(5)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。
@@ -797,6 +869,7 @@ impl InMemoryControlStore {
                 next_audit_id: 1,
                 node_identity: None,
                 paired_devices: BTreeMap::new(),
+                push_targets: BTreeMap::new(),
             }),
         }
     }
@@ -1302,6 +1375,7 @@ impl ControlStore for InMemoryControlStore {
         };
         guard.node_identity = Some(updated.clone());
         guard.paired_devices.clear();
+        guard.push_targets.clear();
         Ok(updated)
     }
 
@@ -1360,7 +1434,7 @@ impl ControlStore for InMemoryControlStore {
         }
         let record = PairedDeviceRecord {
             device_id: write.device_id.clone(),
-            role: write.role,
+            role: write.role.clone(),
             public_key_b64: write.public_key_b64,
             auth_generation: next_gen,
             revoked: false,
@@ -1368,7 +1442,16 @@ impl ControlStore for InMemoryControlStore {
             record_signature: Some(sig),
             updated_at_ms: write.updated_at_ms,
         };
-        guard.paired_devices.insert(write.device_id, record.clone());
+        guard
+            .paired_devices
+            .insert(write.device_id.clone(), record.clone());
+        if write.role == "notifier" {
+            guard.push_targets.remove(&write.device_id);
+        } else {
+            guard.push_targets.retain(|client_id, pt| {
+                client_id != &write.device_id && pt.notifier_device_id != write.device_id
+            });
+        }
         Ok(record)
     }
 
@@ -1413,6 +1496,9 @@ impl ControlStore for InMemoryControlStore {
         guard
             .paired_devices
             .insert(device_id.to_owned(), updated.clone());
+        guard
+            .push_targets
+            .retain(|client_id, pt| client_id != device_id && pt.notifier_device_id != device_id);
         Ok(Some(updated))
     }
 
@@ -1428,5 +1514,82 @@ impl ControlStore for InMemoryControlStore {
         Err(ControlStoreError::Unavailable(
             "纯内存 ControlStore 不支持 SQLite 文件在线导出".to_owned(),
         ))
+    }
+
+    fn upsert_push_target_record(
+        &self,
+        record: PushTargetRecord,
+    ) -> Result<PushTargetRecord, ControlStoreError> {
+        validate_push_target_record(&record)?;
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let Some(client) = guard.paired_devices.get(&record.client_device_id) else {
+            return Err(ControlStoreError::NotFound(format!(
+                "客户端设备 {} 不存在",
+                record.client_device_id
+            )));
+        };
+        if client.revoked
+            || client.role != "client"
+            || client.auth_generation != record.auth_generation
+        {
+            return Err(ControlStoreError::InvalidInput(format!(
+                "客户端设备 {} 状态或认证代际无效",
+                record.client_device_id
+            )));
+        }
+        let Some(notifier) = guard.paired_devices.get(&record.notifier_device_id) else {
+            return Err(ControlStoreError::NotFound(format!(
+                "中继设备 {} 不存在",
+                record.notifier_device_id
+            )));
+        };
+        if notifier.revoked || notifier.role != "notifier" {
+            return Err(ControlStoreError::InvalidInput(format!(
+                "目标设备 {} 不是有效未撤销 notifier",
+                record.notifier_device_id
+            )));
+        }
+        if guard.push_targets.iter().any(|(cid, existing)| {
+            cid != &record.client_device_id && existing.push_target_id == record.push_target_id
+        }) {
+            return Err(ControlStoreError::AlreadyExists(format!(
+                "push_target_id={} 冲突",
+                record.push_target_id
+            )));
+        }
+        guard
+            .push_targets
+            .insert(record.client_device_id.clone(), record.clone());
+        Ok(record)
+    }
+
+    fn delete_push_target_for_client(
+        &self,
+        client_device_id: &str,
+    ) -> Result<Option<String>, ControlStoreError> {
+        if client_device_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "client_device_id 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        Ok(guard
+            .push_targets
+            .remove(client_device_id)
+            .map(|removed| removed.push_target_id))
+    }
+
+    fn list_push_target_records(&self) -> Result<Vec<PushTargetRecord>, ControlStoreError> {
+        let guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        Ok(guard.push_targets.values().cloned().collect())
     }
 }

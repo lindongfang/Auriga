@@ -84,7 +84,9 @@ flowchart TD
 
 ### Milestone 5：外部移动端与推送中继对接
 - **触发条件**：独立外部移动端或推送中继项目正式启动。
-- **交付范围**：登记 `notifier` 的 `pushTargetId` 与 HPKE 公钥并支持级联撤销；落地 `RemoteNotifier` 作用域过滤与定长填充 RFC 9180 HPKE 加密 `Watch<AttentionDigest>`；导出对外 JSON Schema 并提供本地模拟**协议探针宿主**；补齐桌面端 `notifier` 设备审批界面；按 [ADR-0007](architecture/decisions.md) 复评跨端协议升级策略。
+- **交付范围**：
+  - **M5-1（控制面、存储与 HPKE 零中心推送，已落地）**：登记 `RemoteClient` 移动端的 `pushTargetId`（`pt_<32hex>`）与 65B 未压缩 P-256 HPKE 公钥（绑定活跃 `notifier`）并支持同事务双向级联撤销；落地 `control.db` v5 `push_targets` 签名账本；落地 `RemoteNotifier` 中继作用域过滤、静默抑制与 `256 B` 定长填充 RFC 9180 HPKE（`DHKEM(P-256)` + `ChaCha20Poly1305`）加密 `Watch<AttentionDigest>`（`AttentionDigestEnvelope.revision` + `AttentionDigestPlaintext`）；按 [ADR-0007](architecture/decisions.md) 完成跨端协议升级策略复评（`ADR-0024`）。
+  - **M5-2（跨仓 Schema、协议探针与桌面审批 UI，待后续推进）**：导出对外标准 JSON Schema（`schemars`）并提供仓库内本地模拟**协议探针宿主**；补齐桌面端 `notifier` 设备审批与推送绑定摘要界面。
 - **验收判据**：`RemoteNotifier` 中继隔离、静默抑制与定长 HPKE 摘要防篡改/防重放验证通过；外部移动端与桌面工作台同时接入同一节点免顶号串行协同。
 
 ## 4. 后续演进待办池（Backlog）

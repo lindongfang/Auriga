@@ -4,55 +4,61 @@
  * 仅在 `tsc --noEmit -p tests/tsconfig.json` 下检查，不会构建进应用生产产物 `dist/`。
  */
 
-import type {
-  ApprovalCardPayload,
-  ApprovalDecidedResult,
-  ContractErrorCategory,
-  DeviceListResult,
-  DeviceRevokeResult,
-  EmptyCommandAck,
-  ExternalSessionPreviewResult,
-  ExternalSessionPromptResult,
-  ExternalSessionsListResult,
-  HarnessCircuitReasonWire,
-  HarnessCircuitStateWire,
-  HarnessConfigListResult,
-  HarnessDeploymentAdvisoryWire,
-  HarnessDoctorEntry,
-  HarnessRuntimeConfigItem,
-  HostBackupCreatedResult,
-  HostDoctorSummary,
-  HostStatusSnapshot,
-  KeyProtectionLevel,
-  NativeHarnessStorageRef,
-  PairedDeviceSummary,
-  PairingRequestDecidedResult,
-  PairingRequestsListResult,
-  PairingRequestStatusWire,
-  PendingPairingRequestSummary,
-  PermissionOptionWire,
-  RemoteGatewayStatusResult,
-  RemotePairingCodeResult,
-  RemoteTlsProvisioningModeWire,
-  SessionArchivedResult,
-  SessionCreatedResult,
-  SessionDeletedResult,
-  SessionHistoryPageResult,
-  SessionListResult,
-  SessionPrewarmResult,
-  SessionSubagentsListResult,
-  SessionSummary,
-  SessionTransportPort,
-  StorageCompactColdResult,
-  StorageSoftWarning,
-  StorageSoftWarningKind,
-  StorageStatsResult,
-  SubagentDelegationPayload,
-  SubagentIndexEntry,
-  SubagentStatus,
-  TimelineDelta,
-  TimelineHistoryItem,
-  TurnPageDirectionWire,
+import {
+  FEATURE_ATTENTION_DIGEST_HPKE_V1,
+  FEATURE_PUSH_TARGET_BINDING_V1,
+  type ApprovalCardPayload,
+  type ApprovalDecidedResult,
+  type AttentionDigestEnvelope,
+  type AttentionDigestPlaintext,
+  type ContractErrorCategory,
+  type DeviceListResult,
+  type DeviceRevokeResult,
+  type EmptyCommandAck,
+  type ExternalSessionPreviewResult,
+  type ExternalSessionPromptResult,
+  type ExternalSessionsListResult,
+  type HarnessCircuitReasonWire,
+  type HarnessCircuitStateWire,
+  type HarnessConfigListResult,
+  type HarnessDeploymentAdvisoryWire,
+  type HarnessDoctorEntry,
+  type HarnessRuntimeConfigItem,
+  type HostBackupCreatedResult,
+  type HostDoctorSummary,
+  type HostStatusSnapshot,
+  type KeyProtectionLevel,
+  type NativeHarnessStorageRef,
+  type PairedDeviceSummary,
+  type PairingRequestDecidedResult,
+  type PairingRequestsListResult,
+  type PairingRequestStatusWire,
+  type PendingPairingRequestSummary,
+  type PermissionOptionWire,
+  type PushTargetRegisteredResult,
+  type PushTargetUnregisteredResult,
+  type RemoteGatewayStatusResult,
+  type RemotePairingCodeResult,
+  type RemoteTlsProvisioningModeWire,
+  type SessionArchivedResult,
+  type SessionCreatedResult,
+  type SessionDeletedResult,
+  type SessionHistoryPageResult,
+  type SessionListResult,
+  type SessionPrewarmResult,
+  type SessionSubagentsListResult,
+  type SessionSummary,
+  type SessionTransportPort,
+  type StorageCompactColdResult,
+  type StorageSoftWarning,
+  type StorageSoftWarningKind,
+  type StorageStatsResult,
+  type SubagentDelegationPayload,
+  type SubagentIndexEntry,
+  type SubagentStatus,
+  type TimelineDelta,
+  type TimelineHistoryItem,
+  type TurnPageDirectionWire,
 } from "@auriga/contract-client";
 
 export async function verifyStrongCommandAndWatchTypes(
@@ -242,6 +248,48 @@ export async function verifyStrongCommandAndWatchTypes(
       approve: true,
     },
   );
+  // 正向匹配（PROT-023）：推送目标注册/注销、摘要明文与脱敏绑定摘要扩展类型。
+  const ptRegistered: PushTargetRegisteredResult = await port.sendCommand(
+    "req-pt-reg",
+    "push_target_register",
+    {
+      notifierDeviceId: "notifier-1",
+      hpkePublicKeyB64: "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    },
+  );
+  const ptUnregistered: PushTargetUnregisteredResult = await port.sendCommand(
+    "req-pt-unreg",
+    "push_target_unregister",
+    {},
+  );
+  const hpkeFeat: "attention_digest_hpke_v1" = FEATURE_ATTENTION_DIGEST_HPKE_V1;
+  const bindingFeat: "push_target_binding_v1" = FEATURE_PUSH_TARGET_BINDING_V1;
+  const digestPlaintext: AttentionDigestPlaintext = {
+    schemaVersion: 1,
+    pendingApprovalCount: 1,
+    failedRunCount: 0,
+    pendingApprovalIds: ["appr-1"],
+    sessionIds: ["sess-1"],
+    generatedAtMs: 1_796_400_500_000,
+  };
+  const digestEnvelope: AttentionDigestEnvelope = {
+    pushTargetId: ptRegistered.pushTargetId,
+    notificationId: "notif-1",
+    revision: 1,
+    urgency: "alert",
+    ciphertext: "AAAA",
+  };
+  const configuredFlag: boolean | null | undefined = devApproved.pushTargetConfigured;
+  const notifierBindingId: string | null | undefined = devApproved.pushBindingNotifierId;
+  const boundCount: number | null | undefined = devApproved.boundPushTargetCount;
+  void ptUnregistered;
+  void hpkeFeat;
+  void bindingFeat;
+  void digestPlaintext;
+  void digestEnvelope;
+  void configuredFlag;
+  void notifierBindingId;
+  void boundCount;
   const tlsModeWire: RemoteTlsProvisioningModeWire | null | undefined = remoteStatus.tlsMode;
   const firstPending: PendingPairingRequestSummary | undefined = pendingList.requests[0];
   const pendingStatusWire: PairingRequestStatusWire | undefined = firstPending?.status;
@@ -487,7 +535,26 @@ export async function verifyStrongCommandAndWatchTypes(
     approve: "yes",
   });
 
-  // 负向断言 10（PROT-018）：storage_stats 与 storage_compact_cold 参数及返回类型错配必须在编译期报错。
+  // 负向断言 10（PROT-023）：推送目标绑定指令缺少公钥、企图传入 clientDeviceId 或响应类型错配。
+  // @ts-expect-error push_target_register 必须提供 hpkePublicKeyB64
+  await port.sendCommand("req-bad-pt-missing-key", "push_target_register", {
+    notifierDeviceId: "notifier-1",
+  });
+  await port.sendCommand("req-bad-pt-extra-client", "push_target_register", {
+    notifierDeviceId: "notifier-1",
+    hpkePublicKeyB64: "BAAAA",
+    // @ts-expect-error push_target_register 不允许由客户端声明 clientDeviceId
+    clientDeviceId: "other-device",
+  });
+  // @ts-expect-error push_target_unregister 响应为 PushTargetUnregisteredResult，不能赋值给 PushTargetRegisteredResult
+  const wrongPtRes: PushTargetRegisteredResult = await port.sendCommand(
+    "req-bad-pt-unreg-res",
+    "push_target_unregister",
+    {},
+  );
+  void wrongPtRes;
+
+  // 负向断言 11（PROT-018）：storage_stats 与 storage_compact_cold 参数及返回类型错配必须在编译期报错。
   await port.sendCommand("req-bad-storage-compact", "storage_compact_cold", {
     // @ts-expect-error storage_compact_cold 的 archivedMinAgeDays 必须为 number | null | undefined
     archivedMinAgeDays: "bad",
@@ -500,7 +567,7 @@ export async function verifyStrongCommandAndWatchTypes(
   );
   void wrongStorageRes;
 
-  // 负向断言 11（PROT-019）：session_prewarm 缺少 sessionId、传多余错误字段或返回值类型错配必须在编译期报错。
+  // 负向断言 12（PROT-019）：session_prewarm 缺少 sessionId、传多余错误字段或返回值类型错配必须在编译期报错。
   // @ts-expect-error session_prewarm 必须提供 sessionId
   await port.sendCommand("req-bad-prewarm-missing", "session_prewarm", {});
   await port.sendCommand("req-bad-prewarm-extra", "session_prewarm", {
@@ -523,7 +590,7 @@ export async function verifyStrongCommandAndWatchTypes(
   void wrongPrewarmRes;
   void wrongCreatedAsPrewarm;
 
-  // 负向断言 12（PROT-021）：Harness 配置与风控熔断指令参数及返回类型错配必须在编译期报错。
+  // 负向断言 13（PROT-021）：Harness 配置与风控熔断指令参数及返回类型错配必须在编译期报错。
   // @ts-expect-error harness_config_update 必须提供 maxConcurrentProcesses
   await port.sendCommand("req-bad-hcfg-upd", "harness_config_update", {
     harnessId: "agy",

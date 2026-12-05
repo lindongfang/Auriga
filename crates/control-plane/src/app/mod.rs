@@ -9,16 +9,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use auriga_contract::{
-    AccessScope, ApprovalDecideParams, ApprovalDecidedResult, BlobLeaseReleaseParams,
-    CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory, DeviceApproveParams,
-    DeviceListResult, DeviceRevokeParams, DeviceRevokeResult, EmptyCommandAck,
-    ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
-    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
-    ExternalSessionsListParams, ExternalSessionsListResult, HarnessCircuitResetParams,
-    HarnessConfigListResult, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
-    HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot,
-    KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    AccessScope, ApprovalDecideParams, ApprovalDecidedResult, AttentionDigestEnvelope,
+    AttentionUrgency, BlobLeaseReleaseParams, CommandOutcome, CommandPayload, CommandResponse,
+    ContractErrorCategory, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
+    DeviceRevokeResult, EmptyCommandAck, ExternalNativeSessionSummary, ExternalPreviewItem,
+    ExternalSessionPreviewParams, ExternalSessionPreviewResult, ExternalSessionPromptParams,
+    ExternalSessionPromptResult, ExternalSessionsListParams, ExternalSessionsListResult,
+    HarnessCircuitResetParams, HarnessConfigListResult, HarnessConfigUpdateParams,
+    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary,
+    HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
     PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
     RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
     RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
     SessionCancelParams, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
@@ -30,11 +31,12 @@ use auriga_contract::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, broadcast, watch};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
+use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
+use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
 use crate::domain::ops::TwoTierIdempotencyService;
 use crate::domain::session_hub::{
     CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionResourcePolicy,
@@ -42,13 +44,15 @@ use crate::domain::session_hub::{
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, DEFAULT_MIN_PAIRING_TTL_SECONDS, DEFAULT_PAIRING_TTL_SECONDS,
-    LocalAdminToken, NodeKeySigner, PairingPollError, PairingPollOutcome, PairingSubmitError,
-    PairingSubmitOutcome, PendingPairingRegistry, SessionWriteToken, TrustGate,
-    decode_and_canonicalize_p256_spki_b64, sign_trust_record,
+    LocalAdminToken, NodeKeySigner, NotifierWatchToken, PairingPollError, PairingPollOutcome,
+    PairingSubmitError, PairingSubmitOutcome, PendingPairingRegistry, SessionWriteToken, TrustGate,
+    decode_and_canonicalize_p256_spki_b64, decode_and_validate_p256_hpke_public_key_b64,
+    generate_random_push_target_id, sign_push_target_record, sign_trust_record,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
+    PushTargetRecord,
 };
 use crate::ports::harness::{HarnessLaunchSpec, HarnessPort};
 use crate::ports::remote_gateway::{
@@ -380,6 +384,16 @@ impl ControlPlaneApp {
             | CommandPayload::BlobLeaseRelease(_) => {
                 self.dispatch_session_write_command(grant, command).await
             }
+            CommandPayload::PushTargetRegister(params) => map_outcome(
+                self.push_target_register(grant, params).await,
+                CommandResponse::PushTargetRegister,
+                "绑定推送目标失败",
+            ),
+            CommandPayload::PushTargetUnregister(_) => map_outcome(
+                self.push_target_unregister(grant).await,
+                CommandResponse::PushTargetUnregister,
+                "注销推送目标失败",
+            ),
             CommandPayload::SessionArchive(_)
             | CommandPayload::SessionDeleteHard(_)
             | CommandPayload::ExternalSessionPrompt(_) => {
@@ -859,21 +873,6 @@ impl ControlPlaneApp {
         let Some(signer) = self.config.node_key_signer.as_ref().map(Arc::clone) else {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
-        let push_target_id = if params.role == RemotePeerRole::Notifier {
-            let mut hasher = Sha256::new();
-            hasher.update(b"push-target:");
-            hasher.update(params.device_id.as_bytes());
-            let digest = hasher.finalize();
-            let mut hex = String::with_capacity(27);
-            hex.push_str("pt_");
-            for b in &digest[..12] {
-                use std::fmt::Write as _;
-                let _ = write!(hex, "{b:02x}");
-            }
-            Some(hex)
-        } else {
-            None
-        };
 
         let now_ms = current_unix_ms();
         let store = Arc::clone(&self.control_store);
@@ -881,12 +880,11 @@ impl ControlPlaneApp {
             device_id: params.device_id,
             role: role_str.to_owned(),
             public_key_b64: canonical_b64.clone(),
-            push_target_id: push_target_id.clone(),
+            push_target_id: None,
             updated_at_ms: now_ms,
         };
         let dev_id_for_sign = write_req.device_id.clone();
         let role_for_sign = write_req.role.clone();
-        let push_for_sign = push_target_id.clone();
         let sign_fn = Box::new(move |next_gen: u64| {
             sign_trust_record(
                 signer.as_ref(),
@@ -895,7 +893,7 @@ impl ControlPlaneApp {
                 &canonical_b64,
                 next_gen,
                 false,
-                push_for_sign.as_deref(),
+                None,
             )
             .map_err(|_| ControlStoreError::Unavailable("节点密钥签名失败".to_owned()))
         });
@@ -1166,6 +1164,109 @@ impl ControlPlaneApp {
             device_id: summary.device_id,
             revoked: true,
             auth_generation: Some(summary.auth_generation),
+        })
+    }
+
+    /// 移动客户端（`RemoteClient`）为其自身自助登记或覆盖推送目标与 HPKE 公钥（持 `trust_write_lock` 串行化）。
+    ///
+    /// # Errors
+    ///
+    /// 非 `RemoteClient`、连接授权失效、中继不存在或非活跃、HPKE 公钥不合法或持久化/签名失败时返回协议错误分类。
+    pub async fn push_target_register(
+        &self,
+        grant: &ConnectionGrant,
+        params: PushTargetRegisterParams,
+    ) -> Result<PushTargetRegisteredResult, ContractErrorCategory> {
+        if grant.access_scope() != AccessScope::RemoteClient {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let Some(client_device_id) = grant.device_id().map(str::to_owned) else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+        let notifier_device_id = params.notifier_device_id.trim().to_owned();
+        if notifier_device_id.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let (_raw_pk, canonical_hpke_b64) =
+            decode_and_validate_p256_hpke_public_key_b64(&params.hpke_public_key_b64)?;
+        let Some(signer) = self.config.node_key_signer.as_ref().map(Arc::clone) else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+
+        let _write_guard = self.trust_write_lock.lock().await;
+        if !self.trust.is_grant_current(grant) {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let auth_generation = grant.auth_generation();
+        let push_target_id = generate_random_push_target_id()?;
+        let record_signature = sign_push_target_record(
+            signer.as_ref(),
+            &client_device_id,
+            &notifier_device_id,
+            &push_target_id,
+            &canonical_hpke_b64,
+            auth_generation,
+        )?;
+        let now_ms = current_unix_ms();
+        let record = PushTargetRecord {
+            client_device_id,
+            notifier_device_id,
+            push_target_id,
+            hpke_public_key_b64: canonical_hpke_b64,
+            auth_generation,
+            record_signature,
+            updated_at_ms: now_ms,
+        };
+        let store = Arc::clone(&self.control_store);
+        let persisted = spawn_blocking(move || store.upsert_push_target_record(record))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        self.trust.apply_persisted_push_target(grant, &persisted)?;
+        self.session_hub.notify_watch_updated();
+        self.session_hub
+            .attention_tracker()
+            .notify_target_registered(&persisted.notifier_device_id, &persisted.push_target_id);
+        Ok(PushTargetRegisteredResult {
+            push_target_id: persisted.push_target_id,
+            notifier_device_id: persisted.notifier_device_id,
+            updated_at_ms: persisted.updated_at_ms,
+        })
+    }
+
+    /// 移动客户端（`RemoteClient`）为其自身自助注销推送目标绑定（持 `trust_write_lock` 串行化）。
+    ///
+    /// # Errors
+    ///
+    /// 非 `RemoteClient`、连接授权失效或持久化存储失败时返回协议错误分类。
+    pub async fn push_target_unregister(
+        &self,
+        grant: &ConnectionGrant,
+    ) -> Result<PushTargetUnregisteredResult, ContractErrorCategory> {
+        if grant.access_scope() != AccessScope::RemoteClient {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let Some(client_device_id) = grant.device_id().map(str::to_owned) else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+
+        let _write_guard = self.trust_write_lock.lock().await;
+        if !self.trust.is_grant_current(grant) {
+            return Err(ContractErrorCategory::Unauthorized);
+        }
+        let store = Arc::clone(&self.control_store);
+        let removed_id =
+            spawn_blocking(move || store.delete_push_target_for_client(&client_device_id))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        let _ = self.trust.remove_push_target_for_client(grant)?;
+        self.session_hub.notify_watch_updated();
+        Ok(PushTargetUnregisteredResult {
+            removed: removed_id.is_some(),
+            push_target_id: removed_id,
         })
     }
 
@@ -1516,6 +1617,10 @@ impl ControlPlaneApp {
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))?;
         self.session_hub.notify_watch_updated();
+        if updated.archived {
+            self.session_hub
+                .clear_session_attention(&updated.session_id);
+        }
         Ok(SessionArchivedResult {
             session_id: updated.session_id,
             archived: updated.archived,
@@ -1597,6 +1702,7 @@ impl ControlPlaneApp {
                 (false, false)
             };
 
+        self.session_hub.clear_session_attention(&params.session_id);
         self.session_hub.notify_watch_updated();
         Ok(SessionDeletedResult {
             session_id: params.session_id,
@@ -1984,13 +2090,107 @@ impl ControlPlaneApp {
                 Ok(WatchState::SessionsSummary(summaries))
             }
             WatchTopic::AttentionDigest => {
-                if grant.notifier_token().is_none() {
+                let Some(notifier) = grant.notifier_token() else {
                     return Err(ContractErrorCategory::Unauthorized);
+                };
+                let snapshot = self.session_hub.attention_tracker().current_snapshot();
+                if snapshot.total_count == 0 {
+                    return Ok(WatchState::AttentionDigest(Vec::new()));
                 }
-                Ok(WatchState::AttentionDigest(Vec::new()))
+                let envelopes = self.seal_attention_envelopes_for_notifier(
+                    notifier,
+                    AttentionUrgency::Alert,
+                    &snapshot,
+                    None,
+                )?;
+                Ok(WatchState::AttentionDigest(envelopes))
             }
             WatchTopic::Unknown => Err(ContractErrorCategory::InvalidRequest),
         }
+    }
+
+    /// 读取当前关注状态聚合器快照（供 `AttentionDigest` 滞后恢复复用）。
+    #[must_use]
+    pub fn current_attention_snapshot(&self) -> AttentionSnapshot {
+        self.session_hub.attention_tracker().current_snapshot()
+    }
+
+    /// 返回待关注状态差分聚合器引用（供控制面订阅任务与集成验证使用）。
+    #[must_use]
+    pub fn attention_tracker(&self) -> &Arc<crate::domain::attention::AttentionTracker> {
+        self.session_hub.attention_tracker()
+    }
+
+    /// 针对目标 `NotifierWatchToken` 过滤并加密签发其授权范围内的 `AttentionDigestEnvelope` 列表。
+    ///
+    /// # Errors
+    ///
+    /// 若信任查询失败或 HPKE 封装异常返回 [`ContractErrorCategory`]。
+    pub fn seal_attention_envelopes_for_notifier(
+        &self,
+        notifier: &NotifierWatchToken,
+        urgency: AttentionUrgency,
+        snapshot: &AttentionSnapshot,
+        target_push_id_filter: Option<&str>,
+    ) -> Result<Vec<AttentionDigestEnvelope>, ContractErrorCategory> {
+        let mut targets = self.trust.list_push_targets_for_notifier(notifier)?;
+        if let Some(only_push_id) = target_push_id_filter {
+            targets.retain(|target| target.push_target_id == only_push_id);
+        }
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tracker = self.session_hub.attention_tracker();
+        let mut envelopes = Vec::with_capacity(targets.len());
+        for target in targets {
+            let revision = tracker.allocate_revision(&target.push_target_id);
+            let env = seal_attention_digest_envelope_sec1(
+                &self.config.node_id,
+                &target.push_target_id,
+                &target.hpke_public_key_sec1,
+                revision,
+                urgency,
+                &snapshot.plaintext,
+            )?;
+            envelopes.push(env);
+        }
+        Ok(envelopes)
+    }
+
+    /// 在同一原子短锁内采样首帧快照、生成首帧加密信封并返回关注事件广播接收端。
+    ///
+    /// # Errors
+    ///
+    /// 非 `RemoteNotifier` 调用返回 [`ContractErrorCategory::Unauthorized`]；加密异常返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn subscribe_attention_digest(
+        &self,
+        grant: &ConnectionGrant,
+    ) -> Result<
+        (
+            Vec<AttentionDigestEnvelope>,
+            bool,
+            broadcast::Receiver<AttentionTransition>,
+        ),
+        ContractErrorCategory,
+    > {
+        let Some(notifier) = grant.notifier_token() else {
+            return Err(ContractErrorCategory::Unauthorized);
+        };
+        let (snapshot, rx) = self
+            .session_hub
+            .attention_tracker()
+            .subscribe_with_snapshot();
+        if snapshot.total_count == 0 {
+            return Ok((Vec::new(), false, rx));
+        }
+        let envelopes = self.seal_attention_envelopes_for_notifier(
+            notifier,
+            AttentionUrgency::Alert,
+            &snapshot,
+            None,
+        )?;
+        let has_active_badge = !envelopes.is_empty();
+        Ok((envelopes, has_active_badge, rx))
     }
 
     /// 返回当前活跃驻留内存的会话数量（供宿主后台空闲维护周期安全判定，零副作用）。

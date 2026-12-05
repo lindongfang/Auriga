@@ -46,6 +46,10 @@ name = "m4_desktop_multinode_and_remote_mode"
 path = "tests/m4_desktop_multinode_and_remote_mode.rs"
 required-features = ["desktop-shell"]
 
+[[test]]
+name = "m5_remote_notifier_and_hpke"
+path = "tests/m5_remote_notifier_and_hpke.rs"
+
 [features]
 desktop-shell = [
     "dep:tauri",
@@ -102,6 +106,7 @@ tauri-build = { version = "=2.8.0", default-features = false, features = ["confi
 [dev-dependencies]
 bytes.workspace = true
 futures-util.workspace = true
+hpke.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }

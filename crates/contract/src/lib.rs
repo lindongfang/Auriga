@@ -35,6 +35,12 @@ pub const BLOB_URI_SCHEME: &str = "auriga-blob";
 /// 外部原生客户端大体积二进制与长文本旁路只读路径前缀（设备 JWS 请求头鉴权，支持 HTTP `Range`）。
 pub const BLOB_HTTP_PREFIX: &str = "/api/access/v1/blobs";
 
+/// 首帧 `Hello.features` / `Welcome.acceptedFeatures` 可选能力标识：定长 256B RFC 9180 HPKE 加密提醒摘要流。
+pub const FEATURE_ATTENTION_DIGEST_HPKE_V1: &str = "attention_digest_hpke_v1";
+
+/// 首帧 `Hello.features` / `Welcome.acceptedFeatures` 可选能力标识：移动客户端自助推送目标绑定指令。
+pub const FEATURE_PUSH_TARGET_BINDING_V1: &str = "push_target_binding_v1";
+
 /// 跨端共享通信层的三类核心原语类别。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -710,10 +716,34 @@ pub struct AttentionDigestEnvelope {
     pub push_target_id: String,
     /// 推送去重标识。
     pub notification_id: String,
+    /// 目标 `pushTargetId` 作用域内的单调递增修订号（参与绑定 HPKE AAD，防重放与旧样本兼容默认 `0`）。
+    #[serde(default)]
+    pub revision: u64,
     /// 外层投递紧急度提示（`Alert` 或 `Silent`）。
     pub urgency: AttentionUrgency,
     /// 经定长填充并绑定 AAD 的 RFC 9180 HPKE 密文（Base64URL 编码，严禁含会话敏感正文）。
     pub ciphertext: String,
+}
+
+/// 端到端 HPKE 加密提醒信封解密后的内层结构化明文（供接收端 SDK 解码，严禁含提示词、参数、路径或正文）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionDigestPlaintext {
+    /// 明文契约版本号（当前固定为 `1`）。
+    pub schema_version: u8,
+    /// 当前活跃待决严格权限审批总计数。
+    pub pending_approval_count: u32,
+    /// 当前存在异常中断终态的会话总计数。
+    pub failed_run_count: u32,
+    /// 可选不透明待决审批短标识列表（超长裁剪后可能截断末尾，仅辅助客户端定位）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_approval_ids: Vec<String>,
+    /// 可选不透明关联会话短标识列表（超长裁剪后可能截断末尾，严禁含路径或标题正文）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_ids: Vec<String>,
+    /// 摘要生成时的宿主 Unix 毫秒时间戳。
+    pub generated_at_ms: i64,
 }
 
 /// 无参指令统一使用的空载荷结构体（线上固定序列化为 `{}`）。
@@ -1166,6 +1196,28 @@ pub struct PairingRequestDecideParams {
     pub approve: bool,
 }
 
+/// `push_target_register` 移动客户端自助登记/覆盖 HPKE 推送公钥与委托中继参数（强制绑定连接自身 `deviceId`）。
+///
+/// 自定义 `Debug` 强制脱敏 `hpke_public_key_b64`，严禁写入日志或错误文本。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PushTargetRegisterParams {
+    /// 委托接收该客户端加密提醒的中继设备标识（须为已配对且未撤销的 `notifier`）。
+    pub notifier_device_id: String,
+    /// 标准 Base64 编码的 65 字节未压缩 P-256 HPKE 通知公钥（`0x04 || X || Y`）。
+    pub hpke_public_key_b64: String,
+}
+
+impl fmt::Debug for PushTargetRegisterParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PushTargetRegisterParams")
+            .field("notifier_device_id", &self.notifier_device_id)
+            .field("hpke_public_key_b64", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// `harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1387,6 +1439,10 @@ pub enum CommandPayload {
     PairingRequestsList(EmptyCommandParams),
     /// 本机管理端核对指纹后批准或拒绝指定在线待审配对请求（仅本机管理/所有者授权可用）。
     PairingRequestDecide(PairingRequestDecideParams),
+    /// 移动客户端（`RemoteClient`）为自身自助登记/覆盖 HPKE 推送目标（绑定所属 `notifier` 中继）。
+    PushTargetRegister(PushTargetRegisterParams),
+    /// 移动客户端（`RemoteClient`）自助注销自身的 HPKE 推送目标绑定。
+    PushTargetUnregister(EmptyCommandParams),
     /// 查询本机节点内置 Harness 配置与风控熔断状态（仅本机管理/所有者授权可用）。
     HarnessConfigList(EmptyCommandParams),
     /// 更新本机节点指定 Harness 配置与并发上限（仅本机管理/所有者授权可用）。
@@ -1906,6 +1962,31 @@ pub struct PairingRequestDecidedResult {
     pub approved_device: Option<PairedDeviceSummary>,
 }
 
+/// `push_target_register` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PushTargetRegisteredResult {
+    /// 宿主通过密码学安全随机源签发的随机不透明推送路由标识（`pt_<32 位十六进制>`）。
+    pub push_target_id: String,
+    /// 绑定受理投递的中继设备标识。
+    pub notifier_device_id: String,
+    /// 绑定写入完成时的 Unix 毫秒时间戳。
+    pub updated_at_ms: i64,
+}
+
+/// `push_target_unregister` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PushTargetUnregisteredResult {
+    /// 本次注销是否实际移除了先前存在的推送绑定。
+    pub removed: bool,
+    /// 若实际移除了绑定，返回被注销的原 `pushTargetId`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_target_id: Option<String>,
+}
+
 /// 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1965,6 +2046,10 @@ pub enum CommandResponse {
     PairingRequestsList(PairingRequestsListResult),
     /// `pairing_request_decide` 响应。
     PairingRequestDecide(PairingRequestDecidedResult),
+    /// `push_target_register` 响应。
+    PushTargetRegister(PushTargetRegisteredResult),
+    /// `push_target_unregister` 响应。
+    PushTargetUnregister(PushTargetUnregisteredResult),
     /// `harness_config_list` 响应。
     HarnessConfigList(HarnessConfigListResult),
     /// `harness_config_update` 响应。
@@ -2051,6 +2136,15 @@ pub struct PairedDeviceSummary {
     /// 设备 SPKI 公钥 64 位小写十六进制 SHA-256 指纹（可选，向后兼容旧版样本）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_key_fingerprint: Option<String>,
+    /// 脱敏状态：仅对 `Client` 角色指示是否已配置有效的 HPKE 推送绑定（不含公钥与 `pushTargetId`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_target_configured: Option<bool>,
+    /// 脱敏状态：仅对已配置推送绑定的 `Client` 角色显示其委托的中继设备标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_binding_notifier_id: Option<String>,
+    /// 脱敏状态：仅对 `Notifier` 角色统计当前委托给该中继的有效客户端推送目标数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_push_target_count: Option<u32>,
 }
 
 /// 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
@@ -2569,6 +2663,9 @@ mod tests {
                     revoked: false,
                     auth_generation: 1,
                     public_key_fingerprint: None,
+                    push_target_configured: None,
+                    push_binding_notifier_id: None,
+                    bound_push_target_count: None,
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -2592,6 +2689,7 @@ mod tests {
                 state: WatchState::AttentionDigest(vec![AttentionDigestEnvelope {
                     push_target_id: "pt-1".to_owned(),
                     notification_id: "n-1".to_owned(),
+                    revision: 1,
                     urgency: AttentionUrgency::Alert,
                     ciphertext: "AAAA".to_owned(),
                 }]),
@@ -3406,6 +3504,9 @@ mod tests {
                     revoked: false,
                     auth_generation: 1,
                     public_key_fingerprint: Some("ab".repeat(32)),
+                    push_target_configured: None,
+                    push_binding_notifier_id: None,
+                    bound_push_target_count: None,
                 }],
                 tampered_record_count: 2,
             }),
@@ -3415,6 +3516,9 @@ mod tests {
                 revoked: false,
                 auth_generation: 2,
                 public_key_fingerprint: Some("cd".repeat(32)),
+                push_target_configured: None,
+                push_binding_notifier_id: None,
+                bound_push_target_count: None,
             }),
             CommandResponse::DeviceRevoke(DeviceRevokeResult {
                 device_id: "dev-phone-1".to_owned(),
@@ -3661,6 +3765,9 @@ mod tests {
                         revoked: false,
                         auth_generation: 1,
                         public_key_fingerprint: Some("cd".repeat(32)),
+                        push_target_configured: None,
+                        push_binding_notifier_id: None,
+                        bound_push_target_count: None,
                     }),
                 }),
             ),
@@ -3737,6 +3844,159 @@ mod tests {
         assert!(cargo_toml.contains("serde_json.workspace = true"));
         assert!(!cargo_toml.contains("rustls"));
         assert!(!cargo_toml.contains("tokio"));
+        assert!(!cargo_toml.contains("hpke"));
+    }
+
+    fn assert_prot_022_frame_roundtrips() {
+        let secret_pubkey = "BFAKE_HPKE_PUBKEY_SECRET_DO_NOT_LEAK_9988".to_owned();
+        let reg_params = PushTargetRegisterParams {
+            notifier_device_id: "notifier-1".to_owned(),
+            hpke_public_key_b64: secret_pubkey.clone(),
+        };
+        let reg_dbg = format!("{reg_params:?}");
+        assert!(reg_dbg.contains("[REDACTED]"));
+        assert!(!reg_dbg.contains(&secret_pubkey));
+
+        let client_frames = vec![
+            ClientFrame::Command {
+                request_id: "req-pt-reg".to_owned(),
+                command: CommandPayload::PushTargetRegister(reg_params),
+            },
+            ClientFrame::Command {
+                request_id: "req-pt-unreg".to_owned(),
+                command: CommandPayload::PushTargetUnregister(EmptyCommandParams {}),
+            },
+        ];
+        for frame in &client_frames {
+            let val = serde_json::to_value(frame).unwrap_or_default();
+            assert!(val["command"]["payload"].get("clientDeviceId").is_none());
+            let encoded = crate::codec::encode_frame_bytes(frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded);
+            let decoded: ClientFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(&decoded, frame);
+        }
+
+        let server_frames = vec![
+            ServerFrame::CommandResult {
+                request_id: "req-pt-reg".to_owned(),
+                outcome: CommandOutcome::Ok {
+                    response: CommandResponse::PushTargetRegister(PushTargetRegisteredResult {
+                        push_target_id: "pt_00112233445566778899aabbccddeeff".to_owned(),
+                        notifier_device_id: "notifier-1".to_owned(),
+                        updated_at_ms: 1_796_400_500_000,
+                    }),
+                },
+            },
+            ServerFrame::CommandResult {
+                request_id: "req-pt-unreg-1".to_owned(),
+                outcome: CommandOutcome::Ok {
+                    response: CommandResponse::PushTargetUnregister(PushTargetUnregisteredResult {
+                        removed: true,
+                        push_target_id: Some("pt_00112233445566778899aabbccddeeff".to_owned()),
+                    }),
+                },
+            },
+            ServerFrame::CommandResult {
+                request_id: "req-pt-unreg-2".to_owned(),
+                outcome: CommandOutcome::Ok {
+                    response: CommandResponse::PushTargetUnregister(PushTargetUnregisteredResult {
+                        removed: false,
+                        push_target_id: None,
+                    }),
+                },
+            },
+            ServerFrame::WatchUpdate {
+                subscription_id: "sub-ad".to_owned(),
+                revision: 2,
+                state: WatchState::AttentionDigest(vec![AttentionDigestEnvelope {
+                    push_target_id: "pt_00112233445566778899aabbccddeeff".to_owned(),
+                    notification_id: "notif-42".to_owned(),
+                    revision: 42,
+                    urgency: AttentionUrgency::Alert,
+                    ciphertext: "A".repeat(450),
+                }]),
+            },
+        ];
+        for frame in &server_frames {
+            let encoded = crate::codec::encode_frame_bytes(frame).unwrap_or_default();
+            let mut cursor = std::io::Cursor::new(encoded);
+            let decoded: ServerFrame =
+                crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(&decoded, frame);
+        }
+    }
+
+    fn assert_prot_022_compat_and_rejects() {
+        let plaintext_full = AttentionDigestPlaintext {
+            schema_version: 1,
+            pending_approval_count: 2,
+            failed_run_count: 1,
+            pending_approval_ids: vec!["appr-1".to_owned(), "appr-2".to_owned()],
+            session_ids: vec!["sess-1".to_owned()],
+            generated_at_ms: 1_796_400_600_000,
+        };
+        let pt_full_json = serde_json::to_string(&plaintext_full).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<AttentionDigestPlaintext>(&pt_full_json).ok(),
+            Some(plaintext_full)
+        );
+        let plaintext_empty = AttentionDigestPlaintext {
+            schema_version: 1,
+            pending_approval_count: 0,
+            failed_run_count: 0,
+            pending_approval_ids: Vec::new(),
+            session_ids: Vec::new(),
+            generated_at_ms: 1_796_400_700_000,
+        };
+        let pt_empty_val = serde_json::to_value(&plaintext_empty).unwrap_or_default();
+        assert!(pt_empty_val.get("pendingApprovalIds").is_none());
+        assert!(pt_empty_val.get("sessionIds").is_none());
+
+        let legacy_env: AttentionDigestEnvelope = serde_json::from_str(
+            r#"{"pushTargetId":"pt_1","notificationId":"n1","urgency":"silent","ciphertext":"AAAA"}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_env.revision, 0);
+
+        let legacy_dev: PairedDeviceSummary = serde_json::from_str(
+            r#"{"deviceId":"dev-1","role":"client","revoked":false,"authGeneration":1}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_dev.push_target_configured, None);
+        assert_eq!(legacy_dev.push_binding_notifier_id, None);
+        assert_eq!(legacy_dev.bound_push_target_count, None);
+
+        let summary_with_binding = PairedDeviceSummary {
+            device_id: "dev-client".to_owned(),
+            role: RemotePeerRole::Client,
+            revoked: false,
+            auth_generation: 1,
+            public_key_fingerprint: Some("ab".repeat(32)),
+            push_target_configured: Some(true),
+            push_binding_notifier_id: Some("notifier-1".to_owned()),
+            bound_push_target_count: None,
+        };
+        let summary_val = serde_json::to_value(&summary_with_binding).unwrap_or_default();
+        assert!(summary_val.get("hpkePublicKeyB64").is_none());
+        assert!(summary_val.get("pushTargetId").is_none());
+
+        for invalid in [
+            r#"{"action":"push_target_register","payload":{"notifierDeviceId":"n1"}}"#,
+            r#"{"action":"push_target_register","payload":{"hpkePublicKeyB64":"AAAA"}}"#,
+            r#"{"action":"push_target_unregister","payload":123}"#,
+            r#"{"action":"push_target_unknown","payload":{}}"#,
+        ] {
+            assert!(serde_json::from_str::<CommandPayload>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn prot_022_push_target_binding_and_attention_plaintext_contracts_and_compat() {
+        assert_eq!(FEATURE_ATTENTION_DIGEST_HPKE_V1, "attention_digest_hpke_v1");
+        assert_eq!(FEATURE_PUSH_TARGET_BINDING_V1, "push_target_binding_v1");
+        assert_prot_022_frame_roundtrips();
+        assert_prot_022_compat_and_rejects();
     }
 
     #[test]
@@ -4229,6 +4489,16 @@ mod ts_bindings {
             "/** 外部原生客户端大载荷旁路只读路径前缀。 */\n\
              export const BLOB_HTTP_PREFIX = \"{BLOB_HTTP_PREFIX}\" as const;\n"
         );
+        let _ = writeln!(
+            out,
+            "/** 首帧协商能力标识：定长 256B RFC 9180 HPKE 加密提醒摘要流。 */\n\
+             export const FEATURE_ATTENTION_DIGEST_HPKE_V1 = \"{FEATURE_ATTENTION_DIGEST_HPKE_V1}\" as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 首帧协商能力标识：移动客户端自助推送目标绑定指令。 */\n\
+             export const FEATURE_PUSH_TARGET_BINDING_V1 = \"{FEATURE_PUSH_TARGET_BINDING_V1}\" as const;\n"
+        );
         out.push_str(
             "/**\n * 会话时间线代际（`generation`）的线上不透明令牌。\n \
              * 客户端续接时只判断是否与本地游标代际相等，不得解析、排序或比较大小。\n */\n\
@@ -4270,6 +4540,7 @@ mod ts_bindings {
         push_decl::<TimelineDelta>(cfg, out);
         push_decl::<StreamLaggedNotice>(cfg, out);
         push_decl::<AttentionDigestEnvelope>(cfg, out);
+        push_decl::<AttentionDigestPlaintext>(cfg, out);
     }
 
     fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
@@ -4295,6 +4566,7 @@ mod ts_bindings {
         push_decl::<RemoteEnableParams>(cfg, out);
         push_decl::<RemotePairingCodeParams>(cfg, out);
         push_decl::<PairingRequestDecideParams>(cfg, out);
+        push_decl::<PushTargetRegisterParams>(cfg, out);
         push_decl::<HarnessConfigUpdateParams>(cfg, out);
         push_decl::<HarnessCircuitResetParams>(cfg, out);
         push_decl::<StorageCompactColdParams>(cfg, out);
@@ -4315,6 +4587,8 @@ mod ts_bindings {
         push_decl::<PendingPairingRequestSummary>(cfg, out);
         push_decl::<PairingRequestsListResult>(cfg, out);
         push_decl::<PairingRequestDecidedResult>(cfg, out);
+        push_decl::<PushTargetRegisteredResult>(cfg, out);
+        push_decl::<PushTargetUnregisteredResult>(cfg, out);
         push_decl::<StorageStatsResult>(cfg, out);
         push_decl::<StorageCompactColdResult>(cfg, out);
         push_decl::<SessionCreatedResult>(cfg, out);

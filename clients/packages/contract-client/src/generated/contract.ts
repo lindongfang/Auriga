@@ -16,6 +16,12 @@ export const BLOB_URI_SCHEME = "auriga-blob" as const;
 /** 外部原生客户端大载荷旁路只读路径前缀。 */
 export const BLOB_HTTP_PREFIX = "/api/access/v1/blobs" as const;
 
+/** 首帧协商能力标识：定长 256B RFC 9180 HPKE 加密提醒摘要流。 */
+export const FEATURE_ATTENTION_DIGEST_HPKE_V1 = "attention_digest_hpke_v1" as const;
+
+/** 首帧协商能力标识：移动客户端自助推送目标绑定指令。 */
+export const FEATURE_PUSH_TARGET_BINDING_V1 = "push_target_binding_v1" as const;
+
 /**
  * 会话时间线代际（`generation`）的线上不透明令牌。
  * 客户端续接时只判断是否与本地游标代际相等，不得解析、排序或比较大小。
@@ -463,6 +469,10 @@ pushTargetId: string,
  */
 notificationId: string,
 /**
+ * 目标 `pushTargetId` 作用域内的单调递增修订号（参与绑定 HPKE AAD，防重放与旧样本兼容默认 `0`）。
+ */
+revision: number,
+/**
  * 外层投递紧急度提示（`Alert` 或 `Silent`）。
  */
 urgency: AttentionUrgency,
@@ -470,6 +480,35 @@ urgency: AttentionUrgency,
  * 经定长填充并绑定 AAD 的 RFC 9180 HPKE 密文（Base64URL 编码，严禁含会话敏感正文）。
  */
 ciphertext: string, };
+
+/**
+ * 端到端 HPKE 加密提醒信封解密后的内层结构化明文（供接收端 SDK 解码，严禁含提示词、参数、路径或正文）。
+ */
+export type AttentionDigestPlaintext = {
+/**
+ * 明文契约版本号（当前固定为 `1`）。
+ */
+schemaVersion: number,
+/**
+ * 当前活跃待决严格权限审批总计数。
+ */
+pendingApprovalCount: number,
+/**
+ * 当前存在异常中断终态的会话总计数。
+ */
+failedRunCount: number,
+/**
+ * 可选不透明待决审批短标识列表（超长裁剪后可能截断末尾，仅辅助客户端定位）。
+ */
+pendingApprovalIds?: Array<string>,
+/**
+ * 可选不透明关联会话短标识列表（超长裁剪后可能截断末尾，严禁含路径或标题正文）。
+ */
+sessionIds?: Array<string>,
+/**
+ * 摘要生成时的宿主 Unix 毫秒时间戳。
+ */
+generatedAtMs: number, };
 
 /**
  * 无参指令统一使用的空载荷结构体（线上固定序列化为 `{}`）。
@@ -782,6 +821,21 @@ requestId: string,
 approve: boolean, };
 
 /**
+ * `push_target_register` 移动客户端自助登记/覆盖 HPKE 推送公钥与委托中继参数（强制绑定连接自身 `deviceId`）。
+ *
+ * 自定义 `Debug` 强制脱敏 `hpke_public_key_b64`，严禁写入日志或错误文本。
+ */
+export type PushTargetRegisterParams = {
+/**
+ * 委托接收该客户端加密提醒的中继设备标识（须为已配对且未撤销的 `notifier`）。
+ */
+notifierDeviceId: string,
+/**
+ * 标准 Base64 编码的 65 字节未压缩 P-256 HPKE 通知公钥（`0x04 || X || Y`）。
+ */
+hpkePublicKeyB64: string, };
+
+/**
  * `harness_config_update` 更新本地 Harness 运行配置参数（仅本机管理/所有者授权可用）。
  */
 export type HarnessConfigUpdateParams = {
@@ -878,7 +932,7 @@ truncated: boolean, };
 /**
  * 首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。
  */
-export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prewarm", "payload": SessionPrewarmParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams } | { "action": "harness_config_list", "payload": EmptyCommandParams } | { "action": "harness_config_update", "payload": HarnessConfigUpdateParams } | { "action": "harness_circuit_reset", "payload": HarnessCircuitResetParams } | { "action": "storage_stats", "payload": EmptyCommandParams } | { "action": "storage_compact_cold", "payload": StorageCompactColdParams };
+export type CommandPayload = { "action": "host_status", "payload": EmptyCommandParams } | { "action": "host_shutdown", "payload": EmptyCommandParams } | { "action": "host_doctor", "payload": EmptyCommandParams } | { "action": "session_create", "payload": SessionCreateParams } | { "action": "session_prewarm", "payload": SessionPrewarmParams } | { "action": "session_prompt", "payload": SessionPromptParams } | { "action": "session_cancel", "payload": SessionCancelParams } | { "action": "approval_decide", "payload": ApprovalDecideParams } | { "action": "blob_lease_release", "payload": BlobLeaseReleaseParams } | { "action": "session_history_page", "payload": SessionHistoryPageParams } | { "action": "session_subagents_list", "payload": SessionSubagentsListParams } | { "action": "session_list", "payload": SessionListParams } | { "action": "session_archive", "payload": SessionArchiveParams } | { "action": "session_delete_hard", "payload": SessionDeleteHardParams } | { "action": "external_sessions_list", "payload": ExternalSessionsListParams } | { "action": "external_session_preview", "payload": ExternalSessionPreviewParams } | { "action": "external_session_prompt", "payload": ExternalSessionPromptParams } | { "action": "host_backup_create", "payload": HostBackupCreateParams } | { "action": "device_list", "payload": EmptyCommandParams } | { "action": "device_approve", "payload": DeviceApproveParams } | { "action": "device_revoke", "payload": DeviceRevokeParams } | { "action": "remote_status", "payload": EmptyCommandParams } | { "action": "remote_enable", "payload": RemoteEnableParams } | { "action": "remote_disable", "payload": EmptyCommandParams } | { "action": "remote_pairing_code", "payload": RemotePairingCodeParams } | { "action": "pairing_requests_list", "payload": EmptyCommandParams } | { "action": "pairing_request_decide", "payload": PairingRequestDecideParams } | { "action": "push_target_register", "payload": PushTargetRegisterParams } | { "action": "push_target_unregister", "payload": EmptyCommandParams } | { "action": "harness_config_list", "payload": EmptyCommandParams } | { "action": "harness_config_update", "payload": HarnessConfigUpdateParams } | { "action": "harness_circuit_reset", "payload": HarnessCircuitResetParams } | { "action": "storage_stats", "payload": EmptyCommandParams } | { "action": "storage_compact_cold", "payload": StorageCompactColdParams };
 
 /**
  * 宿主实时概要状态快照（供 `host_status` 响应与 `WatchTopic::HostStatus` 共用）。
@@ -1248,6 +1302,36 @@ status: PairingRequestStatusWire,
  * 当批准生效时返回已落库的信任设备摘要。
  */
 approvedDevice?: PairedDeviceSummary | null, };
+
+/**
+ * `push_target_register` 成功响应载荷。
+ */
+export type PushTargetRegisteredResult = {
+/**
+ * 宿主通过密码学安全随机源签发的随机不透明推送路由标识（`pt_<32 位十六进制>`）。
+ */
+pushTargetId: string,
+/**
+ * 绑定受理投递的中继设备标识。
+ */
+notifierDeviceId: string,
+/**
+ * 绑定写入完成时的 Unix 毫秒时间戳。
+ */
+updatedAtMs: number, };
+
+/**
+ * `push_target_unregister` 成功响应载荷。
+ */
+export type PushTargetUnregisteredResult = {
+/**
+ * 本次注销是否实际移除了先前存在的推送绑定。
+ */
+removed: boolean,
+/**
+ * 若实际移除了绑定，返回被注销的原 `pushTargetId`。
+ */
+pushTargetId?: string | null, };
 
 /**
  * `storage_stats` 只读存储拆解账单响应载荷。
@@ -1706,7 +1790,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prewarm", "data": SessionPrewarmResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "harness_config_list", "data": HarnessConfigListResult } | { "action": "harness_config_update", "data": HarnessRuntimeConfigItem } | { "action": "harness_circuit_reset", "data": HarnessRuntimeConfigItem } | { "action": "storage_stats", "data": StorageStatsResult } | { "action": "storage_compact_cold", "data": StorageCompactColdResult };
+export type CommandResponse = { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_prewarm", "data": SessionPrewarmResult } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "push_target_register", "data": PushTargetRegisteredResult } | { "action": "push_target_unregister", "data": PushTargetUnregisteredResult } | { "action": "harness_config_list", "data": HarnessConfigListResult } | { "action": "harness_config_update", "data": HarnessRuntimeConfigItem } | { "action": "harness_circuit_reset", "data": HarnessRuntimeConfigItem } | { "action": "storage_stats", "data": StorageStatsResult } | { "action": "storage_compact_cold", "data": StorageCompactColdResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -1778,7 +1862,19 @@ authGeneration: number,
 /**
  * 设备 SPKI 公钥 64 位小写十六进制 SHA-256 指纹（可选，向后兼容旧版样本）。
  */
-publicKeyFingerprint?: string | null, };
+publicKeyFingerprint?: string | null,
+/**
+ * 脱敏状态：仅对 `Client` 角色指示是否已配置有效的 HPKE 推送绑定（不含公钥与 `pushTargetId`）。
+ */
+pushTargetConfigured?: boolean | null,
+/**
+ * 脱敏状态：仅对已配置推送绑定的 `Client` 角色显示其委托的中继设备标识。
+ */
+pushBindingNotifierId?: string | null,
+/**
+ * 脱敏状态：仅对 `Notifier` 角色统计当前委托给该中继的有效客户端推送目标数。
+ */
+boundPushTargetCount?: number | null, };
 
 /**
  * `WatchUpdate` 帧下发的强类型状态快照联合。

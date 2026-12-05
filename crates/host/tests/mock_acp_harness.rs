@@ -2207,6 +2207,19 @@ fn handle_mock_prompt(
         return;
     }
 
+    if text.starts_with("[FAIL_RUN]") {
+        emit_chunk(stdout, sid, "failing-turn ");
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "simulated_run_failure" }
+            }),
+        );
+        return;
+    }
+
     if text.contains("[SUBAGENT_TREE]") {
         handle_subagent_tree_prompt(sid, id, line_rx, stdout);
         return;
