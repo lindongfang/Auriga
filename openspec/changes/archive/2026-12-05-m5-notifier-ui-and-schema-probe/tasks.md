@@ -20,7 +20,7 @@
 
 ## 5. 集成交付门禁与原子归档收尾（WP5）
 
-- [ ] 5.1 WP5 锁定本地功能分支受测集成 `commit SHA`，交独立 `tester` 与独立双视角 `reviewer` 并行完成交付验收与靶向检视，实现阻断问题闭环并将实测结果摘要回填至 `plan.md`；完成判据：`PROT-024`、`DAEM-028`、`DAEM-029`、`WKBN-017` 全部通过且门禁均标 `passed`
+- [x] 5.1 WP5 锁定本地功能分支受测集成 `commit SHA`，交独立 `tester` 与独立双视角 `reviewer` 并行完成交付验收与靶向检视，实现阻断问题闭环并将实测结果摘要回填至 `plan.md`；完成判据：`PROT-024`、`DAEM-028`、`DAEM-029`、`WKBN-017` 全部通过且门禁均标 `passed`
 
 ## Workflow follow-up
 

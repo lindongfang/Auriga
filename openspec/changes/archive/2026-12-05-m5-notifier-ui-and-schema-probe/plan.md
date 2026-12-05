@@ -47,7 +47,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立双视角 R1（Tech/Sec `e43b6366` + Spec/QA `aeb78385`）+ 独立 R2 冷启动（`5a763068`） | `[Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Frontend]` `schemars` dev-only 隔离与 `deny.toml` 多版本风险、JSON Schema 与 `v1` 线格式保真、`auri probe` 回环默认防暴露及 `ADR-0004` 边界、`ProbeHarnessPort` `StreamLagged` 真实溢流与停机临时目录/锁回收、`HostOpsPanel` `notifier` 权限裁剪/脱敏与窄视口防溢出、`tests.md` 边界与防假阳性 | `verify-suite.mjs --change m5-notifier-ui-and-schema-probe` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 -> R2 (clean-pass)`：R1 检出 2 `blocker`、`4 major`、`6 minor`（`R1-TS-*`/`R1-SQ-*`）全部修毕并经原 R1 核验 `closed`；独立 R2 冷启动（`5a763068`）逐项对照源码核验签发 `0 findings / PASS` 放行 |
-| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（待委派 Tech/Sec + Spec/QA） | `[Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Frontend]` 受测 `commit SHA` 全量 `git diff`、依赖闭包与 Schema 逐字零漂移实证、`auri probe` 隔离停机清理与三方同连抢批并发安全、`HostOpsPanel` 双内核全交互实测及 `Verification Results` 证据真实性 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待受测集成 `commit SHA` 锁定后执行 |
+| 集成交付门禁（绑定集成 Commit SHA） | 独立双视角 reviewer（Tech/Sec `28d412ba` + Spec/QA `74e00b4b`） | `[Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Frontend]` 受测 `commit SHA` 全量 `git diff`、依赖闭包与 Schema 逐字零漂移实证、`auri probe` 隔离停机清理与三方同连抢批并发安全、`HostOpsPanel` 双内核全交互实测及 `Verification Results` 证据真实性 | 全部有效高危问题达成受控两步收敛闭环 | passed | 绑定 `TESTED_SHA = 584b552a6b5a3ae023093a475bb47cc593a7577e`：首轮（`e0af6309`）检出 3 `major` / 4 `minor` 全部于 `584b552a` 修毕，原双视角复审全绿签发 `0 Blocking / 0 Major / 0 Minor / PASS` |
 
 ## Main E2E
 
@@ -89,6 +89,10 @@ mode: required
 
 ## Verification Results
 
-- 待实施及独立测试完成后回填实测摘要与逐例状态（`PROT-024`、`DAEM-028`、`DAEM-029`、`WKBN-017`）。
-- 未执行项与已知限制：`not-run` 边界（如 macOS/Linux 真机桌面外观或外部真实硬件）将在执行阶段如实记实。
-- 问题关闭依据：待填写
+- **受测集成提交**：`584b552a6b5a3ae023093a475bb47cc593a7577e`（分支 `feat/m5-notifier-ui-and-schema-probe`，独立 `tester` `37186e87` + 独立双视角 `reviewer` `74e00b4b`/`28d412ba` 并行复验签发 `PASS`，运行日志归档于 `.gitignore` 忽略目录 `testing/runs/m5-notifier-ui-and-schema-probe/delivery-verification.md`）：
+  - `PROT-024`（**`passed`**）：`cargo test -p auriga-contract --locked` `25 passed`（未设 `AURIGA_UPDATE_JSON_SCHEMA`，逐字零漂移、`ts_bindings` 同步、`v1/wire_samples.json` 与 `#/$defs/CommandPayload` 负向拒收均通过）；`workspace_dependency_rules` 含/不含 `desktop-shell` 均 `8 passed`；`cargo deny --locked check -s` 0 错误（`auriga-contract` `[dependencies]` 保持零新增）。
+  - `DAEM-028`（**`passed`**）：`cargo test -p auriga-host --lib --bins --locked`（lib `31 passed` + `auri` `5 passed`）、`cargo test -p auriga-host --test m5_probe_and_cross_client_e2e --locked`（`2 passed`）通过，验证非回环默认拒斥、空 `LoginEnvProvider`/关闭硬件开关脱敏就绪 JSON、5 类确定性剧本、`Cancelled` 回执 `committed=true`、`[PROBE_LAG]` `560` 帧滚出与 `persistedWatermarkSeq` 补齐续流，以及 Windows `host_shutdown`/`auri stop` + `RotatingLogWriter::close_and_disable` 后端口/`host.lock`/临时目录归零。
+  - `DAEM-029`（**`passed`**）：`cargo test -p auriga-control-plane --locked`（`55 passed` + `13 compile-fail` + `1 doctest`）与 `m5_probe_and_cross_client_e2e` 验证 `PushTargetRecord` `Debug` 脱敏、排队派发失败清空余量及关联关注状态，三方同连免顶号串行排队、并发抢批精准 1 成功 + 1 `InvalidRequest` 且真实 HPKE 私钥解密 `alert -> silent`、撤销 `Goodbye(DeviceRevoked)` 级联清理，及全目录轮转日志与 `stderr` 零敏感泄露；全量 `cargo clippy --workspace --all-targets (--all-features) --locked -- -D warnings` 与 `cargo build --workspace --locked` 均以退出码 `0` 通过。
+  - `WKBN-017`（**`passed`**）：`npm run check:web` 退出码 `0`（`check:static` 边界与安全扫描 `10/10`、`eslint-plugin-solid` 0 违规、Vitest `11` 文件 `45/45` 通过、`vite build` 成功、Playwright `chromium` + `webkit` 含 `1280×800` 与 `390×600` 窄视口全 `30/30` 通过，无原生 `<select>`、无 `innerHTML` 与零 `console.error`/`pageerror`）。
+- **未执行项与已知限制**：当前 Windows 宿主环境未实测 `#[cfg(unix)] daem_028_unix_sigterm_graceful_cleanup`（已由双视角完成源码审阅，实际执行交由 Unix CI 矩阵），亦未在交互式真机 TTY `Ctrl+C` 与非本机物理平台（macOS/Linux 真机桌面外观与物理 TPM 2.0 `#[ignore]` 用例）下运行，如实记为本机环境边界 `not-run`。
+- **问题关闭依据**：首轮独立审阅于 `e0af6309` 检出 `A-MAJ-01`（Schema 负向断言线键与 `CommandPayload` 校验）与 Tech/Sec 2 项 Major（`probe_harness.rs` `Cancelled` 回执 `commit=false` 与并发 `TurnFinished` 重复竞态）及 4 项 Minor，全部在 `584b552a` 修复并通过独立 `tester`（`37186e87`）与原双视角 `reviewer`（`74e00b4b` / `28d412ba`）复验关闭，最终三方均签发 `PASS`。
