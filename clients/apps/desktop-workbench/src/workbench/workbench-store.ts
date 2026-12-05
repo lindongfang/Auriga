@@ -29,6 +29,7 @@ import {
   type TimelineDelta,
   type TimelineGenerationToken,
   type TimelineItemKind,
+  type UserPromptStatus,
 } from "@auriga/contract-client";
 import type { DesktopStartupMode, RemoteNodeSnapshot } from "./platform-port.js";
 
@@ -72,6 +73,7 @@ interface MutableTimelineItem {
   subagentSessionId: string | null;
   delegation: SubagentDelegationPayload | null;
   approvalCard: ApprovalCardPayload | null;
+  promptStatus: UserPromptStatus | null;
 }
 
 /** `createStore` 内部使用的可变会话时间线模型（与 `SessionTimelineState` 结构兼容）。 */
@@ -565,6 +567,11 @@ export function createWorkbenchStore() {
             }
             if (frame.delta.approvalCard != null) {
               itemDraft.approvalCard = frame.delta.approvalCard;
+            }
+            if (frame.mergeMode === "replace") {
+              itemDraft.promptStatus = frame.delta.promptStatus ?? null;
+            } else if (frame.delta.promptStatus != null) {
+              itemDraft.promptStatus = frame.delta.promptStatus;
             }
           }),
         );

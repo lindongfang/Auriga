@@ -437,6 +437,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            prompt_status: None,
         },
     });
     store
@@ -470,6 +471,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            prompt_status: None,
         },
     });
     store

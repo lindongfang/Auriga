@@ -1119,6 +1119,7 @@ struct AnchorMeta {
     subagent_session_id: Option<String>,
     delegation: Option<SubagentDelegationPayload>,
     approval_card: Option<ApprovalCardPayload>,
+    prompt_status: Option<auriga_contract::UserPromptStatus>,
 }
 
 fn pop_and_build_stream_delta_frame(
@@ -1140,6 +1141,7 @@ fn pop_and_build_stream_delta_frame(
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            prompt_status: None,
         });
     if meta.is_complete {
         meta_by_anchor.remove(&anchor);
@@ -1160,6 +1162,7 @@ fn pop_and_build_stream_delta_frame(
                 subagent_session_id: meta.subagent_session_id,
                 delegation: meta.delegation,
                 approval_card: meta.approval_card,
+                prompt_status: meta.prompt_status,
             },
         },
     })
@@ -1179,6 +1182,7 @@ async fn handle_cursor_stream_delta(
         .filter(|s| !s.trim().is_empty());
     let delta_del = frame.delta.delegation;
     let delta_card = frame.delta.approval_card;
+    let delta_prompt_status = frame.delta.prompt_status;
     let payload = frame.delta.text_delta.unwrap_or_default();
     let generation = frame.stamp.generation();
     let outcome = coalescer.push(frame.stamp, frame.merge_mode, payload);
@@ -1189,7 +1193,13 @@ async fn handle_cursor_stream_delta(
     let prev = meta_by_anchor.get(&anchor).cloned();
     let prev_sub = prev.as_ref().and_then(|m| m.subagent_session_id.clone());
     let prev_del = prev.as_ref().and_then(|m| m.delegation.clone());
-    let prev_card = prev.and_then(|m| m.approval_card);
+    let prev_card = prev.as_ref().and_then(|m| m.approval_card.clone());
+    let prev_prompt_status = prev.and_then(|m| m.prompt_status);
+    let next_prompt_status = if frame.merge_mode == auriga_contract::DeltaMergeMode::Replace {
+        delta_prompt_status
+    } else {
+        delta_prompt_status.or(prev_prompt_status)
+    };
     meta_by_anchor.insert(
         anchor,
         AnchorMeta {
@@ -1200,6 +1210,7 @@ async fn handle_cursor_stream_delta(
             subagent_session_id: norm_sub.or(prev_sub),
             delegation: delta_del.or(prev_del),
             approval_card: delta_card.or(prev_card),
+            prompt_status: next_prompt_status,
         },
     );
 

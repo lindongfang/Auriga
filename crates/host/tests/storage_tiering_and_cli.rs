@@ -89,6 +89,7 @@ fn write_heavy_tool_call(
                 subagent_session_id: subagent_session_id.map(str::to_owned),
                 delegation: None,
                 approval_card: None,
+                prompt_status: None,
             },
         })
         .expect("append tool_call");
@@ -613,6 +614,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                prompt_status: None,
             },
         })
         .expect("append user");
@@ -630,6 +632,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 subagent_session_id: None,
                 delegation: None,
                 approval_card: None,
+                prompt_status: None,
             },
         })
         .expect("append assistant");
@@ -661,6 +664,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                     status: SubagentStatus::Completed,
                 }),
                 approval_card: None,
+                prompt_status: None,
             },
         })
         .expect("append delegation");

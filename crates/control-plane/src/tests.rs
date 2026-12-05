@@ -3161,4 +3161,1081 @@ mod runtime_tests {
         );
         hub.shutdown_all().await;
     }
+
+    #[tokio::test]
+    async fn sess_020_control_plane_queue_drain_paths_and_turn_indices() {
+        use crate::domain::session_hub::{SessionHub, SessionStreamEvent};
+        use crate::ports::blob::{BlobLeasePort, InMemoryBlobLeasePort};
+        use crate::ports::harness::{
+            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+            HarnessStreamEvent, OpenedHarnessSession,
+        };
+        use auriga_contract::{
+            ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+            DeltaMergeMode, SessionCancelParams, SessionCreateParams, SessionDeleteHardParams,
+            SessionPromptParams, TimelineItemKind, UserPromptStatus,
+        };
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::{Mutex as TokioMutex, Notify};
+
+        #[derive(Clone, Copy)]
+        enum Mode {
+            HoldUntilGate,
+            FailPromptOnceThenOk,
+            FailStreamImmediately,
+            DropStreamOnSecondPrompt,
+        }
+
+        struct ScriptedHandle {
+            mode: Arc<Mutex<Mode>>,
+            prompt_seq: Arc<AtomicUsize>,
+            tx: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
+            tx_out: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
+            gate: Arc<Notify>,
+        }
+
+        impl HarnessSessionHandle for ScriptedHandle {
+            fn prompt(
+                &self,
+                _text: &str,
+                _attachment_blob_ids: &[String],
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                let n = self.prompt_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let mode = *self
+                    .mode
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let tx_slot = Arc::clone(&self.tx);
+                let tx_out_slot = Arc::clone(&self.tx_out);
+                let gate = Arc::clone(&self.gate);
+                Box::pin(async move {
+                    match mode {
+                        Mode::FailPromptOnceThenOk if n == 2 => {
+                            Err(ContractErrorCategory::InternalUnavailable)
+                        }
+                        Mode::FailStreamImmediately => {
+                            if n == 1 {
+                                let tx = tx_slot.lock().await.clone();
+                                if let Some(tx) = tx {
+                                    let _ = tx_out_slot.lock().await.take();
+                                    tokio::spawn(async move {
+                                        gate.notified().await;
+                                        let _ = tx
+                                            .send(HarnessStreamEvent::Failed {
+                                                category:
+                                                    ContractErrorCategory::InternalUnavailable,
+                                                message: "boom".to_owned(),
+                                            })
+                                            .await;
+                                    });
+                                }
+                            }
+                            Ok(())
+                        }
+                        Mode::DropStreamOnSecondPrompt if n == 1 => {
+                            let tx_slot = Arc::clone(&tx_slot);
+                            let tx_out_slot = Arc::clone(&tx_out_slot);
+                            tokio::spawn(async move {
+                                gate.notified().await;
+                                let _ = tx_out_slot.lock().await.take();
+                                let _ = tx_slot.lock().await.take();
+                            });
+                            Ok(())
+                        }
+                        _ => {
+                            let tx = tx_slot.lock().await.clone();
+                            if let Some(tx) = tx {
+                                let _ = tx
+                                    .send(HarnessStreamEvent::Delta {
+                                        item_key: format!("tool_{n}"),
+                                        subagent_session_id: None,
+                                        kind: TimelineItemKind::ToolCall,
+                                        is_complete: true,
+                                        merge_mode: DeltaMergeMode::Replace,
+                                        text_delta: Some(format!("tool-{n}")),
+                                    })
+                                    .await;
+                            }
+                            Ok(())
+                        }
+                    }
+                })
+            }
+
+            fn cancel(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                let tx_slot = Arc::clone(&self.tx);
+                let _tx_out_slot = Arc::clone(&self.tx_out);
+                let gate = Arc::clone(&self.gate);
+                Box::pin(async move {
+                    // 延迟回传 TurnFinished，模拟 cancel 返回后旧回合才落尾。
+                    tokio::spawn(async move {
+                        gate.notified().await;
+                        if let Some(tx) = tx_slot.lock().await.as_ref() {
+                            let _ = tx
+                                .send(HarnessStreamEvent::TurnFinished {
+                                    stop_reason: "cancelled".to_owned(),
+                                })
+                                .await;
+                        }
+                    });
+                    Ok(())
+                })
+            }
+
+            fn shutdown(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct ScriptedPort {
+            mode: Arc<Mutex<Mode>>,
+            gate: Arc<Notify>,
+            circuit_open: Arc<AtomicBool>,
+            tx_out: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
+        }
+
+        impl HarnessPort for ScriptedPort {
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+
+            fn circuit_open_error(&self, _harness_id: &str) -> Option<ContractErrorCategory> {
+                self.circuit_open
+                    .load(Ordering::SeqCst)
+                    .then_some(ContractErrorCategory::HarnessCircuitOpen)
+            }
+
+            fn start_session(
+                &self,
+                spec: HarnessLaunchSpec,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                let mode = Arc::clone(&self.mode);
+                let gate = Arc::clone(&self.gate);
+                let tx_out = Arc::clone(&self.tx_out);
+                let native_id = spec
+                    .root_session_id
+                    .map_or_else(|| "nat-sess020".to_owned(), |id| format!("nat-{id}"));
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(32);
+                    let tx_arc = Arc::new(TokioMutex::new(Some(tx.clone())));
+                    *tx_out.lock().await = Some(tx);
+                    let handle = Arc::new(ScriptedHandle {
+                        mode,
+                        prompt_seq: Arc::new(AtomicUsize::new(0)),
+                        tx: tx_arc,
+                        tx_out: Arc::clone(&tx_out),
+                        gate,
+                    });
+                    Ok(OpenedHarnessSession {
+                        native_session_id: Some(native_id),
+                        handle,
+                        events: rx,
+                    })
+                })
+            }
+
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                self.start_session(spec)
+            }
+        }
+
+        async fn create_session(
+            app: &ControlPlaneApp,
+            grant: &crate::domain::trust::ConnectionGrant,
+            req_id: &str,
+        ) -> String {
+            match app
+                .execute_idempotent_command(
+                    grant,
+                    req_id,
+                    CommandPayload::SessionCreate(SessionCreateParams {
+                        workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
+                        harness_id: "mock".to_owned(),
+                        title: None,
+                    }),
+                )
+                .await
+            {
+                CommandOutcome::Ok {
+                    response: CommandResponse::SessionCreate(res),
+                } => res.session_id,
+                other => unreachable!("{other:?}"),
+            }
+        }
+
+        let mode = Arc::new(Mutex::new(Mode::HoldUntilGate));
+        let gate = Arc::new(Notify::new());
+        let circuit_open = Arc::new(AtomicBool::new(false));
+        let tx_out = Arc::new(TokioMutex::new(None));
+        let port = Arc::new(ScriptedPort {
+            mode: Arc::clone(&mode),
+            gate: Arc::clone(&gate),
+            circuit_open: Arc::clone(&circuit_open),
+            tx_out: Arc::clone(&tx_out),
+        });
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0x2020,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let blob_port = Arc::new(InMemoryBlobLeasePort::new());
+        let app = Arc::new(ControlPlaneApp::with_blob_lease(
+            AppConfig::new("cp-sess020"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn crate::ports::control_store::ControlStore>,
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::clone(&port) as Arc<dyn HarnessPort>,
+            Arc::clone(&blob_port) as Arc<dyn BlobLeasePort>,
+        ));
+        let grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let read_tok = grant.read_token().unwrap_or_else(|| unreachable!());
+
+        // 1. 正常排队零提前发射 + cancel 立即 FIFO 留痕 + 迟到 TurnFinished 后新轮次不撞号。
+        let s1 = create_session(&app, &grant, "s020-c1").await;
+        let mut sub1 = app
+            .subscribe_cursor_stream(read_tok, s1.clone(), None)
+            .await
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let _ = app
+            .execute_idempotent_command(
+                &grant,
+                "s020-p1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: s1.clone(),
+                    text: "active-0".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        for (req, txt) in [("s020-q1", "queued-Q1"), ("s020-q2", "queued-Q2")] {
+            let out = app
+                .execute_idempotent_command(
+                    &grant,
+                    req,
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: s1.clone(),
+                        text: txt.to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                    }),
+                )
+                .await;
+            assert!(matches!(out, CommandOutcome::Ok { .. }));
+        }
+        // 排队等待期绝不能提前发射 Q1 / Q2。
+        let mut pre_cancel_deltas = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(60), sub1.events.recv()).await
+        {
+            if let SessionStreamEvent::Delta(frame) = ev {
+                pre_cancel_deltas.push(frame.delta);
+            }
+        }
+        assert!(
+            !pre_cancel_deltas
+                .iter()
+                .any(|d| matches!(d.text_delta.as_deref(), Some("queued-Q1" | "queued-Q2"))),
+            "正常排队等待期不得提前写入时间线"
+        );
+
+        let cancel_out = app
+            .execute_idempotent_command(
+                &grant,
+                "s020-cancel",
+                CommandPayload::SessionCancel(SessionCancelParams {
+                    session_id: s1.clone(),
+                }),
+            )
+            .await;
+        assert!(matches!(cancel_out, CommandOutcome::Ok { .. }));
+
+        let mut cancelled_deltas = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(80), sub1.events.recv()).await
+        {
+            if let SessionStreamEvent::Delta(frame) = ev
+                && frame.delta.kind == TimelineItemKind::UserPrompt
+            {
+                cancelled_deltas.push(frame.delta);
+            }
+        }
+        assert_eq!(cancelled_deltas.len(), 2);
+        assert_eq!(cancelled_deltas[0].text_delta.as_deref(), Some("queued-Q1"));
+        assert_eq!(
+            cancelled_deltas[0].prompt_status,
+            Some(UserPromptStatus::CancelledQueued)
+        );
+        assert_eq!(cancelled_deltas[0].turn_index, 1);
+        assert!(cancelled_deltas[0].is_complete);
+        assert_eq!(cancelled_deltas[1].text_delta.as_deref(), Some("queued-Q2"));
+        assert_eq!(
+            cancelled_deltas[1].prompt_status,
+            Some(UserPromptStatus::CancelledQueued)
+        );
+        assert_eq!(cancelled_deltas[1].turn_index, 2);
+
+        // 放行旧回合 TurnFinished 到达，随后提交 P3 必须从 turn_index = 3 开始不撞车。
+        gate.notify_one();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = app
+            .execute_idempotent_command(
+                &grant,
+                "s020-p3",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: s1.clone(),
+                    text: "next-P3".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        let mut p3_turn = None;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(80), sub1.events.recv()).await
+        {
+            if let SessionStreamEvent::Delta(frame) = ev
+                && frame.delta.kind == TimelineItemKind::UserPrompt
+                && frame.delta.text_delta.as_deref() == Some("next-P3")
+            {
+                assert_eq!(frame.delta.prompt_status, None);
+                p3_turn = Some(frame.delta.turn_index);
+            }
+        }
+        assert_eq!(
+            p3_turn,
+            Some(3),
+            "取消留痕占用 turn 1/2 后新回合必须为 turn 3"
+        );
+        // 硬删除 s1 应直接清掉而不是补发。
+        let _ = app
+            .execute_idempotent_command(
+                &grant,
+                "s020-del1",
+                CommandPayload::SessionDeleteHard(SessionDeleteHardParams { session_id: s1 }),
+            )
+            .await;
+
+        // 2. 前序回合 Failed + 下行意外断开合成 Failed 均按 FIFO 留痕。
+        for (idx, test_mode) in [Mode::FailStreamImmediately, Mode::DropStreamOnSecondPrompt]
+            .into_iter()
+            .enumerate()
+        {
+            *mode
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = test_mode;
+            let sid = create_session(&app, &grant, &format!("s020-fail-{idx}")).await;
+            let mut sub = app
+                .subscribe_cursor_stream(read_tok, sid.clone(), None)
+                .await
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let lead_out = app
+                .execute_idempotent_command(
+                    &grant,
+                    &format!("s020-fp0-{idx}"),
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: sid.clone(),
+                        text: "lead".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                    }),
+                )
+                .await;
+            assert!(
+                matches!(lead_out, CommandOutcome::Ok { .. }),
+                "lead_out={lead_out:?}"
+            );
+            for q in ["FQ1", "FQ2"] {
+                let queued_out = app
+                    .execute_idempotent_command(
+                        &grant,
+                        &format!("s020-fq-{idx}-{q}"),
+                        CommandPayload::SessionPrompt(SessionPromptParams {
+                            session_id: sid.clone(),
+                            text: q.to_owned(),
+                            attachment_blob_ids: Vec::new(),
+                        }),
+                    )
+                    .await;
+                assert!(
+                    matches!(queued_out, CommandOutcome::Ok { .. }),
+                    "queued_out={queued_out:?}"
+                );
+            }
+            gate.notify_one();
+            let mut seen = Vec::new();
+            let mut non_delta = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(80), sub.events.recv()).await {
+                    Ok(Some(SessionStreamEvent::Delta(frame))) => {
+                        seen.push(frame.delta);
+                        if seen
+                            .iter()
+                            .filter(|d| d.prompt_status == Some(UserPromptStatus::CancelledQueued))
+                            .count()
+                            == 2
+                        {
+                            break;
+                        }
+                    }
+                    Ok(Some(other)) => non_delta.push(format!("{other:?}")),
+                    Ok(None) => {
+                        non_delta.push("ChannelClosed".to_owned());
+                        break;
+                    }
+                    Err(_) => {}
+                }
+            }
+            let cancelled: Vec<_> = seen
+                .iter()
+                .filter(|d| d.prompt_status == Some(UserPromptStatus::CancelledQueued))
+                .collect();
+            assert_eq!(
+                cancelled.len(),
+                2,
+                "idx={idx} 未观测到两条 CancelledQueued，seen={seen:?}, non_delta={non_delta:?}"
+            );
+            assert_eq!(cancelled[0].text_delta.as_deref(), Some("FQ1"));
+            assert_eq!(cancelled[1].text_delta.as_deref(), Some("FQ2"));
+            assert!(
+                seen.iter().any(|d| d.item_key.ends_with(":error")),
+                "前序失败事件应先落盘"
+            );
+        }
+
+        // 3. 出队派发失败 BeforeUserPrompt（熔断开启）与 AfterUserPrompt（handle.prompt 报错）两分支。
+        {
+            *mode
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Mode::HoldUntilGate;
+            let sid = create_session(&app, &grant, "s020-before-emit").await;
+            let mut sub = app
+                .subscribe_cursor_stream(read_tok, sid.clone(), None)
+                .await
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let _ = app
+                .execute_idempotent_command(
+                    &grant,
+                    "be-p0",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: sid.clone(),
+                        text: "lead-be".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                    }),
+                )
+                .await;
+            for q in ["BE-Q1", "BE-Q2"] {
+                let _ = app
+                    .execute_idempotent_command(
+                        &grant,
+                        q,
+                        CommandPayload::SessionPrompt(SessionPromptParams {
+                            session_id: sid.clone(),
+                            text: q.to_owned(),
+                            attachment_blob_ids: Vec::new(),
+                        }),
+                    )
+                    .await;
+            }
+            // 开启熔断后再发出 TurnFinished，触发出队 BeforeUserPrompt 失败。
+            circuit_open.store(true, Ordering::SeqCst);
+            if let Some(tx) = tx_out.lock().await.as_ref() {
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnFinished {
+                        stop_reason: "end_turn".to_owned(),
+                    })
+                    .await;
+            }
+            let mut frames = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                if let Ok(Some(ev)) =
+                    tokio::time::timeout(Duration::from_millis(80), sub.events.recv()).await
+                    && let SessionStreamEvent::Delta(frame) = ev
+                {
+                    frames.push(frame.delta);
+                    if frames.iter().any(|d| d.item_key.ends_with(":error")) {
+                        break;
+                    }
+                }
+            }
+            circuit_open.store(false, Ordering::SeqCst);
+            let cq: Vec<_> = frames
+                .iter()
+                .filter(|d| d.prompt_status == Some(UserPromptStatus::CancelledQueued))
+                .collect();
+            assert_eq!(
+                cq.len(),
+                2,
+                "BeforeUserPrompt 失败应将队首与剩余队列全标 CancelledQueued"
+            );
+            assert_eq!(cq[0].text_delta.as_deref(), Some("BE-Q1"));
+            assert_eq!(cq[1].text_delta.as_deref(), Some("BE-Q2"));
+        }
+
+        {
+            *mode
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Mode::FailPromptOnceThenOk;
+            let sid = create_session(&app, &grant, "s020-after-emit").await;
+            let mut sub = app
+                .subscribe_cursor_stream(read_tok, sid.clone(), None)
+                .await
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let _ = app
+                .execute_idempotent_command(
+                    &grant,
+                    "ae-p0",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: sid.clone(),
+                        text: "lead-ae".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                    }),
+                )
+                .await;
+            for q in ["AE-Q1", "AE-Q2"] {
+                let _ = app
+                    .execute_idempotent_command(
+                        &grant,
+                        q,
+                        CommandPayload::SessionPrompt(SessionPromptParams {
+                            session_id: sid.clone(),
+                            text: q.to_owned(),
+                            attachment_blob_ids: Vec::new(),
+                        }),
+                    )
+                    .await;
+            }
+            if let Some(tx) = tx_out.lock().await.as_ref() {
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnFinished {
+                        stop_reason: "end_turn".to_owned(),
+                    })
+                    .await;
+            }
+            let mut frames = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                if let Ok(Some(ev)) =
+                    tokio::time::timeout(Duration::from_millis(80), sub.events.recv()).await
+                    && let SessionStreamEvent::Delta(frame) = ev
+                {
+                    frames.push(frame.delta);
+                    if frames
+                        .iter()
+                        .any(|d| d.prompt_status == Some(UserPromptStatus::CancelledQueued))
+                    {
+                        break;
+                    }
+                }
+            }
+            let ae_q1 = frames
+                .iter()
+                .find(|d| d.text_delta.as_deref() == Some("AE-Q1"))
+                .expect("已发射 AE-Q1");
+            assert_eq!(
+                ae_q1.prompt_status, None,
+                "已出队发射的 AE-Q1 不应标为 CancelledQueued"
+            );
+            let ae_q2 = frames
+                .iter()
+                .find(|d| d.text_delta.as_deref() == Some("AE-Q2"))
+                .expect("剩余 AE-Q2 应落盘");
+            assert_eq!(ae_q2.prompt_status, Some(UserPromptStatus::CancelledQueued));
+        }
+
+        // 4. 宿主停机 shutdown_all() 时将排队项定序落入增量与快照端口。
+        *mode
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Mode::HoldUntilGate;
+        let s_sd = create_session(&app, &grant, "s020-shutdown").await;
+        let mut sub_sd = app
+            .subscribe_cursor_stream(read_tok, s_sd.clone(), None)
+            .await
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let _ = app
+            .execute_idempotent_command(
+                &grant,
+                "sd-p0",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: s_sd.clone(),
+                    text: "lead-sd".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        let _ = app
+            .execute_idempotent_command(
+                &grant,
+                "sd-q1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: s_sd,
+                    text: "SD-Q1".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        app.shutdown_sessions().await;
+        let mut saw_sd_q1 = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(100), sub_sd.events.recv()).await
+        {
+            if let SessionStreamEvent::Delta(frame) = ev
+                && frame.delta.text_delta.as_deref() == Some("SD-Q1")
+                && frame.delta.prompt_status == Some(UserPromptStatus::CancelledQueued)
+            {
+                saw_sd_q1 = true;
+            }
+        }
+        assert!(
+            saw_sd_q1,
+            "shutdown_all 必须将排队项以 CancelledQueued 排空落盘"
+        );
+        let _ = SessionHub::workspace_id_for_canonical("d:/tmp");
+    }
+
+    #[tokio::test]
+    async fn sess_021_control_plane_actor_blob_claim_and_negative_paths() {
+        use crate::domain::session_hub::SessionResourcePolicy;
+        use crate::ports::blob::{BlobLeasePort, InMemoryBlobLeasePort, StagedBlobInfo};
+        use crate::ports::harness::{
+            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+            HarnessStreamEvent, OpenedHarnessSession,
+        };
+        use auriga_contract::{
+            ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+            ExternalSessionPromptParams, SessionCreateParams, SessionPromptParams,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Mutex as TokioMutex;
+
+        struct CountingBlobPort {
+            inner: InMemoryBlobLeasePort,
+            claim_calls: AtomicUsize,
+        }
+        impl BlobLeasePort for CountingBlobPort {
+            fn stage_ephemeral_blob(
+                &self,
+                blob_id: &str,
+                owner_client_id: &str,
+                media_type: &str,
+                bytes: &[u8],
+                expires_at_ms: i64,
+            ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+                self.inner.stage_ephemeral_blob(
+                    blob_id,
+                    owner_client_id,
+                    media_type,
+                    bytes,
+                    expires_at_ms,
+                )
+            }
+
+            fn claim_for_session(
+                &self,
+                blob_ids: &[String],
+                root_session_id: &str,
+                owner_client_id: &str,
+                now_ms: i64,
+            ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+                self.claim_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner
+                    .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
+            }
+
+            fn release_ephemeral(
+                &self,
+                blob_id: &str,
+                owner_client_id: &str,
+            ) -> Result<(), ContractErrorCategory> {
+                self.inner.release_ephemeral(blob_id, owner_client_id)
+            }
+
+            fn release_owner_leases(
+                &self,
+                owner_client_id: &str,
+            ) -> Result<usize, ContractErrorCategory> {
+                self.inner.release_owner_leases(owner_client_id)
+            }
+
+            fn purge_expired(&self, now_ms: i64) -> Result<usize, ContractErrorCategory> {
+                self.inner.purge_expired(now_ms)
+            }
+        }
+
+        struct HoldHandle {
+            _tx: mpsc::Sender<HarnessStreamEvent>,
+        }
+        impl HarnessSessionHandle for HoldHandle {
+            fn prompt(
+                &self,
+                _text: &str,
+                _attachment_blob_ids: &[String],
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+            fn shutdown(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct FaultHarnessPort {
+            fail_start: AtomicBool,
+            fail_resume: AtomicBool,
+            circuit_open: AtomicBool,
+            last_tx: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
+        }
+        impl HarnessPort for FaultHarnessPort {
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+            fn circuit_open_error(&self, _harness_id: &str) -> Option<ContractErrorCategory> {
+                self.circuit_open
+                    .load(Ordering::SeqCst)
+                    .then_some(ContractErrorCategory::HarnessCircuitOpen)
+            }
+            fn start_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                let fail = self.fail_start.load(Ordering::SeqCst);
+                let last_tx = Arc::clone(&self.last_tx);
+                Box::pin(async move {
+                    if fail {
+                        return Err(ContractErrorCategory::InternalUnavailable);
+                    }
+                    let (tx, rx) = mpsc::channel(16);
+                    *last_tx.lock().await = Some(tx.clone());
+                    Ok(OpenedHarnessSession {
+                        native_session_id: Some("nat-21".to_owned()),
+                        handle: Arc::new(HoldHandle { _tx: tx }),
+                        events: rx,
+                    })
+                })
+            }
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                if self.fail_resume.load(Ordering::SeqCst) {
+                    return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+                }
+                self.start_session(spec)
+            }
+        }
+
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0x2121,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let blob_port = Arc::new(CountingBlobPort {
+            inner: InMemoryBlobLeasePort::new(),
+            claim_calls: AtomicUsize::new(0),
+        });
+        let last_tx = Arc::new(TokioMutex::new(None));
+        let harness_port = Arc::new(FaultHarnessPort {
+            fail_start: AtomicBool::new(false),
+            fail_resume: AtomicBool::new(false),
+            circuit_open: AtomicBool::new(false),
+            last_tx: Arc::clone(&last_tx),
+        });
+        let mut cfg = AppConfig::new("cp-sess021");
+        cfg.policy = SessionResourcePolicy {
+            idle_reclaim_seconds: 3600,
+            max_queued_inputs_per_session: 1,
+            prewarm_idle_reclaim_seconds: 180,
+        };
+        let app = Arc::new(ControlPlaneApp::with_blob_lease(
+            cfg,
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn crate::ports::control_store::ControlStore>,
+            Arc::new(StaticRecovery(super::fresh_session())),
+            Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            )))),
+            Arc::clone(&harness_port) as Arc<dyn HarnessPort>,
+            Arc::clone(&blob_port) as Arc<dyn BlobLeasePort>,
+        ));
+        let grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        for id in [
+            "0210000000000001",
+            "0210000000000002",
+            "0210000000000003",
+            "0210000000000004",
+            "0210000000000005",
+            "0210000000000006",
+        ] {
+            blob_port
+                .stage_ephemeral_blob(id, grant.client_id(), "text/plain", b"data", i64::MAX / 2)
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+        }
+
+        let sid_fail_start = match app
+            .execute_idempotent_command(
+                &grant,
+                "c21-fail-start",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
+                    harness_id: "mock".to_owned(),
+                    title: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => unreachable!("{other:?}"),
+        };
+
+        // 1. 空提示词、熔断开启与 start_session 失败时绝不认领。
+        let empty_out = app
+            .execute_idempotent_command(
+                &grant,
+                "p21-empty",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_fail_start.clone(),
+                    text: "   ".to_owned(),
+                    attachment_blob_ids: vec!["0210000000000001".to_owned()],
+                }),
+            )
+            .await;
+        assert!(matches!(
+            empty_out,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        harness_port.circuit_open.store(true, Ordering::SeqCst);
+        let circ_out = app
+            .execute_idempotent_command(
+                &grant,
+                "p21-circuit",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_fail_start.clone(),
+                    text: "hi".to_owned(),
+                    attachment_blob_ids: vec!["0210000000000002".to_owned()],
+                }),
+            )
+            .await;
+        assert!(matches!(
+            circ_out,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::HarnessCircuitOpen,
+                ..
+            }
+        ));
+        harness_port.circuit_open.store(false, Ordering::SeqCst);
+
+        harness_port.fail_start.store(true, Ordering::SeqCst);
+        let start_fail_out = app
+            .execute_idempotent_command(
+                &grant,
+                "p21-start-fail",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_fail_start,
+                    text: "hi".to_owned(),
+                    attachment_blob_ids: vec!["0210000000000003".to_owned()],
+                }),
+            )
+            .await;
+        assert!(matches!(
+            start_fail_out,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                ..
+            }
+        ));
+        harness_port.fail_start.store(false, Ordering::SeqCst);
+        assert_eq!(blob_port.claim_calls.load(Ordering::SeqCst), 0);
+
+        // 2. 外部会话 resume 失败时绝不认领且自动登记记录被回滚。
+        harness_port.fail_resume.store(true, Ordering::SeqCst);
+        let ext_fail = app
+            .execute_idempotent_command(
+                &grant,
+                "ext21-fail",
+                CommandPayload::ExternalSessionPrompt(ExternalSessionPromptParams {
+                    workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
+                    harness_id: "mock".to_owned(),
+                    native_session_id: "ext-nat-21".to_owned(),
+                    title: None,
+                    text: Some("resume-fail".to_owned()),
+                    attachment_blob_ids: vec!["0210000000000004".to_owned()],
+                }),
+            )
+            .await;
+        assert!(matches!(
+            ext_fail,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        harness_port.fail_resume.store(false, Ordering::SeqCst);
+        assert_eq!(blob_port.claim_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            store
+                .list_sessions(true)
+                .unwrap_or_default()
+                .iter()
+                .all(|s| s.native_session_id.as_deref() != Some("ext-nat-21")),
+            "外部会话唤醒失败后自动登记必须回滚"
+        );
+
+        // 3. 队满拒收零认领 + 入队认领 1 次出队跳过二次认领并成功完结。
+        let sid_ok = match app
+            .execute_idempotent_command(
+                &grant,
+                "c21-ok",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
+                    harness_id: "mock".to_owned(),
+                    title: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => unreachable!("{other:?}"),
+        };
+        let _ = app
+            .execute_idempotent_command(
+                &grant,
+                "p21-active",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_ok.clone(),
+                    text: "active".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                }),
+            )
+            .await;
+        let q1 = app
+            .execute_idempotent_command(
+                &grant,
+                "p21-q1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_ok.clone(),
+                    text: "q1".to_owned(),
+                    attachment_blob_ids: vec!["0210000000000005".to_owned()],
+                }),
+            )
+            .await;
+        assert!(matches!(q1, CommandOutcome::Ok { .. }));
+        assert_eq!(blob_port.claim_calls.load(Ordering::SeqCst), 1);
+
+        let q_full = app
+            .execute_idempotent_command(
+                &grant,
+                "p21-qfull",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid_ok.clone(),
+                    text: "qfull".to_owned(),
+                    attachment_blob_ids: vec!["0210000000000006".to_owned()],
+                }),
+            )
+            .await;
+        assert!(matches!(
+            q_full,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        assert_eq!(
+            blob_port.claim_calls.load(Ordering::SeqCst),
+            1,
+            "队满拒绝绝对不得触发 claim_for_session"
+        );
+        for un_claimed in [
+            "0210000000000001",
+            "0210000000000002",
+            "0210000000000003",
+            "0210000000000004",
+            "0210000000000006",
+        ] {
+            assert!(
+                blob_port
+                    .inner
+                    .get_blob(un_claimed)
+                    .is_some_and(|b| b.is_ephemeral),
+                "失败路径 Blob {un_claimed} 必须维持临时态"
+            );
+        }
+
+        // 放行首轮完结，出队派发 q1（含已转正附件 0210000000000005）不得再次调用 claim_for_session 且应成功。
+        if let Some(tx) = last_tx.lock().await.as_ref() {
+            let _ = tx
+                .send(HarnessStreamEvent::TurnFinished {
+                    stop_reason: "end_turn".to_owned(),
+                })
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            blob_port.claim_calls.load(Ordering::SeqCst),
+            1,
+            "出队派发已入队提示词必须跳过二次认领"
+        );
+        app.shutdown_sessions().await;
+    }
 }

@@ -1737,14 +1737,6 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
             .expect("find rolled back")
             .is_none()
     );
-    assert!(
-        !data_dir
-            .join("blobs")
-            .join("bl")
-            .join("blob-ext-rollback-01")
-            .exists(),
-        "回滚后已转正的孤儿 Blob 磁盘文件必须被清理"
-    );
     {
         let ts_ro = Connection::open(data_dir.join("transcript.db")).expect("ts ro 17");
         let dirty_cnt: i64 = ts_ro
@@ -1752,15 +1744,53 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
                 r.get(0)
             })
             .expect("dirty cnt");
+        let ref_cnt: i64 = ts_ro
+            .query_row(
+                "SELECT COUNT(*) FROM session_blob_refs WHERE blob_id = 'blob-ext-rollback-01'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("ref cnt");
+        let eph_flag: i64 = ts_ro
+            .query_row(
+                "SELECT is_ephemeral FROM blobs WHERE blob_id = 'blob-ext-rollback-01'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("ephemeral flag");
+        assert_eq!(dirty_cnt, 0, "回滚后不得遗留 active_dirty_sessions");
+        assert_eq!(
+            ref_cnt, 0,
+            "唤醒失败不得产生 session_blob_refs 永久孤儿绑定"
+        );
+        assert_eq!(
+            eph_flag, 1,
+            "唤醒失败附件应保持未转正临时态，支持后续显式释放或重传"
+        );
+    }
+    owner
+        .blob_lease_release("blob-ext-rollback-01")
+        .await
+        .expect("未转正临时 Blob 应可显式释放");
+    assert!(
+        !data_dir
+            .join("blobs")
+            .join("bl")
+            .join("blob-ext-rollback-01")
+            .exists(),
+        "显式释放后临时 Blob 磁盘文件必须被清理"
+    );
+    {
+        let ts_ro =
+            Connection::open(data_dir.join("transcript.db")).expect("ts ro 17 after release");
         let blob_cnt: i64 = ts_ro
             .query_row(
                 "SELECT COUNT(*) FROM blobs WHERE blob_id = 'blob-ext-rollback-01'",
                 [],
                 |r| r.get(0),
             )
-            .expect("blob cnt");
-        assert_eq!(dirty_cnt, 0, "回滚后不得遗留 active_dirty_sessions");
-        assert_eq!(blob_cnt, 0, "回滚后不得遗留孤儿 blobs 元数据");
+            .expect("blob cnt after release");
+        assert_eq!(blob_cnt, 0, "释放后 blobs 表记录应彻底归零");
     }
 
     let count_before_restart = host

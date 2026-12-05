@@ -715,6 +715,32 @@ textarea {
   border-left: 3px solid var(--accent-primary);
 }
 
+.tl-card-cancelled-queued {
+  border-left: 3px solid var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning) 6%, var(--bg-surface-subtle));
+}
+
+.tl-header-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tl-status-cancelled-queued {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--status-warning) 45%, transparent);
+  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
+  color: var(--status-warning);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .tl-card-approval {
   border-left: 3px solid var(--status-danger);
 }

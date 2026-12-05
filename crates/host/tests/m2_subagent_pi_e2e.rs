@@ -896,6 +896,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                         subagent_session_id: None,
                         delegation: None,
                         approval_card: None,
+                        prompt_status: None,
                     },
                 });
                 seq += 1;
@@ -922,6 +923,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                     status: SubagentStatus::Completed,
                 }),
                 approval_card: None,
+                prompt_status: None,
             },
         });
         seq += 1;
@@ -939,6 +941,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                 subagent_session_id: Some("sub-pv6".to_owned()),
                 delegation: None,
                 approval_card: None,
+                prompt_status: None,
             },
         });
         store.flush_session_clean(&sid).expect("flush clean");

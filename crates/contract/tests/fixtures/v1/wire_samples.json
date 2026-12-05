@@ -1360,6 +1360,28 @@
           }
         }
       }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-2",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 8,
+          "anchorSeq": 8
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "user_2",
+          "kind": "user_prompt",
+          "turnIndex": 1,
+          "isComplete": true,
+          "textDelta": "queued but cancelled",
+          "promptStatus": "cancelled_queued"
+        }
+      }
     }
   ]
 }

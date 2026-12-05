@@ -78,6 +78,7 @@ fn make_entry(
             subagent_session_id: None,
             delegation: None,
             approval_card: None,
+            prompt_status: None,
         },
     }
 }
@@ -93,6 +94,7 @@ fn seed_v1_db(db_path: &Path, gen_token: &str) {
         subagent_session_id: None,
         delegation: None,
         approval_card: None,
+        prompt_status: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
@@ -160,6 +162,7 @@ fn seed_v2_db(db_path: &Path, gen_token: &str) {
         subagent_session_id: Some("sub-v2".to_owned()),
         delegation: None,
         approval_card: None,
+        prompt_status: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
@@ -247,6 +250,7 @@ fn seed_v3_db(db_path: &Path, gen_token: &str) {
         subagent_session_id: None,
         delegation: None,
         approval_card: None,
+        prompt_status: None,
     })
     .unwrap_or_default();
     conn.execute_batch(
