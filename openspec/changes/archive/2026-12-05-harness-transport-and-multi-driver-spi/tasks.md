@@ -17,7 +17,7 @@
 
 ## 4. 独立集成验收、交付检视与归档收尾（WP4）
 
-- [ ] 4.1 WP4 针对受测集成 `commit SHA` 由独立 `tester` 与独立 `reviewer` 并行完成 `ACP-001`..`ACP-030` 验收与 `[Lens-Platform] [Lens-Contract] [Lens-Security]` 靶向收敛检视，回填 `plan.md` 摘要并将门禁状态标为 `passed`；完成判据：全部有效高危问题零遗留闭环且验证证据真实写入 `plan.md`
+- [x] 4.1 WP4 针对受测集成 `commit SHA` 由独立 `tester` 与独立 `reviewer` 并行完成 `ACP-001`..`ACP-030` 验收与 `[Lens-Platform] [Lens-Contract] [Lens-Security]` 靶向收敛检视，回填 `plan.md` 摘要并将门禁状态标为 `passed`；完成判据：全部有效高危问题零遗留闭环且验证证据真实写入 `plan.md`
 
 ## Workflow follow-up
 

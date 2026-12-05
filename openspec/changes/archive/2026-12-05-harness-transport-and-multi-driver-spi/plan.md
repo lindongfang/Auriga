@@ -45,7 +45,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal`/`specs`/`design`/`tests`/`plan`/`tasks`） | 独立 `openspec-reviewer` | [Lens-Platform] [Lens-Contract] [Lens-Security] 核查 7-Crate 依赖边界、L1 分帧分配前硬上限与空行开关、读线程同步钩子、看门狗与两阶段软取消竞态、ANSI 探针短路安全与 `session_blob_refs` 跨会话强校验 | `verify-suite.mjs --change harness-transport-and-multi-driver-spi` 与 `npm run check:spec` 通过且无未决有效高危项 | passed | `R1 -> R2 (clean-pass)`：R1 闭环 `F-R1-01`/`F-R1-02`/`F-R1-03`，R2 冷启动核查 0 findings |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `openspec-reviewer` | [Lens-Platform] [Lens-Contract] [Lens-Security] 聚焦集成 `commit diff`、L1/L2/L3 边界、无 `unwrap`/`expect`、跨会话附件拦截、进程组回收与测试断言真伪 | `npm run check` 通过且全部有效高危问题达成两步收敛闭环 | pending | 待锁定集成 `commit SHA` 后检视 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `openspec-reviewer` | [Lens-Platform] [Lens-Contract] [Lens-Security] 聚焦集成 `commit diff`、L1/L2/L3 边界、无 `unwrap`/`expect`、跨会话附件拦截、进程组回收与测试断言真伪 | `npm run check` 通过且全部有效高危问题达成两步收敛闭环 | passed | `R1 (clean-pass)`：受测集成提交 `615f35f8cbf2b245a140d77864333c97213c47b5`，独立 `openspec-reviewer` 按 `[Lens-Platform] [Lens-Contract] [Lens-Security]` 核查 `0 findings` 一次通过 |
 
 ## Main E2E
 
@@ -74,17 +74,24 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待锁定集成 `commit SHA`
-- 执行者与环境：待独立 `tester` 与 `reviewer` 执行（Windows PowerShell / Rust workspace / Node >=22）
-- 验证命令及退出码：待执行
+- 受测版本：`615f35f8cbf2b245a140d77864333c97213c47b5`（worktree 本地分支 `feat/harness-transport-and-multi-driver-spi`，基线 `ea3fb365`）
+- 执行者与环境：独立 `openspec-tester`（验收日志见 `testing/runs/harness-transport-and-multi-driver-spi/wp4-tester-report.md`）与独立 `openspec-reviewer`（Windows PowerShell / Rust workspace / Node）
+- 验证命令及退出码：
+  - 提交前全仓门禁 `npm run check`（`check:spec` + `check:web` + `check:rust` 全 workspace `fmt --check` / `clippy -D warnings` / 全量单测与集成测试 / doc tests）→ 退出码 `0`
+  - `cargo test -p auriga-harness-driver --all-targets --locked` → 退出码 `0`（单测 `8 passed`，集成 `acp_driver_integration`: `13 passed`）
+  - `cargo test -p auriga-transcript --all-targets --locked` → 退出码 `0`（单测 `6 passed`，`anti_bloat_foundation`: `8 passed`，`transcript_integration`: `11 passed`）
+  - `cargo test -p auriga-control-plane --all-targets --locked` → 退出码 `0`（单测 `46 passed`）
+  - `cargo test -p auriga-host --lib --locked` → 退出码 `0`（单测 `18 passed`）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --test mock_acp_harness --test codex_acp_interop --test m2_collab_approvals --test m2_lifecycle_external_backup --test m2_subagent_pi_e2e --locked` → 退出码 `0`（`codex_acp_interop`: `22 passed`；`m2_collab_approvals`: `3 passed`；`m2_lifecycle_external_backup`: `7 passed, 1 ignored`；`m2_subagent_pi_e2e`: `6 passed, 3 ignored`；`workspace_dependency_rules`: `8 passed`；`mock_acp_harness`: `exit 0`）
+  - `npm run check:spec` → 退出码 `0`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-026 | - | - | not-run | 待执行 |
-| ACP-027 | - | - | not-run | 待执行 |
-| ACP-028 | - | - | not-run | 待执行 |
-| ACP-029 | - | - | not-run | 待执行 |
-| ACP-030 | - | - | not-run | 待执行 |
+| ACP-026 | 独立 `openspec-tester` | `615f35f8` | passed | `crates/harness-driver` 单测（8 passed）与 `acp_driver_integration`（13 passed）+ `codex_acp_interop`（22 passed）验证严格 `\n`、`U+2028`/`U+2029`、`4 MiB` 分配前拦截、`ALLOW_BLANK_LINES`、`RpcCorrelationId`/`RpcTimeout`、`DriverError::risk_hint()` 及 `on_response_sync` 读线程原子绑定与 `ACP-001`..`ACP-012`/`ACP-INT-03`/`ACP-011` 回归 |
+| ACP-027 | 独立 `openspec-tester` | `615f35f8` | passed | `crates/host` 单测（18 passed）与 `workspace_dependency_rules`（8 passed）验证 `DriverTrack` 静态定轨零静默回退、`validate_native_session_track_isolation`、`ShortTtlReadPool<C>`、`HeadlessHost::shutdown()` Step 3 排空与 7-Crate 单向依赖 |
+| ACP-028 | 独立 `openspec-tester` | `615f35f8` | passed | `watchdog` 单测与 `acp_028_finite_approval_timeout_and_nonblocking_two_phase_soft_cancel` 验证默认三元组、`Some(250ms)` 有限审批超时、`<150ms` 非阻塞 `SessionCancel`、250ms 宽限到期强杀主进程与孙进程并恢复新回合，及 `ACP-015`/`ACP-016`/`ACP-017`/`ACP-022`/`ACP-023` 回归 |
+| ACP-029 | 独立 `openspec-tester` | `615f35f8` | passed | `acp_024_observe_delegation_*` 单测与 `acp_029_ansi_prefilter_and_duplicate_escaped_delegation_e2e` 验证 `64–128 KiB` `\u001b` + `\u4e2d` 字节预筛短路与 `DelegationUpdateProbe` last-wins `Visitor` 无损识别尾部转义覆盖键并兼容 `ACP-015`/`ACP-024` |
+| ACP-030 | 独立 `openspec-tester` | `615f35f8` | passed | `TranscriptStore::is_claimed_session_attachment` 单测、`blob_bridge` 单测（含堆分配 40 KB 多附件累计预算）、`acp_025_4a` 与 `acp_030_cross_session_attachment_guard_e2e` 验证缺失依赖 `InternalUnavailable`、跨会话/`cm-*`/`tz-*`/未转正/缺失 `root_session_id` `InvalidRequest`、累计 `2 MiB` 降级与 `3.75 MiB` 单帧拦截 |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：本次实测仅运行于 Windows 环境，macOS/Linux 运行态及信号回收需由 CI 三平台矩阵确认；4 项既有 `#[ignore]` 探针/基准用例（`acp_009_real_codex_acp_probe`、`acp_009_real_pi_acp_probe`、`m2_3_baseline_memory_and_idle_reclaim`、`sess_013_cold_snapshot_first_screen_under_200ms`）因依赖外部实名凭据或 Release 基准环境保留跳过。
+- 问题关闭依据：WP4 `openspec-reviewer` R1 审视 `0 findings`，WP4 `openspec-tester` 实测 `0` 缺陷，全部回归通过。
