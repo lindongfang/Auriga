@@ -40,7 +40,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：协议向后兼容默认值（`globalMaxConcurrentProcesses = 8`、`cleanupWorktree = false`、`maxConcurrentProcesses` 可选）、`SessionRenameParams`/`SessionCreateParams`/`SessionSummary` 脱敏 `Debug`、控制面权限裁剪与未实现可选参数非静默拒绝、`ts-rs`/Schema 一致性与测试真伪 | `verify-suite.mjs --change contract-workbench-c01` 与 `npm run check:spec` 通过，且 R1/R2 无未闭环 `blocker`/`major` | passed | `R1 -> R2 (clean-pass)`：R1 `R1-01`–`R1-03` 已修订并由 R1 reviewer 核验关闭；R2 冷启动收敛审 `0 findings / passed`，放行进入编码（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查 `main..<tested-sha>` 全量 diff、无 `unwrap`/`expect`、依赖单向门禁、跨端 TS/JSON Schema 零漂移、自定义 `Debug` 脱敏实证、占位路由权限保护及前端正负向类型断言真伪 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待集成测试后针对锁定 `commit SHA` 检视 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查 `main..<tested-sha>` 全量 diff、无 `unwrap`/`expect`、依赖单向门禁、跨端 TS/JSON Schema 零漂移、自定义 `Debug` 脱敏实证、占位路由权限保护及前端正负向类型断言真伪 | 全部有效高危问题达成受控两步收敛闭环 | passed | `R1 (clean-pass on 4a882e5f)`：针对 `main..4a882e5f2aef11fa972944aabf9e9c4b8d2fc5c0` 只读检视，**0 `blocker` / 0 `major`**，记录 1 项非阻断 `minor`（`C01-REV-01`），建议放行 |
 
 ## Main E2E
 
@@ -74,15 +74,27 @@ alternative_checks:
 | R1-01 | R1 pre-code reviewer | major | working-tree | `HarnessConfigUpdateParams.maxConcurrentProcesses` 转为可选后，`clients/tests/contract-types.test.ts` L609 原 `PROT-021` `// @ts-expect-error`（缺 `maxConcurrentProcesses`）将触发 `TS2578` 且与长期套件描述冲突 | working-tree (pre-code) | closed | 已同步更新 `design.md`/`tasks.md`/`tests.md`，R1 reviewer 复核销单 |
 | R1-02 | R1 pre-code reviewer | major | working-tree | `design.md` §3.2 `HarnessSessionHandle::set_session_config` 缺少统一 `'a` 生命周期参数，与同 trait 其余方法不一致 | working-tree (pre-code) | closed | 已在 `design.md` §3.2 修正为统一 `'a` 生命周期，R1 reviewer 复核销单 |
 | R1-03 | R1 pre-code reviewer | minor | working-tree | `design.md` §3.3 需明确将未实现可选参数及 `RemotePeerRole::Unknown` 检查置于入口最前（取锁/守卫/查库之前） | working-tree (pre-code) | closed | 已在 `design.md` §3.3 与 `tests.md` 明确前置校验，R1 reviewer 复核销单 |
+| C01-REV-01 | R1 integration reviewer | minor | 4a882e5f2aef11fa972944aabf9e9c4b8d2fc5c0 | `clients/tests/unit/contract-client-transport.test.ts:243-253` `sampleSummary` 夹具缺少 `capabilities`（既有）及 `isWorktree` / `worktreeCleaned` 字段（当前 `tests/tsconfig.json` 不含 `tests/unit/*.ts`，Vitest 运行不受影响） | deferred (non-blocking) | open | 非阻断 `minor`：保持受测提交后纯文档归档边界，留待后续顺手补齐 |
 
 ## Verification Results
 
-- 受测版本：待锁定
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`4a882e5f2aef11fa972944aabf9e9c4b8d2fc5c0`（分支 `feat/contract-workbench-c01`）
+- 执行者与环境：独立 `tester`（Windows 本地环境）
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change contract-workbench-c01` → 退出码 `0`（`implementation-ready, 3 cases`）
+  - `cargo test -p auriga-contract --all-targets --all-features --locked`（未设置 `AURIGA_UPDATE_*`）→ 退出码 `0`（32 passed, 0 failed）
+  - `cargo test -p auriga-control-plane -p auriga-host --all-targets --all-features --locked` → 退出码 `0`（含 `auriga-control-plane` 64 passed、`workspace_dependency_rules` 8 passed、`harness_guardrails`）
+  - `npm run check:spec` → 退出码 `0`
+  - `npm run check:web` → 退出码 `0`（静态与边界检查 10 passed、`vitest` 12 files / 55 tests、`vite build`、Playwright Chromium + WebKit 38 passed）
+  - `npm run check:rust` → 退出码 `0`（`build:web`、`cargo fmt --check`、`clippy -D warnings`、workspace 全部测试与 doctests 1+13 passed）
+  - 原始日志路径：`testing/runs/contract-workbench-c01/`（`00-verify-suite.log` 至 `06-check-rust.log`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| PROT-030 | 独立 `tester` (Windows) | `4a882e5f2aef11fa972944aabf9e9c4b8d2fc5c0` | passed | `auriga-contract`（`prot_030_031_032_workbench_c01_contracts_compat_and_redaction`）与 `auriga-control-plane`（`prot_030_031_032_c01_control_plane_stubs_durability_and_guards`）全绿，脱敏 `Debug`、持久级别与 `SessionWriteToken` 占位拒绝验证通过 |
+| PROT-031 | 独立 `tester` (Windows) | `4a882e5f2aef11fa972944aabf9e9c4b8d2fc5c0` | passed | 全局并发池常量 `8`/`1..=16`、旧版 `HarnessConfigListResult` 回填 `(8, 0)`、`HarnessConfigUpdateParams` 可选化、`LocalAdminToken` 门禁与 `HarnessRuntimeStore::update` 保留原值全绿 |
+| PROT-032 | 独立 `tester` (Windows) | `4a882e5f2aef11fa972944aabf9e9c4b8d2fc5c0` | passed | Worktree 与 `grantedRole` 编解码、脱敏 `Debug`、入口最前非静默拒收（`InvalidRequest`/`CapabilityUnsupported`）、TS/Schema 零漂移（41 变体闭合）、`wire_samples.json` 全量回归与 `npm run check:web` 正负向断言全部通过 |
+| Linux / macOS 跨平台验证 | — | `4a882e5f2aef11fa972944aabf9e9c4b8d2fc5c0` | not-run | 当前物理环境为 Windows，未在 Linux/macOS 实机执行（由 GitHub Actions CI 覆盖） |
 
-- 未执行项与已知限制：待记录
-- 问题关闭依据：none
+- 未执行项与已知限制：Linux 与 macOS 平台构建与测试在本地为 `not-run`；`cargo test` 默认跳过仓库既有标注 `#[ignore]` 的 L6 外部真实探针与 Release 性能基线用例；`crates/contract/Cargo.toml` 核查保持零新增运行时依赖。
+- 问题关闭依据：R1 编码前问题 `R1-01`–`R1-03` 均已在编码前闭环；集成审查 **0 `blocker` / 0 `major`**，`C01-REV-01` 为非阻断 `minor`。

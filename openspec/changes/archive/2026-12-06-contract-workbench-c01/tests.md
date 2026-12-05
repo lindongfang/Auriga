@@ -17,6 +17,12 @@
 
 ## Cases
 
+### PROT-021 跨端 TypeScript 契约零漂移与 `@auriga/contract-client` 风控及 Harness 管理指令强类型断言校验
+
+- 用例级别：L1/L3
+- 操作步骤：在仓库根目录与 `clients/` 目录执行跨端类型契约校验：① 在不设置 `AURIGA_UPDATE_TS_BINDINGS` 环境变量的严格校验模式下执行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源生成输出与 `clients/packages/contract-client/src/generated/contract.ts`；② 在 `clients/tests/contract-types.test.ts` 添加正向与负向编译期类型断言：正向覆盖 `SessionTransportPort.sendCommand` 调用 `harness_config_list`、`harness_config_update`、`harness_circuit_reset` 及其返回值推导（`HarnessConfigListResult`、`HarnessRuntimeConfigItem`）、`HostDoctorSummary.harnesses`、`HarnessDoctorEntry`、`HarnessCircuitStateWire`、`HarnessCircuitReasonWire`、`HarnessDeploymentAdvisoryWire` 与新增 `ContractErrorCategory` 字面量；负向至少添加 2 组 `// @ts-expect-error`（如 `harness_config_update` 缺少必填 `enabled` 或向 `maxConcurrentProcesses` 传入非法类型、或将 `harness_config_list` 返回赋给 `HarnessRuntimeConfigItem`；`maxConcurrentProcesses` 已转为向后兼容可选字段并保留正向省略校验）；③ 在 `@auriga/contract-client` 单元测试补充三条新指令与扩展 `HostDoctorSummary` 编解码测试，随后执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`eslint`、`clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs`）及 `npm --prefix clients run test:unit`。
+- 预期结果：① `ts_bindings` 漂移检测退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 真源逐字一致；② `clients/tests/contract-types.test.ts` 中全部正向推导通过且全部 `// @ts-expect-error` 负向断言均准确触发 TypeScript 报错（无 TS2578 未使用指令错）；③ `npm run check:web` 与 `@auriga/contract-client` 单元测试全量退出码为 `0`，且生产构建 `dist/` 不含测试文件。
+
 ### PROT-030 `HarnessCapabilities` 能力清单与 `session_rename` / `session_config_update` 往返编解码、旧版兼容、脱敏 `Debug` 及控制面占位鉴权
 
 - 用例级别：L2/L3/L5
