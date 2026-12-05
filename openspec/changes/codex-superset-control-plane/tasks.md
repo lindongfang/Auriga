@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成全量用例验收（含本机真实 Codex L6 探针或准确 `not-run`）与目标 `[Lens-*]` 收敛检视；完成判据：全部阻断问题闭环、`Code Review` 标为 `passed` 且摘要回填 `plan.md`
+- [x] 2.1 WP4 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成全量用例验收（含本机真实 Codex L6 探针或准确 `not-run`）与目标 `[Lens-*]` 收敛检视；完成判据：全部阻断问题闭环、`Code Review` 标为 `passed` 且摘要回填 `plan.md`
 
 ## Workflow follow-up
 
