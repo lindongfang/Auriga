@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017, PROT-018
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md
 
 ## 需求关联
 
@@ -22,6 +22,7 @@
 | openspec/specs/client-protocol/spec.md | 设备信任管理强类型指令、配对状态快照与脱敏断言契约 | TypeScript 契约生成逐字一致与前端强类型传输映射同步 | PROT-015 |
 | openspec/specs/client-protocol/spec.md | 远程网关热插拔与待审配对请求强类型指令契约 | 远程网关与配对请求六类指令往返编解码、旧样本兼容及配对码脱敏 | PROT-016 |
 | openspec/specs/client-protocol/spec.md | 远程网关热插拔与待审配对请求强类型指令契约 | TypeScript 契约逐字同步与前端六类指令强类型推导校验 | PROT-017 |
+| openspec/specs/client-protocol/spec.md | 会话后台预热强类型指令契约与跨端同步 | `session_prewarm` 指令往返编解码、旧版兼容与 TypeScript 契约逐字同步 | PROT-018 |
 
 ## Cases
 
@@ -127,3 +128,9 @@
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录执行跨端契约同步与前端类型检测：① 在**不设置** `AURIGA_UPDATE_TS_BINDINGS` 环境变量的严格校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源渲染输出与 `clients/packages/contract-client/src/generated/contract.ts`；② 在 `clients/tests/contract-types.test.ts` 中补充覆盖全部 6 类新指令的正向与负向编译期类型断言：正向覆盖 `SessionTransportPort.sendCommand` 调用 `remote_status`、`remote_enable`、`remote_disable`、`remote_pairing_code`、`pairing_requests_list`、`pairing_request_decide` 及各自同名返回类型、`RemoteTlsProvisioningModeWire`、`PairingRequestStatusWire`、`PendingPairingRequestSummary` 与 `HostStatusSnapshot.remoteListenAddr` / `remoteTlsSpkiFingerprint`；负向至少添加 2 组 `// @ts-expect-error` 断言（例如将 `remote_pairing_code` 的返回值赋给 `RemoteGatewayStatusResult`，或向 `pairing_request_decide` 缺少必填 `approve` / 传入错误字段名）；③ 在仓库根目录执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`clients/tests/workspace-boundaries.test.mjs`、`clients/tests/security-boundaries.test.mjs` 及包单测）。
 - 预期结果：① `ts_bindings` 漂移检测退出码为 `0`，`clients/packages/contract-client/src/generated/contract.ts` 与 Rust 契约真源逐字一致；② `npm run check:web` 全量退出码为 `0`；③ `clients/tests/contract-types.test.ts` 中全部 `// @ts-expect-error` 负向类型断言均准确触发编译期报错（未出现 TS2578 未使用指令报错），且生产构建输出 `dist/` 不包含任何测试文件。
+
+### PROT-018 `session_prewarm` 强类型指令往返编解码、`v1` 样本兼容与 TypeScript 契约同步
+
+- 用例级别：L1/L2/L3
+- 操作步骤：在 `crates/contract` 与 `clients/` 下执行协议编解码、样本兼容与跨端类型检查：① 运行 `cargo test -p auriga-contract --locked`，构造并经 `serde_json` 与 `codec` 长度前缀帧往返编解码 `CommandPayload::SessionPrewarm(SessionPrewarmParams { session_id })` 与 `CommandResponse::SessionPrewarm(SessionPrewarmResult { session_id, generation, already_warm })`（分别覆盖 `alreadyWarm: false` 与 `alreadyWarm: true`）；② 验证缺失 `sessionId`、错误字段类型及未知 `action` 字符串的非法 JSON 反序列化行为，同时回归解析 `crates/contract/tests/fixtures/v1/wire_samples.json` 全量 `v1` 样本（含新增 `session_prewarm` 样本及全部既有样本），并核查 `crates/contract/Cargo.toml` 无新增外部运行时依赖；③ 在未设置 `AURIGA_UPDATE_TS_BINDINGS` 的严格校验模式下运行 `cargo test -p auriga-contract ts_bindings --locked`，核对 Rust 真源输出与 `clients/packages/contract-client/src/generated/contract.ts` 一致性；④ 在 `clients/tests/contract-types.test.ts` 中覆盖 `SessionTransportPort.sendCommand(..., "session_prewarm", { sessionId })` 返回 `SessionPrewarmResult` 的正向类型推导，以及至少一组带有 `// @ts-expect-error` 的负向不匹配断言（如传入缺少 `sessionId` 或多余错误字段的载荷，以及将返回值赋值给错误类型），最后执行 `npm run check:web`（含 `tsc --build tsconfig.json --pretty false`、`tsc --noEmit -p tests/tsconfig.json`、`workspace-boundaries.test.mjs` 与 `security-boundaries.test.mjs`）。
+- 预期结果：① `CommandPayload::SessionPrewarm` 与 `CommandResponse::SessionPrewarm` 精确携带 `action: "session_prewarm"` 及 `camelCase` 字段（`sessionId`、`generation`、`alreadyWarm`），不含 `durability`、`controlEpoch` 等内部字段并无损往返；② 非法结构或未知 `action` 在反序列化阶段立即报错拒绝，`wire_samples.json` 全量既有与新增 `v1` 样本 100% 零破坏兼容，且 `crates/contract/Cargo.toml` 保持零新增第三方依赖；③ `ts_bindings` 漂移检测退出码为 `0`，`contract.ts` 与 Rust 契约真源逐字一致；④ `npm run check:web` 退出码为 `0`，全部 `// @ts-expect-error` 均被 TypeScript 严格捕获而未出现 TS2578 未使用指令报错，且生产输出 `dist/` 不含任何测试文件。
