@@ -25,6 +25,11 @@ path = "tests/mock_acp_harness.rs"
 harness = false
 
 [[test]]
+name = "mock_codex_app_server"
+path = "tests/mock_codex_app_server.rs"
+harness = false
+
+[[test]]
 name = "workspace_dependency_rules"
 path = "tests/workspace_dependency_rules.rs"
 

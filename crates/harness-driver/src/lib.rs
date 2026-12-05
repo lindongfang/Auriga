@@ -23,6 +23,20 @@ pub use engines::acp::protocol::{
     SessionResumeParams, SessionResumed, StandardAcpCodec, clone_extra_map,
 };
 pub use engines::acp::{connection, protocol};
+pub use engines::codex_app_server::{
+    CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec, CodexAppServerConnection,
+    CodexAppServerLaunchConfig, CodexApprovalCallback, CodexApprovalDecision, CodexApprovalKind,
+    CodexApprovalMeta, CodexApprovalRequest, CodexApprovalRouter, CodexClientInfo,
+    CodexFileUpdateChange, CodexInitializeCapabilities, CodexInitializeParams,
+    CodexInitializeResult, CodexNotificationObserver, CodexServerNotification, CodexThread,
+    CodexThreadEstablishedObserver, CodexThreadItem, CodexTurn, CodexTurnError, CodexTurnStatus,
+    CollabAgentState, CollabAgentStatus, CollabAgentTool, CollabAgentToolCallStatus,
+    IncomingCodexMessage, MAX_CODEX_LINE_BYTES, ThreadArchiveParams, ThreadDeleteParams,
+    ThreadListParams, ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams,
+    ThreadResumeResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
+    TurnStartResult, connect_codex_app_server, sanitize_codex_rpc_error,
+    sanitize_turn_error_message,
+};
 pub use error::{AcpDriverError, DriverError, DriverErrorHint};
 
 /// 受管子进程沙箱的隔离与回收约束配置。

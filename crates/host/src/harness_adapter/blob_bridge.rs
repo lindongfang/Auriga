@@ -1,11 +1,12 @@
 //! 绑定 `root_session_id` 与 `session_blob_refs` 强校验的只读附件窄桥及字节预算守卫。
 
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Component, Path, Prefix};
-use std::sync::Arc;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use auriga_contract::ContractErrorCategory;
-use auriga_harness_driver::{AcpPromptCapabilities, MAX_ACP_LINE_BYTES};
+use auriga_harness_driver::{AcpPromptCapabilities, MAX_ACP_LINE_BYTES, MAX_CODEX_LINE_BYTES};
 use auriga_platform::open_readonly_share_delete;
 use auriga_transcript::{TranscriptStore, blob_file_path, validate_blob_id};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -33,6 +34,13 @@ impl BlobPromptBudget {
         max_single_inline_bytes: DEFAULT_MAX_INLINE_ATTACHMENT_BYTES,
         max_total_inline_bytes: DEFAULT_MAX_INLINE_ATTACHMENT_BYTES,
         max_outgoing_frame_bytes: DEFAULT_MAX_OUTGOING_PROMPT_FRAME_BYTES,
+    };
+
+    /// 原生 `codex app-server` 轨道默认预算（`2 MiB` 内联与 `4 MiB - 256 KiB` 帧安全余量）。
+    pub const CODEX_DEFAULT: Self = Self {
+        max_single_inline_bytes: DEFAULT_MAX_INLINE_ATTACHMENT_BYTES,
+        max_total_inline_bytes: DEFAULT_MAX_INLINE_ATTACHMENT_BYTES,
+        max_outgoing_frame_bytes: MAX_CODEX_LINE_BYTES - 256 * 1024,
     };
 
     /// 以显式累计内联上限覆盖默认预算（主要供多附件降级边界测试使用）。
@@ -96,6 +104,315 @@ pub(crate) fn to_raw_value_block(
 
 pub(crate) fn build_text_prompt_block(text: &str) -> Result<Box<RawValue>, ContractErrorCategory> {
     to_raw_value_block(&serde_json::json!({ "type": "text", "text": text }))
+}
+
+pub(crate) fn validate_codex_turn_start_frame_len(
+    raw_thread_id: &str,
+    inputs: &[Box<RawValue>],
+    max_frame_bytes: usize,
+) -> Result<usize, ContractErrorCategory> {
+    #[derive(serde::Serialize)]
+    struct CodexFrameEnvelope<'a> {
+        id: u64,
+        method: &'static str,
+        params: CodexTurnStartParamsRef<'a>,
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CodexTurnStartParamsRef<'a> {
+        thread_id: &'a str,
+        input: &'a [Box<RawValue>],
+    }
+
+    let envelope = CodexFrameEnvelope {
+        id: u64::MAX,
+        method: "turn/start",
+        params: CodexTurnStartParamsRef {
+            thread_id: raw_thread_id,
+            input: inputs,
+        },
+    };
+    let bytes = serde_json::to_vec(&envelope).map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    if bytes.len() > max_frame_bytes {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(bytes.len())
+}
+
+static NEXT_TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 会话独占的受控 `localImage` 只读临时目录守卫（清理绑定在受管进程组回收之后执行）。
+#[derive(Debug, Default)]
+pub(crate) struct CodexAttachmentTempDir {
+    dir: Mutex<Option<PathBuf>>,
+    next_file_seq: AtomicU64,
+}
+
+impl CodexAttachmentTempDir {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn ensure_dir(&self) -> Result<PathBuf, ContractErrorCategory> {
+        let mut guard = self
+            .dir
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let pid = std::process::id();
+        let seq = NEXT_TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("auriga-codex-attachments-{pid}-{seq}-{nanos}"));
+        std::fs::create_dir_all(&dir).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        *guard = Some(dir.clone());
+        Ok(dir)
+    }
+
+    /// 流式复制大图附件到受控临时目录，写完立即关闭写句柄并置只读，防止重复附加覆盖冲突与 OOM。
+    pub(crate) fn stage_readonly_image(
+        &self,
+        src_file: &mut std::fs::File,
+        blob_id: &str,
+        ext: &str,
+    ) -> Result<PathBuf, ContractErrorCategory> {
+        let dir = self.ensure_dir()?;
+        let file_seq = self.next_file_seq.fetch_add(1, Ordering::Relaxed);
+        let dst_path = dir.join(format!("{file_seq}-{blob_id}.{ext}"));
+
+        src_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        {
+            let mut dst = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dst_path)
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            std::io::copy(src_file, &mut dst)
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            dst.flush()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        }
+        let mut perms = std::fs::metadata(&dst_path)
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&dst_path, perms)
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        Ok(dst_path)
+    }
+
+    /// 清除所有只读临时文件并删除会话独占临时目录（须在受管进程组彻底终止后调用）。
+    pub(crate) fn cleanup(&self) {
+        let dir = {
+            let Ok(mut guard) = self.dir.lock() else {
+                return;
+            };
+            guard.take()
+        };
+        if let Some(path) = dir
+            && path.exists()
+        {
+            clear_readonly_recursive(&path);
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+impl Drop for CodexAttachmentTempDir {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+fn clear_readonly_recursive(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            clear_readonly_recursive(&path);
+        }
+        if let Ok(meta) = std::fs::metadata(&path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&path, perms);
+            }
+        }
+    }
+}
+
+fn validate_and_open_claimed_attachment(
+    root_session_id: &str,
+    blob_id: &str,
+    blobs_dir: &Path,
+    access_guard: &dyn AttachmentAccessGuard,
+) -> Result<(PathBuf, std::fs::File, u64, &'static str), ContractErrorCategory> {
+    if blob_id.starts_with("tz-")
+        || blob_id.starts_with("cm-")
+        || validate_blob_id(blob_id).is_err()
+    {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    if !access_guard.verify_claimed_attachment(root_session_id, blob_id)? {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let path =
+        blob_file_path(blobs_dir, blob_id).map_err(|_| ContractErrorCategory::InvalidRequest)?;
+    let mut file = open_readonly_share_delete(&path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            ContractErrorCategory::InvalidRequest
+        } else {
+            ContractErrorCategory::InternalUnavailable
+        }
+    })?;
+    let len = file
+        .metadata()
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .len();
+    let mime = if len == 0 {
+        "application/octet-stream"
+    } else {
+        crate::blob_read::sniff_safe_content_type(&mut file)
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    };
+    Ok((path, file, len, mime))
+}
+
+fn raster_image_ext(mime: &str) -> Option<&'static str> {
+    match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+/// 校验附件归属并构造 Codex `turn/start` `input` 数组（预算内小图走 `image` Data URL，大图走受控临时 `localImage`）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_codex_turn_inputs_with_attachments(
+    raw_thread_id: &str,
+    root_session_id: Option<&str>,
+    text: &str,
+    attachment_blob_ids: &[String],
+    blobs_dir: Option<&Path>,
+    access_guard: Option<&dyn AttachmentAccessGuard>,
+    temp_dir: &CodexAttachmentTempDir,
+    budget: BlobPromptBudget,
+) -> Result<Vec<Box<RawValue>>, ContractErrorCategory> {
+    let text_block = build_text_prompt_block(text)?;
+    let mut inputs = Vec::with_capacity(1 + attachment_blob_ids.len());
+    inputs.push(text_block);
+    let base_len = validate_codex_turn_start_frame_len(
+        raw_thread_id,
+        &inputs,
+        budget.max_outgoing_frame_bytes,
+    )?;
+    if attachment_blob_ids.is_empty() {
+        return Ok(inputs);
+    }
+
+    let (Some(blobs_dir), Some(access_guard)) = (blobs_dir, access_guard) else {
+        return Err(ContractErrorCategory::InternalUnavailable);
+    };
+    let Some(root_session_id) = root_session_id.filter(|s| !s.trim().is_empty()) else {
+        return Err(ContractErrorCategory::InvalidRequest);
+    };
+
+    let mut remaining_frame_budget = budget.max_outgoing_frame_bytes - base_len;
+    let mut remaining_inline_bytes = budget.max_total_inline_bytes;
+
+    for blob_id in attachment_blob_ids {
+        let (_path, mut file, len, mime) = validate_and_open_claimed_attachment(
+            root_session_id,
+            blob_id,
+            blobs_dir,
+            access_guard,
+        )?;
+        let single_inline_limit = budget.max_single_inline_bytes.min(remaining_inline_bytes);
+
+        let (item, consumed_inline_bytes) = if let Some(ext) = raster_image_ext(mime) {
+            let inline_candidate = if len <= single_inline_limit {
+                let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
+                let est_b64 = len_usize.div_ceil(3).saturating_mul(4);
+                if est_b64.saturating_add(64) <= remaining_frame_budget
+                    && let Some(bytes) = read_bounded_inline_bytes(&mut file, single_inline_limit)?
+                {
+                    let encoded = BASE64_STANDARD.encode(&bytes);
+                    let item = to_raw_value_block(&serde_json::json!({
+                        "type": "image",
+                        "url": format!("data:{mime};base64,{encoded}"),
+                    }))?;
+                    (item.get().len() < remaining_frame_budget).then_some((item, len))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(inlined) = inline_candidate {
+                inlined
+            } else {
+                let staged_path = temp_dir.stage_readonly_image(&mut file, blob_id, ext)?;
+                let item = to_raw_value_block(&serde_json::json!({
+                    "type": "localImage",
+                    "path": staged_path.to_string_lossy(),
+                }))?;
+                (item, 0)
+            }
+        } else if mime == "text/plain; charset=utf-8" {
+            if len > single_inline_limit {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let Some(bytes) = read_bounded_inline_bytes(&mut file, single_inline_limit)? else {
+                return Err(ContractErrorCategory::InvalidRequest);
+            };
+            let Ok(utf8_text) = std::str::from_utf8(&bytes) else {
+                return Err(ContractErrorCategory::CapabilityUnsupported);
+            };
+            let item = to_raw_value_block(&serde_json::json!({
+                "type": "text",
+                "text": format!("[附件 {blob_id}]\n{utf8_text}"),
+            }))?;
+            if item.get().len() >= remaining_frame_budget {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            (item, len)
+        } else {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        };
+
+        let needed = 1 + item.get().len();
+        if needed > remaining_frame_budget {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        remaining_frame_budget -= needed;
+        remaining_inline_bytes = remaining_inline_bytes.saturating_sub(consumed_inline_bytes);
+        inputs.push(item);
+    }
+
+    let _ = validate_codex_turn_start_frame_len(
+        raw_thread_id,
+        &inputs,
+        budget.max_outgoing_frame_bytes,
+    )?;
+    Ok(inputs)
 }
 
 pub(crate) fn validate_outgoing_prompt_frame_len(
@@ -175,37 +492,12 @@ pub(crate) fn build_prompt_blocks_with_attachments(
     let mut remaining_inline_bytes = budget.max_total_inline_bytes;
 
     for blob_id in attachment_blob_ids {
-        // 严禁把内部存储前缀（tz-* / cm-*）当作外部附件透传；非法或路径穿越 ID 一律拒绝。
-        if blob_id.starts_with("tz-")
-            || blob_id.starts_with("cm-")
-            || validate_blob_id(blob_id).is_err()
-        {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        // 读取磁盘前先通过 session_blob_refs + storage_kind == 'attachment' 强校验归属。
-        if !access_guard.verify_claimed_attachment(root_session_id, blob_id)? {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-
-        let path = blob_file_path(blobs_dir, blob_id)
-            .map_err(|_| ContractErrorCategory::InvalidRequest)?;
-        let mut file = open_readonly_share_delete(&path).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                ContractErrorCategory::InvalidRequest
-            } else {
-                ContractErrorCategory::InternalUnavailable
-            }
-        })?;
-        let len = file
-            .metadata()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .len();
-        let mut mime = if len == 0 {
-            "application/octet-stream"
-        } else {
-            crate::blob_read::sniff_safe_content_type(&mut file)
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-        };
+        let (path, mut file, len, mut mime) = validate_and_open_claimed_attachment(
+            root_session_id,
+            blob_id,
+            blobs_dir,
+            access_guard,
+        )?;
 
         let single_inline_limit = budget.max_single_inline_bytes.min(remaining_inline_bytes);
 
@@ -262,7 +554,7 @@ fn read_bounded_inline_bytes(
     file.seek(SeekFrom::Start(0))
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
     let mut buf = Vec::new();
-    file.by_ref()
+    std::io::Read::by_ref(&mut *file)
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
@@ -726,5 +1018,166 @@ mod tests {
 
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn acp_034_codex_inputs_inline_image_temp_local_image_and_active_payload_guards() {
+        let (root, blobs_dir, store, guard) = open_test_guard_store("codex-inputs");
+        let small_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let mut large_png = Vec::from(&b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"[..]);
+        large_png.resize(2048, b'Z');
+        let text_payload = b"hello codex attachment";
+        let svg_payload =
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+
+        for (id, mime, data) in [
+            ("00aa000000000011", "image/png", &small_png[..]),
+            ("00aa000000000012", "image/png", &large_png[..]),
+            ("00aa000000000013", "text/plain", &text_payload[..]),
+            ("00aa000000000014", "image/png", &svg_payload[..]),
+        ] {
+            store
+                .stage_ephemeral_blob(id, "cli-a", mime, data, i64::MAX / 2)
+                .expect("stage blob");
+        }
+        store
+            .claim_for_session(
+                &[
+                    "00aa000000000011".to_owned(),
+                    "00aa000000000012".to_owned(),
+                    "00aa000000000013".to_owned(),
+                    "00aa000000000014".to_owned(),
+                ],
+                "sess-a",
+                "cli-a",
+                1000,
+            )
+            .expect("claim blobs");
+
+        let temp_dir = CodexAttachmentTempDir::new();
+        let budget = BlobPromptBudget::CODEX_DEFAULT.with_total_inline_bytes(512);
+        let inputs = build_codex_turn_inputs_with_attachments(
+            "thr-1",
+            Some("sess-a"),
+            "inspect",
+            &[
+                "00aa000000000011".to_owned(),
+                "00aa000000000012".to_owned(),
+                "00aa000000000012".to_owned(),
+                "00aa000000000013".to_owned(),
+            ],
+            Some(&blobs_dir),
+            Some(&guard),
+            &temp_dir,
+            budget,
+        )
+        .expect("build codex inputs");
+        assert_eq!(inputs.len(), 5);
+        let parsed: Vec<Value> = inputs
+            .iter()
+            .map(|item| serde_json::from_str(item.get()).expect("json"))
+            .collect();
+        assert_eq!(parsed[0]["type"], "text");
+        assert_eq!(parsed[1]["type"], "image");
+        assert!(
+            parsed[1]["url"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+        );
+        assert_eq!(parsed[2]["type"], "localImage");
+        assert_eq!(parsed[3]["type"], "localImage");
+        let p2 = PathBuf::from(parsed[2]["path"].as_str().expect("path 2"));
+        let p3 = PathBuf::from(parsed[3]["path"].as_str().expect("path 3"));
+        assert_ne!(p2, p3);
+        assert!(p2.is_file());
+        assert!(p3.is_file());
+        assert_eq!(p2.extension().and_then(|e| e.to_str()), Some("png"));
+        assert!(
+            std::fs::metadata(&p2)
+                .expect("meta")
+                .permissions()
+                .readonly()
+        );
+        assert_eq!(parsed[4]["type"], "text");
+        assert!(
+            parsed[4]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("hello codex attachment"))
+        );
+
+        // SVG 主动载荷绝不被当作 image 或 localImage 下发，并校验非 UTF-8/超预算拒绝及目录清理。
+        assert_codex_attachment_safety_guards(&blobs_dir, &guard, &store, &temp_dir, &p2);
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn assert_codex_attachment_safety_guards(
+        blobs_dir: &Path,
+        guard: &TranscriptAttachmentGuard,
+        store: &TranscriptStore,
+        temp_dir: &CodexAttachmentTempDir,
+        readonly_file: &Path,
+    ) {
+        let svg_inputs = build_codex_turn_inputs_with_attachments(
+            "thr-1",
+            Some("sess-a"),
+            "check-svg",
+            &["00aa000000000014".to_owned()],
+            Some(blobs_dir),
+            Some(guard),
+            temp_dir,
+            BlobPromptBudget::CODEX_DEFAULT,
+        )
+        .expect("svg downgraded safely to text");
+        let svg_parsed: Value = serde_json::from_str(svg_inputs[1].get()).expect("svg json");
+        assert_eq!(svg_parsed["type"], "text");
+        assert_ne!(svg_parsed["type"], "image");
+        assert_ne!(svg_parsed["type"], "localImage");
+
+        store
+            .put_blob(
+                "00aa000000000015",
+                Some("sess-a"),
+                "application/octet-stream",
+                &[0xFF, 0xFE, 0x00, 0x01, 0x02],
+                None,
+            )
+            .expect("put binary");
+        assert_eq!(
+            build_codex_turn_inputs_with_attachments(
+                "thr-1",
+                Some("sess-a"),
+                "bin",
+                &["00aa000000000015".to_owned()],
+                Some(blobs_dir),
+                Some(guard),
+                temp_dir,
+                BlobPromptBudget::CODEX_DEFAULT,
+            )
+            .err(),
+            Some(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            build_codex_turn_inputs_with_attachments(
+                "thr-1",
+                Some("sess-a"),
+                "overtext",
+                &["00aa000000000013".to_owned()],
+                Some(blobs_dir),
+                Some(guard),
+                temp_dir,
+                BlobPromptBudget::CODEX_DEFAULT.with_total_inline_bytes(4),
+            )
+            .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+
+        let dir_path = readonly_file
+            .parent()
+            .expect("temp dir parent")
+            .to_path_buf();
+        temp_dir.cleanup();
+        assert!(!dir_path.exists());
     }
 }
