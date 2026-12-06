@@ -49,7 +49,7 @@ function makePairingCode(overrides?: Partial<Record<string, unknown>>): string {
   return `auriga-pair:v1:${encodeBase64Url(payload)}`;
 }
 
-describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-023)", () => {
+describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", () => {
   test("设置中心严格遵循六标签顺序与全局并发池预设", () => {
     expect(SETTINGS_TABS.map((t) => t.id)).toEqual([
       "environments",

@@ -1,0 +1,656 @@
+/**
+ * 左右翻页多子题结构化提问卡（`ElicitationCard`）：
+ * - 严格区分「推荐预选」与「已确认」计数；
+ * - 支持顶部题号 Tab 与底部上一题/下一题翻页、单/多选自由取消最后一项、受 `allowCustomInput` 门控的补充说明框；
+ * - 提交或跳过后立即终态锁定，支持「全部对照 / 左右翻看」完整回显所提交答案。
+ */
+
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import type {
+  ElicitationCardPayload,
+  ElicitationDecisionInput,
+  ElicitationQuestionWire,
+} from "@auriga/contract-client";
+import { Icon } from "../ui/Icon.js";
+import { createApprovalSubmitGuard } from "./helpers.js";
+import {
+  buildElicitationSubmitDecision,
+  createInitialElicitationDraft,
+  getElicitationProgress,
+  navigateElicitationQuestion,
+  toggleElicitationOption,
+  updateElicitationCustomNote,
+  type ElicitationDraftState,
+} from "./elicitation-model.js";
+
+export interface ElicitationCardProps {
+  readonly itemKey: string;
+  readonly elicitation: ElicitationCardPayload;
+  readonly canInteract: boolean;
+  readonly showIcons?: boolean | undefined;
+  readonly onRespond?:
+    | ((elicitationId: string, decision: ElicitationDecisionInput) => Promise<void>)
+    | undefined;
+  readonly onJumpToSubagent?: ((subagentSessionId: string) => void) | undefined;
+}
+
+function resolveQuestionShortLabel(
+  question: ElicitationQuestionWire,
+  index: number,
+): string {
+  const stem = question.shortStem?.trim();
+  if (stem && stem.length > 0) {
+    return stem;
+  }
+  return `问题 ${index + 1}`;
+}
+
+export function ElicitationCard(props: ElicitationCardProps) {
+  const [draft, setDraft] = createSignal<ElicitationDraftState>(
+    untrack(() => createInitialElicitationDraft(props.elicitation)),
+  );
+  const [submitting, setSubmitting] = createSignal(false);
+  const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
+  const [echoMode, setEchoMode] = createSignal<"all" | "paged">("all");
+  const [echoIndex, setEchoIndex] = createSignal(0);
+  const submitGuard = createApprovalSubmitGuard();
+
+  let lastInitId = untrack(() => props.elicitation.elicitationId);
+  createEffect(() => {
+    const nextId = props.elicitation.elicitationId;
+    if (nextId !== lastInitId) {
+      lastInitId = nextId;
+      setDraft(createInitialElicitationDraft(props.elicitation));
+      setErrorMsg(null);
+      setEchoIndex(0);
+    }
+  });
+
+  const isPending = () => props.elicitation.status === "pending";
+  const isCancelled = () => props.elicitation.status === "cancelled";
+  const totalQuestions = () => props.elicitation.questions.length;
+  const progress = createMemo(() =>
+    getElicitationProgress(props.elicitation, draft()),
+  );
+  const activeQuestion = createMemo(() => {
+    const questions = props.elicitation.questions;
+    const idx = Math.max(0, Math.min(questions.length - 1, draft().activeIndex));
+    return questions[idx];
+  });
+
+  const submitDecision = async (decision: ElicitationDecisionInput) => {
+    if (
+      !isPending() ||
+      !props.canInteract ||
+      !props.onRespond ||
+      !submitGuard.tryBegin()
+    ) {
+      return;
+    }
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      await props.onRespond(props.elicitation.elicitationId, decision);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      submitGuard.finish();
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmit = () => {
+    if (!progress().canSubmit) {
+      return;
+    }
+    const decision = buildElicitationSubmitDecision(props.elicitation, draft());
+    void submitDecision(decision);
+  };
+
+  const resolveOptionLabels = (
+    q: ElicitationQuestionWire,
+    selectedIds: readonly string[],
+  ): readonly string[] => {
+    const byId = new Map(q.options.map((o) => [o.id, o.label]));
+    return selectedIds.map((id) => byId.get(id) ?? id);
+  };
+
+  const echoRecords = createMemo(() => {
+    const snap = props.elicitation.submittedAnswer;
+    const ansMap = new Map(
+      (snap?.answers ?? []).map((a) => [a.questionId, a.selectedOptionIds]),
+    );
+    return props.elicitation.questions.map((q, idx) => {
+      const selectedIds = ansMap.get(q.id) ?? [];
+      return {
+        index: idx,
+        question: q,
+        selectedLabels: resolveOptionLabels(q, selectedIds),
+      };
+    });
+  });
+
+  const activeEchoRecord = createMemo(() => {
+    const recs = echoRecords();
+    const idx = Math.max(0, Math.min(recs.length - 1, echoIndex()));
+    return recs[idx];
+  });
+
+  const badgeText = () => {
+    const p = progress();
+    if (p.allReviewed) {
+      return `已确认 ${p.totalCount}/${p.totalCount}`;
+    }
+    return p.hasRecommendedDefaults
+      ? `已确认 ${p.reviewedCount}/${p.totalCount} · 含推荐预选`
+      : `已确认 ${p.reviewedCount}/${p.totalCount}`;
+  };
+
+  return (
+    <section
+      class="tl-card tl-card-elicitation"
+      data-testid={`elicitation-card-${props.elicitation.elicitationId}`}
+      data-elicitation-status={props.elicitation.status}
+    >
+      <Show
+        when={isPending()}
+        fallback={
+          <div class="tl-elicit-locked">
+            <header class="tl-card-header tl-elicit-header">
+              <div class="tl-elicit-title-row">
+                <Show when={props.showIcons}>
+                  <Icon
+                    name={isCancelled() ? "slash" : "check-circle-2"}
+                    size={15}
+                  />
+                </Show>
+                <strong class="tl-elicit-title">
+                  {isCancelled() ? "已跳过本次提问" : "已提交结构化回答"}
+                </strong>
+                <span
+                  class="tl-elicit-status-pill"
+                  data-testid={`elicitation-status-${props.elicitation.elicitationId}`}
+                >
+                  {isCancelled() ? "已跳过" : "已锁定"}
+                </span>
+                <Show when={props.elicitation.subagentSessionId}>
+                  {(subId) => (
+                    <span class="tl-subagent-tag">子会话: {subId()}</span>
+                  )}
+                </Show>
+              </div>
+              <Show when={totalQuestions() > 1}>
+                <div class="tl-elicit-echo-switch">
+                  <button
+                    type="button"
+                    class={
+                      echoMode() === "all"
+                        ? "desktop-button tl-btn-compact tl-btn-active"
+                        : "desktop-button tl-btn-compact"
+                    }
+                    data-testid={`elicitation-echo-all-${props.elicitation.elicitationId}`}
+                    onClick={() => setEchoMode("all")}
+                  >
+                    全部对照
+                  </button>
+                  <button
+                    type="button"
+                    class={
+                      echoMode() === "paged"
+                        ? "desktop-button tl-btn-compact tl-btn-active"
+                        : "desktop-button tl-btn-compact"
+                    }
+                    data-testid={`elicitation-echo-paged-${props.elicitation.elicitationId}`}
+                    onClick={() => setEchoMode("paged")}
+                  >
+                    左右翻看
+                  </button>
+                </div>
+              </Show>
+            </header>
+
+            <Show
+              when={echoMode() === "all" || totalQuestions() <= 1}
+              fallback={
+                <Show when={activeEchoRecord()}>
+                  {(rec) => (
+                    <div
+                      class="tl-elicit-echo-paged"
+                      data-testid={`elicitation-echo-paged-body-${props.elicitation.elicitationId}`}
+                    >
+                      <div class="tl-elicit-echo-paged-bar">
+                        <button
+                          type="button"
+                          class="desktop-button tl-btn-compact"
+                          data-testid={`elicitation-echo-prev-${props.elicitation.elicitationId}`}
+                          disabled={echoIndex() === 0}
+                          onClick={() =>
+                            setEchoIndex((v) => Math.max(0, v - 1))
+                          }
+                        >
+                          上一题
+                        </button>
+                        <span class="tl-meta-muted tl-tabular">
+                          {echoIndex() + 1} / {totalQuestions()}
+                        </span>
+                        <button
+                          type="button"
+                          class="desktop-button tl-btn-compact"
+                          data-testid={`elicitation-echo-next-${props.elicitation.elicitationId}`}
+                          disabled={echoIndex() >= totalQuestions() - 1}
+                          onClick={() =>
+                            setEchoIndex((v) =>
+                              Math.min(totalQuestions() - 1, v + 1),
+                            )
+                          }
+                        >
+                          下一题
+                        </button>
+                      </div>
+                      <div class="tl-elicit-echo-row">
+                        <div class="tl-elicit-echo-q selectable-content">
+                          {rec().index + 1}. {rec().question.prompt}
+                        </div>
+                        <div class="tl-elicit-echo-a">
+                          <Show
+                            when={!isCancelled()}
+                            fallback={
+                              <span class="tl-meta-muted">已跳过</span>
+                            }
+                          >
+                            <Show
+                              when={rec().selectedLabels.length > 0}
+                              fallback={
+                                <span class="tl-meta-muted">仅补充说明</span>
+                              }
+                            >
+                              <For each={rec().selectedLabels}>
+                                {(lbl) => (
+                                  <span class="tl-elicit-answer-chip">
+                                    {lbl}
+                                  </span>
+                                )}
+                              </For>
+                            </Show>
+                          </Show>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+              }
+            >
+              <div
+                class="tl-elicit-echo-list"
+                data-testid={`elicitation-echo-list-${props.elicitation.elicitationId}`}
+              >
+                <For each={echoRecords()}>
+                  {(rec) => (
+                    <div class="tl-elicit-echo-row">
+                      <div class="tl-elicit-echo-q selectable-content">
+                        {rec.index + 1}. {rec.question.prompt}
+                      </div>
+                      <div class="tl-elicit-echo-a">
+                        <Show
+                          when={!isCancelled()}
+                          fallback={<span class="tl-meta-muted">已跳过</span>}
+                        >
+                          <Show
+                            when={rec.selectedLabels.length > 0}
+                            fallback={
+                              <span class="tl-meta-muted">仅补充说明</span>
+                            }
+                          >
+                            <For each={rec.selectedLabels}>
+                              {(lbl) => (
+                                <span class="tl-elicit-answer-chip">{lbl}</span>
+                              )}
+                            </For>
+                          </Show>
+                        </Show>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            <Show
+              when={
+                !isCancelled() &&
+                props.elicitation.submittedAnswer?.customNote
+              }
+            >
+              {(note) => (
+                <div
+                  class="tl-elicit-echo-note selectable-content"
+                  data-testid={`elicitation-echo-note-${props.elicitation.elicitationId}`}
+                >
+                  补充说明：{note()}
+                </div>
+              )}
+            </Show>
+          </div>
+        }
+      >
+        <div class="tl-elicit-pending">
+          <header class="tl-card-header tl-elicit-header">
+            <div class="tl-elicit-title-row">
+              <Show when={props.showIcons}>
+                <Icon name="message-circle-question" size={15} />
+              </Show>
+              <strong class="tl-elicit-title">Agent 向你提问</strong>
+              <span
+                class="tl-elicit-progress-pill tl-tabular"
+                data-testid={`elicitation-progress-${props.elicitation.elicitationId}`}
+              >
+                {badgeText()}
+              </span>
+              <Show when={props.elicitation.subagentSessionId}>
+                {(subId) => (
+                  <span class="tl-subagent-tag">
+                    子会话: {subId()}
+                  </span>
+                )}
+              </Show>
+            </div>
+
+            <div class="tl-elicit-header-actions">
+              <Show when={props.elicitation.subagentSessionId && props.onJumpToSubagent}>
+                <button
+                  type="button"
+                  class="desktop-button tl-btn-compact"
+                  data-testid={`elicitation-jump-subagent-${props.elicitation.elicitationId}`}
+                  onClick={() => {
+                    const sid = props.elicitation.subagentSessionId;
+                    if (sid) {
+                      props.onJumpToSubagent?.(sid);
+                    }
+                  }}
+                >
+                  查看子 Agent
+                </button>
+              </Show>
+              <Show when={totalQuestions() > 1}>
+                <div class="tl-elicit-stepper tl-tabular">
+                  <button
+                    type="button"
+                    class="tl-icon-btn-sm"
+                    data-testid={`elicitation-step-prev-${props.elicitation.elicitationId}`}
+                    aria-label="上一题"
+                    disabled={draft().activeIndex === 0}
+                    onClick={() =>
+                      setDraft((d) =>
+                        navigateElicitationQuestion(
+                          d,
+                          props.elicitation,
+                          d.activeIndex - 1,
+                        ),
+                      )
+                    }
+                  >
+                    <Show when={props.showIcons} fallback={<span>‹</span>}>
+                      <Icon name="chevron-left" size={14} />
+                    </Show>
+                  </button>
+                  <span>
+                    {draft().activeIndex + 1} / {totalQuestions()}
+                  </span>
+                  <button
+                    type="button"
+                    class="tl-icon-btn-sm"
+                    data-testid={`elicitation-step-next-${props.elicitation.elicitationId}`}
+                    aria-label="下一题"
+                    disabled={draft().activeIndex >= totalQuestions() - 1}
+                    onClick={() =>
+                      setDraft((d) =>
+                        navigateElicitationQuestion(
+                          d,
+                          props.elicitation,
+                          d.activeIndex + 1,
+                        ),
+                      )
+                    }
+                  >
+                    <Show when={props.showIcons} fallback={<span>›</span>}>
+                      <Icon name="chevron-right" size={14} />
+                    </Show>
+                  </button>
+                </div>
+              </Show>
+            </div>
+          </header>
+
+          <Show when={totalQuestions() > 1}>
+            <div
+              class="tl-elicit-tabs scroll-region"
+              role="tablist"
+              aria-label="问题列表"
+            >
+              <For each={props.elicitation.questions}>
+                {(q, idx) => {
+                  const isActive = () => draft().activeIndex === idx();
+                  const isReviewed = () =>
+                    Boolean(draft().byQuestionId[q.id]?.reviewed);
+                  return (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive()}
+                      class={
+                        isActive()
+                          ? "tl-elicit-tab tl-elicit-tab-active"
+                          : isReviewed()
+                            ? "tl-elicit-tab tl-elicit-tab-reviewed"
+                            : "tl-elicit-tab"
+                      }
+                      data-testid={`elicitation-tab-${props.elicitation.elicitationId}-${idx()}`}
+                      onClick={() =>
+                        setDraft((d) =>
+                          navigateElicitationQuestion(
+                            d,
+                            props.elicitation,
+                            idx(),
+                          ),
+                        )
+                      }
+                    >
+                      <Show
+                        when={isReviewed()}
+                        fallback={<span class="tl-tabular">{idx() + 1}</span>}
+                      >
+                        <Show when={props.showIcons} fallback={<span>✓</span>}>
+                          <Icon name="check" size={12} />
+                        </Show>
+                      </Show>
+                      <span>{resolveQuestionShortLabel(q, idx())}</span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={activeQuestion()}>
+            {(q) => (
+              <div class="tl-elicit-question-body">
+                <div class="tl-elicit-prompt-row">
+                  <p class="tl-elicit-prompt selectable-content">
+                    {q().prompt}
+                  </p>
+                  <span class="tl-meta-muted">
+                    {q().multiSelect ? "多选" : "单选"}
+                  </span>
+                </div>
+
+                <div class="tl-elicit-options">
+                  <For each={q().options}>
+                    {(opt) => {
+                      const isSelected = () =>
+                        Boolean(
+                          draft().byQuestionId[q().id]?.selectedIds.includes(
+                            opt.id,
+                          ),
+                        );
+                      return (
+                        <button
+                          type="button"
+                          class={
+                            isSelected()
+                              ? "tl-elicit-option tl-elicit-option-selected"
+                              : "tl-elicit-option"
+                          }
+                          data-testid={`elicitation-option-${props.elicitation.elicitationId}-${q().id}-${opt.id}`}
+                          aria-pressed={isSelected()}
+                          disabled={!props.canInteract || submitting()}
+                          onClick={() =>
+                            setDraft((d) =>
+                              toggleElicitationOption(
+                                d,
+                                q(),
+                                opt.id,
+                                props.elicitation.allowCustomInput,
+                              ),
+                            )
+                          }
+                        >
+                          <span class="tl-elicit-option-head">
+                            <span class="tl-elicit-option-check" aria-hidden="true">
+                              <Show when={isSelected()}>
+                                <Show when={props.showIcons} fallback={<span>✓</span>}>
+                                  <Icon name="check" size={12} />
+                                </Show>
+                              </Show>
+                            </span>
+                            <span class="tl-elicit-option-label">
+                              {opt.label}
+                            </span>
+                            <Show when={opt.recommended}>
+                              <span class="tl-elicit-rec-badge">推荐</span>
+                            </Show>
+                          </span>
+                          <Show when={opt.description}>
+                            {(desc) => (
+                              <span class="tl-elicit-option-desc">
+                                {desc()}
+                              </span>
+                            )}
+                          </Show>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </div>
+            )}
+          </Show>
+
+          <Show when={props.elicitation.allowCustomInput}>
+            <div class="tl-elicit-custom-note">
+              <label
+                class="tl-meta-muted"
+                for={`elicit-note-${props.elicitation.elicitationId}`}
+              >
+                补充说明（可选）
+              </label>
+              <textarea
+                id={`elicit-note-${props.elicitation.elicitationId}`}
+                class="tl-elicit-textarea"
+                rows={2}
+                placeholder="可输入补充约束或偏好说明…"
+                data-testid={`elicitation-note-${props.elicitation.elicitationId}`}
+                disabled={!props.canInteract || submitting()}
+                value={draft().customNote}
+                onInput={(ev) =>
+                  setDraft((d) =>
+                    updateElicitationCustomNote(
+                      d,
+                      ev.currentTarget.value,
+                      props.elicitation.allowCustomInput,
+                    ),
+                  )
+                }
+              />
+            </div>
+          </Show>
+
+          <Show when={!props.canInteract}>
+            <div class="tl-meta-muted">
+              当前连接为只读视图，仅本机所有者或具备写权限客户端可提交回答。
+            </div>
+          </Show>
+
+          <Show when={errorMsg()}>
+            {(msg) => <div class="tl-error-note">{msg()}</div>}
+          </Show>
+
+          <footer class="tl-elicit-footer">
+            <Show when={totalQuestions() > 1}>
+              <div class="tl-elicit-page-btns">
+                <button
+                  type="button"
+                  class="desktop-button tl-btn-compact"
+                  data-testid={`elicitation-prev-${props.elicitation.elicitationId}`}
+                  disabled={draft().activeIndex === 0}
+                  onClick={() =>
+                    setDraft((d) =>
+                      navigateElicitationQuestion(
+                        d,
+                        props.elicitation,
+                        d.activeIndex - 1,
+                      ),
+                    )
+                  }
+                >
+                  上一题
+                </button>
+                <button
+                  type="button"
+                  class="desktop-button tl-btn-compact"
+                  data-testid={`elicitation-next-${props.elicitation.elicitationId}`}
+                  disabled={draft().activeIndex >= totalQuestions() - 1}
+                  onClick={() =>
+                    setDraft((d) =>
+                      navigateElicitationQuestion(
+                        d,
+                        props.elicitation,
+                        d.activeIndex + 1,
+                      ),
+                    )
+                  }
+                >
+                  下一题
+                </button>
+              </div>
+            </Show>
+            <div class="tl-elicit-submit-btns">
+              <button
+                type="button"
+                class="desktop-button tl-btn-compact"
+                data-testid={`elicitation-skip-${props.elicitation.elicitationId}`}
+                disabled={!props.canInteract || submitting() || !props.onRespond}
+                onClick={() => void submitDecision({ kind: "cancelled" })}
+              >
+                跳过
+              </button>
+              <button
+                type="button"
+                class="desktop-button tl-btn-primary"
+                data-testid={`elicitation-submit-${props.elicitation.elicitationId}`}
+                disabled={
+                  !props.canInteract ||
+                  submitting() ||
+                  !props.onRespond ||
+                  !progress().canSubmit
+                }
+                onClick={handleSubmit}
+              >
+                {submitting() ? "提交中…" : "提交回答"}
+              </button>
+            </div>
+          </footer>
+        </div>
+      </Show>
+    </section>
+  );
+}

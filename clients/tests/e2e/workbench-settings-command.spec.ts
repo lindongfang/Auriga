@@ -74,7 +74,7 @@ async function assertContainerBoundsAndScrollRegions(
 }
 
 test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅、诊断与 ⌘K 命令中心", () => {
-  test("WKBN-024: 六标签排序、双视口防溢出、LIFO Escape、环境节点运维与失败关闭配对码擦除", async ({
+  test("WKBN-032: 六标签排序、双视口防溢出、LIFO Escape、环境节点运维与失败关闭配对码擦除", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -215,7 +215,7 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
     guards.assertZeroErrors();
   });
 
-  test("WKBN-025: 本机远程网关热启、倒计时刷新、2A 单向降级与禁提级警示、分级撤销及 DOM 零泄露", async ({
+  test("WKBN-033: 本机远程网关热启、倒计时刷新、2A 单向降级与禁提级警示、分级撤销及 DOM 零泄露", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -313,7 +313,7 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
     guards.assertZeroErrors();
   });
 
-  test("WKBN-026: Harness 全局进程池、只读指引、.cmd/.bat 拦截、熔断横幅闭环与维护诊断三卡片", async ({
+  test("WKBN-034: Harness 全局进程池、只读指引、.cmd/.bat 拦截、熔断横幅闭环与维护诊断三卡片", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -431,7 +431,7 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
     guards.assertZeroErrors();
   });
 
-  test("WKBN-027: ⌘K 全局命令中心键盘导航、已归档切筛选、跳过二进制与已删直达 Split 及四级权限矩阵", async ({
+  test("WKBN-035: ⌘K 全局命令中心键盘导航、已归档切筛选、跳过二进制与已删直达 Split 及四级权限矩阵", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);

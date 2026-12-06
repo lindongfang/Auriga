@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
-    CursorStreamFrame, DeltaMergeMode, DriverTrackWire, FileDiffEntry, FileDiffPayload,
-    HarnessCapabilities, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire,
+    CursorStreamFrame, DeltaMergeMode, DriverTrackWire, ElicitationCardStatus,
+    ElicitationDecisionInput, ElicitationRespondParams, ElicitationRespondedResult, FileDiffEntry,
+    FileDiffPayload, HarnessCapabilities, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
+    PermissionOptionWire, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
     ReviewTargetWire, SessionConfigUpdateParams, SessionCreatedResult, SessionForkedResult,
     SessionPrewarmResult, SessionPromptAcceptedResult, SessionRevertedResult,
     SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor,
@@ -23,6 +25,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::attention::AttentionTracker;
+use crate::domain::elicitation::{
+    ElicitationTracker, PendingElicitation, build_elicitation_timeline_delta,
+};
 use crate::domain::session_config::{
     validate_session_config_syntax, validate_session_config_update,
 };
@@ -32,8 +37,9 @@ use crate::ports::control_store::{
     ControlStoreError, SessionRecord, WorkspaceRecord,
 };
 use crate::ports::harness::{
-    HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+    HarnessElicitationDecision, HarnessElicitationRequest, HarnessFileDiffItem, HarnessLaunchSpec,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
+    HarnessSessionHandle, HarnessStreamEvent,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
@@ -46,6 +52,21 @@ pub const MAX_SINGLE_DIFF_PREVIEW_BYTES: usize = 16 * 1024;
 
 /// 控制面单帧结构化 Diff 所有文件内联预览合计预算上限（`64 KiB`）。
 pub const MAX_FRAME_DIFF_PREVIEW_BYTES: usize = 64 * 1024;
+
+/// 单个 `PlanChecklistPayload` 允许保留的最大任务条目数。
+pub const MAX_PLAN_CHECKLIST_ITEMS: usize = 64;
+
+/// 单个 `PlanChecklistPayload` 标题最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_TITLE_BYTES: usize = 512;
+
+/// 单个 `PlanChecklistItem` 条目标识最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_ITEM_ID_BYTES: usize = 64;
+
+/// 单个 `PlanChecklistItem` 正文最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES: usize = 512;
+
+/// 单个 `PlanChecklistPayload` JSON 序列化最大字节上限（`16 KiB`），防击穿控制帧预算。
+pub const MAX_PLAN_CHECKLIST_PAYLOAD_BYTES: usize = 16 * 1024;
 
 /// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（1 小时，`0` 表示关闭自动空闲卸载）。
 pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 60 * 60;
@@ -484,6 +505,11 @@ enum ActorCommand {
         source_actor: String,
         reply: oneshot::Sender<Result<ApprovalDecidedResult, ContractErrorCategory>>,
     },
+    ElicitationRespond {
+        elicitation_id: String,
+        decision: ElicitationDecisionInput,
+        reply: oneshot::Sender<Result<ElicitationRespondedResult, ContractErrorCategory>>,
+    },
     Cancel {
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
@@ -496,6 +522,9 @@ enum ActorCommand {
     },
     Prewarm {
         reply: oneshot::Sender<Result<(TimelineGeneration, bool), ContractErrorCategory>>,
+    },
+    TryEvictIdleHarness {
+        reply: oneshot::Sender<bool>,
     },
     TryIdleShutdown {
         reply: oneshot::Sender<bool>,
@@ -714,6 +743,40 @@ impl SessionActorHandle {
         }
     }
 
+    async fn try_evict_idle_harness(&self) -> Option<bool> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorCommand::TryEvictIdleHarness { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        reply_rx.await.ok()
+    }
+
+    async fn elicitation_respond(
+        &self,
+        elicitation_id: String,
+        decision: ElicitationDecisionInput,
+    ) -> Result<ElicitationRespondedResult, ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::ElicitationRespond {
+                elicitation_id,
+                decision,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
     async fn try_idle_shutdown(&self) -> Option<bool> {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
@@ -881,6 +944,16 @@ enum ActorWarmupPhase {
     PromptActive,
 }
 
+#[derive(Clone, Debug)]
+struct WarmSessionEntry {
+    actor_instance_id: u64,
+    harness_id: String,
+    has_live_harness: bool,
+    warmup_phase: ActorWarmupPhase,
+    is_busy: bool,
+    last_activity: tokio::time::Instant,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DispatchPromptError {
     BeforeUserPrompt(ContractErrorCategory),
@@ -919,6 +992,7 @@ struct ActorContext {
     max_queued_inputs: usize,
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_approvals: BTreeMap<String, PendingApproval>,
+    elicitations: ElicitationTracker,
     subagent_turns: HashMap<String, u32>,
     approval_audit_finalizer: Option<JoinHandle<()>>,
     stop_approval_audit: CancellationToken,
@@ -939,6 +1013,7 @@ struct ActorContext {
     blob_lease: Arc<dyn BlobLeasePort>,
     harness_port: Arc<dyn HarnessPort>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    warm_states: Arc<Mutex<HashMap<String, WarmSessionEntry>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     watch_tx: Arc<watch::Sender<u64>>,
     attention: Arc<AttentionTracker>,
@@ -961,6 +1036,7 @@ impl ActorContext {
     fn is_idle_for_reclaim(&self) -> bool {
         self.active_run_id.is_none()
             && self.pending_approvals.is_empty()
+            && self.elicitations.is_empty()
             && self.queued_prompts.is_empty()
     }
 
@@ -1197,7 +1273,48 @@ impl ActorContext {
         let handle = Arc::clone(&opened.handle);
         self.harness = Some(opened.handle);
         self.harness_events = Some(opened.events);
+        self.sync_warm_state();
         Ok(handle)
+    }
+
+    fn sync_warm_state(&self) {
+        let entry = WarmSessionEntry {
+            actor_instance_id: self.actor_instance_id,
+            harness_id: self.harness_id.clone(),
+            has_live_harness: self.harness.is_some(),
+            warmup_phase: self.warmup_phase,
+            is_busy: !self.is_idle_for_reclaim(),
+            last_activity: self.last_activity,
+        };
+        let became_idle_reclaimable = if let Ok(mut guard) = self.warm_states.lock() {
+            let can_write = match guard.get(&self.session_id) {
+                Some(prev) => prev.actor_instance_id == self.actor_instance_id,
+                None => true,
+            };
+            if can_write {
+                let was_busy = guard.get(&self.session_id).is_some_and(|prev| prev.is_busy);
+                let became = entry.has_live_harness && !entry.is_busy && was_busy;
+                guard.insert(self.session_id.clone(), entry);
+                became
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if became_idle_reclaimable {
+            self.harness_port.notify_idle_session_reclaimable();
+        }
+    }
+
+    fn remove_warm_state(&self) {
+        if let Ok(mut guard) = self.warm_states.lock()
+            && guard
+                .get(&self.session_id)
+                .is_some_and(|e| e.actor_instance_id == self.actor_instance_id)
+        {
+            guard.remove(&self.session_id);
+        }
     }
 
     fn persist_session_config_snapshot(&self) {
@@ -1232,6 +1349,7 @@ impl ActorContext {
                 guard.insert(self.session_id.clone(), (self.actor_instance_id, summary));
             }
         }
+        self.sync_warm_state();
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
 
@@ -1383,6 +1501,7 @@ impl ActorContext {
         .await
         .map_err(DispatchPromptError::into_category)?;
         self.warmup_phase = ActorWarmupPhase::PromptActive;
+        self.sync_warm_state();
 
         Ok(SessionPromptAcceptedResult {
             session_id: self.session_id.clone(),
@@ -1519,6 +1638,7 @@ impl ActorContext {
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
             || !self.pending_approvals.is_empty()
+            || !self.elicitations.is_empty()
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -1606,6 +1726,7 @@ impl ActorContext {
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
             || !self.pending_approvals.is_empty()
+            || !self.elicitations.is_empty()
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -1799,6 +1920,49 @@ impl ActorContext {
         })
     }
 
+    async fn handle_elicitation_respond(
+        &mut self,
+        elicitation_id: String,
+        decision: ElicitationDecisionInput,
+    ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
+        let validated = self
+            .elicitations
+            .prepare_decision(&elicitation_id, decision)?;
+        let Some(pending) = self.elicitations.take_for_resolution(&elicitation_id) else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        self.attention
+            .resolve_pending_elicitation(&self.session_id, &pending.elicitation_id);
+        let delivered = pending.responder.send(validated.harness_decision).is_ok()
+            && pending.response_committed.await.unwrap_or(false);
+        let (status, submitted_answer) = if delivered {
+            (validated.target_status, validated.submitted_answer)
+        } else {
+            (ElicitationCardStatus::Cancelled, None)
+        };
+        let (item_key, delta) = build_elicitation_timeline_delta(
+            &pending.elicitation_id,
+            pending.subagent_session_id,
+            pending.questions,
+            pending.allow_custom_input,
+            status,
+            submitted_answer,
+            pending.turn_index,
+        );
+        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
+        self.sync_live_state_and_bump_watch();
+        self.touch_activity();
+        if !delivered {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        Ok(ElicitationRespondedResult {
+            session_id: self.session_id.clone(),
+            elicitation_id: pending.elicitation_id,
+            status,
+        })
+    }
+
     fn fail_close_single_pending(&mut self, pending: PendingApproval) {
         let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
         let item_key = format!("approval:{}", pending.approval_id);
@@ -1929,9 +2093,60 @@ impl ActorContext {
         self.sync_live_state_and_bump_watch();
     }
 
+    fn fail_close_single_elicitation(&mut self, pending: PendingElicitation) {
+        let _ = pending
+            .responder
+            .send(HarnessElicitationDecision::Cancelled);
+        let (item_key, delta) = build_elicitation_timeline_delta(
+            &pending.elicitation_id,
+            pending.subagent_session_id,
+            pending.questions,
+            pending.allow_custom_input,
+            ElicitationCardStatus::Cancelled,
+            None,
+            pending.turn_index,
+        );
+        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
+    }
+
+    fn fail_close_pending_elicitations(&mut self) {
+        let drained = self.elicitations.drain_all();
+        if drained.is_empty() {
+            return;
+        }
+        for pending in drained {
+            let id = pending.elicitation_id.clone();
+            self.fail_close_single_elicitation(pending);
+            self.attention
+                .resolve_pending_elicitation(&self.session_id, &id);
+        }
+        self.sync_live_state_and_bump_watch();
+    }
+
+    fn fail_close_pending_elicitations_for_failure(&mut self) {
+        for pending in self.elicitations.drain_all() {
+            self.fail_close_single_elicitation(pending);
+        }
+    }
+
+    fn fail_close_subagent_elicitations(&mut self, subagent_session_id: &str) {
+        let drained = self.elicitations.drain_subagent(subagent_session_id);
+        if drained.is_empty() {
+            return;
+        }
+        for pending in drained {
+            let id = pending.elicitation_id.clone();
+            self.fail_close_single_elicitation(pending);
+            self.attention
+                .resolve_pending_elicitation(&self.session_id, &id);
+        }
+        self.sync_live_state_and_bump_watch();
+    }
+
     async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
         self.touch_activity();
         self.fail_close_pending_approvals();
+        self.fail_close_pending_elicitations();
         self.drain_queued_prompts_as_cancelled();
         self.sync_live_state_and_bump_watch();
         let Some(handle) = &self.harness else {
@@ -2005,6 +2220,44 @@ impl ActorContext {
                     DeltaMergeMode::Replace,
                 );
             }
+            HarnessStreamEvent::PlanChecklist {
+                subagent_session_id,
+                payload,
+            } => {
+                let norm_sub = subagent_session_id.filter(|s| !s.trim().is_empty());
+                let (turn_index, scoped_key) = if let Some(ref sub) = norm_sub {
+                    let sub_turn = *self.subagent_turns.get(sub).unwrap_or(&0);
+                    (sub_turn, format!("sub:{sub}:t{sub_turn}:plan"))
+                } else {
+                    let root_turn = self.turn_index;
+                    (root_turn, format!("t{root_turn}:plan"))
+                };
+                let bounded = bound_plan_checklist_payload(payload);
+                let is_complete = !bounded.items.is_empty()
+                    && bounded
+                        .items
+                        .iter()
+                        .all(|item| item.status == PlanChecklistItemStatus::Completed);
+                self.emit_delta(
+                    Some(&scoped_key),
+                    TimelineDelta {
+                        item_key: scoped_key.clone(),
+                        kind: TimelineItemKind::PlanChecklist,
+                        turn_index,
+                        is_complete,
+                        text_delta: None,
+                        subagent_session_id: norm_sub,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: Some(bounded),
+                        elicitation_card: None,
+                    },
+                    DeltaMergeMode::Replace,
+                );
+            }
             HarnessStreamEvent::SubagentDelegated {
                 delegation_id,
                 subagent_session_id,
@@ -2039,12 +2292,24 @@ impl ActorContext {
                     self.sync_live_state_and_bump_watch();
                 }
             }
+            HarnessStreamEvent::ElicitationRequested(req) => {
+                self.handle_elicitation_requested(req);
+            }
+            HarnessStreamEvent::ElicitationCancelled { elicitation_id } => {
+                if let Some(pending) = self.elicitations.take_pending(&elicitation_id) {
+                    self.fail_close_single_elicitation(pending);
+                    self.attention
+                        .resolve_pending_elicitation(&self.session_id, &elicitation_id);
+                    self.sync_live_state_and_bump_watch();
+                }
+            }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
                 self.handle_harness_turn_finished(&stop_reason).await;
             }
             HarnessStreamEvent::Failed { category, message } => {
                 self.current_turn_native_id = None;
                 self.fail_close_pending_approvals_for_failure();
+                self.fail_close_pending_elicitations_for_failure();
                 self.attention.transition_session_failed(&self.session_id);
                 self.emit_failed_delta(category, message);
                 self.advance_turn_past_active();
@@ -2137,6 +2402,7 @@ impl ActorContext {
 
     async fn handle_harness_turn_finished(&mut self, stop_reason: &str) {
         self.fail_close_pending_approvals();
+        self.fail_close_pending_elicitations();
         self.current_turn_native_id = None;
         let turn_index = self.turn_index;
         let end_key = format!("t{turn_index}:turn_end");
@@ -2307,6 +2573,7 @@ impl ActorContext {
             return;
         }
         self.fail_close_subagent_approvals(subagent_session_id);
+        self.fail_close_subagent_elicitations(subagent_session_id);
         let sub_turn = *self.subagent_turns.get(subagent_session_id).unwrap_or(&0);
         let end_key = format!("sub:{subagent_session_id}:t{sub_turn}:turn_end");
         self.emit_delta(
@@ -2393,6 +2660,36 @@ impl ActorContext {
         self.sync_live_state_and_bump_watch();
     }
 
+    fn handle_elicitation_requested(&mut self, req: HarnessElicitationRequest) {
+        let norm_sub = req.subagent_session_id.filter(|s| !s.trim().is_empty());
+        let turn_index = norm_sub.as_ref().map_or(self.turn_index, |sub| {
+            *self.subagent_turns.get(sub).unwrap_or(&0)
+        });
+        let (item_key, delta) = build_elicitation_timeline_delta(
+            &req.elicitation_id,
+            norm_sub.clone(),
+            req.questions.clone(),
+            req.allow_custom_input,
+            ElicitationCardStatus::Pending,
+            None,
+            turn_index,
+        );
+        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
+        let elicitation_id = req.elicitation_id.clone();
+        self.elicitations.insert(PendingElicitation {
+            elicitation_id: req.elicitation_id,
+            subagent_session_id: norm_sub,
+            questions: req.questions,
+            allow_custom_input: req.allow_custom_input,
+            responder: req.responder,
+            response_committed: req.response_committed,
+            turn_index,
+        });
+        self.attention
+            .record_pending_elicitation(&self.session_id, &elicitation_id);
+        self.sync_live_state_and_bump_watch();
+    }
+
     fn emit_failed_delta(&mut self, _category: ContractErrorCategory, message: String) {
         let turn_index = self.turn_index;
         let err_key = format!("t{turn_index}:error");
@@ -2435,6 +2732,7 @@ impl ActorContext {
         }
         if self.harness.is_some() {
             self.touch_activity();
+            self.sync_warm_state();
             return Ok((self.sequencer.generation(), true));
         }
         let _ = self.ensure_harness_ready().await?;
@@ -2442,7 +2740,31 @@ impl ActorContext {
             self.warmup_phase = ActorWarmupPhase::PrewarmOnly;
         }
         self.touch_activity();
+        self.sync_warm_state();
         Ok((self.sequencer.generation(), false))
+    }
+
+    async fn handle_evict_idle_harness(&mut self) -> bool {
+        if !self.is_idle_for_reclaim() {
+            return false;
+        }
+        let Some(handle) = self.harness.take() else {
+            self.sync_warm_state();
+            return false;
+        };
+        self.harness_events = None;
+        self.warmup_phase = ActorWarmupPhase::Cold;
+        self.idle_notice_pending = false;
+        self.idle_backoff_until = None;
+        self.sync_warm_state();
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle.shutdown()).await;
+        drop(handle);
+        if self.is_dirty {
+            self.snapshot_sink.flush_session_clean(&self.session_id);
+            self.is_dirty = false;
+        }
+        self.sync_live_state_and_bump_watch();
+        true
     }
 
     async fn handle_delete_shutdown(&mut self) {
@@ -2464,6 +2786,11 @@ impl ActorContext {
         for (_, pending) in drained {
             let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
         }
+        for pending in self.elicitations.drain_all() {
+            let _ = pending
+                .responder
+                .send(HarnessElicitationDecision::Cancelled);
+        }
         self.attention.clear_session_attention(&self.session_id);
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
@@ -2478,6 +2805,7 @@ impl ActorContext {
         {
             guard.remove(&self.session_id);
         }
+        self.remove_warm_state();
         if let Ok(mut configs) = self.session_configs.lock() {
             configs.remove(&self.session_id);
         }
@@ -2538,6 +2866,7 @@ impl ActorContext {
         }
         self.drain_queued_prompts_as_cancelled();
         self.fail_close_pending_approvals();
+        self.fail_close_pending_elicitations();
         self.stop_approval_audit.cancel();
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
@@ -2551,6 +2880,7 @@ impl ActorContext {
             self.is_dirty = false;
         }
         self.sync_live_state_and_bump_watch();
+        self.remove_warm_state();
         self.subscribers.clear();
     }
 }
@@ -2617,6 +2947,7 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             } else if ctx.active_run_id.is_some()
                 || !ctx.queued_prompts.is_empty()
                 || !ctx.pending_approvals.is_empty()
+                || !ctx.elicitations.is_empty()
             {
                 Err(ContractErrorCategory::InvalidRequest)
             } else if let Some(native_id) = ctx.native_session_id.clone() {
@@ -2636,6 +2967,17 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         } => {
             let res = ctx
                 .handle_approval_decide(approval_id, decision, source_channel, source_actor)
+                .await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::ElicitationRespond {
+            elicitation_id,
+            decision,
+            reply,
+        } => {
+            let res = ctx
+                .handle_elicitation_respond(elicitation_id, decision)
                 .await;
             let _ = reply.send(res);
             true
@@ -2661,6 +3003,11 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         ActorCommand::Prewarm { reply } => {
             let res = ctx.handle_prewarm().await;
             let _ = reply.send(res);
+            true
+        }
+        ActorCommand::TryEvictIdleHarness { reply } => {
+            let evicted = ctx.handle_evict_idle_harness().await;
+            let _ = reply.send(evicted);
             true
         }
         ActorCommand::TryIdleShutdown { reply } => {
@@ -2722,6 +3069,7 @@ async fn run_session_actor(
                 } else {
                     ctx.harness_events = None;
                     ctx.harness = None;
+                    ctx.sync_warm_state();
                     if ctx.active_run_id.is_some() {
                         ctx.handle_harness_event(HarnessStreamEvent::Failed {
                             category: ContractErrorCategory::InternalUnavailable,
@@ -2730,6 +3078,7 @@ async fn run_session_actor(
                         .await;
                     } else {
                         ctx.fail_close_pending_approvals();
+                        ctx.fail_close_pending_elicitations();
                     }
                 }
             }
@@ -2886,6 +3235,7 @@ pub struct SessionHub {
     deleting_sessions: Arc<Mutex<HashSet<String>>>,
     cleaning_workspaces: Arc<Mutex<HashSet<String>>>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    warm_states: Arc<Mutex<HashMap<String, WarmSessionEntry>>>,
     session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     watch_tx: Arc<watch::Sender<u64>>,
     attention: Arc<AttentionTracker>,
@@ -2936,6 +3286,7 @@ impl SessionHub {
             deleting_sessions: Arc::new(Mutex::new(HashSet::new())),
             cleaning_workspaces: Arc::new(Mutex::new(HashSet::new())),
             live_summaries,
+            warm_states: Arc::new(Mutex::new(HashMap::new())),
             session_configs: Arc::new(Mutex::new(HashMap::new())),
             watch_tx,
             attention: Arc::new(AttentionTracker::new()),
@@ -3077,6 +3428,59 @@ impl SessionHub {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// 在不误杀任何在途运行、待审批或排队输入根会话的前提下，优先驱逐 `1` 个闲置热保活底层进程。
+    ///
+    /// 优先级：`PrewarmOnly` 空预热会话 > 已完成回合的闲置热保活会话（按最久未活跃排序）；
+    /// 被驱逐会话保留 `SessionActor`、定序器与在线订阅流，后续消息可透明通过 `session/resume` 恢复续接。
+    pub async fn evict_one_idle_warm_session(
+        &self,
+        target_harness_id: Option<&str>,
+        exclude_session_id: Option<&str>,
+    ) -> bool {
+        let mut candidates: Vec<(String, u64, bool, tokio::time::Instant)> = {
+            let Ok(guard) = self.warm_states.lock() else {
+                return false;
+            };
+            guard
+                .iter()
+                .filter(|(sid, entry)| {
+                    entry.has_live_harness
+                        && !entry.is_busy
+                        && exclude_session_id.is_none_or(|ex| ex != sid.as_str())
+                        && target_harness_id.is_none_or(|target| entry.harness_id == target)
+                })
+                .map(|(sid, entry)| {
+                    (
+                        sid.clone(),
+                        entry.actor_instance_id,
+                        entry.warmup_phase == ActorWarmupPhase::PrewarmOnly,
+                        entry.last_activity,
+                    )
+                })
+                .collect()
+        };
+        candidates.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.3.cmp(&b.3)));
+
+        for (sid, expected_actor_id, _, _) in candidates {
+            let handle = {
+                let guard = self.actors.lock().await;
+                guard
+                    .get(&sid)
+                    .filter(|h| h.actor_instance_id == expected_actor_id && !h.tx.is_closed())
+                    .cloned()
+            };
+            let Some(handle) = handle else {
+                continue;
+            };
+            if let Ok(Some(true)) =
+                tokio::time::timeout(Duration::from_secs(5), handle.try_evict_idle_harness()).await
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// 读取跨空闲卸载保留的会话级配置与能力快照表。
@@ -4011,6 +4415,37 @@ impl SessionHub {
         }
     }
 
+    /// 对指定主会话下的待决结构化提问提交回答或跳过裁决（同一主子会话树共享串行定序）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在、提问卡不存在/已决或输入答案校验不通过时返回 [`ContractErrorCategory`]。
+    pub async fn respond_elicitation(
+        &self,
+        params: ElicitationRespondParams,
+    ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
+        let session_id = params.session_id.trim();
+        let elicitation_id = params.elicitation_id.trim();
+        if session_id.is_empty() || elicitation_id.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let handle = self.get_or_recover_actor(session_id).await?;
+        match handle
+            .elicitation_respond(params.elicitation_id.clone(), params.decision.clone())
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .elicitation_respond(params.elicitation_id, params.decision)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
+    }
+
     /// 请求取消指定主会话当前运行中任务。
     ///
     /// # Errors
@@ -4318,6 +4753,7 @@ impl SessionHub {
             max_queued_inputs: self.policy.max_queued_inputs_per_session,
             queued_prompts: VecDeque::new(),
             pending_approvals: BTreeMap::new(),
+            elicitations: ElicitationTracker::new(),
             subagent_turns: HashMap::new(),
             approval_audit_finalizer: None,
             stop_approval_audit: CancellationToken::new(),
@@ -4343,6 +4779,7 @@ impl SessionHub {
             blob_lease: Arc::clone(&self.blob_lease),
             harness_port: Arc::clone(&self.harness_port),
             live_summaries: Arc::clone(&self.live_summaries),
+            warm_states: Arc::clone(&self.warm_states),
             session_configs: Arc::clone(&self.session_configs),
             watch_tx: Arc::clone(&self.watch_tx),
             attention: Arc::clone(&self.attention),
@@ -4407,4 +4844,119 @@ fn truncate_diff_utf8_prefix(raw: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &raw[..end]
+}
+
+fn truncate_utf8_with_ellipsis(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_owned();
+    }
+    let ellipsis = "…";
+    if max_bytes <= ellipsis.len() {
+        return truncate_diff_utf8_prefix(raw, max_bytes).to_owned();
+    }
+    let prefix = truncate_diff_utf8_prefix(raw, max_bytes - ellipsis.len());
+    format!("{prefix}{ellipsis}")
+}
+
+/// 按条目上限、字段字节上限及 `16 KiB` 总序列化上限对 [`PlanChecklistPayload`] 执行 UTF-8 安全有界裁剪。
+#[must_use]
+pub fn bound_plan_checklist_payload(mut payload: PlanChecklistPayload) -> PlanChecklistPayload {
+    payload.title = payload
+        .title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .map(|t| truncate_utf8_with_ellipsis(&t, MAX_PLAN_CHECKLIST_TITLE_BYTES));
+
+    if payload.items.len() > MAX_PLAN_CHECKLIST_ITEMS {
+        payload.items.truncate(MAX_PLAN_CHECKLIST_ITEMS);
+    }
+    payload.items = payload
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let trimmed_id = item.id.trim();
+            let id_source = if trimmed_id.is_empty() {
+                format!("step-{}", idx + 1)
+            } else {
+                trimmed_id.to_owned()
+            };
+            let id = truncate_utf8_with_ellipsis(&id_source, MAX_PLAN_CHECKLIST_ITEM_ID_BYTES);
+            let text =
+                truncate_utf8_with_ellipsis(item.text.trim(), MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES);
+            PlanChecklistItem {
+                id,
+                text,
+                status: item.status,
+            }
+        })
+        .collect();
+
+    while !payload.items.is_empty() {
+        let encoded_len = serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len());
+        if encoded_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES {
+            return payload;
+        }
+        payload.items.pop();
+    }
+
+    if serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len())
+        > MAX_PLAN_CHECKLIST_PAYLOAD_BYTES
+    {
+        payload.title = None;
+    }
+    payload
+}
+
+#[cfg(test)]
+mod plan_checklist_unit_tests {
+    use super::*;
+
+    #[test]
+    fn bound_plan_checklist_payload_clamps_multibyte_and_total_json_budget() {
+        let long_title = "标题🦀".repeat(200);
+        let long_text = "步骤中文🦀文本".repeat(200);
+        let items = (0..100)
+            .map(|i| PlanChecklistItem {
+                id: format!("step-{i}-{}", "x".repeat(80)),
+                text: long_text.clone(),
+                status: PlanChecklistItemStatus::InProgress,
+            })
+            .collect();
+        let bounded = bound_plan_checklist_payload(PlanChecklistPayload {
+            title: Some(long_title),
+            items,
+        });
+        assert!(
+            bounded
+                .title
+                .as_ref()
+                .is_some_and(|t| t.len() <= MAX_PLAN_CHECKLIST_TITLE_BYTES)
+        );
+        assert!(bounded.items.len() <= MAX_PLAN_CHECKLIST_ITEMS);
+        for item in &bounded.items {
+            assert!(item.id.len() <= MAX_PLAN_CHECKLIST_ITEM_ID_BYTES);
+            assert!(item.text.len() <= MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES);
+        }
+        let json_len = serde_json::to_vec(&bounded).expect("serialize").len();
+        assert!(json_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES);
+
+        // 即使因大量双引号/反斜杠转义膨胀，总字节仍必须被压至 <= 16 KiB
+        let escaping_items = (0..MAX_PLAN_CHECKLIST_ITEMS)
+            .map(|i| PlanChecklistItem {
+                id: format!("id-{i}"),
+                text: "\"".repeat(MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES),
+                status: PlanChecklistItemStatus::Pending,
+            })
+            .collect();
+        let escaped_bounded = bound_plan_checklist_payload(PlanChecklistPayload {
+            title: Some("\"".repeat(MAX_PLAN_CHECKLIST_TITLE_BYTES)),
+            items: escaping_items,
+        });
+        let escaped_len = serde_json::to_vec(&escaped_bounded)
+            .expect("serialize")
+            .len();
+        assert!(escaped_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES);
+        assert!(escaped_bounded.items.len() < MAX_PLAN_CHECKLIST_ITEMS);
+    }
 }

@@ -123,12 +123,12 @@
 
 ### Requirement: 按 `harness_id` 的并发进程上限与只读 Singleflight 合并
 
-宿主下行适配器 MUST 按 `harness_id` 施加节点级受管 ACP 子进程全局并发上限（覆盖活跃受管会话与只读元数据查询，其中 `agy` 默认上限为 `2`、合法配置范围严格钳制为 `1..=3`）；当同一工作区的 `list_external_sessions` 或同会话 `preview_external_session` 存在并发只读调用时，适配器 MUST 通过 Singleflight 合并为单次底层只读子进程拉起与执行，完成后或宿主五步停机取消时 MUST 确定性释放并发许可并完整回收子进程树（外部列表与预览全程保持零 `transcript.db` 落库）。
+宿主下行适配器 MUST 维护节点级单一全局并发进程池（`globalMaxConcurrentProcesses` 默认 `8`、受控范围 `1..=16`，经 `LocalAdminToken` 调用 `host_concurrency_update` 更新并持久化，越界返回 `InvalidRequest`），并在内部对 `agy` 始终叠加防封号上限 `min(globalMaxConcurrentProcesses, 3)`；并发池 MUST 按根会话树计费（含全部子代理仅占 `1` 槽位），同键只读查询经 Singleflight 合并且复用只读池时不双占；触顶时宿主 MUST 按「闲置只读连接 > 空预热会话 > 闲置热会话」优先驱逐并保留上下文以便透明恢复，仅真实活跃或待审批/排队会话占满时拒绝；退出与停机 MUST 回收进程与许可并保持开关/路径探测/`.cmd` 拦截/二态熔断与合规提醒。
 
 #### Scenario: 并发进程信号量限流、只读 Singleflight 去重合并与停机/异常许可回收
 
-- **WHEN** 将 `agy` 并发上限设为 `2` 后并发发起 3 次会话打开请求，并随后对同一工作区并发发起多次 `list_external_sessions` 与对同一原生会话并发发起多次 `preview_external_session`（含首请求失败与停机取消场景）时
-- **THEN** 前 2 个活跃会话获取许可建连、第 3 个请求被并发门控受控阻塞/拒绝并在前序释放许可后放行；同键并发外部列表或预览请求 MUST 仅拉起 `1` 次底层 ACP 子进程且所有等待方收到一致结果或错误；退出及停机后受管子进程树与并发许可计数 MUST 全部归零
+- **WHEN** 验证节点级全局并发进程池默认上限为 `8`、`host_concurrency_update` 权限拦截与 `1..=16` 越界拒绝及落盘重载，将全局池设为 `16` 时并发发起超过 `3` 个 `agy` 真实活跃根会话并对照 `codex` 根会话（含根会话派生多子代理委派），对同一工作区或同一外部会话并发发起多次 `list_external_sessions` / `preview_external_session`（含首请求失败与停机取消），在全局池或 `agy` 上限触顶时依次制造闲置只读缓存、空预热会话与已完成回合的闲置热会话并新发起活跃请求，以及在真实活跃运行/待审批根会话占满配额后发起新请求并最终执行动态降限与 `HeadlessHost::shutdown()` 时
+- **THEN** 默认全局总上限 MUST 为 `8`、`RemoteClient`/`RemoteNotifier` 调用 `host_concurrency_update` MUST 返回 `Unauthorized`、`0`/`17` 越界 MUST 返回 `InvalidRequest` 且合法配置重启后保持持久化；全局池设为 `16` 时 `agy` 真实活跃并发数仍 MUST 严格限制在 `<= 3`，单根主会话派生多个子代理期间 `activeRootProcesses` MUST 仅计 `1`；同键并发外部列表或预览请求 MUST 仅拉起 `1` 次底层子进程、复用只读池不双倍占槽且 `transcript.db` 保持零落库，Leader 失败或取消时通过 `Drop` 守卫唤醒全部 Follower；触顶时宿主 MUST 优先驱逐闲置只读缓存、空预热及闲置热会话以放行新活跃会话（被驱逐会话后续发消息仍可透明 `session/resume` 续接），而真实活跃/待审批根会话占满时绝不误杀并在门控超时后确定性返回 `InternalUnavailable`；动态降限不得击穿硬上限，退出及停机后受管子进程树与并发许可计数 MUST 全部归零
 
 ### Requirement: `agy` 风控与鉴权快速熔断器
 
@@ -222,3 +222,26 @@
 
 - **WHEN** 在活跃会话中分别执行：（1）向声明支持 `modes` 的标准 ACP 会话切换 `permissionMode`；（2）向返回 `-32601` 的标准 ACP 会话请求切换不支持的 `permissionMode` 或 `model`；（3）在 Codex 原生会话依次切换 `model` 与三档 `permissionMode`（`read-only` / `workspace-write` / `danger-full-access`）后发起下一轮提示词回合
 - **THEN** 场景（1）下行线格式 MUST 发出精确的 `session/set_mode { sessionId, modeId }` 请求；场景（2）MUST 精确返回 `CapabilityUnsupported`；场景（3）Codex 后续 `turn/start` 线格式 MUST 精确携带目标 `model` 与对应的 `approvalPolicy`（`"on-request"` / `"never"`）及 `sandboxPolicy`（`readOnly` / `workspaceWrite` / `dangerFullAccess`）
+
+### Requirement: 双轨结构化提问反向请求拦截、子会话透传与看门狗人工挂起协同
+
+下行驱动引擎与宿主适配器 MUST 在标准 ACP 会话拦截 `elicitation/create`（配置处理器时于 `initialize` 声明表单能力），在 Codex 原生会话拦截 `item/tool/requestUserInput`，归一化为 `1..N` 子题与 `allowCustomInput`，透传根或经发布栅栏确认的子会话标识，并计入人工交互挂起计数暂停 `TurnIdleWatchdog`；未归属、非表单 `mode` 或短连接请求 MUST 立即拒绝且不计入看门狗；对端取消、断连或停机 MUST 立即清理并失败关闭；所有相关结构体 `Debug` MUST 脱敏隐匿题干、选项与回答正文。
+
+#### Scenario: ACP 与 Codex 双轨反向提问归一化、子会话归属及两阶段响应回写
+
+- **WHEN** 受管 ACP 子进程发起 `elicitation/create`（覆盖标准 `requestedSchema` 单选/多选/布尔/自由文本与多题 `questions` 扩展）或受管 Codex 子进程发起 `item/tool/requestUserInput`（含根线程与已发布子线程 `threadId`），上层回送提交裁决或取消裁决时
+- **THEN** 驱动与宿主适配器 MUST 将合法请求归一化为带唯一 ID 与 `1..N` 子题结构的 `HarnessElicitationRequest`（子线程请求须等待发布栅栏并携带 `Some(subagent_session_id)`），在将编码后的 `{ "action": "accept", "content": ... }` / `{ "action": "cancel" }` 或 `{ "answers": ... }` 写入子进程 `stdin` 队列后回传 `response_committed == true`；非法参数、非表单 `mode` 或未知来源请求 MUST 立即拒绝且不递增在途计数；各结构体 `Debug` MUST 不包含题干、选项文本或自由补充正文
+
+#### Scenario: 在途提问暂停看门狗防误杀、对端取消与停机自动清理
+
+- **WHEN** 会话存在合法在途提问且等待用户作答时长超过 `turn_idle_timeout`，随后用户提交回答使驱动继续产生审批与输出；或者在作答前对端发送 `$/cancel_request` / `serverRequest/resolved`、连接断开或触发宿主停机时
+- **THEN** 挂起期内 `TurnIdleWatchdog` MUST 不误杀进程，且提交回答后在途计数归零并按完整 `turn_idle_timeout` 重新起算以放行后续审批与回复；对端取消、连接断开或停机 MUST 立即递减在途计数、触发 `ElicitationCancelled` 或以取消裁决退出且不残留挂起任务或子进程
+
+### Requirement: 双轨单向只读任务规划清单（`PlanChecklist`）映射与脱敏保真
+
+下行驱动（标准 ACP 轨道与原生 Codex App Server 轨道）及宿主适配器 MUST 解析单向只读任务规划清单更新通知（标准 ACP `sessionUpdate: "plan" | "plan_update"` 与 Codex 原生 `turn/plan/updated`），在丢弃未绑定外部线程或空无效来源的前提下，按当前活跃作用域与回合以稳定条目键和覆盖合并语义投射为单条 `TimelineItemKind::PlanChecklist` 增量，严禁暴露反向修改接口；对于不含结构化条目的纯文本旧版 ACP 计划块 MUST 安全回退为思考过程条目以保持向后兼容，且全链路协议结构体 `Debug` 与运行日志 MUST 严禁泄漏计划标题或条目正文原文。
+
+#### Scenario: 双轨计划通知解析、外部噪声隔离、回合原位覆盖与全链路脱敏
+
+- **WHEN** 分别通过：（1）标准 ACP 下行流推送 `sessionUpdate: "plan"`（含 `entries` 数组与 `title`）及后续 `sessionUpdate: "plan_update"`（含嵌套 `plan` 对象、空数组清空与未知未来状态字符串），以及无结构化条目的纯文本 `"plan"` 通知（对比带 Markdown `- [ ]`/`- [x]` 勾选列表的纯文本）；（2）原生 Codex App Server 下行流推送携带 `explanation` 与 `plan`（覆盖 `pending`、`inProgress`、`completed` 与未知未来状态字符串）的根线程及已发布子线程 `turn/plan/updated` 通知，同时注入未绑定外部 `threadId` 的伪造 `turn/plan/updated` 噪声与包含敏感标题/步骤哨兵文本的载荷；（3）在同一活跃回合内连续发出两次计划进度更新并在下一回合发出新的计划更新，经 `SessionActor` 串行定序转发至实时流时
+- **THEN** 标准 ACP 结构化清单与 Codex `turn/plan/updated` 均 MUST 映射为统一的 `PlanChecklistPayload`（未知条目状态前向映射为 `Unknown`）；标准 ACP 无条目纯文本非 checklist 载荷 MUST 回退保留为 `ReasoningBlock`，而有效 Markdown checklist 文本可解析为 `PlanChecklist`；未绑定外部 `threadId` 通知 MUST 被直接丢弃而不产生任何时间线或重设看门狗；同一回合内的多次计划更新经 `SessionActor` 定序后 MUST 复用相同稳定条目键（根会话 `t{turn_index}:plan`、子会话 `sub:{sub}:t{sub_turn}:plan`）与相同 `anchor_seq` 且 `DeltaMergeMode::Replace` 原位覆盖（跨回合生成新 `anchor_seq`），`is_complete` MUST 在条目非空且全部为 `completed` 时置为 `true` 否则为 `false`；全链路 `Debug` 输出与日志诊断 MUST 零泄漏标题与步骤文本原文

@@ -15,9 +15,9 @@
 
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
-| WP1 | 实现零 DOM 纯逻辑校验器、四级 `AccessScope` 裁剪矩阵与命令中心索引模型（`WKBN-023`） | none | coder | `clients/apps/desktop-workbench/src/workbench/settings/settings-helpers.ts`, `clients/apps/desktop-workbench/src/workbench/modals/command-center-model.ts`, `clients/apps/desktop-workbench/tsconfig.json`, `clients/tests/unit/workbench-settings-command.test.ts` | 失败关闭配对解析、物理绝对路径校验、`.cmd/.bat` 拦截、2A 单向降级、全局并发池范围、四级权限裁剪、命令中心过滤模型及 Vitest 单测 | `npm --prefix clients run check:static && npm --prefix clients run test:unit` |
-| WP2 | 实现双栏弹窗式设置中心 6 标签页、熔断横幅及独占样式表（`WKBN-024`, `WKBN-025`, `WKBN-026`） | WP1 | coder | `clients/apps/desktop-workbench/src/workbench/settings/*`, `clients/apps/desktop-workbench/src/styles/settings.css` | `SettingsModal`, `EnvironmentsTab`, `PairingDrawer`, `LocalGatewaySection`, `HarnessesTab`, `PolicyTab`, `AppearanceTab`, `ShortcutsTab`, `DiagnosticsTab`, `CircuitBreakerBanner`, `index.ts` 及响应式 `settings.css` | `npm --prefix clients run check:static && npm --prefix clients run build` |
-| WP3 | 实现 `⌘K` 全局命令中心、`/?settings-preview=1` 独立预览入口与双内核 Playwright E2E（`WKBN-024`..`WKBN-027`） | WP1, WP2 | coder | `clients/apps/desktop-workbench/src/workbench/modals/CommandCenterModal.tsx`, `clients/apps/desktop-workbench/src/workbench/settings/SettingsCenterPreview.tsx`, `clients/apps/desktop-workbench/src/app.tsx`, `clients/tests/e2e/workbench-settings-command.spec.ts` | `CommandCenterModal`、`SettingsCenterPreview`、`app.tsx` 预览分支与 `chromium`+`webkit` 全量 E2E 回归绿灯 | `npm --prefix clients run check` |
+| WP1 | 实现零 DOM 纯逻辑校验器、四级 `AccessScope` 裁剪矩阵与命令中心索引模型（`WKBN-031`） | none | coder | `clients/apps/desktop-workbench/src/workbench/settings/settings-helpers.ts`, `clients/apps/desktop-workbench/src/workbench/modals/command-center-model.ts`, `clients/apps/desktop-workbench/tsconfig.json`, `clients/tests/unit/workbench-settings-command.test.ts` | 失败关闭配对解析、物理绝对路径校验、`.cmd/.bat` 拦截、2A 单向降级、全局并发池范围、四级权限裁剪、命令中心过滤模型及 Vitest 单测 | `npm --prefix clients run check:static && npm --prefix clients run test:unit` |
+| WP2 | 实现双栏弹窗式设置中心 6 标签页、熔断横幅及独占样式表（`WKBN-032`, `WKBN-033`, `WKBN-034`） | WP1 | coder | `clients/apps/desktop-workbench/src/workbench/settings/*`, `clients/apps/desktop-workbench/src/styles/settings.css` | `SettingsModal`, `EnvironmentsTab`, `PairingDrawer`, `LocalGatewaySection`, `HarnessesTab`, `PolicyTab`, `AppearanceTab`, `ShortcutsTab`, `DiagnosticsTab`, `CircuitBreakerBanner`, `index.ts` 及响应式 `settings.css` | `npm --prefix clients run check:static && npm --prefix clients run build` |
+| WP3 | 实现 `⌘K` 全局命令中心、`/?settings-preview=1` 独立预览入口与双内核 Playwright E2E（`WKBN-032`..`WKBN-035`） | WP1, WP2 | coder | `clients/apps/desktop-workbench/src/workbench/modals/CommandCenterModal.tsx`, `clients/apps/desktop-workbench/src/workbench/settings/SettingsCenterPreview.tsx`, `clients/apps/desktop-workbench/src/app.tsx`, `clients/tests/e2e/workbench-settings-command.spec.ts` | `CommandCenterModal`、`SettingsCenterPreview`、`app.tsx` 预览分支与 `chromium`+`webkit` 全量 E2E 回归绿灯 | `npm --prefix clients run check` |
 
 ## Merge Order
 
@@ -31,10 +31,10 @@
 
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
-| PV1 | `npm --prefix clients run check:static` | 覆盖 `WKBN-023` 静态红线：`tsc --build`、`tsc --noEmit`、`eslint .`（启用 `eslint-plugin-solid`）、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs` 全部 0 报错（原生 `<select>` 为 0、零 `innerHTML`、严格单向分层） |
-| PV2 | `npm --prefix clients run test:unit` | 覆盖 `WKBN-023` 及既有 Vitest 全部单测，0 失败 |
+| PV1 | `npm --prefix clients run check:static` | 覆盖 `WKBN-031` 静态红线：`tsc --build`、`tsc --noEmit`、`eslint .`（启用 `eslint-plugin-solid`）、`workspace-boundaries.test.mjs`、`security-boundaries.test.mjs` 全部 0 报错（原生 `<select>` 为 0、零 `innerHTML`、严格单向分层） |
+| PV2 | `npm --prefix clients run test:unit` | 覆盖 `WKBN-031` 及既有 Vitest 全部单测，0 失败 |
 | PV3 | `npm --prefix clients run build` | 覆盖前端全量 TS 与 Vite 生产包编译通过 |
-| PV4 | `npm --prefix clients run test:e2e` | 覆盖 `WKBN-024`–`WKBN-027` 及既有 `desktop-smoke`、`desktop-workbench`、`workbench-shell` 在 `chromium` + `webkit` 双内核全通过，零 `console.error` / `pageerror` |
+| PV4 | `npm --prefix clients run test:e2e` | 覆盖 `WKBN-032`–`WKBN-035` 及既有 `desktop-smoke`、`desktop-workbench`、`workbench-shell` 在 `chromium` + `webkit` 双内核全通过，零 `console.error` / `pageerror` |
 | PV5 | `npm run check:spec` | 全仓 OpenSpec 规格与套件校验全通过 |
 
 ## Code Review
@@ -67,10 +67,10 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| F07-PC-R1-01 | R1 pre-code reviewer (`8bf445d2`) | major | working-tree | `tests.md` `WKBN-024` 与 `WKBN-027` 对内部 `.scroll-region` 误施 `scrollHeight <= clientHeight` 双轴不溢出断言（`390×600` 下设置长内容应允许垂直滚动，仅根/弹窗外框双轴不溢出、`.scroll-region` 零横向溢出） | working-tree (pre-code) | closed | 已修订 `tests.md`，原 R1 reviewer (`8bf445d2`) 核验关闭 |
+| F07-PC-R1-01 | R1 pre-code reviewer (`8bf445d2`) | major | working-tree | `tests.md` `WKBN-032` 与 `WKBN-035` 对内部 `.scroll-region` 误施 `scrollHeight <= clientHeight` 双轴不溢出断言（`390×600` 下设置长内容应允许垂直滚动，仅根/弹窗外框双轴不溢出、`.scroll-region` 零横向溢出） | working-tree (pre-code) | closed | 已修订 `tests.md`，原 R1 reviewer (`8bf445d2`) 核验关闭 |
 | F07-PC-R1-02 | R1 pre-code reviewer (`8bf445d2`) | minor | working-tree | `design.md` 冻结接口示例将 `EscapeEntry.tier` 笔误为 `layer:` | working-tree (pre-code) | closed | 已更正为 `tier:`，原 R1 reviewer (`8bf445d2`) 核验关闭 |
-| F07-PC-R1-03 | R1 pre-code reviewer (`8bf445d2`) | minor | working-tree | `design.md` 未补全含 `auriga-pair:v1:` 前缀的失败输入擦除与 `LocalGatewaySection` 禁渲染 `RemotePairingCodeResult.pairingToken` | working-tree (pre-code) | closed | 已补全 `design.md` 与 `tests.md` `WKBN-024`，原 R1 reviewer (`8bf445d2`) 核验关闭 |
-| F07-PC-R1-04 | R1 pre-code reviewer (`8bf445d2`) | minor | working-tree | `remote_notifier` 下 `WorkbenchShell` 原生隐藏顶栏并屏蔽 `⌘K`，预览入口需通过 `restrictedView` 插槽触发而不绕过壳层防线 | working-tree (pre-code) | closed | 已同步更新 `design.md` 与 `tests.md` `WKBN-027`，原 R1 reviewer (`8bf445d2`) 核验关闭 |
+| F07-PC-R1-03 | R1 pre-code reviewer (`8bf445d2`) | minor | working-tree | `design.md` 未补全含 `auriga-pair:v1:` 前缀的失败输入擦除与 `LocalGatewaySection` 禁渲染 `RemotePairingCodeResult.pairingToken` | working-tree (pre-code) | closed | 已补全 `design.md` 与 `tests.md` `WKBN-032`，原 R1 reviewer (`8bf445d2`) 核验关闭 |
+| F07-PC-R1-04 | R1 pre-code reviewer (`8bf445d2`) | minor | working-tree | `remote_notifier` 下 `WorkbenchShell` 原生隐藏顶栏并屏蔽 `⌘K`，预览入口需通过 `restrictedView` 插槽触发而不绕过壳层防线 | working-tree (pre-code) | closed | 已同步更新 `design.md` 与 `tests.md` `WKBN-035`，原 R1 reviewer (`8bf445d2`) 核验关闭 |
 
 ## Verification Results
 
@@ -79,19 +79,19 @@ mode: required
 - 验证命令及退出码：
   - `npm --prefix clients run check:static` → exit `0`（`tsc --build` + 两项 `tsc --noEmit` + `eslint .` + `10/10` 边界与安全自检）
   - CSS 零 `backdrop-filter: blur()` & 原生 `<select>` 扫描 → exit `0`（`7` 个 CSS 文件去注释后零模糊，`0` 原生 `<select>`）
-  - `npm --prefix clients run test:unit` → exit `0`（13 files / `72/72` passed，含 `WKBN-023` `9/9`）
+  - `npm --prefix clients run test:unit` → exit `0`（13 files / `72/72` passed，含 `WKBN-031` `9/9`）
   - `npm --prefix clients run build` → exit `0`（`147` modules built）
-  - `npm --prefix clients run test:e2e -- --config ../testing/runs/workbench-settings-command-f07/playwright.f07.config.mjs --workers=4` → exit `0`（`46/46` passed，`chromium` 23 + `webkit` 23，含 `WKBN-024`–`WKBN-027` 8 项与既有回归 38 项，零 `console.error` / `pageerror`）
+  - `npm --prefix clients run test:e2e -- --config ../testing/runs/workbench-settings-command-f07/playwright.f07.config.mjs --workers=4` → exit `0`（`46/46` passed，`chromium` 23 + `webkit` 23，含 `WKBN-032`–`WKBN-035` 8 项与既有回归 38 项，零 `console.error` / `pageerror`）
   - `npm run check:spec` → exit `0`
   - 原始运行日志留存于被忽略目录 `testing/runs/workbench-settings-command-f07/`（`tester-check-static.log`、`tester-css-scan.log`、`tester-unit-verbose.log`、`tester-build.log`、`tester-e2e.log`、`tester-check-spec.log`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| WKBN-023 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `workbench-settings-command.test.ts` `9/9` + `check:static` + CSS/Select 零违规全绿（全量单测 `72/72`） |
-| WKBN-024 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测 6 标签排序、双视口外框与 `.scroll-region` 防溢出、LIFO `Escape`、`remote_only`/停机/重连/移除及密码框擦除全绿 |
-| WKBN-025 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测网关热启、倒计时刷新、2A 降级/`notifier` 禁提级警示、分级撤销与全量 DOM 零泄露全绿 |
-| WKBN-026 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测全局进程池、只读指引、`.cmd/.bat` 拦截、熔断横幅闭环与诊断三卡片（含 `remote_client` 路径隐匿）全绿 |
-| WKBN-027 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测 `⌘K` 导航、已归档切筛选、跳过二进制与已删直达 `Split`、四级 `AccessScope` 全矩阵与 `38/38` 既有 E2E 零退化 |
+| WKBN-031 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `workbench-settings-command.test.ts` `9/9` + `check:static` + CSS/Select 零违规全绿（全量单测 `72/72`） |
+| WKBN-032 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测 6 标签排序、双视口外框与 `.scroll-region` 防溢出、LIFO `Escape`、`remote_only`/停机/重连/移除及密码框擦除全绿 |
+| WKBN-033 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测网关热启、倒计时刷新、2A 降级/`notifier` 禁提级警示、分级撤销与全量 DOM 零泄露全绿 |
+| WKBN-034 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测全局进程池、只读指引、`.cmd/.bat` 拦截、熔断横幅闭环与诊断三卡片（含 `remote_client` 路径隐匿）全绿 |
+| WKBN-035 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测 `⌘K` 导航、已归档切筛选、跳过二进制与已删直达 `Split`、四级 `AccessScope` 全矩阵与 `38/38` 既有 E2E 零退化 |
 
 - 未执行项与已知限制：Linux（`ubuntu-latest` + `xvfb-run`）与 macOS（`macos-latest`）桌面端运行及 Rust 后端工作区测试因当前仅执行 Windows 前端独立预览验证，如实记为 `not-run`（待 CI 矩阵执行）。
 - 问题关闭依据：编码前 R1 `F07-PC-R1-01`–`04` 已由原提出者核验关闭且经 R2 (`b78e1644`) `0 findings / passed` 收敛；集成交付 R1 (`035261b7`) `0 findings / passed`。

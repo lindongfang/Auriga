@@ -8,8 +8,8 @@
 
 ## 2. 集成验收与交付检视
 
-- [x] 2.1 WP1 WP2 WP3 固定本地分支干净集成 `commit SHA`，完成独立 `tester` 验收与独立 `reviewer` 交付检视；完成判据：`WKBN-023`–`WKBN-027` 及既有回归全量通过、阻断问题闭环且完整结果摘要写入 `plan.md`。
+- [x] 2.1 WP1 WP2 WP3 固定本地分支干净集成 `commit SHA`，完成独立 `tester` 验收与独立 `reviewer` 交付检视；完成判据：`WKBN-031`–`WKBN-035` 及既有回归全量通过、阻断问题闭环且完整结果摘要写入 `plan.md`。
 
 ## Workflow follow-up
 
-- 按 `openspec/config.yaml` 归档原子四步在同一本地提交内完成收尾：① 同步增量规范至 `openspec/specs/desktop-workbench/spec.md` → ② 移动变更目录至 `openspec/changes/archive/2026-12-06-workbench-settings-command-f07/` 并为外部相对链接补齐一层 `../` → ③ 合并 `WKBN-023`–`WKBN-027` 及 `Source definitions` 至 `testing/suites/desktop-workbench/tests.md` 并更新四列 `## 需求关联` 表 → ④ 运行 `npm run check:spec` 校验全绿。
+- 按 `openspec/config.yaml` 归档原子四步在同一本地提交内完成收尾：① 同步增量规范至 `openspec/specs/desktop-workbench/spec.md` → ② 移动变更目录至 `openspec/changes/archive/2026-12-06-workbench-settings-command-f07/` 并为外部相对链接补齐一层 `../` → ③ 合并 `WKBN-031`–`WKBN-035` 及 `Source definitions` 至 `testing/suites/desktop-workbench/tests.md` 并更新四列 `## 需求关联` 表 → ④ 运行 `npm run check:spec` 校验全绿。

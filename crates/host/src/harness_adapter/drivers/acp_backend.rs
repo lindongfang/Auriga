@@ -16,22 +16,25 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessCapabilities,
-    HarnessCircuitReasonWire, HarnessCircuitStateWire, HarnessPermissionModeWire, SubagentStatus,
+    HarnessCircuitReasonWire, HarnessCircuitStateWire, HarnessPermissionModeWire,
+    PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload, SubagentStatus,
     TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
-    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
-    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
+    HarnessElicitationRequest, HarnessLaunchSpec, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession,
 };
 use auriga_harness_driver::{
-    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig,
-    AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse,
-    AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent, MAX_ACP_LINE_BYTES, PermissionCallback,
-    PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams, SessionListParams,
-    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams,
-    SessionSetModeParams, SessionSetModelParams, connect_acp,
+    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpElicitationCallback,
+    AcpElicitationRequest, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
+    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent,
+    DriverElicitationDecision, MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome,
+    SessionCancelParams, SessionDeleteParams, SessionListParams, SessionLoadParams,
+    SessionNewParams, SessionPromptParams, SessionResumeParams, SessionSetModeParams,
+    SessionSetModelParams, connect_acp,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -48,7 +51,10 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, build_prompt_blocks_with_attachments,
     build_text_prompt_block, validate_outgoing_prompt_frame_len,
 };
-use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use crate::harness_adapter::spi::{
+    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
+    harness_decision_to_driver,
+};
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use crate::harness_guardrails::{
@@ -58,6 +64,7 @@ use crate::harness_guardrails::{
 use crate::logging::redact_sensitive_text;
 
 static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 单个会话树允许的最大子代理委派递归深度。
 const MAX_SUBAGENT_DELEGATION_DEPTH: usize = 3;
@@ -301,9 +308,10 @@ impl AcpBackend {
             Box::pin(async move { forward_permission_request(req, events_tx, None).await })
         });
         let child_root = Arc::clone(&native_root);
+        let child_events = events_tx.clone();
         let publication_timeout = runtime.request_timeout;
         let child_callback: PermissionCallback = Arc::new(move |req| {
-            let events_tx = events_tx.clone();
+            let events_tx = child_events.clone();
             let child_root = Arc::clone(&child_root);
             Box::pin(async move {
                 let Some(mut published) = child_root
@@ -323,6 +331,11 @@ impl AcpBackend {
                 forward_permission_request(req, events_tx, Some(subagent_session_id)).await
             })
         });
+        cfg.elicitation_router = Some(build_acp_elicitation_router(
+            Arc::clone(&native_root),
+            events_tx,
+            publication_timeout,
+        ));
         cfg.permission_router = Some(Arc::new(move |req| {
             let session_id = &req.session_id;
             if session_id.trim().is_empty() {
@@ -509,6 +522,10 @@ impl NativeSessionRoute {
 impl HarnessDriverBackend for AcpBackend {
     fn track(&self) -> DriverTrack {
         DriverTrack::StandardAcp
+    }
+
+    fn manages_read_warmer_permit(&self) -> bool {
+        true
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
@@ -717,6 +734,7 @@ impl HarnessDriverBackend for AcpBackend {
                 let cfg = self
                     .build_short_lived_launch_config(&spec, &runtime)
                     .await?;
+                let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
                 let (conn, _update_rx) = connect_acp(Arc::clone(&runtime.registry), cfg)
                     .await
                     .map_err(|err| {
@@ -732,12 +750,13 @@ impl HarnessDriverBackend for AcpBackend {
                     r = conn.session_list(&list_params) => r,
                 };
                 close_connection(&conn).await;
+                drop(permit);
                 res
             } else {
                 let registry = Arc::clone(&runtime.registry);
                 let mut borrowed = self
                     .read_warmer
-                    .acquire(&spec, &registry, &runtime.circuit_breaker, || {
+                    .acquire(&spec, &registry, &runtime, || {
                         self.build_short_lived_launch_config(&spec, &runtime)
                     })
                     .await?;
@@ -790,6 +809,7 @@ impl HarnessDriverBackend for AcpBackend {
                 let cfg = self
                     .build_short_lived_launch_config(&spec, &runtime)
                     .await?;
+                let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
                 let (conn, mut update_rx) = connect_acp(Arc::clone(&runtime.registry), cfg)
                     .await
                     .map_err(|err| {
@@ -810,12 +830,13 @@ impl HarnessDriverBackend for AcpBackend {
                 )
                 .await;
                 close_connection(&conn).await;
+                drop(permit);
                 res
             } else {
                 let registry = Arc::clone(&runtime.registry);
                 let mut borrowed = self
                     .read_warmer
-                    .acquire(&spec, &registry, &runtime.circuit_breaker, || {
+                    .acquire(&spec, &registry, &runtime, || {
                         self.build_short_lived_launch_config(&spec, &runtime)
                     })
                     .await?;
@@ -879,6 +900,11 @@ impl HarnessDriverBackend for AcpBackend {
         })
     }
 
+    fn evict_one_idle_read_cache(&self, target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
+        let target = target_harness_id.map(str::to_owned);
+        Box::pin(async move { self.read_warmer.evict_one_idle(target.as_deref()).await })
+    }
+
     fn evict_read_cache_for_workspace<'a>(&'a self, workspace_path: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.read_warmer.evict_workspace(workspace_path).await;
@@ -924,6 +950,7 @@ struct WarmReadConn {
     command_generation: u64,
     last_used: tokio::time::Instant,
     reaper_cancel: CancellationToken,
+    permit: Option<ConcurrencyPermit>,
 }
 
 struct ReadWarmerSlot {
@@ -1007,7 +1034,7 @@ impl ExternalReadWarmer {
         &'a self,
         spec: &HarnessLaunchSpec,
         registry: &Arc<ManagedProcessRegistry>,
-        circuit_breaker: &HarnessCircuitBreaker,
+        runtime: &DriverRuntimeConfig,
         build_cfg: F,
     ) -> Result<BorrowedReadConn<'a>, ContractErrorCategory>
     where
@@ -1030,9 +1057,13 @@ impl ExternalReadWarmer {
                 && warm.command_generation == expected_cmd_gen
                 && drain_update_rx_nonblocking(&mut warm.update_rx, |_| {});
             if valid {
+                if let Some(ref mut permit) = warm.permit {
+                    permit.promote_to_short_lived();
+                }
                 reusable = Some(warm);
             } else {
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
 
@@ -1044,12 +1075,13 @@ impl ExternalReadWarmer {
             }
             let cmd_gen = self.current_generation(&spec.harness_id);
             let cfg = build_cfg().await?;
+            let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
             let (conn, update_rx) =
                 connect_acp(Arc::clone(registry), cfg)
                     .await
                     .map_err(|err| {
                         AcpBackend::map_and_trip_driver_error(
-                            circuit_breaker,
+                            &runtime.circuit_breaker,
                             &spec.harness_id,
                             &err,
                         )
@@ -1061,6 +1093,7 @@ impl ExternalReadWarmer {
                 command_generation: cmd_gen,
                 last_used: tokio::time::Instant::now(),
                 reaper_cancel: CancellationToken::new(),
+                permit,
             }
         };
 
@@ -1073,6 +1106,38 @@ impl ExternalReadWarmer {
         })
     }
 
+    async fn evict_one_idle(&self, target_harness_id: Option<&str>) -> bool {
+        let candidates: Vec<Arc<ReadWarmerSlot>> = {
+            let guard = self.slots.lock().await;
+            guard
+                .iter()
+                .filter(|(k, _)| target_harness_id.is_none_or(|target| k.harness_id == target))
+                .map(|(_, s)| Arc::clone(s))
+                .collect()
+        };
+        let mut ranked: Vec<(tokio::time::Instant, Arc<ReadWarmerSlot>)> = Vec::new();
+        for slot in candidates {
+            if let Ok(inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.as_ref()
+            {
+                ranked.push((warm.last_used, Arc::clone(&slot)));
+            }
+        }
+        ranked.sort_by_key(|(last_used, _)| *last_used);
+        for (_ts, slot) in ranked {
+            if let Ok(mut inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.take()
+            {
+                drop(inner);
+                warm.reaper_cancel.cancel();
+                close_connection(&warm.conn).await;
+                drop(warm);
+                return true;
+            }
+        }
+        false
+    }
+
     async fn evict(&self, workspace_path: &str, harness_id: &str) {
         let key = ReadWarmerKey::new(workspace_path, harness_id);
         let slot = {
@@ -1080,10 +1145,14 @@ impl ExternalReadWarmer {
             guard.get(&key).cloned()
         };
         if let Some(slot) = slot {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
     }
@@ -1125,10 +1194,14 @@ impl ExternalReadWarmer {
             guard.drain().map(|(_, slot)| slot).collect()
         };
         for slot in slots {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
         let reapers = {
@@ -1219,6 +1292,7 @@ impl BorrowedReadConn<'_> {
         if !can_reuse {
             warm.reaper_cancel.cancel();
             close_connection(&warm.conn).await;
+            drop(warm);
             drop(slot_guard);
             return;
         }
@@ -1226,11 +1300,20 @@ impl BorrowedReadConn<'_> {
         warm.reaper_cancel.cancel();
         warm.epoch = warm.epoch.wrapping_add(1);
         warm.last_used = tokio::time::Instant::now();
+        let evict_notifier = if let Some(ref mut permit) = warm.permit {
+            permit.demote_to_warm_cache();
+            Some(permit.evict_notifier())
+        } else {
+            None
+        };
         let reaper_cancel = self.warmer.pool_cancel.child_token();
         warm.reaper_cancel = reaper_cancel.clone();
         let expected_epoch = warm.epoch;
         *slot_guard = Some(warm);
         drop(slot_guard);
+        if let Some(notifier) = evict_notifier {
+            notifier.notify();
+        }
 
         let slot = Arc::clone(&self.slot);
         let ttl = self.warmer.ttl;
@@ -1282,8 +1365,10 @@ async fn run_read_warmer_reaper(
         .as_ref()
         .is_some_and(|w| w.epoch == expected_epoch && w.last_used.elapsed() >= ttl);
     if should_evict && let Some(warm) = guard.take() {
+        drop(guard);
         warm.reaper_cancel.cancel();
         close_connection(&warm.conn).await;
+        drop(warm);
     }
 }
 
@@ -2680,25 +2765,24 @@ fn translate_subagent_delegated(
     }
 }
 
-fn translate_acp_update(
-    val: &Value,
-    update_kind: Option<&str>,
-    scope_sub: Option<&str>,
-    seq_counter: &mut u64,
-) -> Option<HarnessStreamEvent> {
-    let kind = match update_kind {
-        Some("agent_thought" | "agent_thought_chunk" | "plan") => TimelineItemKind::ReasoningBlock,
-        Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
-            TimelineItemKind::ToolCall
-        }
-        Some("user_message" | "user_message_chunk") => TimelineItemKind::UserPrompt,
-        _ => TimelineItemKind::AssistantMessage,
+fn parse_acp_plan_status(raw: Option<&str>) -> PlanChecklistItemStatus {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return PlanChecklistItemStatus::Pending;
     };
+    match s.to_ascii_lowercase().as_str() {
+        "pending" | "todo" | "not_started" => PlanChecklistItemStatus::Pending,
+        "in_progress" | "inprogress" | "running" | "active" => PlanChecklistItemStatus::InProgress,
+        "completed" | "done" => PlanChecklistItemStatus::Completed,
+        _ => PlanChecklistItemStatus::Unknown,
+    }
+}
 
+fn extract_acp_text_from_value(val: &Value) -> Option<String> {
     let content = val.get("content");
-    let text = content
+    content
         .and_then(|block| block.get("text"))
         .and_then(Value::as_str)
+        .or_else(|| content.and_then(Value::as_str))
         .or_else(|| val.get("text").and_then(Value::as_str))
         .map(str::to_owned)
         .or_else(|| {
@@ -2710,7 +2794,142 @@ fn translate_acp_update(
                     .collect::<String>()
             })
         })
-        .filter(|text| !text.is_empty());
+        .filter(|text| !text.is_empty())
+}
+
+fn parse_markdown_checklist(raw: &str) -> Vec<PlanChecklistItem> {
+    let mut items = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let rest_and_status = if let Some(rest) = trimmed
+            .strip_prefix("- [ ] ")
+            .or_else(|| trimmed.strip_prefix("* [ ] "))
+        {
+            Some((PlanChecklistItemStatus::Pending, rest))
+        } else {
+            trimmed
+                .strip_prefix("- [x] ")
+                .or_else(|| trimmed.strip_prefix("- [X] "))
+                .or_else(|| trimmed.strip_prefix("* [x] "))
+                .or_else(|| trimmed.strip_prefix("* [X] "))
+                .map(|rest| (PlanChecklistItemStatus::Completed, rest))
+        };
+        if let Some((status, rest)) = rest_and_status {
+            let text = rest.trim();
+            if !text.is_empty() {
+                let id = format!("step-{}", items.len() + 1);
+                items.push(PlanChecklistItem {
+                    id,
+                    text: text.to_owned(),
+                    status,
+                });
+            }
+        }
+    }
+    items
+}
+
+fn translate_acp_plan_update(val: &Value, scope_sub: Option<&str>) -> Option<HarnessStreamEvent> {
+    let plan_obj = val.get("plan").and_then(Value::as_object);
+    let get_field = |key: &str| -> Option<&Value> {
+        plan_obj
+            .and_then(|obj| obj.get(key))
+            .or_else(|| val.get(key))
+    };
+
+    let title = non_empty_trimmed(get_field("title"))
+        .or_else(|| non_empty_trimmed(get_field("explanation")))
+        .or_else(|| non_empty_trimmed(get_field("summary")))
+        .map(str::to_owned);
+
+    let entries_opt = get_field("entries")
+        .or_else(|| get_field("items"))
+        .or_else(|| get_field("steps"))
+        .and_then(Value::as_array);
+
+    if let Some(entries) = entries_opt {
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let Some(text) = entry
+                .get("content")
+                .and_then(|c| c.as_str().or_else(|| c.get("text").and_then(Value::as_str)))
+                .or_else(|| entry.get("text").and_then(Value::as_str))
+                .or_else(|| entry.get("step").and_then(Value::as_str))
+                .or_else(|| entry.get("title").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let id = non_empty_trimmed(entry.get("id"))
+                .map_or_else(|| format!("step-{}", items.len() + 1), str::to_owned);
+            let status = parse_acp_plan_status(entry.get("status").and_then(Value::as_str));
+            items.push(PlanChecklistItem {
+                id,
+                text: text.to_owned(),
+                status,
+            });
+        }
+        tracing::debug!(
+            item_count = items.len(),
+            has_title = title.is_some(),
+            "acp_plan_checklist_mapped"
+        );
+        return Some(HarnessStreamEvent::PlanChecklist {
+            subagent_session_id: scope_sub.map(str::to_owned),
+            payload: PlanChecklistPayload { title, items },
+        });
+    }
+
+    let raw_text = plan_obj
+        .and_then(|obj| obj.get("content").and_then(Value::as_str))
+        .map(str::to_owned)
+        .or_else(|| extract_acp_text_from_value(val));
+    if let Some(ref raw) = raw_text {
+        let md_items = parse_markdown_checklist(raw);
+        if !md_items.is_empty() {
+            tracing::debug!(
+                item_count = md_items.len(),
+                has_title = title.is_some(),
+                "acp_plan_checklist_markdown_mapped"
+            );
+            return Some(HarnessStreamEvent::PlanChecklist {
+                subagent_session_id: scope_sub.map(str::to_owned),
+                payload: PlanChecklistPayload {
+                    title,
+                    items: md_items,
+                },
+            });
+        }
+    }
+
+    None
+}
+
+fn translate_acp_update(
+    val: &Value,
+    update_kind: Option<&str>,
+    scope_sub: Option<&str>,
+    seq_counter: &mut u64,
+) -> Option<HarnessStreamEvent> {
+    if matches!(update_kind, Some("plan" | "plan_update"))
+        && let Some(plan_ev) = translate_acp_plan_update(val, scope_sub)
+    {
+        return Some(plan_ev);
+    }
+
+    let kind = match update_kind {
+        Some("agent_thought" | "agent_thought_chunk" | "plan" | "plan_update") => {
+            TimelineItemKind::ReasoningBlock
+        }
+        Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
+            TimelineItemKind::ToolCall
+        }
+        Some("user_message" | "user_message_chunk") => TimelineItemKind::UserPrompt,
+        _ => TimelineItemKind::AssistantMessage,
+    };
+
+    let text = extract_acp_text_from_value(val);
 
     let is_complete = val
         .get("isComplete")
@@ -2817,6 +3036,37 @@ fn translate_update_to_preview(
             is_complete: !matches!(status, SubagentStatus::Running),
             subagent_session_id: Some(subagent_session_id),
         }),
+        HarnessStreamEvent::PlanChecklist {
+            subagent_session_id,
+            payload,
+        } => {
+            let summary = payload
+                .items
+                .iter()
+                .map(|item| {
+                    let mark = match item.status {
+                        PlanChecklistItemStatus::Completed => "[x]",
+                        PlanChecklistItemStatus::InProgress => "[~]",
+                        PlanChecklistItemStatus::Pending | PlanChecklistItemStatus::Unknown => {
+                            "[ ]"
+                        }
+                    };
+                    format!("{mark} {}", redact_sensitive_text(&item.text))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let is_complete = !payload.items.is_empty()
+                && payload
+                    .items
+                    .iter()
+                    .all(|item| item.status == PlanChecklistItemStatus::Completed);
+            Some(ExternalPreviewEntry {
+                kind: TimelineItemKind::PlanChecklist,
+                text: summary,
+                is_complete,
+                subagent_session_id,
+            })
+        }
         _ => None,
     }
 }
@@ -2965,6 +3215,92 @@ fn cancelled_permission() -> AcpPermissionDecision {
     AcpPermissionDecision {
         outcome: PermissionDecisionOutcome::Cancelled,
         extra: BTreeMap::new(),
+    }
+}
+
+fn build_acp_elicitation_router(
+    native_root: Arc<OnceLock<NativeSessionRoute>>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    publication_timeout: Duration,
+) -> auriga_harness_driver::AcpElicitationRouter {
+    let root_events = events_tx.clone();
+    let root_cb: AcpElicitationCallback = Arc::new(move |req| {
+        let events_tx = root_events.clone();
+        Box::pin(async move { forward_elicitation_request(req, events_tx, None).await })
+    });
+    let child_root = Arc::clone(&native_root);
+    let child_cb: AcpElicitationCallback = Arc::new(move |req| {
+        let events_tx = events_tx.clone();
+        let child_root = Arc::clone(&child_root);
+        Box::pin(async move {
+            let Some(mut published) = child_root
+                .get()
+                .and_then(|root| root.subagent_publication(&req.params.session_id))
+            else {
+                return DriverElicitationDecision::Cancelled;
+            };
+            if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+                .await
+                .is_ok_and(|result| result.is_ok())
+            {
+                return DriverElicitationDecision::Cancelled;
+            }
+            let subagent_session_id = req.params.session_id.clone();
+            forward_elicitation_request(req, events_tx, Some(subagent_session_id)).await
+        })
+    });
+    Arc::new(move |req| {
+        let session_id = req.session_id.trim();
+        if session_id.is_empty() {
+            return None;
+        }
+        let root = native_root.get()?;
+        if root.id == session_id {
+            Some(Arc::clone(&root_cb))
+        } else if root.owns_subagent(session_id) {
+            Some(Arc::clone(&child_cb))
+        } else {
+            None
+        }
+    })
+}
+
+async fn forward_elicitation_request(
+    req: AcpElicitationRequest,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    subagent_session_id: Option<String>,
+) -> DriverElicitationDecision {
+    let seq = NEXT_ELICITATION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let elicitation_id = format!("elicit_{seq}");
+    let wire_questions = driver_questions_to_wire(&req.questions);
+
+    let (responder, resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
+    let (committed_tx, committed_rx) = oneshot::channel();
+    let event = HarnessStreamEvent::ElicitationRequested(HarnessElicitationRequest {
+        elicitation_id: elicitation_id.clone(),
+        subagent_session_id,
+        questions: wire_questions,
+        allow_custom_input: req.allow_custom_input,
+        responder,
+        response_committed: committed_rx,
+    });
+    if events_tx.send(event).await.is_err() {
+        return DriverElicitationDecision::Cancelled;
+    }
+
+    tokio::spawn(async move {
+        let committed = req.response_committed.await.unwrap_or(false);
+        let _ = committed_tx.send(committed);
+        if !committed {
+            let _ = events_tx
+                .send(HarnessStreamEvent::ElicitationCancelled { elicitation_id })
+                .await;
+        }
+    });
+
+    match resp_rx.await {
+        Ok(decision) => harness_decision_to_driver(decision),
+        Err(_) => DriverElicitationDecision::Cancelled,
     }
 }
 
@@ -3328,6 +3664,44 @@ mod tests {
             !route.owns_subagent("sub-burst-17-over-limit"),
             "超过 10s 窗口 16 次速率限制的突发委派必须被拦截"
         );
+    }
+
+    #[test]
+    fn acp_042_translate_update_to_preview_maps_plan_checklist_and_redacts() {
+        let mut tracker = PreviewScopeTracker::new("ext-plan".to_owned());
+        let mut seq = 0_u64;
+        let ev = update_event(
+            "ext-plan",
+            r#"{"sessionUpdate":"plan_update","plan":{"title":"Secret","entries":[{"content":"Bearer sk-1234567890abcdef","status":"completed"},{"content":"检查配置","status":"in_progress"}]}}"#,
+        );
+        let preview =
+            translate_update_to_preview(&ev, &mut tracker, &mut seq).expect("preview entry");
+        assert_eq!(preview.kind, TimelineItemKind::PlanChecklist);
+        assert!(!preview.is_complete);
+        assert!(preview.text.contains("[x] "));
+        assert!(preview.text.contains("[~] 检查配置"));
+        assert!(!preview.text.contains("sk-1234567890abcdef"));
+    }
+
+    #[test]
+    fn acp_042_plain_text_plan_update_falls_back_to_reasoning_block() {
+        for update_kind in ["plan", "plan_update"] {
+            let payload: Value = serde_json::from_str(&format!(
+                r#"{{"sessionUpdate":"{update_kind}","text":"plain plan note"}}"#
+            ))
+            .expect("json");
+            let mut seq = 0_u64;
+            let event = translate_acp_update(&payload, Some(update_kind), None, &mut seq);
+            match event {
+                Some(HarnessStreamEvent::Delta {
+                    kind, text_delta, ..
+                }) => {
+                    assert_eq!(kind, TimelineItemKind::ReasoningBlock);
+                    assert_eq!(text_delta.as_deref(), Some("plain plan note"));
+                }
+                other => panic!("预期 {update_kind} 回退为 ReasoningBlock，实际：{other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

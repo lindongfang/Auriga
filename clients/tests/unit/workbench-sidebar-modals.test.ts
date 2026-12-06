@@ -1,0 +1,375 @@
+import {
+  FORBIDDEN_HTML_SINKS,
+  FORBIDDEN_NATIVE_SELECT,
+  findViolations,
+} from "../support/source-scan.mjs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, test } from "vitest";
+import type {
+  ExternalNativeSessionSummary,
+  HarnessCapabilities,
+  SessionSummary,
+  TimelineGenerationToken,
+} from "@auriga/contract-client";
+import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
+import {
+  applyExternalQueryError,
+  applyExternalQuerySuccess,
+  buildSidebarTreeModel,
+  clampContextMenuPosition,
+  createClosedDirectoryExternalState,
+  disambiguateDirectoryNames,
+  extractPathBasename,
+  filterUnadoptedExternalSessions,
+  mergeExternalSessionPage,
+  middleTruncatePath,
+  splitPathSegments,
+} from "../../apps/desktop-workbench/src/workbench/sidebar/sidebar-model.js";
+import {
+  buildDefaultForkTitle,
+  collectWorkspacePresetsForNode,
+  formatForkWorktreePreviewPath,
+  resolveForkExecutionMode,
+  suggestForkBranchName,
+  validateForkBranchName,
+} from "../../apps/desktop-workbench/src/workbench/modals/session-modals-model.js";
+
+const GEN = "gen-unit-1" as TimelineGenerationToken;
+
+function makeCaps(supportsFork: boolean): HarnessCapabilities {
+  return {
+    driverTrack: supportsFork ? "native" : "standard_acp",
+    supportsEffort: true,
+    supportedEfforts: ["low", "medium", "high"],
+    supportsSteer: supportsFork,
+    supportsFork,
+    supportsRevert: supportsFork,
+    supportsReview: supportsFork,
+    supportsStructuredDiff: true,
+    supportsUsageTelemetry: true,
+    models: [],
+    permissionModes: [],
+    defaultModel: null,
+    defaultPermissionMode: null,
+  };
+}
+
+function makeSession(overrides: Partial<SessionSummary> & { readonly sessionId: string }): SessionSummary {
+  return {
+    sessionId: overrides.sessionId,
+    workspacePath: overrides.workspacePath ?? "~/projects/Auriga",
+    harnessId: overrides.harnessId ?? "codex",
+    title: overrides.title ?? "测试会话",
+    generation: GEN,
+    isRunning: overrides.isRunning ?? false,
+    pendingApprovals: overrides.pendingApprovals ?? 0,
+    queuedInputs: overrides.queuedInputs ?? 0,
+    archived: overrides.archived ?? false,
+    capabilities: overrides.capabilities ?? makeCaps(true),
+    model: null,
+    permissionMode: null,
+    gitBranch: overrides.gitBranch ?? "main",
+    isWorktree: overrides.isWorktree ?? false,
+    worktreePath: overrides.worktreePath ?? null,
+    worktreeCleaned: overrides.worktreeCleaned ?? false,
+  };
+}
+
+describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞态合并", () => {
+  test("WKBN-028: 正确解析 Windows 盘符、UNC 与 POSIX 路径并按节点完成多级同名目录消歧", () => {
+    expect(extractPathBasename("D:\\work\\Auriga")).toBe("Auriga");
+    expect(extractPathBasename("\\\\wsl$\\Ubuntu\\home\\dev\\Auriga\\")).toBe("Auriga");
+    expect(extractPathBasename("/Users/dev/projects/Auriga/")).toBe("Auriga");
+    expect(extractPathBasename("~/sandbox/Auriga")).toBe("Auriga");
+    expect(splitPathSegments("C:\\repo\\sub").segments).toEqual(["C:", "repo", "sub"]);
+
+    const twoLevel = disambiguateDirectoryNames([
+      "~/projects/Auriga",
+      "~/sandbox/Auriga",
+      "~/work/PCB-Agent",
+    ]);
+    expect(twoLevel.get("~/projects/Auriga")).toBe("projects/Auriga");
+    expect(twoLevel.get("~/sandbox/Auriga")).toBe("sandbox/Auriga");
+    expect(twoLevel.get("~/work/PCB-Agent")).toBe("PCB-Agent");
+
+    // 深层同父名消歧（2 段仍碰撞时自动扩展至 3 段）
+    const deepLevel = disambiguateDirectoryNames([
+      "/team-a/sub/Auriga",
+      "/team-b/sub/Auriga",
+    ]);
+    expect(deepLevel.get("/team-a/sub/Auriga")).toBe("team-a/sub/Auriga");
+    expect(deepLevel.get("/team-b/sub/Auriga")).toBe("team-b/sub/Auriga");
+
+    // Windows 仅盘符不同场景回退带前缀压缩路径
+    const driveCollision = disambiguateDirectoryNames([
+      "C:\\work\\Auriga",
+      "D:\\work\\Auriga",
+    ]);
+    expect(driveCollision.get("C:\\work\\Auriga")).toBe("C:/work/Auriga");
+    expect(driveCollision.get("D:\\work\\Auriga")).toBe("D:/work/Auriga");
+    expect(middleTruncatePath("/very/long/root/workspace/folder/Auriga", 24)).toContain("…");
+  });
+
+  test("WKBN-028: 三级树精确计算五胶囊计数、目录置顶、状态优先级排序与超 3 条折叠", () => {
+    const store = createWorkbenchStore();
+    store.setConnected("local-1", "local_owner");
+    store.setSessions([
+      makeSession({ sessionId: "s-done-1", workspacePath: "~/projects/Auriga", title: "已完成1" }),
+      makeSession({
+        sessionId: "s-run-1",
+        workspacePath: "~/projects/Auriga",
+        title: "运行中",
+        isRunning: true,
+      }),
+      makeSession({
+        sessionId: "s-appr-1",
+        workspacePath: "~/projects/Auriga",
+        title: "待审批",
+        pendingApprovals: 1,
+      }),
+      makeSession({ sessionId: "s-done-2", workspacePath: "~/projects/Auriga", title: "已完成2" }),
+      makeSession({
+        sessionId: "s-pinned-dir",
+        workspacePath: "~/sandbox/Auriga",
+        title: "沙盒会话",
+      }),
+      makeSession({
+        sessionId: "s-arch-1",
+        workspacePath: "~/projects/Auriga",
+        title: "归档会话",
+        archived: true,
+      }),
+    ]);
+
+    const collapsedTree = buildSidebarTreeModel({
+      nodeOrder: store.state.nodeOrder,
+      nodesById: store.state.nodesById,
+      timelinesByKey: store.state.timelinesByKey,
+      statusFilter: "all",
+      nodeScope: "all",
+      searchQuery: "",
+      collapsedNodes: {},
+      collapsedDirs: {},
+      pinnedDirs: { "local-1::~/sandbox/Auriga": true },
+      expandedDirMore: {},
+    });
+
+    expect(collapsedTree.counts).toEqual({
+      all: 5,
+      blocked: 1,
+      approval: 1,
+      question: 0,
+      running: 1,
+      done: 3,
+      archived: 1,
+    });
+
+    const dirs = collapsedTree.nodes[0]!.directories;
+    // 置顶目录优先排在最前，且同名目录已完成消歧
+    expect(dirs.map((d) => d.workspacePath)).toEqual([
+      "~/sandbox/Auriga",
+      "~/projects/Auriga",
+    ]);
+    expect(dirs[0]!.displayName).toBe("sandbox/Auriga");
+    expect(dirs[1]!.displayName).toBe("projects/Auriga");
+
+    // 默认单目录最多显示 3 条，并按待审批 > 运行 > 空闲/完成排序
+    const projectsDir = dirs[1]!;
+    expect(projectsDir.totalCount).toBe(4);
+    expect(projectsDir.hiddenCount).toBe(1);
+    expect(projectsDir.visibleSessions.map((s) => s.summary.sessionId)).toEqual([
+      "s-appr-1",
+      "s-run-1",
+      "s-done-1",
+    ]);
+
+    // 有搜索关键字时自动展开命中目录并匹配对应记录
+    const searchedTree = buildSidebarTreeModel({
+      nodeOrder: store.state.nodeOrder,
+      nodesById: store.state.nodesById,
+      timelinesByKey: store.state.timelinesByKey,
+      statusFilter: "all",
+      nodeScope: "all",
+      searchQuery: "已完成",
+      collapsedNodes: {},
+      collapsedDirs: {},
+      pinnedDirs: {},
+      expandedDirMore: {},
+    });
+    expect(searchedTree.totalMatchingSessions).toBe(2);
+    expect(searchedTree.nodes[0]!.directories[0]!.hiddenCount).toBe(0);
+  });
+
+  test("WKBN-029: 外部会话分页合并去重、过滤已接管条目与上下文菜单坐标视口钳位", () => {
+    const initial = createClosedDirectoryExternalState("codex");
+    expect(initial.open).toBe(false);
+    expect(initial.items).toEqual([]);
+
+    const page1: ExternalNativeSessionSummary[] = [
+      {
+        harnessId: "codex",
+        nativeSessionId: "ext-1",
+        workspacePath: "~/projects/Auriga",
+        title: "外部 1",
+        registeredSessionId: null,
+      },
+      {
+        harnessId: "codex",
+        nativeSessionId: "ext-2",
+        workspacePath: "~/projects/Auriga",
+        title: "外部 2",
+        registeredSessionId: "sess-reg-2",
+      },
+    ];
+    const page2: ExternalNativeSessionSummary[] = [
+      {
+        harnessId: "codex",
+        nativeSessionId: "ext-2",
+        workspacePath: "~/projects/Auriga",
+        title: "重复 2",
+        registeredSessionId: "sess-reg-2",
+      },
+      {
+        harnessId: "codex",
+        nativeSessionId: "ext-3",
+        workspacePath: "~/projects/Auriga",
+        title: "外部 3",
+        registeredSessionId: null,
+      },
+    ];
+
+    const merged = mergeExternalSessionPage(
+      mergeExternalSessionPage([], page1, false),
+      page2,
+      true,
+    );
+    expect(merged.map((m) => m.nativeSessionId)).toEqual(["ext-1", "ext-2", "ext-3"]);
+
+    const unadopted = filterUnadoptedExternalSessions(
+      merged,
+      [makeSession({ sessionId: "sess-reg-2" })],
+      new Set(["ext-1"]),
+    );
+    expect(unadopted.map((m) => m.nativeSessionId)).toEqual(["ext-3"]);
+
+    // 递增 requestToken 乱序防护：过期慢请求结果与异常不得覆盖当前驱动状态
+    const activeState = {
+      ...createClosedDirectoryExternalState("pi"),
+      open: true,
+      requestToken: 3,
+      unsupportedMessage: "Pi 当前暂不支持枚举外部历史会话",
+    };
+    const staleSuccess = applyExternalQuerySuccess(activeState, 2, page1, "cursor-2", false);
+    expect(staleSuccess).toBe(activeState);
+    const staleError = applyExternalQueryError(
+      activeState,
+      1,
+      "agy",
+      false,
+      "过期网络错误",
+    );
+    expect(staleError).toBe(activeState);
+    const matchedSuccess = applyExternalQuerySuccess(
+      { ...createClosedDirectoryExternalState("codex"), open: true, requestToken: 4 },
+      4,
+      page1,
+      "ext-page-2",
+      false,
+    );
+    expect(matchedSuccess.items.map((x) => x.nativeSessionId)).toEqual(["ext-1", "ext-2"]);
+    expect(matchedSuccess.nextCursor).toBe("ext-page-2");
+
+    expect(clampContextMenuPosition(1000, 700, 390, 600)).toEqual({ x: 194, y: 412 });
+  });
+});
+
+describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () => {
+  test("WKBN-030: 工作区预设收集、Fork 双模式判定、规则分支名生成与非法/重名拦截", () => {
+    const presets = collectWorkspacePresetsForNode(
+      [
+        makeSession({ sessionId: "s1", workspacePath: "~/projects/Auriga" }),
+        makeSession({ sessionId: "s2", workspacePath: "~/projects/Auriga" }),
+        makeSession({ sessionId: "s3", workspacePath: "~/sandbox/Auriga" }),
+      ],
+      ["~/work/ExtraRepo"],
+    );
+    expect(presets.map((p) => p.path)).toEqual([
+      "~/work/ExtraRepo",
+      "~/projects/Auriga",
+      "~/sandbox/Auriga",
+    ]);
+
+    const codexSrc = makeSession({
+      sessionId: "s-codex",
+      harnessId: "codex",
+      gitBranch: "feat/auth-flow",
+      capabilities: makeCaps(true),
+    });
+    const agySrc = makeSession({
+      sessionId: "s-agy",
+      harnessId: "agy",
+      gitBranch: "fix/bug-1",
+      capabilities: makeCaps(false),
+    });
+
+    expect(
+      resolveForkExecutionMode(codexSrc, "codex", { isExternalPreview: true }).mode,
+    ).toBe("locked_external_preview");
+    expect(resolveForkExecutionMode(codexSrc, "codex").mode).toBe("native_fork");
+    expect(resolveForkExecutionMode(codexSrc, "agy").mode).toBe("fresh_worktree_fallback");
+    expect(resolveForkExecutionMode(agySrc, "agy").mode).toBe("fresh_worktree_fallback");
+
+    // 规则分支建议自动清洗前缀并避开已存在分支
+    const suggested = suggestForkBranchName("feat/auth-flow", "codex", [
+      "fork/auth-flow-codex-f1",
+    ]);
+    expect(suggested).toBe("fork/auth-flow-codex-f2");
+
+    // 重名（大小写不敏感）与 Git 非法字符拦截
+    expect(validateForkBranchName("FORK/AUTH-FLOW-CODEX-F1", ["fork/auth-flow-codex-f1"]).valid).toBe(
+      false,
+    );
+    expect(validateForkBranchName("bad..branch", []).valid).toBe(false);
+    expect(validateForkBranchName("bad branch", []).valid).toBe(false);
+    expect(validateForkBranchName("feat/ok.lock", []).valid).toBe(false);
+    expect(validateForkBranchName("fork/auth-flow-codex-f2", ["main"]).valid).toBe(true);
+
+    // 跨平台 Worktree 预览路径保持原分隔符风格
+    expect(formatForkWorktreePreviewPath("D:\\work\\Auriga\\", "fork/auth-f1")).toBe(
+      "D:\\work\\Auriga.wt\\auth-f1",
+    );
+    expect(formatForkWorktreePreviewPath("~/projects/Auriga/", "fork/auth-f1")).toBe(
+      "~/projects/Auriga.wt/auth-f1",
+    );
+
+    expect(buildDefaultForkTitle("认证重构 (Fork)", "codex", "agy", "Antigravity")).toBe(
+      "认证重构 (Antigravity)",
+    );
+  });
+
+  test("WKBN-028: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {
+    const appRoot = resolve(import.meta.dirname, "../../apps/desktop-workbench/src");
+    const sidebarCss = readFileSync(join(appRoot, "styles", "sidebar.css"), "utf8");
+    const strippedCss = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, "");
+
+    expect(strippedCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(strippedCss).not.toMatch(/backdrop-filter\s*:/i);
+
+    const scanDirs = ["workbench/sidebar", "workbench/modals"];
+    for (const relDir of scanDirs) {
+      const fullDir = join(appRoot, relDir);
+      if (!existsSync(fullDir)) {
+        continue;
+      }
+      for (const file of readdirSync(fullDir)) {
+        if (!file.endsWith(".ts") && !file.endsWith(".tsx")) {
+          continue;
+        }
+        const content = readFileSync(join(fullDir, file), "utf8");
+        expect(findViolations(content, FORBIDDEN_NATIVE_SELECT, file)).toEqual([]);
+        expect(findViolations(content, FORBIDDEN_HTML_SINKS, file)).toEqual([]);
+      }
+    }
+  });
+});
