@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
-    CursorStreamFrame, DeltaMergeMode, DriverTrackWire, FileDiffEntry, FileDiffPayload,
-    HarnessCapabilities, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire,
-    ReviewTargetWire, SessionConfigUpdateParams, SessionCreatedResult, SessionForkedResult,
-    SessionPrewarmResult, SessionPromptAcceptedResult, SessionRevertedResult,
+    CursorStreamFrame, DeltaMergeMode, DriverTrackWire, ElicitationCardStatus,
+    ElicitationDecisionInput, ElicitationRespondParams, ElicitationRespondedResult, FileDiffEntry,
+    FileDiffPayload, HarnessCapabilities, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput,
+    PermissionOptionWire, ReviewTargetWire, SessionConfigUpdateParams, SessionCreatedResult,
+    SessionForkedResult, SessionPrewarmResult, SessionPromptAcceptedResult, SessionRevertedResult,
     SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor,
     SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind, UserPromptStatus,
@@ -23,6 +24,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::attention::AttentionTracker;
+use crate::domain::elicitation::{
+    ElicitationTracker, PendingElicitation, build_elicitation_timeline_delta,
+};
 use crate::domain::session_config::{
     validate_session_config_syntax, validate_session_config_update,
 };
@@ -32,8 +36,9 @@ use crate::ports::control_store::{
     ControlStoreError, SessionRecord, WorkspaceRecord,
 };
 use crate::ports::harness::{
-    HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
+    HarnessElicitationDecision, HarnessElicitationRequest, HarnessFileDiffItem, HarnessLaunchSpec,
+    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest, HarnessPort,
+    HarnessSessionHandle, HarnessStreamEvent,
 };
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
@@ -484,6 +489,11 @@ enum ActorCommand {
         source_actor: String,
         reply: oneshot::Sender<Result<ApprovalDecidedResult, ContractErrorCategory>>,
     },
+    ElicitationRespond {
+        elicitation_id: String,
+        decision: ElicitationDecisionInput,
+        reply: oneshot::Sender<Result<ElicitationRespondedResult, ContractErrorCategory>>,
+    },
     Cancel {
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
@@ -714,6 +724,27 @@ impl SessionActorHandle {
         }
     }
 
+    async fn elicitation_respond(
+        &self,
+        elicitation_id: String,
+        decision: ElicitationDecisionInput,
+    ) -> Result<ElicitationRespondedResult, ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::ElicitationRespond {
+                elicitation_id,
+                decision,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
     async fn try_idle_shutdown(&self) -> Option<bool> {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
@@ -919,6 +950,7 @@ struct ActorContext {
     max_queued_inputs: usize,
     queued_prompts: VecDeque<QueuedPrompt>,
     pending_approvals: BTreeMap<String, PendingApproval>,
+    elicitations: ElicitationTracker,
     subagent_turns: HashMap<String, u32>,
     approval_audit_finalizer: Option<JoinHandle<()>>,
     stop_approval_audit: CancellationToken,
@@ -961,6 +993,7 @@ impl ActorContext {
     fn is_idle_for_reclaim(&self) -> bool {
         self.active_run_id.is_none()
             && self.pending_approvals.is_empty()
+            && self.elicitations.is_empty()
             && self.queued_prompts.is_empty()
     }
 
@@ -1519,6 +1552,7 @@ impl ActorContext {
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
             || !self.pending_approvals.is_empty()
+            || !self.elicitations.is_empty()
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -1606,6 +1640,7 @@ impl ActorContext {
         if self.active_run_id.is_some()
             || !self.queued_prompts.is_empty()
             || !self.pending_approvals.is_empty()
+            || !self.elicitations.is_empty()
         {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -1799,6 +1834,49 @@ impl ActorContext {
         })
     }
 
+    async fn handle_elicitation_respond(
+        &mut self,
+        elicitation_id: String,
+        decision: ElicitationDecisionInput,
+    ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
+        let validated = self
+            .elicitations
+            .prepare_decision(&elicitation_id, decision)?;
+        let Some(pending) = self.elicitations.take_for_resolution(&elicitation_id) else {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        };
+        self.attention
+            .resolve_pending_elicitation(&self.session_id, &pending.elicitation_id);
+        let delivered = pending.responder.send(validated.harness_decision).is_ok()
+            && pending.response_committed.await.unwrap_or(false);
+        let (status, submitted_answer) = if delivered {
+            (validated.target_status, validated.submitted_answer)
+        } else {
+            (ElicitationCardStatus::Cancelled, None)
+        };
+        let (item_key, delta) = build_elicitation_timeline_delta(
+            &pending.elicitation_id,
+            pending.subagent_session_id,
+            pending.questions,
+            pending.allow_custom_input,
+            status,
+            submitted_answer,
+            pending.turn_index,
+        );
+        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
+        self.sync_live_state_and_bump_watch();
+        self.touch_activity();
+        if !delivered {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        Ok(ElicitationRespondedResult {
+            session_id: self.session_id.clone(),
+            elicitation_id: pending.elicitation_id,
+            status,
+        })
+    }
+
     fn fail_close_single_pending(&mut self, pending: PendingApproval) {
         let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
         let item_key = format!("approval:{}", pending.approval_id);
@@ -1929,9 +2007,60 @@ impl ActorContext {
         self.sync_live_state_and_bump_watch();
     }
 
+    fn fail_close_single_elicitation(&mut self, pending: PendingElicitation) {
+        let _ = pending
+            .responder
+            .send(HarnessElicitationDecision::Cancelled);
+        let (item_key, delta) = build_elicitation_timeline_delta(
+            &pending.elicitation_id,
+            pending.subagent_session_id,
+            pending.questions,
+            pending.allow_custom_input,
+            ElicitationCardStatus::Cancelled,
+            None,
+            pending.turn_index,
+        );
+        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
+    }
+
+    fn fail_close_pending_elicitations(&mut self) {
+        let drained = self.elicitations.drain_all();
+        if drained.is_empty() {
+            return;
+        }
+        for pending in drained {
+            let id = pending.elicitation_id.clone();
+            self.fail_close_single_elicitation(pending);
+            self.attention
+                .resolve_pending_elicitation(&self.session_id, &id);
+        }
+        self.sync_live_state_and_bump_watch();
+    }
+
+    fn fail_close_pending_elicitations_for_failure(&mut self) {
+        for pending in self.elicitations.drain_all() {
+            self.fail_close_single_elicitation(pending);
+        }
+    }
+
+    fn fail_close_subagent_elicitations(&mut self, subagent_session_id: &str) {
+        let drained = self.elicitations.drain_subagent(subagent_session_id);
+        if drained.is_empty() {
+            return;
+        }
+        for pending in drained {
+            let id = pending.elicitation_id.clone();
+            self.fail_close_single_elicitation(pending);
+            self.attention
+                .resolve_pending_elicitation(&self.session_id, &id);
+        }
+        self.sync_live_state_and_bump_watch();
+    }
+
     async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
         self.touch_activity();
         self.fail_close_pending_approvals();
+        self.fail_close_pending_elicitations();
         self.drain_queued_prompts_as_cancelled();
         self.sync_live_state_and_bump_watch();
         let Some(handle) = &self.harness else {
@@ -2039,12 +2168,24 @@ impl ActorContext {
                     self.sync_live_state_and_bump_watch();
                 }
             }
+            HarnessStreamEvent::ElicitationRequested(req) => {
+                self.handle_elicitation_requested(req);
+            }
+            HarnessStreamEvent::ElicitationCancelled { elicitation_id } => {
+                if let Some(pending) = self.elicitations.take_pending(&elicitation_id) {
+                    self.fail_close_single_elicitation(pending);
+                    self.attention
+                        .resolve_pending_elicitation(&self.session_id, &elicitation_id);
+                    self.sync_live_state_and_bump_watch();
+                }
+            }
             HarnessStreamEvent::TurnFinished { stop_reason } => {
                 self.handle_harness_turn_finished(&stop_reason).await;
             }
             HarnessStreamEvent::Failed { category, message } => {
                 self.current_turn_native_id = None;
                 self.fail_close_pending_approvals_for_failure();
+                self.fail_close_pending_elicitations_for_failure();
                 self.attention.transition_session_failed(&self.session_id);
                 self.emit_failed_delta(category, message);
                 self.advance_turn_past_active();
@@ -2137,6 +2278,7 @@ impl ActorContext {
 
     async fn handle_harness_turn_finished(&mut self, stop_reason: &str) {
         self.fail_close_pending_approvals();
+        self.fail_close_pending_elicitations();
         self.current_turn_native_id = None;
         let turn_index = self.turn_index;
         let end_key = format!("t{turn_index}:turn_end");
@@ -2307,6 +2449,7 @@ impl ActorContext {
             return;
         }
         self.fail_close_subagent_approvals(subagent_session_id);
+        self.fail_close_subagent_elicitations(subagent_session_id);
         let sub_turn = *self.subagent_turns.get(subagent_session_id).unwrap_or(&0);
         let end_key = format!("sub:{subagent_session_id}:t{sub_turn}:turn_end");
         self.emit_delta(
@@ -2393,6 +2536,36 @@ impl ActorContext {
         self.sync_live_state_and_bump_watch();
     }
 
+    fn handle_elicitation_requested(&mut self, req: HarnessElicitationRequest) {
+        let norm_sub = req.subagent_session_id.filter(|s| !s.trim().is_empty());
+        let turn_index = norm_sub.as_ref().map_or(self.turn_index, |sub| {
+            *self.subagent_turns.get(sub).unwrap_or(&0)
+        });
+        let (item_key, delta) = build_elicitation_timeline_delta(
+            &req.elicitation_id,
+            norm_sub.clone(),
+            req.questions.clone(),
+            req.allow_custom_input,
+            ElicitationCardStatus::Pending,
+            None,
+            turn_index,
+        );
+        self.emit_delta(Some(&item_key), delta, DeltaMergeMode::Replace);
+        let elicitation_id = req.elicitation_id.clone();
+        self.elicitations.insert(PendingElicitation {
+            elicitation_id: req.elicitation_id,
+            subagent_session_id: norm_sub,
+            questions: req.questions,
+            allow_custom_input: req.allow_custom_input,
+            responder: req.responder,
+            response_committed: req.response_committed,
+            turn_index,
+        });
+        self.attention
+            .record_pending_elicitation(&self.session_id, &elicitation_id);
+        self.sync_live_state_and_bump_watch();
+    }
+
     fn emit_failed_delta(&mut self, _category: ContractErrorCategory, message: String) {
         let turn_index = self.turn_index;
         let err_key = format!("t{turn_index}:error");
@@ -2463,6 +2636,11 @@ impl ActorContext {
         let drained = std::mem::take(&mut self.pending_approvals);
         for (_, pending) in drained {
             let _ = pending.responder.send(HarnessPermissionDecision::Cancelled);
+        }
+        for pending in self.elicitations.drain_all() {
+            let _ = pending
+                .responder
+                .send(HarnessElicitationDecision::Cancelled);
         }
         self.attention.clear_session_attention(&self.session_id);
         if let Some(handle) = self.harness.take() {
@@ -2538,6 +2716,7 @@ impl ActorContext {
         }
         self.drain_queued_prompts_as_cancelled();
         self.fail_close_pending_approvals();
+        self.fail_close_pending_elicitations();
         self.stop_approval_audit.cancel();
         if let Some(handle) = self.harness.take() {
             let _ = handle.shutdown().await;
@@ -2617,6 +2796,7 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             } else if ctx.active_run_id.is_some()
                 || !ctx.queued_prompts.is_empty()
                 || !ctx.pending_approvals.is_empty()
+                || !ctx.elicitations.is_empty()
             {
                 Err(ContractErrorCategory::InvalidRequest)
             } else if let Some(native_id) = ctx.native_session_id.clone() {
@@ -2636,6 +2816,17 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         } => {
             let res = ctx
                 .handle_approval_decide(approval_id, decision, source_channel, source_actor)
+                .await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::ElicitationRespond {
+            elicitation_id,
+            decision,
+            reply,
+        } => {
+            let res = ctx
+                .handle_elicitation_respond(elicitation_id, decision)
                 .await;
             let _ = reply.send(res);
             true
@@ -2730,6 +2921,7 @@ async fn run_session_actor(
                         .await;
                     } else {
                         ctx.fail_close_pending_approvals();
+                        ctx.fail_close_pending_elicitations();
                     }
                 }
             }
@@ -4011,6 +4203,37 @@ impl SessionHub {
         }
     }
 
+    /// 对指定主会话下的待决结构化提问提交回答或跳过裁决（同一主子会话树共享串行定序）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在、提问卡不存在/已决或输入答案校验不通过时返回 [`ContractErrorCategory`]。
+    pub async fn respond_elicitation(
+        &self,
+        params: ElicitationRespondParams,
+    ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
+        let session_id = params.session_id.trim();
+        let elicitation_id = params.elicitation_id.trim();
+        if session_id.is_empty() || elicitation_id.is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let handle = self.get_or_recover_actor(session_id).await?;
+        match handle
+            .elicitation_respond(params.elicitation_id.clone(), params.decision.clone())
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(session_id).await?;
+                recovered
+                    .elicitation_respond(params.elicitation_id, params.decision)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
+    }
+
     /// 请求取消指定主会话当前运行中任务。
     ///
     /// # Errors
@@ -4318,6 +4541,7 @@ impl SessionHub {
             max_queued_inputs: self.policy.max_queued_inputs_per_session,
             queued_prompts: VecDeque::new(),
             pending_approvals: BTreeMap::new(),
+            elicitations: ElicitationTracker::new(),
             subagent_turns: HashMap::new(),
             approval_audit_finalizer: None,
             stop_approval_audit: CancellationToken::new(),

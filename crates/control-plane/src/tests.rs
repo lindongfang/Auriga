@@ -6538,11 +6538,20 @@ mod c01_contract_stubs_tests {
             ("owner", &owner_grant),
             ("remote-client", &remote_client_grant),
         ] {
-            for (name, cmd) in [
-                ("elicit", cmd_elicit.clone()),
-                ("files", cmd_files.clone()),
-                ("read", cmd_read.clone()),
-            ] {
+            let elicit_outcome = app
+                .execute_idempotent_command(grant, &format!("req-{tag}-elicit"), cmd_elicit.clone())
+                .await;
+            assert!(
+                matches!(
+                    elicit_outcome,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::InvalidRequest,
+                        ..
+                    }
+                ),
+                "{tag} 对无待决提问调用 elicit 必须返回 InvalidRequest，实际：{elicit_outcome:?}"
+            );
+            for (name, cmd) in [("files", cmd_files.clone()), ("read", cmd_read.clone())] {
                 let outcome = app
                     .execute_idempotent_command(grant, &format!("req-{tag}-{name}"), cmd)
                     .await;
@@ -8888,6 +8897,679 @@ mod sess_025_026_config_update_tests {
             .expect("ro session summary");
         assert_eq!(ro_item.model.as_deref(), Some("gemini-3.1-pro"));
         assert_eq!(ro_item.permission_mode.as_deref(), Some("readonly-ro"));
+
+        app.shutdown_sessions().await;
+    }
+}
+
+mod b06_elicitation_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use auriga_contract::{
+        AttentionUrgency, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+        ContractErrorCategory, DeltaMergeMode, ElicitationCardStatus, ElicitationDecisionInput,
+        ElicitationOptionWire, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
+        ElicitationRespondParams, HelloFrame, SessionCancelParams, SessionCreateParams,
+        SessionPromptParams, TimelineDelta, TimelineEventStamp, TimelineItemKind,
+    };
+    use tokio::sync::{Mutex, mpsc, oneshot};
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
+    use crate::ports::control_store::{ControlStore, InMemoryControlStore};
+    use crate::ports::harness::{
+        BoxFuture, HarnessElicitationDecision, HarnessElicitationRequest, HarnessLaunchSpec,
+        HarnessPort, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
+    };
+
+    struct StubRecovery(SnapshotRecoveryState);
+
+    impl SnapshotRecoverySource for StubRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            self.0
+        }
+    }
+
+    struct StubSnapshotSink;
+
+    impl SnapshotWriteSink for StubSnapshotSink {
+        fn mark_session_active(&self, _root_session_id: &str) {}
+
+        fn append_delta(
+            &self,
+            _root_session_id: &str,
+            _stamp: TimelineEventStamp,
+            _merge_mode: DeltaMergeMode,
+            _delta: TimelineDelta,
+        ) {
+        }
+
+        fn flush_session_clean(&self, _root_session_id: &str) {}
+    }
+
+    struct ScriptedElicitationHandle {
+        events_tx: Mutex<Option<mpsc::Sender<HarnessStreamEvent>>>,
+    }
+
+    impl HarnessSessionHandle for ScriptedElicitationHandle {
+        fn prompt(
+            &self,
+            _text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async {
+                let _ = self.events_tx.lock().await.take();
+                Ok(())
+            })
+        }
+    }
+
+    struct ScriptedElicitationPort {
+        tx_slot: Mutex<Option<mpsc::Sender<HarnessStreamEvent>>>,
+        handle: Arc<ScriptedElicitationHandle>,
+    }
+
+    impl ScriptedElicitationPort {
+        fn new() -> (Self, mpsc::Sender<HarnessStreamEvent>) {
+            let (tx, _rx) = mpsc::channel(64);
+            let handle = Arc::new(ScriptedElicitationHandle {
+                events_tx: Mutex::new(None),
+            });
+            (
+                Self {
+                    tx_slot: Mutex::new(None),
+                    handle,
+                },
+                tx,
+            )
+        }
+
+        async fn take_or_channel(
+            &self,
+        ) -> (
+            mpsc::Sender<HarnessStreamEvent>,
+            mpsc::Receiver<HarnessStreamEvent>,
+        ) {
+            let (tx, rx) = mpsc::channel(64);
+            *self.tx_slot.lock().await = Some(tx.clone());
+            *self.handle.events_tx.lock().await = Some(tx.clone());
+            (tx, rx)
+        }
+
+        async fn sender(&self) -> mpsc::Sender<HarnessStreamEvent> {
+            self.tx_slot
+                .lock()
+                .await
+                .clone()
+                .expect("harness channel opened")
+        }
+    }
+
+    impl HarnessPort for ScriptedElicitationPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<crate::ports::harness::HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(crate::ports::harness::HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            Box::pin(async move {
+                let (_tx, rx) = self.take_or_channel().await;
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some("nat-b06".to_owned()),
+                    handle: Arc::clone(&self.handle) as Arc<dyn HarnessSessionHandle>,
+                    events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            Box::pin(async move {
+                let (_tx, rx) = self.take_or_channel().await;
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_session_id),
+                    handle: Arc::clone(&self.handle) as Arc<dyn HarnessSessionHandle>,
+                    events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
+                })
+            })
+        }
+    }
+
+    fn make_questions() -> Vec<ElicitationQuestionWire> {
+        vec![
+            ElicitationQuestionWire {
+                id: "q1".to_owned(),
+                short_stem: Some("策略".to_owned()),
+                prompt: "选择执行策略".to_owned(),
+                multi_select: false,
+                options: vec![
+                    ElicitationOptionWire {
+                        id: "fast".to_owned(),
+                        label: "快速".to_owned(),
+                        description: None,
+                        recommended: true,
+                    },
+                    ElicitationOptionWire {
+                        id: "safe".to_owned(),
+                        label: "稳妥".to_owned(),
+                        description: None,
+                        recommended: false,
+                    },
+                ],
+            },
+            ElicitationQuestionWire {
+                id: "q2".to_owned(),
+                short_stem: Some("范围".to_owned()),
+                prompt: "选择目标组件".to_owned(),
+                multi_select: true,
+                options: vec![
+                    ElicitationOptionWire {
+                        id: "api".to_owned(),
+                        label: "API".to_owned(),
+                        description: None,
+                        recommended: false,
+                    },
+                    ElicitationOptionWire {
+                        id: "cli".to_owned(),
+                        label: "CLI".to_owned(),
+                        description: None,
+                        recommended: false,
+                    },
+                ],
+            },
+        ]
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn b06_single_barrier_concurrent_race_idempotency_and_attention_lifecycle() {
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xB6,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let (port, _) = ScriptedElicitationPort::new();
+        let port = Arc::new(port);
+        let app = Arc::new(ControlPlaneApp::new(
+            AppConfig::new("cp-b06-unit"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSnapshotSink),
+            Arc::clone(&port) as Arc<dyn HarnessPort>,
+        ));
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_tok = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                admin_tok,
+                PairedDevice {
+                    device_id: "dev-remote-b06".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![7, 8, 9],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("dev-remote-b06", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        let CommandOutcome::Ok {
+            response: CommandResponse::SessionCreate(created),
+        } = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b06-create",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "/tmp/ws-b06".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        else {
+            panic!("create session");
+        };
+        let sid = created.session_id;
+        let mut sub = app
+            .subscribe_cursor_stream(owner_grant.read_token().expect("read"), sid.clone(), None)
+            .await
+            .expect("subscribe");
+
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "b06-prompt",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid.clone(),
+                    text: "请提问".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+
+        let ev_tx = port.sender().await;
+        let (_snap, mut attn_rx) = app.attention_tracker().subscribe_with_snapshot();
+
+        // 1. 注入待决多题提问，验证 Pending 卡片广播及 AttentionTracker 联动
+        let (resp_tx, resp_rx) = oneshot::channel();
+        let (commit_tx, commit_rx) = oneshot::channel();
+        let write_count = Arc::new(AtomicUsize::new(0));
+        let write_count_bg = Arc::clone(&write_count);
+        tokio::spawn(async move {
+            if resp_rx.await.is_ok() {
+                write_count_bg.fetch_add(1, Ordering::SeqCst);
+                let _ = commit_tx.send(true);
+            }
+        });
+        ev_tx
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: "el-race-1".to_owned(),
+                    subagent_session_id: None,
+                    questions: make_questions(),
+                    allow_custom_input: true,
+                    responder: resp_tx,
+                    response_committed: commit_rx,
+                },
+            ))
+            .await
+            .expect("send elicitation");
+
+        let attn_alert = tokio::time::timeout(Duration::from_secs(2), attn_rx.recv())
+            .await
+            .expect("alert wait")
+            .expect("alert");
+        assert_eq!(attn_alert.urgency, AttentionUrgency::Alert);
+        assert_eq!(attn_alert.snapshot.total_count, 1);
+        assert_eq!(attn_alert.snapshot.plaintext.pending_approval_count, 0);
+
+        // 读取 Pending delta
+        let pending_frame = loop {
+            match tokio::time::timeout(Duration::from_secs(2), sub.events.recv())
+                .await
+                .expect("stream wait")
+                .expect("frame")
+            {
+                crate::domain::session_hub::SessionStreamEvent::Delta(frame)
+                    if frame.delta.kind == TimelineItemKind::ElicitationCard =>
+                {
+                    break frame;
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(
+            pending_frame
+                .delta
+                .elicitation_card
+                .as_ref()
+                .map(|c| c.status),
+            Some(ElicitationCardStatus::Pending)
+        );
+
+        // 2. 非法提交不消费待决提问
+        let bad = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b06-bad-missing-q2",
+                CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                    session_id: sid.clone(),
+                    elicitation_id: "el-race-1".to_owned(),
+                    decision: ElicitationDecisionInput::Submit {
+                        answers: vec![ElicitationQuestionAnswerWire {
+                            question_id: "q1".to_owned(),
+                            selected_option_ids: vec!["fast".to_owned()],
+                        }],
+                        custom_note: None,
+                    },
+                }),
+            )
+            .await;
+        assert!(matches!(
+            bad,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        // 3. 多端并发抢答：LocalOwner 与 RemoteClient 并发提交，仅一方胜出
+        let win_cmd = CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: sid.clone(),
+            elicitation_id: "el-race-1".to_owned(),
+            decision: ElicitationDecisionInput::Submit {
+                answers: vec![
+                    ElicitationQuestionAnswerWire {
+                        question_id: "q1".to_owned(),
+                        selected_option_ids: vec!["fast".to_owned()],
+                    },
+                    ElicitationQuestionAnswerWire {
+                        question_id: "q2".to_owned(),
+                        selected_option_ids: vec!["api".to_owned(), "cli".to_owned()],
+                    },
+                ],
+                custom_note: Some("  优先保持兼容  ".to_owned()),
+            },
+        });
+        let lose_cmd = CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: sid.clone(),
+            elicitation_id: "el-race-1".to_owned(),
+            decision: ElicitationDecisionInput::Cancelled,
+        });
+        let (r1, r2) = tokio::join!(
+            app.execute_idempotent_command(&owner_grant, "b06-race-owner", win_cmd.clone()),
+            app.execute_idempotent_command(&remote_grant, "b06-race-remote", lose_cmd),
+        );
+        let ok_count = [&r1, &r2]
+            .iter()
+            .filter(|r| matches!(r, CommandOutcome::Ok { .. }))
+            .count();
+        let conflict_count = [&r1, &r2]
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::InvalidRequest,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(ok_count, 1);
+        assert_eq!(conflict_count, 1);
+        assert_eq!(write_count.load(Ordering::SeqCst), 1);
+
+        // 胜出方同键重放命中 Persistent 幂等，同键异参返回冲突
+        let replay = app
+            .execute_idempotent_command(&owner_grant, "b06-race-owner", win_cmd)
+            .await;
+        assert_eq!(replay, r1);
+        let conflict_replay = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b06-race-owner",
+                CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                    session_id: sid.clone(),
+                    elicitation_id: "el-race-1".to_owned(),
+                    decision: ElicitationDecisionInput::Cancelled,
+                }),
+            )
+            .await;
+        assert!(matches!(
+            conflict_replay,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        let attn_silent = tokio::time::timeout(Duration::from_secs(2), attn_rx.recv())
+            .await
+            .expect("silent wait")
+            .expect("silent");
+        assert_eq!(attn_silent.urgency, AttentionUrgency::Silent);
+        assert_eq!(attn_silent.snapshot.total_count, 0);
+
+        // 4. 子回合结束仅关闭子会话提问，不影响根提问；session_cancel 关闭根提问；Failed 零虚假 Silent
+        let (r_tx_root, _r_rx_root) = oneshot::channel();
+        let (_c_tx_root, c_rx_root) = oneshot::channel();
+        let (sub_req_tx, sub_req_rx) = oneshot::channel();
+        let (_sub_commit_tx, sub_commit_rx) = oneshot::channel();
+        ev_tx
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: "el-root-keep".to_owned(),
+                    subagent_session_id: None,
+                    questions: make_questions(),
+                    allow_custom_input: false,
+                    responder: r_tx_root,
+                    response_committed: c_rx_root,
+                },
+            ))
+            .await
+            .expect("send root");
+        ev_tx
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: "el-sub-close".to_owned(),
+                    subagent_session_id: Some("sub-1".to_owned()),
+                    questions: make_questions(),
+                    allow_custom_input: false,
+                    responder: sub_req_tx,
+                    response_committed: sub_commit_rx,
+                },
+            ))
+            .await
+            .expect("send sub");
+        ev_tx
+            .send(HarnessStreamEvent::SubagentTurnFinished {
+                subagent_session_id: "sub-1".to_owned(),
+                stop_reason: "end_turn".to_owned(),
+            })
+            .await
+            .expect("sub finished");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), sub_req_rx)
+                .await
+                .expect("sub cancelled wait")
+                .expect("sub cancelled"),
+            HarnessElicitationDecision::Cancelled
+        );
+
+        // session_cancel 关闭仍在途的 el-root-keep
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "b06-cancel-root",
+                CommandPayload::SessionCancel(SessionCancelParams {
+                    session_id: sid.clone(),
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        while attn_rx.try_recv().is_ok() {}
+
+        // Failed 原子清除待决提问并标为失败，零虚假 Silent 闪烁
+        let (fail_req_tx, fail_req_rx) = oneshot::channel();
+        let (_fail_commit_tx, fail_commit_rx) = oneshot::channel();
+        ev_tx
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: "el-fail-1".to_owned(),
+                    subagent_session_id: None,
+                    questions: make_questions(),
+                    allow_custom_input: false,
+                    responder: fail_req_tx,
+                    response_committed: fail_commit_rx,
+                },
+            ))
+            .await
+            .expect("send fail");
+        let a1 = tokio::time::timeout(Duration::from_secs(2), attn_rx.recv())
+            .await
+            .expect("alert fail-pre")
+            .expect("alert");
+        assert_eq!(a1.urgency, AttentionUrgency::Alert);
+        ev_tx
+            .send(HarnessStreamEvent::Failed {
+                category: ContractErrorCategory::InternalUnavailable,
+                message: "mock fail".to_owned(),
+            })
+            .await
+            .expect("send failed");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), fail_req_rx)
+                .await
+                .expect("fail cancel")
+                .expect("cancelled"),
+            HarnessElicitationDecision::Cancelled
+        );
+        let a2 = tokio::time::timeout(Duration::from_secs(2), attn_rx.recv())
+            .await
+            .expect("alert failed")
+            .expect("alert");
+        assert_eq!(a2.urgency, AttentionUrgency::Alert);
+        assert_eq!(a2.snapshot.plaintext.failed_run_count, 1);
+        assert_eq!(a2.snapshot.total_count, 1);
+
+        // response_committed == false 降级冻结为 Cancelled 并返回 InvalidRequest
+        let (nocommit_req_tx, nocommit_req_rx) = oneshot::channel();
+        let (nocommit_commit_tx, nocommit_commit_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            if nocommit_req_rx.await.is_ok() {
+                let _ = nocommit_commit_tx.send(false);
+            }
+        });
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "b06-prompt-2",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid.clone(),
+                    text: "第二轮".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        let ev_tx2 = port.sender().await;
+        ev_tx2
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: "el-nocommit".to_owned(),
+                    subagent_session_id: None,
+                    questions: make_questions(),
+                    allow_custom_input: false,
+                    responder: nocommit_req_tx,
+                    response_committed: nocommit_commit_rx,
+                },
+            ))
+            .await
+            .expect("send nocommit");
+        // 等待事件入 actor
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), sub.events.recv())
+                .await
+                .expect("wait nocommit delta")
+                .expect("delta")
+            {
+                crate::domain::session_hub::SessionStreamEvent::Delta(f)
+                    if f.delta
+                        .elicitation_card
+                        .as_ref()
+                        .is_some_and(|c| c.elicitation_id == "el-nocommit") =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let nocommit_res = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b06-nocommit-respond",
+                CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                    session_id: sid.clone(),
+                    elicitation_id: "el-nocommit".to_owned(),
+                    decision: ElicitationDecisionInput::Submit {
+                        answers: vec![
+                            ElicitationQuestionAnswerWire {
+                                question_id: "q1".to_owned(),
+                                selected_option_ids: vec!["fast".to_owned()],
+                            },
+                            ElicitationQuestionAnswerWire {
+                                question_id: "q2".to_owned(),
+                                selected_option_ids: vec!["api".to_owned()],
+                            },
+                        ],
+                        custom_note: None,
+                    },
+                }),
+            )
+            .await;
+        assert!(matches!(
+            nocommit_res,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        let frozen_cancel = loop {
+            match tokio::time::timeout(Duration::from_secs(2), sub.events.recv())
+                .await
+                .expect("wait frozen cancel")
+                .expect("delta")
+            {
+                crate::domain::session_hub::SessionStreamEvent::Delta(f)
+                    if f.delta.elicitation_card.as_ref().is_some_and(|c| {
+                        c.elicitation_id == "el-nocommit"
+                            && c.status == ElicitationCardStatus::Cancelled
+                    }) =>
+                {
+                    break f;
+                }
+                _ => {}
+            }
+        };
+        assert!(frozen_cancel.delta.is_complete);
+        assert_eq!(
+            frozen_cancel
+                .delta
+                .elicitation_card
+                .as_ref()
+                .and_then(|c| c.submitted_answer.as_ref()),
+            None
+        );
 
         app.shutdown_sessions().await;
     }
