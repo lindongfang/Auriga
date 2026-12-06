@@ -2465,7 +2465,10 @@ export function createMockWorkbenchTransport(
         }
 
         let result: WorkspaceReadFileResult;
-        if (file.byteLen > WORKSPACE_READ_FILE_MAX_BYTES) {
+        if (
+          file.byteLen > WORKSPACE_READ_FILE_MAX_BYTES ||
+          (p.includeBase && (file.baseByteLen ?? 0) > WORKSPACE_READ_FILE_MAX_BYTES)
+        ) {
           result = {
             sessionId: p.sessionId,
             path: file.path,

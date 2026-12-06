@@ -246,17 +246,6 @@ function extractNodeIdFromScopeKey(scopeKey: string, fallbackNodeId: string): st
   return fallbackNodeId;
 }
 
-function hasLoadedTimelineContent(
-  timeline: SessionTimelineState | null | undefined,
-): boolean {
-  if (!timeline) {
-    return false;
-  }
-  return (
-    timeline.mainItems.length > 0 || Object.keys(timeline.subagentTimelines).length > 0
-  );
-}
-
 function hasIncompleteStreamingWorkInItems(
   items: readonly ProjectedTimelineItem[],
 ): boolean {
@@ -307,17 +296,18 @@ export function hasLiveRunningWork(
 /**
  * 判定会话当前是否因待决审批或待决结构化提问而阻塞等待用户介入。
  *
- * 时间线尚未载入时兜底参考 `summary.pendingApprovals`。
+ * 结合时间线全树门禁聚合与权威摘要 `summary.pendingApprovals`（覆盖主时间线已加载但折叠子/孙会话尚未加载场景）。
  */
 export function isThreadBlockedOnUser(
   summary: SessionSummary | null | undefined,
   timeline: SessionTimelineState | null | undefined,
 ): boolean {
-  if (timeline && hasLoadedTimelineContent(timeline)) {
-    const gates = collectSessionTreePendingGates(timeline);
-    return gates.pendingApprovals.length > 0 || gates.pendingElicitations.length > 0;
-  }
-  return (summary?.pendingApprovals ?? 0) > 0;
+  const gates = timeline ? collectSessionTreePendingGates(timeline) : null;
+  return (
+    (gates !== null &&
+      (gates.pendingApprovals.length > 0 || gates.pendingElicitations.length > 0)) ||
+    (summary?.pendingApprovals ?? 0) > 0
+  );
 }
 
 /** 判定会话当前是否处于活跃回合（运行中或等待用户裁决阻塞）。 */
@@ -337,12 +327,11 @@ export function computeThreadLifecycleStatus(
   summary: SessionSummary | null | undefined,
   timeline: SessionTimelineState | null | undefined,
 ): ThreadLifecycleStatus {
-  const loaded = hasLoadedTimelineContent(timeline);
   const gates = timeline ? collectSessionTreePendingGates(timeline) : null;
 
   if (
     (gates !== null && gates.pendingApprovals.length > 0) ||
-    (!loaded && (summary?.pendingApprovals ?? 0) > 0)
+    (summary?.pendingApprovals ?? 0) > 0
   ) {
     return "approval";
   }

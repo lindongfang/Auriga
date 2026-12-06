@@ -12,6 +12,7 @@ import {
   type RawFrameChannel,
   type ServerFrame,
   type SessionSummary,
+  type TimelineDelta,
   type TimelineGenerationToken,
 } from "@auriga/contract-client";
 import {
@@ -363,6 +364,33 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
     expect(isThreadBlockedOnUser(idleSummary, tl)).toBe(false);
     expect(isThreadActiveTurn(idleSummary, tl)).toBe(false);
     expect(computeThreadLifecycleStatus(idleSummary, tl)).toBe("done");
+
+    // 5. F02-ID-R1-01 回归：主时间线已加载且无待决审批、折叠子会话未加载进 subagentTimelines 但 summary.pendingApprovals > 0
+    const mainLoadedNoPending = applyStreamDelta(emptyTl, {
+      streamId: "s-life",
+      stamp: { generation: GEN1, eventSeq: 10, anchorSeq: 1 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "main-msg-1",
+        kind: "assistant_message",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: "已委派子代理执行",
+        subagentSessionId: null,
+      },
+    });
+    const summaryWithCollapsedApproval = makeSummary("s-life", { pendingApprovals: 2 });
+    expect(Object.keys(mainLoadedNoPending.subagentTimelines)).toEqual([]);
+    expect(isThreadBlockedOnUser(summaryWithCollapsedApproval, mainLoadedNoPending)).toBe(true);
+    expect(
+      computeThreadLifecycleStatus(summaryWithCollapsedApproval, mainLoadedNoPending),
+    ).toBe("approval");
+
+    // 当 summary.pendingApprovals 归零且无运行任务后收敛为 "done"
+    const summaryCleared = makeSummary("s-life", { pendingApprovals: 0 });
+    expect(isThreadBlockedOnUser(summaryCleared, mainLoadedNoPending)).toBe(false);
+    expect(computeThreadLifecycleStatus(summaryCleared, mainLoadedNoPending)).toBe("done");
   });
 
   it("canKeepActiveThreadPinned 仅校验节点在线/范围/归档态防止画布跳台，仅主动 applySidebarFilter 时重选", () => {
@@ -1195,13 +1223,13 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
     // 订阅流并校验 approval_decide / resolveApprovalRemotely / elicitation_respond 外层 subagentSessionId 与冒泡清零
     const receivedSubIds: Array<{ itemKey: string; subagentSessionId: string | null | undefined }> =
       [];
-    const unsub = freshMock.transport.subscribeStream("sess-alpha", {
+    const unsub = freshMock.transport.subscribeStream<TimelineDelta>("sess-alpha", {
       onFrame(frame) {
         receivedSubIds.push({
           itemKey: frame.delta.itemKey,
           subagentSessionId: frame.delta.subagentSessionId,
         });
-        store.mergeStreamDelta("auriga-preview", frame as never);
+        store.mergeStreamDelta("auriga-preview", frame);
       },
     });
 
