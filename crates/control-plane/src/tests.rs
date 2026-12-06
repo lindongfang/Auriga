@@ -7128,6 +7128,268 @@ mod b01_session_rename_tests {
 
         app.shutdown_sessions().await;
     }
+
+    struct ScriptedEvictHandle {
+        tx: tokio::sync::mpsc::Sender<crate::ports::harness::HarnessStreamEvent>,
+        shut_down: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::ports::harness::HarnessSessionHandle for ScriptedEvictHandle {
+        fn prompt(
+            &self,
+            text: &str,
+            _: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            let tx = self.tx.clone();
+            let busy = text == "stay-busy";
+            Box::pin(async move {
+                if !busy {
+                    let _ = tx
+                        .send(crate::ports::harness::HarnessStreamEvent::TurnFinished {
+                            stop_reason: "end_turn".to_owned(),
+                        })
+                        .await;
+                }
+                Ok(())
+            })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.shut_down
+                .store(true, std::sync::atomic::Ordering::Release);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct ScriptedEvictHarness {
+        starts: std::sync::atomic::AtomicUsize,
+        resumes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl HarnessPort for ScriptedEvictHarness {
+        fn connection_health(
+            &self,
+            _: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            let seq = self
+                .starts
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            Box::pin(async move {
+                let (tx, rx) = tokio::sync::mpsc::channel(16);
+                let handle = Arc::new(ScriptedEvictHandle {
+                    tx,
+                    shut_down: std::sync::atomic::AtomicBool::new(false),
+                });
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(format!("nat-{seq}")),
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
+                    handle,
+                    events: rx,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.resumes
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async move {
+                let (tx, rx) = tokio::sync::mpsc::channel(16);
+                let handle = Arc::new(ScriptedEvictHandle {
+                    tx,
+                    shut_down: std::sync::atomic::AtomicBool::new(false),
+                });
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_session_id),
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
+                    handle,
+                    events: rx,
+                })
+            })
+        }
+    }
+
+    fn build_scripted_evict_app() -> (
+        ControlPlaneApp,
+        crate::domain::trust::ConnectionGrant,
+        Arc<ScriptedEvictHarness>,
+    ) {
+        let harness = Arc::new(ScriptedEvictHarness {
+            starts: std::sync::atomic::AtomicUsize::new(0),
+            resumes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let harness_port: Arc<dyn HarnessPort> = Arc::clone(&harness) as Arc<dyn HarnessPort>;
+        let trust = Arc::new(TrustGate::new(
+            0xB02,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let control_store = Arc::new(InMemoryControlStore::default());
+        let app = ControlPlaneApp::new(
+            AppConfig::new("node-b02-evict"),
+            Arc::clone(&trust),
+            control_store,
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSnapshotSink),
+            harness_port,
+        );
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .expect("owner grant");
+        (app, owner_grant, harness)
+    }
+
+    #[tokio::test]
+    async fn host_concurrency_validation_rejects_out_of_bounds() {
+        let (app, owner_grant, _) = build_scripted_evict_app();
+        for bad in [0_u32, 17, u32::MAX] {
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &owner_grant,
+                    &format!("bad-conc-{bad}"),
+                    CommandPayload::HostConcurrencyUpdate(
+                        auriga_contract::HostConcurrencyUpdateParams {
+                            global_max_concurrent_processes: bad,
+                        },
+                    ),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn idle_warm_session_eviction_order_and_resume() {
+        use std::sync::atomic::Ordering;
+
+        let (app, owner_grant, harness) = build_scripted_evict_app();
+
+        // 创建两个空闲 PromptActive 会话（old_idle 先、new_idle 后）、1 个空预热 prewarm_agy、1 个忙碌 busy_agy 与 1 个 codex 空闲会话。
+        let mk = |key: &str, hid: &str| {
+            let app = &app;
+            let owner_grant = &owner_grant;
+            let key = key.to_owned();
+            let hid = hid.to_owned();
+            async move {
+                match app
+                    .execute_idempotent_command(
+                        owner_grant,
+                        &key,
+                        CommandPayload::SessionCreate(SessionCreateParams {
+                            workspace_path: "D:/repo-evict".to_owned(),
+                            harness_id: hid,
+                            title: None,
+                            model: None,
+                            permission_mode: None,
+                            use_worktree: None,
+                            base_branch: None,
+                            new_branch: None,
+                        }),
+                    )
+                    .await
+                {
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(r),
+                    } => r.session_id,
+                    other => panic!("create failed: {other:?}"),
+                }
+            }
+        };
+
+        let s_old_idle = mk("c-old", "agy").await;
+        let s_new_idle = mk("c-new", "agy").await;
+        let s_prewarm = mk("c-prewarm", "agy").await;
+        let s_busy = mk("c-busy", "agy").await;
+        let s_codex_idle = mk("c-codex", "codex").await;
+
+        for (tag, sid, text) in [
+            ("p-old", &s_old_idle, "done"),
+            ("p-new", &s_new_idle, "done"),
+            ("p-codex", &s_codex_idle, "done"),
+            ("p-busy", &s_busy, "stay-busy"),
+        ] {
+            let _ = app
+                .execute_idempotent_command(
+                    &owner_grant,
+                    tag,
+                    CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
+                        session_id: sid.clone(),
+                        text: text.to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                    }),
+                )
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        let _ = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "prewarm-agy",
+                CommandPayload::SessionPrewarm(auriga_contract::SessionPrewarmParams {
+                    session_id: s_prewarm.clone(),
+                }),
+            )
+            .await;
+
+        // 优先级 1：PrewarmOnly 最先被驱逐，随后按 LRU 驱逐空闲 PromptActive，且绝不误杀 busy 或异驱动会话。
+        assert!(app.evict_one_idle_warm_session(Some("agy"), None).await);
+        assert!(app.evict_one_idle_warm_session(Some("agy"), None).await);
+        assert!(
+            !app.evict_one_idle_warm_session(Some("agy"), Some(&s_new_idle))
+                .await
+        );
+        assert!(app.evict_one_idle_warm_session(Some("agy"), None).await);
+        assert!(!app.evict_one_idle_warm_session(Some("agy"), None).await);
+        assert!(app.evict_one_idle_warm_session(Some("codex"), None).await);
+        assert!(!app.evict_one_idle_warm_session(None, None).await);
+
+        // 被驱逐的 s_old_idle 保留 Actor 与原代际，再发消息透明触发 resume_session。
+        let before_resumes = harness.resumes.load(Ordering::Relaxed);
+        let resumed_prompt = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "prompt-after-evict",
+                CommandPayload::SessionPrompt(auriga_contract::SessionPromptParams {
+                    session_id: s_old_idle,
+                    text: "after-evict".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await;
+        assert!(matches!(resumed_prompt, CommandOutcome::Ok { .. }));
+        assert_eq!(harness.resumes.load(Ordering::Relaxed), before_resumes + 1);
+
+        app.shutdown_sessions().await;
+    }
 }
 
 mod worktree_control_plane_tests {

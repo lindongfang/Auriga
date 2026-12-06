@@ -1,9 +1,9 @@
-//! 下行 ACP Harness 防封号风控护栏引擎（并发上限、只读 Singleflight、快速熔断与合规配置）。
+//! 下行 ACP Harness 防封号风控护栏引擎（全局并发进程池、只读 Singleflight、快速熔断与合规配置）。
 //!
 //! 严格遵守 Google Antigravity (`agy`) BYO-CLI 合规边界与 Auriga 安全红线：
 //! - 零凭证触碰：绝不读取、解析、缓存或持久化 `~/.config/antigravity` / `~/.gemini/antigravity-cli` 等认证目录；
-//! - 严禁多账号池化轮询：每个 `harness_id` 仅保留单一可执行配置与并发限额；
-//! - `agy` 并发上限默认 `2` 且硬钳制在 `1..=3`，通过单一共享状态门控避免动态调限超发；
+//! - 严禁多账号池化轮询：每个 `harness_id` 仅保留单一可执行配置；
+//! - 节点级全局并发进程池默认 `8`、受控范围 `1..=16`，内部对 `agy` 始终叠加防封号硬上限 `<= min(global, 3)`；
 //! - 熔断细节与错误响应严格使用归一化白名单安全文案，零自由文本与秘文泄漏。
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,8 +16,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
-    ContractErrorCategory, HarnessCapabilities, HarnessCircuitReasonWire, HarnessCircuitStateWire,
-    HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire, HarnessRuntimeConfigItem,
+    ContractErrorCategory, DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, HarnessCapabilities,
+    HarnessCircuitReasonWire, HarnessCircuitStateWire, HarnessConfigUpdateParams,
+    HarnessDeploymentAdvisoryWire, HarnessRuntimeConfigItem, MAX_GLOBAL_MAX_CONCURRENT_PROCESSES,
+    MIN_GLOBAL_MAX_CONCURRENT_PROCESSES,
 };
 use auriga_harness_driver::AcpRiskSignal;
 use serde::{Deserialize, Serialize};
@@ -30,21 +32,52 @@ pub const BUILTIN_HARNESS_IDS: &[&str] = &["codex", "pi", "agy"];
 /// 本地 Harness 运行配置文件名（位于宿主 `data_dir` 下，不进入跨机 `control.db` 备份）。
 pub const HARNESS_CONFIG_FILE_NAME: &str = "harness-config.json";
 
-/// `agy` 默认最大并发受管 ACP 子进程数（覆盖活跃会话与只读元数据探测）。
+/// `agy` 默认展示并发受管 ACP 子进程数。
 pub const AGY_DEFAULT_MAX_CONCURRENT: u32 = 2;
 /// `agy` 允许配置的并发进程最小上限。
 pub const AGY_MIN_CONCURRENT: u32 = 1;
 /// `agy` 允许配置的并发进程硬上限（防封号 Clause 6c）。
 pub const AGY_MAX_CONCURRENT: u32 = 3;
 
-/// 通用 Harness 默认最大并发进程数。
-pub const GENERAL_DEFAULT_MAX_CONCURRENT: u32 = 8;
+/// 通用 Harness 默认最大并发进程数（对齐节点级全局并发池默认值 `8`）。
+pub const GENERAL_DEFAULT_MAX_CONCURRENT: u32 = DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES;
 /// 通用 Harness 最小并发上限。
-pub const GENERAL_MIN_CONCURRENT: u32 = 1;
+pub const GENERAL_MIN_CONCURRENT: u32 = MIN_GLOBAL_MAX_CONCURRENT_PROCESSES;
 /// 通用 Harness 最大并发上限。
-pub const GENERAL_MAX_CONCURRENT: u32 = 16;
+pub const GENERAL_MAX_CONCURRENT: u32 = MAX_GLOBAL_MAX_CONCURRENT_PROCESSES;
 
 static TEMP_CONFIG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 将请求或加载的全局并发上限钳制到合法区间 `1..=16`。
+#[must_use]
+pub fn clamp_global_concurrency_limit(requested: u32) -> u32 {
+    requested.clamp(
+        MIN_GLOBAL_MAX_CONCURRENT_PROCESSES,
+        MAX_GLOBAL_MAX_CONCURRENT_PROCESSES,
+    )
+}
+
+/// 严格校验 `host_concurrency_update` 传入的全局并发上限是否在 `1..=16` 内。
+///
+/// # Errors
+///
+/// 越界时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub const fn validate_global_concurrency_limit(
+    requested: u32,
+) -> Result<u32, ContractErrorCategory> {
+    if requested < MIN_GLOBAL_MAX_CONCURRENT_PROCESSES
+        || requested > MAX_GLOBAL_MAX_CONCURRENT_PROCESSES
+    {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(requested)
+}
+
+/// 计算指定全局池上限下 `agy` 的隐式防封号硬上限 `min(global_limit, AGY_MAX_CONCURRENT)`。
+#[must_use]
+pub fn effective_agy_concurrency_cap(global_limit: u32) -> u32 {
+    clamp_global_concurrency_limit(global_limit).min(AGY_MAX_CONCURRENT)
+}
 
 /// 返回指定 `harness_id` 的并发上限 `(default, min, max)` 边界。
 #[must_use]
@@ -163,8 +196,12 @@ impl HarnessPersistedEntry {
 struct PersistedHarnessConfigFile {
     #[serde(default = "default_config_version")]
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    global_max_concurrent_processes: Option<u32>,
     #[serde(default)]
     entries: BTreeMap<String, HarnessPersistedEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    explicit_limits: BTreeMap<String, u32>,
 }
 
 const fn default_config_version() -> u32 {
@@ -175,15 +212,34 @@ impl Default for PersistedHarnessConfigFile {
     fn default() -> Self {
         Self {
             version: 1,
+            global_max_concurrent_processes: Some(DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES),
             entries: BTreeMap::new(),
+            explicit_limits: BTreeMap::new(),
         }
     }
 }
 
-/// 本地 Harness 配置持久化与内存快照存储（仅存非敏感路径、开关与并发上限）。
+struct RuntimeStoreState {
+    global_max_concurrent_processes: u32,
+    entries: BTreeMap<String, HarnessPersistedEntry>,
+    explicit_limits: BTreeMap<String, u32>,
+}
+
+impl RuntimeStoreState {
+    fn snapshot(&self) -> PersistedHarnessConfigFile {
+        PersistedHarnessConfigFile {
+            version: 1,
+            global_max_concurrent_processes: Some(self.global_max_concurrent_processes),
+            entries: self.entries.clone(),
+            explicit_limits: self.explicit_limits.clone(),
+        }
+    }
+}
+
+/// 本地 Harness 配置持久化与内存快照存储（仅存非敏感路径、开关与节点并发上限）。
 pub struct HarnessRuntimeStore {
     config_path: Option<PathBuf>,
-    entries: RwLock<BTreeMap<String, HarnessPersistedEntry>>,
+    state: RwLock<RuntimeStoreState>,
 }
 
 impl HarnessRuntimeStore {
@@ -192,37 +248,120 @@ impl HarnessRuntimeStore {
     pub fn in_memory() -> Self {
         Self {
             config_path: None,
-            entries: RwLock::new(default_entries_map()),
+            state: RwLock::new(RuntimeStoreState {
+                global_max_concurrent_processes: DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES,
+                entries: default_entries_map(),
+                explicit_limits: BTreeMap::new(),
+            }),
         }
     }
 
-    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（文件不存在时使用内置默认配置）。
+    /// 绑定宿主 `data_dir` 加载 `harness-config.json`（文件不存在时使用内置默认配置，旧版缺失全局上限自动回填 `8`）。
     #[must_use]
     pub fn load_for_data_dir(data_dir: &Path) -> Self {
         let path = data_dir.join(HARNESS_CONFIG_FILE_NAME);
+        let mut global_max = DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES;
         let mut entries = default_entries_map();
+        let mut explicit_limits = BTreeMap::new();
         if let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(parsed) = serde_json::from_str::<PersistedHarnessConfigFile>(&raw)
         {
+            let is_legacy_file = parsed.global_max_concurrent_processes.is_none();
+            global_max = parsed.global_max_concurrent_processes.map_or(
+                DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES,
+                clamp_global_concurrency_limit,
+            );
             for (id, item) in parsed.entries {
+                if id.trim().is_empty() {
+                    continue;
+                }
+                let normalized = item.normalized(&id);
+                // 仅在旧版未携带 globalMaxConcurrentProcesses 的配置中，将偏离默认值的条目视为历史显式覆写。
+                if is_legacy_file && !parsed.explicit_limits.contains_key(&id) {
+                    let default_val =
+                        HarnessPersistedEntry::default_for(&id).max_concurrent_processes;
+                    if normalized.max_concurrent_processes != default_val {
+                        explicit_limits.insert(id.clone(), normalized.max_concurrent_processes);
+                    }
+                }
+                entries.insert(id, normalized);
+            }
+            for (id, lim) in parsed.explicit_limits {
                 if !id.trim().is_empty() {
-                    entries.insert(id.clone(), item.normalized(&id));
+                    explicit_limits.insert(id.clone(), clamp_concurrency_limit(&id, lim));
                 }
             }
         }
         Self {
             config_path: Some(path),
-            entries: RwLock::new(entries),
+            state: RwLock::new(RuntimeStoreState {
+                global_max_concurrent_processes: global_max,
+                entries,
+                explicit_limits,
+            }),
         }
+    }
+
+    /// 读取当前节点级全局最大并发进程数（`1..=16`，默认 `8`）。
+    #[must_use]
+    pub fn global_max_concurrent_processes(&self) -> u32 {
+        self.state
+            .read()
+            .ok()
+            .map_or(DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, |g| {
+                g.global_max_concurrent_processes
+            })
+    }
+
+    /// 查询指定 `harness_id` 是否存在管理员显式设定的单驱动并发覆写。
+    #[must_use]
+    pub fn explicit_limit(&self, harness_id: &str) -> Option<u32> {
+        self.state
+            .read()
+            .ok()
+            .and_then(|g| g.explicit_limits.get(harness_id).copied())
+    }
+
+    /// 校验、更新并原子持久化节点级全局并发进程池上限（合法区间 `1..=16`，越界返回 `InvalidRequest`）。
+    ///
+    /// 更新全局上限时自动清除非 `agy` 的历史单驱动兼容覆写，使通用驱动随全局上限同步生效；
+    /// `agy` 始终维持防封号 `<= min(global, 3)` 保护。
+    ///
+    /// # Errors
+    ///
+    /// 超出 `1..=16` 返回 [`ContractErrorCategory::InvalidRequest`]；写盘失败返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub fn update_global_max_concurrent_processes(
+        &self,
+        requested: u32,
+    ) -> Result<u32, ContractErrorCategory> {
+        let valid = validate_global_concurrency_limit(requested)?;
+        let snapshot = {
+            let mut guard = self
+                .state
+                .write()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            guard.global_max_concurrent_processes = valid;
+            guard.explicit_limits.retain(|id, _| id == "agy");
+            for (id, entry) in &mut guard.entries {
+                if id != "agy" {
+                    entry.max_concurrent_processes = valid;
+                }
+            }
+            guard.snapshot()
+        };
+        if let Some(ref path) = self.config_path {
+            write_config_atomically(path, &snapshot)?;
+        }
+        Ok(valid)
     }
 
     /// 读取指定 `harness_id` 当前有效配置（未显式登记时按内置默认策略返回）。
     #[must_use]
     pub fn get_or_default(&self, harness_id: &str) -> HarnessPersistedEntry {
-        self.entries
+        self.state
             .read()
             .ok()
-            .and_then(|g| g.get(harness_id).cloned())
+            .and_then(|g| g.entries.get(harness_id).cloned())
             .unwrap_or_else(|| HarnessPersistedEntry::default_for(harness_id))
     }
 
@@ -233,8 +372,8 @@ impl HarnessRuntimeStore {
             .iter()
             .map(|id| (*id).to_owned())
             .collect();
-        if let Ok(guard) = self.entries.read() {
-            for k in guard.keys() {
+        if let Ok(guard) = self.state.read() {
+            for k in guard.entries.keys() {
                 if !ids.iter().any(|existing| existing == k) {
                     ids.push(k.clone());
                 }
@@ -263,30 +402,27 @@ impl HarnessRuntimeStore {
         }
         let (entry, snapshot) = {
             let mut guard = self
-                .entries
+                .state
                 .write()
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-            let existing_limit = guard.get(harness_id).map_or_else(
+            let existing_limit = guard.entries.get(harness_id).map_or_else(
                 || HarnessPersistedEntry::default_for(harness_id).max_concurrent_processes,
                 |prev| prev.max_concurrent_processes,
             );
+            let next_limit = if let Some(limit) = params.max_concurrent_processes {
+                let clamped = clamp_concurrency_limit(harness_id, limit);
+                guard.explicit_limits.insert(harness_id.to_owned(), clamped);
+                clamped
+            } else {
+                existing_limit
+            };
             let entry = HarnessPersistedEntry {
                 enabled: params.enabled,
                 custom_program: normalized_program,
-                max_concurrent_processes: params
-                    .max_concurrent_processes
-                    .map_or(existing_limit, |limit| {
-                        clamp_concurrency_limit(harness_id, limit)
-                    }),
+                max_concurrent_processes: next_limit,
             };
-            guard.insert(harness_id.to_owned(), entry.clone());
-            (
-                entry,
-                PersistedHarnessConfigFile {
-                    version: 1,
-                    entries: guard.clone(),
-                },
-            )
+            guard.entries.insert(harness_id.to_owned(), entry.clone());
+            (entry, guard.snapshot())
         };
 
         if let Some(ref path) = self.config_path {
@@ -334,95 +470,354 @@ fn write_config_atomically(
     Ok(())
 }
 
-/// 单一共享状态驱动的节点级并发门控（禁止通过替换信号量动态调限，杜绝超发击穿硬上限）。
-#[derive(Default)]
-pub struct HarnessConcurrencyGate {
-    limiters: Mutex<HashMap<String, Arc<HarnessLimiterState>>>,
+/// 并发槽位归属类别，区分长期根会话树、短期只读/控制调用与后台闲置只读缓存进程。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PermitKind {
+    /// 活跃根主会话树（1 棵根会话及其派生全部子代理统一占 `1` 个槽位）。
+    RootSession {
+        /// 可选关联的控制面根会话 ID；若提供则在并发/重入边界下按根会话 ID 去重计入 `activeRootProcesses`。
+        root_session_id: Option<String>,
+    },
+    /// 短期只读/握手/删改操作（计入全局与单驱动进程数，不计入 `activeRootProcesses`）。
+    ShortLived,
+    /// 驻留只读连接池的闲置热进程（计入全局与单驱动进程数，可随池满优先驱逐）。
+    WarmCache,
 }
 
-struct GateState {
-    limit: u32,
-    active: u32,
+/// 并发槽位申请被拒绝的具体边界原因（供编排层决定驱逐范围）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PoolBlockReason {
+    /// 节点级全局并发池已满，可优先驱逐任意驱动的闲置热进程。
+    GlobalCapReached,
+    /// 目标单驱动（如 `agy` 的 `<= 3` 防封号上限）已满，仅允许驱逐同一驱动自身闲置进程。
+    HarnessCapReached,
 }
 
-struct HarnessLimiterState {
-    state: Mutex<GateState>,
+struct PoolGateState {
+    global_limit: u32,
+    harness_overrides: HashMap<String, u32>,
+    total_active: u32,
+    per_harness_active: HashMap<String, u32>,
+    root_active: u32,
+    warm_cache_active: u32,
+    active_root_sessions: HashMap<String, usize>,
+}
+
+impl PoolGateState {
+    fn effective_harness_cap(&self, harness_id: &str) -> Option<u32> {
+        if harness_id == "agy" {
+            let cap = self
+                .harness_overrides
+                .get("agy")
+                .copied()
+                .map_or(AGY_MAX_CONCURRENT, |v| {
+                    v.clamp(AGY_MIN_CONCURRENT, AGY_MAX_CONCURRENT)
+                });
+            Some(self.global_limit.min(cap).min(AGY_MAX_CONCURRENT))
+        } else {
+            self.harness_overrides
+                .get(harness_id)
+                .map(|v| self.global_limit.min(clamp_global_concurrency_limit(*v)))
+        }
+    }
+}
+
+struct PoolGateInner {
+    state: Mutex<PoolGateState>,
     notify: Notify,
 }
 
-/// 并发门控 RAII 占用许可：释放时归还活跃计数并唤醒等待者。
+/// 单一共享状态驱动的节点级全局并发门控 + `agy` 隐式双层漏斗（禁止替换锁对象动态调限）。
+pub struct HarnessConcurrencyGate {
+    inner: Arc<PoolGateInner>,
+}
+
+impl Default for HarnessConcurrencyGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 并发门控可驱逐唤醒句柄：供只读连接归还 `WarmCache` 并释放槽位锁后唤醒池等待者。
+#[derive(Clone)]
+pub struct PoolEvictNotifier {
+    inner: Arc<PoolGateInner>,
+}
+
+impl PoolEvictNotifier {
+    /// 唤醒正在等待并发池槽位的全部异步任务。
+    pub fn notify(&self) {
+        self.inner.notify.notify_waiters();
+    }
+}
+
+/// 并发门控 RAII 占用许可：释放时精准归还全局、单驱动、根会话与热缓存计数并唤醒等待者。
 pub struct ConcurrencyPermit {
-    limiter: Arc<HarnessLimiterState>,
+    inner: Arc<PoolGateInner>,
+    harness_id: String,
+    kind: PermitKind,
 }
 
 impl fmt::Debug for ConcurrencyPermit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConcurrencyPermit").finish_non_exhaustive()
+        f.debug_struct("ConcurrencyPermit")
+            .field("harness_id", &self.harness_id)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConcurrencyPermit {
+    /// 将驻留 `WarmCache` 的许可就地升级为 `ShortLived`（只读池命中复用时零增量占槽）。
+    pub fn promote_to_short_lived(&mut self) {
+        if matches!(self.kind, PermitKind::WarmCache) {
+            if let Ok(mut guard) = self.inner.state.lock() {
+                guard.warm_cache_active = guard.warm_cache_active.saturating_sub(1);
+            }
+            self.kind = PermitKind::ShortLived;
+        }
+    }
+
+    /// 将使用完毕且可复用的 `ShortLived` 许可降级为 `WarmCache`（回收入只读池时保持占槽直至真实退出）。
+    pub fn demote_to_warm_cache(&mut self) {
+        if matches!(self.kind, PermitKind::ShortLived) {
+            if let Ok(mut guard) = self.inner.state.lock() {
+                guard.warm_cache_active = guard.warm_cache_active.saturating_add(1);
+            }
+            self.kind = PermitKind::WarmCache;
+        }
+    }
+
+    /// 返回当前许可关联的可驱逐唤醒句柄。
+    #[must_use]
+    pub fn evict_notifier(&self) -> PoolEvictNotifier {
+        PoolEvictNotifier {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+
+    /// 返回当前许可绑定的 `harness_id`。
+    #[must_use]
+    pub fn harness_id(&self) -> &str {
+        &self.harness_id
     }
 }
 
 impl Drop for ConcurrencyPermit {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.limiter.state.lock() {
-            guard.active = guard.active.saturating_sub(1);
+        if let Ok(mut guard) = self.inner.state.lock() {
+            guard.total_active = guard.total_active.saturating_sub(1);
+            if let Some(cnt) = guard.per_harness_active.get_mut(&self.harness_id) {
+                *cnt = cnt.saturating_sub(1);
+                if *cnt == 0 {
+                    guard.per_harness_active.remove(&self.harness_id);
+                }
+            }
+            match &self.kind {
+                PermitKind::RootSession {
+                    root_session_id: Some(sid),
+                } => {
+                    if let Some(rc) = guard.active_root_sessions.get_mut(sid) {
+                        *rc = rc.saturating_sub(1);
+                        if *rc == 0 {
+                            guard.active_root_sessions.remove(sid);
+                            guard.root_active = guard.root_active.saturating_sub(1);
+                        }
+                    }
+                }
+                PermitKind::RootSession {
+                    root_session_id: None,
+                } => {
+                    guard.root_active = guard.root_active.saturating_sub(1);
+                }
+                PermitKind::WarmCache => {
+                    guard.warm_cache_active = guard.warm_cache_active.saturating_sub(1);
+                }
+                PermitKind::ShortLived => {}
+            }
         }
-        self.limiter.notify.notify_waiters();
+        self.inner.notify.notify_waiters();
     }
 }
 
 impl HarnessConcurrencyGate {
-    /// 创建空并发门控表（按 `harness_id` 懒初始化默认限额）。
+    /// 创建默认全局并发上限为 `8` 的单一共享门控。
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with_global_limit(DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES)
     }
 
-    fn get_or_init_limiter(
-        &self,
-        harness_id: &str,
-        initial_limit: u32,
-    ) -> Result<Arc<HarnessLimiterState>, ContractErrorCategory> {
-        let mut map = self
-            .limiters
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        Ok(Arc::clone(map.entry(harness_id.to_owned()).or_insert_with(
-            || {
-                Arc::new(HarnessLimiterState {
-                    state: Mutex::new(GateState {
-                        limit: clamp_concurrency_limit(harness_id, initial_limit),
-                        active: 0,
-                    }),
-                    notify: Notify::new(),
-                })
-            },
-        )))
-    }
-
-    /// 原子更新指定 `harness_id` 的并发上限并唤醒等待者（绝不影响真实在途活跃计数）。
-    pub fn set_limit(&self, harness_id: &str, new_limit: u32) {
-        let clamped = clamp_concurrency_limit(harness_id, new_limit);
-        if let Ok(limiter) = self.get_or_init_limiter(harness_id, clamped) {
-            if let Ok(mut guard) = limiter.state.lock() {
-                guard.limit = clamped;
-            }
-            limiter.notify.notify_waiters();
+    /// 使用指定初始全局并发上限创建门控（钳制在 `1..=16`）。
+    #[must_use]
+    pub fn with_global_limit(global_limit: u32) -> Self {
+        Self {
+            inner: Arc::new(PoolGateInner {
+                state: Mutex::new(PoolGateState {
+                    global_limit: clamp_global_concurrency_limit(global_limit),
+                    harness_overrides: HashMap::new(),
+                    total_active: 0,
+                    per_harness_active: HashMap::new(),
+                    root_active: 0,
+                    warm_cache_active: 0,
+                    active_root_sessions: HashMap::new(),
+                }),
+                notify: Notify::new(),
+            }),
         }
     }
 
-    /// 查询指定 `harness_id` 当前真实的在途活跃许可数。
+    /// 查询当前全局并发池上限（`1..=16`）。
     #[must_use]
-    pub fn active_count(&self, harness_id: &str) -> u32 {
-        let Ok(map) = self.limiters.lock() else {
-            return 0;
-        };
-        let Some(limiter) = map.get(harness_id) else {
-            return 0;
-        };
-        limiter.state.lock().map_or(0, |g| g.active)
+    pub fn global_limit(&self) -> u32 {
+        self.inner
+            .state
+            .lock()
+            .map_or(DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, |g| g.global_limit)
     }
 
-    /// 在有界超时与停机取消保护下获取指定 `harness_id` 的并发执行许可。
+    /// 原子更新节点级全局并发上限（`1..=16`）并唤醒全部等待者（绝不修改在途活跃计数）。
+    pub fn set_global_limit(&self, new_limit: u32) {
+        let clamped = clamp_global_concurrency_limit(new_limit);
+        if let Ok(mut guard) = self.inner.state.lock() {
+            guard.global_limit = clamped;
+        }
+        self.inner.notify.notify_waiters();
+    }
+
+    /// 配置或清除指定 `harness_id` 的单驱动限额覆写（`agy` 硬钳制 `1..=3`；`None` 时按全局/隐式规则）。
+    pub fn set_harness_override(&self, harness_id: &str, limit: Option<u32>) {
+        if let Ok(mut guard) = self.inner.state.lock() {
+            if let Some(lim) = limit {
+                let clamped = clamp_concurrency_limit(harness_id, lim);
+                guard
+                    .harness_overrides
+                    .insert(harness_id.to_owned(), clamped);
+            } else {
+                guard.harness_overrides.remove(harness_id);
+            }
+        }
+        self.inner.notify.notify_waiters();
+    }
+
+    /// 清除所有非 `agy` 历史显式单驱动覆写（用于 `host_concurrency_update` 统一接管节点池）。
+    pub fn clear_non_agy_overrides(&self) {
+        if let Ok(mut guard) = self.inner.state.lock() {
+            guard.harness_overrides.retain(|id, _| id == "agy");
+        }
+        self.inner.notify.notify_waiters();
+    }
+
+    /// 兼容既有调用：原子设置指定 `harness_id` 的并发限额（`agy` 仍硬钳制在 `1..=3`）。
+    pub fn set_limit(&self, harness_id: &str, new_limit: u32) {
+        self.set_harness_override(harness_id, Some(new_limit));
+    }
+
+    /// 查询指定 `harness_id` 当前真实的在途并发许可数（含活跃根会话、短期与缓存进程）。
+    #[must_use]
+    pub fn active_count(&self, harness_id: &str) -> u32 {
+        self.inner
+            .state
+            .lock()
+            .ok()
+            .and_then(|g| g.per_harness_active.get(harness_id).copied())
+            .unwrap_or(0)
+    }
+
+    /// 查询全节点当前占用全局并发池的总受管进程许可数。
+    #[must_use]
+    pub fn total_active_count(&self) -> u32 {
+        self.inner.state.lock().map_or(0, |g| g.total_active)
+    }
+
+    /// 查询全节点当前活跃根主会话树计数（对应契约 `activeRootProcesses`）。
+    #[must_use]
+    pub fn active_root_count(&self) -> u32 {
+        self.inner.state.lock().map_or(0, |g| g.root_active)
+    }
+
+    /// 查询全节点当前驻留在只读缓存池的 `WarmCache` 进程计数。
+    #[must_use]
+    pub fn warm_cache_count(&self) -> u32 {
+        self.inner.state.lock().map_or(0, |g| g.warm_cache_active)
+    }
+
+    /// 返回用于异步等待池槽位释放的 `Notified` 凭证（应在检查 `try_acquire` 前注册以防丢唤醒）。
+    pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.inner.notify.notified()
+    }
+
+    /// 主动唤醒所有正在等待并发池槽位或可驱逐候选的异步任务。
+    pub fn notify_waiters(&self) {
+        self.inner.notify.notify_waiters();
+    }
+
+    /// 在单一临界区内尝试非阻塞获取双层漏斗并发许可。
+    ///
+    /// # Errors
+    ///
+    /// 优先检测单驱动上限（如 `agy <= min(global, 3)`）返回 [`PoolBlockReason::HarnessCapReached`]，
+    /// 若单驱动未触顶而全局池触顶则返回 [`PoolBlockReason::GlobalCapReached`]。
+    pub fn try_acquire(
+        &self,
+        harness_id: &str,
+        kind: &PermitKind,
+    ) -> Result<ConcurrencyPermit, PoolBlockReason> {
+        let Ok(mut guard) = self.inner.state.lock() else {
+            return Err(PoolBlockReason::GlobalCapReached);
+        };
+        let current_harness = guard
+            .per_harness_active
+            .get(harness_id)
+            .copied()
+            .unwrap_or(0);
+        if let Some(harness_cap) = guard.effective_harness_cap(harness_id)
+            && current_harness >= harness_cap
+        {
+            return Err(PoolBlockReason::HarnessCapReached);
+        }
+        if guard.total_active >= guard.global_limit {
+            return Err(PoolBlockReason::GlobalCapReached);
+        }
+
+        guard.total_active = guard.total_active.saturating_add(1);
+        *guard
+            .per_harness_active
+            .entry(harness_id.to_owned())
+            .or_insert(0) += 1;
+
+        match kind {
+            PermitKind::RootSession {
+                root_session_id: Some(sid),
+            } => {
+                let is_new = {
+                    let rc = guard.active_root_sessions.entry(sid.clone()).or_insert(0);
+                    let first = *rc == 0;
+                    *rc += 1;
+                    first
+                };
+                if is_new {
+                    guard.root_active = guard.root_active.saturating_add(1);
+                }
+            }
+            PermitKind::RootSession {
+                root_session_id: None,
+            } => {
+                guard.root_active = guard.root_active.saturating_add(1);
+            }
+            PermitKind::WarmCache => {
+                guard.warm_cache_active = guard.warm_cache_active.saturating_add(1);
+            }
+            PermitKind::ShortLived => {}
+        }
+
+        Ok(ConcurrencyPermit {
+            inner: Arc::clone(&self.inner),
+            harness_id: harness_id.to_owned(),
+            kind: kind.clone(),
+        })
+    }
+
+    /// 在有界超时与停机取消保护下获取指定 `harness_id` 的并发执行许可（仅门控等待，不含驱逐逻辑）。
     ///
     /// # Errors
     ///
@@ -434,24 +829,20 @@ impl HarnessConcurrencyGate {
         timeout: Duration,
         shutdown: &CancellationToken,
     ) -> Result<ConcurrencyPermit, ContractErrorCategory> {
-        let limiter = self.get_or_init_limiter(harness_id, initial_limit)?;
+        if let Ok(mut guard) = self.inner.state.lock() {
+            guard
+                .harness_overrides
+                .entry(harness_id.to_owned())
+                .or_insert_with(|| clamp_concurrency_limit(harness_id, initial_limit));
+        }
         let deadline = tokio::time::Instant::now() + timeout.max(Duration::from_millis(1));
         loop {
             if shutdown.is_cancelled() {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
-            let notified = limiter.notify.notified();
-            {
-                let mut guard = limiter
-                    .state
-                    .lock()
-                    .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-                if guard.active < guard.limit {
-                    guard.active += 1;
-                    return Ok(ConcurrencyPermit {
-                        limiter: Arc::clone(&limiter),
-                    });
-                }
+            let notified = self.notified();
+            if let Ok(permit) = self.try_acquire(harness_id, &PermitKind::ShortLived) {
+                return Ok(permit);
             }
             tokio::select! {
                 biased;
@@ -787,30 +1178,50 @@ pub fn guardrail_notice_for(
     }
 }
 
-/// 组装对外暴露的 [`HarnessRuntimeConfigItem`]。
+/// 驱动并发配额与实占视图，用于组装 [`HarnessRuntimeConfigItem`]。
+#[derive(Clone, Copy, Debug)]
+pub struct HarnessConcurrencyView {
+    /// 管理员显式设置的单驱动覆写上限（若存在）。
+    pub explicit_limit: Option<u32>,
+    /// 当前节点级全局并发进程上限。
+    pub global_limit: u32,
+    /// 当前该驱动实时在占的并发进程槽位数。
+    pub active_processes: u32,
+}
+
+/// 组装对外暴露的 [`HarnessRuntimeConfigItem`]（`agy` 有效上限叠受全局上限与 `1..=3` 防封号红线约束）。
 #[must_use]
 pub fn build_runtime_config_item(
     harness_id: &str,
     entry: &HarnessPersistedEntry,
+    concurrency: HarnessConcurrencyView,
     detected_program: Option<String>,
-    active_processes: u32,
     circuit: CircuitBreakerSnapshot,
     advisory: HarnessDeploymentAdvisoryWire,
     capabilities: HarnessCapabilities,
 ) -> HarnessRuntimeConfigItem {
     let (_, min_limit, max_limit) = concurrency_bounds_for(harness_id);
+    let clamped_global = clamp_global_concurrency_limit(concurrency.global_limit);
+    let effective_limit = if harness_id == "agy" {
+        concurrency
+            .explicit_limit
+            .unwrap_or(entry.max_concurrent_processes)
+            .clamp(AGY_MIN_CONCURRENT, AGY_MAX_CONCURRENT)
+            .min(effective_agy_concurrency_cap(clamped_global))
+    } else {
+        concurrency.explicit_limit.map_or(clamped_global, |lim| {
+            clamp_concurrency_limit(harness_id, lim)
+        })
+    };
     HarnessRuntimeConfigItem {
         harness_id: harness_id.to_owned(),
         enabled: entry.enabled,
         custom_program: entry.custom_program.clone(),
         detected_program,
-        max_concurrent_processes: clamp_concurrency_limit(
-            harness_id,
-            entry.max_concurrent_processes,
-        ),
+        max_concurrent_processes: effective_limit,
         min_concurrent_processes: min_limit,
         max_concurrent_processes_limit: max_limit,
-        active_processes,
+        active_processes: concurrency.active_processes,
         circuit_state: circuit.state,
         circuit_reason: circuit.reason,
         circuit_opened_at_ms: circuit.opened_at_ms,
@@ -1010,5 +1421,151 @@ mod tests {
         let reset = cb.reset("agy");
         assert_eq!(reset.state, HarnessCircuitStateWire::Closed);
         assert_eq!(cb.open_error("agy"), None);
+    }
+
+    #[test]
+    fn global_pool_double_funnel_and_root_dedup() {
+        assert_eq!(
+            validate_global_concurrency_limit(0).err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            validate_global_concurrency_limit(17).err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(validate_global_concurrency_limit(1), Ok(1));
+        assert_eq!(validate_global_concurrency_limit(16), Ok(16));
+        assert_eq!(effective_agy_concurrency_cap(16), 3);
+        assert_eq!(effective_agy_concurrency_cap(2), 2);
+
+        let gate = HarnessConcurrencyGate::new();
+        assert_eq!(gate.global_limit(), 8);
+        gate.set_global_limit(16);
+        assert_eq!(gate.global_limit(), 16);
+
+        // 全局设为 16 时，agy 隐式上限仍严守 3 且优先报告 HarnessCapReached。
+        let a1 = gate
+            .try_acquire(
+                "agy",
+                &PermitKind::RootSession {
+                    root_session_id: Some("root-a1".to_owned()),
+                },
+            )
+            .expect("agy 1");
+        let a2 = gate
+            .try_acquire(
+                "agy",
+                &PermitKind::RootSession {
+                    root_session_id: Some("root-a2".to_owned()),
+                },
+            )
+            .expect("agy 2");
+        let mut a3 = gate
+            .try_acquire("agy", &PermitKind::ShortLived)
+            .expect("agy 3");
+        assert_eq!(gate.active_count("agy"), 3);
+        assert_eq!(gate.active_root_count(), 2);
+        assert_eq!(gate.total_active_count(), 3);
+        assert_eq!(
+            gate.try_acquire(
+                "agy",
+                &PermitKind::RootSession {
+                    root_session_id: Some("root-a4".to_owned()),
+                },
+            )
+            .err(),
+            Some(PoolBlockReason::HarnessCapReached)
+        );
+
+        // WarmCache <-> ShortLived 就地升降级不虚增总数。
+        a3.demote_to_warm_cache();
+        assert_eq!(gate.warm_cache_count(), 1);
+        assert_eq!(gate.total_active_count(), 3);
+        a3.promote_to_short_lived();
+        assert_eq!(gate.warm_cache_count(), 0);
+        assert_eq!(gate.total_active_count(), 3);
+
+        // 同根会话 ID 重入仅计 1 个 root_active；独立 codex 会话可扩展超过 3。
+        let a1_dup = gate
+            .try_acquire(
+                "codex",
+                &PermitKind::RootSession {
+                    root_session_id: Some("root-a1".to_owned()),
+                },
+            )
+            .expect("dup root id");
+        assert_eq!(gate.active_root_count(), 2);
+        assert_eq!(gate.total_active_count(), 4);
+        drop(a1_dup);
+        assert_eq!(gate.active_root_count(), 2);
+
+        let mut codex_permits = Vec::new();
+        for idx in 0..4 {
+            codex_permits.push(
+                gate.try_acquire(
+                    "codex",
+                    &PermitKind::RootSession {
+                        root_session_id: Some(format!("root-c{idx}")),
+                    },
+                )
+                .expect("codex > 3 allowed under global 16"),
+            );
+        }
+        assert_eq!(gate.active_count("codex"), 4);
+        assert_eq!(gate.active_root_count(), 6);
+
+        // 全局上限动态收窄为 7 后立即拦截新 codex 请求并返回 GlobalCapReached。
+        gate.set_global_limit(7);
+        assert_eq!(
+            gate.try_acquire("codex", &PermitKind::ShortLived).err(),
+            Some(PoolBlockReason::GlobalCapReached)
+        );
+
+        drop(codex_permits);
+        drop((a1, a2, a3));
+        assert_eq!(gate.total_active_count(), 0);
+        assert_eq!(gate.active_root_count(), 0);
+        assert_eq!(gate.warm_cache_count(), 0);
+    }
+
+    #[test]
+    fn legacy_config_compat_backfill_and_override_clear() {
+        // 旧版无 globalMaxConcurrentProcesses 的 harness-config.json 兼容回填 8，更新全局 16 后清除非 agy 旧覆写。
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "auriga-guardrails-legacy-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let legacy_json = r#"{
+  "version": 1,
+  "entries": {
+    "codex": { "enabled": true, "maxConcurrentProcesses": 6 },
+    "agy": { "enabled": true, "maxConcurrentProcesses": 2 }
+  }
+}"#;
+        std::fs::write(dir.join(HARNESS_CONFIG_FILE_NAME), legacy_json)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let store = HarnessRuntimeStore::load_for_data_dir(&dir);
+        assert_eq!(store.global_max_concurrent_processes(), 8);
+        assert_eq!(store.explicit_limit("codex"), Some(6));
+        assert_eq!(store.explicit_limit("agy"), None);
+        assert_eq!(
+            store.update_global_max_concurrent_processes(0).err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            store.update_global_max_concurrent_processes(17).err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(store.update_global_max_concurrent_processes(16), Ok(16));
+        assert_eq!(store.explicit_limit("codex"), None);
+        assert_eq!(store.get_or_default("codex").max_concurrent_processes, 16);
+        let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir);
+        assert_eq!(reloaded.global_max_concurrent_processes(), 16);
+        assert_eq!(reloaded.explicit_limit("codex"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -77,6 +77,29 @@ impl<C> ShortTtlReadPool<C> {
         evicted
     }
 
+    /// 按需驱逐最久未使用的缓存连接（先回收已过期项，否则移除队头最老条目）。
+    pub async fn evict_lru(&self) -> Option<C> {
+        self.evict_oldest_matching(|_| true).await
+    }
+
+    /// 驱逐首个满足匹配条件的最久未使用缓存连接（优先返回并清理已过期的匹配项）。
+    pub async fn evict_oldest_matching<P>(&self, mut predicate: P) -> Option<C>
+    where
+        P: FnMut(&str) -> bool,
+    {
+        let now = Instant::now();
+        let mut guard = self.state.lock().await;
+        let expired = Self::collect_expired(&mut guard, now, self.ttl);
+        if !expired.is_empty() {
+            // 优先从过期条目中返回第一个（若调用方仍需关闭则可在外层逐个处理，此处先释放过期列表仅保留未过期队列结构）。
+            // 为简化单条目接口，返回首个过期项（其余过期连接由 Drop 处理或调用方周期收割）。
+            return expired.into_iter().next();
+        }
+        let target_pos = guard.order.iter().position(|k| predicate(k))?;
+        let target_key = guard.order.remove(target_pos)?;
+        guard.entries.remove(&target_key).map(|e| e.conn)
+    }
+
     /// 精确驱逐指定键的缓存连接。
     pub async fn evict_by_key(&self, key: &str) -> Option<C> {
         let mut guard = self.state.lock().await;
@@ -178,5 +201,20 @@ mod tests {
         .await;
         assert_eq!(closed_sum.load(Ordering::Relaxed), 30);
         assert_eq!(pool.len().await, 0);
+
+        // 校验 LRU 与匹配条件驱逐（跳过不匹配项，优先淘汰最久未用匹配项）。
+        let lru_pool = ShortTtlReadPool::new(4, Duration::from_secs(10));
+        let _ = lru_pool.put("codex:ws1".to_owned(), 1_u32).await;
+        let _ = lru_pool.put("pi:ws2".to_owned(), 2_u32).await;
+        let _ = lru_pool.put("codex:ws3".to_owned(), 3_u32).await;
+        assert_eq!(
+            lru_pool
+                .evict_oldest_matching(|k| k.starts_with("pi:"))
+                .await,
+            Some(2)
+        );
+        assert_eq!(lru_pool.evict_lru().await, Some(1));
+        assert_eq!(lru_pool.evict_lru().await, Some(3));
+        assert_eq!(lru_pool.evict_lru().await, None);
     }
 }
