@@ -1,12 +1,11 @@
 /**
  * 受控工具调用卡：
- * - 默认对超长输出做封顶高度摘要预览；
- * - 内存长输出支持原地展开完整正文；
+ * - 常规长输出施加 `196px` 封顶摘要预览（`tl-tool-output-capped`），内存长输出支持原地展开完整正文；
  * - 若关联合法 `auriga-blob` 资源标识，则通过注入的 `loadBlobRange` 按 HTTP `Range` 分片按需加载并设限长保护；
- * - 内嵌结构化 Diff 视图且全量零 `innerHTML`。
+ * - 支持 `defaultExpanded` 与「全展开」密度模式联动；内嵌结构化 Diff 视图且全量零 `innerHTML`。
  */
 
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import type { ProjectedTimelineItem } from "@auriga/contract-client";
 import { DiffView } from "./DiffView.js";
 import {
@@ -21,16 +20,25 @@ import {
 export interface ToolCallCardProps {
   readonly item: ProjectedTimelineItem;
   readonly loadBlobRange?: BlobRangeLoader | undefined;
+  readonly defaultExpanded?: boolean | undefined;
 }
 
 export function ToolCallCard(props: ToolCallCardProps) {
-  const [expandedInline, setExpandedInline] = createSignal(false);
+  const [expandedInline, setExpandedInline] = createSignal(
+    Boolean(props.defaultExpanded),
+  );
   const [blobLoadedText, setBlobLoadedText] = createSignal<string | null>(null);
   const [blobNextOffset, setBlobNextOffset] = createSignal(0);
   const [blobTotalBytes, setBlobTotalBytes] = createSignal<number | null>(null);
   const [blobLoading, setBlobLoading] = createSignal(false);
   const [blobError, setBlobError] = createSignal<string | null>(null);
   const [activeBlobId, setActiveBlobId] = createSignal<string | null>(null);
+
+  createEffect(() => {
+    if (props.defaultExpanded !== undefined) {
+      setExpandedInline(props.defaultExpanded);
+    }
+  });
 
   const display = () => buildToolCardDisplay(props.item);
 
@@ -61,7 +69,9 @@ export function ToolCallCard(props: ToolCallCardProps) {
       if (total !== null) {
         setBlobTotalBytes(total);
       }
-      setBlobLoadedText((prev) => (resetOffset || prev === null ? chunk.text : `${prev}${chunk.text}`));
+      setBlobLoadedText((prev) =>
+        resetOffset || prev === null ? chunk.text : `${prev}${chunk.text}`,
+      );
       const nextOffset = parsedRange
         ? parsedRange.endInclusive + 1
         : start + chunk.text.length;
@@ -85,7 +95,11 @@ export function ToolCallCard(props: ToolCallCardProps) {
   const hitBlobSafetyLimit = () => {
     const total = blobTotalBytes();
     const nextOff = blobNextOffset();
-    return total !== null && total > MAX_INLINE_BLOB_BYTES && nextOff >= MAX_INLINE_BLOB_BYTES;
+    return (
+      total !== null &&
+      total > MAX_INLINE_BLOB_BYTES &&
+      nextOff >= MAX_INLINE_BLOB_BYTES
+    );
   };
 
   return (
@@ -95,7 +109,7 @@ export function ToolCallCard(props: ToolCallCardProps) {
     >
       <header class="tl-card-header">
         <span class="tl-tool-name">{display().toolName}</span>
-        <span class="tl-meta-muted">
+        <span class="tl-meta-muted tl-tabular">
           {props.item.isComplete ? "已完成" : "执行中…"} · {display().summary.totalLines} 行
         </span>
       </header>
@@ -147,7 +161,10 @@ export function ToolCallCard(props: ToolCallCardProps) {
       </Show>
 
       <Show when={blobLoadedText() !== null}>
-        <div class="tl-blob-panel" data-testid={`tool-blob-content-${props.item.itemKey}`}>
+        <div
+          class="tl-blob-panel"
+          data-testid={`tool-blob-content-${props.item.itemKey}`}
+        >
           <div class="tl-blob-panel-header">
             <span>大载荷分片正文（Range 已加载 {blobNextOffset()} B）</span>
             <Show when={hasMoreBlob() && activeBlobId()}>
@@ -171,7 +188,10 @@ export function ToolCallCard(props: ToolCallCardProps) {
             {blobLoadedText() ?? ""}
           </pre>
           <Show when={hitBlobSafetyLimit()}>
-            <div class="tl-meta-muted" data-testid={`tool-blob-limit-${props.item.itemKey}`}>
+            <div
+              class="tl-meta-muted"
+              data-testid={`tool-blob-limit-${props.item.itemKey}`}
+            >
               已达页内安全展示上限（{MAX_INLINE_BLOB_BYTES} 字节），剩余内容未自动拉取以防界面卡顿。
             </div>
           </Show>

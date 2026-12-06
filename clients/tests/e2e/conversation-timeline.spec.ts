@@ -1,0 +1,267 @@
+import { expect, test, type Page } from "@playwright/test";
+
+function attachErrorGuards(page: Page) {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+  return {
+    assertZeroErrors() {
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    },
+  };
+}
+
+async function assertZeroOverflow(page: Page) {
+  const metrics = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const shell = document.querySelector('[data-testid="conversation-preview-shell"]');
+    const canvas = document.querySelector('[data-testid="conversation-canvas"]');
+    if (!shell || !canvas) {
+      throw new Error("missing conversation shell or canvas");
+    }
+    return {
+      docScrollW: doc.scrollWidth,
+      docClientW: doc.clientWidth,
+      docScrollH: doc.scrollHeight,
+      docClientH: doc.clientHeight,
+      shellScrollW: shell.scrollWidth,
+      shellClientW: shell.clientWidth,
+      shellScrollH: shell.scrollHeight,
+      shellClientH: shell.clientHeight,
+      canvasScrollW: canvas.scrollWidth,
+      canvasClientW: canvas.clientWidth,
+    };
+  });
+  expect(metrics.docScrollW).toBeLessThanOrEqual(metrics.docClientW);
+  expect(metrics.docScrollH).toBeLessThanOrEqual(metrics.docClientH);
+  expect(metrics.shellScrollW).toBeLessThanOrEqual(metrics.shellClientW);
+  expect(metrics.shellScrollH).toBeLessThanOrEqual(metrics.shellClientH);
+  expect(metrics.canvasScrollW).toBeLessThanOrEqual(metrics.canvasClientW);
+}
+
+test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与提问/审批/变更卡片套件双内核验证", () => {
+  test("WKBN-024: 顶栏工作区拓扑、4 档密度、唯一待介入提醒条定位、多题提交回显、子代理冒泡审批与 390x600 零溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?conversation-preview=1");
+
+    await expect(page.getByTestId("conversation-canvas")).toBeVisible();
+    await expect(page.getByTestId("timeline-view")).toBeVisible();
+    await expect(page.locator("select")).toHaveCount(0);
+
+    // 1. 零 innerHTML Markdown 词法着色、危险链接降级与流式未闭合代码块一键复制
+    const xssEval = await page.evaluate(() => (window as unknown as { __aurigaXss?: number }).__aurigaXss);
+    expect(xssEval).toBeUndefined();
+
+    const richCard = page.getByTestId("timeline-item-preview-asst-streaming-code");
+    await expect(richCard).toBeVisible();
+    await expect(richCard.locator('a[href^="javascript:"]')).toHaveCount(0);
+    await expect(richCard.locator('a[href^="data:"]')).toHaveCount(0);
+    await expect(richCard.locator('a[href="https://example.com/docs#anchor"]')).toHaveCount(1);
+    await expect(richCard.locator('[data-unclosed="true"][data-language="rust"]')).toHaveCount(1);
+
+    // 验证 Shell URL #fragment 未被染作注释，而独立 # 注释为 .tok-cmt
+    const shellCheck = await richCard.evaluate((el) => {
+      const bashCode = el.querySelector('[data-language="bash"] code');
+      if (!bashCode) return null;
+      const cmts = [...bashCode.querySelectorAll(".tok-cmt")].map((n) => n.textContent ?? "");
+      return { cmts };
+    });
+    expect(shellCheck).not.toBeNull();
+    expect(shellCheck?.cmts.some((t) => t.includes("#frag"))).toBe(false);
+    expect(shellCheck?.cmts.some((t) => t.includes("Shell 注释仅在空白后生效"))).toBe(true);
+
+    // 验证 CSS #hex 色值着为 .tok-num 而非注释
+    const cssCheck = await richCard.evaluate((el) => {
+      const cssCode = el.querySelector('[data-language="css"] code');
+      if (!cssCode) return null;
+      const nums = [...cssCode.querySelectorAll(".tok-num")].map((n) => n.textContent ?? "");
+      return { nums };
+    });
+    expect(cssCheck?.nums).toContain("#151519");
+    expect(cssCheck?.nums).toContain("#38bdf8cc");
+
+    await richCard.getByTestId("md-copy-code-btn").first().click();
+    await expect(page.getByTestId("conv-preview-action-note")).toContainText("已复制代码块");
+
+    // 2. 顶栏工作区拓扑 Popover、4 档密度切换与 LIFO Escape 焦点栈
+    await page.getByTestId("conv-topology-trigger").click();
+    await expect(page.getByTestId("conv-topology-popover")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("conv-topology-popover")).toHaveCount(0);
+
+    // 切换 4 档密度：standard -> compact -> zen -> expanded -> all
+    await page.getByTestId("conv-display-mode-trigger").click();
+    await expect(page.getByTestId("conv-display-mode-popover")).toBeVisible();
+    await page.getByTestId("conv-mode-option-compact").click();
+    await expect(page.getByTestId("conversation-canvas")).toHaveAttribute("data-display-mode", "compact");
+    const workFoldToggle = page.locator('[data-testid^="work-fold-toggle-"]').first();
+    await expect(workFoldToggle).toBeVisible();
+    await workFoldToggle.click();
+
+    await page.getByTestId("conv-display-mode-trigger").click();
+    await page.getByTestId("conv-mode-option-zen").click();
+    await expect(page.getByTestId("conversation-canvas")).toHaveAttribute("data-display-mode", "zen");
+    // Zen 下隐藏中间 Plan/FileDiff，但绝不隐藏待决提问、待决审批、含待决门禁子代理与错误工具
+    await expect(page.getByTestId("plan-checklist-card-alpha-plan-1")).toHaveCount(0);
+    await expect(page.getByTestId("file-changes-card-alpha-file-diff-1")).toHaveCount(0);
+    await expect(page.getByTestId("elicitation-card-elicit-alpha-1")).toBeVisible();
+    await expect(page.getByTestId("approval-card-appr-main-4")).toBeVisible();
+    await expect(page.getByTestId("approval-card-appr-patch-preview")).toBeVisible();
+    await expect(page.getByTestId("subagent-card-sub-sec-1")).toBeVisible();
+    await expect(page.getByTestId("tool-card-preview-tool-error")).toBeVisible();
+
+    await page.getByTestId("conv-display-mode-trigger").click();
+    await page.getByTestId("conv-mode-option-all").click();
+    await expect(page.getByTestId("plan-checklist-card-alpha-plan-1")).toBeVisible();
+
+    // 3. 196px 工具输出封顶、auriga-blob 按需拉取、只读 PlanChecklistCard、FileChangesCard 与气泡操作
+    const toolOut = page.getByTestId("tool-output-alpha-bash-long");
+    const outHeight = await toolOut.evaluate((el) => el.clientHeight);
+    expect(outHeight).toBeLessThanOrEqual(200);
+
+    await page.route("**/__mock_blobs/blob-huge0123456789*", async (route) => {
+      await route.fulfill({
+        status: 206,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Range": "bytes 0-32/33",
+        },
+        body: "BLOB_FIRST_CHUNK_OK_0123456789ABC",
+      });
+    });
+    await page.getByTestId("tool-load-blob-blob-huge0123456789").click();
+    await expect(page.getByTestId("tool-blob-content-alpha-huge-blob")).toContainText("BLOB_FIRST_CHUNK_OK");
+
+    // PlanChecklistCard 纯单向只读（零 checkbox）
+    const planCard = page.getByTestId("plan-checklist-card-alpha-plan-1");
+    await expect(planCard.locator('input[type="checkbox"]')).toHaveCount(0);
+    await expect(page.getByTestId("plan-checklist-count-alpha-plan-1")).toHaveText("1/3");
+
+    // TurnFileChangesCard 点击触发审阅回调
+    await page.getByTestId("file-change-row-alpha-file-diff-1-src/app.ts").click();
+    await expect(page.getByTestId("conv-preview-action-note")).toContainText("已触发文件审阅：src/app.ts");
+
+    // cancelled_queued 与 supportsRevert 二次确认
+    await expect(page.getByTestId("timeline-prompt-status-preview-user-cancelled")).toHaveText(
+      "已取消（未派发）",
+    );
+    await expect(page.getByTestId("message-revert-preview-user-cancelled")).toHaveCount(0);
+    await page.getByTestId("message-revert-preview-user-turn2").click();
+    await page.getByTestId("message-edit-next-preview-user-turn2").click();
+    await expect(page.getByTestId("message-revert-confirm-preview-user-turn2")).toContainText(
+      "工作区磁盘文件保持不变",
+    );
+    await page.getByTestId("message-revert-confirm-btn-preview-user-turn2").click();
+    await expect(page.getByTestId("conv-preview-action-note")).toContainText("磁盘不变");
+
+    // TurnUsage + Fork + RawInspector
+    await expect(page.getByTestId("message-usage-preview-asst-streaming-code")).toContainText("2740");
+    await page.getByTestId("message-fork-preview-asst-streaming-code").click();
+    await expect(page.getByTestId("conv-preview-action-note")).toContainText("Fork");
+    await page.getByTestId("inspect-raw-preview-asst-streaming-code").click();
+    await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
+
+    // 4. 多题 ElicitationCard：推荐预选 vs 已确认计数、自由取消最后一项、提交锁定与双模式回显
+    await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toHaveText(
+      "已确认 0/2 · 含推荐预选",
+    );
+    // 单选取消推荐预选项，提交禁用
+    await page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-full").click();
+    await expect(page.getByTestId("elicitation-submit-elicit-alpha-1")).toBeDisabled();
+    // 重新选中并切换第 2 题
+    await page.getByTestId("elicitation-option-elicit-alpha-1-q-scope-opt-fast").click();
+    await page.getByTestId("elicitation-next-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-progress-elicit-alpha-1")).toContainText("已确认 1/2");
+    await page.getByTestId("elicitation-note-elicit-alpha-1").fill("双内核已核对");
+    await page.getByTestId("elicitation-submit-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-status-elicit-alpha-1")).toHaveText("已锁定");
+    await expect(page.getByTestId("elicitation-echo-list-elicit-alpha-1")).toContainText("仅单元测试");
+    await expect(page.getByTestId("elicitation-echo-note-elicit-alpha-1")).toContainText("双内核已核对");
+    await page.getByTestId("elicitation-echo-paged-elicit-alpha-1").click();
+    await expect(page.getByTestId("elicitation-echo-paged-body-elicit-alpha-1")).toBeVisible();
+
+    // 跳过第二张提问卡验证立即终态锁定
+    await page.getByTestId("elicitation-skip-elicit-skip-preview").click();
+    await expect(page.getByTestId("elicitation-status-elicit-skip-preview")).toHaveText("已跳过");
+
+    // 5. 唯一顶部提醒条（绝无盲批按钮）、折叠态静默预拉取冒泡徽章、定位展开孙代理与双形态审批裁决
+    await expect(page.getByTestId("subagent-badge-approval-sub-sec-1")).toContainText("2 待审");
+    const attentionBar = page.getByTestId("pending-attention-bar");
+    await expect(attentionBar).toBeVisible();
+    await expect(attentionBar.locator('button:has-text("批准"), button:has-text("全部放行")')).toHaveCount(0);
+
+    // 切换提醒条焦点定位至嵌套孙代理审批 appr-grandchild-1
+    let foundGrandchild = false;
+    for (let step = 0; step < 6; step += 1) {
+      const lbl = await page.getByTestId("pending-attention-label").textContent();
+      if (lbl?.includes("git_status")) {
+        foundGrandchild = true;
+        break;
+      }
+      await page.getByTestId("pending-attention-next").click();
+    }
+    expect(foundGrandchild).toBe(true);
+    await page.getByTestId("pending-attention-locate").click();
+
+    await expect(page.getByTestId("subagent-body-sub-sec-1")).toBeVisible();
+    await expect(page.getByTestId("subagent-body-sub-nested-2")).toBeVisible();
+    const grandchildCard = page.getByTestId("approval-card-appr-grandchild-1");
+    await expect(grandchildCard).toBeVisible();
+    await grandchildCard.getByTestId("approval-option-appr-grandchild-1-approve_read").click();
+    await expect(page.getByTestId("approval-status-appr-grandchild-1")).toContainText("已裁决");
+
+    // 验证补丁形态审批卡
+    const patchApproval = page.getByTestId("approval-card-appr-patch-preview");
+    await expect(patchApproval).toHaveAttribute("data-approval-mode", "patch");
+    await expect(patchApproval.getByTestId("diff-view")).toBeVisible();
+
+    // 6. 冷历史向上分页滚动锚点不跳动、底部回底胶囊与 390x600 双内核零溢出
+    const viewport = page.getByTestId("conv-scroll-viewport");
+    const loadOlderBtn = page.getByTestId("conv-load-older-btn");
+    await loadOlderBtn.scrollIntoViewIfNeeded();
+    const anchorTarget = page.getByTestId("tool-card-alpha-bash-long");
+    const anchorBefore = await anchorTarget.evaluate((el) => el.getBoundingClientRect().top);
+    await loadOlderBtn.click();
+    await expect(page.getByTestId("timeline-item-alpha-u0")).toBeVisible();
+    await page.waitForTimeout(80);
+    const scrollAfterLoad = await viewport.evaluate((el) => el.scrollTop);
+    const anchorAfter = await anchorTarget.evaluate((el) => el.getBoundingClientRect().top);
+    expect(scrollAfterLoad).toBeGreaterThan(100);
+    expect(Math.abs(anchorAfter - anchorBefore)).toBeLessThanOrEqual(20);
+
+    // 滚动回顶部触发「最新输出」胶囊并点击回底
+    await viewport.evaluate((el) => {
+      el.scrollTop = 0;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await expect(page.getByTestId("conv-scroll-bottom-pill")).toBeVisible();
+    await page.getByTestId("conv-scroll-bottom-pill").click();
+
+    // 切换三套主题确认无报错
+    await page.getByTestId("conv-preview-theme-slate").click();
+    await page.getByTestId("conv-preview-theme-daylight").click();
+    await page.getByTestId("conv-preview-theme-obsidian").click();
+
+    await assertZeroOverflow(page);
+
+    // 窄视口 390x600 零溢出验证
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.waitForTimeout(80);
+    await assertZeroOverflow(page);
+
+    guards.assertZeroErrors();
+  });
+});
