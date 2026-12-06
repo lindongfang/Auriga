@@ -542,7 +542,9 @@ struct WarmCodexConn {
     notif_rx: mpsc::Receiver<CodexServerNotification>,
     epoch: u64,
     command_generation: u64,
+    last_used: tokio::time::Instant,
     reaper_cancel: CancellationToken,
+    permit: Option<ConcurrencyPermit>,
 }
 
 struct ReadWarmerSlot {
@@ -623,6 +625,7 @@ impl CodexReadWarmer {
         &'a self,
         spec: &HarnessLaunchSpec,
         registry: &Arc<ManagedProcessRegistry>,
+        runtime: &DriverRuntimeConfig,
         build_cfg: F,
     ) -> Result<BorrowedCodexReadConn<'a>, ContractErrorCategory>
     where
@@ -645,9 +648,13 @@ impl CodexReadWarmer {
                 && warm.command_generation == expected_cmd_gen
                 && drain_rx_nonblocking(&mut warm.notif_rx);
             if valid {
+                if let Some(ref mut permit) = warm.permit {
+                    permit.promote_to_short_lived();
+                }
                 reusable = Some(warm);
             } else {
                 close_codex_connection(&warm.conn).await;
+                drop(warm);
             }
         }
 
@@ -659,6 +666,7 @@ impl CodexReadWarmer {
             }
             let cmd_gen = self.current_generation(&spec.harness_id);
             let cfg = build_cfg().await?;
+            let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
             let (conn, notif_rx) = connect_codex_app_server(Arc::clone(registry), cfg)
                 .await
                 .map_err(|err| map_codex_driver_error(&err))?;
@@ -667,7 +675,9 @@ impl CodexReadWarmer {
                 notif_rx,
                 epoch: 0,
                 command_generation: cmd_gen,
+                last_used: tokio::time::Instant::now(),
                 reaper_cancel: CancellationToken::new(),
+                permit,
             }
         };
 
@@ -679,6 +689,38 @@ impl CodexReadWarmer {
         })
     }
 
+    async fn evict_one_idle(&self, target_harness_id: Option<&str>) -> bool {
+        let candidates: Vec<Arc<ReadWarmerSlot>> = {
+            let guard = self.slots.lock().await;
+            guard
+                .iter()
+                .filter(|(k, _)| target_harness_id.is_none_or(|target| k.harness_id == target))
+                .map(|(_, s)| Arc::clone(s))
+                .collect()
+        };
+        let mut ranked: Vec<(tokio::time::Instant, Arc<ReadWarmerSlot>)> = Vec::new();
+        for slot in candidates {
+            if let Ok(inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.as_ref()
+            {
+                ranked.push((warm.last_used, Arc::clone(&slot)));
+            }
+        }
+        ranked.sort_by_key(|(last_used, _)| *last_used);
+        for (_ts, slot) in ranked {
+            if let Ok(mut inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.take()
+            {
+                drop(inner);
+                warm.reaper_cancel.cancel();
+                close_codex_connection(&warm.conn).await;
+                drop(warm);
+                return true;
+            }
+        }
+        false
+    }
+
     async fn evict(&self, workspace_path: &str, harness_id: &str) {
         let key = ReadWarmerKey::new(workspace_path, harness_id);
         let slot = {
@@ -686,10 +728,14 @@ impl CodexReadWarmer {
             guard.get(&key).cloned()
         };
         if let Some(slot) = slot {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_codex_connection(&warm.conn).await;
+                drop(warm);
             }
         }
     }
@@ -702,10 +748,14 @@ impl CodexReadWarmer {
             guard.drain().map(|(_, slot)| slot).collect()
         };
         for slot in slots {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_codex_connection(&warm.conn).await;
+                drop(warm);
             }
         }
         let reapers = {
@@ -761,17 +811,28 @@ impl BorrowedCodexReadConn<'_> {
         if !can_reuse {
             warm.reaper_cancel.cancel();
             close_codex_connection(&warm.conn).await;
+            drop(warm);
             drop(slot_guard);
             return;
         }
 
         warm.reaper_cancel.cancel();
         warm.epoch = warm.epoch.wrapping_add(1);
+        warm.last_used = tokio::time::Instant::now();
+        let evict_notifier = if let Some(ref mut permit) = warm.permit {
+            permit.demote_to_warm_cache();
+            Some(permit.evict_notifier())
+        } else {
+            None
+        };
         let reaper_cancel = self.warmer.pool_cancel.child_token();
         warm.reaper_cancel = reaper_cancel.clone();
         let expected_epoch = warm.epoch;
         *slot_guard = Some(warm);
         drop(slot_guard);
+        if let Some(notifier) = evict_notifier {
+            notifier.notify();
+        }
 
         let slot = Arc::clone(&self.slot);
         let ttl = self.warmer.ttl;
@@ -810,11 +871,14 @@ async fn run_codex_read_warmer_reaper(
         () = tokio::time::sleep(ttl) => {}
     }
     let mut inner = slot.inner.lock().await;
-    if inner.as_ref().is_some_and(|w| w.epoch == expected_epoch)
+    if inner
+        .as_ref()
+        .is_some_and(|w| w.epoch == expected_epoch && w.last_used.elapsed() >= ttl)
         && let Some(warm) = inner.take()
     {
         drop(inner);
         close_codex_connection(&warm.conn).await;
+        drop(warm);
     }
 }
 
@@ -835,6 +899,10 @@ async fn close_codex_connection(conn: &CodexAppServerConnection) {
 impl HarnessDriverBackend for CodexAppServerBackend {
     fn track(&self) -> DriverTrack {
         DriverTrack::Native
+    }
+
+    fn manages_read_warmer_permit(&self) -> bool {
+        true
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
@@ -997,7 +1065,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         Box::pin(async move {
             let mut borrowed = self
                 .read_warmer
-                .acquire(&spec, &registry, || {
+                .acquire(&spec, &registry, &runtime, || {
                     self.build_short_lived_launch_config(&spec, &runtime)
                 })
                 .await?;
@@ -1057,7 +1125,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             }
             let mut borrowed = self
                 .read_warmer
-                .acquire(&spec, &registry, || {
+                .acquire(&spec, &registry, &runtime, || {
                     self.build_short_lived_launch_config(&spec, &runtime)
                 })
                 .await?;
@@ -1100,51 +1168,38 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             self.read_warmer
                 .evict(&spec.workspace_path, &spec.harness_id)
                 .await;
-            let mut borrowed = self
-                .read_warmer
-                .acquire(&spec, &registry, || {
-                    self.build_short_lived_launch_config(&spec, &runtime)
-                })
+            let cfg = self
+                .build_short_lived_launch_config(&spec, &runtime)
                 .await?;
-            let delete_outcome = {
-                let (conn, _rx) = borrowed.conn_mut();
-                conn.thread_delete(&ThreadDeleteParams {
+            let (conn, _notif_rx) = connect_codex_app_server(registry, cfg)
+                .await
+                .map_err(|err| map_codex_driver_error(&err))?;
+            let conn = Arc::new(conn);
+            let delete_outcome = conn
+                .thread_delete(&ThreadDeleteParams {
                     thread_id: raw_id.clone(),
                     extra: BTreeMap::new(),
                 })
-                .await
-            };
+                .await;
 
-            match delete_outcome {
-                Ok(()) => {
-                    borrowed.finish(true).await;
-                    Ok(true)
-                }
+            let res = match delete_outcome {
+                Ok(()) => Ok(true),
                 Err(DriverError::CapabilityUnsupported { .. }) => {
-                    let archive_outcome = {
-                        let (conn, _rx) = borrowed.conn_mut();
-                        conn.thread_archive(&ThreadArchiveParams {
+                    match conn
+                        .thread_archive(&ThreadArchiveParams {
                             thread_id: raw_id,
                             extra: BTreeMap::new(),
                         })
                         .await
-                    };
-                    match archive_outcome {
-                        Ok(()) => {
-                            borrowed.finish(true).await;
-                            Ok(true)
-                        }
-                        Err(err) => {
-                            borrowed.finish(false).await;
-                            Err(map_codex_driver_error(&err))
-                        }
+                    {
+                        Ok(()) => Ok(true),
+                        Err(err) => Err(map_codex_driver_error(&err)),
                     }
                 }
-                Err(err) => {
-                    borrowed.finish(false).await;
-                    Err(map_codex_driver_error(&err))
-                }
-            }
+                Err(err) => Err(map_codex_driver_error(&err)),
+            };
+            close_codex_connection(&conn).await;
+            res
         })
     }
 
@@ -1154,6 +1209,11 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         Box::pin(async move {
             self.read_warmer.evict(&workspace_path, &harness_id).await;
         })
+    }
+
+    fn evict_one_idle_read_cache(&self, target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
+        let target = target_harness_id.map(str::to_owned);
+        Box::pin(async move { self.read_warmer.evict_one_idle(target.as_deref()).await })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {

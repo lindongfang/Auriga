@@ -71,6 +71,13 @@ pub fn validate_native_session_track_isolation(
     Ok(())
 }
 
+/// 异步短期并发许可获取器（供无缓存命中只读连接与 `agy` 只读直连按需通过统一门控与驱逐编排申请槽位）。
+pub type ShortLivedPermitAcquirer = Arc<
+    dyn Fn(String) -> BoxFuture<'static, Result<ConcurrencyPermit, ContractErrorCategory>>
+        + Send
+        + Sync,
+>;
+
 /// 门面向下行驱动后端透传的运行期配置快照。
 #[derive(Clone)]
 pub struct DriverRuntimeConfig {
@@ -100,12 +107,37 @@ pub struct DriverRuntimeConfig {
     pub shutdown_token: CancellationToken,
     /// 当前活跃会话持有的并发许可槽位（由后端在彻底回收进程树后释放）。
     pub active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
+    /// 按需申请短期（`ShortLived`）并发许可的门面回调（未注入时为独立无门控测试模式）。
+    pub short_lived_permit_acquirer: Option<ShortLivedPermitAcquirer>,
+}
+
+impl DriverRuntimeConfig {
+    /// 若注入了门面许可申请器，为指定 `harness_id` 申请 `1` 个短期并发许可；否则返回 `Ok(None)`。
+    ///
+    /// # Errors
+    ///
+    /// 并发门控超时、停机取消、禁用或熔断开启时返回 [`ContractErrorCategory`]。
+    pub async fn acquire_short_lived_permit(
+        &self,
+        harness_id: &str,
+    ) -> Result<Option<ConcurrencyPermit>, ContractErrorCategory> {
+        let Some(acquirer) = &self.short_lived_permit_acquirer else {
+            return Ok(None);
+        };
+        acquirer(harness_id.to_owned()).await.map(Some)
+    }
 }
 
 /// 多协议下行驱动统一异步后端 SPI（由 `HostHarnessAdapter` 门面静态选路调度）。
 pub trait HarnessDriverBackend: Send + Sync {
     /// 返回该后端实例所属的协议轨道标识。
     fn track(&self) -> DriverTrack;
+
+    /// 指示该后端的只读操作（`list_external_sessions` / `preview_external_session`）是否通过
+    /// `DriverRuntimeConfig.short_lived_permit_acquirer` 自行按需申请并管理只读池许可。
+    fn manages_read_warmer_permit(&self) -> bool {
+        false
+    }
 
     /// 返回当前后端声明的协议能力集（零子进程静态声明）。
     fn capabilities(&self) -> HarnessCapabilities {
@@ -185,6 +217,11 @@ pub trait HarnessDriverBackend: Send + Sync {
     /// 驱逐指定工作区的只读连接缓存（默认空操作）。
     fn evict_read_cache(&self, _harness_id: &str, _workspace_path: &str) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+
+    /// 无阻塞尝试驱逐 `1` 个闲置的只读缓存连接以释放并发池槽位（优先匹配目标驱动；无闲置项返回 `false`）。
+    fn evict_one_idle_read_cache(&self, _target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
     }
 
     /// 停机阶段异步排空该后端持有的连接池与后台资源（默认空操作）。

@@ -623,4 +623,7 @@ pub trait HarnessPort: Send + Sync {
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
+
+    /// 当控制面根会话从忙碌态转为闲置热保活态时通知宿主并发门控唤醒排队请求（默认空操作）。
+    fn notify_idle_session_reclaimable(&self) {}
 }

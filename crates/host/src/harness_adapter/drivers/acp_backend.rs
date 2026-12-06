@@ -490,6 +490,10 @@ impl HarnessDriverBackend for AcpBackend {
         DriverTrack::StandardAcp
     }
 
+    fn manages_read_warmer_permit(&self) -> bool {
+        true
+    }
+
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
             driver_track: DriverTrackWire::StandardAcp,
@@ -652,6 +656,7 @@ impl HarnessDriverBackend for AcpBackend {
                 let cfg = self
                     .build_short_lived_launch_config(&spec, &runtime)
                     .await?;
+                let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
                 let (conn, _update_rx) = connect_acp(Arc::clone(&runtime.registry), cfg)
                     .await
                     .map_err(|err| {
@@ -667,12 +672,13 @@ impl HarnessDriverBackend for AcpBackend {
                     r = conn.session_list(&list_params) => r,
                 };
                 close_connection(&conn).await;
+                drop(permit);
                 res
             } else {
                 let registry = Arc::clone(&runtime.registry);
                 let mut borrowed = self
                     .read_warmer
-                    .acquire(&spec, &registry, &runtime.circuit_breaker, || {
+                    .acquire(&spec, &registry, &runtime, || {
                         self.build_short_lived_launch_config(&spec, &runtime)
                     })
                     .await?;
@@ -725,6 +731,7 @@ impl HarnessDriverBackend for AcpBackend {
                 let cfg = self
                     .build_short_lived_launch_config(&spec, &runtime)
                     .await?;
+                let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
                 let (conn, mut update_rx) = connect_acp(Arc::clone(&runtime.registry), cfg)
                     .await
                     .map_err(|err| {
@@ -745,12 +752,13 @@ impl HarnessDriverBackend for AcpBackend {
                 )
                 .await;
                 close_connection(&conn).await;
+                drop(permit);
                 res
             } else {
                 let registry = Arc::clone(&runtime.registry);
                 let mut borrowed = self
                     .read_warmer
-                    .acquire(&spec, &registry, &runtime.circuit_breaker, || {
+                    .acquire(&spec, &registry, &runtime, || {
                         self.build_short_lived_launch_config(&spec, &runtime)
                     })
                     .await?;
@@ -814,6 +822,11 @@ impl HarnessDriverBackend for AcpBackend {
         })
     }
 
+    fn evict_one_idle_read_cache(&self, target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
+        let target = target_harness_id.map(str::to_owned);
+        Box::pin(async move { self.read_warmer.evict_one_idle(target.as_deref()).await })
+    }
+
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.read_warmer.shutdown().await;
@@ -850,6 +863,7 @@ struct WarmReadConn {
     command_generation: u64,
     last_used: tokio::time::Instant,
     reaper_cancel: CancellationToken,
+    permit: Option<ConcurrencyPermit>,
 }
 
 struct ReadWarmerSlot {
@@ -931,7 +945,7 @@ impl ExternalReadWarmer {
         &'a self,
         spec: &HarnessLaunchSpec,
         registry: &Arc<ManagedProcessRegistry>,
-        circuit_breaker: &HarnessCircuitBreaker,
+        runtime: &DriverRuntimeConfig,
         build_cfg: F,
     ) -> Result<BorrowedReadConn<'a>, ContractErrorCategory>
     where
@@ -954,9 +968,13 @@ impl ExternalReadWarmer {
                 && warm.command_generation == expected_cmd_gen
                 && drain_update_rx_nonblocking(&mut warm.update_rx, |_| {});
             if valid {
+                if let Some(ref mut permit) = warm.permit {
+                    permit.promote_to_short_lived();
+                }
                 reusable = Some(warm);
             } else {
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
 
@@ -968,12 +986,13 @@ impl ExternalReadWarmer {
             }
             let cmd_gen = self.current_generation(&spec.harness_id);
             let cfg = build_cfg().await?;
+            let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
             let (conn, update_rx) =
                 connect_acp(Arc::clone(registry), cfg)
                     .await
                     .map_err(|err| {
                         AcpBackend::map_and_trip_driver_error(
-                            circuit_breaker,
+                            &runtime.circuit_breaker,
                             &spec.harness_id,
                             &err,
                         )
@@ -985,6 +1004,7 @@ impl ExternalReadWarmer {
                 command_generation: cmd_gen,
                 last_used: tokio::time::Instant::now(),
                 reaper_cancel: CancellationToken::new(),
+                permit,
             }
         };
 
@@ -996,6 +1016,38 @@ impl ExternalReadWarmer {
         })
     }
 
+    async fn evict_one_idle(&self, target_harness_id: Option<&str>) -> bool {
+        let candidates: Vec<Arc<ReadWarmerSlot>> = {
+            let guard = self.slots.lock().await;
+            guard
+                .iter()
+                .filter(|(k, _)| target_harness_id.is_none_or(|target| k.harness_id == target))
+                .map(|(_, s)| Arc::clone(s))
+                .collect()
+        };
+        let mut ranked: Vec<(tokio::time::Instant, Arc<ReadWarmerSlot>)> = Vec::new();
+        for slot in candidates {
+            if let Ok(inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.as_ref()
+            {
+                ranked.push((warm.last_used, Arc::clone(&slot)));
+            }
+        }
+        ranked.sort_by_key(|(last_used, _)| *last_used);
+        for (_ts, slot) in ranked {
+            if let Ok(mut inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.take()
+            {
+                drop(inner);
+                warm.reaper_cancel.cancel();
+                close_connection(&warm.conn).await;
+                drop(warm);
+                return true;
+            }
+        }
+        false
+    }
+
     async fn evict(&self, workspace_path: &str, harness_id: &str) {
         let key = ReadWarmerKey::new(workspace_path, harness_id);
         let slot = {
@@ -1003,10 +1055,14 @@ impl ExternalReadWarmer {
             guard.get(&key).cloned()
         };
         if let Some(slot) = slot {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
     }
@@ -1019,10 +1075,14 @@ impl ExternalReadWarmer {
             guard.drain().map(|(_, slot)| slot).collect()
         };
         for slot in slots {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
         let reapers = {
@@ -1072,6 +1132,7 @@ impl BorrowedReadConn<'_> {
         if !can_reuse {
             warm.reaper_cancel.cancel();
             close_connection(&warm.conn).await;
+            drop(warm);
             drop(slot_guard);
             return;
         }
@@ -1079,11 +1140,20 @@ impl BorrowedReadConn<'_> {
         warm.reaper_cancel.cancel();
         warm.epoch = warm.epoch.wrapping_add(1);
         warm.last_used = tokio::time::Instant::now();
+        let evict_notifier = if let Some(ref mut permit) = warm.permit {
+            permit.demote_to_warm_cache();
+            Some(permit.evict_notifier())
+        } else {
+            None
+        };
         let reaper_cancel = self.warmer.pool_cancel.child_token();
         warm.reaper_cancel = reaper_cancel.clone();
         let expected_epoch = warm.epoch;
         *slot_guard = Some(warm);
         drop(slot_guard);
+        if let Some(notifier) = evict_notifier {
+            notifier.notify();
+        }
 
         let slot = Arc::clone(&self.slot);
         let ttl = self.warmer.ttl;
@@ -1131,8 +1201,10 @@ async fn run_read_warmer_reaper(
         .as_ref()
         .is_some_and(|w| w.epoch == expected_epoch && w.last_used.elapsed() >= ttl);
     if should_evict && let Some(warm) = guard.take() {
+        drop(guard);
         warm.reaper_cancel.cancel();
         close_connection(&warm.conn).await;
+        drop(warm);
     }
 }
 

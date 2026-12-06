@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -1256,6 +1256,17 @@ fn assemble_host_control_plane(
         assembled.shutdown_token.child_token(),
         Arc::new(move || rg_probe.current_status().enabled),
     );
+    let app_weak_for_evict = Arc::downgrade(&assembled.app);
+    harness_adapter.bind_idle_session_evictor(Arc::new(move |target_harness_id, exclude_sid| {
+        let app_weak = Weak::clone(&app_weak_for_evict);
+        Box::pin(async move {
+            let Some(app) = app_weak.upgrade() else {
+                return false;
+            };
+            app.evict_one_idle_warm_session(target_harness_id.as_deref(), exclude_sid.as_deref())
+                .await
+        })
+    }));
     (assembled, remote_gateway)
 }
 

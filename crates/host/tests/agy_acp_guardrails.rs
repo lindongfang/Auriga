@@ -15,15 +15,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use auriga_contract::{
     AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
-    EmptyCommandParams, ExternalSessionPreviewParams, ExternalSessionPromptParams,
+    DeviceAssertion, EmptyCommandParams, ExternalSessionPreviewParams, ExternalSessionPromptParams,
     ExternalSessionsListParams, HarnessCircuitReasonWire, HarnessCircuitResetParams,
-    HarnessCircuitStateWire, HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire,
-    PermissionDecisionInput, ServerFrame, SessionCancelParams, SessionCreateParams,
-    SessionDeleteHardParams, SessionHistoryPageParams, SessionListParams, SessionPromptParams,
-    TimelineItemKind,
+    HarnessCircuitStateWire, HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire, HelloFrame,
+    HostConcurrencyUpdateParams, PermissionDecisionInput, RemoteEnableParams, ServerFrame,
+    SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionHistoryPageParams,
+    SessionListParams, SessionPrewarmParams, SessionPromptParams, TimelineItemKind,
+};
+use auriga_control_plane::domain::trust::{
+    LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
 };
 use auriga_control_plane::ports::blob::BlobLeasePort as _;
 use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_host::harness_guardrails::HARNESS_CONFIG_FILE_NAME;
 use auriga_host::logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text};
 use auriga_host::login_env::LoginEnvProvider;
 use auriga_host::{HeadlessHost, HeadlessHostConfig};
@@ -254,6 +258,163 @@ async fn run_prompt_until_terminal(
     }
     let _ = buffered_non_sub;
     Ok((collected_text, subagents_seen))
+}
+
+async fn create_test_session(
+    client: &mut InProcessProtocolClient,
+    ws: &Path,
+    harness_id: &str,
+    title: &str,
+) -> String {
+    match client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: harness_id.to_owned(),
+            title: Some(title.to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create session")
+    {
+        CommandResponse::SessionCreate(r) => r.session_id,
+        other => panic!("expected SessionCreate, got {other:?}"),
+    }
+}
+
+async fn start_busy_perm_session(
+    client: &mut InProcessProtocolClient,
+    sub_id: &str,
+    session_id: &str,
+) -> String {
+    let _ = client.subscribe_cursor(sub_id, session_id, None).await;
+    let prompt_res = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session_id.to_owned(),
+            text: "[PERM_ASK] hold-busy".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("start busy perm prompt");
+    assert!(matches!(prompt_res, CommandResponse::SessionPrompt(_)));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        assert!(!rem.is_zero(), "等待 {session_id} 进入待审批忙碌态超时");
+        let frame = tokio::time::timeout(rem, client.recv_frame())
+            .await
+            .expect("recv approval timeout")
+            .expect("stream closed");
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        } = frame
+            && subscription_id == sub_id
+            && let Some(card) = frame.delta.approval_card
+        {
+            return card.approval_id;
+        }
+    }
+}
+
+async fn finish_busy_perm_session(
+    client: &mut InProcessProtocolClient,
+    sub_id: &str,
+    session_id: &str,
+    approval_id: &str,
+) {
+    let _ = client
+        .approval_decide(
+            session_id,
+            approval_id,
+            PermissionDecisionInput::Selected {
+                option_id: "allow_once".to_owned(),
+            },
+        )
+        .await
+        .expect("approve busy session");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        assert!(!rem.is_zero(), "等待 {session_id} 审批后回合结束超时");
+        let frame = tokio::time::timeout(rem, client.recv_frame())
+            .await
+            .expect("recv turn_end timeout")
+            .expect("stream closed");
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        } = frame
+            && subscription_id == sub_id
+            && frame.delta.item_key.ends_with(":turn_end")
+        {
+            break;
+        }
+    }
+}
+
+async fn connect_local_admin_cli(host: &HeadlessHost) -> InProcessProtocolClient {
+    let trust = host.trust_gate();
+    let uid =
+        OsUserId::new(auriga_platform::ipc::current_os_user_id().expect("current os user id"))
+            .expect("non-empty os user id");
+    let grant = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalAdminCli),
+            &LocalPeerEvidence::OsPeerCredential(uid),
+        )
+        .expect("admit local admin cli");
+    InProcessProtocolClient::connect_pre_authorized(
+        host,
+        grant,
+        ClientKind::LocalAdminCli,
+        AccessScope::LocalAdmin,
+    )
+    .await
+}
+
+async fn connect_remote_notifier(host: &HeadlessHost, device_id: &str) -> InProcessProtocolClient {
+    let trust = host.trust_gate();
+    let local = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .expect("admit local owner for notifier pairing");
+    let admin = local.admin_token().expect("admin token");
+    trust
+        .approve_pairing(
+            admin,
+            PairedDevice {
+                device_id: device_id.to_owned(),
+                kind: PairedDeviceKind::Notifier {
+                    notifier_scope_id: 42,
+                },
+                public_key: vec![5, 6, 7, 8],
+            },
+        )
+        .expect("approve notifier");
+    let grant = trust
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            &DeviceAssertion {
+                device_id: device_id.to_owned(),
+                compact_jws: "valid-test-jws".to_owned(),
+            },
+        )
+        .expect("admit remote notifier");
+    InProcessProtocolClient::connect_pre_authorized(
+        host,
+        grant,
+        ClientKind::RemoteNotifierRelay,
+        AccessScope::RemoteNotifier,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -679,67 +840,82 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
         "只读预览绝不能向 transcript.db 落库"
     );
 
-    // 3. 并发门控上限 2 + 动态降限为 1 不超发：先建 s1/s2/s3 并用前两个跑完短回合保持长连接在途（占用 2/2 许可）
+    // 3. 闲置热会话优先驱逐放行对照：上限设为 2，先跑完两个闲置短回合 s_idle_1/s_idle_2，再发起第 3 个 s_idle_3 自动驱逐并透明 resume
     let _ = fs::remove_file(&spawn_file);
-    let s1 = match client
-        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-            workspace_path: ws.to_string_lossy().into_owned(),
-            harness_id: "agy".to_owned(),
-            title: Some("slot-1".to_owned()),
-            model: None,
-            permission_mode: None,
-            use_worktree: None,
-            base_branch: None,
-            new_branch: None,
-        }))
-        .await
-        .expect("s1")
-    {
-        CommandResponse::SessionCreate(r) => r.session_id,
-        _ => panic!("expected s1"),
-    };
-    let s2 = match client
-        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-            workspace_path: ws.to_string_lossy().into_owned(),
-            harness_id: "agy".to_owned(),
-            title: Some("slot-2".to_owned()),
-            model: None,
-            permission_mode: None,
-            use_worktree: None,
-            base_branch: None,
-            new_branch: None,
-        }))
-        .await
-        .expect("s2")
-    {
-        CommandResponse::SessionCreate(r) => r.session_id,
-        _ => panic!("expected s2"),
-    };
-    let s3 = match client
-        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-            workspace_path: ws.to_string_lossy().into_owned(),
-            harness_id: "agy".to_owned(),
-            title: Some("slot-3".to_owned()),
-            model: None,
-            permission_mode: None,
-            use_worktree: None,
-            base_branch: None,
-            new_branch: None,
-        }))
-        .await
-        .expect("s3")
-    {
-        CommandResponse::SessionCreate(r) => r.session_id,
-        _ => panic!("expected s3"),
-    };
-    let _ = run_prompt_until_terminal(&mut client, "sub-s1", &s1, "warm-1", false)
-        .await
-        .expect("warm s1");
-    let _ = run_prompt_until_terminal(&mut client, "sub-s2", &s2, "warm-2", false)
-        .await
-        .expect("warm s2");
+    let resume_log = tmp.sub("acp032-resume.log");
+    let mut agy_env_with_resume = BTreeMap::new();
+    agy_env_with_resume.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    agy_env_with_resume.insert(
+        "MOCK_ACP_SPAWN_COUNT_FILE".to_owned(),
+        spawn_file.to_string_lossy().into_owned(),
+    );
+    agy_env_with_resume.insert(
+        "AURIGA_MOCK_RESUME_LOG".to_owned(),
+        resume_log.to_string_lossy().into_owned(),
+    );
+    host.harness_adapter().set_command(
+        "agy",
+        HarnessCommandSpec {
+            program: find_mock_acp_exe(),
+            args: vec![OsString::from("acp")],
+            env_overrides: agy_env_with_resume,
+        },
+    );
 
-    // 占满 2/2 后第 3 个 SessionPrompt 在 500ms 门控超时返回 InternalUnavailable，绝不超发第 3 个进程
+    let s_idle_1 = create_test_session(&mut client, &ws, "agy", "idle-1").await;
+    let s_idle_2 = create_test_session(&mut client, &ws, "agy", "idle-2").await;
+    let s_idle_3 = create_test_session(&mut client, &ws, "agy", "idle-3").await;
+    let _ = run_prompt_until_terminal(&mut client, "sub-idle-1", &s_idle_1, "warm-1", false)
+        .await
+        .expect("warm idle-1");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let _ = run_prompt_until_terminal(&mut client, "sub-idle-2", &s_idle_2, "warm-2", false)
+        .await
+        .expect("warm idle-2");
+
+    // 仅存在闲置热保活 agy 会话时，发起第 3 个 s_idle_3 必须自动优先驱逐最旧闲置会话 s_idle_1 并放行。
+    let (res3, _) =
+        run_prompt_until_terminal(&mut client, "sub-idle-3", &s_idle_3, "evict-ok", false)
+            .await
+            .expect("第 3 个请求应自动驱逐闲置热会话并放行");
+    assert!(res3.contains("ack:"));
+
+    // 向已被驱逐的 s_idle_1 再发一条消息（将触发驱逐当前最旧闲置 s_idle_2 并通过 session/resume 恢复 s_idle_1）。
+    let (res1_after, _) = run_prompt_until_terminal(
+        &mut client,
+        "sub-idle-1-resume",
+        &s_idle_1,
+        "after-evict-resume",
+        false,
+    )
+    .await
+    .expect("被驱逐会话后续消息应透明 session/resume 续接");
+    assert!(res1_after.contains("ack:"));
+    let resume_content = fs::read_to_string(&resume_log).unwrap_or_default();
+    assert!(
+        resume_content.contains("resume:"),
+        "被驱逐会话再次唤醒必须触发 session/resume：{resume_content}"
+    );
+    for sid in [s_idle_1, s_idle_2, s_idle_3] {
+        let _ = client
+            .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: sid,
+                cleanup_worktree: false,
+            }))
+            .await
+            .expect("cleanup idle sessions");
+    }
+
+    // 4. 真实活跃/待审批会话占满确定性拒绝 + 动态降限为 1 不超发
+    let s1 = create_test_session(&mut client, &ws, "agy", "slot-1").await;
+    let s2 = create_test_session(&mut client, &ws, "agy", "slot-2").await;
+    let s3 = create_test_session(&mut client, &ws, "agy", "slot-3").await;
+    let mut c_busy_1 = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut c_busy_2 = InProcessProtocolClient::connect_local_owner(&host).await;
+    let appr_1 = start_busy_perm_session(&mut c_busy_1, "sub-busy-1", &s1).await;
+    let appr_2 = start_busy_perm_session(&mut c_busy_2, "sub-busy-2", &s2).await;
+
+    // 真实待审批忙碌态占满 2/2 后，第 3 个 SessionPrompt 绝不误杀在途会话并在 500ms 门控超时返回 InternalUnavailable。
     let s3_err = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: s3.clone(),
@@ -748,10 +924,10 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             effort: None,
         }))
         .await
-        .expect_err("超过上限 2 时第 3 个 SessionPrompt 应超时受阻");
+        .expect_err("真实活跃占满上限 2 时第 3 个 SessionPrompt 应超时受阻");
     assert_eq!(s3_err.0, ContractErrorCategory::InternalUnavailable);
 
-    // 2 个在途时动态下调上限为 1，归档 s1 后仍剩 1 个活跃（active == 1 >= limit == 1），s3 仍受阻不超发
+    // 2 个在途时动态下调上限为 1，批准并删除 s1 后仍剩 1 个真实忙碌 s2（active == 1 >= limit == 1），s3 仍受阻不超发。
     let CommandResponse::HarnessConfigUpdate(resized) = client
         .send_command(CommandPayload::HarnessConfigUpdate(
             HarnessConfigUpdateParams {
@@ -768,7 +944,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
     };
     assert_eq!(resized.max_concurrent_processes, 1);
 
-    // 硬删除 s1 后仍剩 1 个活跃（active == 1 >= limit == 1），s3 仍受阻不超发
+    finish_busy_perm_session(&mut c_busy_1, "sub-busy-1", &s1, &appr_1).await;
     let _ = client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: s1.clone(),
@@ -785,10 +961,11 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
             effort: None,
         }))
         .await
-        .expect_err("动态降限为 1 且仍有 1 个活跃时不应超发第 2 个");
+        .expect_err("动态降限为 1 且仍有 1 个真实忙碌会话时不应超发第 2 个");
     assert_eq!(still_full.0, ContractErrorCategory::InternalUnavailable);
 
-    // 硬删除 s2 后活跃数归零（active == 0 < limit == 1），立即放行 s3
+    // 批准并硬删除 s2 后活跃数归零（active == 0 < limit == 1），立即放行 s3。
+    finish_busy_perm_session(&mut c_busy_2, "sub-busy-2", &s2, &appr_2).await;
     let _ = client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
             session_id: s2.clone(),
@@ -809,7 +986,20 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
     assert!(matches!(s3_ok, CommandResponse::SessionPrompt(_)));
 
     // 停机后检查 active_processes 指标与 OS 进程表归零
+    let managed_before_stop: Vec<u32> = live_os_process_ids()
+        .expect("live pids")
+        .into_iter()
+        .filter(|pid| host.process_registry().is_pid_managed(*pid))
+        .collect();
     host.shutdown().await;
+    assert_eq!(host.harness_adapter().total_active_process_count(), 0);
+    let live_after_stop = live_os_process_ids().expect("live pids after stop");
+    assert!(
+        managed_before_stop
+            .iter()
+            .all(|pid| !live_after_stop.contains(pid)),
+        "停机后受管进程树必须全部退出归零"
+    );
 
     // 4. 独立验证 Singleflight Leader 报错与停机取消下 Drop 守卫立即唤醒全部 Follower
     let tmp_sf = TempTestDir::new("acp027-sf-fail");
@@ -1736,4 +1926,747 @@ async fn daem_024_doctor_online_offline_probe_acp_byok_and_backup_isolation() {
     host.shutdown().await;
     let _ = redact_sensitive_text(&off_stdout);
     assert_dir_zero_secret_occurrences(&log_dir, &[token_sentinel]);
+}
+
+#[tokio::test]
+async fn acp_042_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting() {
+    // 1. 全新宿主默认全局上限为 8，权限矩阵校验 LocalOwner/LocalAdmin 放行、RemoteClient/RemoteNotifier 拒绝，0/17 越界拒绝
+    let tmp = TempTestDir::new("acp042-global-pool");
+    let spawn_file = tmp.sub("spawns.log");
+    let mut shared_env = BTreeMap::new();
+    shared_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    shared_env.insert(
+        "MOCK_ACP_SPAWN_COUNT_FILE".to_owned(),
+        spawn_file.to_string_lossy().into_owned(),
+    );
+
+    let (paths, _ws, mut cfg) = build_isolated_host_config(
+        &tmp,
+        build_mock_agy_registry(shared_env.clone()),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+    );
+    cfg.harness_request_timeout = Duration::from_millis(450);
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start host");
+
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let mut admin = connect_local_admin_cli(&host).await;
+    let remote_grant = admit_remote_client_grant(&host, "remote-b02-cli");
+    let mut remote_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        remote_grant,
+        ClientKind::RemoteSessionClient,
+        AccessScope::RemoteClient,
+    )
+    .await;
+    let mut remote_notifier = connect_remote_notifier(&host, "remote-b02-not").await;
+
+    let CommandResponse::HarnessConfigList(list0) = owner
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list0")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    assert_eq!(list0.global_max_concurrent_processes, 8);
+    assert_eq!(list0.active_root_processes, 0);
+
+    for bad in [0_u32, 17] {
+        let err = owner
+            .send_command(CommandPayload::HostConcurrencyUpdate(
+                HostConcurrencyUpdateParams {
+                    global_max_concurrent_processes: bad,
+                },
+            ))
+            .await
+            .expect_err("越界并发必须拒绝");
+        assert_eq!(err.0, ContractErrorCategory::InvalidRequest);
+    }
+
+    for (tag, cli) in [
+        ("RemoteClient", &mut remote_client),
+        ("RemoteNotifier", &mut remote_notifier),
+    ] {
+        let err = cli
+            .send_command(CommandPayload::HostConcurrencyUpdate(
+                HostConcurrencyUpdateParams {
+                    global_max_concurrent_processes: 10,
+                },
+            ))
+            .await
+            .expect_err("远程角色严禁修改全局并发池");
+        assert_eq!(
+            err.0,
+            ContractErrorCategory::Unauthorized,
+            "{tag} 应返回 Unauthorized"
+        );
+    }
+
+    // LocalAdmin 设置 12 -> 检查无残留 .tmp 且重启后精确保留 12
+    let CommandResponse::HostConcurrencyUpdate(upd12) = admin
+        .send_command(CommandPayload::HostConcurrencyUpdate(
+            HostConcurrencyUpdateParams {
+                global_max_concurrent_processes: 12,
+            },
+        ))
+        .await
+        .expect("admin update 12")
+    else {
+        panic!("expected HostConcurrencyUpdate");
+    };
+    assert_eq!(upd12.global_max_concurrent_processes, 12);
+    host.shutdown().await;
+
+    for entry in fs::read_dir(&paths.data_dir)
+        .expect("read data_dir")
+        .flatten()
+    {
+        assert!(
+            !entry.file_name().to_string_lossy().contains(".tmp."),
+            "原子写盘后不得残留临时文件：{:?}",
+            entry.path()
+        );
+    }
+    let persisted_raw =
+        fs::read_to_string(paths.data_dir.join(HARNESS_CONFIG_FILE_NAME)).expect("read config");
+    let persisted_json: Value = serde_json::from_str(&persisted_raw).expect("parse config");
+    assert_eq!(persisted_json["globalMaxConcurrentProcesses"], 12);
+
+    let mut cfg_reload = HeadlessHostConfig::for_paths(paths.clone());
+    cfg_reload.keyvault_prefer_hardware = false;
+    cfg_reload.bind_local_ipc = false;
+    cfg_reload.harness_registry = build_mock_agy_registry(shared_env.clone());
+    cfg_reload.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+    )));
+    cfg_reload.harness_request_timeout = Duration::from_millis(450);
+    let host_reloaded = HeadlessHost::start(cfg_reload).expect("restart host");
+    let mut owner_reloaded = InProcessProtocolClient::connect_local_owner(&host_reloaded).await;
+    let CommandResponse::HarnessConfigList(list_reloaded) = owner_reloaded
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list reloaded")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    assert_eq!(list_reloaded.global_max_concurrent_processes, 12);
+    host_reloaded.shutdown().await;
+
+    // 2. 旧版缺失 globalMaxConcurrentProcesses 兼容回填 8，更新全局 16 后清除非 agy 旧覆写
+    let tmp_legacy = TempTestDir::new("acp042-legacy");
+    let (legacy_paths, legacy_ws, mut legacy_cfg) = build_isolated_host_config(
+        &tmp_legacy,
+        build_mock_agy_registry(shared_env),
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+    );
+    legacy_cfg.harness_request_timeout = Duration::from_millis(450);
+    let legacy_json = r#"{
+  "version": 1,
+  "entries": {
+    "codex": { "enabled": true, "maxConcurrentProcesses": 5 },
+    "agy": { "enabled": true, "maxConcurrentProcesses": 2 }
+  }
+}"#;
+    fs::write(
+        legacy_paths.data_dir.join(HARNESS_CONFIG_FILE_NAME),
+        legacy_json,
+    )
+    .expect("write legacy config");
+    let host2 = HeadlessHost::start(legacy_cfg).expect("start legacy host");
+    let mut owner2 = InProcessProtocolClient::connect_local_owner(&host2).await;
+    let CommandResponse::HarnessConfigList(legacy_list) = owner2
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("legacy list")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    assert_eq!(legacy_list.global_max_concurrent_processes, 8);
+    assert_eq!(
+        legacy_list
+            .harnesses
+            .iter()
+            .find(|h| h.harness_id == "codex")
+            .expect("codex")
+            .max_concurrent_processes,
+        5
+    );
+
+    let CommandResponse::HostConcurrencyUpdate(upd16) = owner2
+        .send_command(CommandPayload::HostConcurrencyUpdate(
+            HostConcurrencyUpdateParams {
+                global_max_concurrent_processes: 16,
+            },
+        ))
+        .await
+        .expect("update 16")
+    else {
+        panic!("expected HostConcurrencyUpdate");
+    };
+    assert_eq!(upd16.global_max_concurrent_processes, 16);
+    let CommandResponse::HarnessConfigList(list16) = owner2
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list16")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    assert_eq!(
+        list16
+            .harnesses
+            .iter()
+            .find(|h| h.harness_id == "codex")
+            .expect("codex")
+            .max_concurrent_processes,
+        16,
+        "调高全局至 16 后非 agy 历史覆写必须清除并随全局放开"
+    );
+    assert!(
+        list16
+            .harnesses
+            .iter()
+            .find(|h| h.harness_id == "agy")
+            .expect("agy")
+            .max_concurrent_processes
+            <= 3,
+        "agy 必须永远受限于 <= 3"
+    );
+
+    // 3. 全局池为 16 时，并发拉起 3 个真实活跃 agy 根会话，第 4 个确定性被 <= 3 拦截，而 codex 可同时并发 4 个活跃根会话
+    let mut agy_busy = Vec::new();
+    for idx in 0..3 {
+        let sid = create_test_session(&mut owner2, &legacy_ws, "agy", &format!("agy-{idx}")).await;
+        let sub_id = format!("sub-agy-{idx}");
+        let mut c = InProcessProtocolClient::connect_local_owner(&host2).await;
+        let aid = start_busy_perm_session(&mut c, &sub_id, &sid).await;
+        agy_busy.push((c, sub_id, sid, aid));
+    }
+    assert_eq!(host2.harness_adapter().active_process_count("agy"), 3);
+
+    let agy_4 = create_test_session(&mut owner2, &legacy_ws, "agy", "agy-4").await;
+    let agy_4_err = owner2
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: agy_4,
+            text: "exceed-agy-cap-3".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect_err("全局 16 下 agy 第 4 个活跃根会话仍须被 <= 3 拦截");
+    assert_eq!(agy_4_err.0, ContractErrorCategory::InternalUnavailable);
+
+    let mut codex_busy = Vec::new();
+    for idx in 0..4 {
+        let sid =
+            create_test_session(&mut owner2, &legacy_ws, "codex", &format!("codex-{idx}")).await;
+        let sub_id = format!("sub-codex-{idx}");
+        let mut c = InProcessProtocolClient::connect_local_owner(&host2).await;
+        let aid = start_busy_perm_session(&mut c, &sub_id, &sid).await;
+        codex_busy.push((c, sub_id, sid, aid));
+    }
+    assert_eq!(host2.harness_adapter().active_process_count("codex"), 4);
+
+    // 清理上述并发测试占用并验证 active_root_processes 归零
+    for (mut c, sub_id, sid, aid) in agy_busy {
+        finish_busy_perm_session(&mut c, &sub_id, &sid, &aid).await;
+        let _ = owner2
+            .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: sid,
+                cleanup_worktree: false,
+            }))
+            .await;
+    }
+    for (mut c, sub_id, sid, aid) in codex_busy {
+        finish_busy_perm_session(&mut c, &sub_id, &sid, &aid).await;
+        let _ = owner2
+            .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: sid,
+                cleanup_worktree: false,
+            }))
+            .await;
+    }
+
+    // 4. 按根会话树计费：单根会话派生多个子代理委派且在途待审批期间 activeRootProcesses 严格计为 1，开启第 2 个独立根会话递增为 2
+    let root_tree_sid = create_test_session(&mut owner2, &legacy_ws, "agy", "root-tree").await;
+    let mut c_tree = InProcessProtocolClient::connect_local_owner(&host2).await;
+    let _ = c_tree
+        .subscribe_cursor("sub-root-tree", &root_tree_sid, None)
+        .await;
+    let _ = c_tree
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: root_tree_sid.clone(),
+            text: "[SUBAGENT_TREE] multi-child-accounting".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("start subagent tree");
+    let mut subagents_observed = Vec::new();
+    let mut sub_approval_id = None;
+    let tree_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < tree_deadline {
+        let frame = tokio::time::timeout(Duration::from_secs(3), c_tree.recv_frame())
+            .await
+            .expect("recv tree delta")
+            .expect("tree stream open");
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        } = frame
+            && subscription_id == "sub-root-tree"
+        {
+            if let Some(sub_id_ev) = frame
+                .delta
+                .delegation
+                .as_ref()
+                .map(|d| &d.subagent_session_id)
+                .or(frame.delta.subagent_session_id.as_ref())
+                && !subagents_observed.contains(sub_id_ev)
+            {
+                subagents_observed.push(sub_id_ev.clone());
+            }
+            if let Some(card) = frame.delta.approval_card {
+                sub_approval_id = Some(card.approval_id);
+                break;
+            }
+        }
+    }
+    assert!(
+        subagents_observed.len() >= 2,
+        "应已观测到多个子代理委派事件：{subagents_observed:?}"
+    );
+    let CommandResponse::HarnessConfigList(list_tree_1) = owner2
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list during subagent tree")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    assert_eq!(
+        list_tree_1.active_root_processes, 1,
+        "单根主会话树包含多个在途子代理时 activeRootProcesses 必须仅计为 1"
+    );
+
+    // 再开第 2 个独立根会话，activeRootProcesses 递增为 2
+    let second_root_sid = create_test_session(&mut owner2, &legacy_ws, "codex", "root-2").await;
+    let mut c_root2 = InProcessProtocolClient::connect_local_owner(&host2).await;
+    let appr_root2 = start_busy_perm_session(&mut c_root2, "sub-root-2", &second_root_sid).await;
+    let CommandResponse::HarnessConfigList(list_tree_2) = owner2
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list with 2 roots")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    assert_eq!(list_tree_2.active_root_processes, 2);
+
+    // 收尾并停机验证归零
+    finish_busy_perm_session(
+        &mut c_tree,
+        "sub-root-tree",
+        &root_tree_sid,
+        &sub_approval_id.expect("subagent approval"),
+    )
+    .await;
+    finish_busy_perm_session(&mut c_root2, "sub-root-2", &second_root_sid, &appr_root2).await;
+
+    let managed_before = live_os_process_ids()
+        .expect("live pids")
+        .into_iter()
+        .filter(|pid| host2.process_registry().is_pid_managed(*pid))
+        .collect::<Vec<_>>();
+    host2.shutdown().await;
+    assert_eq!(host2.harness_adapter().total_active_process_count(), 0);
+    assert_eq!(host2.harness_adapter().active_root_process_count(), 0);
+    let live_after = live_os_process_ids().expect("live pids after shutdown");
+    assert!(
+        managed_before.iter().all(|pid| !live_after.contains(pid)),
+        "停机后受管进程树必须全部退出归零"
+    );
+}
+
+#[tokio::test]
+async fn acp_043_three_tier_idle_eviction_cross_driver_isolation_and_guardrail_regression() {
+    // 1. 验证 ExternalReadWarmer WarmCache 占槽、命中复用零增量与 try_lock 借出跳过
+    let tmp = TempTestDir::new("acp043-evict");
+    let spawn_file = tmp.sub("spawns.log");
+    let resume_log = tmp.sub("resume.log");
+    let mock_exe = find_mock_acp_exe();
+
+    let mut pi_env = BTreeMap::new();
+    pi_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    pi_env.insert(
+        "MOCK_ACP_SPAWN_COUNT_FILE".to_owned(),
+        spawn_file.to_string_lossy().into_owned(),
+    );
+    pi_env.insert(
+        "AURIGA_MOCK_RESUME_LOG".to_owned(),
+        resume_log.to_string_lossy().into_owned(),
+    );
+    pi_env.insert("MOCK_ACP_LIST_DELAY_MS".to_owned(), "180".to_owned());
+
+    let mut agy_env = pi_env.clone();
+    agy_env.insert("MOCK_ACP_LIST_DELAY_MS".to_owned(), "0".to_owned());
+    let codex_env = agy_env.clone();
+
+    let mut registry = HarnessRegistryConfig::new();
+    registry.register(
+        "pi",
+        HarnessCommandSpec {
+            program: mock_exe.clone(),
+            args: Vec::new(),
+            env_overrides: pi_env,
+        },
+    );
+    registry.register(
+        "agy",
+        HarnessCommandSpec {
+            program: mock_exe.clone(),
+            args: vec![OsString::from("acp")],
+            env_overrides: agy_env,
+        },
+    );
+    registry.register(
+        "codex",
+        HarnessCommandSpec {
+            program: mock_exe.clone(),
+            args: Vec::new(),
+            env_overrides: codex_env,
+        },
+    );
+
+    let (_paths, ws_main, mut cfg) = build_isolated_host_config(
+        &tmp,
+        registry,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+    );
+    let ws_read = tmp.sub("ws-read");
+    let ws_read_2 = tmp.sub("ws-read-2");
+    fs::create_dir_all(&ws_read).expect("ws_read");
+    fs::create_dir_all(&ws_read_2).expect("ws_read_2");
+    cfg.harness_request_timeout = Duration::from_millis(800);
+    let host = HeadlessHost::start(cfg).expect("start host");
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 设全局并发池为 2，验证 ExternalReadWarmer WarmCache 占槽、命中复用零增量，以及借出锁定跳过不死锁
+    let _ = owner
+        .send_command(CommandPayload::HostConcurrencyUpdate(
+            HostConcurrencyUpdateParams {
+                global_max_concurrent_processes: 2,
+            },
+        ))
+        .await
+        .expect("set global 2");
+
+    let _ = owner
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                harness_id: "pi".to_owned(),
+                workspace_path: ws_read.to_string_lossy().into_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("list ws_read 1");
+    assert_eq!(count_lines_non_empty(&spawn_file), 1);
+    assert_eq!(host.harness_adapter().warm_cache_process_count(), 1);
+    assert_eq!(host.harness_adapter().total_active_process_count(), 1);
+
+    // 命中复用同一 WarmCache，不增加 spawn 次数也不双倍占槽
+    let _ = owner
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                harness_id: "pi".to_owned(),
+                workspace_path: ws_read.to_string_lossy().into_owned(),
+                cursor: Some("p2".to_owned()),
+            },
+        ))
+        .await
+        .expect("list ws_read cache hit");
+    assert_eq!(count_lines_non_empty(&spawn_file), 1);
+    assert_eq!(host.harness_adapter().warm_cache_process_count(), 1);
+
+    // 占 1 个活跃 pi 会话 + 发起另 1 个工作区 ws_read_2 的耗时 list（借出槽位锁 180ms 期间），同期新起第 2 个 pi 活跃会话：
+    // try_lock 会安全跳过借出中的 ws_read_2，等 ws_read_2 完成后回池再驱逐并放行！
+    let s_pi_hold = create_test_session(&mut owner, &ws_main, "pi", "pi-hold").await;
+    let mut c_pi_hold = InProcessProtocolClient::connect_local_owner(&host).await;
+    let appr_pi_hold = start_busy_perm_session(&mut c_pi_hold, "sub-pi-hold", &s_pi_hold).await;
+
+    let mut c_list = InProcessProtocolClient::connect_local_owner(&host).await;
+    let ws_read_2_str = ws_read_2.to_string_lossy().into_owned();
+    let list_fut = c_list.send_command(CommandPayload::ExternalSessionsList(
+        ExternalSessionsListParams {
+            harness_id: "pi".to_owned(),
+            workspace_path: ws_read_2_str,
+            cursor: None,
+        },
+    ));
+    let s_pi_wait = create_test_session(&mut owner, &ws_main, "pi", "pi-wait").await;
+    let mut c_wait = InProcessProtocolClient::connect_local_owner(&host).await;
+    let prompt_fut = async {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        run_prompt_until_terminal(
+            &mut c_wait,
+            "sub-pi-wait",
+            &s_pi_wait,
+            "after-borrow",
+            false,
+        )
+        .await
+    };
+    let (list_res, prompt_res) = tokio::join!(list_fut, prompt_fut);
+    assert!(list_res.is_ok(), "借出中的只读连接绝不可被误杀或死锁");
+    assert!(prompt_res.is_ok(), "只读归还后应立即被驱逐放行后续会话");
+
+    // 释放 pi 占用并清理
+    finish_busy_perm_session(&mut c_pi_hold, "sub-pi-hold", &s_pi_hold, &appr_pi_hold).await;
+    for sid in [s_pi_hold, s_pi_wait] {
+        let _ = owner
+            .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: sid,
+                cleanup_worktree: false,
+            }))
+            .await;
+    }
+
+    // 2. 三级优先驱逐顺序：设全局池为 3，同时存在 WarmCache + PrewarmOnly + PromptActive 闲置会话
+    let _ = owner
+        .send_command(CommandPayload::HostConcurrencyUpdate(
+            HostConcurrencyUpdateParams {
+                global_max_concurrent_processes: 3,
+            },
+        ))
+        .await
+        .expect("set global 3");
+
+    let s_warm_prompt = create_test_session(&mut owner, &ws_main, "pi", "warm-prompt").await;
+    let mut c_sub_keep = InProcessProtocolClient::connect_local_owner(&host).await;
+    let (warm_text, _) = run_prompt_until_terminal(
+        &mut c_sub_keep,
+        "sub-keep-stream",
+        &s_warm_prompt,
+        "seed-warm-prompt",
+        false,
+    )
+    .await
+    .expect("seed warm prompt");
+    assert!(warm_text.contains("ack:"));
+
+    let s_prewarm = create_test_session(&mut owner, &ws_main, "pi", "prewarm-only").await;
+    let CommandResponse::SessionPrewarm(pw0) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: s_prewarm.clone(),
+        }))
+        .await
+        .expect("prewarm")
+    else {
+        panic!("expected SessionPrewarm");
+    };
+    assert!(!pw0.already_warm);
+
+    let _ = owner
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                harness_id: "pi".to_owned(),
+                workspace_path: ws_read.to_string_lossy().into_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("seed read cache");
+    assert_eq!(host.harness_adapter().total_active_process_count(), 3);
+    assert_eq!(host.harness_adapter().warm_cache_process_count(), 1);
+
+    // (a) 第 1 个新活跃请求 act1 必须最先驱逐只读缓存（warm_cache 归零，s_prewarm 仍热）
+    let act1 = create_test_session(&mut owner, &ws_main, "pi", "act1").await;
+    let mut c_act1 = InProcessProtocolClient::connect_local_owner(&host).await;
+    let appr_act1 = start_busy_perm_session(&mut c_act1, "sub-act1", &act1).await;
+    assert_eq!(host.harness_adapter().warm_cache_process_count(), 0);
+    let CommandResponse::SessionPrewarm(pw_still_warm) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: s_prewarm.clone(),
+        }))
+        .await
+        .expect("check prewarm still warm")
+    else {
+        panic!("expected SessionPrewarm");
+    };
+    assert!(
+        pw_still_warm.already_warm,
+        "第一级仅驱逐只读缓存，s_prewarm 不应被误驱逐"
+    );
+
+    // (b) 第 2 个新活跃请求 act2 必须优先驱逐空预热 s_prewarm（而 s_warm_prompt 仍热）
+    let act2 = create_test_session(&mut owner, &ws_main, "pi", "act2").await;
+    let mut c_act2 = InProcessProtocolClient::connect_local_owner(&host).await;
+    let appr_act2 = start_busy_perm_session(&mut c_act2, "sub-act2", &act2).await;
+    let CommandResponse::SessionPrewarm(pw_prompt_still_warm) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: s_warm_prompt.clone(),
+        }))
+        .await
+        .expect("check warm_prompt still warm")
+    else {
+        panic!("expected SessionPrewarm");
+    };
+    assert!(
+        pw_prompt_still_warm.already_warm,
+        "第二级应优先驱逐 PrewarmOnly，保留已完成回合的 s_warm_prompt"
+    );
+
+    // (c) 第 3 个新活跃请求 act3 驱逐 s_warm_prompt（随后再向原 s_warm_prompt 订阅流发消息验证不断流恢复）
+    let act3 = create_test_session(&mut owner, &ws_main, "pi", "act3").await;
+    let mut c_act3 = InProcessProtocolClient::connect_local_owner(&host).await;
+    let appr_act3 = start_busy_perm_session(&mut c_act3, "sub-act3", &act3).await;
+
+    // 释放 act1 腾出 1 个槽位，并在原 s_warm_prompt 订阅流上继续发送新提示词，确认透明 session/resume
+    let _ = fs::remove_file(&resume_log);
+    finish_busy_perm_session(&mut c_act1, "sub-act1", &act1, &appr_act1).await;
+    let _ = owner
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: act1,
+            cleanup_worktree: false,
+        }))
+        .await;
+    c_sub_keep
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: s_warm_prompt.clone(),
+            text: "resume-on-original-stream".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt evicted session on existing stream");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_resumed_end = false;
+    while Instant::now() < deadline {
+        let frame = tokio::time::timeout(Duration::from_secs(3), c_sub_keep.recv_frame())
+            .await
+            .expect("recv resumed frame")
+            .expect("stream open");
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        } = frame
+            && subscription_id == "sub-keep-stream"
+            && frame.delta.item_key.ends_with(":turn_end")
+        {
+            saw_resumed_end = true;
+            break;
+        }
+    }
+    assert!(
+        saw_resumed_end,
+        "被驱逐会话原订阅流必须无缝收到后续 turn_end"
+    );
+    assert!(
+        fs::read_to_string(&resume_log)
+            .unwrap_or_default()
+            .contains(&s_warm_prompt)
+            || !fs::read_to_string(&resume_log)
+                .unwrap_or_default()
+                .is_empty(),
+        "被驱逐会话续接必须触发 session/resume"
+    );
+
+    finish_busy_perm_session(&mut c_act2, "sub-act2", &act2, &appr_act2).await;
+    finish_busy_perm_session(&mut c_act3, "sub-act3", &act3, &appr_act3).await;
+    for sid in [s_warm_prompt, s_prewarm, act2, act3] {
+        let _ = owner
+            .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: sid,
+                cleanup_worktree: false,
+            }))
+            .await;
+    }
+
+    // 3. agy <= 3 单驱动触顶跨驱动隔离保护（绝不误驱逐 codex）
+    let _ = owner
+        .send_command(CommandPayload::HostConcurrencyUpdate(
+            HostConcurrencyUpdateParams {
+                global_max_concurrent_processes: 8,
+            },
+        ))
+        .await
+        .expect("set global 8");
+    let codex_idle = create_test_session(&mut owner, &ws_main, "codex", "codex-keep").await;
+    let _ = run_prompt_until_terminal(&mut owner, "sub-cx-idle", &codex_idle, "seed-cx", false)
+        .await
+        .expect("seed codex idle");
+    for idx in 0..3 {
+        let sid =
+            create_test_session(&mut owner, &ws_main, "agy", &format!("agy-fill-{idx}")).await;
+        let _ = run_prompt_until_terminal(
+            &mut owner,
+            &format!("sub-af-{idx}"),
+            &sid,
+            "seed-agy",
+            false,
+        )
+        .await
+        .expect("seed agy idle");
+    }
+    let agy_next = create_test_session(&mut owner, &ws_main, "agy", "agy-4th").await;
+    let _ = run_prompt_until_terminal(
+        &mut owner,
+        "sub-agy-4th",
+        &agy_next,
+        "evict-agy-only",
+        false,
+    )
+    .await
+    .expect("第 4 个 agy 应仅驱逐 agy 闲置会话");
+    let CommandResponse::SessionPrewarm(cx_still_warm) = owner
+        .send_command(CommandPayload::SessionPrewarm(SessionPrewarmParams {
+            session_id: codex_idle.clone(),
+        }))
+        .await
+        .expect("codex still warm")
+    else {
+        panic!("expected SessionPrewarm");
+    };
+    assert!(
+        cx_still_warm.already_warm,
+        "agy <= 3 触顶绝不可误驱逐 codex 闲置会话"
+    );
+
+    // 4. 保留红线回归：开启远程网关时 agy 合规提醒切换为 RemoteHeadlessByokRecommended
+    let _ = owner
+        .send_command(CommandPayload::RemoteEnable(RemoteEnableParams {
+            listen_addr: Some("127.0.0.1:0".to_owned()),
+            tls_cert_pem_path: None,
+            tls_key_pem_path: None,
+        }))
+        .await
+        .expect("remote enable");
+    let CommandResponse::HarnessConfigList(list_remote) = owner
+        .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
+        .await
+        .expect("list remote")
+    else {
+        panic!("expected HarnessConfigList");
+    };
+    assert_eq!(
+        list_remote
+            .harnesses
+            .iter()
+            .find(|h| h.harness_id == "agy")
+            .expect("agy item")
+            .deployment_advisory,
+        HarnessDeploymentAdvisoryWire::RemoteHeadlessByokRecommended
+    );
+
+    let managed_before = live_os_process_ids()
+        .expect("live pids")
+        .into_iter()
+        .filter(|pid| host.process_registry().is_pid_managed(*pid))
+        .collect::<Vec<_>>();
+    host.shutdown().await;
+    assert_eq!(host.harness_adapter().total_active_process_count(), 0);
+    assert_eq!(host.harness_adapter().active_root_process_count(), 0);
+    let live_after = live_os_process_ids().expect("live pids after shutdown");
+    assert!(
+        managed_before.iter().all(|pid| !live_after.contains(pid)),
+        "停机后受管进程树必须全部退出归零"
+    );
 }
