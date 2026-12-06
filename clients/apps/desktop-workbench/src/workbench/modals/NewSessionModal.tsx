@@ -1,0 +1,461 @@
+/**
+ * 新建项目会话受控弹窗（基于 `@kobalte/core/dialog` + `switch` + `select`）：
+ * - 手动输入工作区路径 + 常用工作区预设芯片（严禁宿主机任意目录遍历）；
+ * - 支持独立 Git Worktree 隔离开关与基线分支选择；
+ * - 离线节点强拦截提交并提供「前往环境设置」快捷跳转回调。
+ */
+
+import { Dialog } from "@kobalte/core/dialog";
+import { Select } from "@kobalte/core/select";
+import { Switch } from "@kobalte/core/switch";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { DriverIcon, Icon } from "../../components/ui/Icon.js";
+import { useEscapeHandler } from "../layout/escape-context.js";
+import {
+  EXTERNAL_QUERY_HARNESS_IDS,
+  formatCanonicalHarnessName,
+} from "../sidebar/sidebar-model.js";
+import type { WorkbenchNodeEntry } from "../workbench-store.js";
+import { collectWorkspacePresetsForNode } from "./session-modals-model.js";
+
+export interface NewSessionSubmitParams {
+  readonly nodeId: string;
+  readonly workspacePath: string;
+  readonly harnessId: string;
+  readonly title: string | null;
+  readonly useWorktree: boolean;
+  readonly baseBranch: string | null;
+  readonly newBranch: string | null;
+}
+
+export interface NewSessionModalProps {
+  readonly open: boolean;
+  readonly nodeOrder: readonly string[];
+  readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
+  readonly initialNodeId?: string | null | undefined;
+  readonly initialWorkspacePath?: string | null | undefined;
+  readonly configuredPresetsByNode?: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly busy?: boolean | undefined;
+  readonly onClose: () => void;
+  readonly onOpenEnvironmentSettings: (nodeId: string) => void;
+  readonly onSubmit: (params: NewSessionSubmitParams) => void | Promise<void>;
+}
+
+const BASE_BRANCH_OPTIONS = ["main", "develop", "master"] as const;
+
+export function NewSessionModal(props: NewSessionModalProps) {
+  const [selectedNodeId, setSelectedNodeId] = createSignal("");
+  const [workspacePath, setWorkspacePath] = createSignal("");
+  const [harnessId, setHarnessId] = createSignal("codex");
+  const [title, setTitle] = createSignal("");
+  const [useWorktree, setUseWorktree] = createSignal(false);
+  const [baseBranch, setBaseBranch] = createSignal("main");
+  const [newBranch, setNewBranch] = createSignal("");
+  const [validationError, setValidationError] = createSignal<string | null>(null);
+
+  const orderedNodes = createMemo(() => {
+    const out: WorkbenchNodeEntry[] = [];
+    for (const nid of props.nodeOrder) {
+      const node = props.nodesById[nid];
+      if (node) {
+        out.push(node);
+      }
+    }
+    return out;
+  });
+
+  createEffect(() => {
+    if (!props.open) {
+      return;
+    }
+    const nodes = orderedNodes();
+    const preferredNode =
+      (props.initialNodeId && props.nodesById[props.initialNodeId]
+        ? props.initialNodeId
+        : null) ??
+      nodes.find((n) => n.connected)?.nodeId ??
+      nodes[0]?.nodeId ??
+      "";
+    setSelectedNodeId(preferredNode);
+
+    const node = preferredNode ? props.nodesById[preferredNode] : undefined;
+    const presets = collectWorkspacePresetsForNode(
+      node?.sessions ?? [],
+      preferredNode ? (props.configuredPresetsByNode?.[preferredNode] ?? []) : [],
+    );
+    setWorkspacePath(props.initialWorkspacePath?.trim() || presets[0]?.path || "");
+    setHarnessId("codex");
+    setTitle("");
+    setUseWorktree(false);
+    setBaseBranch("main");
+    setNewBranch("");
+    setValidationError(null);
+  });
+
+  useEscapeHandler(() =>
+    props.open && !props.busy
+      ? {
+          id: "modal-new-session",
+          tier: "modal",
+          onEscape: () => props.onClose(),
+        }
+      : null,
+  );
+
+  const selectedNode = createMemo<WorkbenchNodeEntry | null>(
+    () => props.nodesById[selectedNodeId()] ?? null,
+  );
+
+  const isNodeOnline = createMemo(() => selectedNode()?.connected === true);
+
+  const presetsForSelectedNode = createMemo(() => {
+    const nid = selectedNodeId();
+    const node = nid ? props.nodesById[nid] : undefined;
+    return collectWorkspacePresetsForNode(
+      node?.sessions ?? [],
+      nid ? (props.configuredPresetsByNode?.[nid] ?? []) : [],
+    );
+  });
+
+  const handleSubmit = (e: SubmitEvent) => {
+    e.preventDefault();
+    if (props.busy) {
+      return;
+    }
+    const node = selectedNode();
+    if (!node || !node.connected) {
+      setValidationError("当前所选环境节点未在线，请先重连或前往环境设置");
+      return;
+    }
+    const dir = workspacePath().trim();
+    if (!dir) {
+      setValidationError("请填写目标工作区路径或选择一个常用预设");
+      return;
+    }
+    setValidationError(null);
+    const trimmedTitle = title().trim();
+    const trimmedNewBranch = newBranch().trim();
+    void props.onSubmit({
+      nodeId: node.nodeId,
+      workspacePath: dir,
+      harnessId: harnessId(),
+      title: trimmedTitle.length > 0 ? trimmedTitle : null,
+      useWorktree: useWorktree(),
+      baseBranch: useWorktree() ? baseBranch() : null,
+      newBranch: useWorktree() && trimmedNewBranch.length > 0 ? trimmedNewBranch : null,
+    });
+  };
+
+  return (
+    <Dialog
+      open={props.open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !props.busy) {
+          props.onClose();
+        }
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay class="aw-modal-overlay" />
+        <div class="aw-modal-positioner">
+          <Dialog.Content
+            class="aw-modal-content"
+            data-testid="modal-new-session"
+            onEscapeKeyDown={(e) => e.preventDefault()}
+          >
+            <div class="aw-modal-header">
+              <div class="aw-modal-title-group">
+                <Icon name="folder-git-2" size={16} />
+                <Dialog.Title class="aw-modal-title">新建项目会话</Dialog.Title>
+              </div>
+              <Dialog.CloseButton
+                type="button"
+                class="aw-modal-close-btn"
+                data-testid="modal-new-session-close"
+                aria-label="关闭新建会话弹窗"
+                disabled={props.busy}
+                onClick={() => props.onClose()}
+              >
+                <Icon name="x" size={15} />
+              </Dialog.CloseButton>
+            </div>
+
+            <form onSubmit={handleSubmit}>
+              <div class="aw-modal-body scroll-region">
+                <div class="aw-modal-field">
+                  <label class="aw-modal-label" for="new-session-title-input">
+                    会话标题（可选）
+                  </label>
+                  <input
+                    id="new-session-title-input"
+                    type="text"
+                    class="aw-modal-input"
+                    data-testid="new-session-title-input"
+                    value={title()}
+                    placeholder="例如：重构侧栏工作区树…"
+                    disabled={props.busy}
+                    onInput={(e) => setTitle(e.currentTarget.value)}
+                  />
+                </div>
+
+                <div class="aw-modal-field">
+                  <span class="aw-modal-label">选择运行环境节点</span>
+                  <div class="aw-modal-chips">
+                    <For each={orderedNodes()}>
+                      {(node) => {
+                        const isActive = () => selectedNodeId() === node.nodeId;
+                        return (
+                          <button
+                            type="button"
+                            class={isActive() ? "aw-modal-chip is-active" : "aw-modal-chip"}
+                            data-testid={`new-session-node-${node.nodeId}`}
+                            onClick={() => {
+                              setSelectedNodeId(node.nodeId);
+                              setValidationError(null);
+                            }}
+                          >
+                            <span
+                              class={
+                                !node.connected
+                                  ? "aw-status-dot is-offline"
+                                  : node.kind === "remote"
+                                    ? "aw-status-dot is-remote"
+                                    : "aw-status-dot is-online"
+                              }
+                            />
+                            <span class="aw-modal-chip-text">{node.label}</span>
+                            <span class="aw-modal-hint">
+                              {node.connected ? "在线" : "离线"}
+                            </span>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+
+                  <Show when={!isNodeOnline()}>
+                    <div
+                      class="aw-modal-alert is-danger"
+                      data-testid="new-session-offline-alert"
+                    >
+                      <div class="aw-modal-alert-main">
+                        <Icon name="wifi-off" size={14} />
+                        <span>
+                          当前所选环境节点未在线，禁止创建会话；请先重连或调整环境配置。
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        class="aw-modal-inline-action"
+                        data-testid="new-session-open-env-settings"
+                        onClick={() => {
+                          const targetId = selectedNodeId();
+                          props.onClose();
+                          props.onOpenEnvironmentSettings(targetId);
+                        }}
+                      >
+                        前往环境设置
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+
+                <div class="aw-modal-field">
+                  <div class="aw-modal-label-row">
+                    <label class="aw-modal-label" for="new-session-dir-input">
+                      项目工作区路径
+                    </label>
+                    <span class="aw-modal-hint">仅支持手动输入或预设（禁止任意目录遍历）</span>
+                  </div>
+                  <input
+                    id="new-session-dir-input"
+                    type="text"
+                    class="aw-modal-input is-mono"
+                    data-testid="new-session-dir-input"
+                    value={workspacePath()}
+                    placeholder="输入目标宿主机目录，例如 ~/projects/Auriga"
+                    disabled={props.busy}
+                    onInput={(e) => setWorkspacePath(e.currentTarget.value)}
+                  />
+                  <Show when={presetsForSelectedNode().length > 0}>
+                    <div class="aw-modal-chips">
+                      <For each={presetsForSelectedNode()}>
+                        {(preset, index) => {
+                          const isCurrent = () => workspacePath().trim() === preset.path;
+                          return (
+                            <button
+                              type="button"
+                              class={
+                                isCurrent()
+                                  ? "aw-modal-chip is-mono is-active"
+                                  : "aw-modal-chip is-mono"
+                              }
+                              data-testid={`new-session-preset-${index()}`}
+                              data-preset-path={preset.path}
+                              title={preset.path}
+                              onClick={() => setWorkspacePath(preset.path)}
+                            >
+                              <span class="aw-modal-chip-text">{preset.path}</span>
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+
+                <div class="aw-modal-switch-box">
+                  <div class="aw-modal-switch-row">
+                    <span class="aw-modal-label">启用独立 Git Worktree 隔离</span>
+                    <Switch
+                      class="aw-kobalte-switch"
+                      checked={useWorktree()}
+                      onChange={(checked) => setUseWorktree(checked)}
+                    >
+                      <Switch.Input data-testid="new-session-worktree-input" />
+                      <Switch.Control
+                        class="aw-kobalte-switch-control"
+                        data-testid="new-session-worktree-switch"
+                      >
+                        <Switch.Thumb class="aw-kobalte-switch-thumb" />
+                      </Switch.Control>
+                    </Switch>
+                  </div>
+
+                  <Show when={useWorktree()}>
+                    <div class="aw-modal-grid-2">
+                      <div class="aw-modal-field">
+                        <span class="aw-modal-label">基线分支</span>
+                        <Select<string>
+                          multiple={false}
+                          options={[...BASE_BRANCH_OPTIONS]}
+                          value={baseBranch()}
+                          onChange={(next) => {
+                            if (next) {
+                              setBaseBranch(next);
+                            }
+                          }}
+                          itemComponent={(itemProps) => (
+                            <Select.Item
+                              item={itemProps.item}
+                              class="aw-scope-select-item"
+                            >
+                              <Select.ItemLabel
+                                data-testid={`new-session-base-option-${itemProps.item.rawValue}`}
+                              >
+                                {itemProps.item.rawValue}
+                              </Select.ItemLabel>
+                              <Select.ItemIndicator>
+                                <Icon name="check" size={12} />
+                              </Select.ItemIndicator>
+                            </Select.Item>
+                          )}
+                        >
+                          <Select.Trigger
+                            class="aw-scope-select-trigger"
+                            data-testid="new-session-base-branch-trigger"
+                            aria-label="选择基线分支"
+                          >
+                            <Select.Value<string>>
+                              {(sel) => sel.selectedOption()}
+                            </Select.Value>
+                            <Select.Icon>
+                              <Icon name="chevron-down" size={13} />
+                            </Select.Icon>
+                          </Select.Trigger>
+                          <Select.Portal>
+                            <Select.Content
+                              class="aw-scope-select-content"
+                              data-testid="new-session-base-branch-content"
+                            >
+                              <Select.Listbox class="aw-scope-select-listbox" />
+                            </Select.Content>
+                          </Select.Portal>
+                        </Select>
+                      </div>
+
+                      <div class="aw-modal-field">
+                        <label class="aw-modal-label" for="new-session-branch-input">
+                          新分支名（可选）
+                        </label>
+                        <input
+                          id="new-session-branch-input"
+                          type="text"
+                          class="aw-modal-input is-mono"
+                          data-testid="new-session-branch-input"
+                          value={newBranch()}
+                          placeholder="feat/auto-worktree"
+                          onInput={(e) => setNewBranch(e.currentTarget.value)}
+                        />
+                      </div>
+                    </div>
+                  </Show>
+                </div>
+
+                <div class="aw-modal-field">
+                  <span class="aw-modal-label">选择 Harness 驱动</span>
+                  <div class="aw-modal-chips">
+                    <For each={EXTERNAL_QUERY_HARNESS_IDS}>
+                      {(hid) => {
+                        const isSelected = () => harnessId() === hid;
+                        return (
+                          <button
+                            type="button"
+                            class={isSelected() ? "aw-modal-chip is-active" : "aw-modal-chip"}
+                            data-testid={`new-session-harness-${hid}`}
+                            onClick={() => setHarnessId(hid)}
+                          >
+                            <DriverIcon providerId={hid} size={13} />
+                            <span>{formatCanonicalHarnessName(hid)}</span>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+
+                <Show when={validationError()}>
+                  {(msg) => (
+                    <div class="aw-modal-alert is-danger" data-testid="new-session-error">
+                      <div class="aw-modal-alert-main">
+                        <Icon name="alert-triangle" size={14} />
+                        <span>{msg()}</span>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+              </div>
+
+              <div class="aw-modal-footer">
+                <button
+                  type="button"
+                  class="aw-modal-btn"
+                  data-testid="new-session-cancel"
+                  disabled={props.busy}
+                  onClick={() => props.onClose()}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  class="aw-modal-btn is-primary"
+                  data-testid="new-session-submit"
+                  disabled={props.busy || !isNodeOnline()}
+                >
+                  <Icon name={isNodeOnline() ? "plus" : "wifi-off"} size={13} />
+                  <span>
+                    {!isNodeOnline()
+                      ? "节点离线，无法创建"
+                      : props.busy
+                        ? "创建中…"
+                        : "创建项目会话"}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </Dialog.Content>
+        </div>
+      </Dialog.Portal>
+    </Dialog>
+  );
+}

@@ -2,6 +2,7 @@
  * SolidJS + Vite 桌面壳浏览器运行时挂载入口（输出至 `dist/web/`，与 `tsc` `dist/main.js` 物理隔离）。
  *
  * 约定：
+ * - `?sidebar-preview=1` 挂载 F-03 左侧导航树与四类会话生命周期弹窗独立验证视图 `SidebarPreviewApp`；
  * - `?shell-preview=1` 挂载 F-01 三栏壳层与三主题独立验证视图 `WorkbenchShellPreview`；
  * - `?smoke=1` 隔离挂载 M3-1 纯冒烟验证壳 `DesktopSmokeApp`；
  * - 默认 `/` 干净挂载正式工作台 `DesktopWorkbenchApp`（最终根入口切换统一由 #316 I-01 收口）。
@@ -18,17 +19,21 @@ import { render } from "solid-js/web";
 import { DesktopSmokeApp } from "./workbench/DesktopSmokeApp.js";
 import { DesktopWorkbenchApp } from "./workbench/DesktopWorkbenchApp.js";
 import { WorkbenchShellPreview } from "./workbench/layout/WorkbenchShellPreview.js";
+import { SidebarPreviewApp } from "./workbench/sidebar/SidebarPreviewApp.js";
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
   const params =
     typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const isSidebarPreview = params?.get("sidebar-preview") === "1";
   const isShellPreview = params?.get("shell-preview") === "1";
   const isSmokeMode = params?.get("smoke") === "1";
 
   render(
     () =>
-      isShellPreview ? (
+      isSidebarPreview ? (
+        <SidebarPreviewApp />
+      ) : isShellPreview ? (
         <WorkbenchShellPreview />
       ) : isSmokeMode ? (
         <DesktopSmokeApp />

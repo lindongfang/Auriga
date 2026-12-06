@@ -1,0 +1,67 @@
+# Plan
+
+## Execution Model
+
+- 执行：按 `WP1 → WP2 → WP3` 串行推进开发实现与自测闭环；在 `tasks.md` 勾选全部开发任务（`1.x`）并保持集成交付门禁任务（`2.1`）为 `- [ ]` 后，提交至本地功能分支 `feat/f03-workbench-sidebar` 生成干净受测集成 `commit SHA`，再交由不继承开发对话的独立 `openspec-tester` 与独立 `openspec-reviewer` 针对同一 `commit SHA` 并行门禁。
+- 隔离：当前分支仅修改 `clients/apps/desktop-workbench/src/styles/sidebar.css`、`clients/apps/desktop-workbench/src/workbench/sidebar/*`、`clients/apps/desktop-workbench/src/workbench/modals/*`、`clients/apps/desktop-workbench/src/app.tsx`（仅追加 `?sidebar-preview=1` 路由分支）以及对应单元测试与双内核 E2E；严禁触碰 `crates/*`、`clients/packages/contract-client/*`、`workbench-store.ts`、`WorkbenchShell.tsx`、`mock-transport.ts`、`DesktopWorkbenchApp.tsx`、`ExternalSessionsPanel.tsx` 与 `DesktopSmokeApp.tsx`，严禁未经授权执行 `git push`。
+- 门禁：仅设两道独立门禁——① 编码前门禁（`verify-suite.mjs` 与 `npm run check:spec` 通过后，独立 `reviewer` 按绑定 `[Lens-Frontend]` `[Lens-Security]` 审阅 6 份产物并达成收敛 `passed`）；② 集成交付门禁（锁定干净受测 `commit SHA` 后由独立 `tester` 与 `reviewer` 并行验收与检视）。
+
+## Parallel Assessment
+
+- `WP1`（`sidebar.css` 样式与 `sidebar-model.ts` / `session-modals-model.ts` 纯逻辑模型 + Vitest 单测）为公共底层模型与样式契约，是 `WP2`（`src/workbench/sidebar/`）与 `WP3`（`src/workbench/modals/`、`SidebarPreviewApp.tsx`、`app.tsx`、`workbench-sidebar.spec.ts`）的共同前置，按 `WP1 → WP2 → WP3` 顺序落地并遵守 `styles -> components -> workbench` 单向导入门禁。
+- 集成门禁阶段由独立 `openspec-tester` 与 `openspec-reviewer` 针对同一锁定 `commit SHA` 并行只读/隔离执行。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | 落地侧栏与弹窗独立样式 `sidebar.css`、跨平台路径消歧/三级树/防竞态纯模型与分叉/弹窗纯逻辑模型及 Vitest 单元测试（覆盖 `WKBN-023`、`WKBN-024`、`WKBN-025` 纯逻辑部分） | none | coder | `clients/apps/desktop-workbench/src/styles/sidebar.css`, `clients/apps/desktop-workbench/src/workbench/sidebar/sidebar-model.ts`, `clients/apps/desktop-workbench/src/workbench/modals/session-modals-model.ts`, `clients/tests/unit/workbench-sidebar-modals.test.ts` | 语义化侧栏/弹窗 CSS（零硬编码色值、零 `backdrop-filter: blur()`）、跨平台路径与同名消歧算法、分叉模式判定与分支名生成/校验及单测 | `npm --prefix clients run check:static && npm --prefix clients run test:unit` |
+| WP2 | 实现左侧「节点-目录-会话」三级导航树、受控节点范围选择器、本地过滤框、状态筛选胶囊、单驱动外部会话按需懒加载与视口防溢出上下文菜单（覆盖 `WKBN-023`、`WKBN-024`、`WKBN-025` 菜单部分） | WP1 | coder | `clients/apps/desktop-workbench/src/workbench/sidebar/SidebarHeader.tsx`, `clients/apps/desktop-workbench/src/workbench/sidebar/DirectoryExternalSessions.tsx`, `clients/apps/desktop-workbench/src/workbench/sidebar/SessionContextMenu.tsx`, `clients/apps/desktop-workbench/src/workbench/sidebar/WorkbenchSidebar.tsx`, `clients/apps/desktop-workbench/src/workbench/sidebar/index.ts` | 完整响应式 SolidJS 侧栏组件树（`@kobalte/core/select`、`<DriverIcon />`、`requestToken` 防竞态、`useEscapeStack` 分层接入、零自动扫描） | `npm --prefix clients run check:static` |
+| WP3 | 实现四类 `@kobalte/core/dialog` 受控弹窗、独立 `?sidebar-preview=1` 双内核预览入口与 Playwright 双内核 E2E 验收套件（覆盖 `WKBN-023`、`WKBN-024`、`WKBN-025` 全端到端与回归） | WP1, WP2 | coder | `clients/apps/desktop-workbench/src/workbench/modals/RenameSessionModal.tsx`, `clients/apps/desktop-workbench/src/workbench/modals/NewSessionModal.tsx`, `clients/apps/desktop-workbench/src/workbench/modals/ForkSessionModal.tsx`, `clients/apps/desktop-workbench/src/workbench/modals/ArchiveDeleteSessionModal.tsx`, `clients/apps/desktop-workbench/src/workbench/modals/index.ts`, `clients/apps/desktop-workbench/src/workbench/sidebar/SidebarPreviewApp.tsx`, `clients/apps/desktop-workbench/src/app.tsx`, `clients/tests/e2e/workbench-sidebar.spec.ts` | 重命名/新建/Fork/归档硬删除四类受控弹窗（默认 `cleanupWorktree=false`）、独立 `?sidebar-preview=1` 预览入口与双内核 `1280×800` / `390×600` E2E 测试 | `npm run check:spec && npm run check:web` |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 建立独立 CSS 与跨平台纯逻辑模型及单测基线 | `npm --prefix clients run check:static && npm --prefix clients run test:unit` |
+| 2 | WP2 | 消费 `WP1` 样式与纯模型构建左侧三级树、懒加载与上下文菜单 | `npm --prefix clients run check:static` |
+| 3 | WP3 | 组装四类受控弹窗、`?sidebar-preview=1` 独立预览入口与双内核全量校验 | `npm run check:spec && npm run check:web` |
+
+## Project Verify
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | `npm run check:spec`（工作区 `C:\Users\jack\.gemini\antigravity\worktrees\Auriga\issue310_auriga_progress`） | OpenSpec 全部活动/归档规范、`spec-driven` Schema 与 `verify-suite.mjs` 100% 通过（退出码 `0`） |
+| PV2 | `npm --prefix clients run check:static && npm --prefix clients run test:unit && npm --prefix clients run build && npm --prefix clients run test:e2e -- --workers=4`（工作区 `C:\Users\jack\.gemini\antigravity\worktrees\Auriga\issue310_auriga_progress`） | 覆盖 `WKBN-023`、`WKBN-024`、`WKBN-025` 与既有全套回归：`check:static`（TS 全量严格检查 + ESLint SolidJS + 工作区/安全边界）、Vitest 全量单测、Vite 生产构建与 Playwright `chromium` + `webkit` 双内核全绿（零 `console.error`/`pageerror`、零原生 `<select>`、零 `innerHTML`、零溢出） |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁（`proposal.md`、`specs/desktop-workbench/spec.md`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | `openspec-reviewer`（独立只读） | `[Lens-Frontend]` `[Lens-Security]` 跨平台路径消歧、单驱动防脉冲与乱序竞态、`@kobalte/core` + `EscapeStack` 焦点分层、Wave 2 防冲突边界与用例防假阳性 | 0 有效 `blocker`/`major`（存在则遵循 R1 -> R2 受控两步收敛） | passed | R1 (`17422537`) 直通 `passed`：0 blocker / 0 major，3 minor（窄视口过滤框局部 Escape、预览延迟钩子对齐夹具、弹窗 z-index <= 90）已吸收至实施约束 |
+| 集成交付门禁（`feat/f03-workbench-sidebar` 干净受测集成 `commit SHA`） | `openspec-reviewer`（独立只读） | `[Lens-Frontend]` `[Lens-Security]` `git diff origin/main..HEAD` 全量代码、SolidJS 信号边界、零 `innerHTML`/零 `<select>`/零模糊遮罩、防溢出与双内核测试真伪 | 独立 `tester` 与 `reviewer` 均 `passed`，0 遗留高危项 | pending | 待开发完成锁定受测 `commit SHA` 后送审 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+## Risks
+
+- `@kobalte/core/dialog` 自带 `DismissableLayer` `Escape` 监听可能与 `WorkbenchShell` 捕获阶段 `EscapeStack` 冲突 → 弹窗组件显式阻止 Kobalte 默认 `onEscapeKeyDown` 并统一接入 `useEscapeStack().push({ tier: "modal", ... })`，同时确保弹出内部 `Select` 时由 `hasExpandedExternalPopperLayer` 先行放行。
+- `exactOptionalPropertyTypes: true` 与 `solid/no-destructure` 在 SolidJS 组件间传递可选回调函数时易触发类型报错 → 全部可选属性统一声明 `?: T | undefined`，不解构 `props` 并通过 `check:static` 强校验。
+
+## Handoff
+
+- 编码前门禁通过前严禁进入业务编码。
+- 开发完成并自测全绿后勾选 `tasks.md` `1.1`–`1.3`（保持 `2.1` 为 `- [ ]`），在本地分支 `feat/f03-workbench-sidebar` 提交受测集成 `commit SHA` 并交接给独立 `openspec-tester` 与 `openspec-reviewer`。
+
+## Findings
+
+| ID | Source | Severity | Snapshot / SHA | Summary | Fix / Resolution SHA | Status | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Verification Results
+
+_待受测集成 `commit SHA` 锁定后由独立 `openspec-tester` 执行并回填。_
