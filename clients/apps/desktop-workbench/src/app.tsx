@@ -4,6 +4,7 @@
  * 约定：
  * - `?sidebar-preview=1` 挂载 F-03 左侧导航树与四类会话生命周期弹窗独立验证视图 `SidebarPreviewApp`；
  * - `?conversation-preview=1` 挂载 F-04 对话时间线与卡片套件独立验证视图 `ConversationPreview`；
+ * - `?composer-preview=1` 挂载 F-05 弹性输入坞、@文件引用浮层与排队/转向控制独立验证视图 `ComposerPreview`；
  * - `?inspector-preview=1` 挂载 F-06 右侧检视面板与双栏审阅/子 Agent 协同工作台独立验证视图 `InspectorPreview`；
  * - `?settings-preview=1` 挂载 F-07 弹窗式设置中心与 ⌘K 全局命令面板独立验证视图 `SettingsCenterPreview`；
  * - `?shell-preview=1` 挂载 F-01 三栏壳层与三主题独立验证视图 `WorkbenchShellPreview`；
@@ -21,6 +22,7 @@ import "./styles/settings.css";
 import { render } from "solid-js/web";
 import { DesktopSmokeApp } from "./workbench/DesktopSmokeApp.js";
 import { DesktopWorkbenchApp } from "./workbench/DesktopWorkbenchApp.js";
+import { ComposerPreview } from "./workbench/composer/ComposerPreview.js";
 import { ConversationPreview } from "./workbench/conversation/ConversationPreview.js";
 import { InspectorPreview } from "./workbench/inspector/InspectorPreview.js";
 import { WorkbenchShellPreview } from "./workbench/layout/WorkbenchShellPreview.js";
@@ -34,6 +36,7 @@ if (rootEl) {
   const isSidebarPreview = params?.get("sidebar-preview") === "1";
   const isShellPreview = params?.get("shell-preview") === "1";
   const isConversationPreview = params?.get("conversation-preview") === "1";
+  const isComposerPreview = params?.get("composer-preview") === "1";
   const isInspectorPreview = params?.get("inspector-preview") === "1";
   const isSettingsPreview = params?.get("settings-preview") === "1";
   const isSmokeMode = params?.get("smoke") === "1";
@@ -46,6 +49,8 @@ if (rootEl) {
         <WorkbenchShellPreview />
       ) : isConversationPreview ? (
         <ConversationPreview />
+      ) : isComposerPreview ? (
+        <ComposerPreview />
       ) : isInspectorPreview ? (
         <InspectorPreview />
       ) : isSettingsPreview ? (
