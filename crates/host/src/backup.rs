@@ -1122,6 +1122,10 @@ mod tests {
                 archived: false,
                 created_at_ms: 100,
                 updated_at_ms: 100,
+                git_branch: None,
+                is_worktree: false,
+                worktree_path: None,
+                worktree_cleaned: false,
             })
             .unwrap_or_else(|e| panic!("{e}"));
         store
@@ -1156,7 +1160,10 @@ mod tests {
             create_online_backup(data_dir, &store, &bak_path).unwrap_or_else(|e| panic!("{e:?}"));
         assert_eq!(created.node_id, orig_node_id);
         assert_eq!(created.identity_fingerprint, orig_fp);
-        assert_eq!(created.control_schema_version, 5);
+        assert_eq!(
+            created.control_schema_version,
+            CURRENT_CONTROL_SCHEMA_VERSION
+        );
         store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
         (orig_node_id, orig_fp, bak_path, transcript_marker)

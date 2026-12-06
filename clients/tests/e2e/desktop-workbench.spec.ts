@@ -182,6 +182,7 @@ test.describe("WKBN-003~006: 多栏桌面工作台双内核端到端回归", () 
     const cancelCardOptions = page.getByTestId("approval-options-appr-local-cancel");
     await expect(cancelCardOptions.locator("button")).toHaveCount(3);
     await expect(page.locator('input[type="checkbox"], [role="switch"]')).toHaveCount(0);
+    await page.getByTestId("subagent-toggle-sub-sec-1").click();
     await expect(page.getByTestId("approval-subagent-appr-sub-2")).toContainText("sub-sec-1");
 
     // 2. 设置模拟审批延迟，点击第 2 项并校验提交期间全部按钮禁用、防重只发 1 次且载荷精确匹配。

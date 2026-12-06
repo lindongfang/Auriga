@@ -16,8 +16,8 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | 扩展 `auriga-harness-driver` 解析 Codex `turn/plan/updated`（含脱敏 `Debug`），扩展 `auriga-control-plane` `HarnessStreamEvent::PlanChecklist`、`SessionActor` 回合稳定 `item_key` `Replace` 投射与 `16 KiB` 单帧抗膨胀预算裁剪 | none | coder | `crates/harness-driver/src/engines/codex_app_server/protocol.rs`, `crates/harness-driver/src/engines/codex_app_server/mod.rs`, `crates/harness-driver/src/lib.rs`, `crates/control-plane/src/ports/harness.rs`, `crates/control-plane/src/domain/session_hub.rs` | Codex `turn/plan/updated` 脱敏解析与 `SessionActor` `PlanChecklist` 串行定序映射及单测 | `cargo test -p auriga-harness-driver -p auriga-control-plane --locked` |
 | WP2 | 在 `auriga-transcript` 保持 v5 Schema 持久化 `PlanChecklistPayload`（同批/跨批 `Replace` 与 `is_complete` 联动、抗膨胀裁剪、L1 冷态豁免、`revert_session_turns` 迁移）并在 `HostSnapshotReadAdapter::query_history_page` 无损回读，覆盖 `TRNS-024` | none | coder | `crates/transcript/src/compaction.rs`, `crates/transcript/src/lib.rs`, `crates/transcript/src/store.rs`, `crates/transcript/tests/plan_checklist_persistence.rs`, `crates/host/src/snapshot_adapter.rs` | `PlanChecklist` 快照持久化、防膨胀裁剪、冷态兼容、回退还原与 `TRNS-024` 集成测试 | `cargo test -p auriga-transcript --locked` |
-| WP3 | 在 `acp_backend.rs` 与 `codex_app_server_backend.rs` 映射双轨计划通知（含无条目纯文本向后兼容、外部线程隔离与全链路零泄漏），构建双轨到快照回读端到端集成测试覆盖 `ACP-042` | WP1, WP2 | coder | `crates/host/src/harness_adapter/drivers/acp_backend.rs`, `crates/host/src/harness_adapter/drivers/codex_app_server_backend.rs`, `crates/host/tests/plan_checklist_dual_track.rs` | 双轨计划通知统一投射实现与 `ACP-042` 端到端集成测试 | `cargo test -p auriga-host --locked` |
-| WP4 | 在受测集成 `commit SHA` 执行独立 `tester`（`TRNS-024`、`ACP-042` 与全量测试）与独立 `reviewer` 交付检视，达成双门禁收敛闭环 | WP1, WP2, WP3 | tester, reviewer | `openspec/changes/plan-checklist-b05/plan.md`, `openspec/changes/plan-checklist-b05/tasks.md` | 受测集成 `commit SHA`、独立验收报告、检视收敛轨迹与归档收尾 | `cargo test --workspace --all-targets --locked`、`npm run check:spec` |
+| WP3 | 在 `acp_backend.rs` 与 `codex_app_server_backend.rs` 映射双轨计划通知（含无条目纯文本向后兼容、外部线程隔离与全链路零泄漏），构建双轨到快照回读端到端集成测试覆盖 `ACP-047` | WP1, WP2 | coder | `crates/host/src/harness_adapter/drivers/acp_backend.rs`, `crates/host/src/harness_adapter/drivers/codex_app_server_backend.rs`, `crates/host/tests/plan_checklist_dual_track.rs` | 双轨计划通知统一投射实现与 `ACP-047` 端到端集成测试 | `cargo test -p auriga-host --locked` |
+| WP4 | 在受测集成 `commit SHA` 执行独立 `tester`（`TRNS-024`、`ACP-047` 与全量测试）与独立 `reviewer` 交付检视，达成双门禁收敛闭环 | WP1, WP2, WP3 | tester, reviewer | `openspec/changes/plan-checklist-b05/plan.md`, `openspec/changes/plan-checklist-b05/tasks.md` | 受测集成 `commit SHA`、独立验收报告、检视收敛轨迹与归档收尾 | `cargo test --workspace --all-targets --locked`、`npm run check:spec` |
 
 ## Merge Order
 
@@ -34,7 +34,7 @@
 | --- | --- | --- |
 | PV1 | `node testing/suites/verify-suite.mjs --change plan-checklist-b05` 与 `npm run check:spec`（`.worktrees/b05-plan-checklist`） | OpenSpec 6 产物结构、双向绑定与 100% 需求场景覆盖全绿 |
 | PV2 | `cargo test -p auriga-transcript --locked`（`.worktrees/b05-plan-checklist`） | 覆盖 `TRNS-024` 全部断言与存量 `TRNS-*` 零回归 |
-| PV3 | `cargo test -p auriga-host --locked`（`.worktrees/b05-plan-checklist`） | 覆盖 `ACP-042` 双轨映射、外部线程隔离、日志零泄漏与 `workspace_dependency_rules` 依赖门禁 |
+| PV3 | `cargo test -p auriga-host --locked`（`.worktrees/b05-plan-checklist`） | 覆盖 `ACP-047` 双轨映射、外部线程隔离、日志零泄漏与 `workspace_dependency_rules` 依赖门禁 |
 | PV4 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --all-targets --locked`、`cargo test --workspace --doc --locked`（`.worktrees/b05-plan-checklist`） | 全工作区零警告零失败；`git diff origin/main -- clients/ crates/contract/` 为空 |
 
 ## Code Review
@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例审阅） | 独立 `reviewer` | `[Lens-Contract]` `[Lens-Security]`：核查 Codex `turn/plan/updated` 与 ACP `plan`/`plan_update` 线格式兼容、单帧 `16 KiB` 抗膨胀边界、`transcript.db` v5 复用与 `is_complete` 状态覆写正确性、`Debug`/日志脱敏、依赖方向隔离及 `tests.md` 覆盖真伪 | `verify-suite.mjs --change plan-checklist-b05` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 -> passed`（`blocker=0, major=0, minor=1`；`verify-suite.mjs` 与 `check:spec` 全绿；`F-B05-PRE-01` null 容错建议已纳入 `design.md`） |
-| 集成交付门禁（受测 `commit SHA`） | 独立 `reviewer` | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff`、全链路脱敏不变量、未绑定线程隔离、Red Check 证据、入库测试真实性与零 `clients/*` 越界 | 全部有效高危问题达成两步收敛闭环且 `tester` 必需项通过 | passed | `77d99fbd401964ce07b583e224a8db6c16db3ae9`：`R1 -> passed`（`blocker=0, major=0, minor=2`）；独立 `tester` 实测 `TRNS-024`、`ACP-042` 及全套门禁全部通过 |
+| 集成交付门禁（受测 `commit SHA`） | 独立 `reviewer` | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff`、全链路脱敏不变量、未绑定线程隔离、Red Check 证据、入库测试真实性与零 `clients/*` 越界 | 全部有效高危问题达成两步收敛闭环且 `tester` 必需项通过 | passed | `77d99fbd401964ce07b583e224a8db6c16db3ae9`：`R1 -> passed`（`blocker=0, major=0, minor=2`）；独立 `tester` 实测 `TRNS-024`、`ACP-047`（原编号 `ACP-042`）及全套门禁全部通过 |
 
 ## Main E2E
 
@@ -52,7 +52,7 @@ reason: no-user-surface
 basis: 本原子单（Issue #305 / B-05）仅负责后端双轨驱动计划通知映射与 transcript.db 本地展示快照持久化，严守并行边界零改动任何 clients/* 前端 UI 或交互壳层（前端展示由后续 #312 F-04 与 #311 F-05 承接）。
 alternative_checks:
   - TRNS-024：验证 PlanChecklist 快照落盘、同批与跨批同 anchor_seq Replace 原位合并、is_complete 随快照更新、抗膨胀上限裁剪、L1 冷态压缩豁免兼容、revert_session_turns 迁移与 HostSnapshotReadAdapter 分页回读
-  - ACP-042：验证标准 ACP 与原生 Codex 双轨进程级计划通知解析、外部线程隔离、SessionActor 按回合稳定 item_key Replace 投射、全链路 Debug/日志脱敏及 workspace_dependency_rules 依赖门禁
+  - ACP-047：验证标准 ACP 与原生 Codex 双轨进程级计划通知解析、外部线程隔离、SessionActor 按回合稳定 item_key Replace 投射、全链路 Debug/日志脱敏及 workspace_dependency_rules 依赖门禁
   - 全工作区 cargo fmt、cargo clippy --workspace --all-targets、cargo test --workspace --all-targets 及 cargo test --workspace --doc 回归通过
 ```
 
@@ -93,7 +93,7 @@ alternative_checks:
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | TRNS-024 | 独立 `tester` | `77d99fbd` | passed | `trns-024.log` 覆盖 v5 兼容、同批/跨批 `Replace` 与 `is_complete` 双向可逆、16 KiB/UTF-8 裁剪、L1 冷态豁免、`revert_session_turns` 迁移与 `HostSnapshotReadAdapter` 分页回读；注：持久化测试采用默认 `inline_offload_threshold_bytes`（未单列低外置阈值对照，但 `plan_checklist` 独立于 `text_delta` 落 `payload_json`） |
-| ACP-042 | 独立 `tester` | `77d99fbd` | passed | `acp-042.log`、`control-plane-harness.log` 与 `deps-and-clippy.log` 覆盖 Codex/ACP 双轨解析、纯文本 `[PI_PLAN_CHECK]` 向后兼容、外部线程不重设 watchdog、`SessionActor` 稳定键定序、日志/Debug 零哨兵泄漏与依赖门禁 |
+| ACP-047 | 独立 `tester` | `77d99fbd` | passed | `acp-042.log`、`control-plane-harness.log` 与 `deps-and-clippy.log` 覆盖 Codex/ACP 双轨解析、纯文本 `[PI_PLAN_CHECK]` 向后兼容、外部线程不重设 watchdog、`SessionActor` 稳定键定序、日志/Debug 零哨兵泄漏与依赖门禁（合入 `main` 时顺延编号为 `ACP-047`） |
 
 - 未执行项与已知限制：`m2_subagent_pi_e2e` 中 3 个既有 `#[ignore]` 外部/性能用例保持未运行（与 B-05 无关）；`git diff origin/main..77d99fbd -- clients/ crates/contract/` 为空。
 - 问题关闭依据：Gate 2 独立 `tester` 与独立 `reviewer` 均判定 `passed`（`blocker=0, major=0`），2 项 `minor`（`F-B05-REV-01`、`F-B05-REV-02`）已于 `f98ad692` 一并修复并通过补充回归。

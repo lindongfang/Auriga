@@ -5,7 +5,9 @@ import {
   PROTOCOL_VERSION,
   applyHistoryPage,
   applyStreamDelta,
+  applySubagentsList,
   buildRenderBlocks,
+  collectSessionTreePendingGates,
   createEmptySessionTimeline,
   createStreamWithRecovery,
   extractBlobReferences,
@@ -14,7 +16,10 @@ import {
   summarizeLargeOutput,
   type ClientFrame,
   type CursorStreamFrame,
+  type ElicitationCardPayload,
+  type FileDiffPayload,
   type HelloFrame,
+  type PlanChecklistPayload,
   type RawFrameChannel,
   type ServerFrame,
   type SessionHistoryPageParams,
@@ -22,6 +27,7 @@ import {
   type TimelineDelta,
   type TimelineGenerationToken,
   type TimelineHistoryItem,
+  type TurnUsagePayload,
   type WelcomeFrame,
 } from "@auriga/contract-client";
 
@@ -587,6 +593,12 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         delegation: null,
         approvalCard: null,
         promptStatus: null,
+        fileDiff: null,
+        turnUsage: null,
+        compactedAtMs: null,
+        payloadRawBytes: null,
+        planChecklist: null,
+        elicitationCard: null,
       },
       {
         itemKey: "t2",
@@ -600,6 +612,12 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         delegation: null,
         approvalCard: null,
         promptStatus: null,
+        fileDiff: null,
+        turnUsage: null,
+        compactedAtMs: null,
+        payloadRawBytes: null,
+        planChecklist: null,
+        elicitationCard: null,
       },
       {
         itemKey: "t3",
@@ -613,6 +631,12 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         delegation: null,
         approvalCard: null,
         promptStatus: null,
+        fileDiff: null,
+        turnUsage: null,
+        compactedAtMs: null,
+        payloadRawBytes: null,
+        planChecklist: null,
+        elicitationCard: null,
       },
       {
         itemKey: "t4",
@@ -626,6 +650,12 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         delegation: null,
         approvalCard: null,
         promptStatus: null,
+        fileDiff: null,
+        turnUsage: null,
+        compactedAtMs: null,
+        payloadRawBytes: null,
+        planChecklist: null,
+        elicitationCard: null,
       },
       {
         itemKey: "t5",
@@ -639,6 +669,12 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         delegation: null,
         approvalCard: null,
         promptStatus: null,
+        fileDiff: null,
+        turnUsage: null,
+        compactedAtMs: null,
+        payloadRawBytes: null,
+        planChecklist: null,
+        elicitationCard: null,
       },
     ];
 
@@ -774,5 +810,639 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
       },
     });
     expect(state.mainItems.find((i) => i.itemKey === "live-cancelled")?.promptStatus).toBeNull();
+  });
+});
+
+describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话树待决门禁聚合冒泡", () => {
+  const sampleFileDiff: FileDiffPayload = {
+    itemId: "turn-diff",
+    totalRawBytes: 128,
+    files: [
+      {
+        path: "src/app.ts",
+        kind: "update",
+        movePath: null,
+        byteLen: 128,
+        preview: "@@ -1 +1 @@\n-old\n+new",
+        truncated: false,
+        diffBlobId: "df-0123456789abcdef",
+      },
+    ],
+  };
+
+  const sampleTurnUsage: TurnUsagePayload = {
+    last: {
+      inputTokens: 1200,
+      cachedInputTokens: 800,
+      cacheWriteInputTokens: 100,
+      outputTokens: 320,
+      reasoningOutputTokens: 64,
+      totalTokens: 1520,
+    },
+    total: {
+      inputTokens: 4800,
+      cachedInputTokens: 2400,
+      cacheWriteInputTokens: 300,
+      outputTokens: 1200,
+      reasoningOutputTokens: 200,
+      totalTokens: 6000,
+    },
+    modelContextWindow: 200000,
+  };
+
+  const samplePlanChecklist: PlanChecklistPayload = {
+    title: "执行计划",
+    items: [
+      { id: "p1", text: "补齐结构化字段", status: "completed" },
+      { id: "p2", text: "实现全树门禁冒泡", status: "in_progress" },
+    ],
+  };
+
+  const sampleElicitationCard: ElicitationCardPayload = {
+    elicitationId: "elicit-1",
+    status: "pending",
+    allowCustomInput: true,
+    subagentSessionId: null,
+    submittedAnswer: null,
+    questions: [
+      {
+        id: "q1",
+        shortStem: "测试策略",
+        prompt: "请选择需要执行的测试级别",
+        multiSelect: false,
+        options: [
+          { id: "opt-unit", label: "仅单测", description: "快速验证", recommended: false },
+          { id: "opt-full", label: "单测 + E2E", description: "全量回归", recommended: true },
+        ],
+      },
+    ],
+  };
+
+  it("历史分页与实时 append/replace 完整透传 6 个新增结构化字段，显式 null 不清零既有载荷且保留冷态元数据", () => {
+    let state = createEmptySessionTimeline("node-a", "sess-struct", GEN1);
+
+    // 1. 历史分页注入携带全字段的历史条目与缺省字段回落 null 的条目
+    state = applyHistoryPage(state, {
+      sessionId: "sess-struct",
+      generation: GEN1,
+      subagentSessionId: null,
+      persistedWatermarkSeq: 10,
+      hasWriteGap: false,
+      nextCursorTurn: null,
+      items: [
+        {
+          stamp: { generation: GEN1, eventSeq: 2, anchorSeq: 2 },
+          turnIndex: 0,
+          itemKey: "hist-default-null",
+          kind: "assistant_message",
+          mergeMode: "replace",
+          isComplete: true,
+          text: "plain",
+        },
+        {
+          stamp: { generation: GEN1, eventSeq: 4, anchorSeq: 4 },
+          turnIndex: 0,
+          itemKey: "hist-compacted-diff",
+          kind: "file_diff",
+          mergeMode: "replace",
+          isComplete: true,
+          text: "changed src/app.ts",
+          compactedAtMs: 1700000000000,
+          payloadRawBytes: 8192,
+          fileDiff: sampleFileDiff,
+          turnUsage: sampleTurnUsage,
+          planChecklist: samplePlanChecklist,
+          elicitationCard: sampleElicitationCard,
+        },
+      ],
+    });
+
+    const defaulted = state.mainItems.find((i) => i.itemKey === "hist-default-null");
+    expect(defaulted?.fileDiff).toBeNull();
+    expect(defaulted?.turnUsage).toBeNull();
+    expect(defaulted?.compactedAtMs).toBeNull();
+    expect(defaulted?.payloadRawBytes).toBeNull();
+    expect(defaulted?.planChecklist).toBeNull();
+    expect(defaulted?.elicitationCard).toBeNull();
+
+    const histRich = state.mainItems.find((i) => i.itemKey === "hist-compacted-diff");
+    expect(histRich?.fileDiff).toEqual(sampleFileDiff);
+    expect(histRich?.turnUsage).toEqual(sampleTurnUsage);
+    expect(histRich?.compactedAtMs).toBe(1700000000000);
+    expect(histRich?.payloadRawBytes).toBe(8192);
+    expect(histRich?.planChecklist).toEqual(samplePlanChecklist);
+    expect(histRich?.elicitationCard).toEqual(sampleElicitationCard);
+
+    // 2. 对已有条目发送显式 null 的后续增量，不得清零已有非空载荷，且保留 compactedAtMs 与 payloadRawBytes
+    state = applyStreamDelta(state, {
+      streamId: "sess-struct",
+      stamp: { generation: GEN1, eventSeq: 11, anchorSeq: 4 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "hist-compacted-diff",
+        kind: "file_diff",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: "changed src/app.ts (patched)",
+        subagentSessionId: null,
+        fileDiff: null,
+        turnUsage: null,
+        planChecklist: null,
+        elicitationCard: null,
+      },
+    });
+
+    const afterNullDelta = state.mainItems.find((i) => i.itemKey === "hist-compacted-diff");
+    expect(afterNullDelta?.text).toBe("changed src/app.ts (patched)");
+    expect(afterNullDelta?.fileDiff).toEqual(sampleFileDiff);
+    expect(afterNullDelta?.turnUsage).toEqual(sampleTurnUsage);
+    expect(afterNullDelta?.compactedAtMs).toBe(1700000000000);
+    expect(afterNullDelta?.payloadRawBytes).toBe(8192);
+    expect(afterNullDelta?.planChecklist).toEqual(samplePlanChecklist);
+    expect(afterNullDelta?.elicitationCard).toEqual(sampleElicitationCard);
+
+    // 3. 新建条目通过 append 与 replace 实时增量写入，并验证后继显式 null 不清除
+    state = applyStreamDelta(state, {
+      streamId: "sess-struct",
+      stamp: { generation: GEN1, eventSeq: 12, anchorSeq: 6 },
+      mergeMode: "append",
+      coalesced: false,
+      delta: {
+        itemKey: "live-plan",
+        kind: "plan_checklist",
+        turnIndex: 1,
+        isComplete: false,
+        textDelta: "plan",
+        subagentSessionId: null,
+        planChecklist: samplePlanChecklist,
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-struct",
+      stamp: { generation: GEN1, eventSeq: 13, anchorSeq: 6 },
+      mergeMode: "append",
+      coalesced: false,
+      delta: {
+        itemKey: "live-plan",
+        kind: "plan_checklist",
+        turnIndex: 1,
+        isComplete: true,
+        textDelta: " done",
+        subagentSessionId: null,
+        planChecklist: null,
+      },
+    });
+    const livePlan = state.mainItems.find((i) => i.itemKey === "live-plan");
+    expect(livePlan?.compactedAtMs).toBeNull();
+    expect(livePlan?.payloadRawBytes).toBeNull();
+    expect(livePlan?.planChecklist).toEqual(samplePlanChecklist);
+
+    state = applyStreamDelta(state, {
+      streamId: "sess-struct",
+      stamp: { generation: GEN1, eventSeq: 14, anchorSeq: 7 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "live-usage",
+        kind: "turn_usage",
+        turnIndex: 1,
+        isComplete: true,
+        textDelta: "",
+        subagentSessionId: null,
+        turnUsage: sampleTurnUsage,
+        fileDiff: sampleFileDiff,
+        elicitationCard: sampleElicitationCard,
+      },
+    });
+    const liveUsage = state.mainItems.find((i) => i.itemKey === "live-usage");
+    expect(liveUsage?.turnUsage).toEqual(sampleTurnUsage);
+    expect(liveUsage?.fileDiff).toEqual(sampleFileDiff);
+    expect(liveUsage?.elicitationCard).toEqual(sampleElicitationCard);
+  });
+
+  it("collectSessionTreePendingGates 支持根/子/孙三层去重排序、祖先冒泡、终态退场与环引用有界防御", () => {
+    let state = createEmptySessionTimeline("node-a", "sess-tree", GEN1);
+
+    // 通过 subagentIndex 注册一级子会话 sub-1，通过 delegation 卡片注册二级孙会话 sub-1-1
+    state = applySubagentsList(state, {
+      sessionId: "sess-tree",
+      generation: GEN1,
+      subagents: [
+        {
+          delegationId: "del-sub-1",
+          subagentSessionId: "sub-1",
+          parentSessionId: "sess-tree",
+          parentAnchorSeq: 2,
+          parentTurnIndex: 0,
+          title: "一级子会话",
+          status: "running",
+          hasHistory: true,
+        },
+      ],
+    });
+
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 5, anchorSeq: 1 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "sub1-del-grand",
+        kind: "subagent_delegation",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "delegate grandchild",
+        subagentSessionId: "sub-1",
+        delegation: {
+          delegationId: "del-sub-1-1",
+          subagentSessionId: "sub-1-1",
+          parentSessionId: "sub-1",
+          parentToolCallId: "tc-del",
+          title: "二级孙会话",
+          status: "running",
+        },
+      },
+    });
+
+    // 根会话待决审批（anchorSeq=8）与待决提问（anchorSeq=9）
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 10, anchorSeq: 8 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "root-appr-1",
+        kind: "approval_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "审批根命令",
+        subagentSessionId: null,
+        approvalCard: {
+          approvalId: "appr-root",
+          toolCallId: "tc-root",
+          toolName: "bash",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: null,
+        },
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 11, anchorSeq: 9 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "root-elicit-1",
+        kind: "elicitation_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "根提问",
+        subagentSessionId: null,
+        elicitationCard: {
+          ...sampleElicitationCard,
+          elicitationId: "elicit-root",
+          status: "pending",
+          subagentSessionId: null,
+        },
+      },
+    });
+
+    // 同序号更深层去重测试：appr-dup 同时出现在主时间线（depth=0, seq=12）与 sub-1（depth=1, seq=12），应取更深层 sub-1
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 12, anchorSeq: 20 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "dup-appr-shallow",
+        kind: "approval_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "浅层投影",
+        subagentSessionId: null,
+        approvalCard: {
+          approvalId: "appr-dup",
+          toolCallId: "tc-dup",
+          toolName: "read_file",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: null,
+        },
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 12, anchorSeq: 3 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "dup-appr-deep",
+        kind: "approval_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "子会话投影",
+        subagentSessionId: "sub-1",
+        approvalCard: {
+          approvalId: "appr-dup",
+          toolCallId: "tc-dup",
+          toolName: "read_file",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: "sub-1",
+        },
+      },
+    });
+
+    // 一级子会话额外同 anchorSeq 的两个待决审批测试字典序排序（a-item < b-item）
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 13, anchorSeq: 5 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "sub1-appr-b",
+        kind: "approval_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "sub1 b",
+        subagentSessionId: "sub-1",
+        approvalCard: {
+          approvalId: "appr-sub1-b",
+          toolCallId: "tc-sub1-b",
+          toolName: "write_file",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: "sub-1",
+        },
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 14, anchorSeq: 5 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "sub1-appr-a",
+        kind: "approval_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "sub1 a",
+        subagentSessionId: "sub-1",
+        approvalCard: {
+          approvalId: "appr-sub1-a",
+          toolCallId: "tc-sub1-a",
+          toolName: "write_file",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: "sub-1",
+        },
+      },
+    });
+
+    // 二级孙会话（sub-1-1）待决审批与待决提问
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 15, anchorSeq: 2 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "grand-appr-1",
+        kind: "approval_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "孙审批",
+        subagentSessionId: "sub-1-1",
+        approvalCard: {
+          approvalId: "appr-grand",
+          toolCallId: "tc-grand",
+          toolName: "shell",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: "sub-1-1",
+        },
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 16, anchorSeq: 3 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "grand-elicit-1",
+        kind: "elicitation_card",
+        turnIndex: 0,
+        isComplete: false,
+        textDelta: "孙提问",
+        subagentSessionId: "sub-1-1",
+        elicitationCard: {
+          ...sampleElicitationCard,
+          elicitationId: "elicit-grand",
+          status: "pending",
+          subagentSessionId: "sub-1-1",
+        },
+      },
+    });
+
+    const gates1 = collectSessionTreePendingGates(state);
+    // 排序：depth 升序 -> anchorSeq 升序 -> itemKey 字典序
+    expect(gates1.pendingApprovals.map((e) => [e.depth, e.itemKey])).toEqual([
+      [0, "root-appr-1"],
+      [1, "dup-appr-deep"],
+      [1, "sub1-appr-a"],
+      [1, "sub1-appr-b"],
+      [2, "grand-appr-1"],
+    ]);
+    expect(gates1.pendingElicitations.map((e) => [e.depth, e.itemKey])).toEqual([
+      [0, "root-elicit-1"],
+      [2, "grand-elicit-1"],
+    ]);
+    // sub-1 计数 = sub-1 自身(3) + 孙子 sub-1-1(1) = 4
+    expect(gates1.pendingApprovalCountBySubagent).toEqual({
+      "sub-1": 4,
+      "sub-1-1": 1,
+    });
+    // sub-1 提问计数 = 孙子 sub-1-1(1) 向上冒泡 = 1
+    expect(gates1.pendingElicitationCountBySubagent).toEqual({
+      "sub-1": 1,
+      "sub-1-1": 1,
+    });
+
+    // 终态覆盖退场：较低序号的旧 pending 不覆盖高序号，较高序号的 approved / submitted / cancelled 立即退场
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 20, anchorSeq: 2 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "grand-appr-1",
+        kind: "approval_card",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: "已批准",
+        subagentSessionId: "sub-1-1",
+        approvalCard: {
+          approvalId: "appr-grand",
+          toolCallId: "tc-grand",
+          toolName: "shell",
+          status: "approved",
+          selectedOptionId: "allow_once",
+          options: [],
+          subagentSessionId: "sub-1-1",
+        },
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 21, anchorSeq: 3 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "grand-elicit-1",
+        kind: "elicitation_card",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: "已提交",
+        subagentSessionId: "sub-1-1",
+        elicitationCard: {
+          ...sampleElicitationCard,
+          elicitationId: "elicit-grand",
+          status: "submitted",
+          subagentSessionId: "sub-1-1",
+          submittedAnswer: {
+            answers: [{ questionId: "q1", selectedOptionIds: ["opt-full"] }],
+            customNote: null,
+          },
+        },
+      },
+    });
+    state = applyStreamDelta(state, {
+      streamId: "sess-tree",
+      stamp: { generation: GEN1, eventSeq: 22, anchorSeq: 9 },
+      mergeMode: "replace",
+      coalesced: false,
+      delta: {
+        itemKey: "root-elicit-1",
+        kind: "elicitation_card",
+        turnIndex: 0,
+        isComplete: true,
+        textDelta: "已跳过",
+        subagentSessionId: null,
+        elicitationCard: {
+          ...sampleElicitationCard,
+          elicitationId: "elicit-root",
+          status: "cancelled",
+          subagentSessionId: null,
+        },
+      },
+    });
+
+    const gates2 = collectSessionTreePendingGates(state);
+    expect(gates2.pendingApprovals.some((e) => e.approvalId === "appr-grand")).toBe(false);
+    expect(gates2.pendingElicitations).toEqual([]);
+    expect(gates2.pendingApprovalCountBySubagent).toEqual({ "sub-1": 3 });
+    expect(gates2.pendingElicitationCountBySubagent).toEqual({});
+
+    // 异常环状父子索引防御：自环与 sub-a -> sub-b -> sub-a 相互环引用，有界终止且不抛错
+    const cyclicState = applySubagentsList(
+      createEmptySessionTimeline("node-a", "sess-cyclic", GEN1),
+      {
+        sessionId: "sess-cyclic",
+        generation: GEN1,
+        subagents: [
+          {
+            delegationId: "d-self",
+            subagentSessionId: "sub-self",
+            parentSessionId: "sub-self",
+            parentAnchorSeq: 1,
+            parentTurnIndex: 0,
+            title: "self-loop",
+            status: "running",
+            hasHistory: false,
+          },
+          {
+            delegationId: "d-a",
+            subagentSessionId: "sub-a",
+            parentSessionId: "sub-b",
+            parentAnchorSeq: 2,
+            parentTurnIndex: 0,
+            title: "a",
+            status: "running",
+            hasHistory: false,
+          },
+          {
+            delegationId: "d-b",
+            subagentSessionId: "sub-b",
+            parentSessionId: "sub-a",
+            parentAnchorSeq: 3,
+            parentTurnIndex: 0,
+            title: "b",
+            status: "running",
+            hasHistory: false,
+          },
+        ],
+      },
+    );
+    const cyclicWithCards = applyStreamDelta(
+      applyStreamDelta(cyclicState, {
+        streamId: "sess-cyclic",
+        stamp: { generation: GEN1, eventSeq: 1, anchorSeq: 1 },
+        mergeMode: "replace",
+        coalesced: false,
+        delta: {
+          itemKey: "cyc-self-appr",
+          kind: "approval_card",
+          turnIndex: 0,
+          isComplete: false,
+          textDelta: "self",
+          subagentSessionId: "sub-self",
+          approvalCard: {
+            approvalId: "appr-self",
+            toolCallId: "tc-self",
+            toolName: "bash",
+            status: "pending",
+            selectedOptionId: null,
+            options: [],
+            subagentSessionId: "sub-self",
+          },
+        },
+      }),
+      {
+        streamId: "sess-cyclic",
+        stamp: { generation: GEN1, eventSeq: 2, anchorSeq: 2 },
+        mergeMode: "replace",
+        coalesced: false,
+        delta: {
+          itemKey: "cyc-a-appr",
+          kind: "approval_card",
+          turnIndex: 0,
+          isComplete: false,
+          textDelta: "a",
+          subagentSessionId: "sub-a",
+          approvalCard: {
+            approvalId: "appr-a",
+            toolCallId: "tc-a",
+            toolName: "bash",
+            status: "pending",
+            selectedOptionId: null,
+            options: [],
+            subagentSessionId: "sub-a",
+          },
+        },
+      },
+    );
+
+    const cyclicGates = collectSessionTreePendingGates(cyclicWithCards);
+    expect(cyclicGates.pendingApprovals).toHaveLength(2);
+    expect(cyclicGates.pendingApprovalCountBySubagent["sub-self"]).toBe(1);
+    expect(cyclicGates.pendingApprovalCountBySubagent["sub-a"]).toBe(1);
+    expect(cyclicGates.pendingApprovalCountBySubagent["sub-b"]).toBe(1);
   });
 });

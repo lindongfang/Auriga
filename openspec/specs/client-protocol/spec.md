@@ -201,12 +201,12 @@
 
 ### Requirement: 会话重命名与运行配置动态切换强类型指令契约
 
-共享通信协议 MUST 新增强类型会话指令 `session_rename`（`SessionRenameParams`，自定义脱敏 `Debug` 隐匿标题原文）与 `session_config_update`（`SessionConfigUpdateParams`），成功均返回 `SessionSummary`；`SessionCreateParams` 与 `SessionSummary` MUST 向后兼容扩展可选 `model` 与 `permissionMode` 且自定义脱敏 `Debug`；控制面 MUST 对两条指令及新参数强制执行 `SessionWriteToken` 鉴权，`session_rename` 由控制面实际执行并返回最新 `SessionSummary`，尚在后端实现中的 `session_config_update` 与 `SessionCreateParams` 未就绪参数 MUST 保持非静默 `CapabilityUnsupported` 占位保护。
+共享通信协议 MUST 新增强类型会话指令 `session_rename`（`SessionRenameParams`，自定义脱敏 `Debug` 隐匿标题原文）与 `session_config_update`（`SessionConfigUpdateParams`），成功均返回 `SessionSummary`；`SessionCreateParams` 与 `SessionSummary` MUST 向后兼容扩展可选 `model` 与 `permissionMode` 且自定义脱敏 `Debug`；控制面 MUST 对两条指令及新参数强制执行 `SessionWriteToken` 鉴权，`session_rename` 与 `session_config_update` 均由控制面实际校验执行并返回最新 `SessionSummary`，而尚在后续工作包落地的 `SessionCreateParams` 未就绪参数 MUST 继续保持非静默 `CapabilityUnsupported` 占位保护。
 
 #### Scenario: `session_rename` 与 `session_config_update` 往返序列化、脱敏调试与控制面占位鉴权
 
 - **WHEN** 构造并编解码 `session_rename`（覆盖非空标题与 `title: null` 恢复默认）、`session_config_update`（可选 `model` / `permissionMode`）、携带或省略 `model`/`permissionMode` 的 `SessionCreateParams` 与 `SessionSummary`，格式化打印其 `Debug` 输出，并以 `LocalOwner`、`RemoteClient`、`LocalAdmin` 与 `RemoteNotifier` 分别调用控制面 `session_rename`、`session_config_update` 或带新字段的 `session_create` 时
-- **THEN** 全部合法请求与 `SessionSummary` 响应 MUST 按 `snake_case` `action` 与 `camelCase` 属性键无损往返且省略新字段的旧版样本正常解码；`SessionRenameParams`、`SessionCreateParams` 与 `SessionSummary` 的 `Debug` 文本 MUST 不包含标题原文或工作区路径；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`；`session_rename` 对 `LocalOwner`/`RemoteClient` 的实际重命名执行与校验 MUST 生效（不存在会话返回 `InvalidRequest` 而非占位拒绝），而未就绪的 `session_config_update` 与带新参数的 `session_create` MUST 继续返回 `CapabilityUnsupported` 而非静默丢弃
+- **THEN** 全部合法请求与 `SessionSummary` 响应 MUST 按 `snake_case` `action` 与 `camelCase` 属性键无损往返且省略新字段的旧版样本正常解码；`SessionRenameParams`、`SessionCreateParams` 与 `SessionSummary` 的 `Debug` 文本 MUST 不包含标题原文或工作区路径；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`；`session_rename` 与 `session_config_update` 对 `LocalOwner`/`RemoteClient` 的实际校验与执行 MUST 生效（不存在会话返回 `InvalidRequest` 而非占位拒绝），而带未就绪 `model`/`permissionMode` 参数的 `session_create` MUST 继续返回 `CapabilityUnsupported` 而非静默丢弃
 
 ### Requirement: 宿主级全局并发进程池向后兼容契约与管理指令
 
@@ -237,12 +237,12 @@
 
 ### Requirement: 多子题结构化提问卡与单次裁决强类型指令契约
 
-共享通信协议 MUST 在 `TimelineItemKind` 新增 `elicitation_card`，在 `TimelineDelta` 与 `TimelineHistoryItem` 提供可选 `elicitationCard`（`ElicitationCardPayload`，含 `1..N` 子题、`allowCustomInput`、`subagentSessionId`、开放状态 `ElicitationCardStatus` 与 `submittedAnswer`），并新增 `elicitation_respond` 指令；`ElicitationDecisionInput` MUST 拒绝未知裁决变体，含敏感文本的结构体 MUST 脱敏 `Debug`，控制面校验 `SessionWriteToken`、`Persistent` 并占位返回 `CapabilityUnsupported`。
+共享通信协议 MUST 在 `TimelineItemKind` 新增 `elicitation_card`，在 `TimelineDelta` 与 `TimelineHistoryItem` 提供可选 `elicitationCard`（`ElicitationCardPayload`，含 `1..N` 子题、`allowCustomInput`、`subagentSessionId`、开放状态 `ElicitationCardStatus` 与 `submittedAnswer`），并新增 `elicitation_respond` 指令；`ElicitationDecisionInput` MUST 拒绝未知裁决变体，含敏感文本的结构体 MUST 脱敏 `Debug`，控制面校验 `SessionWriteToken`、登记 `Persistent` 幂等分类并路由至目标 `SessionActor` 执行单次裁决屏障（对未知/未决提问或非法答案提交返回 `InvalidRequest`）。
 
 #### Scenario: `ElicitationCard` 与 `elicitation_respond` 往返编解码、闭合裁决失败关闭、脱敏与控制面占位鉴权
 
 - **WHEN** 编解码处于 `pending` 与 `submitted`（含 `submittedAnswer` 与 `customNote`）状态的 `ElicitationCardPayload`、编解码 `elicitation_respond`（覆盖 `submit` 与 `cancelled` 分支及未知裁决变体）、输出各结构体的 `Debug` 文本，并以 `LocalOwner`、`RemoteClient`、`LocalAdmin` 与 `RemoteNotifier` 调用控制面 `elicitation_respond` 时
-- **THEN** 合法多题卡片与裁决请求 MUST 无损往返且省略 `elicitationCard` 的旧版时间线 JSON 正常解码为 `None`；未知 `ElicitationDecisionInput` 变体 MUST 反序列化失败关闭；所有 `Debug` 文本 MUST 不包含 `shortStem`、`prompt`、`label`、`description` 或 `customNote` 原文；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`，对 `LocalOwner` 与 `RemoteClient` 占位调用 MUST 登记 `Persistent` 幂等分类并返回 `CapabilityUnsupported`
+- **THEN** 合法多题卡片与裁决请求 MUST 无损往返且省略 `elicitationCard` 的旧版时间线 JSON 正常解码为 `None`；未知 `ElicitationDecisionInput` 变体 MUST 反序列化失败关闭；所有 `Debug` 文本 MUST 不包含 `shortStem`、`prompt`、`label`、`description` 或 `customNote` 原文；控制面对 `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`，对 `LocalOwner` 与 `RemoteClient` 调用 MUST 登记 `Persistent` 幂等分类并交由 `SessionActor` 串行校验裁决（无对应待决卡片时返回 `InvalidRequest`）
 
 ### Requirement: 严守 `256 KiB` 硬上限的工作区文件列表与内联加 Blob 源码读取契约
 

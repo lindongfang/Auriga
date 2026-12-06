@@ -837,7 +837,7 @@ impl HostHarnessAdapter {
 
     async fn inspect_capabilities(&self, harness_id: &str) -> HarnessCapabilities {
         if let Ok(backend) = self.select_backend(harness_id).await {
-            backend.capabilities()
+            backend.capabilities_for(harness_id)
         } else {
             let driver_track = match self.resolve_track(harness_id) {
                 DriverTrack::Native => DriverTrackWire::Native,
@@ -1171,6 +1171,28 @@ impl HarnessPort for HostHarnessAdapter {
             res
         })
     }
+
+    fn evict_read_warmers_for_workspace<'a>(
+        &'a self,
+        workspace_path: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.acp_backend
+                .evict_read_cache_for_workspace(workspace_path)
+                .await;
+            self.codex_backend
+                .evict_read_cache_for_workspace(workspace_path)
+                .await;
+            let native_list: Vec<Arc<dyn HarnessDriverBackend>> = self
+                .native_backends
+                .read()
+                .map(|guard| guard.values().cloned().collect())
+                .unwrap_or_default();
+            for backend in native_list {
+                backend.evict_read_cache_for_workspace(workspace_path).await;
+            }
+        })
+    }
 }
 
 struct PermittedSessionHandle {
@@ -1227,6 +1249,14 @@ impl HarnessSessionHandle for PermittedSessionHandle {
         target: ReviewTargetWire,
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
         self.inner.start_review(target)
+    }
+
+    fn set_session_config<'a>(
+        &'a self,
+        model: Option<&'a str>,
+        permission_mode: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        self.inner.set_session_config(model, permission_mode)
     }
 
     fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
@@ -1324,6 +1354,9 @@ mod tests {
                     native_session_id: Some("native-1".to_owned()),
                     handle: Arc::new(DummyHandle),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -1345,6 +1378,9 @@ mod tests {
                     native_session_id: Some(native_session_id),
                     handle: Arc::new(DummyHandle),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }

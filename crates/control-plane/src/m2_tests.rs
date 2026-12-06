@@ -240,6 +240,16 @@ impl ControlStore for FaultyControlStore {
             .set_session_archived(session_id, archived, updated_at_ms)
     }
 
+    fn mark_session_worktree_cleaned(
+        &self,
+        session_id: &str,
+        cleaned: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        self.inner
+            .mark_session_worktree_cleaned(session_id, cleaned, updated_at_ms)
+    }
+
     fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
         self.inner.delete_session_hard(session_id)
     }
@@ -595,6 +605,9 @@ impl HarnessPort for InteractiveHarnessPort {
                 native_session_id: Some(format!("native-{calls}")),
                 handle,
                 events: outer_rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
@@ -990,7 +1003,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -2522,6 +2535,9 @@ impl HarnessPort for ManualHarnessPort {
                     cancelled: AtomicBool::new(false),
                 }),
                 events: rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
@@ -3134,6 +3150,10 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
         native_session_id: None,
         title: Some("Cold".to_owned()),
         archived: false,
+        git_branch: None,
+        is_worktree: false,
+        worktree_path: None,
+        worktree_cleaned: false,
         created_at_ms: 100,
         updated_at_ms: 100,
     });
@@ -3840,6 +3860,9 @@ mod m2_3_tests {
                         events_tx: tx,
                     }),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -3863,6 +3886,9 @@ mod m2_3_tests {
                         events_tx: tx,
                     }),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -4335,7 +4361,7 @@ mod m2_3_tests {
     #[test]
     fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
         let store = InMemoryControlStore::new();
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
 
         store
             .register_workspace(WorkspaceRecord {
@@ -4353,6 +4379,10 @@ mod m2_3_tests {
                 native_session_id: Some("nat-1".to_owned()),
                 title: Some("First".to_owned()),
                 archived: false,
+                git_branch: None,
+                is_worktree: false,
+                worktree_path: None,
+                worktree_cleaned: false,
                 created_at_ms: 100,
                 updated_at_ms: 100,
             })
@@ -4366,6 +4396,10 @@ mod m2_3_tests {
             native_session_id: Some("nat-1".to_owned()),
             title: None,
             archived: false,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
             created_at_ms: 101,
             updated_at_ms: 101,
         });

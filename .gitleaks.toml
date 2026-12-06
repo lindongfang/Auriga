@@ -304,3 +304,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^AURIGA_ACP041_SECRET_SENTINEL_777$''']
 paths = ['''^crates/host/tests/codex_app_server_interop\.rs$''']
+
+[[allowlists]]
+description = "明确假阳性；WKBN-021 contract-client-timeline-recovery.test.ts 孙会话提问卡时间线条目键名 itemKey: \"grand-elicit-1\" 因变量名含 Key 且熵值 3.52 触发 generic-api-key 误报，2026-12-06 核对，来源 df514147；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^grand-elicit-1$''']
+paths = ['''^clients/tests/unit/contract-client-timeline-recovery\.test\.ts$''']

@@ -67,6 +67,10 @@ fn sample_session(
         archived,
         created_at_ms: created,
         updated_at_ms: updated,
+        git_branch: None,
+        is_worktree: false,
+        worktree_path: None,
+        worktree_cleaned: false,
     }
 }
 

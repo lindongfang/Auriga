@@ -131,6 +131,9 @@ impl HarnessPort for ProbeHarnessPort {
                 native_session_id: Some(format!("probe-native-{seq}")),
                 handle,
                 events: rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
@@ -155,6 +158,9 @@ impl HarnessPort for ProbeHarnessPort {
                 native_session_id: Some(native_session_id),
                 handle,
                 events: rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
