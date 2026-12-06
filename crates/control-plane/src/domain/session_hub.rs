@@ -10,11 +10,12 @@ use std::time::Duration;
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
     CursorStreamFrame, DeltaMergeMode, FileDiffEntry, FileDiffPayload, HarnessCapabilities,
-    MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire, ReviewTargetWire,
-    SessionCreatedResult, SessionForkedResult, SessionPrewarmResult, SessionPromptAcceptedResult,
-    SessionRevertedResult, SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice,
-    StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind, UserPromptStatus,
+    MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire, PlanChecklistItem,
+    PlanChecklistItemStatus, PlanChecklistPayload, ReviewTargetWire, SessionCreatedResult,
+    SessionForkedResult, SessionPrewarmResult, SessionPromptAcceptedResult, SessionRevertedResult,
+    SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor,
+    SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
+    TimelineGeneration, TimelineItemKind, UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -41,6 +42,21 @@ pub const MAX_SINGLE_DIFF_PREVIEW_BYTES: usize = 16 * 1024;
 
 /// 控制面单帧结构化 Diff 所有文件内联预览合计预算上限（`64 KiB`）。
 pub const MAX_FRAME_DIFF_PREVIEW_BYTES: usize = 64 * 1024;
+
+/// 单个 `PlanChecklistPayload` 允许保留的最大任务条目数。
+pub const MAX_PLAN_CHECKLIST_ITEMS: usize = 64;
+
+/// 单个 `PlanChecklistPayload` 标题最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_TITLE_BYTES: usize = 512;
+
+/// 单个 `PlanChecklistItem` 条目标识最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_ITEM_ID_BYTES: usize = 64;
+
+/// 单个 `PlanChecklistItem` 正文最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES: usize = 512;
+
+/// 单个 `PlanChecklistPayload` JSON 序列化最大字节上限（`16 KiB`），防击穿控制帧预算。
+pub const MAX_PLAN_CHECKLIST_PAYLOAD_BYTES: usize = 16 * 1024;
 
 /// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（1 小时，`0` 表示关闭自动空闲卸载）。
 pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 60 * 60;
@@ -1897,6 +1913,44 @@ impl ActorContext {
                         turn_usage: Some(usage),
                         prompt_status: None,
                         plan_checklist: None,
+                        elicitation_card: None,
+                    },
+                    DeltaMergeMode::Replace,
+                );
+            }
+            HarnessStreamEvent::PlanChecklist {
+                subagent_session_id,
+                payload,
+            } => {
+                let norm_sub = subagent_session_id.filter(|s| !s.trim().is_empty());
+                let (turn_index, scoped_key) = if let Some(ref sub) = norm_sub {
+                    let sub_turn = *self.subagent_turns.get(sub).unwrap_or(&0);
+                    (sub_turn, format!("sub:{sub}:t{sub_turn}:plan"))
+                } else {
+                    let root_turn = self.turn_index;
+                    (root_turn, format!("t{root_turn}:plan"))
+                };
+                let bounded = bound_plan_checklist_payload(payload);
+                let is_complete = !bounded.items.is_empty()
+                    && bounded
+                        .items
+                        .iter()
+                        .all(|item| item.status == PlanChecklistItemStatus::Completed);
+                self.emit_delta(
+                    Some(&scoped_key),
+                    TimelineDelta {
+                        item_key: scoped_key.clone(),
+                        kind: TimelineItemKind::PlanChecklist,
+                        turn_index,
+                        is_complete,
+                        text_delta: None,
+                        subagent_session_id: norm_sub,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: Some(bounded),
                         elicitation_card: None,
                     },
                     DeltaMergeMode::Replace,
@@ -3788,4 +3842,119 @@ fn truncate_diff_utf8_prefix(raw: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &raw[..end]
+}
+
+fn truncate_utf8_with_ellipsis(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_owned();
+    }
+    let ellipsis = "…";
+    if max_bytes <= ellipsis.len() {
+        return truncate_diff_utf8_prefix(raw, max_bytes).to_owned();
+    }
+    let prefix = truncate_diff_utf8_prefix(raw, max_bytes - ellipsis.len());
+    format!("{prefix}{ellipsis}")
+}
+
+/// 按条目上限、字段字节上限及 `16 KiB` 总序列化上限对 [`PlanChecklistPayload`] 执行 UTF-8 安全有界裁剪。
+#[must_use]
+pub fn bound_plan_checklist_payload(mut payload: PlanChecklistPayload) -> PlanChecklistPayload {
+    payload.title = payload
+        .title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .map(|t| truncate_utf8_with_ellipsis(&t, MAX_PLAN_CHECKLIST_TITLE_BYTES));
+
+    if payload.items.len() > MAX_PLAN_CHECKLIST_ITEMS {
+        payload.items.truncate(MAX_PLAN_CHECKLIST_ITEMS);
+    }
+    payload.items = payload
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let trimmed_id = item.id.trim();
+            let id_source = if trimmed_id.is_empty() {
+                format!("step-{}", idx + 1)
+            } else {
+                trimmed_id.to_owned()
+            };
+            let id = truncate_utf8_with_ellipsis(&id_source, MAX_PLAN_CHECKLIST_ITEM_ID_BYTES);
+            let text =
+                truncate_utf8_with_ellipsis(item.text.trim(), MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES);
+            PlanChecklistItem {
+                id,
+                text,
+                status: item.status,
+            }
+        })
+        .collect();
+
+    while !payload.items.is_empty() {
+        let encoded_len = serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len());
+        if encoded_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES {
+            return payload;
+        }
+        payload.items.pop();
+    }
+
+    if serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len())
+        > MAX_PLAN_CHECKLIST_PAYLOAD_BYTES
+    {
+        payload.title = None;
+    }
+    payload
+}
+
+#[cfg(test)]
+mod plan_checklist_unit_tests {
+    use super::*;
+
+    #[test]
+    fn bound_plan_checklist_payload_clamps_multibyte_and_total_json_budget() {
+        let long_title = "标题🦀".repeat(200);
+        let long_text = "步骤中文🦀文本".repeat(200);
+        let items = (0..100)
+            .map(|i| PlanChecklistItem {
+                id: format!("step-{i}-{}", "x".repeat(80)),
+                text: long_text.clone(),
+                status: PlanChecklistItemStatus::InProgress,
+            })
+            .collect();
+        let bounded = bound_plan_checklist_payload(PlanChecklistPayload {
+            title: Some(long_title),
+            items,
+        });
+        assert!(
+            bounded
+                .title
+                .as_ref()
+                .is_some_and(|t| t.len() <= MAX_PLAN_CHECKLIST_TITLE_BYTES)
+        );
+        assert!(bounded.items.len() <= MAX_PLAN_CHECKLIST_ITEMS);
+        for item in &bounded.items {
+            assert!(item.id.len() <= MAX_PLAN_CHECKLIST_ITEM_ID_BYTES);
+            assert!(item.text.len() <= MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES);
+        }
+        let json_len = serde_json::to_vec(&bounded).expect("serialize").len();
+        assert!(json_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES);
+
+        // 即使因大量双引号/反斜杠转义膨胀，总字节仍必须被压至 <= 16 KiB
+        let escaping_items = (0..MAX_PLAN_CHECKLIST_ITEMS)
+            .map(|i| PlanChecklistItem {
+                id: format!("id-{i}"),
+                text: "\"".repeat(MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES),
+                status: PlanChecklistItemStatus::Pending,
+            })
+            .collect();
+        let escaped_bounded = bound_plan_checklist_payload(PlanChecklistPayload {
+            title: Some("\"".repeat(MAX_PLAN_CHECKLIST_TITLE_BYTES)),
+            items: escaping_items,
+        });
+        let escaped_len = serde_json::to_vec(&escaped_bounded)
+            .expect("serialize")
+            .len();
+        assert!(escaped_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES);
+        assert!(escaped_bounded.items.len() < MAX_PLAN_CHECKLIST_ITEMS);
+    }
 }

@@ -1627,6 +1627,53 @@ pub(crate) struct FileChangeApprovalParamsWire {
     pub reason: Option<String>,
 }
 
+/// 回合计划步骤状态枚举（兼容 Codex App Server v2 `inProgress` 与 `in_progress` 及未来状态兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum CodexTurnPlanStepStatus {
+    /// 待执行。
+    #[default]
+    #[serde(rename = "pending")]
+    Pending,
+    /// 进行中。
+    #[serde(rename = "inProgress", alias = "in_progress")]
+    InProgress,
+    /// 已完成。
+    #[serde(rename = "completed")]
+    Completed,
+    /// 未来或未知状态前向兜底。
+    #[serde(other)]
+    Unknown,
+}
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// 回合计划单条步骤结构（自定义脱敏 `Debug` 隐匿 `step` 正文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexTurnPlanStep {
+    /// 步骤描述文本。
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub step: String,
+    /// 步骤当前生命周期状态。
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub status: CodexTurnPlanStepStatus,
+}
+
+impl fmt::Debug for CodexTurnPlanStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexTurnPlanStep")
+            .field("step", &"[REDACTED]")
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
 /// 服务端推送的结构化通知（对未识别方法名提供 `Unknown` 安全兜底，自定义 `Debug` 屏蔽正文）。
 #[derive(Clone)]
 pub enum CodexServerNotification {
@@ -1754,6 +1801,10 @@ pub enum CodexServerNotification {
         thread_id: String,
         /// 回合 ID。
         turn_id: String,
+        /// 可选计划说明或上下文摘要。
+        explanation: Option<String>,
+        /// 按执行顺序排列的计划步骤列表。
+        plan: Vec<CodexTurnPlanStep>,
     },
     /// 线程 Token 遥测更新（`thread/tokenUsage/updated`）。
     ThreadTokenUsageUpdated {
@@ -1875,10 +1926,17 @@ impl CodexServerNotification {
                 .field("turn_id", turn_id)
                 .field("diff_bytes", &diff.len())
                 .finish(),
-            Self::TurnPlanUpdated { thread_id, turn_id } => f
+            Self::TurnPlanUpdated {
+                thread_id,
+                turn_id,
+                explanation,
+                plan,
+            } => f
                 .debug_struct("TurnPlanUpdated")
                 .field("thread_id", thread_id)
                 .field("turn_id", turn_id)
+                .field("explanation_present", &explanation.is_some())
+                .field("plan", plan)
                 .finish(),
             Self::ThreadTokenUsageUpdated {
                 thread_id,
@@ -2027,9 +2085,13 @@ struct ItemDeltaWire {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ThreadTurnOnlyWire {
+struct TurnPlanUpdatedWire {
     thread_id: String,
     turn_id: String,
+    #[serde(default)]
+    explanation: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    plan: Vec<CodexTurnPlanStep>,
 }
 
 #[derive(Deserialize)]
@@ -2242,11 +2304,13 @@ impl CodexServerNotification {
                 })
             }
             "turn/plan/updated" => {
-                let w: ThreadTurnOnlyWire =
+                let w: TurnPlanUpdatedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::TurnPlanUpdated {
                     thread_id: w.thread_id,
                     turn_id: w.turn_id,
+                    explanation: w.explanation,
+                    plan: w.plan,
                 })
             }
             "thread/tokenUsage/updated" => {
@@ -2566,4 +2630,80 @@ pub fn sanitize_turn_error_message(error: &CodexTurnError) -> (DriverErrorHint, 
         DriverErrorHint::None => "Codex 回合执行失败",
     };
     (hint, msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_plan_updated_parses_statuses_null_tolerance_and_redacts_debug() {
+        let raw = RawValue::from_string(
+            r#"{
+                "threadId": "thr-1",
+                "turnId": "turn-1",
+                "explanation": "PLAN_TITLE_SENTINEL",
+                "plan": [
+                    { "step": "STEP_ONE_SENTINEL", "status": "completed" },
+                    { "step": "STEP_TWO_SENTINEL", "status": "inProgress" },
+                    { "step": "STEP_THREE_SENTINEL", "status": "in_progress" },
+                    { "step": "STEP_FOUR_SENTINEL", "status": "future_state_xyz" },
+                    { "step": null, "status": null }
+                ],
+                "unknownExtra": { "k": 1 }
+            }"#
+            .to_owned(),
+        )
+        .expect("raw");
+
+        let parsed = CodexServerNotification::parse("turn/plan/updated", Some(&raw))
+            .expect("parse turn/plan/updated");
+        match &parsed {
+            CodexServerNotification::TurnPlanUpdated {
+                thread_id,
+                turn_id,
+                explanation,
+                plan,
+            } => {
+                assert_eq!(thread_id, "thr-1");
+                assert_eq!(turn_id, "turn-1");
+                assert_eq!(explanation.as_deref(), Some("PLAN_TITLE_SENTINEL"));
+                assert_eq!(plan.len(), 5);
+                assert_eq!(plan[0].status, CodexTurnPlanStepStatus::Completed);
+                assert_eq!(plan[1].status, CodexTurnPlanStepStatus::InProgress);
+                assert_eq!(plan[2].status, CodexTurnPlanStepStatus::InProgress);
+                assert_eq!(plan[3].status, CodexTurnPlanStepStatus::Unknown);
+                assert_eq!(plan[4].step, "");
+                assert_eq!(plan[4].status, CodexTurnPlanStepStatus::Pending);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let dbg = format!("{parsed:?}");
+        assert!(!dbg.contains("PLAN_TITLE_SENTINEL"));
+        assert!(!dbg.contains("STEP_ONE_SENTINEL"));
+        assert!(!dbg.contains("STEP_TWO_SENTINEL"));
+        assert!(!dbg.contains("STEP_THREE_SENTINEL"));
+        assert!(!dbg.contains("STEP_FOUR_SENTINEL"));
+        assert!(dbg.contains("explanation_present: true"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        // 缺失或显式 null plan/explanation 均降级为空列表而不报错
+        let null_raw = RawValue::from_string(
+            r#"{ "threadId": "thr-2", "turnId": "turn-2", "explanation": null, "plan": null }"#
+                .to_owned(),
+        )
+        .expect("null_raw");
+        let parsed_null = CodexServerNotification::parse("turn/plan/updated", Some(&null_raw))
+            .expect("parse null plan");
+        match parsed_null {
+            CodexServerNotification::TurnPlanUpdated {
+                explanation, plan, ..
+            } => {
+                assert!(explanation.is_none());
+                assert!(plan.is_empty());
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
 }

@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessCapabilities,
-    HarnessCircuitReasonWire, HarnessCircuitStateWire, SubagentStatus, TimelineItemKind,
+    HarnessCircuitReasonWire, HarnessCircuitStateWire, PlanChecklistItem, PlanChecklistItemStatus,
+    PlanChecklistPayload, SubagentStatus, TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
@@ -2404,25 +2405,24 @@ fn translate_subagent_delegated(
     }
 }
 
-fn translate_acp_update(
-    val: &Value,
-    update_kind: Option<&str>,
-    scope_sub: Option<&str>,
-    seq_counter: &mut u64,
-) -> Option<HarnessStreamEvent> {
-    let kind = match update_kind {
-        Some("agent_thought" | "agent_thought_chunk" | "plan") => TimelineItemKind::ReasoningBlock,
-        Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
-            TimelineItemKind::ToolCall
-        }
-        Some("user_message" | "user_message_chunk") => TimelineItemKind::UserPrompt,
-        _ => TimelineItemKind::AssistantMessage,
+fn parse_acp_plan_status(raw: Option<&str>) -> PlanChecklistItemStatus {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return PlanChecklistItemStatus::Pending;
     };
+    match s.to_ascii_lowercase().as_str() {
+        "pending" | "todo" | "not_started" => PlanChecklistItemStatus::Pending,
+        "in_progress" | "inprogress" | "running" | "active" => PlanChecklistItemStatus::InProgress,
+        "completed" | "done" => PlanChecklistItemStatus::Completed,
+        _ => PlanChecklistItemStatus::Unknown,
+    }
+}
 
+fn extract_acp_text_from_value(val: &Value) -> Option<String> {
     let content = val.get("content");
-    let text = content
+    content
         .and_then(|block| block.get("text"))
         .and_then(Value::as_str)
+        .or_else(|| content.and_then(Value::as_str))
         .or_else(|| val.get("text").and_then(Value::as_str))
         .map(str::to_owned)
         .or_else(|| {
@@ -2434,7 +2434,140 @@ fn translate_acp_update(
                     .collect::<String>()
             })
         })
-        .filter(|text| !text.is_empty());
+        .filter(|text| !text.is_empty())
+}
+
+fn parse_markdown_checklist(raw: &str) -> Vec<PlanChecklistItem> {
+    let mut items = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let rest_and_status = if let Some(rest) = trimmed
+            .strip_prefix("- [ ] ")
+            .or_else(|| trimmed.strip_prefix("* [ ] "))
+        {
+            Some((PlanChecklistItemStatus::Pending, rest))
+        } else {
+            trimmed
+                .strip_prefix("- [x] ")
+                .or_else(|| trimmed.strip_prefix("- [X] "))
+                .or_else(|| trimmed.strip_prefix("* [x] "))
+                .or_else(|| trimmed.strip_prefix("* [X] "))
+                .map(|rest| (PlanChecklistItemStatus::Completed, rest))
+        };
+        if let Some((status, rest)) = rest_and_status {
+            let text = rest.trim();
+            if !text.is_empty() {
+                let id = format!("step-{}", items.len() + 1);
+                items.push(PlanChecklistItem {
+                    id,
+                    text: text.to_owned(),
+                    status,
+                });
+            }
+        }
+    }
+    items
+}
+
+fn translate_acp_plan_update(val: &Value, scope_sub: Option<&str>) -> Option<HarnessStreamEvent> {
+    let plan_obj = val.get("plan").and_then(Value::as_object);
+    let get_field = |key: &str| -> Option<&Value> {
+        plan_obj
+            .and_then(|obj| obj.get(key))
+            .or_else(|| val.get(key))
+    };
+
+    let title = non_empty_trimmed(get_field("title"))
+        .or_else(|| non_empty_trimmed(get_field("explanation")))
+        .or_else(|| non_empty_trimmed(get_field("summary")))
+        .map(str::to_owned);
+
+    let entries_opt = get_field("entries")
+        .or_else(|| get_field("items"))
+        .or_else(|| get_field("steps"))
+        .and_then(Value::as_array);
+
+    if let Some(entries) = entries_opt {
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let Some(text) = entry
+                .get("content")
+                .and_then(|c| c.as_str().or_else(|| c.get("text").and_then(Value::as_str)))
+                .or_else(|| entry.get("text").and_then(Value::as_str))
+                .or_else(|| entry.get("step").and_then(Value::as_str))
+                .or_else(|| entry.get("title").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let id = non_empty_trimmed(entry.get("id"))
+                .map_or_else(|| format!("step-{}", items.len() + 1), str::to_owned);
+            let status = parse_acp_plan_status(entry.get("status").and_then(Value::as_str));
+            items.push(PlanChecklistItem {
+                id,
+                text: text.to_owned(),
+                status,
+            });
+        }
+        tracing::debug!(
+            item_count = items.len(),
+            has_title = title.is_some(),
+            "acp_plan_checklist_mapped"
+        );
+        return Some(HarnessStreamEvent::PlanChecklist {
+            subagent_session_id: scope_sub.map(str::to_owned),
+            payload: PlanChecklistPayload { title, items },
+        });
+    }
+
+    let raw_text = plan_obj
+        .and_then(|obj| obj.get("content").and_then(Value::as_str))
+        .map(str::to_owned)
+        .or_else(|| extract_acp_text_from_value(val));
+    if let Some(ref raw) = raw_text {
+        let md_items = parse_markdown_checklist(raw);
+        if !md_items.is_empty() {
+            tracing::debug!(
+                item_count = md_items.len(),
+                has_title = title.is_some(),
+                "acp_plan_checklist_markdown_mapped"
+            );
+            return Some(HarnessStreamEvent::PlanChecklist {
+                subagent_session_id: scope_sub.map(str::to_owned),
+                payload: PlanChecklistPayload {
+                    title,
+                    items: md_items,
+                },
+            });
+        }
+    }
+
+    None
+}
+
+fn translate_acp_update(
+    val: &Value,
+    update_kind: Option<&str>,
+    scope_sub: Option<&str>,
+    seq_counter: &mut u64,
+) -> Option<HarnessStreamEvent> {
+    if matches!(update_kind, Some("plan" | "plan_update"))
+        && let Some(plan_ev) = translate_acp_plan_update(val, scope_sub)
+    {
+        return Some(plan_ev);
+    }
+
+    let kind = match update_kind {
+        Some("agent_thought" | "agent_thought_chunk" | "plan") => TimelineItemKind::ReasoningBlock,
+        Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
+            TimelineItemKind::ToolCall
+        }
+        Some("user_message" | "user_message_chunk") => TimelineItemKind::UserPrompt,
+        _ => TimelineItemKind::AssistantMessage,
+    };
+
+    let text = extract_acp_text_from_value(val);
 
     let is_complete = val
         .get("isComplete")
@@ -2541,6 +2674,37 @@ fn translate_update_to_preview(
             is_complete: !matches!(status, SubagentStatus::Running),
             subagent_session_id: Some(subagent_session_id),
         }),
+        HarnessStreamEvent::PlanChecklist {
+            subagent_session_id,
+            payload,
+        } => {
+            let summary = payload
+                .items
+                .iter()
+                .map(|item| {
+                    let mark = match item.status {
+                        PlanChecklistItemStatus::Completed => "[x]",
+                        PlanChecklistItemStatus::InProgress => "[~]",
+                        PlanChecklistItemStatus::Pending | PlanChecklistItemStatus::Unknown => {
+                            "[ ]"
+                        }
+                    };
+                    format!("{mark} {}", redact_sensitive_text(&item.text))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let is_complete = !payload.items.is_empty()
+                && payload
+                    .items
+                    .iter()
+                    .all(|item| item.status == PlanChecklistItemStatus::Completed);
+            Some(ExternalPreviewEntry {
+                kind: TimelineItemKind::PlanChecklist,
+                text: summary,
+                is_complete,
+                subagent_session_id,
+            })
+        }
         _ => None,
     }
 }
@@ -3052,5 +3216,22 @@ mod tests {
             !route.owns_subagent("sub-burst-17-over-limit"),
             "超过 10s 窗口 16 次速率限制的突发委派必须被拦截"
         );
+    }
+
+    #[test]
+    fn acp_042_translate_update_to_preview_maps_plan_checklist_and_redacts() {
+        let mut tracker = PreviewScopeTracker::new("ext-plan".to_owned());
+        let mut seq = 0_u64;
+        let ev = update_event(
+            "ext-plan",
+            r#"{"sessionUpdate":"plan_update","plan":{"title":"Secret","entries":[{"content":"Bearer sk-1234567890abcdef","status":"completed"},{"content":"检查配置","status":"in_progress"}]}}"#,
+        );
+        let preview =
+            translate_update_to_preview(&ev, &mut tracker, &mut seq).expect("preview entry");
+        assert_eq!(preview.kind, TimelineItemKind::PlanChecklist);
+        assert!(!preview.is_complete);
+        assert!(preview.text.contains("[x] "));
+        assert!(preview.text.contains("[~] 检查配置"));
+        assert!(!preview.text.contains("sk-1234567890abcdef"));
     }
 }

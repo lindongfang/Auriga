@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, FileDiffChangeKind, HarnessCapabilities,
-    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, ReviewTargetWire, TimelineItemKind,
-    TurnUsagePayload,
+    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, PlanChecklistPayload, ReviewTargetWire,
+    TimelineItemKind, TurnUsagePayload,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -175,6 +175,13 @@ pub enum HarnessStreamEvent {
     TurnUsage {
         /// 结构化 Token 用量与上下文窗口快照。
         usage: TurnUsagePayload,
+    },
+    /// 单向只读任务规划清单更新（同一回合内按稳定 `item_key` 原位覆盖）。
+    PlanChecklist {
+        /// 可选归属子 Agent 会话标识（根主会话更新填 `None`）。
+        subagent_session_id: Option<String>,
+        /// 任务规划清单结构化快照。
+        payload: PlanChecklistPayload,
     },
     /// 当前轮次运行正常或取消结束。
     TurnFinished {
