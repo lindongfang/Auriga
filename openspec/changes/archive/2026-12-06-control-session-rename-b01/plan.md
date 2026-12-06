@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `reviewer`（不继承开发/用例起草对话） | `[Lens-Contract]` `[Lens-Security]`：标题归一化上限与控制字符边界、脱敏无标题原文泄漏、`SessionWriteToken` 隔离、`deleting_sessions` 防竞态、持久幂等指纹冲突与测试防假阳性 | `verify-suite.mjs --change control-session-rename-b01` 与 `npm run check:spec` 通过，且 R1/R2 无未闭环 `blocker`/`major` | passed | `R1 -> R2 (clean-pass)`：R1 `R1-01`/`R1-02` 已修订并由 R1 reviewer 核验关闭；R2 冷启动收敛审 `0 findings / passed`（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查 `origin/main..<tested-sha>` 实际 diff、零 `clients/*` 改动、无 `unwrap`/`expect`、跨连接广播与持久幂等测试真实性、Red Check 证据与脱敏保护 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待 `WP1` 锁定受测 `commit SHA` 后启动并行门禁 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查 `origin/main..<tested-sha>` 实际 diff、零 `clients/*` 改动、无 `unwrap`/`expect`、跨连接广播与持久幂等测试真实性、Red Check 证据与脱敏保护 | 全部有效高危问题达成受控两步收敛闭环 | passed | `R1 (clean-pass on 8dc4a00c)`：独立 `reviewer` 针对 `origin/main..8dc4a00ca380ae6b4764fe2c634b669ccef6e7ae` 只读检视给出 `0 findings / passed`；结合独立 `tester` 实机全绿验证闭环放行 |
 
 ## Main E2E
 
@@ -70,14 +70,24 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待 `WP1` 提交受测集成 `commit SHA` 后回填
-- 执行者与环境：待独立 `tester` 执行后回填
-- 验证命令及退出码：待独立 `tester` 执行后回填
+- 受测版本：`8dc4a00ca380ae6b4764fe2c634b669ccef6e7ae`（分支 `feat/b01-session-rename`，隔离 worktree `d:\Project\Auriga\.worktrees\b01-session-rename`）
+- 执行者与环境：独立 `tester` 与独立 `reviewer`（Windows 本地环境）
+- 验证命令及退出码：
+  - `cargo test -p auriga-contract --locked` → 退出码 `0`（32 passed, 0 failed）
+  - `cargo test -p auriga-contract ts_bindings --locked`（未设置 `AURIGA_UPDATE_TS_BINDINGS`）→ 退出码 `0`（1 passed）
+  - `cargo test -p auriga-control-plane --locked` → 退出码 `0`（67 passed + doctests 1+13 passed）
+  - `cargo test -p auriga-host --test storage_integration --locked` → 退出码 `0`（6 passed）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked` → 退出码 `0`（8 passed）
+  - `npm run check:rust` → 退出码 `0`（`build:web` + `cargo fmt --check` + `clippy -D warnings` + workspace 全套单测/集成测试与 doctests 全绿）
+  - `npm run check:spec` → 退出码 `0`（13 active/specs passed, 25 archived passed, 12 durable suites / 229 cases / 181/181 scenarios mapped）
+  - `git diff --name-only origin/main..8dc4a00ca380ae6b4764fe2c634b669ccef6e7ae` → 仅 13 个控制面与 OpenSpec 文件，零 `clients/*` 及零 `crates/contract` / `crates/host` 业务代码改动
+  - 原始日志路径：`testing/runs/control-session-rename-b01/`（`cargo-test-*.log`、`npm-run-check-*.log`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SESS-025 | pending | pending | pending | 待独立 `tester` 在受测 `commit SHA` 执行并回填 |
-| SESS-026 | pending | pending | pending | 待独立 `tester` 在受测 `commit SHA` 执行并回填 |
+| SESS-025 | 独立 `tester` (Windows) | `8dc4a00ca380ae6b4764fe2c634b669ccef6e7ae` | passed | 覆盖 `normalize_session_title` 全边界（`None`/空白/裁剪/200 多字节/201 字符/>1024 字节/控制字符）、四角色 `SessionWriteToken` 矩阵、并发硬删除拦截、冷/热/已归档会话、脱敏断言、探针零进程调用及 `auriga-contract` / `workspace_dependency_rules` 全绿 |
+| SESS-026 | 独立 `tester` (Windows) | `8dc4a00ca380ae6b4764fe2c634b669ccef6e7ae` | passed | 覆盖真实 `ingress` 跨连接 `WatchTopic::SessionsSummary` 递增实时推送、已归档防冗余帧、同实例与跨重启持久幂等重放（写库计数不增）、同键异参冲突及 SQLite `storage_integration` 一致性全绿 |
+| Linux / macOS 跨平台验证 | — | `8dc4a00ca380ae6b4764fe2c634b669ccef6e7ae` | not-run | 当前物理环境为 Windows，未在 Linux/macOS 实机执行（由 GitHub Actions CI 覆盖） |
 
-- 未执行项与已知限制：待独立 `tester` 执行后如实回填
-- 问题关闭依据：待门禁闭环后回填
+- 未执行项与已知限制：Windows 本地未执行 macOS/Linux 实机验证；workspace 测试中 16 项默认 `#[ignore]` 外部真实 CLI / Release 性能 / TPM 探针未执行；本单零 `clients/*` 改动，未执行前端运行时 Playwright E2E（由下游 `F-03` 独立验收）。
+- 问题关闭依据：`R1-01`、`R1-02` 已在编码前收敛关闭；集成交付门禁 `tester` 与 `reviewer` 均为 `0 findings / passed`。
