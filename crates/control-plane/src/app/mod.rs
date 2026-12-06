@@ -42,10 +42,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
-use crate::domain::ops::TwoTierIdempotencyService;
+use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionResourcePolicy,
-    WorkspaceCanonicalizer, default_workspace_canonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionLiveSummary,
+    SessionResourcePolicy, WorkspaceCanonicalizer, default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, DEFAULT_MIN_PAIRING_TTL_SECONDS, DEFAULT_PAIRING_TTL_SECONDS,
@@ -57,7 +57,7 @@ use crate::domain::trust::{
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
-    PushTargetRecord,
+    PushTargetRecord, SessionRecord,
 };
 use crate::ports::harness::{ExternalPreviewBudget, HarnessLaunchSpec, HarnessPort};
 use crate::ports::remote_gateway::{
@@ -310,6 +310,14 @@ impl ControlPlaneApp {
     #[cfg(test)]
     pub(crate) fn prewarm_actor_closed_retries(&self) -> u64 {
         self.session_hub.prewarm_actor_closed_retries()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_deleting_session_for_test(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::domain::session_hub::DeletingSessionGuard, ContractErrorCategory> {
+        self.session_hub.begin_deleting_session(session_id)
     }
 
     /// 克隆返回唯一信任闸门共享句柄（供连接注册表等后台任务订阅撤销事件）。
@@ -1381,18 +1389,47 @@ impl ControlPlaneApp {
             .await
     }
 
-    /// 重命名指定会话展示标题占位入口（需持 [`SessionWriteToken`]，后续后端任务接入持久化与广播）。
+    /// 重命名指定会话展示标题（需持 [`SessionWriteToken`]，持久化更新并触发摘要广播）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话标识空白/不存在/正在硬删除、标题含控制字符或超长返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 存储不可用或超时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn session_rename(
         &self,
         _write: &SessionWriteToken,
-        _params: SessionRenameParams,
+        params: SessionRenameParams,
     ) -> Result<SessionSummary, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        if params.session_id.trim().is_empty()
+            || self.session_hub.is_deleting_session(&params.session_id)?
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let normalized_title = normalize_session_title(params.title)?;
+        let sid = params.session_id;
+        let store = Arc::clone(&self.control_store);
+        let now_ms = current_unix_ms();
+        let bridge = spawn_blocking(move || {
+            let updated = store.update_session_title(&sid, normalized_title, now_ms)?;
+            let ws_path = store
+                .get_workspace(&updated.workspace_id)?
+                .map_or_else(String::new, |w| w.canonical_path);
+            Ok::<_, ControlStoreError>((updated, ws_path))
+        });
+        let (updated, ws_path) = tokio::time::timeout(Duration::from_secs(5), bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        self.session_hub.notify_watch_updated();
+        let live = self
+            .session_hub
+            .live_summaries()
+            .get(&updated.session_id)
+            .copied();
+        let capabilities = self.harness_port.capabilities(&updated.harness_id).await;
+        Ok(self.build_session_summary(updated, ws_path, live, capabilities))
     }
 
     /// 运行期更新会话模型或权限模式占位入口（需持 [`SessionWriteToken`]，后续后端任务接入驱动切换）。
@@ -2206,6 +2243,34 @@ impl ControlPlaneApp {
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
+    fn build_session_summary(
+        &self,
+        record: SessionRecord,
+        workspace_path: String,
+        live: Option<SessionLiveSummary>,
+        capabilities: HarnessCapabilities,
+    ) -> SessionSummary {
+        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
+        SessionSummary {
+            session_id: record.session_id,
+            workspace_path,
+            harness_id: record.harness_id,
+            title: record.title,
+            archived: record.archived,
+            generation: live.map_or(fallback_gen, |l| l.generation),
+            is_running: live.is_some_and(|l| l.is_running),
+            pending_approvals: live.map_or(0, |l| l.pending_approvals),
+            queued_inputs: live.map_or(0, |l| l.queued_inputs),
+            capabilities,
+            model: None,
+            permission_mode: None,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
+        }
+    }
+
     async fn load_session_summaries(
         &self,
         include_archived: bool,
@@ -2220,7 +2285,6 @@ impl ControlPlaneApp {
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))?;
-        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
         let live_map = self.session_hub.live_summaries();
         let mut cap_cache: HashMap<String, HarnessCapabilities> = HashMap::new();
         for s in &sessions {
@@ -2238,24 +2302,7 @@ impl ControlPlaneApp {
                     .map_or_else(String::new, |w| w.canonical_path.clone());
                 let live = live_map.get(&s.session_id).copied();
                 let capabilities = cap_cache.get(&s.harness_id).cloned().unwrap_or_default();
-                SessionSummary {
-                    session_id: s.session_id,
-                    workspace_path: ws_path,
-                    harness_id: s.harness_id,
-                    title: s.title,
-                    archived: s.archived,
-                    generation: live.map_or(fallback_gen, |l| l.generation),
-                    is_running: live.is_some_and(|l| l.is_running),
-                    pending_approvals: live.map_or(0, |l| l.pending_approvals),
-                    queued_inputs: live.map_or(0, |l| l.queued_inputs),
-                    capabilities,
-                    model: None,
-                    permission_mode: None,
-                    git_branch: None,
-                    is_worktree: false,
-                    worktree_path: None,
-                    worktree_cleaned: false,
-                }
+                self.build_session_summary(s, ws_path, live, capabilities)
             })
             .collect();
         Ok(summaries)
