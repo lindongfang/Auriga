@@ -25,7 +25,20 @@ impl TurnIdleWatchdog {
         approval_timeout: Option<Duration>,
         initial_pending_approvals: usize,
     ) -> Self {
-        let now = Instant::now();
+        Self::new_at(
+            turn_idle_timeout,
+            approval_timeout,
+            initial_pending_approvals,
+            Instant::now(),
+        )
+    }
+
+    fn new_at(
+        turn_idle_timeout: Duration,
+        approval_timeout: Option<Duration>,
+        initial_pending_approvals: usize,
+        now: Instant,
+    ) -> Self {
         let deadline = if initial_pending_approvals > 0
             && let Some(app_timeout) = approval_timeout
         {
@@ -67,16 +80,23 @@ impl TurnIdleWatchdog {
     ///
     /// 若当前处于审批有限超时期间（`pending_approvals > 0`），不延长审批超时上限。
     pub fn reset_on_activity(&mut self) {
+        self.reset_on_activity_at(Instant::now());
+    }
+
+    fn reset_on_activity_at(&mut self, now: Instant) {
         if self.pending_approvals == 0 {
-            self.deadline = Instant::now() + self.turn_idle_timeout;
+            self.deadline = now + self.turn_idle_timeout;
         }
     }
 
     /// 同步最新的在途待决权限审批总数并按状态迁移调整截止窗口。
     pub fn sync_pending_approvals(&mut self, count: usize) {
+        self.sync_pending_approvals_at(count, Instant::now());
+    }
+
+    fn sync_pending_approvals_at(&mut self, count: usize, now: Instant) {
         let prev = self.pending_approvals;
         self.pending_approvals = count;
-        let now = Instant::now();
         match (prev, count) {
             (0, 1..) => {
                 if let Some(app_timeout) = self.approval_timeout {
@@ -151,5 +171,80 @@ mod tests {
         wd_finite.sync_pending_approvals(0);
         let restored = wd_finite.active_deadline().expect("restored idle deadline");
         assert!(restored > Instant::now() + Duration::from_secs(4));
+    }
+
+    #[test]
+    fn watchdog_virtual_clock_boundaries_and_suspension_reset() {
+        // 1. 活跃进展精确推进空闲看门狗截止时间，静默至边界前未到期、满窗口精确到期。
+        let idle = Duration::from_secs(5);
+        let t0 = Instant::now();
+        let mut wd = TurnIdleWatchdog::new_at(idle, None, 0, t0);
+        let t1 = t0 + Duration::from_secs(4);
+        assert!(wd.active_deadline().is_some_and(|d| d > t1));
+
+        wd.reset_on_activity_at(t1);
+        let t2 = t1 + Duration::from_secs(4);
+        assert!(
+            wd.active_deadline().is_some_and(|d| d > t2),
+            "活跃重置后第 4 秒不应提前到期"
+        );
+        let t3 = t1 + idle;
+        assert_eq!(wd.active_deadline(), Some(t3));
+        assert!(
+            wd.active_deadline().is_some_and(|d| d <= t3),
+            "持续静默满 5 秒后应精确到期"
+        );
+
+        // 2. approval_timeout = None：多审批挂起跨越 10x idle 不触发，归零按完整 idle 重算。
+        let mut wd_susp = TurnIdleWatchdog::new_at(idle, None, 0, t0);
+        wd_susp.sync_pending_approvals_at(1, t0 + Duration::from_secs(1));
+        wd_susp.sync_pending_approvals_at(2, t0 + Duration::from_secs(2));
+        assert!(wd_susp.is_suspended());
+        assert!(wd_susp.active_deadline().is_none());
+
+        let t_long = t0 + Duration::from_secs(50);
+        wd_susp.sync_pending_approvals_at(1, t_long);
+        assert!(wd_susp.is_suspended(), "多审批仅解除 1 条时仍应维持挂起");
+        assert!(wd_susp.active_deadline().is_none());
+
+        wd_susp.sync_pending_approvals_at(0, t_long);
+        assert!(!wd_susp.is_suspended());
+        assert_eq!(wd_susp.active_deadline(), Some(t_long + idle));
+        assert!(
+            wd_susp
+                .active_deadline()
+                .is_some_and(|d| d > t_long + Duration::from_secs(4)),
+            "审批归零后必须按完整 5s idle 重算"
+        );
+
+        // 3. approval_timeout = Some(2s)：reset_on_activity 不延长审批上限，归零恢复 idle。
+        let app_dur = Duration::from_secs(2);
+        let mut wd_finite = TurnIdleWatchdog::new_at(idle, Some(app_dur), 0, t0);
+        let t_req = t0 + Duration::from_secs(1);
+        wd_finite.sync_pending_approvals_at(1, t_req);
+        assert_eq!(wd_finite.active_deadline(), Some(t_req + app_dur));
+
+        wd_finite.reset_on_activity_at(t_req + Duration::from_secs(1));
+        assert!(matches!(
+            wd_finite.timeout_error(false),
+            DriverError::Timeout {
+                operation: "ACP 权限审批超时"
+            }
+        ));
+        assert_eq!(
+            wd_finite.active_deadline(),
+            Some(t_req + app_dur),
+            "在途审批期间活跃消息不得延长有限审批超时上限"
+        );
+
+        let t_clear = t_req + Duration::from_secs(1);
+        wd_finite.sync_pending_approvals_at(0, t_clear);
+        assert_eq!(wd_finite.active_deadline(), Some(t_clear + idle));
+        assert!(
+            wd_finite
+                .active_deadline()
+                .is_some_and(|d| d > t_clear + Duration::from_secs(4)),
+            "有限审批归零后应恢复完整 idle 窗口"
+        );
     }
 }

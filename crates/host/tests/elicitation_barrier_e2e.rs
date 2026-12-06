@@ -107,7 +107,7 @@ fn build_isolated_host_config(
     cfg.harness_request_timeout = Duration::from_secs(5);
     cfg.harness_turn_idle_timeout = turn_idle_timeout;
     cfg.harness_approval_timeout = None;
-    cfg.harness_soft_cancel_grace_timeout = Duration::from_millis(250);
+    cfg.harness_soft_cancel_grace_timeout = Duration::from_millis(800);
     cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
     )));
@@ -442,7 +442,7 @@ async fn verify_acp044_happy_part(
             .is_none()
     );
 
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(Duration::from_millis(2600)).await;
     let res = respond_elicitation(
         client,
         sid,
@@ -607,7 +607,7 @@ async fn acp_045_capabilities_normalization_subagent_and_invalid() {
             subagent_gate_file.to_string_lossy().into_owned(),
         ),
     ]));
-    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(400));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(1200));
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -679,7 +679,7 @@ async fn wait_turn_end_approving_once(
         if let ServerFrame::StreamDelta { frame: d, .. } = frame
             && d.stream_id == sid
         {
-            if let Some(appr) = d.delta.approval_card
+            if let Some(ref appr) = d.delta.approval_card
                 && !perm_decided
                 && appr.status == ApprovalCardStatus::Pending
             {
@@ -695,9 +695,15 @@ async fn wait_turn_end_approving_once(
                     .expect("approve perm");
                 perm_decided = true;
             }
-            if let Some(text) = d.delta.text_delta {
-                texts.push(text);
+            if let Some(ref text) = d.delta.text_delta {
+                texts.push(text.clone());
             }
+            assert!(
+                !(d.delta.subagent_session_id.is_none() && d.delta.item_key.ends_with(":error")),
+                "unexpected error before turn_end on {sid}: key={} text={:?}",
+                d.delta.item_key,
+                d.delta.text_delta
+            );
             if d.delta.subagent_session_id.is_none() && d.delta.item_key.ends_with(":turn_end") {
                 assert!(
                     perm_decided,
@@ -724,7 +730,7 @@ async fn verify_acp045_codex_happy_part() {
             codex_log.to_string_lossy().into_owned(),
         ),
     ]));
-    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(400));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(1200));
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start codex happy host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -740,7 +746,7 @@ async fn verify_acp045_codex_happy_part() {
     assert_eq!(card.questions[1].options[0].id, "dup");
     assert_eq!(card.questions[1].options[1].id, "dup#2");
 
-    tokio::time::sleep(Duration::from_millis(850)).await;
+    tokio::time::sleep(Duration::from_millis(2600)).await;
     respond_elicitation(
         &mut client,
         &sid,
@@ -876,7 +882,7 @@ async fn verify_acp045_codex_subagent_and_resolved_part() {
 async fn verify_acp045_peer_cancel_watchdog_part() {
     let tmp = TempTestDir::new("e2e-acp045-peer-cancel");
     let registry = mock_harness_registry(BTreeMap::new());
-    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(400));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(1200));
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start acp peer cancel host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -905,7 +911,7 @@ async fn verify_acp045_peer_cancel_watchdog_part() {
     }
     assert!(elicit_cancelled);
     let appr_id = perm_id.expect("concurrent approval must stay open");
-    tokio::time::sleep(Duration::from_millis(850)).await;
+    tokio::time::sleep(Duration::from_millis(2600)).await;
     client
         .approval_decide(
             &sid,

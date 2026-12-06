@@ -309,7 +309,8 @@ impl AcpBackend {
         });
         let child_root = Arc::clone(&native_root);
         let child_events = events_tx.clone();
-        let publication_timeout = runtime.request_timeout;
+        // 避免测试或外部配置缩短 RPC request_timeout 时误取消子代理审批/提问发布屏障。
+        let publication_timeout = runtime.request_timeout.max(Duration::from_secs(2));
         let child_callback: PermissionCallback = Arc::new(move |req| {
             let events_tx = child_events.clone();
             let child_root = Arc::clone(&child_root);
