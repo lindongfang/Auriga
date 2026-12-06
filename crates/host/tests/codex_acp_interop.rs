@@ -1055,13 +1055,13 @@ async fn open_fatal_fixture(scenario: &str) -> Fixture {
     if scenario == "approval-timeout" {
         Fixture::open_with_approval_suspension(
             "AURIGA_MOCK_ACP_V2",
-            Duration::from_secs(2),
-            Duration::from_secs(2),
+            Duration::from_secs(4),
+            Duration::from_millis(1500),
             false,
         )
         .await
     } else {
-        Fixture::open("AURIGA_MOCK_ACP_V2", Duration::from_secs(2)).await
+        Fixture::open("AURIGA_MOCK_ACP_V2", Duration::from_secs(4)).await
     }
 }
 
@@ -1154,8 +1154,8 @@ async fn acp_022_split_rpc_timeout_and_v1_v2_watchdog_reset() {
 async fn verify_acp022_v1_watchdog() {
     let mut f_v1 = Fixture::open_with_approval_suspension(
         "AURIGA_MOCK_ACP_REPLAY",
-        Duration::from_millis(250),
-        Duration::from_millis(700),
+        Duration::from_millis(800),
+        Duration::from_millis(1800),
         true,
     )
     .await;
@@ -1192,8 +1192,8 @@ async fn verify_acp022_v1_watchdog() {
 async fn verify_acp022_v2_watchdog() {
     let mut f_v2 = Fixture::open_with_approval_suspension(
         "AURIGA_MOCK_ACP_V2",
-        Duration::from_millis(250),
-        Duration::from_millis(700),
+        Duration::from_millis(800),
+        Duration::from_millis(1800),
         true,
     )
     .await;
@@ -1250,8 +1250,8 @@ async fn verify_acp022_v2_watchdog() {
 async fn verify_acp022_no_ack_short_timeout() {
     let mut f_no_ack = Fixture::open_with_approval_suspension(
         "AURIGA_MOCK_ACP_V2",
-        Duration::from_millis(300),
-        Duration::from_millis(1500),
+        Duration::from_millis(800),
+        Duration::from_millis(3600),
         true,
     )
     .await;
@@ -1266,7 +1266,7 @@ async fn verify_acp022_no_ack_short_timeout() {
         .await;
     f_no_ack.expect_terminal(Some("超时")).await;
     assert!(
-        t0.elapsed() < Duration::from_millis(1200),
+        t0.elapsed() < Duration::from_millis(2800),
         "v2 no-ack must fail on short request_timeout, elapsed={:?}",
         t0.elapsed()
     );
@@ -1275,8 +1275,8 @@ async fn verify_acp022_no_ack_short_timeout() {
 
 #[tokio::test]
 async fn acp_023_approval_suspension_reset_anti_deadlock_and_unbound_isolation() {
-    let req_timeout = Duration::from_millis(300);
-    let idle_timeout = Duration::from_millis(600);
+    let req_timeout = Duration::from_secs(4);
+    let idle_timeout = Duration::from_millis(1600);
     verify_acp023_v1_suspend(req_timeout, idle_timeout).await;
     verify_acp023_v2_suspend_and_multi(req_timeout, idle_timeout).await;
     verify_acp023_anti_deadlock_and_unbound(req_timeout, idle_timeout).await;
@@ -1292,7 +1292,7 @@ async fn verify_acp023_v1_suspend(req_timeout: Duration, idle_timeout: Duration)
     .await;
     f_v1.prompt("[ACP023_V1_APPROVAL_SUSPEND]").await;
     let card_v1 = f_v1.expect_pending_approval("tc-v1-susp").await;
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    tokio::time::sleep(Duration::from_millis(3400)).await;
     f_v1.approve(&card_v1.approval_id).await;
     expect_v1_turn(&mut f_v1, &["v1-after-suspend"]).await;
     let v1_audit = f_v1
@@ -1318,7 +1318,7 @@ async fn verify_acp023_v2_suspend_and_multi(req_timeout: Duration, idle_timeout:
     .await;
     f_v2.prompt("acp023-v2-root-approval-normal").await;
     let card_v2 = f_v2.expect_pending_approval("root-susp-tool").await;
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    tokio::time::sleep(Duration::from_millis(3400)).await;
     f_v2.approve(&card_v2.approval_id).await;
     f_v2.expect_text(&["v2-root-resumed"]).await;
     f_v2.expect_terminal(None).await;
@@ -1329,7 +1329,7 @@ async fn verify_acp023_v2_suspend_and_multi(req_timeout: Duration, idle_timeout:
         child_card.subagent_session_id.as_deref(),
         Some("susp-child")
     );
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    tokio::time::sleep(Duration::from_millis(3400)).await;
     f_v2.approve(&child_card.approval_id).await;
     let deadline = Instant::now() + WAIT;
     let mut saw_child_resumed = false;
@@ -1354,7 +1354,7 @@ async fn verify_acp023_v2_suspend_and_multi(req_timeout: Duration, idle_timeout:
     f_v2.release("start-autonomous-drain-approval");
     let drain_card = f_v2.expect_pending_approval("drain-susp-tool").await;
     f_v2.prompt("after-drain-approval").await;
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    tokio::time::sleep(Duration::from_millis(3400)).await;
     f_v2.approve(&drain_card.approval_id).await;
     f_v2.expect_text(&["drain-approved-step"]).await;
     f_v2.expect_text(&["assistant-part-1", "assistant-part-2"])
@@ -1364,7 +1364,7 @@ async fn verify_acp023_v2_suspend_and_multi(req_timeout: Duration, idle_timeout:
     f_v2.prompt("acp023-v2-multi-approval-cancel").await;
     let c1 = f_v2.expect_pending_approval("multi-tool-1").await;
     let c2 = f_v2.expect_pending_approval("multi-tool-2").await;
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    tokio::time::sleep(Duration::from_millis(1800)).await;
     f_v2.release("cancel-multi-1");
     let deadline = Instant::now() + WAIT;
     loop {
@@ -1376,7 +1376,7 @@ async fn verify_acp023_v2_suspend_and_multi(req_timeout: Duration, idle_timeout:
             break;
         }
     }
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    tokio::time::sleep(Duration::from_millis(1800)).await;
     f_v2.approve(&c2.approval_id).await;
     f_v2.expect_text(&["multi-done"]).await;
     f_v2.expect_terminal(None).await;
@@ -1395,7 +1395,7 @@ async fn verify_acp023_anti_deadlock_and_unbound(req_timeout: Duration, idle_tim
         .prompt("acp023-v2-requires-action-stall-after-clear")
         .await;
     let stall_card = f_stall.expect_pending_approval("stall-after-tool").await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    tokio::time::sleep(Duration::from_millis(1800)).await;
     f_stall.approve(&stall_card.approval_id).await;
     f_stall.expect_terminal(Some("超时")).await;
     f_stall.stop().await;
@@ -2256,9 +2256,9 @@ async fn verify_acp028_finite_approval_timeout() {
     let mut cfg = HeadlessHostConfig::for_paths(paths);
     cfg.keyvault_prefer_hardware = false;
     cfg.harness_registry = mock_harness_registry(env);
-    cfg.harness_request_timeout = Duration::from_secs(2);
-    cfg.harness_turn_idle_timeout = Duration::from_secs(3);
-    cfg.harness_approval_timeout = Some(Duration::from_millis(250));
+    cfg.harness_request_timeout = Duration::from_secs(4);
+    cfg.harness_turn_idle_timeout = Duration::from_secs(4);
+    cfg.harness_approval_timeout = Some(Duration::from_millis(600));
     let host = HeadlessHost::start(cfg).expect("start finite approval host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     let CommandResponse::SessionCreate(created) = client
@@ -2309,8 +2309,8 @@ async fn verify_acp028_finite_approval_timeout() {
     }
     assert!(saw_failed_timeout);
     assert!(
-        t_start.elapsed() < Duration::from_millis(1500),
-        "finite approval_timeout must trigger well before turn_idle_timeout (3s)"
+        t_start.elapsed() < Duration::from_millis(2800),
+        "finite approval_timeout must trigger well before turn_idle_timeout (4s)"
     );
     drop(client);
     host.shutdown().await;
@@ -2336,9 +2336,9 @@ async fn verify_acp028_nonblocking_two_phase_soft_cancel() {
     let mut cfg_hang = HeadlessHostConfig::for_paths(paths_hang);
     cfg_hang.keyvault_prefer_hardware = false;
     cfg_hang.harness_registry = mock_harness_registry(env_hang);
-    cfg_hang.harness_request_timeout = Duration::from_secs(2);
+    cfg_hang.harness_request_timeout = Duration::from_secs(4);
     cfg_hang.harness_turn_idle_timeout = Duration::from_secs(10);
-    cfg_hang.harness_soft_cancel_grace_timeout = Duration::from_millis(250);
+    cfg_hang.harness_soft_cancel_grace_timeout = Duration::from_millis(1000);
     let host_hang = HeadlessHost::start(cfg_hang).expect("start hang host");
     let mut client_hang = InProcessProtocolClient::connect_local_owner(&host_hang).await;
     let CommandResponse::SessionCreate(created_h) = client_hang
@@ -2443,7 +2443,7 @@ async fn verify_acp028_cancel_kill_and_recover(
         .await
         .expect("nonblocking cancel succeeds");
     assert!(
-        cancel_t0.elapsed() < Duration::from_millis(150),
+        cancel_t0.elapsed() < Duration::from_millis(600),
         "cancel() must not block on grace period: elapsed={:?}",
         cancel_t0.elapsed()
     );

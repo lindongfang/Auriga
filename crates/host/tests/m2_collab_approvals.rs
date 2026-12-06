@@ -701,12 +701,14 @@ async fn daem_009_blob_lease_claim_disconnect_cleanup_and_periodic_purge() {
     .await
     .expect("stage conn_orphan_id");
 
+    // 重新采集时间戳并给予充足初始存活裕量，避免前序 I/O 超过窗口导致刚落盘即被 60ms 清理任务抢先删盘。
+    let ttl_now_ms = current_unix_ms();
     host.stage_ephemeral_blob_for_grant(
         &stage_grant_beta,
         ttl_expired_id.to_owned(),
         "text/plain".to_owned(),
         b"ttl-expired-bytes".to_vec(),
-        now_ms + 40,
+        ttl_now_ms + 300,
     )
     .await
     .expect("stage ttl_expired_id");

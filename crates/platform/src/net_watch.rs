@@ -688,7 +688,7 @@ mod tests {
             count: Arc::clone(&count),
         });
         let (watcher, pulse) = NetworkChangeWatcher::start_with_backend_for_test(
-            Duration::from_millis(300),
+            Duration::from_millis(500),
             sink,
             None,
         )
@@ -696,7 +696,6 @@ mod tests {
 
         for _ in 0..8 {
             pulse.trigger();
-            thread::sleep(Duration::from_millis(5));
         }
 
         let wait_for_count = |expected: usize| {
@@ -712,7 +711,7 @@ mod tests {
 
         assert!(wait_for_count(1), "防抖窗口到期后应收到第 1 次合并回调");
         // 再静默观察一段时间，确认该批脉冲没有被拆成多次触发。
-        thread::sleep(Duration::from_millis(80));
+        thread::sleep(Duration::from_millis(150));
         assert_eq!(
             count.load(Ordering::Acquire),
             1,

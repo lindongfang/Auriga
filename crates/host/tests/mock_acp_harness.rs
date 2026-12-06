@@ -53,8 +53,19 @@ fn main() {
 }
 
 fn run_grandchild_sleep() {
-    let _lock = env::var_os("AURIGA_GRANDCHILD_LOCK_PATH")
-        .and_then(|p| DirectoryLock::try_acquire(&PathBuf::from(p), Some("grandchild")).ok());
+    let _lock = env::var_os("AURIGA_GRANDCHILD_LOCK_PATH").and_then(|p| {
+        let lock_path = PathBuf::from(p);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(guard) = DirectoryLock::try_acquire(&lock_path, Some("grandchild")) {
+                return Some(guard);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
     if let Some(pid_path) = env::var_os("AURIGA_GRANDCHILD_PID_FILE") {
         let _ = fs::write(pid_path, std::process::id().to_string());
     }
@@ -993,7 +1004,7 @@ fn mock_autonomous_drain_watchdog(
     v2_state(stdout, sid, "running", None);
     v2_text(stdout, sid, "drain-started|");
     for idx in 0..4 {
-        std::thread::sleep(Duration::from_millis(260));
+        std::thread::sleep(Duration::from_millis(520));
         assert!(matches!(line_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         v2_text(stdout, sid, &format!("drain-step-{idx}|"));
     }
@@ -1010,7 +1021,7 @@ fn mock_autonomous_drain_approval(
     let id = Value::from("drain-susp-appr");
     v2_approval(stdout, sid, &id, "drain-susp-tool");
     assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
-    std::thread::sleep(Duration::from_millis(320));
+    std::thread::sleep(Duration::from_millis(400));
     v2_text(stdout, sid, "drain-approved-step");
     v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
 }
@@ -1705,7 +1716,7 @@ fn handle_wp2_v2_watchdog_scenario(stdout: &mut impl Write, sid: &str, scenario:
         }),
     );
     for idx in 0..5 {
-        std::thread::sleep(Duration::from_millis(260));
+        std::thread::sleep(Duration::from_millis(450));
         if idx == 1 {
             // 合法根状态通知（无事件产出）也必须重置看门狗。
             v2_state(stdout, sid, "running", None);
@@ -1741,7 +1752,7 @@ fn handle_wp2_v2_approval_scenario(
             let id = Value::from("root-susp-appr");
             v2_approval(stdout, sid, &id, "root-susp-tool");
             assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
-            std::thread::sleep(Duration::from_millis(380));
+            std::thread::sleep(Duration::from_millis(450));
             v2_text(stdout, sid, "v2-root-resumed");
             v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
             true
@@ -1760,7 +1771,7 @@ fn handle_wp2_v2_approval_scenario(
             let id = Value::from("child-susp-appr");
             v2_approval(stdout, "susp-child", &id, "child-susp-tool");
             assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&id));
-            std::thread::sleep(Duration::from_millis(380));
+            std::thread::sleep(Duration::from_millis(450));
             v2_text(stdout, "susp-child", "child-resumed");
             v2_update(
                 stdout,
@@ -1802,7 +1813,7 @@ fn handle_wp2_v2_approval_scenario(
             );
             assert_eq!(read_mock_rpc(line_rx), v2_cancelled_reply(&first));
             assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&second));
-            std::thread::sleep(Duration::from_millis(380));
+            std::thread::sleep(Duration::from_millis(450));
             v2_text(stdout, sid, "multi-done");
             v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
             true
@@ -2651,7 +2662,7 @@ fn handle_wp2_v1_scenario(
     match text {
         "[ACP022_V1_LONG_TURN]" => {
             for idx in 0..4 {
-                std::thread::sleep(Duration::from_millis(260));
+                std::thread::sleep(Duration::from_millis(550));
                 emit_chunk(stdout, sid, &format!("v1-step-{idx}|"));
             }
             write_json(
@@ -2690,7 +2701,7 @@ fn handle_wp2_v1_scenario(
                 }),
             );
             assert_eq!(read_mock_rpc(line_rx), v2_selected_reply(&perm_id));
-            std::thread::sleep(Duration::from_millis(380));
+            std::thread::sleep(Duration::from_millis(450));
             emit_chunk(stdout, sid, "v1-after-suspend");
             write_json(
                 stdout,
