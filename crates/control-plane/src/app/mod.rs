@@ -69,6 +69,9 @@ use crate::ports::snapshot::{
     NoopSnapshotReadSource, NoopStorageMaintenancePort, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotWriteSink, StorageMaintenancePort,
 };
+use crate::ports::workspace::{
+    NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
+};
 
 /// 单连接待发流合并缓冲区默认硬上限（`4 MiB`）。
 pub const DEFAULT_APP_STREAM_COALESCER_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -168,6 +171,7 @@ pub struct ControlPlaneApp {
     blob_lease: Arc<dyn BlobLeasePort>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     snapshot_reader: Arc<dyn SnapshotReadSource>,
+    workspace_fs: Arc<dyn WorkspaceFsPort>,
     idempotency: Arc<TwoTierIdempotencyService>,
     session_hub: Arc<SessionHub>,
     pending_pairings: Arc<PendingPairingRegistry>,
@@ -257,6 +261,7 @@ impl ControlPlaneApp {
             blob_lease,
             snapshot_sink,
             snapshot_reader: Arc::new(NoopSnapshotReadSource),
+            workspace_fs: Arc::new(NoopWorkspaceFsPort),
             idempotency,
             session_hub,
             pending_pairings: Arc::new(PendingPairingRegistry::new()),
@@ -294,6 +299,13 @@ impl ControlPlaneApp {
         storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
     ) -> Self {
         self.config.storage_maintenance_port = storage_maintenance_port;
+        self
+    }
+
+    /// 注入工作区沙箱只读文件列表与源码读取端口（由 `auriga-host` 运行时装配调用）。
+    #[must_use]
+    pub fn with_workspace_fs(mut self, workspace_fs: Arc<dyn WorkspaceFsPort>) -> Self {
+        self.workspace_fs = workspace_fs;
         self
     }
 
@@ -1657,32 +1669,84 @@ impl ControlPlaneApp {
         Err(ContractErrorCategory::CapabilityUnsupported)
     }
 
-    /// 只读查询工作区文件树占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入真实文件枚举）。
+    /// 只读查询目标会话对应的已登记工作区规范物理路径（同时拦截空会话、不存在会话与并发硬删除会话）。
+    async fn resolve_session_workspace_path(
+        &self,
+        session_id: &str,
+    ) -> Result<String, ContractErrorCategory> {
+        if session_id.trim().is_empty() || self.session_hub.is_deleting_session(session_id)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let sid = session_id.to_owned();
+        let store = Arc::clone(&self.control_store);
+        let bridge = spawn_blocking(move || {
+            let Some(session) = store.get_session(&sid)? else {
+                return Err(ControlStoreError::NotFound("会话不存在".to_owned()));
+            };
+            let Some(workspace) = store.get_workspace(&session.workspace_id)? else {
+                return Err(ControlStoreError::NotFound("工作区不存在".to_owned()));
+            };
+            Ok::<_, ControlStoreError>(workspace.canonical_path)
+        });
+        tokio::time::timeout(Duration::from_secs(5), bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))
+    }
+
+    /// 只读查询工作区文件树与按需 Git 变更统计（需持 [`ClientReadToken`]）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话不存在/正在硬删除或参数非法返回 [`ContractErrorCategory::InvalidRequest`]，
+    /// 未装配工作区适配器返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 底层存储或线程执行异常返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn workspace_files_list(
         &self,
         _read: &ClientReadToken,
-        _params: WorkspaceFilesListParams,
+        params: WorkspaceFilesListParams,
     ) -> Result<WorkspaceFilesListResult, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        let canonical_workspace_path = self
+            .resolve_session_workspace_path(&params.session_id)
+            .await?;
+        let req = WorkspaceFilesListRequest {
+            session_id: params.session_id,
+            canonical_workspace_path,
+            changed_only: params.changed_only,
+            path_prefix: params.path_prefix,
+        };
+        let workspace_fs = Arc::clone(&self.workspace_fs);
+        spawn_blocking(move || workspace_fs.list_files(&req))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
-    /// 只读读取工作区文件源码（内联/Blob 混合）占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入）。
+    /// 安全只读读取工作区文件源码及可选 Git `HEAD` 基线（`<= 128 KiB` 内联 + 短期只读 `ws-*` Blob 旁路，需持 [`ClientReadToken`]）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话不存在/正在硬删除、路径穿越或外链逃逸返回 [`ContractErrorCategory::InvalidRequest`]，
+    /// 未装配工作区适配器返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 底层存储或线程执行异常返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn workspace_read_file(
         &self,
         _read: &ClientReadToken,
-        _params: WorkspaceReadFileParams,
+        params: WorkspaceReadFileParams,
     ) -> Result<WorkspaceReadFileResult, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        let canonical_workspace_path = self
+            .resolve_session_workspace_path(&params.session_id)
+            .await?;
+        let req = WorkspaceReadFileRequest {
+            session_id: params.session_id,
+            canonical_workspace_path,
+            path: params.path,
+            include_base: params.include_base,
+        };
+        let workspace_fs = Arc::clone(&self.workspace_fs);
+        spawn_blocking(move || workspace_fs.read_file(&req))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
     /// 由受控旁路入口为已授权连接暂存临时上行 `Blob`（归属严格取自 [`ConnectionGrant::client_id`]）。

@@ -1,0 +1,1407 @@
+//! 宿主工作区沙箱只读文件检视、按需受管 Git 变更统计与自适应内联加 `ws-*` 短期 Blob 旁路集成测试（`DAEM-030`–`DAEM-032`）。
+
+#![allow(clippy::too_many_lines, clippy::similar_names)]
+
+mod support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use auriga_contract::codec::{encode_frame_bytes, read_frame, write_frame};
+use auriga_contract::{
+    AccessScope, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
+    CommandResponse, ContractErrorCategory, HelloFrame, MAX_CONTROL_FRAME_BYTES, ServerFrame,
+    SessionCreateParams, SessionPromptParams, WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
+    WORKSPACE_READ_FILE_MAX_BYTES, WorkspaceFileChangeKind, WorkspaceFilesListParams,
+    WorkspaceReadFileParams,
+};
+use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
+use auriga_control_plane::ports::workspace::{
+    WorkspaceFilesListRequest, WorkspaceFsPort as _, WorkspaceReadFileRequest,
+};
+use auriga_host::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
+use auriga_host::logging::{RotatingLogConfig, init_host_logging};
+use auriga_host::{HeadlessHost, HeadlessHostConfig, HostWorkspaceFsAdapter};
+use auriga_platform::HostPaths;
+use auriga_platform::ipc::LocalOwnerStream;
+use auriga_platform::process::ManagedProcessRegistry;
+use auriga_transcript::blob_file_path;
+
+use support::{
+    AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
+    assert_dir_zero_secret_occurrences,
+};
+
+fn build_isolated_paths(root: &TempTestDir) -> HostPaths {
+    let data_dir = root.sub("data");
+    let log_dir = root.sub("logs");
+    HostPaths::from_data_dir(data_dir, log_dir).expect("from_data_dir")
+}
+
+fn run_git(repo: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .expect("spawn git for test fixture");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_local_git_repo(repo: &Path) {
+    fs::create_dir_all(repo).expect("create repo dir");
+    run_git(repo, &["init"]);
+    run_git(repo, &["config", "user.name", "Auriga Test"]);
+    run_git(
+        repo,
+        &["config", "user.email", "auriga-test@example.invalid"],
+    );
+    // 禁用测试临时仓库的 CRLF 转换与路径转义，保证字节长度与 UTF-8 路径跨平台一致。
+    run_git(repo, &["config", "core.autocrlf", "false"]);
+    run_git(repo, &["config", "core.quotepath", "false"]);
+}
+
+async fn create_workspace_session(
+    client: &mut InProcessProtocolClient,
+    workspace: &Path,
+) -> String {
+    let resp = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await;
+    match resp {
+        Ok(CommandResponse::SessionCreate(created)) => created.session_id,
+        other => panic!("SessionCreate 失败：{other:?}"),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FakeGitMode<'a> {
+    HangAndDump(&'a Path),
+    Flood,
+}
+
+fn compile_fake_git_binary(dir: &Path, name: &str, mode: FakeGitMode<'_>) -> PathBuf {
+    let src = dir.join(format!("{name}.rs"));
+    let exe_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let bin = dir.join(exe_name);
+    let body = match mode {
+        FakeGitMode::HangAndDump(dump_path) => {
+            let escaped = dump_path.to_string_lossy().escape_default().to_string();
+            format!(
+                r#"
+use std::time::Duration;
+
+fn main() {{
+    let info = format!(
+        "GIT_OPTIONAL_LOCKS={{}}\nGIT_TERMINAL_PROMPT={{}}\nLC_ALL={{}}\n",
+        std::env::var("GIT_OPTIONAL_LOCKS").unwrap_or_default(),
+        std::env::var("GIT_TERMINAL_PROMPT").unwrap_or_default(),
+        std::env::var("LC_ALL").unwrap_or_default(),
+    );
+    let _ = std::fs::write("{escaped}", info);
+    std::thread::sleep(Duration::from_secs(30));
+}}
+"#
+            )
+        }
+        FakeGitMode::Flood => r#"
+use std::io::Write;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "rev-parse") {
+        let cwd = std::env::current_dir().unwrap();
+        println!("{}", cwd.display());
+        println!();
+        return;
+    }
+    let mut out = std::io::stdout();
+    let line = b"?? flooded_file_entry.txt\0";
+    for _ in 0..250_000 {
+        if out.write_all(line).is_err() {
+            break;
+        }
+    }
+    let _ = out.flush();
+}
+"#
+        .to_owned(),
+    };
+    fs::write(&src, body).expect("write fake_git.rs");
+    let rustc = option_env!("RUSTC").unwrap_or("rustc");
+    let out = Command::new(rustc)
+        .arg("--edition")
+        .arg("2021")
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("run rustc for fake git");
+    assert!(
+        out.status.success(),
+        "rustc 编译 {name} 失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    bin
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daem_030_sandbox_traversal_junction_binary_size_and_rbac() {
+    let tmp = TempTestDir::new("daem030-sandbox");
+    let paths = build_isolated_paths(&tmp);
+    let workspace = tmp.sub("workspace_alpha");
+    let outside_dir = tmp.sub("outside_secret_dir");
+    fs::create_dir_all(workspace.join("src")).expect("create src");
+    fs::create_dir_all(workspace.join("inside_target")).expect("create inside_target");
+    fs::create_dir_all(workspace.join(".git/hooks")).expect("create fake .git");
+    fs::create_dir_all(&outside_dir).expect("create outside_dir");
+
+    fs::write(workspace.join("src/lib.rs"), "pub fn ok() -> u32 { 42 }\n").expect("write lib.rs");
+    fs::write(
+        workspace.join("inside_target/ok.txt"),
+        "inside junction ok\n",
+    )
+    .expect("write inside ok");
+    fs::write(
+        workspace.join(".git/config"),
+        "[core]\n\trepositoryformatversion = 0\n",
+    )
+    .expect("write .git/config");
+    fs::write(
+        workspace.join(".git/hooks/pre-commit"),
+        "#!/bin/sh\necho secret\n",
+    )
+    .expect("write .git hook");
+
+    let outside_secret = tmp.sub("outside_secret.txt");
+    fs::write(&outside_secret, "AURIGA_B07_OUTSIDE_SECRET_FILE").expect("write outside secret");
+    fs::write(
+        outside_dir.join("leak.txt"),
+        "AURIGA_B07_OUTSIDE_JUNCTION_LEAK",
+    )
+    .expect("write outside junction leak");
+
+    // 边界体积文件：恰好 512 KiB、512 KiB + 1（尾带哨兵）、以及 1 MiB。
+    let exact_max = "x".repeat(usize::try_from(WORKSPACE_READ_FILE_MAX_BYTES).expect("u64->usize"));
+    fs::write(workspace.join("exact_512k.txt"), &exact_max).expect("write exact 512k");
+
+    let mut over_max =
+        vec![b'a'; usize::try_from(WORKSPACE_READ_FILE_MAX_BYTES).expect("u64->usize") + 1];
+    let tail_sentinel = b"AURIGA_B07_OVERLIMIT_TAIL_SENTINEL";
+    let start_pos = over_max.len() - tail_sentinel.len();
+    over_max[start_pos..].copy_from_slice(tail_sentinel);
+    fs::write(workspace.join("over_512k.txt"), &over_max).expect("write over 512k");
+
+    let big_1m = vec![b'z'; 1024 * 1024];
+    fs::write(workspace.join("huge_1m.txt"), &big_1m).expect("write 1m");
+
+    // 二进制与非 UTF-8 文件。
+    let mut nul_bin = b"header_text".to_vec();
+    nul_bin.push(0);
+    nul_bin.extend_from_slice(b"tail_binary");
+    fs::write(workspace.join("bin_nul.dat"), &nul_bin).expect("write nul_bin");
+    fs::write(workspace.join("bad_utf8.dat"), [0xFF_u8, 0xFE_u8, 0xFD_u8]).expect("write bad utf8");
+
+    // 构造 OS 链接逃逸用例（Windows 使用无需管理员权限的 Junction；Unix 使用 symlink）。
+    #[cfg(windows)]
+    {
+        let out_j = workspace.join("ext_junction");
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &out_j.to_string_lossy(),
+                &outside_dir.to_string_lossy(),
+            ])
+            .status()
+            .expect("run mklink /J outside");
+        assert!(
+            status.success(),
+            "Windows mklink /J 创建外部 Junction 必须成功"
+        );
+
+        let in_j = workspace.join("in_junction");
+        let status_in = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &in_j.to_string_lossy(),
+                &workspace.join("inside_target").to_string_lossy(),
+            ])
+            .status()
+            .expect("run mklink /J inside");
+        assert!(
+            status_in.success(),
+            "Windows mklink /J 创建内部 Junction 必须成功"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_dir, workspace.join("ext_junction"))
+            .expect("unix symlink outside dir");
+        std::os::unix::fs::symlink(&outside_secret, workspace.join("ext_file_link.txt"))
+            .expect("unix symlink outside file");
+        std::os::unix::fs::symlink(
+            outside_dir.join("does_not_exist.txt"),
+            workspace.join("dangling_link.txt"),
+        )
+        .expect("unix dangling symlink");
+        std::os::unix::fs::symlink(
+            workspace.join("inside_target"),
+            workspace.join("in_junction"),
+        )
+        .expect("unix symlink inside dir");
+    }
+
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    cfg.trusted_desktop_executables = Some(Vec::new());
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start host");
+
+    let mut owner_client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let remote_grant = admit_remote_client_grant(&host, "dev-b07-client");
+    let mut remote_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        remote_grant,
+        ClientKind::RemoteSessionClient,
+        AccessScope::RemoteClient,
+    )
+    .await;
+
+    // 建一个 Notifier 预授权连接验证越权拦截。
+    let notifier_grant = {
+        let trust = host.trust_gate();
+        let local = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &auriga_control_plane::domain::trust::LocalPeerEvidence::InProcessChannel,
+            )
+            .expect("local admin");
+        let admin = local.admin_token().expect("admin token");
+        trust
+            .approve_pairing(
+                admin,
+                auriga_control_plane::domain::trust::PairedDevice {
+                    device_id: "dev-b07-notifier".to_owned(),
+                    kind: auriga_control_plane::domain::trust::PairedDeviceKind::Notifier {
+                        notifier_scope_id: 7,
+                    },
+                    public_key: vec![9, 8, 7],
+                },
+            )
+            .expect("approve notifier");
+        trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &auriga_contract::DeviceAssertion {
+                    device_id: "dev-b07-notifier".to_owned(),
+                    compact_jws: "valid-test-jws".to_owned(),
+                },
+            )
+            .expect("admit notifier")
+    };
+    let mut notifier_client = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        notifier_grant,
+        ClientKind::RemoteNotifierRelay,
+        AccessScope::RemoteNotifier,
+    )
+    .await;
+
+    let sid = create_workspace_session(&mut owner_client, &workspace).await;
+
+    // 1. 四角色权限矩阵：RemoteClient 成功；RemoteNotifier 与 LocalAdmin（经真实本机 IPC）被拒 Unauthorized。
+    let remote_list = remote_client
+        .send_command(CommandPayload::WorkspaceFilesList(
+            WorkspaceFilesListParams {
+                session_id: sid.clone(),
+                changed_only: false,
+                path_prefix: None,
+            },
+        ))
+        .await;
+    assert!(matches!(
+        remote_list,
+        Ok(CommandResponse::WorkspaceFilesList(_))
+    ));
+
+    let notifier_err = notifier_client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "src/lib.rs".to_owned(),
+            include_base: false,
+        }))
+        .await;
+    assert!(matches!(
+        notifier_err,
+        Err((ContractErrorCategory::Unauthorized, _))
+    ));
+
+    let endpoint = host.endpoint().clone();
+    let sid_for_ipc = sid.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut stream = LocalOwnerStream::connect(&endpoint).expect("connect IPC");
+        write_frame(
+            &mut stream,
+            &ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::LocalAdminCli),
+                device_assertion: None,
+            },
+        )
+        .expect("write hello");
+        let _welcome = read_frame::<_, ServerFrame>(&mut stream).expect("read welcome");
+        write_frame(
+            &mut stream,
+            &ClientFrame::Command {
+                request_id: "admin-ws-list".to_owned(),
+                command: CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+                    session_id: sid_for_ipc.clone(),
+                    changed_only: false,
+                    path_prefix: None,
+                }),
+            },
+        )
+        .expect("write admin list");
+        let list_res = read_frame::<_, ServerFrame>(&mut stream).expect("read admin list");
+        assert!(matches!(
+            list_res,
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            }
+        ));
+        write_frame(
+            &mut stream,
+            &ClientFrame::Command {
+                request_id: "admin-ws-read".to_owned(),
+                command: CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+                    session_id: sid_for_ipc,
+                    path: "src/lib.rs".to_owned(),
+                    include_base: false,
+                }),
+            },
+        )
+        .expect("write admin read");
+        let read_res = read_frame::<_, ServerFrame>(&mut stream).expect("read admin read");
+        assert!(matches!(
+            read_res,
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                },
+                ..
+            }
+        ));
+    })
+    .await
+    .expect("IPC check");
+
+    // 2. 路径穿越、绝对路径、盘符、空/控制字符、NTFS ADS、.git 及外部 Junction/软链逃逸拦截。
+    let mut bad_paths = vec![
+        String::new(),
+        ".".to_owned(),
+        "../outside_secret.txt".to_owned(),
+        "src/../../outside_secret.txt".to_owned(),
+        "/etc/passwd".to_owned(),
+        r"\outside_secret.txt".to_owned(),
+        r"C:\secret.txt".to_owned(),
+        "bad\0path.txt".to_owned(),
+        "bad\npath.txt".to_owned(),
+        ".git/config".to_owned(),
+        ".GIT/hooks/pre-commit".to_owned(),
+        "sub/.git/index".to_owned(),
+        "nonexistent_without_head.txt".to_owned(),
+        "ext_junction/leak.txt".to_owned(),
+        "ext_junction/nonexistent_probe.txt".to_owned(),
+    ];
+    #[cfg(windows)]
+    bad_paths.push("src/lib.rs:secret_stream".to_owned());
+    #[cfg(unix)]
+    {
+        bad_paths.push("ext_file_link.txt".to_owned());
+        bad_paths.push("dangling_link.txt".to_owned());
+    }
+
+    for bad in bad_paths {
+        let res = owner_client
+            .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+                session_id: sid.clone(),
+                path: bad.clone(),
+                include_base: true,
+            }))
+            .await;
+        assert!(
+            matches!(res, Err((ContractErrorCategory::InvalidRequest, _))),
+            "非法或逃逸路径 {bad:?} 必须被拦截为 InvalidRequest，实际：{res:?}",
+        );
+    }
+
+    // 校验文件列表不沿外部 Junction/软链展开，也不暴露 .git。
+    let list_ok = match owner_client
+        .send_command(CommandPayload::WorkspaceFilesList(
+            WorkspaceFilesListParams {
+                session_id: sid.clone(),
+                changed_only: false,
+                path_prefix: None,
+            },
+        ))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceFilesList(res)) => res,
+        other => panic!("WorkspaceFilesList 失败：{other:?}"),
+    };
+    let paths_only: Vec<&str> = list_ok.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(!paths_only.iter().any(|p| p.contains("leak.txt")));
+    assert!(!paths_only.iter().any(|p| p.contains(".git")));
+    assert!(paths_only.contains(&"src/lib.rs"));
+
+    // 工作区内部合法 Junction/软链文件允许只读读取。
+    let inside_j = owner_client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "in_junction/ok.txt".to_owned(),
+            include_base: false,
+        }))
+        .await;
+    match inside_j {
+        Ok(CommandResponse::WorkspaceReadFile(res)) => {
+            assert_eq!(res.content.as_deref(), Some("inside junction ok\n"));
+        }
+        other => panic!("工作区内部合法链接文件读取应成功：{other:?}"),
+    }
+
+    // 3. 512 KiB 精确边界放行、超 512 KiB（512 KiB + 1 与 1 MiB）零分配返回真实 byte_len 并设 exceedsSizeLimit。
+    match owner_client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "exact_512k.txt".to_owned(),
+            include_base: false,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(res)) => {
+            assert!(!res.exceeds_size_limit);
+            assert!(!res.is_binary);
+            assert_eq!(res.byte_len, WORKSPACE_READ_FILE_MAX_BYTES);
+            assert!(res.content.is_none());
+            assert!(res.content_blob_id.is_some());
+        }
+        other => panic!("exact_512k 应走 Blob 旁路成功：{other:?}"),
+    }
+
+    for (path, expected_len) in [
+        ("over_512k.txt", WORKSPACE_READ_FILE_MAX_BYTES + 1),
+        ("huge_1m.txt", 1024 * 1024),
+    ] {
+        match owner_client
+            .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+                session_id: sid.clone(),
+                path: path.to_owned(),
+                include_base: false,
+            }))
+            .await
+        {
+            Ok(CommandResponse::WorkspaceReadFile(res)) => {
+                assert!(res.exceeds_size_limit, "{path} 必须标记超限");
+                assert!(!res.is_binary);
+                assert_eq!(res.byte_len, expected_len);
+                assert!(res.content.is_none());
+                assert!(res.content_blob_id.is_none());
+            }
+            other => panic!("{path} 超限返回异常：{other:?}"),
+        }
+    }
+
+    // 4. 含 NUL 与非法 UTF-8 返回 isBinary: true 且零正文泄漏。
+    for bin_path in ["bin_nul.dat", "bad_utf8.dat"] {
+        match owner_client
+            .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+                session_id: sid.clone(),
+                path: bin_path.to_owned(),
+                include_base: false,
+            }))
+            .await
+        {
+            Ok(CommandResponse::WorkspaceReadFile(res)) => {
+                assert!(res.is_binary, "{bin_path} 必须标记二进制");
+                assert!(!res.exceeds_size_limit);
+                assert!(res.content.is_none());
+                assert!(res.content_blob_id.is_none());
+            }
+            other => panic!("{bin_path} 二进制检测异常：{other:?}"),
+        }
+    }
+
+    // 验证 HEAD 基线侧为二进制时同样安全标记 isBinary: true。
+    let git_repo = tmp.sub("git_base_bin");
+    init_local_git_repo(&git_repo);
+    fs::write(git_repo.join("mutate.dat"), [0_u8, 1, 2, 3]).expect("write bin head");
+    run_git(&git_repo, &["add", "."]);
+    run_git(&git_repo, &["commit", "-m", "bin head"]);
+    fs::write(git_repo.join("mutate.dat"), "now valid utf8 text\n").expect("overwrite utf8");
+    let git_sid = create_workspace_session(&mut owner_client, &git_repo).await;
+    match owner_client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: git_sid,
+            path: "mutate.dat".to_owned(),
+            include_base: true,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(res)) => {
+            assert!(res.is_binary, "基线为二进制时必须安全标记 isBinary: true");
+            assert!(res.content.is_none());
+            assert!(res.base_content.is_none());
+        }
+        other => panic!("基线二进制检测异常：{other:?}"),
+    }
+
+    // 不存在会话验证。
+    let missing = owner_client
+        .send_command(CommandPayload::WorkspaceFilesList(
+            WorkspaceFilesListParams {
+                session_id: "sess-does-not-exist".to_owned(),
+                changed_only: false,
+                path_prefix: None,
+            },
+        ))
+        .await;
+    assert!(matches!(
+        missing,
+        Err((ContractErrorCategory::InvalidRequest, _))
+    ));
+
+    drop(owner_client);
+    drop(remote_client);
+    drop(notifier_client);
+    host.shutdown().await;
+}
+
+#[test]
+fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
+    let tmp = TempTestDir::new("daem031-git-budget");
+    let registry = ManagedProcessRegistry::new();
+    let noop_blob = Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort);
+    let adapter = HostWorkspaceFsAdapter::new(Arc::clone(&registry), noop_blob);
+
+    // 1. 真实临时 Git 仓库：Modified(+3/-1)、Added(中文空格)、Deleted、重命名、二进制变更、重型目录、pathPrefix 段边界。
+    let repo = tmp.sub("repo_main");
+    init_local_git_repo(&repo);
+    fs::create_dir_all(repo.join("src")).expect("src");
+    fs::create_dir_all(repo.join("src_other")).expect("src_other");
+    fs::create_dir_all(repo.join("docs")).expect("docs");
+    fs::create_dir_all(repo.join("assets")).expect("assets");
+    fs::write(repo.join("src/lib.rs"), "line1\nline2\nline3\n").expect("lib.rs");
+    fs::write(repo.join("src/old_name.rs"), "fn old() {}\n").expect("old_name");
+    fs::write(repo.join("src_other/keep.rs"), "pub fn keep() {}\n").expect("src_other");
+    fs::write(repo.join("docs/old.md"), "to delete\n").expect("old.md");
+    fs::write(repo.join("assets/logo.bin"), [0_u8, 1, 2, 3]).expect("logo.bin");
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "initial"]);
+
+    // 制造变更：Modified (+3/-1)、Added（未跟踪中文空格）、Deleted、Rename、二进制更新、以及重型构建目录。
+    fs::write(
+        repo.join("src/lib.rs"),
+        "line1\nchanged2\nadded_a\nadded_b\nadded_c\nline3\n",
+    )
+    .expect("modify lib.rs");
+    fs::write(repo.join("src/新增 文件.rs"), "pub fn zh() {}\n").expect("zh file");
+    fs::remove_file(repo.join("docs/old.md")).expect("delete old.md");
+    run_git(&repo, &["mv", "src/old_name.rs", "src/new_name.rs"]);
+    fs::write(repo.join("assets/logo.bin"), [0_u8, 9, 8, 7, 6]).expect("modify bin");
+
+    fs::create_dir_all(repo.join("node_modules/pkg")).expect("nm");
+    fs::write(
+        repo.join("node_modules/pkg/index.js"),
+        "module.exports = 1;\n",
+    )
+    .expect("nm js");
+    fs::create_dir_all(repo.join("target/debug")).expect("target");
+    fs::write(repo.join("target/debug/out.bin"), "build artifact").expect("target out");
+    fs::create_dir_all(repo.join("dist")).expect("dist");
+    fs::write(repo.join("dist/app.js"), "console.log(1);").expect("dist js");
+
+    let repo_canon = repo.canonicalize().expect("canon repo");
+    let list_all = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-git".to_owned(),
+            canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
+            changed_only: false,
+            path_prefix: None,
+        })
+        .expect("list_all");
+    assert!(!list_all.truncated);
+
+    let find = |p: &str| list_all.files.iter().find(|e| e.path == p).cloned();
+    let lib_entry = find("src/lib.rs").expect("src/lib.rs present");
+    assert_eq!(
+        lib_entry.change_kind,
+        Some(WorkspaceFileChangeKind::Modified)
+    );
+    assert_eq!(lib_entry.additions, Some(4));
+    assert_eq!(lib_entry.deletions, Some(1));
+
+    let zh_entry = find("src/新增 文件.rs").expect("zh file present");
+    assert_eq!(zh_entry.change_kind, Some(WorkspaceFileChangeKind::Added));
+
+    let del_entry = find("docs/old.md").expect("deleted file present");
+    assert_eq!(
+        del_entry.change_kind,
+        Some(WorkspaceFileChangeKind::Deleted)
+    );
+
+    let ren_entry = find("src/new_name.rs").expect("renamed file present");
+    assert_eq!(ren_entry.change_kind, Some(WorkspaceFileChangeKind::Added));
+
+    let bin_entry = find("assets/logo.bin").expect("binary changed file present");
+    assert_eq!(
+        bin_entry.change_kind,
+        Some(WorkspaceFileChangeKind::Modified)
+    );
+    assert_eq!(bin_entry.additions, None);
+    assert_eq!(bin_entry.deletions, None);
+
+    assert!(find("src_other/keep.rs").is_some());
+    assert!(
+        !list_all
+            .files
+            .iter()
+            .any(|e| e.path.starts_with("node_modules/")
+                || e.path.starts_with("target/")
+                || e.path.starts_with("dist/")
+                || e.path.contains(".git"))
+    );
+
+    // 验证 changedOnly + pathPrefix("src") 段边界匹配（绝不命中 src_other/keep.rs）。
+    let list_src_changed = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-git".to_owned(),
+            canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
+            changed_only: true,
+            path_prefix: Some("src".to_owned()),
+        })
+        .expect("list_src_changed");
+    assert!(!list_src_changed.files.is_empty());
+    assert!(
+        list_src_changed
+            .files
+            .iter()
+            .all(|e| e.path.starts_with("src/") && e.change_kind.is_some())
+    );
+    assert!(
+        !list_src_changed
+            .files
+            .iter()
+            .any(|e| e.path.starts_with("src_other/"))
+    );
+
+    // 2. 子目录工作区映射（packages/core/）校验 status 与 diff --numstat 同步裁剪。
+    let monorepo = tmp.sub("monorepo");
+    init_local_git_repo(&monorepo);
+    let sub_ws = monorepo.join("packages/core");
+    fs::create_dir_all(sub_ws.join("src")).expect("sub src");
+    fs::create_dir_all(monorepo.join("other")).expect("other");
+    fs::write(sub_ws.join("src/mod.rs"), "pub fn a() {}\n").expect("sub mod");
+    fs::write(monorepo.join("other/root.rs"), "pub fn b() {}\n").expect("other root");
+    run_git(&monorepo, &["add", "."]);
+    run_git(&monorepo, &["commit", "-m", "mono init"]);
+    fs::write(
+        sub_ws.join("src/mod.rs"),
+        "pub fn a() {}\npub fn added() {}\n",
+    )
+    .expect("mod change");
+    fs::write(monorepo.join("other/root.rs"), "pub fn b_mod() {}\n").expect("other change");
+
+    let sub_list = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-mono".to_owned(),
+            canonical_workspace_path: sub_ws.to_string_lossy().into_owned(),
+            changed_only: true,
+            path_prefix: None,
+        })
+        .expect("sub_list");
+    assert_eq!(sub_list.files.len(), 1);
+    assert_eq!(sub_list.files[0].path, "src/mod.rs");
+    assert_eq!(
+        sub_list.files[0].change_kind,
+        Some(WorkspaceFileChangeKind::Modified)
+    );
+    assert_eq!(sub_list.files[0].additions, Some(1));
+    assert_eq!(sub_list.files[0].deletions, Some(0));
+
+    // 3. 无 HEAD 空 Git 仓库安全保留 Added 未跟踪文件。
+    let empty_git = tmp.sub("empty_git");
+    init_local_git_repo(&empty_git);
+    fs::write(empty_git.join("first.txt"), "hello\n").expect("first.txt");
+    let empty_res = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-empty".to_owned(),
+            canonical_workspace_path: empty_git.to_string_lossy().into_owned(),
+            changed_only: true,
+            path_prefix: None,
+        })
+        .expect("empty_git");
+    assert_eq!(empty_res.files.len(), 1);
+    assert_eq!(empty_res.files[0].path, "first.txt");
+    assert_eq!(
+        empty_res.files[0].change_kind,
+        Some(WorkspaceFileChangeKind::Added)
+    );
+
+    // 4. 非 Git 目录安全降级 + 深度限制（> 16 层跳过）+ changedOnly: true 空返回。
+    let plain_dir = tmp.sub("plain_dir");
+    fs::create_dir_all(plain_dir.join("node_modules/x")).expect("plain nm");
+    fs::write(plain_dir.join("node_modules/x/a.js"), "1").expect("plain nm js");
+    fs::write(plain_dir.join("top.txt"), "top").expect("top.txt");
+    let mut deep = plain_dir.clone();
+    for idx in 0..18 {
+        deep = deep.join(format!("d{idx}"));
+    }
+    fs::create_dir_all(&deep).expect("deep dir");
+    fs::write(deep.join("too_deep.txt"), "hidden").expect("too deep");
+
+    let plain_all = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-plain".to_owned(),
+            canonical_workspace_path: plain_dir.to_string_lossy().into_owned(),
+            changed_only: false,
+            path_prefix: None,
+        })
+        .expect("plain_all");
+    assert!(plain_all.files.iter().any(|e| e.path == "top.txt"));
+    assert!(
+        !plain_all
+            .files
+            .iter()
+            .any(|e| e.path.ends_with("too_deep.txt"))
+    );
+    assert!(
+        !plain_all
+            .files
+            .iter()
+            .any(|e| e.path.contains("node_modules"))
+    );
+
+    let plain_changed = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-plain".to_owned(),
+            canonical_workspace_path: plain_dir.to_string_lossy().into_owned(),
+            changed_only: true,
+            path_prefix: None,
+        })
+        .expect("plain_changed");
+    assert!(plain_changed.files.is_empty());
+    assert!(!plain_changed.truncated);
+
+    // 5. 超预算大仓库（2,600 背景文件 + 变更文件）：优先 100% 保留变更文件并置 truncated: true，帧体积 < 256 KiB。
+    let huge_repo = tmp.sub("huge_repo");
+    init_local_git_repo(&huge_repo);
+    fs::create_dir_all(huge_repo.join("bg")).expect("bg");
+    for i in 0..2_600_usize {
+        fs::write(huge_repo.join(format!("bg/file_{i:04}.txt")), "0").expect("write bg");
+    }
+    fs::write(huge_repo.join("bg/committed_mod.txt"), "before\n").expect("mod before");
+    run_git(&huge_repo, &["add", "."]);
+    run_git(&huge_repo, &["commit", "-m", "huge base"]);
+    fs::write(huge_repo.join("bg/committed_mod.txt"), "after\nline2\n").expect("mod after");
+    fs::write(huge_repo.join("zzz_added.txt"), "new\n").expect("added");
+
+    let huge_res = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-huge".to_owned(),
+            canonical_workspace_path: huge_repo.to_string_lossy().into_owned(),
+            changed_only: false,
+            path_prefix: None,
+        })
+        .expect("huge_res");
+    assert!(huge_res.truncated);
+    assert_eq!(huge_res.files.len(), 2_500);
+    assert!(huge_res.total_count.is_some_and(|n| n >= 2_602));
+    assert!(
+        huge_res
+            .files
+            .iter()
+            .any(|e| e.path == "bg/committed_mod.txt")
+    );
+    assert!(huge_res.files.iter().any(|e| e.path == "zzz_added.txt"));
+
+    let encoded_huge = encode_frame_bytes(&ServerFrame::CommandResult {
+        request_id: "req-huge".to_owned(),
+        outcome: CommandOutcome::Ok {
+            response: CommandResponse::WorkspaceFilesList(huge_res),
+        },
+    })
+    .expect("encode huge frame");
+    assert!(
+        encoded_huge.len() < MAX_CONTROL_FRAME_BYTES,
+        "工作区列表控制帧字节 {} 必须低于 256 KiB 硬上限",
+        encoded_huge.len()
+    );
+
+    // 6. 受管 Git 子进程环境注入、超时强杀与超 4 MiB 输出强杀安全降级。
+    let fake_git_dir = tmp.sub("fake_git_bin");
+    fs::create_dir_all(&fake_git_dir).expect("fake git dir");
+    let dump_file = tmp.sub("git_env_dump.txt");
+    let fake_git_hang = compile_fake_git_binary(
+        &fake_git_dir,
+        "fake_git_hang",
+        FakeGitMode::HangAndDump(&dump_file),
+    );
+    let fake_git_flood =
+        compile_fake_git_binary(&fake_git_dir, "fake_git_flood", FakeGitMode::Flood);
+
+    // (a) 验证环境变量注入与超时强杀。
+    let hang_adapter = HostWorkspaceFsAdapter::new(
+        Arc::clone(&registry),
+        Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort),
+    )
+    .with_git_executable_override(&fake_git_hang)
+    .with_git_timeout(Duration::from_millis(120));
+    let t0 = Instant::now();
+    let hang_res = hang_adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-hang".to_owned(),
+            canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
+            changed_only: false,
+            path_prefix: None,
+        })
+        .expect("超时必须安全降级而非错误崩溃");
+    assert!(
+        t0.elapsed() < Duration::from_secs(4),
+        "超时回收必须在有界时间内返回：{:?}",
+        t0.elapsed()
+    );
+    assert!(hang_res.files.iter().any(|e| e.path == "src/lib.rs"));
+    let dumped = fs::read_to_string(&dump_file).expect("read env dump");
+    assert!(dumped.contains("GIT_OPTIONAL_LOCKS=0"));
+    assert!(dumped.contains("GIT_TERMINAL_PROMPT=0"));
+    assert!(dumped.contains("LC_ALL=C"));
+
+    // (b) 验证输出超 4 MiB 时立即强杀关闭管道并安全降级。
+    let flood_adapter = HostWorkspaceFsAdapter::new(
+        Arc::clone(&registry),
+        Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort),
+    )
+    .with_git_executable_override(&fake_git_flood)
+    .with_git_timeout(Duration::from_secs(5));
+    let t1 = Instant::now();
+    let flood_res = flood_adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-flood".to_owned(),
+            canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
+            changed_only: false,
+            path_prefix: None,
+        })
+        .expect("超大输出必须安全降级");
+    assert!(t1.elapsed() < Duration::from_secs(4));
+    assert!(flood_res.files.iter().any(|e| e.path == "src/lib.rs"));
+}
+
+/// 包装 `BlobLeasePort` 用于单测验证：第 `fail_on_call` 次 `stage_ephemeral_blob` 注入失败，核验原子回滚。
+struct FailSecondStageBlobPort {
+    inner: Arc<dyn BlobLeasePort>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl BlobLeasePort for FailSecondStageBlobPort {
+    fn stage_ephemeral_blob(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+        expires_at_ms: i64,
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 1 {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        self.inner
+            .stage_ephemeral_blob(blob_id, owner_client_id, media_type, bytes, expires_at_ms)
+    }
+
+    fn claim_for_session(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        self.inner
+            .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
+    }
+
+    fn release_ephemeral(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        self.inner.release_ephemeral(blob_id, owner_client_id)
+    }
+
+    fn release_owner_leases(&self, owner_client_id: &str) -> Result<usize, ContractErrorCategory> {
+        self.inner.release_owner_leases(owner_client_id)
+    }
+
+    fn purge_expired(&self, now_ms: i64) -> Result<usize, ContractErrorCategory> {
+        self.inner.purge_expired(now_ms)
+    }
+
+    fn put_session_readonly_blob(
+        &self,
+        blob_id: &str,
+        root_session_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<StagedBlobInfo, ContractErrorCategory> {
+        self.inner
+            .put_session_readonly_blob(blob_id, root_session_id, media_type, bytes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daem_032_adaptive_inline_vs_ws_blob_shared_read_isolation_gc_and_zero_log_leak() {
+    let tmp = TempTestDir::new("daem032-blob-gc");
+    let paths = build_isolated_paths(&tmp);
+    fs::create_dir_all(&paths.log_dir).expect("create log dir");
+
+    // 尽量提前初始化一次全局轮转日志捕获器（若进程内其他测试已安装全局订阅器，同时额外校验实际落盘目录与直接构造的轮转日志）。
+    let log_guard = init_host_logging(
+        RotatingLogConfig {
+            dir: paths.log_dir.clone(),
+            file_name: "auriga.log".to_owned(),
+            max_file_bytes: 512,
+            retention_days: 7,
+            max_rotated_files: 6,
+        },
+        false,
+        Some("debug"),
+    );
+
+    let workspace = tmp.sub("AURIGA_B07_SECRET_WORKSPACE_DIR");
+    init_local_git_repo(&workspace);
+
+    let secret_inline = "AURIGA_B07_INLINE_SECRET_112233";
+    let secret_curr_blob = "AURIGA_B07_CURRENT_BLOB_SECRET_445566";
+    let secret_base_blob = "AURIGA_B07_BASE_BLOB_SECRET_778899";
+    let secret_rel_path = "src/AURIGA_B07_SECRET_FILE_PATH.rs";
+
+    fs::create_dir_all(workspace.join("src")).expect("src");
+    fs::write(
+        workspace.join("src/small.rs"),
+        format!("pub const S: &str = \"{secret_inline}\";\n"),
+    )
+    .expect("write small.rs");
+
+    let exact_128k = "a".repeat(WORKSPACE_READ_FILE_INLINE_MAX_BYTES);
+    fs::write(workspace.join("exact_128k.txt"), &exact_128k).expect("write exact 128k");
+
+    let over_128k = "b".repeat(WORKSPACE_READ_FILE_INLINE_MAX_BYTES + 1);
+    fs::write(workspace.join("over_128k.txt"), &over_128k).expect("write over 128k");
+
+    // 高 JSON 转义膨胀文本：原始仅 120 KiB（< 128 KiB），但全为双引号，JSON 转义后 > 240 KiB。
+    let escaped_120k = "\"".repeat(120 * 1024);
+    fs::write(workspace.join("escaped_120k.txt"), &escaped_120k).expect("write escaped 120k");
+
+    let mut base_220k = format!("// {secret_base_blob}\n");
+    base_220k.push_str(&"B".repeat(220 * 1024 - base_220k.len()));
+    fs::write(workspace.join(secret_rel_path), &base_220k).expect("write base 220k");
+
+    let del_small_base = "small deleted head content\n";
+    fs::write(workspace.join("deleted_small.txt"), del_small_base).expect("del small");
+    let del_large_base = "D".repeat(160 * 1024);
+    fs::write(workspace.join("deleted_large.txt"), &del_large_base).expect("del large");
+
+    run_git(&workspace, &["add", "."]);
+    run_git(&workspace, &["commit", "-m", "base commit"]);
+
+    let mut curr_220k = format!("// {secret_curr_blob}\n");
+    curr_220k.push_str(&"C".repeat(220 * 1024 - curr_220k.len()));
+    fs::write(workspace.join(secret_rel_path), &curr_220k).expect("write curr 220k");
+    fs::remove_file(workspace.join("deleted_small.txt")).expect("remove del_small");
+    fs::remove_file(workspace.join("deleted_large.txt")).expect("remove del_large");
+
+    // 启动真实 HeadlessHost（配置极短后台 purge 周期以验证真实 GC，并保持独立目录隔离）。
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
+    cfg.keyvault_prefer_hardware = false;
+    cfg.trusted_desktop_executables = Some(Vec::new());
+    cfg.ephemeral_blob_purge_interval = Duration::from_millis(25);
+
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start host");
+
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_workspace_session(&mut client, &workspace).await;
+
+    // 1. 小文件与恰好 131,072 字节边界内联返回，零 ws-* 落盘。
+    let small_res = match client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "src/small.rs".to_owned(),
+            include_base: true,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(r)) => r,
+        other => panic!("small.rs 读取失败：{other:?}"),
+    };
+    assert!(
+        small_res
+            .content
+            .as_deref()
+            .is_some_and(|s| s.contains(secret_inline))
+    );
+    assert!(small_res.content_blob_id.is_none());
+    assert!(small_res.base_content_blob_id.is_none());
+
+    let exact_res = match client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "exact_128k.txt".to_owned(),
+            include_base: false,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(r)) => r,
+        other => panic!("exact_128k 读取失败：{other:?}"),
+    };
+    assert_eq!(exact_res.content.as_deref(), Some(exact_128k.as_str()));
+    assert!(exact_res.content_blob_id.is_none());
+
+    // 2. 131,073 字节、高 JSON 转义膨胀 120 KiB 以及双份各 220 KiB（共 440 KiB）自动走 ws-* Blob 旁路。
+    let over_res = match client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "over_128k.txt".to_owned(),
+            include_base: false,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(r)) => r,
+        other => panic!("over_128k 读取失败：{other:?}"),
+    };
+    assert!(over_res.content.is_none());
+    assert!(
+        over_res
+            .content_blob_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("ws-"))
+    );
+
+    let escaped_res = match client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "escaped_120k.txt".to_owned(),
+            include_base: false,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(r)) => r,
+        other => panic!("escaped_120k 读取失败：{other:?}"),
+    };
+    assert!(
+        escaped_res.content.is_none(),
+        "高 JSON 转义膨胀边界文本必须自动切换 ws-* 旁路防止破 256 KiB 帧上限"
+    );
+    let escaped_blob_id = escaped_res
+        .content_blob_id
+        .clone()
+        .expect("escaped_120k blob id");
+    assert!(escaped_blob_id.starts_with("ws-"));
+
+    let large_diff = match client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: secret_rel_path.to_owned(),
+            include_base: true,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(r)) => r,
+        other => panic!("large_diff 读取失败：{other:?}"),
+    };
+    assert!(large_diff.content.is_none());
+    assert!(large_diff.base_content.is_none());
+    let curr_blob_id = large_diff
+        .content_blob_id
+        .clone()
+        .expect("curr ws-* blob_id");
+    let base_blob_id = large_diff
+        .base_content_blob_id
+        .clone()
+        .expect("base ws-* blob_id");
+    assert!(curr_blob_id.starts_with("ws-"));
+    assert!(base_blob_id.starts_with("ws-"));
+
+    // 实际编码帧远低于 256 KiB 硬上限。
+    let encoded_large_diff = encode_frame_bytes(&ServerFrame::CommandResult {
+        request_id: "req-large-diff".to_owned(),
+        outcome: CommandOutcome::Ok {
+            response: CommandResponse::WorkspaceReadFile(large_diff),
+        },
+    })
+    .expect("encode large diff frame");
+    assert!(encoded_large_diff.len() < 4 * 1024);
+
+    // 3. 已删除文件 includeBase: true 支持小文本与大文本（空当前文本 Some("") 不写 0 字节 Blob）。
+    let del_small_res = match client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "deleted_small.txt".to_owned(),
+            include_base: true,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(r)) => r,
+        other => panic!("deleted_small 读取失败：{other:?}"),
+    };
+    assert_eq!(del_small_res.content.as_deref(), Some(""));
+    assert_eq!(del_small_res.base_content.as_deref(), Some(del_small_base));
+    assert!(del_small_res.content_blob_id.is_none());
+    assert!(del_small_res.base_content_blob_id.is_none());
+
+    let del_large_res = match client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "deleted_large.txt".to_owned(),
+            include_base: true,
+        }))
+        .await
+    {
+        Ok(CommandResponse::WorkspaceReadFile(r)) => r,
+        other => panic!("deleted_large 读取失败：{other:?}"),
+    };
+    assert_eq!(del_large_res.content.as_deref(), Some(""));
+    assert!(del_large_res.content_blob_id.is_none());
+    assert!(del_large_res.base_content.is_none());
+    let del_base_blob = del_large_res
+        .base_content_blob_id
+        .clone()
+        .expect("deleted large base blob");
+    assert!(del_base_blob.starts_with("ws-"));
+
+    // 4. 共享 Blob 下行读取端点（桌面与远程共用核心）正常读取 ws-*（全量 200 & Range 206），并仍隔离 tz-*。
+    match read_blob_range_from_dir(&paths.blobs_dir, &curr_blob_id, None).expect("read curr blob") {
+        BlobReadOutcome::Found {
+            status,
+            content_type,
+            body,
+            ..
+        } => {
+            assert_eq!(status, 200);
+            assert_eq!(content_type, "text/plain; charset=utf-8");
+            assert_eq!(body, curr_220k.as_bytes());
+        }
+        other => panic!("读取 curr ws-* Blob 失败：{other:?}"),
+    }
+    match read_blob_range_from_dir(&paths.blobs_dir, &base_blob_id, Some("bytes=0-31"))
+        .expect("read base range")
+    {
+        BlobReadOutcome::Found {
+            status,
+            content_type,
+            content_range,
+            body,
+        } => {
+            assert_eq!(status, 206);
+            assert_eq!(content_type, "text/plain; charset=utf-8");
+            assert!(
+                content_range
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("bytes 0-31/"))
+            );
+            assert_eq!(body, &base_220k.as_bytes()[..32]);
+        }
+        other => panic!("Range 读取 base ws-* 失败：{other:?}"),
+    }
+    match read_blob_range_from_dir(&paths.blobs_dir, &escaped_blob_id, None).expect("read escaped")
+    {
+        BlobReadOutcome::Found { body, .. } => assert_eq!(body, escaped_120k.as_bytes()),
+        other => panic!("读取 escaped ws-* 失败：{other:?}"),
+    }
+    assert_eq!(
+        read_blob_range_from_dir(
+            &paths.blobs_dir,
+            "tz-0123456789abcdef0123456789abcdef",
+            None
+        )
+        .expect("tz check"),
+        BlobReadOutcome::NotFound
+    );
+
+    // 5. 客户端尝试对 ws-* 进行会话转正或释放被拒绝，且客户端断连清理不误删 ws-*。
+    let claim_err = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.clone(),
+            text: "attempt hijack ws blob".to_owned(),
+            attachment_blob_ids: vec![curr_blob_id.clone()],
+            effort: None,
+        }))
+        .await;
+    assert!(matches!(
+        claim_err,
+        Err((ContractErrorCategory::InvalidRequest, _))
+    ));
+    let rel_err = client
+        .send_command(CommandPayload::BlobLeaseRelease(BlobLeaseReleaseParams {
+            blob_id: curr_blob_id.clone(),
+        }))
+        .await;
+    assert!(matches!(
+        rel_err,
+        Err((ContractErrorCategory::InvalidRequest, _))
+    ));
+
+    // 同时捕获一个越界错误响应验证公开错误消息本身零泄漏路径金丝雀。
+    let traversal_err = client
+        .send_command(CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: sid.clone(),
+            path: "../AURIGA_B07_SECRET_FILE_PATH".to_owned(),
+            include_base: false,
+        }))
+        .await;
+    let err_text = match traversal_err {
+        Err((ContractErrorCategory::InvalidRequest, msg)) => msg,
+        other => panic!("越界路径必须被拒：{other:?}"),
+    };
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(matches!(
+        read_blob_range_from_dir(&paths.blobs_dir, &curr_blob_id, None).expect("after disconnect"),
+        BlobReadOutcome::Found { .. }
+    ));
+
+    // 6. 短 TTL 到期后经宿主周期清理自动 GC 至 NotFound，并校验部分写入失败原子回滚。
+    let short_adapter = HostWorkspaceFsAdapter::new(
+        Arc::clone(host.process_registry()),
+        Arc::clone(host.blob_lease_adapter()) as Arc<dyn BlobLeasePort>,
+    )
+    .with_ws_blob_ttl(Duration::from_millis(80));
+    let workspace_canon = workspace.canonicalize().expect("canon ws");
+    let short_res = short_adapter
+        .read_file(&WorkspaceReadFileRequest {
+            session_id: sid.clone(),
+            canonical_workspace_path: workspace_canon.to_string_lossy().into_owned(),
+            path: secret_rel_path.to_owned(),
+            include_base: false,
+        })
+        .expect("short ttl read");
+    let short_blob = short_res.content_blob_id.expect("short ws blob");
+    assert!(matches!(
+        read_blob_range_from_dir(&paths.blobs_dir, &short_blob, None).expect("before gc"),
+        BlobReadOutcome::Found { .. }
+    ));
+
+    // 轮询等待宿主后台 purge_expired 自动清除。
+    let gc_deadline = Instant::now() + Duration::from_secs(3);
+    let mut gc_cleared = false;
+    while Instant::now() < gc_deadline {
+        if read_blob_range_from_dir(&paths.blobs_dir, &short_blob, None).expect("poll gc")
+            == BlobReadOutcome::NotFound
+        {
+            gc_cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(gc_cleared, "到期 ws-* Blob 必须被宿主周期 GC 自动回收");
+    assert!(
+        !blob_file_path(&paths.blobs_dir, &short_blob)
+            .expect("blob path")
+            .exists()
+    );
+
+    // 验证双份写入部分失败时首份 ws-* 立即原子回滚清除。
+    let fail_second_port = Arc::new(FailSecondStageBlobPort {
+        inner: Arc::clone(host.blob_lease_adapter()) as Arc<dyn BlobLeasePort>,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let rollback_adapter =
+        HostWorkspaceFsAdapter::new(Arc::clone(host.process_registry()), fail_second_port);
+    let before_ws_files = count_ws_blobs(&paths.blobs_dir);
+    let rb_err = rollback_adapter.read_file(&WorkspaceReadFileRequest {
+        session_id: sid,
+        canonical_workspace_path: workspace_canon.to_string_lossy().into_owned(),
+        path: secret_rel_path.to_owned(),
+        include_base: true,
+    });
+    assert_eq!(
+        rb_err.err(),
+        Some(ContractErrorCategory::InternalUnavailable)
+    );
+    let after_ws_files = count_ws_blobs(&paths.blobs_dir);
+    assert_eq!(
+        after_ws_files, before_ws_files,
+        "双份写入第二份失败时，第一份 ws-* 必须立即回滚不留孤儿"
+    );
+
+    // 7. 停机并关闭轮转日志句柄后扫描日志目录与错误文本，确认零泄露金丝雀路径与三段源码正文。
+    host.shutdown().await;
+    log_guard.close_and_disable();
+    let forbidden = [
+        "AURIGA_B07_SECRET_WORKSPACE_DIR",
+        "AURIGA_B07_SECRET_FILE_PATH",
+        secret_inline,
+        secret_curr_blob,
+        secret_base_blob,
+    ];
+    for secret in forbidden {
+        assert!(
+            !err_text.contains(secret),
+            "公开错误消息不得泄漏敏感样本：{secret}"
+        );
+    }
+    assert_dir_zero_secret_occurrences(&paths.log_dir, &forbidden);
+}
+
+fn count_ws_blobs(blobs_dir: &Path) -> usize {
+    let mut total = 0_usize;
+    let mut stack = vec![blobs_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("ws-"))
+            {
+                total += 1;
+            }
+        }
+    }
+    total
+}

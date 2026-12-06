@@ -110,6 +110,12 @@ impl LoginEnvProvider {
         })
     }
 
+    /// 非阻塞只读获取已就绪缓存的登录环境快照（未就绪时返回 `None`，绝不阻塞或触发采集）。
+    #[must_use]
+    pub fn cached_snapshot(&self) -> Option<&LoginEnvSnapshot> {
+        self.cell.get()
+    }
+
     /// 按需等待单次预热或就地触发一次有界采集并缓存结果（超时/失败/取消时回退当前过滤环境）。
     pub async fn get_or_capture(&self) -> LoginEnvSnapshot {
         self.cell
