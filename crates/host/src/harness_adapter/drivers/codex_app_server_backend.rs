@@ -853,6 +853,7 @@ impl HarnessDriverBackend for CodexAppServerBackend {
             supports_review: true,
             supports_structured_diff: true,
             supports_usage_telemetry: true,
+            ..HarnessCapabilities::default()
         }
     }
 

@@ -545,7 +545,7 @@ impl HostHarnessAdapter {
             harness_id: hid.clone(),
             enabled: self.runtime_store.get_or_default(&hid).enabled,
             custom_program: self.runtime_store.get_or_default(&hid).custom_program,
-            max_concurrent_processes: clamped.max(1),
+            max_concurrent_processes: Some(clamped.max(1)),
         };
         if let Ok(updated) = self.runtime_store.update(&entry) {
             self.concurrency_gate

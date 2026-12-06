@@ -18,17 +18,18 @@ use auriga_contract::{
     ExternalSessionPromptResult, ExternalSessionsListParams, ExternalSessionsListResult,
     HarnessCapabilities, HarnessCircuitResetParams, HarnessConfigListResult,
     HarnessConfigUpdateParams, HarnessRuntimeConfigItem, HostBackupCreateParams,
-    HostBackupCreatedResult, HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel,
-    PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary, PairingRequestDecideParams,
-    PairingRequestDecidedResult, PairingRequestsListResult, PushTargetRegisterParams,
-    PushTargetRegisteredResult, PushTargetUnregisteredResult, RemoteEnableParams,
-    RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole,
-    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionCreateParams,
+    HostBackupCreatedResult, HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult,
+    HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION,
+    PairedDeviceSummary, PairingRequestDecideParams, PairingRequestDecidedResult,
+    PairingRequestsListResult, PushTargetRegisterParams, PushTargetRegisteredResult,
+    PushTargetUnregisteredResult, RemoteEnableParams, RemoteGatewayStatusResult,
+    RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams,
+    SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams,
     SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionForkParams,
     SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
     SessionListResult, SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult,
-    SessionPromptParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
-    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
+    SessionPromptParams, SessionRenameParams, SessionRevertParams, SessionRevertedResult,
+    SessionReviewParams, SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
     SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
     TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
@@ -380,10 +381,13 @@ impl ControlPlaneApp {
             | CommandPayload::PairingRequestDecide(_)
             | CommandPayload::HarnessConfigList(_)
             | CommandPayload::HarnessConfigUpdate(_)
+            | CommandPayload::HostConcurrencyUpdate(_)
             | CommandPayload::HarnessCircuitReset(_) => {
                 self.dispatch_device_admin_command(grant, command).await
             }
             CommandPayload::SessionCreate(_)
+            | CommandPayload::SessionRename(_)
+            | CommandPayload::SessionConfigUpdate(_)
             | CommandPayload::SessionPrewarm(_)
             | CommandPayload::SessionPrompt(_)
             | CommandPayload::SessionCancel(_)
@@ -435,6 +439,16 @@ impl ControlPlaneApp {
                 self.session_create(write, params).await,
                 CommandResponse::SessionCreate,
                 "创建会话失败",
+            ),
+            CommandPayload::SessionRename(params) => map_outcome(
+                self.session_rename(write, params).await,
+                CommandResponse::SessionRename,
+                "重命名会话失败",
+            ),
+            CommandPayload::SessionConfigUpdate(params) => map_outcome(
+                self.session_config_update(write, params).await,
+                CommandResponse::SessionConfigUpdate,
+                "更新会话配置失败",
             ),
             CommandPayload::SessionPrewarm(params) => map_outcome(
                 self.session_prewarm(write, params).await,
@@ -722,6 +736,11 @@ impl ControlPlaneApp {
                 CommandResponse::HarnessConfigUpdate,
                 "更新本地 Harness 运行配置失败",
             ),
+            CommandPayload::HostConcurrencyUpdate(params) => map_outcome(
+                self.host_concurrency_update(admin, params).await,
+                CommandResponse::HostConcurrencyUpdate,
+                "更新宿主全局并发进程池上限失败",
+            ),
             CommandPayload::HarnessCircuitReset(params) => map_outcome(
                 self.harness_circuit_reset(admin, params).await,
                 CommandResponse::HarnessCircuitReset,
@@ -819,7 +838,13 @@ impl ControlPlaneApp {
         _admin: &LocalAdminToken,
     ) -> Result<HarnessConfigListResult, ContractErrorCategory> {
         let harnesses = self.harness_port.list_harness_configs().await?;
-        Ok(HarnessConfigListResult { harnesses })
+        let (global_max_concurrent_processes, active_root_processes) =
+            self.harness_port.host_concurrency_status().await;
+        Ok(HarnessConfigListResult {
+            harnesses,
+            global_max_concurrent_processes,
+            active_root_processes,
+        })
     }
 
     /// 更新本机节点指定 Harness 运行配置（需持 [`LocalAdminToken`]）。
@@ -836,6 +861,19 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         self.harness_port.update_harness_config(params).await
+    }
+
+    /// 更新本机节点级全局并发进程池最大并发上限（需持 [`LocalAdminToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 底层适配器暂不支持或参数越界时返回 [`ContractErrorCategory`]。
+    pub async fn host_concurrency_update(
+        &self,
+        _admin: &LocalAdminToken,
+        params: HostConcurrencyUpdateParams,
+    ) -> Result<HostConcurrencyUpdatedResult, ContractErrorCategory> {
+        self.harness_port.update_host_concurrency(params).await
     }
 
     /// 手动重置本机节点指定 Harness 风控熔断器（需持 [`LocalAdminToken`]）。
@@ -1062,6 +1100,12 @@ impl ControlPlaneApp {
         admin: &LocalAdminToken,
         params: PairingRequestDecideParams,
     ) -> Result<PairingRequestDecidedResult, ContractErrorCategory> {
+        if matches!(params.granted_role, Some(RemotePeerRole::Unknown)) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if params.granted_role.is_some() {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
         let _write_guard = self.trust_write_lock.lock().await;
         let pending = self
             .pending_pairings
@@ -1324,9 +1368,45 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionCreateParams,
     ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+        if params.model.is_some()
+            || params.permission_mode.is_some()
+            || params.use_worktree == Some(true)
+            || params.base_branch.is_some()
+            || params.new_branch.is_some()
+        {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
         self.session_hub
             .create_session(params.workspace_path, params.harness_id, params.title)
             .await
+    }
+
+    /// 重命名指定会话展示标题占位入口（需持 [`SessionWriteToken`]，后续后端任务接入持久化与广播）。
+    ///
+    /// # Errors
+    ///
+    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    pub async fn session_rename(
+        &self,
+        _write: &SessionWriteToken,
+        _params: SessionRenameParams,
+    ) -> Result<SessionSummary, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    /// 运行期更新会话模型或权限模式占位入口（需持 [`SessionWriteToken`]，后续后端任务接入驱动切换）。
+    ///
+    /// # Errors
+    ///
+    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    pub async fn session_config_update(
+        &self,
+        _write: &SessionWriteToken,
+        _params: SessionConfigUpdateParams,
+    ) -> Result<SessionSummary, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
     }
 
     /// 非阻塞后台预热已登记会话底层进程（需持 [`SessionWriteToken`]）。
@@ -1434,6 +1514,12 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionForkParams,
     ) -> Result<SessionForkedResult, ContractErrorCategory> {
+        if params.use_worktree == Some(true)
+            || params.base_branch.is_some()
+            || params.new_branch.is_some()
+        {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
         self.session_hub.fork_session(&params.session_id).await
     }
 
@@ -1709,6 +1795,9 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionArchiveParams,
     ) -> Result<SessionArchivedResult, ContractErrorCategory> {
+        if params.cleanup_worktree {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
         if params.session_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
@@ -1741,6 +1830,9 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionDeleteHardParams,
     ) -> Result<SessionDeletedResult, ContractErrorCategory> {
+        if params.cleanup_worktree {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
         let _deleting_guard = self
             .session_hub
             .begin_deleting_session(&params.session_id)?;
@@ -2157,6 +2249,12 @@ impl ControlPlaneApp {
                     pending_approvals: live.map_or(0, |l| l.pending_approvals),
                     queued_inputs: live.map_or(0, |l| l.queued_inputs),
                     capabilities,
+                    model: None,
+                    permission_mode: None,
+                    git_branch: None,
+                    is_worktree: false,
+                    worktree_path: None,
+                    worktree_cleaned: false,
                 }
             })
             .collect();

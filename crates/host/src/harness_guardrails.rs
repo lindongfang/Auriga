@@ -261,25 +261,32 @@ impl HarnessRuntimeStore {
         if let Some(ref prog) = normalized_program {
             let _ = validate_configured_program_path(prog)?;
         }
-        let entry = HarnessPersistedEntry {
-            enabled: params.enabled,
-            custom_program: normalized_program,
-            max_concurrent_processes: clamp_concurrency_limit(
-                harness_id,
-                params.max_concurrent_processes,
-            ),
-        };
-
-        let snapshot = {
+        let (entry, snapshot) = {
             let mut guard = self
                 .entries
                 .write()
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            let existing_limit = guard.get(harness_id).map_or_else(
+                || HarnessPersistedEntry::default_for(harness_id).max_concurrent_processes,
+                |prev| prev.max_concurrent_processes,
+            );
+            let entry = HarnessPersistedEntry {
+                enabled: params.enabled,
+                custom_program: normalized_program,
+                max_concurrent_processes: params
+                    .max_concurrent_processes
+                    .map_or(existing_limit, |limit| {
+                        clamp_concurrency_limit(harness_id, limit)
+                    }),
+            };
             guard.insert(harness_id.to_owned(), entry.clone());
-            PersistedHarnessConfigFile {
-                version: 1,
-                entries: guard.clone(),
-            }
+            (
+                entry,
+                PersistedHarnessConfigFile {
+                    version: 1,
+                    entries: guard.clone(),
+                },
+            )
         };
 
         if let Some(ref path) = self.config_path {
@@ -902,16 +909,38 @@ mod tests {
                 harness_id: "agy".to_owned(),
                 enabled: false,
                 custom_program: Some("   ".to_owned()),
-                max_concurrent_processes: 99,
+                max_concurrent_processes: Some(99),
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(!updated.enabled);
         assert_eq!(updated.custom_program, None);
         assert_eq!(updated.max_concurrent_processes, 3);
 
+        // 省略 max_concurrent_processes 时保留既有的持久化并发上限（不为 0 或回退默认值）。
+        let preserved_codex = store
+            .update(&HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: true,
+                custom_program: None,
+                max_concurrent_processes: Some(4),
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(preserved_codex.max_concurrent_processes, 4);
+        let preserved_omitted = store
+            .update(&HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: false,
+                custom_program: None,
+                max_concurrent_processes: None,
+            })
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(preserved_omitted.max_concurrent_processes, 4);
+        assert!(!preserved_omitted.enabled);
+
         // 重新从磁盘加载。
         let reloaded = HarnessRuntimeStore::load_for_data_dir(&dir);
         assert_eq!(reloaded.get_or_default("agy"), updated);
+        assert_eq!(reloaded.get_or_default("codex"), preserved_omitted);
 
         // Windows 下校验一致拒斥 .cmd / .bat；非 Windows 测试后缀辅助。
         assert!(is_windows_batch_extension(Path::new("C:/tools/agy.CMD")));
@@ -924,7 +953,7 @@ mod tests {
                         harness_id: "agy".to_owned(),
                         enabled: true,
                         custom_program: Some("C:\\tools\\agy.cmd".to_owned()),
-                        max_concurrent_processes: 2,
+                        max_concurrent_processes: Some(2),
                     })
                     .err(),
                 Some(ContractErrorCategory::InvalidRequest)

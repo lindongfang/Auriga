@@ -41,6 +41,19 @@ pub const FEATURE_ATTENTION_DIGEST_HPKE_V1: &str = "attention_digest_hpke_v1";
 /// 首帧 `Hello.features` / `Welcome.acceptedFeatures` 可选能力标识：移动客户端自助推送目标绑定指令。
 pub const FEATURE_PUSH_TARGET_BINDING_V1: &str = "push_target_binding_v1";
 
+/// 宿主级全局并发受管根会话进程数默认上限。
+pub const DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES: u32 = 8;
+
+/// 宿主级全局并发受管根会话进程数最小允许配置。
+pub const MIN_GLOBAL_MAX_CONCURRENT_PROCESSES: u32 = 1;
+
+/// 宿主级全局并发受管根会话进程数最大允许配置。
+pub const MAX_GLOBAL_MAX_CONCURRENT_PROCESSES: u32 = 16;
+
+const fn default_global_max_concurrent_processes() -> u32 {
+    DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES
+}
+
 /// 跨端共享通信层的三类核心原语类别。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -336,6 +349,23 @@ pub enum DriverTrackWire {
     Unknown,
 }
 
+/// 协议中立的单个受控权限模式能力描述符（由驱动权威上报，禁止前端硬编码 CLI 权限标志）。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessPermissionModeWire {
+    /// 权限模式稳定标识（如 `read-only`、`workspace-write`、`danger-full-access`）。
+    pub id: String,
+    /// 面向界面展示的简明模式名称。
+    pub label: String,
+    /// 可选模式说明文本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 是否属于免确认/高危放行权限模式（界面据此高亮警示）。
+    #[serde(default)]
+    pub dangerous: bool,
+}
+
 /// 协议中立的 Harness 与会话高阶能力声明清单。
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
@@ -369,6 +399,18 @@ pub struct HarnessCapabilities {
     /// 是否支持 Token 与 Prompt Cache 遥测 `TurnUsage` 增量。
     #[serde(default)]
     pub supports_usage_telemetry: bool,
+    /// 当前驱动声明支持的候选模型名称清单（向后兼容旧版样本默认空列表）。
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// 当前驱动建议的默认模型标识（向后兼容旧版样本默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    /// 当前驱动权威上报的候选权限模式列表（空列表表示该驱动不支持运行时切换权限模式）。
+    #[serde(default)]
+    pub permission_modes: Vec<HarnessPermissionModeWire>,
+    /// 当前驱动建议的默认权限模式标识（向后兼容旧版样本默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_permission_mode: Option<String>,
 }
 
 /// 宿主下发 `Goodbye` 主动断开连接时的闭合原因枚举。
@@ -804,8 +846,8 @@ pub struct AttentionDigestPlaintext {
 #[serde(rename_all = "camelCase")]
 pub struct EmptyCommandParams {}
 
-/// `session_create` 指令参数。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// `session_create` 指令参数（自定义 `Debug` 强制脱敏隐匿工作区路径与标题原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCreateParams {
@@ -815,6 +857,72 @@ pub struct SessionCreateParams {
     pub harness_id: String,
     /// 可选会话标题。
     pub title: Option<String>,
+    /// 可选初始运行模型标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 可选初始会话执行权限模式标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// 是否为该会话创建隔离的 Git Worktree 工作树。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
+    /// 启用 Worktree 时的基准分支名称（省略时取当前分支）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// 启用 Worktree 时要新建的隔离分支名称。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_branch: Option<String>,
+}
+
+impl fmt::Debug for SessionCreateParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionCreateParams")
+            .field("workspace_path", &"[REDACTED]")
+            .field("harness_id", &self.harness_id)
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
+            .field("model", &self.model)
+            .field("permission_mode", &self.permission_mode)
+            .field("use_worktree", &self.use_worktree)
+            .field("base_branch", &self.base_branch)
+            .field("new_branch", &self.new_branch)
+            .finish()
+    }
+}
+
+/// `session_rename` 指令参数（自定义 `Debug` 强制脱敏隐匿标题原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRenameParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 新展示标题（传入 `None` 或空白经控制面归一化后恢复默认展示名）。
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+impl fmt::Debug for SessionRenameParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionRenameParams")
+            .field("session_id", &self.session_id)
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+/// `session_config_update` 更新会话运行期模型或权限模式参数。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionConfigUpdateParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 可选目标模型标识（省略表示保持当前模型不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 可选目标执行权限模式标识（省略表示保持当前模式不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 }
 
 /// `session_prompt` 指令参数。
@@ -866,6 +974,15 @@ impl fmt::Debug for SessionSteerParams {
 pub struct SessionForkParams {
     /// 源逻辑会话标识。
     pub session_id: String,
+    /// 是否为派生会话创建独立 Git Worktree 隔离目录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
+    /// 启用 Worktree 时的基准分支名称。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// 启用 Worktree 时要新建的隔离分支名称。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_branch: Option<String>,
 }
 
 /// `session_revert` 回退会话对话历史参数（仅回退对话历史，不修改本地工作区磁盘文件）。
@@ -1236,6 +1353,10 @@ pub struct SessionArchiveParams {
     pub session_id: String,
     /// 目标归档状态（`true` 归档隐藏，`false` 取消归档）。
     pub archived: bool,
+    /// 是否按用户意愿在归档时清理关联受管 Git Worktree（默认为 `false` 防误删）。
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub cleanup_worktree: bool,
 }
 
 /// `session_delete_hard` 彻底硬删除会话参数。
@@ -1245,6 +1366,10 @@ pub struct SessionArchiveParams {
 pub struct SessionDeleteHardParams {
     /// 目标会话标识。
     pub session_id: String,
+    /// 是否按用户意愿在硬删除时清理关联受管 Git Worktree（默认为 `false` 防误删）。
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub cleanup_worktree: bool,
 }
 
 /// `external_sessions_list` 外部原生会话列举参数（零落库只读浏览）。
@@ -1368,6 +1493,9 @@ pub struct PairingRequestDecideParams {
     pub request_id: String,
     /// `true` 批准写入持久化信任账本；`false` 拒绝。
     pub approve: bool,
+    /// 可选最小权限授予角色（省略时沿用待审请求原始申请角色，仅允许单向降级不得越权提级）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_role: Option<RemotePeerRole>,
 }
 
 /// `push_target_register` 移动客户端自助登记/覆盖 HPKE 推送公钥与委托中继参数（强制绑定连接自身 `deviceId`）。
@@ -1404,8 +1532,18 @@ pub struct HarnessConfigUpdateParams {
     /// 可选自定义原生可执行文件路径（空字符串将被宿主归一化为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_program: Option<String>,
-    /// 该 Harness 在当前节点允许的最大并发受管 ACP 子进程数（`agy` 受 `1..=3` 硬钳制）。
-    pub max_concurrent_processes: u32,
+    /// 可选向后兼容的单驱动并发受管进程上限（省略时保留节点已有配置，全局并发由节点级池统一管控）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_processes: Option<u32>,
+}
+
+/// `host_concurrency_update` 更新宿主级全局并发进程池上限参数（仅本机管理/所有者授权可用）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostConcurrencyUpdateParams {
+    /// 节点级全局最大并发受管根进程数（受控范围 `1..=16`，默认 `8`）。
+    pub global_max_concurrent_processes: u32,
 }
 
 /// `harness_circuit_reset` 手动重置指定 Harness 风控熔断器参数（仅本机管理/所有者授权可用）。
@@ -1567,6 +1705,10 @@ pub enum CommandPayload {
     HostDoctor(EmptyCommandParams),
     /// 在已注册工作区创建新会话。
     SessionCreate(SessionCreateParams),
+    /// 重命名指定会话标题（支持 `None` 恢复默认标题）。
+    SessionRename(SessionRenameParams),
+    /// 动态更新会话运行期模型或权限模式配置。
+    SessionConfigUpdate(SessionConfigUpdateParams),
     /// 非阻塞后台预热已登记会话底层进程。
     SessionPrewarm(SessionPrewarmParams),
     /// 向指定会话提交用户输入。
@@ -1621,6 +1763,8 @@ pub enum CommandPayload {
     HarnessConfigList(EmptyCommandParams),
     /// 更新本机节点指定 Harness 配置与并发上限（仅本机管理/所有者授权可用）。
     HarnessConfigUpdate(HarnessConfigUpdateParams),
+    /// 更新本机节点级全局并发进程池上限（仅本机管理/所有者授权可用）。
+    HostConcurrencyUpdate(HostConcurrencyUpdateParams),
     /// 手动重置本机节点指定 Harness 风控熔断器（仅本机管理/所有者授权可用）。
     HarnessCircuitReset(HarnessCircuitResetParams),
     /// 只读查询节点存储拆解账单与软水位提示（对 `RemoteClient` 自动脱敏隐匿宿主机本地路径）。
@@ -1771,6 +1915,23 @@ pub struct HarnessRuntimeConfigItem {
 pub struct HarnessConfigListResult {
     /// 本机节点受管 Harness 运行配置与熔断状态列表。
     pub harnesses: Vec<HarnessRuntimeConfigItem>,
+    /// 宿主级全局并发进程池最大并发上限（默认 `8`，受控范围 `1..=16`）。
+    #[serde(default = "default_global_max_concurrent_processes")]
+    pub global_max_concurrent_processes: u32,
+    /// 当前节点占用的活跃根会话进程数（向后兼容旧版样本默认 `0`）。
+    #[serde(default)]
+    pub active_root_processes: u32,
+}
+
+/// `host_concurrency_update` 更新宿主级全局并发进程池上限响应载荷。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostConcurrencyUpdatedResult {
+    /// 更新后生效的宿主级全局最大并发受管根进程数。
+    pub global_max_concurrent_processes: u32,
+    /// 当前节点活跃占用的根会话进程数。
+    pub active_root_processes: u32,
 }
 
 /// `host_doctor` 返回的脱敏环境诊断概要。
@@ -2251,6 +2412,10 @@ pub enum CommandResponse {
     HostDoctor(HostDoctorSummary),
     /// `session_create` 响应。
     SessionCreate(SessionCreatedResult),
+    /// `session_rename` 响应。
+    SessionRename(SessionSummary),
+    /// `session_config_update` 响应。
+    SessionConfigUpdate(SessionSummary),
     /// `session_prewarm` 响应。
     SessionPrewarm(SessionPrewarmResult),
     /// `session_prompt` 响应。
@@ -2305,6 +2470,8 @@ pub enum CommandResponse {
     HarnessConfigList(HarnessConfigListResult),
     /// `harness_config_update` 响应。
     HarnessConfigUpdate(HarnessRuntimeConfigItem),
+    /// `host_concurrency_update` 响应。
+    HostConcurrencyUpdate(HostConcurrencyUpdatedResult),
     /// `harness_circuit_reset` 响应。
     HarnessCircuitReset(HarnessRuntimeConfigItem),
     /// `storage_stats` 存储拆解账单响应。
@@ -2329,6 +2496,8 @@ pub enum CommandResponse {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+// 保持公开指令响应枚举模式匹配稳定，避免引入破坏性的 Box<CommandResponse> 间接层。
+#[allow(clippy::large_enum_variant)]
 pub enum CommandOutcome {
     /// 指令执行成功。
     Ok {
@@ -2406,10 +2575,11 @@ pub struct PairedDeviceSummary {
     pub bound_push_target_count: Option<u32>,
 }
 
-/// 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// 会话列表摘要条目（用于 `WatchTopic::SessionsSummary`；自定义 `Debug` 强制脱敏隐匿工作区路径、Worktree 路径与标题原文）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct SessionSummary {
     /// 会话标识。
     pub session_id: String,
@@ -2435,6 +2605,50 @@ pub struct SessionSummary {
     /// 该会话所绑定驱动的实际能力声明（向后兼容旧版样本）。
     #[serde(default)]
     pub capabilities: HarnessCapabilities,
+    /// 当前会话实际生效的模型标识（向后兼容旧版样本默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 当前会话实际生效的权限模式标识（向后兼容旧版样本默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// 当前会话关联的 Git 分支名（非 Git 仓库或未探测时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    /// 该会话是否运行在独立的受管 Git Worktree 隔离目录中。
+    #[serde(default)]
+    pub is_worktree: bool,
+    /// 受管 Git Worktree 隔离目录路径（向后兼容旧版样本默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    /// 该会话关联的受管 Git Worktree 是否已被回收清理。
+    #[serde(default)]
+    pub worktree_cleaned: bool,
+}
+
+impl fmt::Debug for SessionSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionSummary")
+            .field("session_id", &self.session_id)
+            .field("workspace_path", &"[REDACTED]")
+            .field("harness_id", &self.harness_id)
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
+            .field("generation", &self.generation)
+            .field("is_running", &self.is_running)
+            .field("pending_approvals", &self.pending_approvals)
+            .field("queued_inputs", &self.queued_inputs)
+            .field("archived", &self.archived)
+            .field("capabilities", &self.capabilities)
+            .field("model", &self.model)
+            .field("permission_mode", &self.permission_mode)
+            .field("git_branch", &self.git_branch)
+            .field("is_worktree", &self.is_worktree)
+            .field(
+                "worktree_path",
+                &self.worktree_path.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("worktree_cleaned", &self.worktree_cleaned)
+            .finish()
+    }
 }
 
 /// `WatchUpdate` 帧下发的强类型状态快照联合。
@@ -3076,6 +3290,12 @@ mod tests {
                     queued_inputs: 2,
                     archived: false,
                     capabilities: HarnessCapabilities::default(),
+                    model: None,
+                    permission_mode: None,
+                    git_branch: None,
+                    is_worktree: false,
+                    worktree_path: None,
+                    worktree_cleaned: false,
                 }]),
             },
             ServerFrame::WatchUpdate {
@@ -3111,6 +3331,11 @@ mod tests {
                 workspace_path: "D:/repo".to_owned(),
                 harness_id: "codex".to_owned(),
                 title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
             CommandPayload::SessionPrompt(SessionPromptParams {
                 session_id: "s1".to_owned(),
@@ -3529,9 +3754,11 @@ mod tests {
             CommandPayload::SessionArchive(SessionArchiveParams {
                 session_id: "sess-1".to_owned(),
                 archived: true,
+                cleanup_worktree: false,
             }),
             CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
                 session_id: "sess-1".to_owned(),
+                cleanup_worktree: false,
             }),
             CommandPayload::ExternalSessionsList(ExternalSessionsListParams {
                 workspace_path: "D:/repo".to_owned(),
@@ -3604,6 +3831,12 @@ mod tests {
                     queued_inputs: 0,
                     archived: true,
                     capabilities: HarnessCapabilities::default(),
+                    model: None,
+                    permission_mode: None,
+                    git_branch: None,
+                    is_worktree: false,
+                    worktree_path: None,
+                    worktree_cleaned: false,
                 }],
             }),
             CommandResponse::SessionArchive(SessionArchivedResult {
@@ -4075,6 +4308,7 @@ mod tests {
                 CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
                     request_id: "preq_01".to_owned(),
                     approve: true,
+                    granted_role: None,
                 }),
             ),
         ];
@@ -4684,7 +4918,7 @@ mod tests {
                     harness_id: "agy".to_owned(),
                     enabled: true,
                     custom_program: Some("/opt/google/agy".to_owned()),
-                    max_concurrent_processes: 2,
+                    max_concurrent_processes: Some(2),
                 }),
             ),
             (
@@ -4760,6 +4994,8 @@ mod tests {
                 "harness_config_list",
                 CommandResponse::HarnessConfigList(HarnessConfigListResult {
                     harnesses: vec![item.clone()],
+                    global_max_concurrent_processes: DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES,
+                    active_root_processes: 0,
                 }),
             ),
             (
@@ -4943,6 +5179,15 @@ mod tests {
             supports_review: true,
             supports_structured_diff: true,
             supports_usage_telemetry: true,
+            models: vec!["gpt-5.4".to_owned()],
+            default_model: Some("gpt-5.4".to_owned()),
+            permission_modes: vec![HarnessPermissionModeWire {
+                id: "workspace-write".to_owned(),
+                label: "工作区写入".to_owned(),
+                description: None,
+                dangerous: false,
+            }],
+            default_permission_mode: Some("workspace-write".to_owned()),
         };
         let summary = SessionSummary {
             session_id: "sess-sup-1".to_owned(),
@@ -4955,6 +5200,12 @@ mod tests {
             queued_inputs: 0,
             archived: false,
             capabilities: caps.clone(),
+            model: Some("gpt-5.4".to_owned()),
+            permission_mode: Some("workspace-write".to_owned()),
+            git_branch: Some("main".to_owned()),
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
         };
         let created = SessionCreatedResult {
             session_id: "sess-sup-1".to_owned(),
@@ -4999,6 +5250,9 @@ mod tests {
             }),
             CommandPayload::SessionFork(SessionForkParams {
                 session_id: "sess-sup-1".to_owned(),
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
             CommandPayload::SessionRevert(SessionRevertParams {
                 session_id: "sess-sup-1".to_owned(),
@@ -5295,6 +5549,224 @@ mod tests {
             crate::codec::read_frame(&mut cursor).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(decoded, frame);
     }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn prot_030_031_032_workbench_c01_contracts_compat_and_redaction() {
+        assert_eq!(DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES, 8);
+        assert_eq!(MIN_GLOBAL_MAX_CONCURRENT_PROCESSES, 1);
+        assert_eq!(MAX_GLOBAL_MAX_CONCURRENT_PROCESSES, 16);
+
+        let caps = HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            supports_effort: true,
+            supported_efforts: vec!["low".to_owned(), "high".to_owned()],
+            supports_steer: true,
+            supports_fork: true,
+            supports_revert: true,
+            supports_review: true,
+            supports_structured_diff: true,
+            supports_usage_telemetry: true,
+            models: vec!["gpt-5.4".to_owned(), "o4-mini".to_owned()],
+            default_model: Some("gpt-5.4".to_owned()),
+            permission_modes: vec![
+                HarnessPermissionModeWire {
+                    id: "workspace-write".to_owned(),
+                    label: "工作区编辑".to_owned(),
+                    description: Some("受控修改工作区文件".to_owned()),
+                    dangerous: false,
+                },
+                HarnessPermissionModeWire {
+                    id: "danger-full-access".to_owned(),
+                    label: "完全访问".to_owned(),
+                    description: Some("免确认执行".to_owned()),
+                    dangerous: true,
+                },
+            ],
+            default_permission_mode: Some("workspace-write".to_owned()),
+        };
+
+        let summary_full = SessionSummary {
+            session_id: "sess-c01".to_owned(),
+            workspace_path: "/secret/workspace/path_SENTINEL".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("敏感会话标题_SENTINEL".to_owned()),
+            generation: g1(),
+            is_running: false,
+            pending_approvals: 0,
+            queued_inputs: 0,
+            archived: false,
+            capabilities: caps.clone(),
+            model: Some("gpt-5.4".to_owned()),
+            permission_mode: Some("danger-full-access".to_owned()),
+            git_branch: Some("feat/c01".to_owned()),
+            is_worktree: true,
+            worktree_path: Some("/secret/worktree/dir_SENTINEL".to_owned()),
+            worktree_cleaned: false,
+        };
+
+        // 脱敏 Debug 校验：绝不泄露物理工作区路径、worktree 路径与标题原文。
+        let rename_with_title = SessionRenameParams {
+            session_id: "sess-c01".to_owned(),
+            title: Some("敏感会话标题_SENTINEL".to_owned()),
+        };
+        let rename_dbg = format!("{rename_with_title:?}");
+        assert!(!rename_dbg.contains("敏感会话标题_SENTINEL"));
+        assert!(rename_dbg.contains("[REDACTED]"));
+
+        let create_full = SessionCreateParams {
+            workspace_path: "/secret/workspace/path_SENTINEL".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("敏感会话标题_SENTINEL".to_owned()),
+            model: Some("gpt-5.4".to_owned()),
+            permission_mode: Some("workspace-write".to_owned()),
+            use_worktree: Some(true),
+            base_branch: Some("main".to_owned()),
+            new_branch: Some("feat/wt-1".to_owned()),
+        };
+        let create_dbg = format!("{create_full:?}");
+        assert!(!create_dbg.contains("path_SENTINEL"));
+        assert!(!create_dbg.contains("敏感会话标题_SENTINEL"));
+        assert!(create_dbg.contains("[REDACTED]"));
+
+        let summary_dbg = format!("{summary_full:?}");
+        assert!(!summary_dbg.contains("path_SENTINEL"));
+        assert!(!summary_dbg.contains("敏感会话标题_SENTINEL"));
+        assert!(!summary_dbg.contains("dir_SENTINEL"));
+        assert!(summary_dbg.contains("[REDACTED]"));
+
+        // session_rename(title: None) 显式保留 "title": null 以表达清空恢复默认。
+        let rename_clear = SessionRenameParams {
+            session_id: "sess-c01".to_owned(),
+            title: None,
+        };
+        let rename_clear_json = serde_json::to_value(&rename_clear).unwrap_or_default();
+        assert_eq!(
+            rename_clear_json.get("title"),
+            Some(&serde_json::Value::Null)
+        );
+
+        let commands = vec![
+            CommandPayload::SessionCreate(create_full),
+            CommandPayload::SessionRename(rename_with_title),
+            CommandPayload::SessionRename(rename_clear),
+            CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                session_id: "sess-c01".to_owned(),
+                model: Some("o4-mini".to_owned()),
+                permission_mode: Some("workspace-write".to_owned()),
+            }),
+            CommandPayload::SessionFork(SessionForkParams {
+                session_id: "sess-c01".to_owned(),
+                use_worktree: Some(true),
+                base_branch: Some("main".to_owned()),
+                new_branch: Some("feat/fork-wt".to_owned()),
+            }),
+            CommandPayload::SessionArchive(SessionArchiveParams {
+                session_id: "sess-c01".to_owned(),
+                archived: true,
+                cleanup_worktree: true,
+            }),
+            CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: "sess-c01".to_owned(),
+                cleanup_worktree: true,
+            }),
+            CommandPayload::HarnessConfigUpdate(HarnessConfigUpdateParams {
+                harness_id: "codex".to_owned(),
+                enabled: true,
+                custom_program: None,
+                max_concurrent_processes: None,
+            }),
+            CommandPayload::HostConcurrencyUpdate(HostConcurrencyUpdateParams {
+                global_max_concurrent_processes: 12,
+            }),
+            CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                request_id: "preq_01".to_owned(),
+                approve: true,
+                granted_role: Some(RemotePeerRole::Notifier),
+            }),
+        ];
+        for cmd in &commands {
+            let frame = ClientFrame::Command {
+                request_id: "req-c01".to_owned(),
+                command: cmd.clone(),
+            };
+            let bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let decoded: ClientFrame = crate::codec::read_frame(&mut std::io::Cursor::new(bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+
+        let responses = vec![
+            CommandResponse::SessionRename(summary_full.clone()),
+            CommandResponse::SessionConfigUpdate(summary_full.clone()),
+            CommandResponse::HarnessConfigList(HarnessConfigListResult {
+                harnesses: Vec::new(),
+                global_max_concurrent_processes: 12,
+                active_root_processes: 3,
+            }),
+            CommandResponse::HostConcurrencyUpdate(HostConcurrencyUpdatedResult {
+                global_max_concurrent_processes: 12,
+                active_root_processes: 3,
+            }),
+        ];
+        for resp in responses {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-c01-resp".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let decoded: ServerFrame = crate::codec::read_frame(&mut std::io::Cursor::new(bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+
+        // 旧版 JSON 缺省向后兼容验证。
+        let legacy_list: HarnessConfigListResult =
+            serde_json::from_str(r#"{"harnesses":[]}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_list.global_max_concurrent_processes, 8);
+        assert_eq!(legacy_list.active_root_processes, 0);
+
+        let omitted_max_upd: HarnessConfigUpdateParams =
+            serde_json::from_str(r#"{"harnessId":"codex","enabled":true}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(omitted_max_upd.max_concurrent_processes, None);
+
+        let legacy_archive: SessionArchiveParams =
+            serde_json::from_str(r#"{"sessionId":"s1","archived":true}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!legacy_archive.cleanup_worktree);
+
+        let legacy_del: SessionDeleteHardParams =
+            serde_json::from_str(r#"{"sessionId":"s1"}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!legacy_del.cleanup_worktree);
+
+        let legacy_decide: PairingRequestDecideParams =
+            serde_json::from_str(r#"{"requestId":"preq_1","approve":true}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_decide.granted_role, None);
+
+        let unknown_role_decide: PairingRequestDecideParams = serde_json::from_str(
+            r#"{"requestId":"preq_1","approve":true,"grantedRole":"future_peer_role"}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            unknown_role_decide.granted_role,
+            Some(RemotePeerRole::Unknown)
+        );
+
+        let legacy_summary: SessionSummary = serde_json::from_str(
+            r#"{"sessionId":"s-old","workspacePath":"/w","harnessId":"codex","title":null,"generation":"tg1_00000000000000a1_0000000000000001","isRunning":false,"pendingApprovals":0}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!legacy_summary.is_worktree);
+        assert!(!legacy_summary.worktree_cleaned);
+        assert_eq!(legacy_summary.worktree_path, None);
+        assert_eq!(legacy_summary.model, None);
+        assert_eq!(legacy_summary.permission_mode, None);
+        assert_eq!(legacy_summary.git_branch, None);
+        assert!(legacy_summary.capabilities.models.is_empty());
+        assert!(legacy_summary.capabilities.permission_modes.is_empty());
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -5367,6 +5839,21 @@ mod ts_bindings {
             "/** 首帧协商能力标识：移动客户端自助推送目标绑定指令。 */\n\
              export const FEATURE_PUSH_TARGET_BINDING_V1 = \"{FEATURE_PUSH_TARGET_BINDING_V1}\" as const;\n"
         );
+        let _ = writeln!(
+            out,
+            "/** 宿主级全局并发受管根会话进程数默认上限。 */\n\
+             export const DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES = {DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES} as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 宿主级全局并发受管根会话进程数最小允许配置。 */\n\
+             export const MIN_GLOBAL_MAX_CONCURRENT_PROCESSES = {MIN_GLOBAL_MAX_CONCURRENT_PROCESSES} as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 宿主级全局并发受管根会话进程数最大允许配置。 */\n\
+             export const MAX_GLOBAL_MAX_CONCURRENT_PROCESSES = {MAX_GLOBAL_MAX_CONCURRENT_PROCESSES} as const;\n"
+        );
         out.push_str(
             "/**\n * 会话时间线代际（`generation`）的线上不透明令牌。\n \
              * 客户端续接时只判断是否与本地游标代际相等，不得解析、排序或比较大小。\n */\n\
@@ -5389,6 +5876,7 @@ mod ts_bindings {
         push_decl::<HarnessCircuitReasonWire>(cfg, out);
         push_decl::<HarnessDeploymentAdvisoryWire>(cfg, out);
         push_decl::<DriverTrackWire>(cfg, out);
+        push_decl::<HarnessPermissionModeWire>(cfg, out);
         push_decl::<HarnessCapabilities>(cfg, out);
         push_decl::<DisconnectReason>(cfg, out);
         push_decl::<SubscriptionCloseReason>(cfg, out);
@@ -5422,6 +5910,8 @@ mod ts_bindings {
     fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
         push_decl::<EmptyCommandParams>(cfg, out);
         push_decl::<SessionCreateParams>(cfg, out);
+        push_decl::<SessionRenameParams>(cfg, out);
+        push_decl::<SessionConfigUpdateParams>(cfg, out);
         push_decl::<SessionPrewarmParams>(cfg, out);
         push_decl::<SessionPromptParams>(cfg, out);
         push_decl::<SessionSteerParams>(cfg, out);
@@ -5449,6 +5939,7 @@ mod ts_bindings {
         push_decl::<PairingRequestDecideParams>(cfg, out);
         push_decl::<PushTargetRegisterParams>(cfg, out);
         push_decl::<HarnessConfigUpdateParams>(cfg, out);
+        push_decl::<HostConcurrencyUpdateParams>(cfg, out);
         push_decl::<HarnessCircuitResetParams>(cfg, out);
         push_decl::<StorageCompactColdParams>(cfg, out);
         push_decl::<StorageSoftWarningKind>(cfg, out);
@@ -5460,6 +5951,7 @@ mod ts_bindings {
         push_decl::<HarnessDoctorEntry>(cfg, out);
         push_decl::<HarnessRuntimeConfigItem>(cfg, out);
         push_decl::<HarnessConfigListResult>(cfg, out);
+        push_decl::<HostConcurrencyUpdatedResult>(cfg, out);
         push_decl::<HostDoctorSummary>(cfg, out);
         push_decl::<DeviceListResult>(cfg, out);
         push_decl::<DeviceRevokeResult>(cfg, out);
@@ -6073,8 +6565,8 @@ mod json_schema {
             .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             cmd_branches.len(),
-            38,
-            "CommandPayload 必须覆盖全部 38 个指令变体"
+            41,
+            "CommandPayload 必须覆盖全部 41 个指令变体"
         );
         for required_def in [
             "HelloFrame",

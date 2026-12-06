@@ -16,7 +16,7 @@ AURIGA_UPDATE_JSON_SCHEMA=1 cargo test -p auriga-contract --locked
 
 ## 类型约定
 
-- **闭合指令与帧联合**：`ClientFrame`、`ServerFrame`、`CommandPayload`（38 个指令 `action`）及 `CommandResponse` 为闭合判别联合，未知变体将被拒绝。
+- **闭合指令与帧联合**：`ClientFrame`、`ServerFrame`、`CommandPayload`（41 个指令 `action`）及 `CommandResponse` 为闭合判别联合，未知变体将被拒绝。
 - **开放前向兼容枚举**：`AccessScope`、`ClientKind`、`RemotePeerRole`、`ContractErrorCategory`、`TimelineItemKind`、`UserPromptStatus`、`WatchTopic`、`DriverTrackWire`、`FileDiffChangeKind` 等 24 个开放枚举在 Schema 中表达为既包含已知值清单、亦接受未来字符串变体的 `anyOf`，与在线 `#[serde(other)]` 前向兼容语义一致。
 - **不透明代际令牌**：`TimelineGeneration` 在线序列化为 `tg1_<16hex>_<16hex>` 格式的不透明字符串，客户端仅做等值比较。
 - **可选能力协商与加密提醒摘要规范**：

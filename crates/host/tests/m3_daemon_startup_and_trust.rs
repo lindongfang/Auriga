@@ -173,6 +173,11 @@ async fn daem_013_async_prewarm_never_blocks_local_ipc_and_deduplicates_capture(
             workspace_path: workspace.display().to_string(),
             harness_id: "mock".to_owned(),
             title: Some("prewarm-session".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
         }),
     );
 
@@ -613,6 +618,11 @@ async fn daem_014_trusted_desktop_allowlist_spoof_rejection_and_managed_child_is
                 workspace_path: workspace.display().to_string(),
                 harness_id: "mock".to_owned(),
                 title: Some("inproc-ok".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
             }),
         )
         .await;

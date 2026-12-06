@@ -471,6 +471,40 @@
           "type": "object"
         },
         {
+          "description": "重命名指定会话标题（支持 `None` 恢复默认标题）。",
+          "properties": {
+            "action": {
+              "const": "session_rename",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionRenameParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "动态更新会话运行期模型或权限模式配置。",
+          "properties": {
+            "action": {
+              "const": "session_config_update",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionConfigUpdateParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "非阻塞后台预热已登记会话底层进程。",
           "properties": {
             "action": {
@@ -930,6 +964,23 @@
           "type": "object"
         },
         {
+          "description": "更新本机节点级全局并发进程池上限（仅本机管理/所有者授权可用）。",
+          "properties": {
+            "action": {
+              "const": "host_concurrency_update",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HostConcurrencyUpdateParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "手动重置本机节点指定 Harness 风控熔断器（仅本机管理/所有者授权可用）。",
           "properties": {
             "action": {
@@ -1113,6 +1164,40 @@
             },
             "data": {
               "$ref": "#/$defs/SessionCreatedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_rename` 响应。",
+          "properties": {
+            "action": {
+              "const": "session_rename",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionSummary"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session_config_update` 响应。",
+          "properties": {
+            "action": {
+              "const": "session_config_update",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/SessionSummary"
             }
           },
           "required": [
@@ -1572,6 +1657,23 @@
             },
             "data": {
               "$ref": "#/$defs/HarnessRuntimeConfigItem"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`host_concurrency_update` 响应。",
+          "properties": {
+            "action": {
+              "const": "host_concurrency_update",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HostConcurrencyUpdatedResult"
             }
           },
           "required": [
@@ -2271,10 +2373,40 @@
     "HarnessCapabilities": {
       "description": "协议中立的 Harness 与会话高阶能力声明清单。",
       "properties": {
+        "defaultModel": {
+          "description": "当前驱动建议的默认模型标识（向后兼容旧版样本默认为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "defaultPermissionMode": {
+          "description": "当前驱动建议的默认权限模式标识（向后兼容旧版样本默认为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "driverTrack": {
           "$ref": "#/$defs/DriverTrackWire",
           "default": "unknown",
           "description": "当前或目标会话实际使用的驱动协议轨道。"
+        },
+        "models": {
+          "default": [],
+          "description": "当前驱动声明支持的候选模型名称清单（向后兼容旧版样本默认空列表）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "permissionModes": {
+          "default": [],
+          "description": "当前驱动权威上报的候选权限模式列表（空列表表示该驱动不支持运行时切换权限模式）。",
+          "items": {
+            "$ref": "#/$defs/HarnessPermissionModeWire"
+          },
+          "type": "array"
         },
         "supportedEfforts": {
           "default": [],
@@ -2368,6 +2500,20 @@
     "HarnessConfigListResult": {
       "description": "`harness_config_list` 查询响应载荷。",
       "properties": {
+        "activeRootProcesses": {
+          "default": 0,
+          "description": "当前节点占用的活跃根会话进程数（向后兼容旧版样本默认 `0`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "globalMaxConcurrentProcesses": {
+          "default": 8,
+          "description": "宿主级全局并发进程池最大并发上限（默认 `8`，受控范围 `1..=16`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "harnesses": {
           "description": "本机节点受管 Harness 运行配置与熔断状态列表。",
           "items": {
@@ -2400,16 +2546,18 @@
           "type": "string"
         },
         "maxConcurrentProcesses": {
-          "description": "该 Harness 在当前节点允许的最大并发受管 ACP 子进程数（`agy` 受 `1..=3` 硬钳制）。",
+          "description": "可选向后兼容的单驱动并发受管进程上限（省略时保留节点已有配置，全局并发由节点级池统一管控）。",
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
         "harnessId",
-        "enabled",
-        "maxConcurrentProcesses"
+        "enabled"
       ],
       "type": "object"
     },
@@ -2458,6 +2606,8 @@
           "$ref": "#/$defs/HarnessCapabilities",
           "default": {
             "driverTrack": "unknown",
+            "models": [],
+            "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
             "supportsFork": false,
@@ -2528,6 +2678,36 @@
       ],
       "type": "object"
     },
+    "HarnessPermissionModeWire": {
+      "description": "协议中立的单个受控权限模式能力描述符（由驱动权威上报，禁止前端硬编码 CLI 权限标志）。",
+      "properties": {
+        "dangerous": {
+          "default": false,
+          "description": "是否属于免确认/高危放行权限模式（界面据此高亮警示）。",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "可选模式说明文本。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "权限模式稳定标识（如 `read-only`、`workspace-write`、`danger-full-access`）。",
+          "type": "string"
+        },
+        "label": {
+          "description": "面向界面展示的简明模式名称。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
     "HarnessRuntimeConfigItem": {
       "description": "单个 Harness 的本地运行配置、探测路径与熔断状态视图（用于本地节点运维面板）。",
       "properties": {
@@ -2541,6 +2721,8 @@
           "$ref": "#/$defs/HarnessCapabilities",
           "default": {
             "driverTrack": "unknown",
+            "models": [],
+            "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
             "supportsFork": false,
@@ -2718,6 +2900,43 @@
         "controlSchemaVersion",
         "controlDbSha256",
         "byteLen"
+      ],
+      "type": "object"
+    },
+    "HostConcurrencyUpdateParams": {
+      "description": "`host_concurrency_update` 更新宿主级全局并发进程池上限参数（仅本机管理/所有者授权可用）。",
+      "properties": {
+        "globalMaxConcurrentProcesses": {
+          "description": "节点级全局最大并发受管根进程数（受控范围 `1..=16`，默认 `8`）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "globalMaxConcurrentProcesses"
+      ],
+      "type": "object"
+    },
+    "HostConcurrencyUpdatedResult": {
+      "description": "`host_concurrency_update` 更新宿主级全局并发进程池上限响应载荷。",
+      "properties": {
+        "activeRootProcesses": {
+          "description": "当前节点活跃占用的根会话进程数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "globalMaxConcurrentProcesses": {
+          "description": "更新后生效的宿主级全局最大并发受管根进程数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "globalMaxConcurrentProcesses",
+        "activeRootProcesses"
       ],
       "type": "object"
     },
@@ -2979,6 +3198,17 @@
         "approve": {
           "description": "`true` 批准写入持久化信任账本；`false` 拒绝。",
           "type": "boolean"
+        },
+        "grantedRole": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemotePeerRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选最小权限授予角色（省略时沿用待审请求原始申请角色，仅允许单向降级不得越权提级）。"
         },
         "requestId": {
           "description": "目标待审配对请求标识。",
@@ -3715,6 +3945,11 @@
           "description": "目标归档状态（`true` 归档隐藏，`false` 取消归档）。",
           "type": "boolean"
         },
+        "cleanupWorktree": {
+          "default": false,
+          "description": "是否按用户意愿在归档时清理关联受管 Git Worktree（默认为 `false` 防误删）。",
+          "type": "boolean"
+        },
         "sessionId": {
           "description": "目标会话标识。",
           "type": "string"
@@ -3757,17 +3992,79 @@
       ],
       "type": "object"
     },
-    "SessionCreateParams": {
-      "description": "`session_create` 指令参数。",
+    "SessionConfigUpdateParams": {
+      "description": "`session_config_update` 更新会话运行期模型或权限模式参数。",
       "properties": {
+        "model": {
+          "description": "可选目标模型标识（省略表示保持当前模型不变）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionMode": {
+          "description": "可选目标执行权限模式标识（省略表示保持当前模式不变）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionCreateParams": {
+      "description": "`session_create` 指令参数（自定义 `Debug` 强制脱敏隐匿工作区路径与标题原文）。",
+      "properties": {
+        "baseBranch": {
+          "description": "启用 Worktree 时的基准分支名称（省略时取当前分支）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "harnessId": {
           "description": "目标 Harness 配置标识。",
           "type": "string"
+        },
+        "model": {
+          "description": "可选初始运行模型标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "newBranch": {
+          "description": "启用 Worktree 时要新建的隔离分支名称。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionMode": {
+          "description": "可选初始会话执行权限模式标识。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "title": {
           "description": "可选会话标题。",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "useWorktree": {
+          "description": "是否为该会话创建隔离的 Git Worktree 工作树。",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -3789,6 +4086,8 @@
           "$ref": "#/$defs/HarnessCapabilities",
           "default": {
             "driverTrack": "unknown",
+            "models": [],
+            "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
             "supportsFork": false,
@@ -3818,6 +4117,11 @@
     "SessionDeleteHardParams": {
       "description": "`session_delete_hard` 彻底硬删除会话参数。",
       "properties": {
+        "cleanupWorktree": {
+          "default": false,
+          "description": "是否按用户意愿在硬删除时清理关联受管 Git Worktree（默认为 `false` 防误删）。",
+          "type": "boolean"
+        },
         "sessionId": {
           "description": "目标会话标识。",
           "type": "string"
@@ -3859,9 +4163,30 @@
     "SessionForkParams": {
       "description": "`session_fork` 从现有原生线程派生独立新会话参数。",
       "properties": {
+        "baseBranch": {
+          "description": "启用 Worktree 时的基准分支名称。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "newBranch": {
+          "description": "启用 Worktree 时要新建的隔离分支名称。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessionId": {
           "description": "源逻辑会话标识。",
           "type": "string"
+        },
+        "useWorktree": {
+          "description": "是否为派生会话创建独立 Git Worktree 隔离目录。",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4127,6 +4452,27 @@
       ],
       "type": "object"
     },
+    "SessionRenameParams": {
+      "description": "`session_rename` 指令参数（自定义 `Debug` 强制脱敏隐匿标题原文）。",
+      "properties": {
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        },
+        "title": {
+          "default": null,
+          "description": "新展示标题（传入 `None` 或空白经控制面归一化后恢复默认展示名）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
     "SessionRevertParams": {
       "description": "`session_revert` 回退会话对话历史参数（仅回退对话历史，不修改本地工作区磁盘文件）。",
       "properties": {
@@ -4331,7 +4677,7 @@
       "type": "object"
     },
     "SessionSummary": {
-      "description": "会话列表摘要条目（用于 `WatchTopic::SessionsSummary`）。",
+      "description": "会话列表摘要条目（用于 `WatchTopic::SessionsSummary`；自定义 `Debug` 强制脱敏隐匿工作区路径、Worktree 路径与标题原文）。",
       "properties": {
         "archived": {
           "default": false,
@@ -4342,6 +4688,8 @@
           "$ref": "#/$defs/HarnessCapabilities",
           "default": {
             "driverTrack": "unknown",
+            "models": [],
+            "permissionModes": [],
             "supportedEfforts": [],
             "supportsEffort": false,
             "supportsFork": false,
@@ -4357,6 +4705,13 @@
           "$ref": "#/$defs/TimelineGeneration",
           "description": "当前时间线代际。"
         },
+        "gitBranch": {
+          "description": "当前会话关联的 Git 分支名（非 Git 仓库或未探测时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "harnessId": {
           "description": "关联 Harness 配置标识。",
           "type": "string"
@@ -4365,11 +4720,30 @@
           "description": "是否存在活跃运行中 `Run`。",
           "type": "boolean"
         },
+        "isWorktree": {
+          "default": false,
+          "description": "该会话是否运行在独立的受管 Git Worktree 隔离目录中。",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "当前会话实际生效的模型标识（向后兼容旧版样本默认为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pendingApprovals": {
           "description": "待决权限审批数量。",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "permissionMode": {
+          "description": "当前会话实际生效的权限模式标识（向后兼容旧版样本默认为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "queuedInputs": {
           "default": 0,
@@ -4392,6 +4766,18 @@
         "workspacePath": {
           "description": "关联工作区物理路径。",
           "type": "string"
+        },
+        "worktreeCleaned": {
+          "default": false,
+          "description": "该会话关联的受管 Git Worktree 是否已被回收清理。",
+          "type": "boolean"
+        },
+        "worktreePath": {
+          "description": "受管 Git Worktree 隔离目录路径（向后兼容旧版样本默认为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

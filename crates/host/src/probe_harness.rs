@@ -258,8 +258,9 @@ impl HarnessPort for ProbeHarnessPort {
         }
         if let Ok(mut guard) = self.codex_max_concurrent.lock()
             && params.harness_id == "codex"
+            && let Some(limit) = params.max_concurrent_processes
         {
-            *guard = params.max_concurrent_processes.clamp(1, 4);
+            *guard = limit.clamp(1, 4);
         }
         let items = self.build_runtime_configs();
         let target = items

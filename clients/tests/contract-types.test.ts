@@ -5,8 +5,11 @@
  */
 
 import {
+  DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES,
   FEATURE_ATTENTION_DIGEST_HPKE_V1,
   FEATURE_PUSH_TARGET_BINDING_V1,
+  MAX_GLOBAL_MAX_CONCURRENT_PROCESSES,
+  MIN_GLOBAL_MAX_CONCURRENT_PROCESSES,
   type ApprovalCardPayload,
   type ApprovalDecidedResult,
   type AttentionDigestEnvelope,
@@ -28,8 +31,10 @@ import {
   type HarnessConfigListResult,
   type HarnessDeploymentAdvisoryWire,
   type HarnessDoctorEntry,
+  type HarnessPermissionModeWire,
   type HarnessRuntimeConfigItem,
   type HostBackupCreatedResult,
+  type HostConcurrencyUpdatedResult,
   type HostDoctorSummary,
   type HostStatusSnapshot,
   type KeyProtectionLevel,
@@ -605,11 +610,20 @@ export async function verifyStrongCommandAndWatchTypes(
   void wrongPrewarmRes;
   void wrongCreatedAsPrewarm;
 
-  // 负向断言 13（PROT-021）：Harness 配置与风控熔断指令参数及返回类型错配必须在编译期报错。
-  // @ts-expect-error harness_config_update 必须提供 maxConcurrentProcesses
+  // 负向断言 13（PROT-021 同步修订）：Harness 配置、全局并发池与风控熔断指令正向与负向契约断言。
+  // maxConcurrentProcesses 已调整为向后兼容可选字段，省略时应合法通过：
+  const optionalMaxUpd: HarnessRuntimeConfigItem = await port.sendCommand(
+    "req-ok-hcfg-upd-opt",
+    "harness_config_update",
+    {
+      harnessId: "agy",
+      enabled: true,
+    },
+  );
+  void optionalMaxUpd;
+  // @ts-expect-error harness_config_update 必须提供 boolean enabled
   await port.sendCommand("req-bad-hcfg-upd", "harness_config_update", {
     harnessId: "agy",
-    enabled: true,
   });
   // @ts-expect-error harness_config_list 响应为 HarnessConfigListResult，不能赋值给 HarnessRuntimeConfigItem
   const wrongHarnessCfgRes: HarnessRuntimeConfigItem = await port.sendCommand(
@@ -760,5 +774,111 @@ export async function verifyStrongCommandAndWatchTypes(
     sessionId: created.sessionId,
     // @ts-expect-error PROT-028：ReviewTargetWire::BaseBranch 必须提供 branch 字段
     target: { type: "baseBranch" },
+  });
+
+  // 正向与负向断言 16（PROT-032）：C-01 会话重命名、动态模型/权限能力、全局并发池、Worktree 与 2A 角色降级契约。
+  const defaultGlobalCap: 8 = DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES;
+  const minGlobalCap: 1 = MIN_GLOBAL_MAX_CONCURRENT_PROCESSES;
+  const maxGlobalCap: 16 = MAX_GLOBAL_MAX_CONCURRENT_PROCESSES;
+  void defaultGlobalCap;
+  void minGlobalCap;
+  void maxGlobalCap;
+
+  const permModeWire: HarnessPermissionModeWire = {
+    id: "danger-full-access",
+    label: "完全访问",
+    description: "免确认执行",
+    dangerous: true,
+  };
+  void permModeWire;
+
+  const hcfgList: HarnessConfigListResult = await port.sendCommand("req-c01-hcfg-list", "harness_config_list", {});
+  const listGlobalMax: number = hcfgList.globalMaxConcurrentProcesses;
+  const listActiveRoots: number = hcfgList.activeRootProcesses;
+  void listGlobalMax;
+  void listActiveRoots;
+
+  const concUpdated: HostConcurrencyUpdatedResult = await port.sendCommand(
+    "req-c01-conc-upd",
+    "host_concurrency_update",
+    { globalMaxConcurrentProcesses: 12 },
+  );
+  void concUpdated;
+
+  const createdWt: SessionCreatedResult = await port.sendCommand("req-c01-create-wt", "session_create", {
+    workspacePath: "/repo",
+    harnessId: "codex",
+    title: "C01 会话",
+    model: "gpt-5.4",
+    permissionMode: "workspace-write",
+    useWorktree: true,
+    baseBranch: "main",
+    newBranch: "feat/c01-wt",
+  });
+  const renamedSummary: SessionSummary = await port.sendCommand("req-c01-rename", "session_rename", {
+    sessionId: createdWt.sessionId,
+    title: null,
+  });
+  const cfgUpdatedSummary: SessionSummary = await port.sendCommand(
+    "req-c01-cfg-upd",
+    "session_config_update",
+    {
+      sessionId: createdWt.sessionId,
+      model: "o4-mini",
+      permissionMode: "read-only",
+    },
+  );
+  const forkedWt: SessionForkedResult = await port.sendCommand("req-c01-fork-wt", "session_fork", {
+    sessionId: createdWt.sessionId,
+    useWorktree: true,
+    baseBranch: "main",
+    newBranch: "feat/c01-fork",
+  });
+  await port.sendCommand("req-c01-arch-wt", "session_archive", {
+    sessionId: createdWt.sessionId,
+    archived: true,
+    cleanupWorktree: true,
+  });
+  await port.sendCommand("req-c01-del-wt", "session_delete_hard", {
+    sessionId: createdWt.sessionId,
+    cleanupWorktree: true,
+  });
+  await port.sendCommand("req-c01-pair-downgrade", "pairing_request_decide", {
+    requestId: "preq_01",
+    approve: true,
+    grantedRole: "notifier",
+  });
+  const sumModel: string | null | undefined = renamedSummary.model;
+  const sumPerm: string | null | undefined = cfgUpdatedSummary.permissionMode;
+  const sumIsWt: boolean = renamedSummary.isWorktree;
+  const sumWtCleaned: boolean = renamedSummary.worktreeCleaned;
+  void forkedWt;
+  void sumModel;
+  void sumPerm;
+  void sumIsWt;
+  void sumWtCleaned;
+
+  // @ts-expect-error PROT-032：session_rename 响应为 SessionSummary，不能赋值给 EmptyCommandAck
+  const wrongRenameRes: EmptyCommandAck = await port.sendCommand("req-bad-rename-res", "session_rename", {
+    sessionId: created.sessionId,
+    title: "新标题",
+  });
+  void wrongRenameRes;
+
+  await port.sendCommand("req-bad-conc-type", "host_concurrency_update", {
+    // @ts-expect-error PROT-032：globalMaxConcurrentProcesses 必须为 number
+    globalMaxConcurrentProcesses: "8",
+  });
+
+  // @ts-expect-error PROT-032：session_config_update 必须提供 sessionId
+  await port.sendCommand("req-bad-cfg-upd-missing", "session_config_update", {
+    model: "gpt-5.4",
+  });
+
+  await port.sendCommand("req-bad-pair-role", "pairing_request_decide", {
+    requestId: "preq_01",
+    approve: true,
+    // @ts-expect-error PROT-032：grantedRole 必须属于 RemotePeerRole，不能传任意字面量
+    grantedRole: "super_admin",
   });
 }

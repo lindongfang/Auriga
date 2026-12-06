@@ -599,6 +599,8 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
                 deploymentAdvisory: "local_single_tenant",
               },
             ],
+            globalMaxConcurrentProcesses: 8,
+            activeRootProcesses: 0,
           },
         },
       },
