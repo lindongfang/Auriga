@@ -170,3 +170,12 @@
 
 - **WHEN** 存在一个运行中或已缓存外部只读热进程（占用 Worktree 目录句柄）的受管 Worktree 会话时，先分别执行 `session_archive(cleanupWorktree: false)`、存在共享兄弟会话下的 `cleanupWorktree: true` 清理及针对非受管普通会话的 `session_delete_hard(cleanupWorktree: true)`，随后在无共享兄弟会话且活跃进程、在途关闭/TTL 回收任务与只读热连接同时占锁窗口内执行 `session_archive(archived: true, cleanupWorktree: true)` 与 `session_delete_hard(cleanupWorktree: true)` 时
 - **THEN** `cleanupWorktree: false`、共享兄弟会话场景与非受管工作区场景 MUST 完整保留磁盘目录（共享兄弟会话触发清理返回 `InvalidRequest`）；`cleanupWorktree: true` 清理受管 Worktree 前 MUST 先在工作区清理互斥守卫保护下将绑定该目录的活跃 `SessionActor` 受管进程组与 `ExternalReadWarmer` 热进程（含在途关闭任务）彻底排空归零，再无错误移除磁盘 Worktree 目录并清理 Git 元数据，同步将 `worktreeCleaned` 更新为 `true`（归档场景）或完成全链路硬删除清理（硬删除场景）
+
+### Requirement: 会话运行配置动态切换串行校验、权限拦截与摘要广播
+
+控制面 `session_config_update` MUST 强制要求 `SessionWriteToken`（`LocalAdmin`/`RemoteNotifier` 返回 `Unauthorized`）并以 `Persistent` 语义幂等去重；空白会话、空更新与归档会话 MUST 被拒绝为 `InvalidRequest`。`SessionActor` 串行对照实时或探测 `HarnessCapabilities` 校验（无可用维度返回 `CapabilityUnsupported`，越界/空白返回 `InvalidRequest`）；活跃会话须驱动下发成功后再更新运行态，冷/重连会话记录并在唤醒就绪后自动同步，成功后通过 `WatchTopic::SessionsSummary` 广播最新 `SessionSummary`。
+
+#### Scenario: `session_config_update` 权限矩阵、能力与枚举校验、幂等重放及 `SessionsSummary` 实时广播
+
+- **WHEN** 在控制面分别执行：（1）以 `LocalAdmin` 与 `RemoteNotifier` 调用 `session_config_update`；（2）以合法写令牌向未声明 `permissionModes` 的驱动（如 `pi`）提交 `permissionMode`、向已声明能力的会话提交越界 `model`/`permissionMode`、向已归档会话提交或提交全空字段；（3）先验证驱动下发失败时运行态不被脏写，再以 `LocalOwner`/`RemoteClient` 对冷会话与活跃会话成功切换有效 `model`/`permissionMode` 并重复发送同幂等键请求
+- **THEN** 场景（1）MUST 返回 `Unauthorized`；场景（2）不支持维度 MUST 返回 `CapabilityUnsupported`，越界/空参数/归档会话 MUST 返回 `InvalidRequest`（冷态越界不得拉起子进程）；场景（3）失败时 `SessionSummary` 生效值 MUST 保持原值，成功时同幂等键重放返回一致结果且仅执行一次真实切换、`WatchTopic::SessionsSummary` MUST 立即推送最新 `model`/`permissionMode`/`capabilities`，且冷会话后续唤醒提交回合时自动沿用已选配置

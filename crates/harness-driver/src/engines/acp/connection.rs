@@ -26,6 +26,7 @@ use crate::engines::acp::protocol::{
     OutgoingRpcResponse, PermissionDecisionOutcome, RpcErrorObject, SessionCancelParams,
     SessionCreated, SessionDeleteParams, SessionDeleteResult, SessionListParams, SessionListResult,
     SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams, SessionResumed,
+    SessionSetModeParams, SessionSetModeResult, SessionSetModelParams, SessionSetModelResult,
     StandardAcpCodec,
 };
 use crate::error::{AcpRiskSignal, DriverError, classify_acp_risk_signal};
@@ -418,6 +419,30 @@ impl AcpConnection {
         params: &SessionDeleteParams,
     ) -> Result<SessionDeleteResult, DriverError> {
         self.io.call_rpc("session/delete", params).await
+    }
+
+    /// 运行期切换指定原生 ACP 会话权限模式（`session/set_mode`）。
+    ///
+    /// # Errors
+    ///
+    /// 当对端不支持 `session/set_mode`（`-32601`）时精确返回 [`DriverError::CapabilityUnsupported`]。
+    pub async fn session_set_mode(
+        &self,
+        params: &SessionSetModeParams,
+    ) -> Result<SessionSetModeResult, DriverError> {
+        self.io.call_rpc("session/set_mode", params).await
+    }
+
+    /// 运行期切换指定原生 ACP 会话模型（`session/set_model`）。
+    ///
+    /// # Errors
+    ///
+    /// 当对端不支持 `session/set_model`（`-32601`）时精确返回 [`DriverError::CapabilityUnsupported`]。
+    pub async fn session_set_model(
+        &self,
+        params: &SessionSetModelParams,
+    ) -> Result<SessionSetModelResult, DriverError> {
+        self.io.call_rpc("session/set_model", params).await
     }
 
     /// 提交提示词并等待所协商协议版本的 RPC 响应（始终保留默认请求超时防止无限挂起）。

@@ -22,14 +22,14 @@ use crate::engines::codex_app_server::protocol::{
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
     CodexClientInfo, CodexInitializeCapabilities, CodexInitializeParams, CodexInitializeResult,
     CodexServerNotification, CommandApprovalParamsWire, FileChangeApprovalParamsWire,
-    IncomingCodexMessage, JSONRPC_METHOD_NOT_FOUND, MAX_CODEX_LINE_BYTES,
-    OutgoingCodexEmptyNotification, OutgoingCodexErrorBody, OutgoingCodexErrorResponse,
-    OutgoingCodexRequest, OutgoingCodexResponse, ReviewStartParams, ReviewStartResult,
-    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
-    ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams, ThreadResumeResult,
-    ThreadRevertParams, ThreadRevertResult, ThreadStartParams, ThreadStartResult,
-    TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams, TurnSteerResult,
-    sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
+    IncomingCodexMessage, JSONRPC_METHOD_NOT_FOUND, MAX_CODEX_LINE_BYTES, ModelListParams,
+    ModelListResult, OutgoingCodexEmptyNotification, OutgoingCodexErrorBody,
+    OutgoingCodexErrorResponse, OutgoingCodexRequest, OutgoingCodexResponse, ReviewStartParams,
+    ReviewStartResult, ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult,
+    ThreadListParams, ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams,
+    ThreadResumeResult, ThreadRevertParams, ThreadRevertResult, ThreadStartParams,
+    ThreadStartResult, TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams,
+    TurnSteerResult, sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
 };
 use crate::error::DriverError;
 use crate::transport::framing::read_jsonl_stream;
@@ -390,6 +390,27 @@ impl CodexAppServerConnection {
             )
             .await?;
         Ok(())
+    }
+
+    /// 发起 `model/list` 查询当前受管实例支持的模型清单（遇 `-32601` 精确映射 `CapabilityUnsupported`）。
+    ///
+    /// # Errors
+    ///
+    /// 对端不支持（`-32601`）、请求失败或超时时返回 [`DriverError`]。
+    pub async fn model_list(
+        &self,
+        params: &ModelListParams,
+    ) -> Result<ModelListResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "model/list",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
     }
 
     /// 发起 `turn/start` 提交新一轮输入（受短请求超时约束，立即返回 `inProgress` 回合句柄）。
@@ -1014,8 +1035,8 @@ fn send_error_response(
 mod tests {
     use super::*;
     use crate::engines::codex_app_server::protocol::{
-        CodexThread, CodexThreadItem, CodexTurnStatus, CollabAgentStatus, CollabAgentTool,
-        parse_incoming_codex_message,
+        CodexSandboxPolicy, CodexThread, CodexThreadItem, CodexTurnStatus, CollabAgentStatus,
+        CollabAgentTool, parse_incoming_codex_message,
     };
     use crate::error::DriverErrorHint;
     use crate::transport::framing::JsonlFrameReader;
@@ -1363,6 +1384,101 @@ mod tests {
             revert_unsupported,
             DriverError::CapabilityUnsupported {
                 capability: "thread/revert".to_owned()
+            }
+        );
+
+        // 4. TurnStartParams 策略线格式精确序列化（含 ReadOnly/WorkspaceWrite/DangerFullAccess 与省略）及 ModelListResult 解析
+        let ts_full = TurnStartParams {
+            thread_id: "thr-cfg".to_owned(),
+            input: vec![
+                RawValue::from_string(r#"{"type":"text","text":"hi"}"#.to_owned()).expect("raw"),
+            ],
+            cwd: None,
+            effort: Some("high".to_owned()),
+            model: Some("gpt-5.4".to_owned()),
+            approval_policy: Some("on-request".to_owned()),
+            sandbox_policy: Some(CodexSandboxPolicy::WorkspaceWrite),
+            extra: std::collections::BTreeMap::new(),
+        };
+        let ts_json = serde_json::to_value(&ts_full).expect("serialize TurnStartParams");
+        assert_eq!(ts_json["model"], "gpt-5.4");
+        assert_eq!(ts_json["approvalPolicy"], "on-request");
+        assert_eq!(
+            ts_json["sandboxPolicy"],
+            serde_json::json!({"type": "workspaceWrite"})
+        );
+        let ts_ro = TurnStartParams {
+            sandbox_policy: Some(CodexSandboxPolicy::ReadOnly),
+            ..ts_full.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(&ts_ro).expect("ro")["sandboxPolicy"],
+            serde_json::json!({"type": "readOnly"})
+        );
+        let ts_danger = TurnStartParams {
+            approval_policy: Some("never".to_owned()),
+            sandbox_policy: Some(CodexSandboxPolicy::DangerFullAccess),
+            ..ts_full
+        };
+        assert_eq!(
+            serde_json::to_value(&ts_danger).expect("danger")["sandboxPolicy"],
+            serde_json::json!({"type": "dangerFullAccess"})
+        );
+
+        let ts_min = TurnStartParams {
+            thread_id: "thr-min".to_owned(),
+            input: Vec::new(),
+            cwd: None,
+            effort: None,
+            model: None,
+            approval_policy: None,
+            sandbox_policy: None,
+            extra: std::collections::BTreeMap::new(),
+        };
+        let ts_min_str = serde_json::to_string(&ts_min).expect("min");
+        assert!(!ts_min_str.contains("approvalPolicy"));
+        assert!(!ts_min_str.contains("sandboxPolicy"));
+        assert!(!ts_min_str.contains("\"model\""));
+
+        let ml_res: ModelListResult = serde_json::from_str(
+            r#"{
+                "data": [
+                    {
+                        "id": "gpt-5.4",
+                        "model": "gpt-5.4",
+                        "displayName": "GPT-5.4",
+                        "hidden": false,
+                        "isDefault": true,
+                        "defaultReasoningEffort": "high",
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": "low", "description": "fast"},
+                            {"reasoningEffort": "high", "description": "deep"}
+                        ],
+                        "futureField": 900719925474099312345
+                    },
+                    {
+                        "id": "internal-hidden",
+                        "hidden": true
+                    }
+                ],
+                "nextCursor": null,
+                "extraMeta": {"v": 1}
+            }"#,
+        )
+        .expect("parse ModelListResult");
+        assert_eq!(ml_res.data.len(), 2);
+        assert_eq!(ml_res.data[0].canonical_model_id(), Some("gpt-5.4"));
+        assert_eq!(ml_res.data[1].canonical_model_id(), Some("internal-hidden"));
+        assert_eq!(
+            ml_res.data[0].extra["futureField"].get(),
+            "900719925474099312345"
+        );
+        let model_list_unsupported =
+            sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "model/list");
+        assert_eq!(
+            model_list_unsupported,
+            DriverError::CapabilityUnsupported {
+                capability: "model/list".to_owned()
             }
         );
     }
