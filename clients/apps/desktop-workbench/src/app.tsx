@@ -18,6 +18,7 @@ import { render } from "solid-js/web";
 import { DesktopSmokeApp } from "./workbench/DesktopSmokeApp.js";
 import { DesktopWorkbenchApp } from "./workbench/DesktopWorkbenchApp.js";
 import { ConversationPreview } from "./workbench/conversation/ConversationPreview.js";
+import { InspectorPreview } from "./workbench/inspector/InspectorPreview.js";
 import { WorkbenchShellPreview } from "./workbench/layout/WorkbenchShellPreview.js";
 
 const rootEl = document.getElementById("root");
@@ -26,6 +27,7 @@ if (rootEl) {
     typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const isShellPreview = params?.get("shell-preview") === "1";
   const isConversationPreview = params?.get("conversation-preview") === "1";
+  const isInspectorPreview = params?.get("inspector-preview") === "1";
   const isSmokeMode = params?.get("smoke") === "1";
 
   render(
@@ -34,6 +36,8 @@ if (rootEl) {
         <WorkbenchShellPreview />
       ) : isConversationPreview ? (
         <ConversationPreview />
+      ) : isInspectorPreview ? (
+        <InspectorPreview />
       ) : isSmokeMode ? (
         <DesktopSmokeApp />
       ) : (
