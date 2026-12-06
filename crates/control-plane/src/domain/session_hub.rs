@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use auriga_contract::{
     ApprovalCardPayload, ApprovalCardStatus, ApprovalDecidedResult, ContractErrorCategory,
-    CursorStreamFrame, DeltaMergeMode, FileDiffEntry, FileDiffPayload, HarnessCapabilities,
-    MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire, ReviewTargetWire,
-    SessionCreatedResult, SessionForkedResult, SessionPrewarmResult, SessionPromptAcceptedResult,
-    SessionRevertedResult, SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice,
-    StreamResumeCursor, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
-    TimelineEventStamp, TimelineGeneration, TimelineItemKind, UserPromptStatus,
+    CursorStreamFrame, DeltaMergeMode, DriverTrackWire, FileDiffEntry, FileDiffPayload,
+    HarnessCapabilities, MAX_SAFE_TIMELINE_SEQ, PermissionDecisionInput, PermissionOptionWire,
+    ReviewTargetWire, SessionConfigUpdateParams, SessionCreatedResult, SessionForkedResult,
+    SessionPrewarmResult, SessionPromptAcceptedResult, SessionRevertedResult,
+    SessionReviewStartedResult, SessionSteeredResult, StreamLaggedNotice, StreamResumeCursor,
+    SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
+    TimelineGeneration, TimelineItemKind, UserPromptStatus,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -22,6 +23,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::attention::AttentionTracker;
+use crate::domain::session_config::{
+    validate_session_config_syntax, validate_session_config_update,
+};
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
 use crate::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
@@ -396,8 +400,23 @@ pub struct CursorSubscription {
     pub events: mpsc::Receiver<SessionStreamEvent>,
 }
 
+/// 会话跨空闲卸载内存配置快照（区分展示用生效值与用户显式配置覆盖值）。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SessionConfigSnapshot {
+    /// 当前用于展示的模型标识（含 `opened.initial_model` 回填，绝不用于自动下发 `set_session_config`）。
+    pub display_model: Option<String>,
+    /// 当前用于展示的权限模式标识（含 `opened.initial_permission_mode` 回填）。
+    pub display_permission_mode: Option<String>,
+    /// 用户经 `session_config_update` 显式配置过的模型覆盖值（仅此值在重连/唤醒时自动下发）。
+    pub configured_model: Option<String>,
+    /// 用户经 `session_config_update` 显式配置过的权限模式覆盖值（仅此值在重连/唤醒时自动下发）。
+    pub configured_permission_mode: Option<String>,
+    /// 最近一次发现或同步的会话级驱动能力。
+    pub capabilities: Option<HarnessCapabilities>,
+}
+
 /// 单个活跃会话在控制面内存中的实时运行摘要快照。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionLiveSummary {
     /// 当前会话定序器代际。
     pub generation: TimelineGeneration,
@@ -407,6 +426,12 @@ pub struct SessionLiveSummary {
     pub pending_approvals: u32,
     /// 当前共享输入队列排队数。
     pub queued_inputs: u32,
+    /// 当前展示生效的模型标识。
+    pub model: Option<String>,
+    /// 当前展示生效的权限模式标识。
+    pub permission_mode: Option<String>,
+    /// 当前会话最新能力清单。
+    pub capabilities: Option<HarnessCapabilities>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -444,6 +469,10 @@ enum ActorCommand {
     Review {
         target: ReviewTargetWire,
         reply: oneshot::Sender<Result<SessionReviewStartedResult, ContractErrorCategory>>,
+    },
+    UpdateConfig {
+        params: SessionConfigUpdateParams,
+        reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
     InspectForFork {
         reply: oneshot::Sender<Result<(String, HarnessCapabilities), ContractErrorCategory>>,
@@ -568,6 +597,22 @@ impl SessionActorHandle {
             .map_err(|_| ActorCallError::ActorClosed)?;
         match reply_rx.await {
             Ok(Ok(res)) => Ok(res),
+            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+            Err(_) => Err(ActorCallError::ActorClosed),
+        }
+    }
+
+    async fn update_config(&self, params: SessionConfigUpdateParams) -> Result<(), ActorCallError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::UpdateConfig {
+                params,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ActorCallError::ActorClosed)?;
+        match reply_rx.await {
+            Ok(Ok(())) => Ok(()),
             Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
             Err(_) => Err(ActorCallError::ActorClosed),
         }
@@ -857,6 +902,10 @@ struct ActorContext {
     harness_id: String,
     native_session_id: Option<String>,
     capabilities: HarnessCapabilities,
+    display_model: Option<String>,
+    display_permission_mode: Option<String>,
+    configured_model: Option<String>,
+    configured_permission_mode: Option<String>,
     sequencer: SessionEventSequencer,
     allocator: Arc<TimelineGenerationAllocator>,
     replay_ring: ReplayRing,
@@ -890,6 +939,7 @@ struct ActorContext {
     blob_lease: Arc<dyn BlobLeasePort>,
     harness_port: Arc<dyn HarnessPort>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     watch_tx: Arc<watch::Sender<u64>>,
     attention: Arc<AttentionTracker>,
 }
@@ -1091,28 +1141,76 @@ impl ActorContext {
             self.harness_port.start_session(spec).await?
         };
 
+        let mut bound_native_id: Option<String> = None;
         if let Some(new_native_id) = opened.native_session_id {
-            self.native_session_id = Some(new_native_id.clone());
             let store = Arc::clone(&self.control_store);
             let sid = self.session_id.clone();
+            let id_to_bind = new_native_id.clone();
             let now_ms = current_unix_ms();
             let bind_fut = tokio::task::spawn_blocking(move || {
-                store.bind_native_session_id(&sid, &new_native_id, now_ms)
+                store.bind_native_session_id(&sid, &id_to_bind, now_ms)
             });
-            let joined = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bind_fut)
-                .await
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            let Ok(Ok(joined)) = tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bind_fut).await else {
+                let _ = opened.handle.shutdown().await;
+                return Err(ContractErrorCategory::InternalUnavailable);
+            };
             if let Err(err) = joined {
                 let _ = opened.handle.shutdown().await;
                 return Err(ContractErrorCategory::from(&err));
             }
+            bound_native_id = Some(new_native_id);
         }
+
+        // 仅对用户经 session_config_update 显式配置过的维度同步下发，绝不对纯 initial_* 回填值误发。
+        if (self.configured_model.is_some() || self.configured_permission_mode.is_some())
+            && let Err(err) = opened
+                .handle
+                .set_session_config(
+                    self.configured_model.as_deref(),
+                    self.configured_permission_mode.as_deref(),
+                )
+                .await
+        {
+            let _ = opened.handle.shutdown().await;
+            return Err(err);
+        }
+
+        if let Some(new_native_id) = bound_native_id {
+            self.native_session_id = Some(new_native_id);
+        }
+        if let Some(caps) = opened.session_capabilities {
+            self.capabilities = caps;
+        }
+        if self.display_model.is_none() {
+            self.display_model = opened
+                .initial_model
+                .or_else(|| self.capabilities.default_model.clone());
+        }
+        if self.display_permission_mode.is_none() {
+            self.display_permission_mode = opened
+                .initial_permission_mode
+                .or_else(|| self.capabilities.default_permission_mode.clone());
+        }
+        self.persist_session_config_snapshot();
+        self.sync_live_state_and_bump_watch();
 
         let handle = Arc::clone(&opened.handle);
         self.harness = Some(opened.handle);
         self.harness_events = Some(opened.events);
         Ok(handle)
+    }
+
+    fn persist_session_config_snapshot(&self) {
+        let snap = SessionConfigSnapshot {
+            display_model: self.display_model.clone(),
+            display_permission_mode: self.display_permission_mode.clone(),
+            configured_model: self.configured_model.clone(),
+            configured_permission_mode: self.configured_permission_mode.clone(),
+            capabilities: Some(self.capabilities.clone()),
+        };
+        if let Ok(mut guard) = self.session_configs.lock() {
+            guard.insert(self.session_id.clone(), snap);
+        }
     }
 
     fn sync_live_state_and_bump_watch(&self) {
@@ -1121,6 +1219,9 @@ impl ActorContext {
             is_running: self.active_run_id.is_some(),
             pending_approvals: u32::try_from(self.pending_approvals.len()).unwrap_or(u32::MAX),
             queued_inputs: u32::try_from(self.queued_prompts.len()).unwrap_or(u32::MAX),
+            model: self.display_model.clone(),
+            permission_mode: self.display_permission_mode.clone(),
+            capabilities: Some(self.capabilities.clone()),
         };
         if let Ok(mut guard) = self.live_summaries.lock() {
             let can_write = match guard.get(&self.session_id) {
@@ -2377,7 +2478,57 @@ impl ActorContext {
         {
             guard.remove(&self.session_id);
         }
+        if let Ok(mut configs) = self.session_configs.lock() {
+            configs.remove(&self.session_id);
+        }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    async fn handle_update_config(
+        &mut self,
+        params: SessionConfigUpdateParams,
+    ) -> Result<(), ContractErrorCategory> {
+        let syntax = validate_session_config_syntax(&params)?;
+
+        if self.harness.is_none() {
+            let missing_models = syntax.model.is_some() && self.capabilities.models.is_empty();
+            let missing_permission_modes =
+                syntax.permission_mode.is_some() && self.capabilities.permission_modes.is_empty();
+            if missing_models || missing_permission_modes {
+                let refreshed = self.harness_port.capabilities(&self.harness_id).await;
+                self.capabilities = refreshed;
+                let still_missing = (syntax.model.is_some() && self.capabilities.models.is_empty())
+                    || (syntax.permission_mode.is_some()
+                        && self.capabilities.permission_modes.is_empty());
+                if still_missing && self.capabilities.driver_track == DriverTrackWire::StandardAcp {
+                    if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
+                        return Err(err);
+                    }
+                    let _ = self.ensure_harness_ready().await?;
+                }
+            }
+        }
+
+        let patch = validate_session_config_update(&params, &self.capabilities)?;
+
+        if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
+            handle
+                .set_session_config(patch.model.as_deref(), patch.permission_mode.as_deref())
+                .await?;
+        }
+
+        if let Some(model_id) = patch.model {
+            self.configured_model = Some(model_id.clone());
+            self.display_model = Some(model_id);
+        }
+        if let Some(mode_id) = patch.permission_mode {
+            self.configured_permission_mode = Some(mode_id.clone());
+            self.display_permission_mode = Some(mode_id);
+        }
+        self.persist_session_config_snapshot();
+        self.touch_activity();
+        self.sync_live_state_and_bump_watch();
+        Ok(())
     }
 
     async fn handle_shutdown(&mut self) {
@@ -2452,6 +2603,11 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         }
         ActorCommand::Review { target, reply } => {
             let res = ctx.handle_review(target).await;
+            let _ = reply.send(res);
+            true
+        }
+        ActorCommand::UpdateConfig { params, reply } => {
+            let res = ctx.handle_update_config(params).await;
             let _ = reply.send(res);
             true
         }
@@ -2730,6 +2886,7 @@ pub struct SessionHub {
     deleting_sessions: Arc<Mutex<HashSet<String>>>,
     cleaning_workspaces: Arc<Mutex<HashSet<String>>>,
     live_summaries: Arc<Mutex<HashMap<String, (u64, SessionLiveSummary)>>>,
+    session_configs: Arc<Mutex<HashMap<String, SessionConfigSnapshot>>>,
     watch_tx: Arc<watch::Sender<u64>>,
     attention: Arc<AttentionTracker>,
     idle_tx: mpsc::Sender<(String, u64)>,
@@ -2779,6 +2936,7 @@ impl SessionHub {
             deleting_sessions: Arc::new(Mutex::new(HashSet::new())),
             cleaning_workspaces: Arc::new(Mutex::new(HashSet::new())),
             live_summaries,
+            session_configs: Arc::new(Mutex::new(HashMap::new())),
             watch_tx,
             attention: Arc::new(AttentionTracker::new()),
             idle_tx,
@@ -2915,9 +3073,18 @@ impl SessionHub {
             .lock()
             .map(|g| {
                 g.iter()
-                    .map(|(k, (_, summary))| (k.clone(), *summary))
+                    .map(|(k, (_, summary))| (k.clone(), summary.clone()))
                     .collect()
             })
+            .unwrap_or_default()
+    }
+
+    /// 读取跨空闲卸载保留的会话级配置与能力快照表。
+    #[must_use]
+    pub fn session_configs(&self) -> HashMap<String, SessionConfigSnapshot> {
+        self.session_configs
+            .lock()
+            .map(|g| g.clone())
             .unwrap_or_default()
     }
 
@@ -3063,6 +3230,9 @@ impl SessionHub {
             }
         } else if let Ok(mut summaries) = self.live_summaries.lock() {
             summaries.remove(session_id);
+        }
+        if let Ok(mut configs) = self.session_configs.lock() {
+            configs.remove(session_id);
         }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
@@ -3918,7 +4088,55 @@ impl SessionHub {
         if let Ok(mut summaries) = self.live_summaries.lock() {
             summaries.clear();
         }
+        if let Ok(mut configs) = self.session_configs.lock() {
+            configs.clear();
+        }
         self.watch_tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    /// 串行校验并更新目标会话运行期模型或受控权限模式。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、会话不存在或已归档、越界枚举返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 驱动不支持目标维度或透传返回 `-32601` 时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    pub async fn update_session_config(
+        &self,
+        params: SessionConfigUpdateParams,
+    ) -> Result<(), ContractErrorCategory> {
+        let _ = validate_session_config_syntax(&params)?;
+        if self.is_deleting_session(&params.session_id)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let store = Arc::clone(&self.control_store);
+        let sid = params.session_id.clone();
+        let record = tokio::time::timeout(
+            STORE_BRIDGE_TIMEOUT,
+            tokio::task::spawn_blocking(move || store.get_session(&sid)),
+        )
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .map_err(|err| ContractErrorCategory::from(&err))?;
+        let Some(record) = record else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        if record.archived {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        let handle = self.get_or_recover_actor(&params.session_id).await?;
+        match handle.update_config(params.clone()).await {
+            Ok(()) => Ok(()),
+            Err(ActorCallError::Command(cat)) => Err(cat),
+            Err(ActorCallError::ActorClosed) => {
+                let recovered = self.get_or_recover_actor(&params.session_id).await?;
+                recovered
+                    .update_config(params)
+                    .await
+                    .map_err(ActorCallError::into_contract_error)
+            }
+        }
     }
 
     async fn get_or_recover_actor(
@@ -4051,6 +4269,28 @@ impl SessionHub {
             return Err(ContractErrorCategory::InvalidRequest);
         }
 
+        let saved_cfg = self
+            .session_configs
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&record.session_id).cloned());
+        let (
+            capabilities,
+            display_model,
+            display_permission_mode,
+            configured_model,
+            configured_permission_mode,
+        ) = match saved_cfg {
+            Some(snap) => (
+                snap.capabilities.unwrap_or(capabilities),
+                snap.display_model,
+                snap.display_permission_mode,
+                snap.configured_model,
+                snap.configured_permission_mode,
+            ),
+            None => (capabilities, None, None, None, None),
+        };
+
         let actor_instance_id = self.next_actor_instance_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(SESSION_ACTOR_MAILBOX_CAPACITY);
         let (exit_tx, exit_done) = watch::channel(false);
@@ -4060,7 +4300,11 @@ impl SessionHub {
             workspace_path: workspace_path.clone(),
             harness_id: record.harness_id,
             native_session_id: record.native_session_id,
-            capabilities,
+            capabilities: capabilities.clone(),
+            display_model: display_model.clone(),
+            display_permission_mode: display_permission_mode.clone(),
+            configured_model,
+            configured_permission_mode,
             sequencer,
             allocator: Arc::clone(&self.allocator),
             replay_ring: ReplayRing::new(self.replay_ring_capacity, self.replay_ring_max_bytes),
@@ -4099,6 +4343,7 @@ impl SessionHub {
             blob_lease: Arc::clone(&self.blob_lease),
             harness_port: Arc::clone(&self.harness_port),
             live_summaries: Arc::clone(&self.live_summaries),
+            session_configs: Arc::clone(&self.session_configs),
             watch_tx: Arc::clone(&self.watch_tx),
             attention: Arc::clone(&self.attention),
         };
@@ -4112,6 +4357,9 @@ impl SessionHub {
                         is_running: false,
                         pending_approvals: 0,
                         queued_inputs: 0,
+                        model: display_model,
+                        permission_mode: display_permission_mode,
+                        capabilities: Some(capabilities),
                     },
                 ),
             );

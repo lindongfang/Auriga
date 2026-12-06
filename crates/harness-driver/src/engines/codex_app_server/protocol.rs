@@ -96,6 +96,24 @@ impl CodexJsonFieldEq for CodexThreadItem {
     }
 }
 
+impl CodexJsonFieldEq for CodexSandboxPolicy {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexReasoningEffortOption {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl CodexJsonFieldEq for CodexModelEntry {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 impl CodexJsonFieldEq for Box<RawValue> {
     fn field_eq(&self, other: &Self) -> bool {
         self.get() == other.get()
@@ -324,6 +342,18 @@ impl_codex_extensible_struct! {
     }
 }
 
+/// `turn/start` 受控沙箱策略线格式（与实机 `codex app-server` v2 `SandboxPolicy` tagged union 对齐）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CodexSandboxPolicy {
+    /// 只读沙箱，禁止修改工作区或执行写命令。
+    ReadOnly,
+    /// 受控工作区写入，仅允许修改工作区并在越界或敏感动作时走审批。
+    WorkspaceWrite,
+    /// 完全访问模式（高危，免确认执行）。
+    DangerFullAccess,
+}
+
 impl_codex_extensible_struct! {
     /// `thread/start` 请求参数。
     #[derive(Debug, Default)]
@@ -331,6 +361,7 @@ impl_codex_extensible_struct! {
         required {}
         optional {
             cwd: Option<String> = "cwd";
+            model: Option<String> = "model";
             approval_policy: Option<String> = "approvalPolicy";
             sandbox: Option<String> = "sandbox";
         }
@@ -465,6 +496,83 @@ impl_codex_extensible_struct! {
             cwd: Option<String> = "cwd";
             effort: Option<String> = "effort";
             model: Option<String> = "model";
+            approval_policy: Option<String> = "approvalPolicy";
+            sandbox_policy: Option<CodexSandboxPolicy> = "sandboxPolicy";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `model/list` 请求参数。
+    #[derive(Debug, Default)]
+    pub struct ModelListParams {
+        required {}
+        optional {
+            cursor: Option<String> = "cursor";
+            include_hidden: Option<bool> = "includeHidden";
+            limit: Option<u32> = "limit";
+            model_provider: Option<String> = "modelProvider";
+        }
+    }
+}
+
+impl CodexJsonFieldEq for u32 {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `model/list` 中单个模型的推理强度选项。
+    #[derive(Debug, Default)]
+    pub struct CodexReasoningEffortOption {
+        required {}
+        optional {
+            reasoning_effort: Option<String> = "reasoningEffort";
+            description: Option<String> = "description";
+        }
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `model/list` 返回的单个模型描述条目（双向兼容 `model` / `id` 且容错未知字段）。
+    #[derive(Debug, Default)]
+    pub struct CodexModelEntry {
+        required {}
+        optional {
+            id: Option<String> = "id";
+            model: Option<String> = "model";
+            display_name: Option<String> = "displayName";
+            description: Option<String> = "description";
+            hidden: Option<bool> = "hidden";
+            is_default: Option<bool> = "isDefault";
+            default_reasoning_effort: Option<String> = "defaultReasoningEffort";
+            supported_reasoning_efforts: Option<Vec<CodexReasoningEffortOption>> = "supportedReasoningEfforts";
+        }
+    }
+}
+
+impl CodexModelEntry {
+    /// 提取规范模型标识（优先 `model`，缺失或空白时回退 `id`）。
+    #[must_use]
+    pub fn canonical_model_id(&self) -> Option<&str> {
+        self.model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `model/list` 分页响应结果。
+    #[derive(Debug, Default)]
+    pub struct ModelListResult {
+        required {
+            data: Vec<CodexModelEntry> = "data";
+        }
+        optional {
+            next_cursor: Option<String> = "nextCursor";
         }
     }
 }

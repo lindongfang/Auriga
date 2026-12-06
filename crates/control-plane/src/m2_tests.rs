@@ -605,6 +605,9 @@ impl HarnessPort for InteractiveHarnessPort {
                 native_session_id: Some(format!("native-{calls}")),
                 handle,
                 events: outer_rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
@@ -2532,6 +2535,9 @@ impl HarnessPort for ManualHarnessPort {
                     cancelled: AtomicBool::new(false),
                 }),
                 events: rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
@@ -3854,6 +3860,9 @@ mod m2_3_tests {
                         events_tx: tx,
                     }),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -3877,6 +3886,9 @@ mod m2_3_tests {
                         events_tx: tx,
                     }),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }

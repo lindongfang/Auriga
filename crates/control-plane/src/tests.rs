@@ -1298,6 +1298,12 @@ mod runtime_tests {
                     native_session_id: Some(format!("native-{calls}")),
                     handle,
                     events: rx,
+
+                    session_capabilities: None,
+
+                    initial_model: None,
+
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -1321,6 +1327,12 @@ mod runtime_tests {
                     native_session_id: Some(native_session_id),
                     handle,
                     events: rx,
+
+                    session_capabilities: None,
+
+                    initial_model: None,
+
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -3217,6 +3229,12 @@ mod runtime_tests {
                         native_session_id: Some("nat-qfail".to_owned()),
                         handle,
                         events: rx,
+
+                        session_capabilities: None,
+
+                        initial_model: None,
+
+                        initial_permission_mode: None,
                     })
                 })
             }
@@ -3480,6 +3498,12 @@ mod runtime_tests {
                         native_session_id: Some(native_id),
                         handle,
                         events: rx,
+
+                        session_capabilities: None,
+
+                        initial_model: None,
+
+                        initial_permission_mode: None,
                     })
                 })
             }
@@ -4119,6 +4143,12 @@ mod runtime_tests {
                         native_session_id: Some("nat-21".to_owned()),
                         handle: Arc::new(HoldHandle { _tx: tx }),
                         events: rx,
+
+                        session_capabilities: None,
+
+                        initial_model: None,
+
+                        initial_permission_mode: None,
                     })
                 })
             }
@@ -5108,6 +5138,12 @@ mod superset_control_tests {
                     native_session_id: Some("codex-thread:nat-root-1".to_owned()),
                     handle,
                     events: rx,
+
+                    session_capabilities: None,
+
+                    initial_model: None,
+
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -5132,6 +5168,12 @@ mod superset_control_tests {
                     native_session_id: Some(native_session_id),
                     handle,
                     events: rx,
+
+                    session_capabilities: None,
+
+                    initial_model: None,
+
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -6130,7 +6172,7 @@ mod c01_contract_stubs_tests {
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
 
-        // 4. session_rename（已实装，不存在会话返回 InvalidRequest）与 session_config_update（占位返回 CapabilityUnsupported）权限矩阵。
+        // 4. session_rename（B-01 已实装）与 session_config_update（B-03 已实装）权限矩阵及缺失会话校验。
         let rename_cmd = CommandPayload::SessionRename(SessionRenameParams {
             session_id: "s-any".to_owned(),
             title: Some("新名称".to_owned()),
@@ -6142,7 +6184,7 @@ mod c01_contract_stubs_tests {
         });
         for (idx, cmd, expected_authorized_err) in [
             (0, rename_cmd, ContractErrorCategory::InvalidRequest),
-            (1, cfg_upd_cmd, ContractErrorCategory::CapabilityUnsupported),
+            (1, cfg_upd_cmd, ContractErrorCategory::InvalidRequest),
         ] {
             for (tag, g) in [("adm", &admin_grant), ("not", &notifier_grant)] {
                 assert!(matches!(
@@ -7180,6 +7222,12 @@ mod worktree_control_plane_tests {
                     native_session_id: Some(format!("nat-{seq}")),
                     handle,
                     events: rx,
+
+                    session_capabilities: None,
+
+                    initial_model: None,
+
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -7201,6 +7249,12 @@ mod worktree_control_plane_tests {
                     native_session_id: Some(native_session_id),
                     handle,
                     events: rx,
+
+                    session_capabilities: None,
+
+                    initial_model: None,
+
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -7893,6 +7947,947 @@ mod worktree_control_plane_tests {
             CommandOutcome::Ok { .. }
         ));
         assert_eq!(wt_port.removed_paths().len(), removed_before_idem);
+
+        app.shutdown_sessions().await;
+    }
+}
+
+mod sess_025_026_config_update_tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use auriga_contract::{
+        ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+        DriverTrackWire, HarnessCapabilities, HarnessPermissionModeWire, HelloFrame,
+        SessionArchiveParams, SessionConfigUpdateParams, SessionCreateParams, SessionListParams,
+        SessionPromptParams, TimelineDelta, TimelineEventStamp, WatchState, WatchTopic,
+    };
+    use tokio::sync::mpsc;
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::session_hub::SessionResourcePolicy;
+    use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
+    use crate::ports::control_store::InMemoryControlStore;
+    use crate::ports::harness::{
+        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+        HarnessStreamEvent, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
+    };
+
+    #[derive(Default)]
+    struct ConfigurableStubHarnessState {
+        caps_by_harness: Mutex<std::collections::HashMap<String, HarnessCapabilities>>,
+        start_calls: AtomicUsize,
+        resume_calls: AtomicUsize,
+        set_config_calls: AtomicUsize,
+        shutdown_calls: AtomicUsize,
+        prompt_calls: AtomicUsize,
+        applied_configs: Mutex<Vec<(Option<String>, Option<String>)>>,
+        fail_set_config_with: Mutex<Option<ContractErrorCategory>>,
+        opened_initial_model: Mutex<Option<String>>,
+        opened_initial_mode: Mutex<Option<String>>,
+        opened_session_caps: Mutex<Option<HarnessCapabilities>>,
+    }
+
+    struct ConfigurableStubHarnessPort {
+        state: Arc<ConfigurableStubHarnessState>,
+    }
+
+    struct ConfigurableStubSession {
+        state: Arc<ConfigurableStubHarnessState>,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+    }
+
+    impl HarnessSessionHandle for ConfigurableStubSession {
+        fn prompt(
+            &self,
+            _text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.state.prompt_calls.fetch_add(1, Ordering::SeqCst);
+            let tx = self.events_tx.clone();
+            Box::pin(async move {
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnStarted {
+                        native_turn_id: "nt-cfg".to_owned(),
+                    })
+                    .await;
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnFinished {
+                        stop_reason: "end_turn".to_owned(),
+                    })
+                    .await;
+                Ok(())
+            })
+        }
+
+        fn set_session_config<'a>(
+            &'a self,
+            model: Option<&'a str>,
+            permission_mode: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            self.state.set_config_calls.fetch_add(1, Ordering::SeqCst);
+            let m = model.map(str::to_owned);
+            let pm = permission_mode.map(str::to_owned);
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                if let Some(err) = state.fail_set_config_with.lock().ok().and_then(|g| *g) {
+                    return Err(err);
+                }
+                if let Ok(mut applied) = state.applied_configs.lock() {
+                    applied.push((m, pm));
+                }
+                Ok(())
+            })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.state.shutdown_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl HarnessPort for ConfigurableStubHarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+            let caps = self
+                .state
+                .caps_by_harness
+                .lock()
+                .ok()
+                .and_then(|m| m.get(harness_id).cloned())
+                .unwrap_or_default();
+            Box::pin(async move { caps })
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            let n = self.state.start_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(32);
+                let session_capabilities = state
+                    .opened_session_caps
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let initial_model = state
+                    .opened_initial_model
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let initial_permission_mode = state
+                    .opened_initial_mode
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(format!("nat-cfg-{n}")),
+                    handle: Arc::new(ConfigurableStubSession {
+                        state,
+                        events_tx: tx,
+                    }),
+                    events: rx,
+                    session_capabilities,
+                    initial_model,
+                    initial_permission_mode,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.state.resume_calls.fetch_add(1, Ordering::SeqCst);
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(32);
+                let session_capabilities = state
+                    .opened_session_caps
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let initial_model = state
+                    .opened_initial_model
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let initial_permission_mode = state
+                    .opened_initial_mode
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_session_id),
+                    handle: Arc::new(ConfigurableStubSession {
+                        state,
+                        events_tx: tx,
+                    }),
+                    events: rx,
+                    session_capabilities,
+                    initial_model,
+                    initial_permission_mode,
+                })
+            })
+        }
+    }
+
+    struct StubRecovery(SnapshotRecoveryState);
+    impl SnapshotRecoverySource for StubRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            self.0
+        }
+    }
+
+    struct StubSink;
+    impl SnapshotWriteSink for StubSink {
+        fn mark_session_active(&self, _root_session_id: &str) {}
+        fn append_delta(
+            &self,
+            _root_session_id: &str,
+            _stamp: TimelineEventStamp,
+            _merge_mode: auriga_contract::DeltaMergeMode,
+            _delta: TimelineDelta,
+        ) {
+        }
+        fn flush_session_clean(&self, _root_session_id: &str) {}
+    }
+
+    fn codex_caps() -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            models: vec!["gpt-5.4".to_owned(), "gpt-5.4-mini".to_owned()],
+            default_model: Some("gpt-5.4".to_owned()),
+            permission_modes: vec![
+                HarnessPermissionModeWire {
+                    id: "read-only".to_owned(),
+                    label: "只读".to_owned(),
+                    description: None,
+                    dangerous: false,
+                },
+                HarnessPermissionModeWire {
+                    id: "workspace-write".to_owned(),
+                    label: "受控写入".to_owned(),
+                    description: None,
+                    dangerous: false,
+                },
+                HarnessPermissionModeWire {
+                    id: "danger-full-access".to_owned(),
+                    label: "完全访问".to_owned(),
+                    description: None,
+                    dangerous: true,
+                },
+            ],
+            default_permission_mode: Some("workspace-write".to_owned()),
+            supports_effort: true,
+            supported_efforts: vec!["low".to_owned(), "high".to_owned()],
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn pi_caps() -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            models: vec!["claude-sonnet-4".to_owned()],
+            default_model: Some("claude-sonnet-4".to_owned()),
+            permission_modes: Vec::new(),
+            default_permission_mode: None,
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn build_app(
+        state: Arc<ConfigurableStubHarnessState>,
+        idle_override: Option<Duration>,
+    ) -> (Arc<ControlPlaneApp>, Arc<TrustGate>) {
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xB03,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let mut cfg = AppConfig::new("cp-b03-tests");
+        cfg.policy = SessionResourcePolicy {
+            idle_reclaim_seconds: 3600,
+            prewarm_idle_reclaim_seconds: 180,
+            max_queued_inputs_per_session: 3,
+        };
+        cfg.idle_reclaim_override = idle_override;
+        let app = Arc::new(ControlPlaneApp::new(
+            cfg,
+            Arc::clone(&trust),
+            store,
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSink),
+            Arc::new(ConfigurableStubHarnessPort { state }),
+        ));
+        (app, trust)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn sess_025_config_update_rbac_validation_cold_zero_spawn_and_idempotency() {
+        let state = Arc::new(ConfigurableStubHarnessState::default());
+        {
+            let mut map = state.caps_by_harness.lock().expect("caps");
+            map.insert("codex".to_owned(), codex_caps());
+            map.insert("pi".to_owned(), pi_caps());
+        }
+        let (app, trust) = build_app(Arc::clone(&state), None);
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let owner_adm = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                owner_adm,
+                PairedDevice {
+                    device_id: "dev-cli".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                owner_adm,
+                PairedDevice {
+                    device_id: "dev-not".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 7,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("dev-cli", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-not", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        let codex_sid = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "mk-codex",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-b03".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("unexpected create codex: {other:?}"),
+        };
+        let pi_sid = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "mk-pi",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-b03".to_owned(),
+                    harness_id: "pi".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("unexpected create pi: {other:?}"),
+        };
+
+        // 1. 只读/管理权限拦截且零 HarnessPort 调用。
+        let valid_cmd = CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+            session_id: codex_sid.clone(),
+            model: Some("gpt-5.4-mini".to_owned()),
+            permission_mode: Some("read-only".to_owned()),
+        });
+        for (tag, grant) in [("adm", &admin_grant), ("not", &notifier_grant)] {
+            assert!(matches!(
+                app.execute_idempotent_command(grant, &format!("rbac-{tag}"), valid_cmd.clone())
+                    .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(state.start_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(state.set_config_calls.load(Ordering::SeqCst), 0);
+
+        // 2. 空白/全空/空白字段/不存在会话/冷态越界均返回 InvalidRequest 且零子进程拉起。
+        for (idx, bad) in [
+            SessionConfigUpdateParams {
+                session_id: "   ".to_owned(),
+                model: Some("gpt-5.4".to_owned()),
+                permission_mode: None,
+            },
+            SessionConfigUpdateParams {
+                session_id: codex_sid.clone(),
+                model: None,
+                permission_mode: None,
+            },
+            SessionConfigUpdateParams {
+                session_id: codex_sid.clone(),
+                model: Some("  ".to_owned()),
+                permission_mode: None,
+            },
+            SessionConfigUpdateParams {
+                session_id: "nonexistent-sid".to_owned(),
+                model: Some("gpt-5.4".to_owned()),
+                permission_mode: None,
+            },
+            SessionConfigUpdateParams {
+                session_id: codex_sid.clone(),
+                model: Some("bad-model".to_owned()),
+                permission_mode: None,
+            },
+            SessionConfigUpdateParams {
+                session_id: codex_sid.clone(),
+                model: None,
+                permission_mode: Some("--yolo".to_owned()),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(matches!(
+                app.execute_idempotent_command(
+                    &owner_grant,
+                    &format!("bad-{idx}"),
+                    CommandPayload::SessionConfigUpdate(bad),
+                )
+                .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(state.start_calls.load(Ordering::SeqCst), 0);
+
+        // 3. Pi 声明空 permission_modes -> CapabilityUnsupported。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "pi-unsupported-mode",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: pi_sid.clone(),
+                    model: None,
+                    permission_mode: Some("read-only".to_owned()),
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+
+        // 4. 归档会话拒绝修改（InvalidRequest）。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "arch-pi",
+                CommandPayload::SessionArchive(SessionArchiveParams {
+                    session_id: pi_sid.clone(),
+                    archived: true,
+                    cleanup_worktree: false,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "upd-archived",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: pi_sid,
+                    model: Some("claude-sonnet-4".to_owned()),
+                    permission_mode: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        // 5. 先唤醒 codex_sid，验证 Persistent 幂等重放、同键异参冲突与跨客户端隔离。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "warm-prompt",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: codex_sid.clone(),
+                    text: "hello".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        let before_set = state.set_config_calls.load(Ordering::SeqCst);
+        let first_upd = app
+            .execute_idempotent_command(&owner_grant, "same-req-1", valid_cmd.clone())
+            .await;
+        let replay_upd = app
+            .execute_idempotent_command(&owner_grant, "same-req-1", valid_cmd)
+            .await;
+        assert_eq!(first_upd, replay_upd);
+        assert_eq!(
+            state.set_config_calls.load(Ordering::SeqCst),
+            before_set + 1
+        );
+
+        // 同键异参冲突。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "same-req-1",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: codex_sid.clone(),
+                    model: Some("gpt-5.4".to_owned()),
+                    permission_mode: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        // 不同 client_id（RemoteClient）使用相同 request_id 不冲突且成功执行。
+        let remote_res = app
+            .execute_idempotent_command(
+                &remote_grant,
+                "same-req-1",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: codex_sid,
+                    model: Some("gpt-5.4".to_owned()),
+                    permission_mode: Some("danger-full-access".to_owned()),
+                }),
+            )
+            .await;
+        match remote_res {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionConfigUpdate(summary),
+            } => {
+                assert_eq!(summary.model.as_deref(), Some("gpt-5.4"));
+                assert_eq!(
+                    summary.permission_mode.as_deref(),
+                    Some("danger-full-access")
+                );
+            }
+            other => panic!("expected remote SessionConfigUpdate Ok, got {other:?}"),
+        }
+        assert_eq!(
+            state.set_config_calls.load(Ordering::SeqCst),
+            before_set + 2
+        );
+
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn sess_026_atomic_failure_idle_reclaim_persistence_sync_fail_and_no_unrequested_set() {
+        let state = Arc::new(ConfigurableStubHarnessState::default());
+        {
+            let mut map = state.caps_by_harness.lock().expect("caps");
+            map.insert("codex".to_owned(), codex_caps());
+            map.insert(
+                "acp-ro".to_owned(),
+                HarnessCapabilities {
+                    driver_track: DriverTrackWire::StandardAcp,
+                    models: vec!["gemini-3.1-pro".to_owned()],
+                    default_model: Some("gemini-3.1-pro".to_owned()),
+                    permission_modes: Vec::new(),
+                    ..HarnessCapabilities::default()
+                },
+            );
+        }
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xB04,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let mut cfg = AppConfig::new("cp-b04-tests");
+        cfg.policy = SessionResourcePolicy {
+            idle_reclaim_seconds: 1,
+            prewarm_idle_reclaim_seconds: 0,
+            max_queued_inputs_per_session: 3,
+        };
+        cfg.idle_reclaim_override = Some(std::time::Duration::from_millis(50));
+        let app = Arc::new(ControlPlaneApp::new(
+            cfg,
+            Arc::clone(&trust),
+            store,
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSink),
+            Arc::new(ConfigurableStubHarnessPort {
+                state: Arc::clone(&state),
+            }),
+        ));
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let mut watch_rx = app.subscribe_watch_revisions();
+
+        let codex_sid = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "mk-s26",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-s26".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("{other:?}"),
+        };
+
+        // 1. 活跃会话驱动失败 -> 零脏写。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "wake-1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: codex_sid.clone(),
+                    text: "p1".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        *state.fail_set_config_with.lock().expect("lock") =
+            Some(ContractErrorCategory::CapabilityUnsupported);
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "fail-upd",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: codex_sid.clone(),
+                    model: Some("gpt-5.4-mini".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        let list_after_fail = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "list-after-fail",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionList(res),
+            } => res.sessions,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(list_after_fail[0].model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(
+            list_after_fail[0].permission_mode.as_deref(),
+            Some("workspace-write")
+        );
+
+        // 2. 恢复正常并成功切换 + WatchTopic::SessionsSummary 广播。
+        *state.fail_set_config_with.lock().expect("lock") = None;
+        let rev_before = *watch_rx.borrow_and_update();
+        let ok_upd = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "ok-upd-1",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: codex_sid.clone(),
+                    model: Some("gpt-5.4-mini".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                }),
+            )
+            .await;
+        assert!(matches!(ok_upd, CommandOutcome::Ok { .. }));
+        tokio::time::timeout(Duration::from_secs(2), watch_rx.changed())
+            .await
+            .expect("watch changed")
+            .expect("watch open");
+        assert!(*watch_rx.borrow_and_update() > rev_before);
+        let WatchState::SessionsSummary(watched) = app
+            .read_watch_snapshot(&owner_grant, WatchTopic::SessionsSummary)
+            .await
+            .expect("read watch")
+        else {
+            panic!("expected SessionsSummary");
+        };
+        assert_eq!(watched[0].model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(watched[0].permission_mode.as_deref(), Some("read-only"));
+
+        // 3. 真实空闲回收（TryIdleShutdown）触发卸载至 active_sessions == 0 后，唤醒前配置仍保留，且唤醒时 initial_* 绝不覆写已选值。
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.active_session_count().await > 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for idle_reclaim_override to unload active session"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(app.active_session_count().await, 0);
+        let list_unloaded = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "list-unloaded",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionList(res),
+            } => res.sessions,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(list_unloaded[0].model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(
+            list_unloaded[0].permission_mode.as_deref(),
+            Some("read-only")
+        );
+
+        // 设为返回不同 initial_* 值，验证不会覆写已选值；先测同步失败回收句柄且不执行 prompt！
+        *state.opened_initial_model.lock().expect("m") = Some("gpt-5.4".to_owned());
+        *state.opened_initial_mode.lock().expect("pm") = Some("danger-full-access".to_owned());
+        *state.fail_set_config_with.lock().expect("lock") =
+            Some(ContractErrorCategory::CapabilityUnsupported);
+        let prompts_before_sync_fail = state.prompt_calls.load(Ordering::SeqCst);
+        let shutdowns_before_sync_fail = state.shutdown_calls.load(Ordering::SeqCst);
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "prompt-sync-fail",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: codex_sid.clone(),
+                    text: "must-not-run".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        assert_eq!(
+            state.prompt_calls.load(Ordering::SeqCst),
+            prompts_before_sync_fail
+        );
+        assert!(state.shutdown_calls.load(Ordering::SeqCst) > shutdowns_before_sync_fail);
+
+        // 恢复成功同步，验证自动以已选值下发并保持不覆写。
+        *state.fail_set_config_with.lock().expect("lock") = None;
+        state.applied_configs.lock().expect("app").clear();
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "prompt-sync-ok",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: codex_sid.clone(),
+                    text: "run-with-restored-cfg".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(
+            state.applied_configs.lock().expect("app").as_slice(),
+            &[(
+                Some("gpt-5.4-mini".to_owned()),
+                Some("read-only".to_owned())
+            )]
+        );
+        let list_resynced = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "list-resynced",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionList(res),
+            } => res.sessions,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(list_resynced[0].model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(
+            list_resynced[0].permission_mode.as_deref(),
+            Some("read-only")
+        );
+
+        // 4. R2-001 边界：未主动切换过配置的 ACP 会话在 start_session 与卸载后 resume_session 返回只读 initial_*
+        // （同时句柄 set_session_config 返回 CapabilityUnsupported）时，绝不误触发 set_session_config 且回合正常成功。
+        let ro_sid = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "mk-acp-ro",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-s26".to_owned(),
+                    harness_id: "acp-ro".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("{other:?}"),
+        };
+        *state.opened_initial_model.lock().expect("m") = Some("gemini-3.1-pro".to_owned());
+        *state.opened_initial_mode.lock().expect("pm") = Some("readonly-ro".to_owned());
+        *state.fail_set_config_with.lock().expect("lock") =
+            Some(ContractErrorCategory::CapabilityUnsupported);
+        let set_calls_before_ro = state.set_config_calls.load(Ordering::SeqCst);
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "ro-prompt-1",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: ro_sid.clone(),
+                    text: "hi".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        app.unload_session(&ro_sid).await;
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "ro-prompt-2",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: ro_sid.clone(),
+                    text: "hi-again".to_owned(),
+                    attachment_blob_ids: Vec::new(),
+                    effort: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(
+            state.set_config_calls.load(Ordering::SeqCst),
+            set_calls_before_ro
+        );
+        let ro_list = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "list-ro",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionList(res),
+            } => res.sessions,
+            other => panic!("{other:?}"),
+        };
+        let ro_item = ro_list
+            .iter()
+            .find(|s| s.session_id == ro_sid)
+            .expect("ro session summary");
+        assert_eq!(ro_item.model.as_deref(), Some("gemini-3.1-pro"));
+        assert_eq!(ro_item.permission_mode.as_deref(), Some("readonly-ro"));
 
         app.shutdown_sessions().await;
     }
