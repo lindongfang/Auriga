@@ -200,6 +200,16 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
       },
     };
 
+    const expandedEntries = buildTimelineDisplayEntries(items, "expanded", { subagentTimelines });
+    expect(expandedEntries.some((e) => e.kind === "readonly_tool_group")).toBe(true);
+    expect(expandedEntries.some((e) => e.kind === "compact_work_fold")).toBe(false);
+    const finalInExpanded = expandedEntries.find(
+      (e) => e.kind === "item" && e.item.itemKey === "a-final",
+    );
+    expect(
+      finalInExpanded?.kind === "item" && finalInExpanded.associatedTurnUsage?.last.totalTokens,
+    ).toBe(150);
+
     const allEntries = buildTimelineDisplayEntries(items, "all", { subagentTimelines });
     expect(allEntries.some((e) => e.kind === "readonly_tool_group")).toBe(true);
     const finalInAll = allEntries.find((e) => e.kind === "item" && e.item.itemKey === "a-final");

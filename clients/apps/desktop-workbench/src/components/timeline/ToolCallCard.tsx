@@ -5,7 +5,7 @@
  * - 支持 `defaultExpanded` 与「全展开」密度模式联动；内嵌结构化 Diff 视图且全量零 `innerHTML`。
  */
 
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { ProjectedTimelineItem } from "@auriga/contract-client";
 import { DiffView } from "./DiffView.js";
 import {
@@ -40,7 +40,7 @@ export function ToolCallCard(props: ToolCallCardProps) {
     }
   });
 
-  const display = () => buildToolCardDisplay(props.item);
+  const display = createMemo(() => buildToolCardDisplay(props.item));
 
   const handleLoadBlob = async (blobId: string, resetOffset: boolean) => {
     const loader = props.loadBlobRange;

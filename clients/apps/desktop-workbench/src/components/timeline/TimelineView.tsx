@@ -79,14 +79,14 @@ function renderTimelineItem(
   associatedTurnUsage: TurnUsagePayload | undefined,
   props: TimelineViewProps,
 ): JSX.Element {
-  const showIcons = props.showIcons ?? (props.displayMode !== undefined);
+  const showIcons = () => props.showIcons ?? (props.displayMode !== undefined);
   switch (item.kind) {
     case "user_prompt":
     case "assistant_message":
       return (
         <MessageCard
           item={item}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           providerId={props.providerId}
           modelLabel={props.modelLabel}
           durationLabel={
@@ -94,7 +94,11 @@ function renderTimelineItem(
               ? props.durationLabel
               : undefined
           }
-          turnUsage={associatedTurnUsage ?? item.turnUsage}
+          turnUsage={
+            props.displayMode === "zen"
+              ? null
+              : (associatedTurnUsage ?? item.turnUsage)
+          }
           isSubagent={props.isSubagent}
           isReadOnly={!props.canInteract}
           supportsFork={props.supportsFork}
@@ -127,12 +131,12 @@ function renderTimelineItem(
           itemKey={item.itemKey}
           checklist={item.planChecklist}
           defaultExpanded={true}
-          showIcons={showIcons}
+          showIcons={showIcons()}
         />
       ) : (
         <MessageCard
           item={item}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           onInspectRaw={props.onInspectRaw}
         />
       );
@@ -141,13 +145,13 @@ function renderTimelineItem(
         <TurnFileChangesCard
           itemKey={item.itemKey}
           fileDiff={item.fileDiff}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           onOpenFileDiff={props.onOpenFileDiff}
         />
       ) : (
         <MessageCard
           item={item}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           onInspectRaw={props.onInspectRaw}
         />
       );
@@ -157,14 +161,14 @@ function renderTimelineItem(
           itemKey={item.itemKey}
           elicitation={item.elicitationCard}
           canInteract={props.canInteract}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           onRespond={props.onRespondElicitation}
           onJumpToSubagent={props.onJumpToSubagent}
         />
       ) : (
         <MessageCard
           item={item}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           onInspectRaw={props.onInspectRaw}
         />
       );
@@ -174,7 +178,7 @@ function renderTimelineItem(
           itemKey={item.itemKey}
           approval={item.approvalCard}
           canInteract={props.canInteract}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           itemText={item.text}
           fileDiff={item.fileDiff}
           onDecide={props.onDecideApproval}
@@ -183,7 +187,7 @@ function renderTimelineItem(
       ) : (
         <MessageCard
           item={item}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           onInspectRaw={props.onInspectRaw}
         />
       );
@@ -215,7 +219,7 @@ function renderTimelineItem(
       ) : (
         <MessageCard
           item={item}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           onInspectRaw={props.onInspectRaw}
         />
       );
@@ -224,7 +228,7 @@ function renderTimelineItem(
       return (
         <MessageCard
           item={item}
-          showIcons={showIcons}
+          showIcons={showIcons()}
           isSubagent={props.isSubagent}
           isReadOnly={!props.canInteract}
           onInspectRaw={props.onInspectRaw}
@@ -354,7 +358,9 @@ export function TimelineView(props: TimelineViewProps) {
                 onClick={() => toggleWorkFold(entry.key)}
               >
                 <span class="tl-work-fold-label">
-                  <Icon name="layers" size={13} />
+                  <Show when={props.showIcons ?? (props.displayMode !== undefined)}>
+                    <Icon name="layers" size={13} />
+                  </Show>
                   <span>已执行 {entry.items.length} 步工作流</span>
                 </span>
                 <span class="tl-meta-muted">

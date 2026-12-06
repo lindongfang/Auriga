@@ -122,6 +122,11 @@ test.describe("F-04: 主/子共用对话时间线、4 档过程展示密度与�
     await expect(page.getByTestId("tool-card-preview-tool-error")).toBeVisible();
 
     await page.getByTestId("conv-display-mode-trigger").click();
+    await page.getByTestId("conv-mode-option-expanded").click();
+    await expect(page.getByTestId("conversation-canvas")).toHaveAttribute("data-display-mode", "expanded");
+    await expect(page.getByTestId("subagent-body-sub-sec-1")).toBeVisible();
+
+    await page.getByTestId("conv-display-mode-trigger").click();
     await page.getByTestId("conv-mode-option-all").click();
     await expect(page.getByTestId("plan-checklist-card-alpha-plan-1")).toBeVisible();
 
