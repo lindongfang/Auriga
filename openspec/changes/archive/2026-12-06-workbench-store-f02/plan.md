@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `openspec-reviewer`（不继承开发/测试对话） | `[Lens-Contract]` `[Lens-Frontend]` `[Lens-Security]`：六字段可空与 `exactOptionalPropertyTypes` 兼容、整树聚合按 `lastItemEventSeq` 去重与环引用防御、状态机无死锁与防跳台解耦、四类 `blob_lease_release` 跨节点正确性与异常隔离、零落库外部预览及 `WKBN-004` 兼容性与零修改旧 `DesktopWorkbenchApp.tsx` | `verify-suite.mjs --change workbench-store-f02` 与 `npm run check:spec` 通过，且达成 R1/R2 收敛放行判据 | passed | `R1 -> R2 (clean-pass)`：R1 `F02-PC-R1-01`–`04` 已修复并由原 R1 reviewer (`789362f8`) 核验关闭；R2 冷启动收敛审 (`20d383b4`) `0 findings / passed`（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `openspec-reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Frontend]` `[Lens-Security]`：核查 `origin/main..<tested-sha>` 全量 diff、写范围边界（零 `crates/*`、零修改 `DesktopWorkbenchApp.tsx`）、`@auriga/contract-client` 纯 `ES2023` 零 DOM 约束、状态机/租约/冒泡实现与测试断言防假阳性 | 全部有效高危问题达成两步收敛闭环 | pending | `待锁定集成 commit SHA 后执行` |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `openspec-reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Frontend]` `[Lens-Security]`：核查 `origin/main..<tested-sha>` 全量 diff、写范围边界（零 `crates/*`、零修改 `DesktopWorkbenchApp.tsx`）、`@auriga/contract-client` 纯 `ES2023` 零 DOM 约束、状态机/租约/冒泡实现与测试断言防假阳性 | 全部有效高危问题达成两步收敛闭环 | passed | `R1 -> R2 (clean-pass) on 5d261d5789b9f3219cefe532e4804e863c281a26`：R1 `F02-ID-R1-01`–`02` 已于 `5d261d57` 修复并由原 R1 reviewer (`f91ae6d8`) 核验关闭；R2 冷启动收敛审 (`dc2544fb`) `0 findings / passed` |
 
 ## Main E2E
 
@@ -68,17 +68,25 @@ mode: required
 | F02-PC-R1-02 | R1 pre-code reviewer (`789362f8`) | major | working-tree | `tests.md` 与 `design.md` 混列仅本机管理指令（`host_concurrency_update` / `pairing_request_decide`）至远程通道测试且缺失新指令权限负向矩阵断言 | working-tree (pre-code) | closed | 已在 `spec.md`/`design.md`/`tests.md` 拆分会话与本机管理权限矩阵，原 R1 reviewer (`789362f8`) 核验关闭 |
 | F02-PC-R1-03 | R1 pre-code reviewer (`789362f8`) | minor | working-tree | `canKeepActiveThreadPinned` 签名缺少 `sessionNodeId` 参数以核对 `nodeScope` | working-tree (pre-code) | closed | 已补充 `sessionNodeId` 入参及对应测试断言，原 R1 reviewer (`789362f8`) 核验关闭 |
 | F02-PC-R1-04 | R1 pre-code reviewer (`789362f8`) | minor | working-tree | `adoptExternalPreviewThread` 的 `ext::` 草稿键迁移清理及 `disconnectRemoteNode` 清理外部预览槽位细节未显式收口 | working-tree (pre-code) | closed | 已明确迁入删除 `ext::` 键与节点断开置空外部预览槽位，原 R1 reviewer (`789362f8`) 核验关闭 |
+| F02-ID-R1-01 | R1 integration reviewer (`f91ae6d8`) | major | `df5141476c4ad3bc5f22c4d0b4f31b952a31eb7d` | `workbench-store.ts` 将 `summary.pendingApprovals > 0` 绑定在 `!hasLoadedTimelineContent(timeline)` 上，导致主时间线已加载但折叠子/孙会话未加载时漏判 `"approval"` 与阻塞状态 | `5d261d5789b9f3219cefe532e4804e863c281a26` | closed | 已移除 `hasLoadedTimelineContent` 抑制并在 `workbench-store.test.ts` 补齐折叠子会话待审回归断言；原 R1 reviewer (`f91ae6d8`) 核验关闭，R2 (`dc2544fb`) clean-pass |
+| F02-ID-R1-02 | R1 integration reviewer (`f91ae6d8`) | minor | `df5141476c4ad3bc5f22c4d0b4f31b952a31eb7d` | `mock-transport.ts` `workspace_read_file` 超限判定未对称校验 `includeBase` 的 `baseByteLen > 524288`；`workbench-store.test.ts` `subscribeStream` 可显式传 `<TimelineDelta>` 去除 `frame as never` | `5d261d5789b9f3219cefe532e4804e863c281a26` | closed | 已补齐 `includeBase` 对称超限校验与泛型显式标注；原 R1 reviewer (`f91ae6d8`) 核验关闭，R2 (`dc2544fb`) clean-pass |
 
 ## Verification Results
 
-- 受测版本：待锁定
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`5d261d5789b9f3219cefe532e4804e863c281a26`
+- 执行者与环境：独立 `openspec-tester` (`1d53e83b`)，Windows 本地隔离工作树 `D:\Project\Auriga\.worktrees\f02-workbench-store`，原始运行日志位于 `testing/runs/workbench-store-f02/`（`00-verify-suite.log` 至 `05-test-e2e.log`）
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change workbench-store-f02` -> exit `0`（`implementation-ready`, `2 cases`）
+  - `npm run check:spec` -> exit `0`（`13 passed`, `28 passed`, `12 durable suite(s) (236 cases, 188/188 scenarios mapped)`）
+  - `npm --prefix clients run check:static` -> exit `0`（`tsc` + `eslint` + 工作区/安全边界 `10/10 pass`）
+  - `npm --prefix clients run test:unit` -> exit `0`（Vitest `12 passed (12)` files, `63 passed (63)` tests, `0 skipped`）
+  - `npm --prefix clients run build` -> exit `0`（`vite build`, `131 modules transformed`）
+  - `npm --prefix clients run test:e2e -- --workers=4` -> exit `0`（Playwright `38 passed`：`chromium` 19 + `webkit` 19, `0 failed, 0 skipped`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| WKBN-021 | 待执行 | - | pending | - |
-| WKBN-022 | 待执行 | - | pending | - |
+| WKBN-021 | 独立 `openspec-tester` (`1d53e83b`) | `5d261d5789b9f3219cefe532e4804e863c281a26` | passed | 详见 `testing/runs/workbench-store-f02/02-check-static.log` 与 `03-test-unit.log`（六字段投影与显式 `null` 保护、主/子/孙全树去重冒泡与环引用防御全绿）；纯 Node/静态验证 |
+| WKBN-022 | 独立 `openspec-tester` (`1d53e83b`) | `5d261d5789b9f3219cefe532e4804e863c281a26` | passed | 详见 `testing/runs/workbench-store-f02/02-check-static.log`、`03-test-unit.log` 与 `05-test-e2e.log`（状态机闭环含折叠子会话审批回退、防跳台、复合键隔离与四类租约异常隔离、零落库外部预览、`mock-transport` 权限矩阵与双内核 38/38 全绿）；Linux/macOS 真机交 CI 矩阵 |
 
-- 未执行项与已知限制：待记录
-- 问题关闭依据：none
+- 未执行项与已知限制：`not-run` 项为 Linux（`WebKitGTK`）与 macOS（`WKWebView`）物理宿主机实测（交 GitHub Actions 三平台矩阵）以及 Rust（`crates/*`）测试与真实后端联动（本变更相对基线 `333fd782` 零修改 `crates/*` 与 `generated/contract.ts`，双内核 E2E 由确定性内存 `mock-transport.ts` 驱动）。
+- 问题关闭依据：`F02-PC-R1-01`–`04` 由原编码前 R1 reviewer (`789362f8`) 核验关闭且 R2 (`20d383b4`) `0 findings / passed`；`F02-ID-R1-01`–`02` 于 `5d261d57` 修复并由原集成 R1 reviewer (`f91ae6d8`) 核验关闭且集成 R2 (`dc2544fb`) `0 findings / passed`。

@@ -46,6 +46,6 @@
 
 ## Exploration
 
-- **外部权威输入依据**：依据 GitHub Issue `#309`（`[F-02]`）与归口缺陷 `#281`、`#283`、封板原型 [auriga_agent.html](../../../docs/prototypes/auriga_agent.html) 及已合入 `origin/main` 的前置契约 `C-01`（`#317`）、`F-01`（`#318`）、`C-02`（`#319`）；已确认 `origin/main` 完整包含全部新契约类型定义。
-- **既有回归兼容性核查**：已核查 [desktop-workbench 长期规格](../../../openspec/specs/desktop-workbench/spec.md)、[desktop-workbench 长期测试套件](../../../testing/suites/desktop-workbench/tests.md)（现存 `WKBN-001..WKBN-020`，本次新用例从 `WKBN-021` 起编）及 `clients/tests/e2e/desktop-workbench.spec.ts`：`WKBN-004` 第 185 行直接断言 `approval-subagent-appr-sub-2` 可见，因修正 `alpha-appr-sub` 外层 `subagentSessionId` 为 `"sub-sec-1"` 后该卡片归属折叠子时间线，需在 `WKBN-004` 断言前先点击 `subagent-toggle-sub-sec-1` 展开以保持旧入口零改动且真实反映后端输出。
-- **术语与 ADR 复核**：已复核 [领域术语表](../../../docs/glossary.md)、[前端模块与样式架构](../../../docs/architecture/frontend.md) 与 [架构决策记录](../../../docs/architecture/decisions.md)，本变更遵循既有纯 `ES2023` 无 DOM 边界与 `styles -> components -> workbench` 单向分层，无需新增术语或 ADR。
+- **外部权威输入依据**：依据 GitHub Issue `#309`（`[F-02]`）与归口缺陷 `#281`、`#283`、封板原型 [auriga_agent.html](../../../../docs/prototypes/auriga_agent.html) 及已合入 `origin/main` 的前置契约 `C-01`（`#317`）、`F-01`（`#318`）、`C-02`（`#319`）；已确认 `origin/main` 完整包含全部新契约类型定义。
+- **既有回归兼容性核查**：已核查 [desktop-workbench 长期规格](../../../../openspec/specs/desktop-workbench/spec.md)、[desktop-workbench 长期测试套件](../../../../testing/suites/desktop-workbench/tests.md)（现存 `WKBN-001..WKBN-020`，本次新用例从 `WKBN-021` 起编）及 `clients/tests/e2e/desktop-workbench.spec.ts`：`WKBN-004` 第 185 行直接断言 `approval-subagent-appr-sub-2` 可见，因修正 `alpha-appr-sub` 外层 `subagentSessionId` 为 `"sub-sec-1"` 后该卡片归属折叠子时间线，需在 `WKBN-004` 断言前先点击 `subagent-toggle-sub-sec-1` 展开以保持旧入口零改动且真实反映后端输出。
+- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/glossary.md)、[前端模块与样式架构](../../../../docs/architecture/frontend.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有纯 `ES2023` 无 DOM 边界与 `styles -> components -> workbench` 单向分层，无需新增术语或 ADR。
