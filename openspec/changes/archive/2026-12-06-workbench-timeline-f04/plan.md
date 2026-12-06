@@ -40,7 +40,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal`/`specs`/`design`/`tests`/`plan`/`tasks`） | 独立 `openspec-reviewer` (R2) | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：单向分层红线、零 `innerHTML` 与危险协议降级、4 档密度与 `zen` 保底规则、多题 `ElicitationCard` 状态机、向后兼容契约与 `tests.md` 防假阳性 | 全部有效 `blocker`/`major` 问题按两步收敛闭环 | passed | R1 (96d0b739, F04-R1-01..04 closed) -> R2 (clean-pass) |
-| 集成交付门禁（绑定受测集成 `commit SHA`） | 待指派独立 `openspec-reviewer` | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：`git diff` 隔离边界（零触碰冻结文件）、零 `innerHTML`、SolidJS 信号追踪与无 `props` 解构、`WKWebView` 溢出防线、双内核 E2E 断言真伪 | 全部有效高危问题达成两步收敛闭环 | pending | 待开发完成并锁定受测集成 `commit SHA` 后执行 |
+| 集成交付门禁（绑定受测集成 `commit SHA`） | 独立 `openspec-reviewer` (R1) | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：`git diff` 隔离边界（零触碰冻结文件）、零 `innerHTML`、SolidJS 信号追踪与无 `props` 解构、`WKWebView` 溢出防线、双内核 E2E 断言真伪 | 全部有效高危问题达成两步收敛闭环 | passed | `R1 (66360906, 0 blocker / 0 major; F04-ID-R1-01..03 closed) -> passed on 7361653e29fa861d67cf63cbd604df9acf5b45b9` |
 
 ## Main E2E
 
@@ -69,9 +69,12 @@ mode: required
 | F04-R1-02 | R1 pre-code reviewer (`96d0b739`) | major | working-tree | `collectSessionTreePendingGates` 仅扫描已加载子时间线，折叠态未预拉取子/孙代理历史导致顶部提醒条与冒泡徽章数据断层 | working-tree (pre-code) | closed | 已核验 `design.md` 与 `tests.md` 折叠态静默预拉取与递归冒泡兜底契约闭环，进入 R2 |
 | F04-R1-03 | R1 pre-code reviewer (`96d0b739`) | minor | working-tree | `tests.md` 误写 `"error"` `TimelineItemKind` | working-tree (pre-code) | closed | 已核验修订为失败 `tool_call` 与 `kind: "unknown"` 错误提示 |
 | F04-R1-04 | R1 pre-code reviewer (`96d0b739`) | minor | working-tree | `ElicitationCard` 单题推荐预选提交边界与嵌套 `TimelineView` `testId`/回调透传待明确 | working-tree (pre-code) | closed | 已核验 `design.md` 与 `tests.md` 单题预选放行、`testId` 隔离与回调透传设计 |
+| F04-ID-R1-01 | R1 integration reviewer (`66360906`) | minor | `0a2288e44b1a46207753a4a3910fdb69305dc5be` | `expanded` 展示密度逻辑完整，但单测与 E2E 未显式点击断言 `expanded` 模式 | `7361653e29fa861d67cf63cbd604df9acf5b45b9` | closed | 已在 `timeline-cards-and-density.test.ts` 与 `conversation-timeline.spec.ts` 补齐 `expanded` 断言；原 R1 reviewer (`66360906`) 核验关闭 |
+| F04-ID-R1-02 | R1 integration reviewer (`66360906`) | minor | `0a2288e44b1a46207753a4a3910fdb69305dc5be` | `TimelineView.tsx` `showIcons` 局部快照及 `compact_work_fold` 图标门控、`zen` 下内联 `item.turnUsage` 防御补充 | `7361653e29fa861d67cf63cbd604df9acf5b45b9` | closed | 已改为访问器函数、补齐折叠条图标门控及 `zen` 显式传 `null`；原 R1 reviewer (`66360906`) 核验关闭 |
+| F04-ID-R1-03 | R1 integration reviewer (`66360906`) | minor | `0a2288e44b1a46207753a4a3910fdb69305dc5be` | `ToolCallCard.tsx` `display` 单次渲染重复计算 | `7361653e29fa861d67cf63cbd604df9acf5b45b9` | closed | 已改用 `createMemo(() => buildToolCardDisplay(props.item))` 缓存；原 R1 reviewer (`66360906`) 核验关闭 |
 
 ## Verification Results
 
-- `WKBN-023`：`not-run`（待实现与集成门禁执行）
-- `WKBN-024`：`not-run`（待实现与集成门禁执行）
+- `WKBN-023`：`passed`（受测 commit `7361653e29fa861d67cf63cbd604df9acf5b45b9`：`npm run check:spec` 13 active + 31 archived + 12 durable suites 199/199 scenarios 全通过，日志 `testing/runs/workbench-timeline-f04/check-spec-retest.log`；`npm --prefix clients run check:static` 零错误通过，含 `tsc`、`eslint-plugin-solid` 及 `security-boundaries.test.mjs` 9 项 + `workspace-boundaries.test.mjs` 1 项共 10/10 通过，日志 `testing/runs/workbench-timeline-f04/check-static-retest.log`；`npm --prefix clients run test:unit` Vitest 15 文件 74/74 用例全通过，耗时 554ms、零跳过，含 `markdown-renderer.test.ts` 5 项、`timeline-cards-and-density.test.ts` 3 项、`conversation-canvas.test.ts` 3 项及既有 12 文件 63 项全绿，日志 `testing/runs/workbench-timeline-f04/test-unit-retest.log`）
+- `WKBN-024`：`passed`（受测 commit `7361653e29fa861d67cf63cbd604df9acf5b45b9`：`npm --prefix clients run build` 144 模块生产构建通过，日志 `testing/runs/workbench-timeline-f04/vite-build-retest.log`；隔离端口 `4174` `--workers=4` 运行全量 Playwright `chromium` + `webkit` 双内核 E2E `40/40 passed`（46.9s，零重试、零跳过），其中 `WKBN-024` 在 `chromium` 2.1s、`webkit` 6.1s 一次通过，日志 `testing/runs/workbench-timeline-f04/playwright-e2e-retest.log`；另保留初测 `0a2288e4` 原始日志 `playwright-e2e.log` 与 `playwright-e2e-workers4.log`）
 - Linux `WebKitGTK` / macOS `WKWebView` 原生桌面壳构建：`not-run`（当前为 Windows 环境，交由 GitHub Actions 跨平台矩阵覆盖）
