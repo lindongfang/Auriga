@@ -16,16 +16,16 @@ use auriga_contract::{
     AccessScope, ApprovalCardStatus, ApprovalDecideParams, AttentionDigestEnvelope,
     AttentionUrgency, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceApproveParams, DeviceAssertion, DeviceRevokeParams,
-    DisconnectReason, ElicitationCardStatus, ElicitationDecisionInput,
-    ElicitationQuestionAnswerWire, ElicitationRespondParams, ExternalSessionPreviewParams,
-    ExternalSessionPromptParams, ExternalSessionsListParams, FEATURE_ATTENTION_DIGEST_HPKE_V1,
-    FEATURE_PUSH_TARGET_BINDING_V1, HelloFrame, PairingRequestDecideParams,
-    PermissionDecisionInput, PushTargetRegisterParams, RemoteEnableParams, RemotePeerRole,
-    ServerFrame, SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams,
-    SessionHistoryPageParams, SessionListParams, SessionPromptParams, SessionSteerParams,
-    StreamResumeCursor, SubscriptionCloseReason, SubscriptionTarget, TimelineItemKind,
-    TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
-    WorkspaceReadFileParams,
+    DisconnectReason, DriverTrackWire, ElicitationCardStatus, ElicitationDecisionInput,
+    ElicitationQuestionAnswerWire, ElicitationRespondParams, EmptyCommandParams,
+    ExternalSessionPreviewParams, ExternalSessionPromptParams, ExternalSessionsListParams,
+    FEATURE_ATTENTION_DIGEST_HPKE_V1, FEATURE_PUSH_TARGET_BINDING_V1, HelloFrame,
+    PairingRequestDecideParams, PermissionDecisionInput, PushTargetRegisterParams,
+    RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCancelParams,
+    SessionConfigUpdateParams, SessionCreateParams, SessionHistoryPageParams, SessionListParams,
+    SessionPromptParams, SessionSteerParams, StreamResumeCursor, SubscriptionCloseReason,
+    SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
+    WorkspaceFilesListParams, WorkspaceReadFileParams,
 };
 use auriga_control_plane::domain::hpke_digest::{
     ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
@@ -698,6 +698,45 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         CommandResponse::PairingRequestDecide(_)
     ));
 
+    // 通过本机管理 RPC 查询 HarnessConfigList，校验 codex (Native) 与 pi (StandardAcp) 能力矩阵。
+    let cfg_dir = PathBuf::from(&ready.data_dir);
+    let CommandResponse::HarnessConfigList(probe_cfgs) = tokio::task::spawn_blocking(move || {
+        let ep = LocalOwnerEndpoint::for_data_dir(&cfg_dir).expect("local owner endpoint");
+        execute_local_admin_rpc(
+            &ep,
+            CommandPayload::HarnessConfigList(EmptyCommandParams {}),
+            Duration::from_secs(3),
+        )
+    })
+    .await
+    .expect("harness_config_list join")
+    .expect("harness_config_list rpc") else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_cfg = probe_cfgs
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex runtime config");
+    assert_eq!(codex_cfg.capabilities.driver_track, DriverTrackWire::Native);
+    assert!(codex_cfg.capabilities.supports_steer);
+    assert!(codex_cfg.capabilities.supports_effort);
+    assert_eq!(
+        codex_cfg.capabilities.models,
+        vec!["gpt-5.3-codex".to_owned(), "gpt-5.4-codex".to_owned()]
+    );
+    let pi_cfg = probe_cfgs
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "pi")
+        .expect("pi runtime config");
+    assert_eq!(
+        pi_cfg.capabilities.driver_track,
+        DriverTrackWire::StandardAcp
+    );
+    assert!(!pi_cfg.capabilities.supports_steer);
+    assert!(!pi_cfg.capabilities.supports_effort);
+
     // 4. 经真实 Direct TLS 1.3 + ES256 JWS 连接探针节点，演练全五类剧本。
     let endpoint = WsEndpoint {
         addr: listen_addr,
@@ -1318,6 +1357,19 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         ContractErrorCategory::CapabilityUnsupported
     );
 
+    let pi_steer_err = ws_send_command(
+        &mut ws,
+        "daem028-pi-steer-unsupported",
+        CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: pi_created.session_id.clone(),
+            text: "pi steer check".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+    )
+    .await
+    .expect_err("pi steer must fail CapabilityUnsupported");
+    assert_eq!(pi_steer_err.0, ContractErrorCategory::CapabilityUnsupported);
+
     // 剧本 (f): [PROBE_PLAN_CHECKLIST] 只读计划清单流式推进与回放一致验证
     let mut plan_buf = Vec::new();
     let _ = ws_send_command_collecting(
@@ -1428,7 +1480,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         "daem028-elicit-respond",
         CommandPayload::ElicitationRespond(ElicitationRespondParams {
             session_id: created.session_id.clone(),
-            elicitation_id: elicit_id,
+            elicitation_id: elicit_id.clone(),
             decision: ElicitationDecisionInput::Submit {
                 answers: vec![
                     ElicitationQuestionAnswerWire {
@@ -1450,6 +1502,21 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         panic!("expected ElicitationRespond");
     };
     assert_eq!(elicit_res.status, ElicitationCardStatus::Submitted);
+
+    // 同一 elicitation_id 重复提交必须被单次裁决互斥拦截并返回 InvalidRequest。
+    let elicit_dup_err = ws_send_command(
+        &mut ws,
+        "daem028-elicit-dup",
+        CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: created.session_id.clone(),
+            elicitation_id: elicit_id,
+            decision: ElicitationDecisionInput::Cancelled,
+        }),
+    )
+    .await
+    .expect_err("duplicate elicitation respond must fail");
+    assert_eq!(elicit_dup_err.0, ContractErrorCategory::InvalidRequest);
+
     let mut saw_elicit_echo = false;
     let mut elicit_reply_q: std::collections::VecDeque<ServerFrame> = elicit_reply_buf.into();
     while tokio::time::Instant::now() < elicit_deadline {
@@ -1473,6 +1540,115 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         saw_elicit_echo,
         "[PROBE_ELICITATION] 回答提交后应回显确认内容"
     );
+
+    // 验证 [PROBE_ELICITATION] 取消裁决（Cancelled）与挂起期间 SessionCancel 收口。
+    let mut elicit_cancel_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-elicit-cancel-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("cancel {PROBE_TRIGGER_ELICITATION}"),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }),
+        &mut elicit_cancel_buf,
+    )
+    .await
+    .expect("elicit cancel prompt");
+    let mut elicit_c_q: std::collections::VecDeque<ServerFrame> = elicit_cancel_buf.into();
+    let mut cancel_elicit_id = None;
+    let c_dl = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < c_dl {
+        let next = if let Some(f) = elicit_c_q.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(200)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && let Some(card) = frame.delta.elicitation_card
+            && card.status == ElicitationCardStatus::Pending
+        {
+            cancel_elicit_id = Some(card.elicitation_id);
+            break;
+        }
+    }
+    let cancel_elicit_id = cancel_elicit_id.expect("pending elicit for cancel");
+    let CommandResponse::ElicitationRespond(elicit_cancelled) = ws_send_command(
+        &mut ws,
+        "daem028-elicit-cancel-decide",
+        CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: created.session_id.clone(),
+            elicitation_id: cancel_elicit_id,
+            decision: ElicitationDecisionInput::Cancelled,
+        }),
+    )
+    .await
+    .expect("elicitation cancel decide") else {
+        panic!("expected ElicitationRespond cancelled");
+    };
+    assert_eq!(elicit_cancelled.status, ElicitationCardStatus::Cancelled);
+
+    // 挂起期间直接触发 SessionCancel，验证正常退出运行态不出现双终态。
+    let mut elicit_abort_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-elicit-abort-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("abort {PROBE_TRIGGER_ELICITATION}"),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }),
+        &mut elicit_abort_buf,
+    )
+    .await
+    .expect("elicit abort prompt");
+    let mut abort_q: std::collections::VecDeque<ServerFrame> = elicit_abort_buf.into();
+    let abort_dl = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < abort_dl {
+        let next = if let Some(f) = abort_q.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(200)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && frame.delta.elicitation_card.is_some()
+        {
+            break;
+        }
+    }
+    let _ = ws_send_command(
+        &mut ws,
+        "daem028-elicit-session-cancel",
+        CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: created.session_id.clone(),
+        }),
+    )
+    .await
+    .expect("session_cancel during elicitation");
+    let idle_dl = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(tokio::time::Instant::now() < idle_dl);
+        let CommandResponse::SessionList(s_list) = ws_send_command(
+            &mut ws,
+            "daem028-elicit-idle-check",
+            CommandPayload::SessionList(SessionListParams::default()),
+        )
+        .await
+        .expect("list sessions") else {
+            panic!("SessionList");
+        };
+        if s_list
+            .sessions
+            .iter()
+            .find(|s| s.session_id == created.session_id)
+            .is_some_and(|s| !s.is_running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     // 剧本 (h): [PROBE_STEER] 带 effort 发起回合后在活跃期内插话改向
     let mut steer_buf = Vec::new();

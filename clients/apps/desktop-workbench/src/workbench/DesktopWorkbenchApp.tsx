@@ -186,7 +186,7 @@ const FALLBACK_HARNESS_CAPABILITIES: HarnessCapabilities = {
 };
 
 export function DesktopWorkbenchApp() {
-  const [platform] = createSignal<DesktopPlatformTag>(detectBrowserDefaultPlatform());
+  const [platform, setPlatform] = createSignal<DesktopPlatformTag>(detectBrowserDefaultPlatform());
   const [theme, setTheme] = createSignal<CanonicalThemeScheme>("obsidian");
   const [displayMode, setDisplayMode] = createSignal<ChatDisplayMode>("all");
   const [defaultPermission, setDefaultPermission] =
@@ -290,6 +290,7 @@ export function DesktopWorkbenchApp() {
   let sessionLoadSeq = 0;
   let filesLoadSeq = 0;
   let snapshotLoadSeq = 0;
+  let externalPreviewSeq = 0;
   let mounted = true;
   let lastProbeTriggerMs = 0;
   let composerFocusHandle: { focusProgrammatically: () => void; focusUser: () => void } | null = null;
@@ -417,6 +418,22 @@ export function DesktopWorkbenchApp() {
   });
 
   const activeCapabilities = createMemo<HarnessCapabilities>(() => {
+    const ext = store.state.externalPreviewThread;
+    if (ext) {
+      if (!ext.nodeId || ext.nodeId === store.state.localNodeId) {
+        const cfg = harnessConfigs().find((h) => h.harnessId === ext.harnessId);
+        if (cfg) {
+          return cfg.capabilities;
+        }
+      }
+      const fallbackSess = store.state.nodesById[ext.nodeId]?.sessions.find(
+        (s) => s.harnessId === ext.harnessId && s.capabilities,
+      );
+      if (fallbackSess?.capabilities) {
+        return fallbackSess.capabilities;
+      }
+      return FALLBACK_HARNESS_CAPABILITIES;
+    }
     const sess = selectedSummary();
     if (sess?.capabilities) {
       return sess.capabilities;
@@ -751,6 +768,7 @@ export function DesktopWorkbenchApp() {
     ) {
       return;
     }
+    externalPreviewSeq += 1;
     clearInspectorAndModalsOnSessionSwitch();
     if (nodeId && nodeId !== store.state.nodeId) {
       store.selectNodeAndSession(nodeId, sessionId);
@@ -945,6 +963,9 @@ export function DesktopWorkbenchApp() {
   };
 
   const applyBootstrapResult = async (boot: DesktopBootstrapState) => {
+    if (boot.platform) {
+      setPlatform(boot.platform);
+    }
     const mode = boot.mode ?? "local_host";
     store.setStartupMeta({
       startupMode: mode,
@@ -1234,12 +1255,16 @@ export function DesktopWorkbenchApp() {
   ) => {
     const t = getTransportForNode(nodeId);
     if (!t) return;
+    const seq = ++externalPreviewSeq;
     try {
       const res = await t.sendCommand(nextRequestId(), "external_session_preview", {
         workspacePath,
         harnessId: item.harnessId,
         nativeSessionId: item.nativeSessionId,
       });
+      if (!mounted || seq !== externalPreviewSeq) {
+        return;
+      }
       clearInspectorAndModalsOnSessionSwitch();
       store.openExternalPreviewThread({
         nodeId,
@@ -1251,7 +1276,9 @@ export function DesktopWorkbenchApp() {
         truncated: res.truncated,
       });
     } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      if (mounted && seq === externalPreviewSeq) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
@@ -1302,7 +1329,9 @@ export function DesktopWorkbenchApp() {
     readonly effort: string | null;
   }) => {
     const ext = store.state.externalPreviewThread;
-    if (!ext || !canWrite()) return;
+    if (!ext) return;
+    const targetNode = store.state.nodesById[ext.nodeId];
+    if (!targetNode || !canWriteSessions(targetNode.grantedScope)) return;
     const t = getTransportForNode(ext.nodeId);
     if (!t) return;
     try {
@@ -1475,8 +1504,9 @@ export function DesktopWorkbenchApp() {
   const handleLoadOlderTurns = async () => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
     const timeline = activeTimeline();
-    if (!t || !sid || !timeline || timeline.mainNextCursorTurn === null || loadingOlder()) {
+    if (!t || !sid || !nid || !timeline || timeline.mainNextCursorTurn === null || loadingOlder()) {
       return;
     }
     setLoadingOlder(true);
@@ -1489,9 +1519,12 @@ export function DesktopWorkbenchApp() {
         cursorTurn: timeline.mainNextCursorTurn,
         turnsPerPage: 10,
       });
-      store.mergeHistoryPage(store.state.nodeId, page);
+      if (!mounted) return;
+      store.mergeHistoryPage(nid, page);
     } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      if (mounted) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setLoadingOlder(false);
     }
@@ -1500,8 +1533,9 @@ export function DesktopWorkbenchApp() {
   const handleExpandSubagent = async (subagentSessionId: string) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
     const timeline = activeTimeline();
-    if (!t || !sid || !timeline) return;
+    if (!t || !sid || !nid || !timeline) return;
     const page = await t.sendCommand(nextRequestId(), "session_history_page", {
       sessionId: sid,
       generation: timeline.generation,
@@ -1510,15 +1544,17 @@ export function DesktopWorkbenchApp() {
       cursorTurn: 0,
       turnsPerPage: 10,
     });
-    store.mergeHistoryPage(store.state.nodeId, page);
+    if (!mounted) return;
+    store.mergeHistoryPage(nid, page);
   };
 
   const handleLoadMoreSubagent = async (subagentSessionId: string) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
     const timeline = activeTimeline();
     const sub = timeline?.subagentTimelines[subagentSessionId];
-    if (!t || !sid || !timeline || !sub || sub.nextCursorTurn === null) return;
+    if (!t || !sid || !nid || !timeline || !sub || sub.nextCursorTurn === null) return;
     const page = await t.sendCommand(nextRequestId(), "session_history_page", {
       sessionId: sid,
       generation: timeline.generation,
@@ -1527,7 +1563,8 @@ export function DesktopWorkbenchApp() {
       cursorTurn: sub.nextCursorTurn,
       turnsPerPage: 10,
     });
-    store.mergeHistoryPage(store.state.nodeId, page);
+    if (!mounted) return;
+    store.mergeHistoryPage(nid, page);
   };
 
   const handleDecideApproval = async (
@@ -1584,7 +1621,7 @@ export function DesktopWorkbenchApp() {
       mediaType: file.type || "application/octet-stream",
       bytes: buf,
       ttlSeconds: 600,
-      nodeId: store.state.nodeId || undefined,
+      nodeId: activeScopeForComposer().nodeId || undefined,
     });
     const chip: PendingAttachmentChip = {
       blobId: staged.blobId,
@@ -1651,19 +1688,23 @@ export function DesktopWorkbenchApp() {
   }) => {
     const t = activeTransport();
     const sid = store.state.selectedSessionId;
-    if (!t || !sid || !canWrite()) return;
+    const nid = store.state.nodeId;
+    if (!t || !sid || !nid || !canWrite()) return;
     try {
       const updated = await t.sendCommand(nextRequestId(), "session_config_update", {
         sessionId: sid,
         model: patch.model ?? null,
         permissionMode: patch.permissionMode ?? null,
       });
-      await refreshSessionsForNode(store.state.nodeId, store.state.includeArchived);
+      if (!mounted) return;
+      await refreshSessionsForNode(nid, store.state.includeArchived);
       if (updated.sessionId === sid) {
         // Summary watch will reconcile; explicit list refresh ensures immediate sync.
       }
     } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      if (mounted) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
@@ -2387,8 +2428,14 @@ export function DesktopWorkbenchApp() {
               disconnectCategory={activeScopeForComposer().disconnectCategory}
               reconnecting={reconnecting() || envBusy()}
               canWrite={activeScopeForComposer().canWrite}
-              archived={selectedSummary()?.archived ?? false}
-              isRunning={selectedSummary()?.isRunning ?? false}
+              archived={
+                store.state.externalPreviewThread === null &&
+                (selectedSummary()?.archived ?? false)
+              }
+              isRunning={
+                store.state.externalPreviewThread === null &&
+                (selectedSummary()?.isRunning ?? false)
+              }
               activeTurn={
                 store.state.externalPreviewThread === null &&
                 (selectedSummary()?.isRunning === true ||
@@ -2408,10 +2455,24 @@ export function DesktopWorkbenchApp() {
               }
               capabilities={activeCapabilities()}
               enabledHarnesses={enabledHarnesses()}
-              currentModel={selectedSummary()?.model ?? null}
-              currentPermissionModeId={selectedSummary()?.permissionMode ?? null}
-              planChecklist={activePlanChecklist()}
-              queuedCount={selectedSummary()?.queuedInputs ?? 0}
+              currentModel={
+                store.state.externalPreviewThread === null
+                  ? (selectedSummary()?.model ?? null)
+                  : null
+              }
+              currentPermissionModeId={
+                store.state.externalPreviewThread === null
+                  ? (selectedSummary()?.permissionMode ?? null)
+                  : null
+              }
+              planChecklist={
+                store.state.externalPreviewThread === null ? activePlanChecklist() : null
+              }
+              queuedCount={
+                store.state.externalPreviewThread === null
+                  ? (selectedSummary()?.queuedInputs ?? 0)
+                  : 0
+              }
               draftText={currentComposerDraft().text}
               mentions={currentComposerDraft().mentions}
               attachments={currentComposerDraft().pendingAttachments}
@@ -2423,7 +2484,9 @@ export function DesktopWorkbenchApp() {
                   void loadWorkspaceFiles(nid, sid);
                 }
               }}
-              onOpenFileRef={(refPath) => openLiveCodeModal(refPath, "source", null)}
+              onOpenFileRef={(refPath) =>
+                openLiveCodeModal(refPath.replace(/:L\d+(?:-L?\d+)?$/i, ""), "source", null)
+              }
               onDraftTextChange={(nextText) =>
                 store.setDraftText(nextText, activeComposerScopeKey())
               }
@@ -2645,6 +2708,7 @@ export function DesktopWorkbenchApp() {
             open={forkTarget() !== null}
             nodeId={forkTarget()?.nodeId ?? null}
             sourceSession={forkTarget()?.session ?? null}
+            initialHarnessId={forkTarget()?.initialHarnessId}
             nodesById={store.state.nodesById}
             isExternalPreviewLocked={store.state.externalPreviewThread !== null}
             busy={sessionModalBusy()}

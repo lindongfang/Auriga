@@ -107,4 +107,62 @@ describe("createWorkbenchBlobTextLoader", () => {
 
     await expect(loader("localhost", "blob-huge")).rejects.toThrow(/安全读取上限/);
   });
+
+  it("handles unknown Content-Range total at exact maxBytes without inverted Range header", async () => {
+    const requestedRanges: string[] = [];
+    const payload = new Uint8Array(2048);
+    payload.fill(65); // 'A'
+
+    const loader = createWorkbenchBlobTextLoader({
+      isTauriRuntime: false,
+      resolveBlobUrl: () => "",
+      chunkBytes: 1024,
+      maxBytes: 2048,
+      fetchImpl: async (_input, init) => {
+        const range = new Headers(init?.headers).get("Range") ?? "";
+        requestedRanges.push(range);
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+        const start = Number.parseInt(match?.[1] ?? "0", 10);
+        const end = Number.parseInt(match?.[2] ?? "0", 10);
+        expect(end).toBeGreaterThanOrEqual(start);
+        if (start >= payload.byteLength) {
+          return new Response(null, { status: 416 });
+        }
+        const endInclusive = Math.min(end, payload.byteLength - 1);
+        return new Response(payload.slice(start, endInclusive + 1), {
+          status: 206,
+          headers: { "Content-Range": `bytes ${start}-${endInclusive}/*` },
+        });
+      },
+    });
+
+    const text = await loader("localhost", "blob-exact-max");
+    expect(text).toBe("A".repeat(2048));
+    expect(requestedRanges).toEqual(["bytes=0-1023", "bytes=1024-2047", "bytes=2048-2048"]);
+  });
+
+  it("rejects unknown Content-Range total when probe byte exists beyond maxBytes", async () => {
+    const payload = new Uint8Array(2049);
+    payload.fill(66);
+
+    const loader = createWorkbenchBlobTextLoader({
+      isTauriRuntime: false,
+      resolveBlobUrl: () => "",
+      chunkBytes: 1024,
+      maxBytes: 2048,
+      fetchImpl: async (_input, init) => {
+        const range = new Headers(init?.headers).get("Range") ?? "";
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+        const start = Number.parseInt(match?.[1] ?? "0", 10);
+        const end = Number.parseInt(match?.[2] ?? "0", 10);
+        const endInclusive = Math.min(end, payload.byteLength - 1);
+        return new Response(payload.slice(start, endInclusive + 1), {
+          status: 206,
+          headers: { "Content-Range": `bytes ${start}-${endInclusive}/*` },
+        });
+      },
+    });
+
+    await expect(loader("localhost", "blob-over-max-by-one")).rejects.toThrow(/安全读取上限/);
+  });
 });

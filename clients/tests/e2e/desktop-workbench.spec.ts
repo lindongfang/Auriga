@@ -210,15 +210,31 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     );
     expect(confirmCalls).toBe(1);
 
-    // 1.4 RawInspectorDrawer 纯文本检验与 Esc 关闭（包含 XSS 载荷零执行验证）
+    // 1.4 RawInspectorDrawer 纯文本检验与 Esc 关闭（包含先清零标志、等待上屏后再断言 XSS 载荷零执行）
     await page.evaluate(() => {
+      (window as unknown as { __aurigaXss?: unknown }).__aurigaXss = undefined;
       window.__aurigaMockHost?.injectXssSamples("sess-alpha");
     });
-    const firstInspectRaw = page.locator('[data-testid^="inspect-raw-"]').first();
-    await expect(firstInspectRaw).toBeVisible();
-    await firstInspectRaw.click();
+    await expect(page.getByTestId("conversation-canvas")).toContainText(
+      "<script>window.__aurigaXss=1</script>",
+    );
+    await expect(
+      page.locator('[data-testid="conversation-canvas"] script, [data-testid="conversation-canvas"] img[onerror]'),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss === undefined,
+      ),
+    ).toBe(true);
+
+    const xssInspectBtn = page.locator('[data-testid^="inspect-raw-xss-msg-"]').first();
+    await expect(xssInspectBtn).toBeVisible();
+    await xssInspectBtn.click();
     await expect(page.getByTestId("raw-inspector-drawer")).toBeVisible();
     await expect(page.getByTestId("raw-inspector-json")).toContainText("itemKey");
+    await expect(page.getByTestId("raw-inspector-json")).toContainText(
+      "window.__aurigaXss=1",
+    );
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
 
@@ -260,6 +276,17 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
 
     await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
     await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+
+    // 验证多节点范围筛选器包含远程节点且切换范围正常
+    await page.getByTestId("sidebar-node-scope-trigger").click();
+    await expect(page.getByTestId("sidebar-scope-option-remote-gpu-1")).toBeVisible();
+    await page.getByTestId("sidebar-scope-option-remote-gpu-1").click();
+    await expect(page.getByTestId("sidebar-node-auriga-preview")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-node-remote-gpu-1")).toBeVisible();
+    await page.getByTestId("sidebar-node-scope-trigger").click();
+    await page.getByTestId("sidebar-scope-option-all").click();
+    await expect(page.getByTestId("sidebar-node-auriga-preview")).toBeVisible();
 
     // 2.1 在触发显式懒加载之前，external_sessions_list 调用次数严格为 0
     await page.getByTestId("sidebar-filter-archived").click();
@@ -270,30 +297,59 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     });
     expect(zeroAutoScan).toBe(0);
 
-    // 2.2 显式懒加载目录外会话 -> 只读 XSS 预览（右栏隐藏）-> 输入并发送接管切回常规会话
+    // 2.2 显式懒加载目录外会话 + 切换不支持驱动降级 + 分页加载更多 -> 无草稿「登记并接管」 -> 只读 XSS 预览 -> 输入草稿「发送并接管」
     const aurigaDirKey = "auriga-preview::D:/Workspace/Auriga";
     await page.getByTestId(`dir-load-external-${aurigaDirKey}`).click();
     await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
 
-    // 切换不支持驱动显示 CapabilityUnsupported 降级提示后再切回 codex
+    // 切换不支持驱动显示 CapabilityUnsupported 降级提示后再切回 codex，再点分页加载第 2 页
     await page.getByTestId(`dir-external-driver-${aurigaDirKey}-pi`).click();
     await expect(page.getByTestId(`dir-external-unsupported-${aurigaDirKey}`)).toBeVisible();
     await page.getByTestId(`dir-external-driver-${aurigaDirKey}-codex`).click();
     await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    await expect(page.getByTestId(`dir-external-more-${aurigaDirKey}`)).toBeVisible();
+    await page.getByTestId(`dir-external-more-${aurigaDirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
 
+    // 路径 A：点击第 2 页未登记外部会话 -> 右栏隐藏 -> 无草稿直接点击「登记并接管」(text: null)
+    await page.getByTestId("dir-external-item-ext-nat-page2").click();
+    await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
+    await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
+    await expect(page.getByTestId("composer-register-external-btn")).toBeVisible();
+    await page.getByTestId("composer-register-external-btn").click();
+    await expect(page.getByTestId("conversation-canvas")).toBeVisible();
+    await expect(page.getByTestId("inspector-panel")).toBeVisible();
+    const adoptedNullText = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      const adoptCall = [...calls]
+        .reverse()
+        .find((c) => c.action === "external_session_prompt");
+      return adoptCall?.payload as { text?: unknown } | undefined;
+    });
+    expect(adoptedNullText?.text).toBeNull();
+
+    // 路径 B：点击含 XSS 载荷外部会话 -> 纯文本安全只读预览 -> 输入草稿「发送并接管」
+    await page.evaluate(() => {
+      (window as unknown as { __aurigaXss?: unknown }).__aurigaXss = undefined;
+    });
     await page.getByTestId("dir-external-item-ext-nat-xss").click();
     await expect(page.getByTestId("external-preview-canvas")).toBeVisible();
-    await expect(page.getByTestId("external-preview-list")).toBeVisible();
+    await expect(page.getByTestId("external-preview-list")).toContainText(
+      "<script>window.__aurigaXss=11</script>",
+    );
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss === undefined,
+      ),
+    ).toBe(true);
     await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
 
-    // 无草稿状态下展示「登记并接管」按钮，输入草稿后发送接管切入主会话并恢复右栏
-    await expect(page.getByTestId("composer-register-external-btn")).toBeVisible();
     await page.getByTestId("composer-input").fill("请接管并修复此问题");
     await page.getByTestId("composer-send-btn").click();
     await expect(page.getByTestId("conversation-canvas")).toBeVisible();
     await expect(page.getByTestId("inspector-panel")).toBeVisible();
 
-    // 2.3 新建会话（含 Worktree 开关）+ 重命名 + Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
+    // 2.3 新建会话（含 Worktree 开关）+ 重命名 + 异构 Fork + 归档（默认 cleanupWorktree=false）+ 硬删除
     await page.getByTestId("sidebar-header-new-session").click();
     await expect(page.getByTestId("modal-new-session")).toBeVisible();
     await page.getByTestId("new-session-title-input").fill("I01 Worktree Test");
@@ -303,7 +359,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("new-session-submit").click();
     await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
 
-    // 对话区标题应同步展示新建会话名，点击菜单重命名
+    // 对话区标题应同步展示新建会话名，点击菜单重命名 sess-alpha 并验证 ForkSessionModal 异构 Fork
     await expect(page.getByTestId("conv-session-title")).toContainText("I01 Worktree Test");
     await page.getByTestId("sidebar-session-menu-sess-alpha").click();
     await page.getByTestId("context-menu-rename").click();
@@ -311,7 +367,27 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("rename-session-submit").click();
     await expect(page.getByTestId("sidebar-session-select-sess-alpha")).toContainText("Alpha 重命名后");
 
-    // 验证 Worktree 会话归档与删除弹窗默认不勾选 cleanupWorktree
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await page.getByTestId("context-menu-fork").click();
+    await expect(page.getByTestId("modal-fork-session")).toBeVisible();
+    await page.getByTestId("fork-harness-agy").click();
+    await page.getByTestId("fork-submit-btn").click();
+    await expect(page.getByTestId("modal-fork-session")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+            (c) => c.action === "session_create" || c.action === "session_fork",
+          ),
+        ),
+      )
+      .toBe(true);
+
+    // 验证 Worktree 会话归档（默认不勾选 cleanupWorktree）、取消归档与彻底硬删除
+    const expandMoreBtn = page.getByTestId(`sidebar-dir-expand-more-${aurigaDirKey}`);
+    if ((await expandMoreBtn.count()) > 0) {
+      await expandMoreBtn.click();
+    }
     const worktreeRow = page
       .locator('[data-testid^="sidebar-session-"]')
       .filter({ hasText: "I01 Worktree Test" })
@@ -332,7 +408,24 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId(`sidebar-session-menu-${worktreeSessionId}`).click();
     await page.getByTestId("context-menu-unarchive").click();
     await page.getByTestId("sidebar-filter-all").click();
+    if ((await expandMoreBtn.count()) > 0) {
+      await expandMoreBtn.click();
+    }
     await expect(page.getByTestId(`sidebar-session-${worktreeSessionId}`)).toBeVisible();
+
+    await page.getByTestId(`sidebar-session-menu-${worktreeSessionId}`).click();
+    await page.getByTestId("context-menu-delete-hard").click();
+    await expect(page.getByTestId("modal-archive-delete-session")).toBeVisible();
+    await page.getByTestId("archive-delete-confirm-btn").click();
+    await expect(page.getByTestId("modal-archive-delete-session")).toHaveCount(0);
+    await expect(page.getByTestId(`sidebar-session-${worktreeSessionId}`)).toHaveCount(0);
+    expect(
+      await page.evaluate(() =>
+        (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+          (c) => c.action === "session_delete_hard",
+        ),
+      ),
+    ).toBe(true);
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
@@ -346,14 +439,19 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
 
-    // 3.1 切至冷会话 sess-beta，首屏零 prewarm；主动聚焦输入首字仅防抖触发 1 次 session_prewarm
+    // 3.1 切至冷会话 sess-beta：先程序性 focus 零误触，再由用户主动聚焦输入首字触发单次 session_prewarm
     await page.getByTestId("sidebar-session-select-sess-beta").click();
     await expect(page.getByTestId("conv-session-title")).toContainText("Beta");
-    const prewarmBeforeFocus = await page.evaluate(() => {
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="composer-input"]') as HTMLElement | null;
+      el?.focus();
+    });
+    await page.waitForTimeout(350);
+    const prewarmAfterProgrammaticFocus = await page.evaluate(() => {
       const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
       return calls.filter((c) => c.action === "session_prewarm").length;
     });
-    expect(prewarmBeforeFocus).toBe(0);
+    expect(prewarmAfterProgrammaticFocus).toBe(0);
 
     await page.getByTestId("composer-input").click();
     await page.getByTestId("composer-input").type("a");
@@ -368,7 +466,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("composer-effort-wrap")).toHaveCount(0);
     await expect(page.getByTestId("composer-perm-wrap")).toHaveCount(0);
 
-    // 3.2 切回 codex 会话 sess-alpha：验证 4 档密度、PlanChecklist、多题 Elicitation 提交回显、Approval 与 XSS 免疫
+    // 3.2 切回 codex 会话 sess-alpha：验证 4 档密度、PlanChecklist、多题 Elicitation 提交、Approval 审批与 XSS 免疫
     await page.getByTestId("sidebar-session-select-sess-alpha").click();
     await expect(page.getByTestId("plan-checklist-card-alpha-plan-1")).toBeVisible();
     await expect(page.getByTestId("pending-attention-bar")).toBeVisible();
@@ -381,21 +479,57 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("elicitation-submit-elicit-alpha-1").click();
     await expect(page.getByTestId("elicitation-echo-all-elicit-alpha-1")).toBeVisible();
 
+    await page.getByTestId("approval-option-appr-main-4-allow_once").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+            (c) => c.action === "approval_decide",
+          ),
+        ),
+      )
+      .toBe(true);
+
+    // XSS 免疫：先置 undefined 再注入并等待上屏，验证无活跃脚本节点且回调未触发
     await page.evaluate(() => {
-      window.__aurigaMockHost?.injectXssSamples("sess-alpha");
       (window as unknown as { __aurigaXss?: unknown }).__aurigaXss = undefined;
+      window.__aurigaMockHost?.injectXssSamples("sess-alpha");
     });
+    await expect(page.getByTestId("conversation-canvas")).toContainText(
+      "<script>window.__aurigaXss=1</script>",
+    );
+    await expect(
+      page.locator('[data-testid="conversation-canvas"] script, [data-testid="conversation-canvas"] img[onerror]'),
+    ).toHaveCount(0);
     const xssFired = await page.evaluate(
       () => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss !== undefined,
     );
     expect(xssFired).toBe(false);
 
-    // 3.3 Composer 能力矩阵切换（模型 + danger-full-access）-> @ 引用 -> 高频流式零失焦 -> 转向 steer & cancel
+    // 3.3 Composer 能力矩阵切换（模型 + danger-full-access）-> @ 引用浮层 -> 高频流式排队、转向与取消保留
     await expect(page.getByTestId("composer-effort-wrap")).toBeVisible();
     await expect(page.getByTestId("composer-perm-wrap")).toBeVisible();
     await page.getByTestId("composer-model-trigger").click();
     await page.getByTestId("composer-model-option-o3").click();
-    await expect(page.evaluate(() => window.__aurigaMockHost?.getCommandCalls().some((c) => c.action === "session_config_update"))).resolves.toBe(true);
+    await page.getByTestId("composer-perm-trigger").click();
+    await page.getByTestId("composer-perm-option-danger-full-access").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+            (c) =>
+              c.action === "session_config_update" &&
+              (c.payload as { permissionMode?: string })?.permissionMode === "danger-full-access",
+          ),
+        ),
+      )
+      .toBe(true);
+
+    // 点击 @ 按钮打开工作区引用浮层并选中 src/app.ts
+    await page.getByTestId("composer-at-btn").click();
+    await expect(page.getByTestId("composer-at-popover")).toBeVisible();
+    await page.getByTestId("composer-at-item-src/app.ts").click();
+    await expect(page.getByTestId("composer-mention-chip-src/app.ts")).toBeVisible();
 
     // 验证附件上传及单点移除释放 blob_lease_release
     await page.getByTestId("composer-upload-btn").click();
@@ -411,12 +545,18 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
       page.evaluate(() => window.__aurigaMockHost?.getReleasedBlobIds().length ?? 0),
     ).resolves.toBeGreaterThanOrEqual(1);
 
-    // 高频流式刷新下连续键入验证焦点零丢失，并发起 session_steer 转向后停止
+    // 高频流式刷新下：排队提交 -> 连续键入零失焦 -> 转向 steer -> 运行态点击停止并验证 cancelled_queued 留痕
     const input = page.getByTestId("composer-input");
-    await input.click();
     await page.evaluate(() => {
-      window.__aurigaMockHost?.startStreamBurst("sess-alpha", 12);
+      window.__aurigaMockHost?.startStreamBurst("sess-alpha", 250);
     });
+    await expect(page.getByTestId("composer-stop-btn")).toBeVisible();
+
+    await input.fill("queued-prompt-check");
+    await page.getByTestId("composer-queue-btn").click();
+    await expect(page.getByTestId("composer-queue-bar")).toBeVisible();
+
+    await input.click();
     await input.type("steer-direction-check", { delay: 12 });
     const activeTestId = await page.evaluate(() =>
       document.activeElement?.getAttribute("data-testid"),
@@ -425,15 +565,31 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     expect(await input.inputValue()).toBe("steer-direction-check");
 
     await page.getByTestId("composer-steer-btn").click();
-    await expect(
-      page.evaluate(() =>
-        window.__aurigaMockHost?.getCommandCalls().some((c) => c.action === "session_steer"),
-      ),
-    ).resolves.toBe(true);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+            (c) => c.action === "session_steer",
+          ),
+        ),
+      )
+      .toBe(true);
+
+    // 运行态点击取消（不得触发额外 prewarm）并验证 cancelled_queued 保留徽章
+    await expect(page.getByTestId("composer-stop-btn")).toBeVisible();
+    await page.getByTestId("composer-stop-btn").click();
     await page.evaluate(() => window.__aurigaMockHost?.stopStreamBurst());
-    if ((await page.getByTestId("composer-stop-btn").count()) > 0) {
-      await page.getByTestId("composer-stop-btn").click();
-    }
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+            (c) => c.action === "session_cancel",
+          ),
+        ),
+      )
+      .toBe(true);
+    await expect(page.getByTestId("conversation-canvas")).toContainText("已取消（未派发）");
+    await expect(page.getByTestId("conversation-canvas")).toContainText("queued-prompt-check");
 
     await assertShellBoundsAndInvariants(page);
     guards.assertZeroErrors();
@@ -481,6 +637,13 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("code-modal-tree-file-src/legacy.ts").click();
     await expect(page.getByTestId("code-view-deleted-guide")).toBeVisible();
     await page.getByTestId("code-modal-close-btn").click();
+    await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
+
+    // 点击带行号后缀的引用芯片，验证剥离 :L1-L3 后正常打开对应源文件审阅窗
+    await page.getByTestId("composer-mention-open-fixtures/medium-blob.ts:L1-L3").click();
+    await expect(page.getByTestId("code-review-modal")).toBeVisible();
+    await expect(page.getByTestId("code-modal-source-kind")).toContainText("auriga-blob 旁路全文");
+    await page.keyboard.press("Escape");
     await expect(page.getByTestId("code-review-modal")).toHaveCount(0);
 
     // 4.2 子 Agent 面板 -> SubagentWorkbenchModal -> 关联文件跳转 CodeReviewModal -> Esc 原路往返
@@ -557,15 +720,49 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
 
     const domHasSecret = await page.evaluate(() => {
       const txt = document.body.innerText;
+      const html = document.documentElement.outerHTML;
       return (
         txt.includes("BMOCK_SECRET_HPKE_PUBKEY_DO_NOT_LEAK_DOM_9999") ||
-        /\bpt_[0-9a-f]{16,}/i.test(txt)
+        html.includes("BMOCK_SECRET_HPKE_PUBKEY_DO_NOT_LEAK_DOM_9999") ||
+        /\bpt_[0-9a-f]{16,}/i.test(txt) ||
+        /\bpt_[0-9a-f]{16,}/i.test(html)
       );
     });
     expect(domHasSecret).toBe(false);
 
-    // 5.3 Harnesses 标签：.cmd/.bat 拦截与全局并发池保存
+    // 已配对设备按角色分级撤销确认弹窗（先取消再确认撤销 dev_notifier_beta）
+    await page.getByTestId("device-revoke-btn-dev_notifier_beta").click();
+    await expect(page.getByTestId("device-revoke-confirm-dialog")).toBeVisible();
+    await page.getByTestId("device-revoke-cancel").click();
+    await expect(page.getByTestId("device-revoke-confirm-dialog")).toHaveCount(0);
+    await page.getByTestId("device-revoke-btn-dev_notifier_beta").click();
+    await page.getByTestId("device-revoke-confirm").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+            (c) => c.action === "device_revoke",
+          ),
+        ),
+      )
+      .toBe(true);
+
+    // 5.3 Harnesses 标签：.cmd/.bat 拦截、全局并发池调参保存与 agy 合规提醒
     await page.getByTestId("settings-nav-harnesses").click();
+    await expect(page.getByTestId("harness-card-agy")).toBeVisible();
+    await expect(page.getByTestId("agy-single-tenant-advisory")).toBeVisible();
+    await page.getByTestId("pool-preset-4").click();
+    await page.getByTestId("pool-save-btn").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).some(
+            (c) => c.action === "host_concurrency_update",
+          ),
+        ),
+      )
+      .toBe(true);
+
     await expect(page.getByTestId("harness-expand-codex")).toBeVisible();
     if ((await page.getByTestId("harness-custom-program-codex").count()) === 0) {
       await page.getByTestId("harness-expand-codex").click();
@@ -581,7 +778,7 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("appearance-theme-obsidian").click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "obsidian");
 
-    // 5.5 维护与诊断标签：host_doctor、存储账单瘦身与物理路径备份校验
+    // 5.5 维护与诊断标签：host_doctor、存储账单瘦身与相对拦截/物理绝对路径备份
     await page.getByTestId("settings-nav-diagnostics").click();
     await page.getByTestId("diag-run-doctor-btn").click();
     await expect(page.getByTestId("diag-doctor-report")).toBeVisible();
@@ -592,6 +789,11 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await page.getByTestId("diag-backup-path-input").fill("./relative/bad.auribak");
     await page.getByTestId("diag-backup-create-btn").click();
     await expect(page.getByTestId("diag-backup-error")).toBeVisible();
+
+    await page.getByTestId("diag-backup-path-input").fill("C:\\temp\\auriga-e2e.auribak");
+    await page.getByTestId("diag-backup-create-btn").click();
+    await expect(page.getByTestId("diag-backup-result")).toBeVisible();
+    await expect(page.getByTestId("diag-backup-restore-cmd")).toContainText("auriga-e2e.auribak");
 
     await page.getByTestId("settings-close-btn").click();
 
@@ -607,13 +809,18 @@ test.describe("I-01 (WKBN-038/WKBN-039): 正式三栏 IDE 根入口全栈装配�
     await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
     await expect(page.getByTestId("conv-session-title")).toContainText("已归档旧会话");
 
-    // 5.7 remote_client 权限裁剪与 local_admin 直达运维视图
+    // 5.7 remote_client 权限裁剪（隐藏网关/Harnesses/备份、开放存储瘦身）与 local_admin 直达运维视图
     await page.goto("/?scope=remote_client");
     await page.getByTestId("sidebar-open-settings").click();
     await expect(page.getByTestId("local-gateway-section")).toHaveCount(0);
+    await expect(page.getByTestId("settings-nav-harnesses")).toHaveCount(0);
     await expect(page.getByTestId("settings-nav-diagnostics")).toBeVisible();
     await page.getByTestId("settings-nav-diagnostics").click();
     await expect(page.getByTestId("diag-storage-path-hidden")).toBeVisible();
+    await expect(page.getByTestId("diag-backup-card")).toHaveCount(0);
+    await page.getByTestId("diag-storage-compact-open-btn").click();
+    await page.getByTestId("diag-compact-confirm").click();
+    await expect(page.getByTestId("diag-compact-result")).toBeVisible();
 
     await page.goto("/?scope=local_admin");
     await expect(page.getByTestId("local-admin-landing-view")).toBeVisible();

@@ -121,6 +121,39 @@ export function createWorkbenchBlobTextLoader(
         }
       } else if (bytes.byteLength < requestedLen) {
         break;
+      } else if (offset >= maxBytes) {
+        // Content-Range 未声明总长度且已读满 maxBytes 时，改发单字节探测以防出现倒挂 Range。
+        if (signal?.aborted) {
+          throw makeAbortError();
+        }
+        const probeInit: RequestInit = {
+          method: "GET",
+          headers: {
+            Range: `bytes=${maxBytes}-${maxBytes}`,
+          },
+        };
+        if (signal !== undefined) {
+          probeInit.signal = signal;
+        }
+        const probeRes = await fetchFn(targetUrl, probeInit);
+        if (probeRes.status === 416) {
+          break;
+        }
+        if (!probeRes.ok && probeRes.status !== 206) {
+          throw new Error(
+            `读取工作区大文本分片失败 (HTTP ${probeRes.status} ${probeRes.statusText || "Error"})`,
+          );
+        }
+        const probeBuf = await probeRes.arrayBuffer();
+        if (signal?.aborted) {
+          throw makeAbortError();
+        }
+        if (probeBuf.byteLength === 0) {
+          break;
+        }
+        throw new Error(
+          `工作区文件累计体积 (${totalCollected + probeBuf.byteLength} B) 超出安全读取上限 (${maxBytes} B)`,
+        );
       }
     }
 

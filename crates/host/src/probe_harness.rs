@@ -1519,4 +1519,86 @@ mod tests {
         assert!(steer_turn_id.is_some());
         assert!(saw_steered);
     }
+
+    #[tokio::test]
+    async fn probe_elicitation_cancelled_decision() {
+        let port = ProbeHarnessPort::new();
+        let mut opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_ELICITATION, &[])
+            .await
+            .expect("elicit prompt");
+
+        let mut finished_reasons = Vec::new();
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+            .await
+            .expect("recv elicit cancel event")
+        {
+            match ev {
+                HarnessStreamEvent::ElicitationRequested(req) => {
+                    req.responder
+                        .send(HarnessElicitationDecision::Cancelled)
+                        .expect("send cancelled");
+                    assert!(req.response_committed.await.expect("committed"));
+                }
+                HarnessStreamEvent::TurnFinished { stop_reason } => {
+                    finished_reasons.push(stop_reason);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(finished_reasons, vec!["cancelled".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn probe_elicitation_cancel_race_emits_single_turn_finished() {
+        let port = ProbeHarnessPort::new();
+        let mut opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_ELICITATION, &[])
+            .await
+            .expect("elicit prompt");
+
+        let mut finished_count = 0usize;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(120), opened.events.recv()).await {
+                Ok(Some(HarnessStreamEvent::ElicitationRequested(req))) => {
+                    opened.handle.cancel().await.expect("cancel probe session");
+                    let _ = req.responder.send(HarnessElicitationDecision::Cancelled);
+                    let _ = req.response_committed.await;
+                }
+                Ok(Some(HarnessStreamEvent::TurnFinished { .. })) => {
+                    finished_count += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => {
+                    if finished_count > 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            finished_count, 1,
+            "Elicitation 与 cancel() 并发竞态下严格只允许发射 1 次 TurnFinished"
+        );
+    }
 }

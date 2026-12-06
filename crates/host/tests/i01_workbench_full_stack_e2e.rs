@@ -630,7 +630,17 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let (client_paths, _unused2) = build_test_paths(&tmp, "desktop-client");
 
     let base_branch = init_git_repo(&local_ws);
+    let small_base = "pub fn full_stack_inline() -> &'static str {\n    \"base\"\n}\n";
     let small_source = "pub fn full_stack_inline() -> &'static str {\n    \"ok\"\n}\n";
+    let large_base_line = "Auriga 基线样本行 📦 Baseline multi-byte UTF-8。\n";
+    let large_base = {
+        use std::fmt::Write as _;
+        let mut buf = String::with_capacity(2400 * (large_base_line.len() + 8));
+        for i in 0..2400 {
+            let _ = write!(buf, "[B{i:04}] {large_base_line}");
+        }
+        buf
+    };
     let large_line = "Auriga 全栈工作区大文件多字节边界验证行 🚀 中文字符分片拼接无乱码。\n";
     let large_text = {
         use std::fmt::Write as _;
@@ -640,10 +650,26 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         }
         buf
     };
+    assert!(large_base.len() > 128 * 1024);
     assert!(large_text.len() > 128 * 1024);
 
     fs::create_dir_all(local_ws.join("src")).expect("mkdir src");
     fs::create_dir_all(local_ws.join("docs")).expect("mkdir docs");
+    fs::write(local_ws.join("src/inline_demo.rs"), small_base).expect("write inline base");
+    fs::write(local_ws.join("docs/utf8_large.txt"), &large_base).expect("write large base");
+    let git_exe = resolve_git_executable(&GitWorktreeExecOptions::default().base_env)
+        .expect("系统环境必须存在 git");
+    for args in [
+        &["add", "src/inline_demo.rs", "docs/utf8_large.txt"][..],
+        &["commit", "-m", "seed baseline files"][..],
+    ] {
+        let st = Command::new(&git_exe)
+            .current_dir(&local_ws)
+            .args(args)
+            .status()
+            .expect("commit baseline");
+        assert!(st.success(), "commit baseline failed: {args:?}");
+    }
     fs::write(local_ws.join("src/inline_demo.rs"), small_source).expect("write inline");
     fs::write(local_ws.join("docs/utf8_large.txt"), &large_text).expect("write large");
     fs::write(
@@ -775,7 +801,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         "多节点会话清单不得串台"
     );
 
-    // 2. session_rename + Git Worktree 创建/Fork + cleanupWorktree(false 保留 / true 回收)。
+    // 2. session_rename（含空白还原默认名与列表持久化核对）+ Git Worktree 创建/Fork + cleanupWorktree(false 保留 / true 回收)。
     let CommandResponse::SessionRename(renamed) = local_client
         .send_command(
             CommandPayload::SessionRename(SessionRenameParams {
@@ -789,6 +815,40 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
         panic!("expected SessionRename");
     };
     assert_eq!(renamed.title.as_deref(), Some("LocalMain-Renamed"));
+
+    let CommandResponse::SessionRename(renamed_blank) = local_client
+        .send_command(
+            CommandPayload::SessionRename(SessionRenameParams {
+                session_id: local_main.session_id.clone(),
+                title: Some("   ".to_owned()),
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("rename blank reset")
+    else {
+        panic!("expected SessionRename blank reset");
+    };
+    assert!(
+        renamed_blank.title.is_none(),
+        "全空白标题应还原为默认未命名 (None)"
+    );
+    let CommandResponse::SessionList(list_after_blank) = local_client
+        .send_command(
+            CommandPayload::SessionList(SessionListParams::default()),
+            Duration::from_secs(5),
+        )
+        .expect("list after blank rename")
+    else {
+        panic!("expected SessionList");
+    };
+    assert!(
+        list_after_blank
+            .sessions
+            .iter()
+            .find(|s| s.session_id == local_main.session_id)
+            .is_some_and(|s| s.title.is_none()),
+        "空白还原后持久化摘要标题应为 None"
+    );
 
     let CommandResponse::SessionCreate(wt_root) = local_client
         .send_command(
@@ -1085,44 +1145,138 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     }
     let elicit_id = elicit_id.expect("pending elicitation id");
 
-    let CommandResponse::ElicitationRespond(elicit_ok) = local_client
-        .send_command(
+    // 双端真实并发提交同一 elicitation_id：仅允许先到一方成功，另一方被单次裁决屏障拒收。
+    let mut race_inproc = support::InProcessProtocolClient::connect_local_owner(&local_host).await;
+    let lc_race = Arc::clone(&local_client);
+    let sid_race = local_main.session_id.clone();
+    let eid_race = elicit_id.clone();
+    let local_fut = tokio::task::spawn_blocking(move || {
+        lc_race.send_command(
             CommandPayload::ElicitationRespond(ElicitationRespondParams {
-                session_id: local_main.session_id.clone(),
-                elicitation_id: elicit_id.clone(),
+                session_id: sid_race,
+                elicitation_id: eid_race,
                 decision: ElicitationDecisionInput::Submit {
                     answers: vec![ElicitationQuestionAnswerWire {
                         question_id: "q1".to_owned(),
                         selected_option_ids: vec!["opt_local".to_owned()],
                     }],
-                    custom_note: Some("barrier-first".to_owned()),
+                    custom_note: Some("barrier-local-winner".to_owned()),
                 },
             }),
             Duration::from_secs(5),
         )
-        .expect("first elicitation respond")
-    else {
-        panic!("expected ElicitationRespond");
-    };
-    assert_eq!(elicit_ok.status, ElicitationCardStatus::Submitted);
+    });
+    let inproc_fut = race_inproc.send_command(CommandPayload::ElicitationRespond(
+        ElicitationRespondParams {
+            session_id: local_main.session_id.clone(),
+            elicitation_id: elicit_id.clone(),
+            decision: ElicitationDecisionInput::Submit {
+                answers: vec![ElicitationQuestionAnswerWire {
+                    question_id: "q1".to_owned(),
+                    selected_option_ids: vec!["opt_remote".to_owned()],
+                }],
+                custom_note: Some("barrier-inproc-winner".to_owned()),
+            },
+        },
+    ));
+    let (local_join_res, inproc_res) = tokio::join!(local_fut, inproc_fut);
+    let local_res = local_join_res.expect("local race join");
+    match (local_res, inproc_res) {
+        (Ok(CommandResponse::ElicitationRespond(ok_res)), Err((err_cat, _))) => {
+            assert_eq!(ok_res.status, ElicitationCardStatus::Submitted);
+            assert_eq!(err_cat, ContractErrorCategory::InvalidRequest);
+        }
+        (Err(pipe_err), Ok(CommandResponse::ElicitationRespond(ok_res))) => {
+            assert!(!pipe_err.is_empty());
+            assert_eq!(ok_res.status, ElicitationCardStatus::Submitted);
+        }
+        other => panic!("并发单次裁决应恰好一方成功一方拒绝，实际为 {other:?}"),
+    }
 
-    // 二次重复提交同一 elicitation_id 必须被单次裁决屏障拒收。
-    let dup_err = local_client
-        .send_command(
-            CommandPayload::ElicitationRespond(ElicitationRespondParams {
+    // 任意一端再次补投同一 elicitation_id 必须确定性返回 InvalidRequest。
+    let dup_err = race_inproc
+        .send_command(CommandPayload::ElicitationRespond(
+            ElicitationRespondParams {
                 session_id: local_main.session_id.clone(),
                 elicitation_id: elicit_id,
                 decision: ElicitationDecisionInput::Cancelled,
-            }),
-            Duration::from_secs(5),
-        )
+            },
+        ))
+        .await
         .expect_err("duplicate elicitation respond must fail");
-    assert!(!dup_err.is_empty());
+    assert_eq!(dup_err.0, ContractErrorCategory::InvalidRequest);
 
     // 等待 Elicitation 回合彻底结束。
     let el_wait_dl = Instant::now() + Duration::from_secs(5);
     loop {
         assert!(Instant::now() < el_wait_dl);
+        let CommandResponse::SessionList(list) = local_client
+            .send_command(
+                CommandPayload::SessionList(SessionListParams::default()),
+                Duration::from_secs(3),
+            )
+            .expect("poll")
+        else {
+            panic!("SessionList");
+        };
+        if list
+            .sessions
+            .iter()
+            .find(|s| s.session_id == local_main.session_id)
+            .is_some_and(|s| !s.is_running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = local_client.drain_inbound_frames();
+
+    // 补充验证 Elicitation 跳过取消（Cancelled）分支。
+    let _ = local_client
+        .send_command(
+            CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: local_main.session_id.clone(),
+                text: format!("cancel {PROBE_TRIGGER_ELICITATION}"),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("elicit cancel prompt");
+    let mut cancel_elicit_id = None;
+    let ec_dl = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < ec_dl {
+        for f in local_client.drain_inbound_frames() {
+            if let ServerFrame::StreamDelta { frame, .. } = f
+                && let Some(card) = frame.delta.elicitation_card
+                && card.status == ElicitationCardStatus::Pending
+            {
+                cancel_elicit_id = Some(card.elicitation_id);
+            }
+        }
+        if cancel_elicit_id.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let cancel_elicit_id = cancel_elicit_id.expect("pending elicit cancel id");
+    let CommandResponse::ElicitationRespond(elicit_cancelled) = local_client
+        .send_command(
+            CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                session_id: local_main.session_id.clone(),
+                elicitation_id: cancel_elicit_id,
+                decision: ElicitationDecisionInput::Cancelled,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("elicitation cancelled")
+    else {
+        panic!("expected ElicitationRespond cancelled");
+    };
+    assert_eq!(elicit_cancelled.status, ElicitationCardStatus::Cancelled);
+    let ec_idle_dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < ec_idle_dl);
         let CommandResponse::SessionList(list) = local_client
             .send_command(
                 CommandPayload::SessionList(SessionListParams::default()),
@@ -1222,38 +1376,95 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
             CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
                 session_id: local_main.session_id.clone(),
                 path: "src/inline_demo.rs".to_owned(),
-                include_base: false,
+                include_base: true,
             }),
             Duration::from_secs(5),
         )
-        .expect("read inline")
+        .expect("read inline with base")
     else {
         panic!("expected WorkspaceReadFile");
     };
     assert_eq!(inline_read.content.as_deref(), Some(small_source));
+    assert_eq!(inline_read.base_content.as_deref(), Some(small_base));
     assert!(inline_read.content_blob_id.is_none());
+    assert!(inline_read.base_content_blob_id.is_none());
 
     let CommandResponse::WorkspaceReadFile(large_read) = local_client
         .send_command(
             CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
                 session_id: local_main.session_id.clone(),
                 path: "docs/utf8_large.txt".to_owned(),
-                include_base: false,
+                include_base: true,
             }),
             Duration::from_secs(5),
         )
-        .expect("read large")
+        .expect("read large with base")
     else {
         panic!("expected WorkspaceReadFile large");
     };
     assert!(large_read.content.is_none());
+    assert!(large_read.base_content.is_none());
     let local_blob_id = large_read.content_blob_id.expect("content_blob_id");
+    let local_base_blob_id = large_read
+        .base_content_blob_id
+        .expect("base_content_blob_id");
 
-    // 故意使用素数步长 1031 字节在多字节 UTF-8 中文/Emoji 边界切分，验证 206 Range 拼接零乱码。
+    // 故意使用素数步长 1031 字节在多字节 UTF-8 中文/Emoji 边界切分，验证 current 与 Git HEAD base 的 206 Range 拼接零乱码。
     let decoded_large =
         read_multinode_blob_chunked_utf8(&local_slot, &pool, &local_node_id, &local_blob_id, 1031)
             .await;
     assert_eq!(decoded_large, large_text);
+    let decoded_large_base = read_multinode_blob_chunked_utf8(
+        &local_slot,
+        &pool,
+        &local_node_id,
+        &local_base_blob_id,
+        1031,
+    )
+    .await;
+    assert_eq!(decoded_large_base, large_base);
+
+    // 经 RemoteNodePool 验证跨端 RemoteClient 工作区列举与源码读取。
+    let CommandResponse::WorkspaceFilesList(remote_files) = remote_send_command(
+        &pool,
+        &emitter,
+        &remote_node_id,
+        "daem033-remote-files",
+        CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+            session_id: remote_sess.session_id.clone(),
+            changed_only: false,
+            path_prefix: None,
+        }),
+    )
+    .await
+    .expect("remote workspace files list") else {
+        panic!("expected remote WorkspaceFilesList");
+    };
+    assert!(
+        remote_files
+            .files
+            .iter()
+            .any(|f| f.path == "remote_note.txt")
+    );
+    let CommandResponse::WorkspaceReadFile(remote_read) = remote_send_command(
+        &pool,
+        &emitter,
+        &remote_node_id,
+        "daem033-remote-read",
+        CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: remote_sess.session_id.clone(),
+            path: "remote_note.txt".to_owned(),
+            include_base: false,
+        }),
+    )
+    .await
+    .expect("remote workspace read file") else {
+        panic!("expected remote WorkspaceReadFile");
+    };
+    assert_eq!(
+        remote_read.content.as_deref(),
+        Some("remote workspace file ok\n")
+    );
 
     // 路径穿越拦截。
     let bad_blob_status = handle_multinode_blob_request(
@@ -1469,6 +1680,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     let mut cfg = HeadlessHostConfig::for_paths(paths.clone());
     cfg.keyvault_prefer_hardware = false;
     cfg.allow_linux_keyfile_fallback = true;
+    cfg.harness_request_timeout = Duration::from_millis(800);
     cfg.harness_registry = reg;
     cfg.trusted_desktop_executables = Some(vec![
         canonicalize_workspace_path(&self_exe).unwrap_or(self_exe),
@@ -1522,6 +1734,47 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         )
         .expect("codex prompt");
 
+    let codex_pid_dl = Instant::now() + Duration::from_secs(6);
+    let codex_pid = loop {
+        if let Ok(txt) = fs::read_to_string(&codex_pid_file)
+            && let Some(pid) = txt.lines().find_map(|l| l.trim().parse::<u32>().ok())
+        {
+            break pid;
+        }
+        assert!(
+            Instant::now() < codex_pid_dl,
+            "等待 mock_codex_app_server 写 PID 超时"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        host.process_registry().is_pid_managed(codex_pid),
+        "mock_codex_app_server PID ({codex_pid}) 必须纳入受管进程注册表"
+    );
+    // 等待 codex 会话结束运行态。
+    let codex_idle_dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < codex_idle_dl, "codex 回合未按期结束");
+        let CommandResponse::SessionList(list) = owner
+            .send_command(
+                CommandPayload::SessionList(SessionListParams::default()),
+                Duration::from_secs(3),
+            )
+            .expect("poll codex idle")
+        else {
+            panic!("SessionList");
+        };
+        if list
+            .sessions
+            .iter()
+            .find(|s| s.session_id == codex_sess.session_id)
+            .is_some_and(|s| !s.is_running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
     // 3. 拉起 3 个长运行受管 mock_acp_harness 会话进入活跃态。
     let mut active_sids = Vec::new();
     for idx in 0..3_usize {
@@ -1559,7 +1812,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
 
     // 等待受管 ACP PID 落盘确认进入多进程活跃态。
     let pid_dl = Instant::now() + Duration::from_secs(6);
-    let recorded_pids: Vec<u32> = loop {
+    let initial_acp_pids: Vec<u32> = loop {
         if let Ok(txt) = fs::read_to_string(&acp_pid_log) {
             let pids: Vec<u32> = txt
                 .lines()
@@ -1575,11 +1828,13 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    for &pid in &recorded_pids {
+    for &pid in &initial_acp_pids {
         assert!(host.process_registry().is_pid_managed(pid));
     }
+    let mut all_managed_pids = vec![codex_pid];
+    all_managed_pids.extend(initial_acp_pids.iter().copied());
 
-    // 4. 在多进程在跑时下调全局并发上限至 2：绝不强杀正在执行的回合，仅收紧未来准入与闲置水位。
+    // 4. 在多进程在跑时下调全局并发上限至 2：绝不强杀在跑进程，并验证第 4 个活跃并发被池门控拒收。
     let CommandResponse::HostConcurrencyUpdate(upd2) = owner
         .send_command(
             CommandPayload::HostConcurrencyUpdate(HostConcurrencyUpdateParams {
@@ -1593,13 +1848,56 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
     };
     assert_eq!(upd2.global_max_concurrent_processes, 2);
 
-    // 验证这 3 个活跃回合仍受管存活、能正常通过 session_cancel 收口。
+    // 验证这 3 个活跃回合仍受管存活。
     let live_now = live_os_process_ids().expect("live pids");
     assert!(
-        recorded_pids.iter().all(|pid| live_now.contains(pid)),
+        initial_acp_pids.iter().all(|pid| live_now.contains(pid)),
         "动态调小全局并发上限绝不能强杀正在执行中的子进程"
     );
 
+    // 此时已有 3 个在跑槽位（且无闲置可释放项：先把 codex 释放掉只保留 3 个在跑 mock，确保第 4 个 mock 确定因活跃超限被拒而非驱逐闲置 codex）。
+    let _ = owner
+        .send_command(
+            CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                session_id: codex_sess.session_id.clone(),
+                cleanup_worktree: false,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("delete codex before overflow check");
+
+    let CommandResponse::SessionCreate(overflow_sess) = owner
+        .send_command(
+            CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: workspace.display().to_string(),
+                harness_id: "mock".to_owned(),
+                title: Some("OverflowPool".to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("create overflow mock session")
+    else {
+        panic!("expected overflow SessionCreate");
+    };
+
+    let mut overflow_inproc = support::InProcessProtocolClient::connect_local_owner(&host).await;
+    let overflow_err = overflow_inproc
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: overflow_sess.session_id.clone(),
+            text: "overflow while 3 active".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect_err("3 active processes >= limit 2 must reject 4th session prompt");
+    assert_eq!(overflow_err.0, ContractErrorCategory::InternalUnavailable);
+
+    // 5. 取消前 3 路使其回归空闲保活态，再发第 4 路提示词触发闲置 LRU 驱逐并受限于全局上限 2。
     for sid in &active_sids {
         let _ = owner
             .send_command(
@@ -1611,7 +1909,6 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
             .expect("cancel slow session");
     }
 
-    // 等待全部会话退出运行态。
     let idle_dl = Instant::now() + Duration::from_secs(6);
     loop {
         let CommandResponse::SessionList(list) = owner
@@ -1630,14 +1927,101 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
+    let _ = owner
+        .send_command(
+            CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: overflow_sess.session_id.clone(),
+                text: "evict idle warm sessions ok".to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("overflow prompt after idle should evict oldest warm slots");
+
+    // 收集全部写入日志的 mock PID，核验驱逐后活跃 OS mock 进程数 <= 2 且 active_root_processes <= 2。
+    let evict_dl = Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Ok(txt) = fs::read_to_string(&acp_pid_log) {
+            for p in txt.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+                if !all_managed_pids.contains(&p) {
+                    all_managed_pids.push(p);
+                }
+            }
+        }
+        let CommandResponse::HarnessConfigList(cfg_evict) = owner
+            .send_command(
+                CommandPayload::HarnessConfigList(EmptyCommandParams {}),
+                Duration::from_secs(3),
+            )
+            .expect("list after eviction")
+        else {
+            panic!("HarnessConfigList");
+        };
+        let live_pids = live_os_process_ids().expect("live pids during evict");
+        let live_acp_count = all_managed_pids
+            .iter()
+            .filter(|pid| **pid != codex_pid && live_pids.contains(pid))
+            .count();
+        if cfg_evict.active_root_processes <= 2
+            && live_acp_count <= 2
+            && all_managed_pids.len() >= 5
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < evict_dl,
+            "闲置驱逐后活跃进程数未收敛至 <= 2 (active_root={}, live_acp={live_acp_count})",
+            cfg_evict.active_root_processes
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 6. 停机前删除全部剩余会话，校验 active_root_processes 归零，然后再停机校验 OS PID 与 host.lock 清零。
+    for sid in active_sids
+        .iter()
+        .chain(std::iter::once(&overflow_sess.session_id))
+    {
+        let _ = owner
+            .send_command(
+                CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: sid.clone(),
+                    cleanup_worktree: false,
+                }),
+                Duration::from_secs(5),
+            )
+            .expect("delete test session before shutdown");
+    }
+    let zero_dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        let CommandResponse::HarnessConfigList(cfg_zero) = owner
+            .send_command(
+                CommandPayload::HarnessConfigList(EmptyCommandParams {}),
+                Duration::from_secs(3),
+            )
+            .expect("list zero check")
+        else {
+            panic!("HarnessConfigList");
+        };
+        if cfg_zero.active_root_processes == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < zero_dl,
+            "停机前 active_root_processes 未归零：{}",
+            cfg_zero.active_root_processes
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    drop(overflow_inproc);
     owner.close_client();
     host.shutdown().await;
 
-    // 5. 停机后受管子孙 PID 彻底清零且 host.lock 文件锁已释放。
     let exit_dl = Instant::now() + Duration::from_secs(5);
     loop {
         let live_after = live_os_process_ids().expect("live pids after shutdown");
-        let all_exited = recorded_pids.iter().all(|pid| !live_after.contains(pid));
+        let all_exited = all_managed_pids.iter().all(|pid| !live_after.contains(pid));
         let lock_released = DirectoryLock::try_acquire(&paths.lock_file, None).is_ok_and(|lock| {
             drop(lock);
             true
@@ -1647,7 +2031,7 @@ async fn daem_033_real_host_harness_adapter_concurrency_pool_lifecycle() {
         }
         assert!(
             Instant::now() < exit_dl,
-            "宿主停机后仍有受管子进程或 host.lock 未释放 (pids={recorded_pids:?})"
+            "宿主停机后仍有受管子进程或 host.lock 未释放 (pids={all_managed_pids:?})"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
