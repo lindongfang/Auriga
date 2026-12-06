@@ -3000,6 +3000,9 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
                     native_session_id: Some("native-trst-008".to_owned()),
                     handle: Arc::new(TestManualSession { events_tx: tx }),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }

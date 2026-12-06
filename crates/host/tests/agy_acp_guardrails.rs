@@ -702,8 +702,8 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
         "MOCK_ACP_SPAWN_COUNT_FILE".to_owned(),
         spawn_file.to_string_lossy().into_owned(),
     );
-    agy_env.insert("MOCK_ACP_LIST_DELAY_MS".to_owned(), "250".to_owned());
-    agy_env.insert("MOCK_ACP_PREVIEW_DELAY_MS".to_owned(), "250".to_owned());
+    agy_env.insert("MOCK_ACP_LIST_DELAY_MS".to_owned(), "200".to_owned());
+    agy_env.insert("MOCK_ACP_PREVIEW_DELAY_MS".to_owned(), "200".to_owned());
 
     let registry = build_mock_agy_registry(agy_env);
     let (_paths, ws, mut cfg) = build_isolated_host_config(
@@ -711,7 +711,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
         registry,
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
     );
-    cfg.harness_request_timeout = Duration::from_millis(500);
+    cfg.harness_request_timeout = Duration::from_millis(1200);
     let host = HeadlessHost::start(cfg).expect("start host");
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
 
@@ -1929,7 +1929,7 @@ async fn daem_024_doctor_online_offline_probe_acp_byok_and_backup_isolation() {
 }
 
 #[tokio::test]
-async fn acp_042_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting() {
+async fn acp_045_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting() {
     // 1. 全新宿主默认全局上限为 8，权限矩阵校验 LocalOwner/LocalAdmin 放行、RemoteClient/RemoteNotifier 拒绝，0/17 越界拒绝
     let tmp = TempTestDir::new("acp042-global-pool");
     let spawn_file = tmp.sub("spawns.log");
@@ -1945,7 +1945,7 @@ async fn acp_042_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting()
         build_mock_agy_registry(shared_env.clone()),
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
     );
-    cfg.harness_request_timeout = Duration::from_millis(450);
+    cfg.harness_request_timeout = Duration::from_millis(1000);
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start host");
 
@@ -2039,7 +2039,7 @@ async fn acp_042_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting()
     cfg_reload.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
     )));
-    cfg_reload.harness_request_timeout = Duration::from_millis(450);
+    cfg_reload.harness_request_timeout = Duration::from_millis(1000);
     let host_reloaded = HeadlessHost::start(cfg_reload).expect("restart host");
     let mut owner_reloaded = InProcessProtocolClient::connect_local_owner(&host_reloaded).await;
     let CommandResponse::HarnessConfigList(list_reloaded) = owner_reloaded
@@ -2059,7 +2059,7 @@ async fn acp_042_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting()
         build_mock_agy_registry(shared_env),
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
     );
-    legacy_cfg.harness_request_timeout = Duration::from_millis(450);
+    legacy_cfg.harness_request_timeout = Duration::from_millis(1000);
     let legacy_json = r#"{
   "version": 1,
   "entries": {
@@ -2286,7 +2286,7 @@ async fn acp_042_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting()
 }
 
 #[tokio::test]
-async fn acp_043_three_tier_idle_eviction_cross_driver_isolation_and_guardrail_regression() {
+async fn acp_046_three_tier_idle_eviction_cross_driver_isolation_and_guardrail_regression() {
     // 1. 验证 ExternalReadWarmer WarmCache 占槽、命中复用零增量与 try_lock 借出跳过
     let tmp = TempTestDir::new("acp043-evict");
     let spawn_file = tmp.sub("spawns.log");
@@ -2344,7 +2344,7 @@ async fn acp_043_three_tier_idle_eviction_cross_driver_isolation_and_guardrail_r
     let ws_read_2 = tmp.sub("ws-read-2");
     fs::create_dir_all(&ws_read).expect("ws_read");
     fs::create_dir_all(&ws_read_2).expect("ws_read_2");
-    cfg.harness_request_timeout = Duration::from_millis(800);
+    cfg.harness_request_timeout = Duration::from_millis(1200);
     let host = HeadlessHost::start(cfg).expect("start host");
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
 

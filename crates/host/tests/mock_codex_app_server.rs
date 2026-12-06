@@ -333,6 +333,69 @@ fn run_mock_codex_app_server() {
                     write_frame(&mut stdout, &json!({ "id": req_id, "result": {} }));
                 }
             }
+            "model/list" => {
+                if mode == "b03_caps" {
+                    let data = if let Some(path) = env::var_os("AURIGA_MOCK_CODEX_MODELS_FILE")
+                        && let Ok(raw) = fs::read_to_string(path)
+                        && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                    {
+                        parsed
+                    } else {
+                        json!([
+                            {
+                                "id": "gpt-5.4",
+                                "model": "gpt-5.4",
+                                "isDefault": true,
+                                "defaultReasoningEffort": "high",
+                                "supportedReasoningEfforts": [
+                                    { "reasoningEffort": "low" },
+                                    { "reasoningEffort": "medium" },
+                                    { "reasoningEffort": "high" }
+                                ],
+                                "xOrder": 9_007_199_254_740_993_u64
+                            },
+                            {
+                                "id": "gpt-5.4-mini",
+                                "model": "gpt-5.4-mini",
+                                "isDefault": false,
+                                "defaultReasoningEffort": "low",
+                                "supportedReasoningEfforts": [
+                                    { "reasoningEffort": "low" },
+                                    { "reasoningEffort": "medium" }
+                                ]
+                            },
+                            {
+                                "id": "codex-b03-preview",
+                                "model": "codex-b03-preview",
+                                "isDefault": false,
+                                "defaultReasoningEffort": "medium",
+                                "supportedReasoningEfforts": [
+                                    { "reasoningEffort": "medium" },
+                                    { "reasoningEffort": "high" }
+                                ]
+                            }
+                        ])
+                    };
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "result": {
+                                "data": data,
+                                "nextCursor": null
+                            }
+                        }),
+                    );
+                } else {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": { "code": -32601, "message": format!("unknown method: {method}") }
+                        }),
+                    );
+                }
+            }
             "turn/start" => {
                 turn_seq += 1;
                 let tid = msg["params"]["threadId"]
@@ -343,6 +406,15 @@ fn run_mock_codex_app_server() {
                 let effort = msg["params"]["effort"].as_str().unwrap_or("");
                 if !effort.is_empty() {
                     append_log(log_path.as_ref(), &format!("OBSERVED_EFFORT={effort}"));
+                }
+                if env::var_os("AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG").is_some() {
+                    let obs = json!({
+                        "turnSeq": turn_seq,
+                        "model": msg["params"].get("model").cloned().unwrap_or(Value::Null),
+                        "approvalPolicy": msg["params"].get("approvalPolicy").cloned().unwrap_or(Value::Null),
+                        "sandboxPolicy": msg["params"].get("sandboxPolicy").cloned().unwrap_or(Value::Null),
+                    });
+                    append_log(log_path.as_ref(), &format!("OBSERVED_TURN_CONFIG={obs}"));
                 }
                 if mode == "turn_start_hang" {
                     std::thread::sleep(Duration::from_secs(10));

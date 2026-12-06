@@ -1558,6 +1558,7 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     let started = conn
         .thread_start(&ThreadStartParams {
             cwd: Some(ws.to_string_lossy().into_owned()),
+            model: None,
             approval_policy: None,
             sandbox: None,
             extra: BTreeMap::new(),
@@ -2525,6 +2526,7 @@ async fn acp_041_real_codex_superset_protocol_probe() {
     let started = conn
         .thread_start(&ThreadStartParams {
             cwd: Some(ws.to_string_lossy().into_owned()),
+            model: None,
             approval_policy: Some("never".to_owned()),
             sandbox: Some("read-only".to_owned()),
             extra: BTreeMap::new(),
@@ -2546,6 +2548,8 @@ async fn acp_041_real_codex_superset_protocol_probe() {
                 cwd: None,
                 effort: Some("low".to_owned()),
                 model: None,
+                approval_policy: None,
+                sandbox_policy: None,
                 extra: BTreeMap::new(),
             })
             .await

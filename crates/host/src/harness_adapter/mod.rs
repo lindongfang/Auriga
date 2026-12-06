@@ -1139,7 +1139,7 @@ impl HostHarnessAdapter {
 
     async fn inspect_capabilities(&self, harness_id: &str) -> HarnessCapabilities {
         if let Ok(backend) = self.select_backend(harness_id).await {
-            backend.capabilities()
+            backend.capabilities_for(harness_id)
         } else {
             let driver_track = match self.resolve_track(harness_id) {
                 DriverTrack::Native => DriverTrackWire::Native,
@@ -1759,6 +1759,9 @@ mod tests {
                     native_session_id: Some("native-1".to_owned()),
                     handle: Arc::new(DummyHandle),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -1780,6 +1783,9 @@ mod tests {
                     native_session_id: Some(native_session_id),
                     handle: Arc::new(DummyHandle),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }

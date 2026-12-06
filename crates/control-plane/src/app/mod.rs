@@ -46,8 +46,9 @@ use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
 use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionLiveSummary,
-    SessionResourcePolicy, WorkspaceCanonicalizer, default_workspace_canonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionHub,
+    SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
+    default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, DEFAULT_MIN_PAIRING_TTL_SECONDS, DEFAULT_PAIRING_TTL_SECONDS,
@@ -1477,27 +1478,40 @@ impl ControlPlaneApp {
             .map_err(|err| ContractErrorCategory::from(&err))?;
 
         self.session_hub.notify_watch_updated();
-        let live = self
-            .session_hub
-            .live_summaries()
-            .get(&updated.session_id)
-            .copied();
+        let live_map = self.session_hub.live_summaries();
+        let live = live_map.get(&updated.session_id);
+        let cfg_map = self.session_hub.session_configs();
+        let cfg_snap = cfg_map.get(&updated.session_id);
         let capabilities = self.harness_port.capabilities(&updated.harness_id).await;
-        Ok(self.build_session_summary(updated, ws_path, live, capabilities))
+        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
+        Ok(build_session_summary(
+            updated,
+            ws_path,
+            live,
+            cfg_snap,
+            fallback_gen,
+            Some(&capabilities),
+        ))
     }
 
-    /// 运行期更新会话模型或权限模式占位入口（需持 [`SessionWriteToken`]，后续后端任务接入驱动切换）。
+    /// 运行期动态更新会话模型或受控权限模式（需持 [`SessionWriteToken`]，走 `Persistent` 幂等）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 参数非法、会话不存在/已归档、越界枚举返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 驱动不支持目标维度或返回 `-32601` 时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     pub async fn session_config_update(
         &self,
         _write: &SessionWriteToken,
-        _params: SessionConfigUpdateParams,
+        params: SessionConfigUpdateParams,
     ) -> Result<SessionSummary, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        let sid = params.session_id.clone();
+        self.session_hub.update_session_config(params).await?;
+        let summaries = self.load_session_summaries(true).await?;
+        summaries
+            .into_iter()
+            .find(|item| item.session_id == sid)
+            .ok_or(ContractErrorCategory::InvalidRequest)
     }
 
     /// 非阻塞后台预热已登记会话底层进程（需持 [`SessionWriteToken`]）。
@@ -2510,34 +2524,6 @@ impl ControlPlaneApp {
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
-    fn build_session_summary(
-        &self,
-        record: SessionRecord,
-        workspace_path: String,
-        live: Option<SessionLiveSummary>,
-        capabilities: HarnessCapabilities,
-    ) -> SessionSummary {
-        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
-        SessionSummary {
-            session_id: record.session_id,
-            workspace_path,
-            harness_id: record.harness_id,
-            title: record.title,
-            archived: record.archived,
-            generation: live.map_or(fallback_gen, |l| l.generation),
-            is_running: live.is_some_and(|l| l.is_running),
-            pending_approvals: live.map_or(0, |l| l.pending_approvals),
-            queued_inputs: live.map_or(0, |l| l.queued_inputs),
-            capabilities,
-            model: None,
-            permission_mode: None,
-            git_branch: record.git_branch,
-            is_worktree: record.is_worktree,
-            worktree_path: record.worktree_path,
-            worktree_cleaned: record.worktree_cleaned,
-        }
-    }
-
     async fn load_session_summaries(
         &self,
         include_archived: bool,
@@ -2552,7 +2538,9 @@ impl ControlPlaneApp {
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))?;
+        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
         let live_map = self.session_hub.live_summaries();
+        let cfg_map = self.session_hub.session_configs();
         let mut cap_cache: HashMap<String, HarnessCapabilities> = HashMap::new();
         for s in &sessions {
             if !cap_cache.contains_key(&s.harness_id) {
@@ -2567,9 +2555,10 @@ impl ControlPlaneApp {
                     .iter()
                     .find(|w| w.workspace_id == s.workspace_id)
                     .map_or_else(String::new, |w| w.canonical_path.clone());
-                let live = live_map.get(&s.session_id).copied();
-                let capabilities = cap_cache.get(&s.harness_id).cloned().unwrap_or_default();
-                self.build_session_summary(s, ws_path, live, capabilities)
+                let live = live_map.get(&s.session_id);
+                let cfg_snap = cfg_map.get(&s.session_id);
+                let default_caps = cap_cache.get(&s.harness_id);
+                build_session_summary(s, ws_path, live, cfg_snap, fallback_gen, default_caps)
             })
             .collect();
         Ok(summaries)
@@ -2774,6 +2763,47 @@ fn err_outcome(category: ContractErrorCategory, msg: &str) -> CommandOutcome {
     CommandOutcome::Err {
         category,
         message: msg.to_owned(),
+    }
+}
+
+fn build_session_summary(
+    record: SessionRecord,
+    workspace_path: String,
+    live: Option<&SessionLiveSummary>,
+    cfg_snap: Option<&SessionConfigSnapshot>,
+    fallback_gen: TimelineGeneration,
+    default_caps: Option<&HarnessCapabilities>,
+) -> SessionSummary {
+    let capabilities = live
+        .and_then(|l| l.capabilities.clone())
+        .or_else(|| cfg_snap.and_then(|c| c.capabilities.clone()))
+        .or_else(|| default_caps.cloned())
+        .unwrap_or_default();
+    let model = live
+        .and_then(|l| l.model.clone())
+        .or_else(|| cfg_snap.and_then(|c| c.display_model.clone()))
+        .or_else(|| capabilities.default_model.clone());
+    let permission_mode = live
+        .and_then(|l| l.permission_mode.clone())
+        .or_else(|| cfg_snap.and_then(|c| c.display_permission_mode.clone()))
+        .or_else(|| capabilities.default_permission_mode.clone());
+    SessionSummary {
+        session_id: record.session_id,
+        workspace_path,
+        harness_id: record.harness_id,
+        title: record.title,
+        archived: record.archived,
+        generation: live.map_or(fallback_gen, |l| l.generation),
+        is_running: live.is_some_and(|l| l.is_running),
+        pending_approvals: live.map_or(0, |l| l.pending_approvals),
+        queued_inputs: live.map_or(0, |l| l.queued_inputs),
+        capabilities,
+        model,
+        permission_mode,
+        git_branch: record.git_branch,
+        is_worktree: record.is_worktree,
+        worktree_path: record.worktree_path,
+        worktree_cleaned: record.worktree_cleaned,
     }
 }
 
