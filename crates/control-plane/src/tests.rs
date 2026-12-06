@@ -7390,6 +7390,292 @@ mod b01_session_rename_tests {
 
         app.shutdown_sessions().await;
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn acp_042_session_actor_plan_checklist_sequencing_and_subagent_isolation() {
+        use crate::domain::session_hub::{SessionHub, SessionResourcePolicy, SessionStreamEvent};
+        use crate::ports::harness::{
+            HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+            HarnessStreamEvent, OpenedHarnessSession,
+        };
+        use auriga_contract::{
+            DeltaMergeMode, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
+            SubagentStatus, TimelineItemKind,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        use tokio::sync::{Mutex as TokioMutex, mpsc};
+
+        struct PlanScriptHandle {
+            tx: Arc<TokioMutex<Option<mpsc::Sender<HarnessStreamEvent>>>>,
+            prompt_count: Arc<AtomicUsize>,
+        }
+
+        impl HarnessSessionHandle for PlanScriptHandle {
+            fn prompt(
+                &self,
+                _text: &str,
+                _attachment_blob_ids: &[String],
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                let turn = self.prompt_count.fetch_add(1, Ordering::SeqCst) + 1;
+                let tx_slot = Arc::clone(&self.tx);
+                Box::pin(async move {
+                    let tx = tx_slot.lock().await.clone();
+                    if let Some(tx) = tx {
+                        tokio::spawn(async move {
+                            if turn == 1 {
+                                let _ = tx
+                                    .send(HarnessStreamEvent::PlanChecklist {
+                                        subagent_session_id: None,
+                                        payload: PlanChecklistPayload {
+                                            title: Some("R1".to_owned()),
+                                            items: vec![PlanChecklistItem {
+                                                id: "step-1".to_owned(),
+                                                text: "任务A".to_owned(),
+                                                status: PlanChecklistItemStatus::InProgress,
+                                            }],
+                                        },
+                                    })
+                                    .await;
+                                let _ = tx
+                                    .send(HarnessStreamEvent::PlanChecklist {
+                                        subagent_session_id: None,
+                                        payload: PlanChecklistPayload {
+                                            title: Some("R1".to_owned()),
+                                            items: vec![PlanChecklistItem {
+                                                id: "step-1".to_owned(),
+                                                text: "任务A".to_owned(),
+                                                status: PlanChecklistItemStatus::Completed,
+                                            }],
+                                        },
+                                    })
+                                    .await;
+                                // 全完成后回退新增未完成项，is_complete 必须翻回 false
+                                let _ = tx
+                                    .send(HarnessStreamEvent::PlanChecklist {
+                                        subagent_session_id: None,
+                                        payload: PlanChecklistPayload {
+                                            title: Some("R1".to_owned()),
+                                            items: vec![
+                                                PlanChecklistItem {
+                                                    id: "step-1".to_owned(),
+                                                    text: "任务A".to_owned(),
+                                                    status: PlanChecklistItemStatus::Completed,
+                                                },
+                                                PlanChecklistItem {
+                                                    id: "step-2".to_owned(),
+                                                    text: "任务B".to_owned(),
+                                                    status: PlanChecklistItemStatus::Pending,
+                                                },
+                                            ],
+                                        },
+                                    })
+                                    .await;
+                                // 子会话委派与子会话独立 PlanChecklist
+                                let _ = tx
+                                    .send(HarnessStreamEvent::SubagentDelegated {
+                                        delegation_id: "del-plan-1".to_owned(),
+                                        subagent_session_id: "sub-plan-1".to_owned(),
+                                        parent_session_id: "nat-plan".to_owned(),
+                                        parent_tool_call_id: None,
+                                        title: "子任务".to_owned(),
+                                        status: SubagentStatus::Running,
+                                    })
+                                    .await;
+                                let _ = tx
+                                    .send(HarnessStreamEvent::PlanChecklist {
+                                        subagent_session_id: Some("sub-plan-1".to_owned()),
+                                        payload: PlanChecklistPayload {
+                                            title: Some("子计划".to_owned()),
+                                            items: vec![PlanChecklistItem {
+                                                id: "step-1".to_owned(),
+                                                text: "子步骤".to_owned(),
+                                                status: PlanChecklistItemStatus::Completed,
+                                            }],
+                                        },
+                                    })
+                                    .await;
+                            } else {
+                                let _ = tx
+                                    .send(HarnessStreamEvent::PlanChecklist {
+                                        subagent_session_id: None,
+                                        payload: PlanChecklistPayload {
+                                            title: Some("R2".to_owned()),
+                                            items: vec![PlanChecklistItem {
+                                                id: "step-1".to_owned(),
+                                                text: "二轮步骤".to_owned(),
+                                                status: PlanChecklistItemStatus::Completed,
+                                            }],
+                                        },
+                                    })
+                                    .await;
+                            }
+                            let _ = tx
+                                .send(HarnessStreamEvent::TurnFinished {
+                                    stop_reason: "end_turn".to_owned(),
+                                })
+                                .await;
+                        });
+                    }
+                    Ok(())
+                })
+            }
+
+            fn cancel(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn shutdown(
+                &self,
+            ) -> crate::ports::harness::BoxFuture<'_, Result<(), ContractErrorCategory>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct PlanPort;
+        impl HarnessPort for PlanPort {
+            fn connection_health(
+                &self,
+                _connection_id: &str,
+            ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+                Ok(HarnessConnectionHealth::Ready)
+            }
+            fn start_session(
+                &self,
+                _spec: HarnessLaunchSpec,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(32);
+                    let handle = Arc::new(PlanScriptHandle {
+                        tx: Arc::new(TokioMutex::new(Some(tx))),
+                        prompt_count: Arc::new(AtomicUsize::new(0)),
+                    });
+                    Ok(OpenedHarnessSession {
+                        native_session_id: Some("nat-plan".to_owned()),
+                        handle,
+                        events: rx,
+                        session_capabilities: None,
+                        initial_model: None,
+                        initial_permission_mode: None,
+                    })
+                })
+            }
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                _native_session_id: String,
+            ) -> crate::ports::harness::BoxFuture<
+                '_,
+                Result<OpenedHarnessSession, ContractErrorCategory>,
+            > {
+                self.start_session(spec)
+            }
+        }
+
+        let hub = Arc::new(SessionHub::new(
+            0xB050,
+            SessionResourcePolicy::standard(),
+            64,
+            Arc::new(InMemoryControlStore::default()),
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSnapshotSink),
+            Arc::new(PlanPort),
+        ));
+        let ws = env!("CARGO_MANIFEST_DIR").to_owned();
+        let created = hub
+            .create_session(ws, "codex".to_owned(), Some("plan-seq".to_owned()))
+            .await
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let mut sub = hub
+            .subscribe_session(&created.session_id, None)
+            .await
+            .unwrap_or_else(|e| panic!("{e:?}"));
+
+        // 第一回合
+        hub.prompt_session(
+            &created.session_id,
+            "turn 1".to_owned(),
+            Vec::new(),
+            "owner".to_owned(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        // 第二回合
+        hub.prompt_session(
+            &created.session_id,
+            "turn 2".to_owned(),
+            Vec::new(),
+            "owner".to_owned(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let mut plan_frames = Vec::new();
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(40), sub.events.recv()).await
+        {
+            if let SessionStreamEvent::Delta(frame) = ev
+                && frame.delta.kind == TimelineItemKind::PlanChecklist
+            {
+                plan_frames.push(*frame);
+            }
+        }
+        assert_eq!(plan_frames.len(), 5);
+        // 根第 0 回合 3 次更新必须共享同一 anchor_seq、event_seq 严格递增、item_key = "t0:plan"
+        assert_eq!(plan_frames[0].delta.item_key, "t0:plan");
+        assert_eq!(plan_frames[1].delta.item_key, "t0:plan");
+        assert_eq!(plan_frames[2].delta.item_key, "t0:plan");
+        assert_eq!(
+            plan_frames[0].stamp.anchor_seq(),
+            plan_frames[1].stamp.anchor_seq()
+        );
+        assert_eq!(
+            plan_frames[1].stamp.anchor_seq(),
+            plan_frames[2].stamp.anchor_seq()
+        );
+        assert!(plan_frames[0].stamp.event_seq() < plan_frames[1].stamp.event_seq());
+        assert!(plan_frames[1].stamp.event_seq() < plan_frames[2].stamp.event_seq());
+        assert_eq!(plan_frames[0].merge_mode, DeltaMergeMode::Replace);
+        assert!(!plan_frames[0].delta.is_complete);
+        assert!(plan_frames[1].delta.is_complete);
+        assert!(!plan_frames[2].delta.is_complete);
+        assert_eq!(plan_frames[0].delta.subagent_session_id, None);
+
+        // 子会话独立 item_key 与新 anchor_seq
+        assert_eq!(plan_frames[3].delta.item_key, "sub:sub-plan-1:t0:plan");
+        assert_eq!(
+            plan_frames[3].delta.subagent_session_id.as_deref(),
+            Some("sub-plan-1")
+        );
+        assert!(plan_frames[3].delta.is_complete);
+        assert_ne!(
+            plan_frames[3].stamp.anchor_seq(),
+            plan_frames[0].stamp.anchor_seq()
+        );
+
+        // 根第 1 回合新 item_key 与新 anchor_seq
+        assert_eq!(plan_frames[4].delta.item_key, "t1:plan");
+        assert_eq!(plan_frames[4].delta.turn_index, 1);
+        assert!(plan_frames[4].delta.is_complete);
+        assert_ne!(
+            plan_frames[4].stamp.anchor_seq(),
+            plan_frames[0].stamp.anchor_seq()
+        );
+
+        hub.shutdown_all().await;
+    }
 }
 
 mod worktree_control_plane_tests {

@@ -21,10 +21,13 @@ pub use compaction::{
     COLD_COMPACT_MARKER, COMPACT_PREVIEW_MAX_BYTES, DEFAULT_COLD_COMPACT_MIN_INLINE_BYTES,
     DEFAULT_INLINE_MEDIA_MIN_BYTES, DEFAULT_INLINE_OFFLOAD_THRESHOLD_BYTES,
     DEFAULT_MAX_DECOMPRESS_BYTES, DEFAULT_MAX_ITEM_PERSIST_BYTES, DEFAULT_ZSTD_COMPRESSION_LEVEL,
-    ExtractedBlobRef, HARD_MAX_DECOMPRESS_BYTES, MIN_COLD_COMPACT_MIN_INLINE_BYTES,
+    ExtractedBlobRef, HARD_MAX_DECOMPRESS_BYTES, MAX_PLAN_CHECKLIST_ITEM_ID_BYTES,
+    MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES, MAX_PLAN_CHECKLIST_ITEMS, MAX_PLAN_CHECKLIST_PAYLOAD_BYTES,
+    MAX_PLAN_CHECKLIST_TITLE_BYTES, MIN_COLD_COMPACT_MIN_INLINE_BYTES,
     MIN_INLINE_OFFLOAD_THRESHOLD_BYTES, MIN_ITEM_PERSIST_BYTES, OFFLOAD_PREVIEW_MARKER,
-    TRUNCATION_MARKER, build_cold_compacted_preview, build_compact_preview,
-    compute_effective_decompress_limit, is_truncatable_kind, truncate_head_tail,
+    TRUNCATION_MARKER, bound_plan_checklist_payload, build_cold_compacted_preview,
+    build_compact_preview, compute_effective_decompress_limit, is_truncatable_kind,
+    truncate_head_tail,
 };
 pub use error::TranscriptError;
 pub use schema::CURRENT_TRANSCRIPT_SCHEMA_VERSION;

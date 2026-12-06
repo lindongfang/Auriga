@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
-use auriga_contract::TimelineItemKind;
+use auriga_contract::{PlanChecklistItem, PlanChecklistPayload, TimelineItemKind};
 use auriga_platform::open_readonly_share_delete;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -55,6 +55,91 @@ pub const DEFAULT_COLD_COMPACT_MIN_INLINE_BYTES: usize = 1_024;
 
 /// WP1 L1 冷态过程条目折叠允许配置的最小行内字节下限（`256 B`）。
 pub const MIN_COLD_COMPACT_MIN_INLINE_BYTES: usize = 256;
+
+/// 单个 `PlanChecklistPayload` 允许持久化的最大任务条目数。
+pub const MAX_PLAN_CHECKLIST_ITEMS: usize = 64;
+
+/// 单个 `PlanChecklistPayload` 标题最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_TITLE_BYTES: usize = 512;
+
+/// 单个 `PlanChecklistItem` 条目标识最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_ITEM_ID_BYTES: usize = 64;
+
+/// 单个 `PlanChecklistItem` 正文最大 UTF-8 字节数。
+pub const MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES: usize = 512;
+
+/// 单个 `PlanChecklistPayload` JSON 序列化最大字节上限（`16 KiB`），防击穿单帧预算。
+pub const MAX_PLAN_CHECKLIST_PAYLOAD_BYTES: usize = 16 * 1024;
+
+fn truncate_utf8_prefix(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let end = raw.floor_char_boundary(max_bytes);
+    &raw[..end]
+}
+
+fn truncate_utf8_with_ellipsis(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_owned();
+    }
+    let ellipsis = "…";
+    if max_bytes <= ellipsis.len() {
+        return truncate_utf8_prefix(raw, max_bytes).to_owned();
+    }
+    let prefix = truncate_utf8_prefix(raw, max_bytes - ellipsis.len());
+    format!("{prefix}{ellipsis}")
+}
+
+/// 按条目上限、字段字节上限及 `16 KiB` 总序列化上限对 [`PlanChecklistPayload`] 执行 UTF-8 安全有界裁剪。
+#[must_use]
+pub fn bound_plan_checklist_payload(mut payload: PlanChecklistPayload) -> PlanChecklistPayload {
+    payload.title = payload
+        .title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .map(|t| truncate_utf8_with_ellipsis(&t, MAX_PLAN_CHECKLIST_TITLE_BYTES));
+
+    if payload.items.len() > MAX_PLAN_CHECKLIST_ITEMS {
+        payload.items.truncate(MAX_PLAN_CHECKLIST_ITEMS);
+    }
+    payload.items = payload
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let trimmed_id = item.id.trim();
+            let id_source = if trimmed_id.is_empty() {
+                format!("step-{}", idx + 1)
+            } else {
+                trimmed_id.to_owned()
+            };
+            let id = truncate_utf8_with_ellipsis(&id_source, MAX_PLAN_CHECKLIST_ITEM_ID_BYTES);
+            let text =
+                truncate_utf8_with_ellipsis(item.text.trim(), MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES);
+            PlanChecklistItem {
+                id,
+                text,
+                status: item.status,
+            }
+        })
+        .collect();
+
+    while !payload.items.is_empty() {
+        let encoded_len = serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len());
+        if encoded_len <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES {
+            return payload;
+        }
+        payload.items.pop();
+    }
+
+    if serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len())
+        > MAX_PLAN_CHECKLIST_PAYLOAD_BYTES
+    {
+        payload.title = None;
+    }
+    payload
+}
 
 /// 已从时间线正文中剥离并原子落盘的内联安全光栅图像元数据引用。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -517,5 +602,36 @@ mod tests {
         assert!(from_offload.len() <= COMPACT_PREVIEW_MAX_BYTES);
         assert!(from_offload.contains(COLD_COMPACT_MARKER));
         assert!(!from_offload.contains(OFFLOAD_PREVIEW_MARKER));
+    }
+
+    #[test]
+    fn bound_plan_checklist_payload_clamps_items_multibyte_and_json_budget() {
+        use auriga_contract::PlanChecklistItemStatus;
+
+        let bounded = bound_plan_checklist_payload(PlanChecklistPayload {
+            title: Some("标题🦀".repeat(200)),
+            items: (0..90)
+                .map(|i| PlanChecklistItem {
+                    id: format!("step-{i}-{}", "a".repeat(80)),
+                    text: "正文🦀测试".repeat(200),
+                    status: PlanChecklistItemStatus::Pending,
+                })
+                .collect(),
+        });
+        assert!(
+            bounded
+                .title
+                .as_ref()
+                .is_some_and(|t| t.len() <= MAX_PLAN_CHECKLIST_TITLE_BYTES)
+        );
+        assert!(bounded.items.len() <= MAX_PLAN_CHECKLIST_ITEMS);
+        for item in &bounded.items {
+            assert!(item.id.len() <= MAX_PLAN_CHECKLIST_ITEM_ID_BYTES);
+            assert!(item.text.len() <= MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES);
+        }
+        assert!(
+            serde_json::to_vec(&bounded).expect("serialize").len()
+                <= MAX_PLAN_CHECKLIST_PAYLOAD_BYTES
+        );
     }
 }
