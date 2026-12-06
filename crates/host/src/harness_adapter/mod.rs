@@ -1171,6 +1171,28 @@ impl HarnessPort for HostHarnessAdapter {
             res
         })
     }
+
+    fn evict_read_warmers_for_workspace<'a>(
+        &'a self,
+        workspace_path: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.acp_backend
+                .evict_read_cache_for_workspace(workspace_path)
+                .await;
+            self.codex_backend
+                .evict_read_cache_for_workspace(workspace_path)
+                .await;
+            let native_list: Vec<Arc<dyn HarnessDriverBackend>> = self
+                .native_backends
+                .read()
+                .map(|guard| guard.values().cloned().collect())
+                .unwrap_or_default();
+            for backend in native_list {
+                backend.evict_read_cache_for_workspace(workspace_path).await;
+            }
+        })
+    }
 }
 
 struct PermittedSessionHandle {

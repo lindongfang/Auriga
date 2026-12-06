@@ -623,4 +623,12 @@ pub trait HarnessPort: Send + Sync {
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
+
+    /// 驱逐并等待退出全部后端占用指定规范化工作区路径的只读热连接缓存（用于 Worktree 删除前句柄排空）。
+    fn evict_read_warmers_for_workspace<'a>(
+        &'a self,
+        _canonical_workspace_path: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
