@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 WP3 锁定本地分支 `feat/f01-workbench-shell` 干净的受测集成 `commit SHA`，运行全量 `npm run check:spec` 与 `npm run check:web` 并交独立 `tester` 与独立 `reviewer` 并行验收与检视收敛；完成判据：必需用例全部通过、高危问题全部闭环且精简验证摘要写入 `plan.md`
+- [x] 2.1 WP1 WP2 WP3 锁定本地分支 `feat/f01-workbench-shell` 干净的受测集成 `commit SHA`，运行全量 `npm run check:spec` 与 `npm run check:web` 并交独立 `tester` 与独立 `reviewer` 并行验收与检视收敛；完成判据：必需用例全部通过、高危问题全部闭环且精简验证摘要写入 `plan.md`
 
 ## Workflow follow-up
 
