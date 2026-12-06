@@ -17,19 +17,23 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::elicitation::{
+    CodexUserInputParamsWire, CodexUserInputRequest, DriverElicitationDecision,
+    build_codex_user_input_response_value, parse_codex_user_input_params,
+};
 use crate::engines::codex_app_server::protocol::{
     ApprovalDecisionResponseBody, CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec,
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
     CodexClientInfo, CodexInitializeCapabilities, CodexInitializeParams, CodexInitializeResult,
     CodexServerNotification, CommandApprovalParamsWire, FileChangeApprovalParamsWire,
-    IncomingCodexMessage, JSONRPC_METHOD_NOT_FOUND, MAX_CODEX_LINE_BYTES,
-    OutgoingCodexEmptyNotification, OutgoingCodexErrorBody, OutgoingCodexErrorResponse,
-    OutgoingCodexRequest, OutgoingCodexResponse, ReviewStartParams, ReviewStartResult,
-    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
-    ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams, ThreadResumeResult,
-    ThreadRevertParams, ThreadRevertResult, ThreadStartParams, ThreadStartResult,
-    TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams, TurnSteerResult,
-    sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
+    IncomingCodexMessage, JSONRPC_METHOD_NOT_FOUND, MAX_CODEX_LINE_BYTES, ModelListParams,
+    ModelListResult, OutgoingCodexEmptyNotification, OutgoingCodexErrorBody,
+    OutgoingCodexErrorResponse, OutgoingCodexRequest, OutgoingCodexResponse, ReviewStartParams,
+    ReviewStartResult, ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult,
+    ThreadListParams, ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams,
+    ThreadResumeResult, ThreadRevertParams, ThreadRevertResult, ThreadStartParams,
+    ThreadStartResult, TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams,
+    TurnSteerResult, sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
 };
 use crate::error::DriverError;
 use crate::transport::framing::read_jsonl_stream;
@@ -59,6 +63,17 @@ pub type CodexThreadEstablishedObserver = Arc<dyn Fn(&str) + Send + Sync>;
 pub type CodexApprovalRouter =
     Arc<dyn Fn(&CodexApprovalMeta) -> Option<CodexApprovalCallback> + Send + Sync>;
 
+/// 异步反向结构化提问回调签名（`item/tool/requestUserInput`）。
+pub type CodexUserInputCallback = Arc<
+    dyn Fn(CodexUserInputRequest) -> Pin<Box<dyn Future<Output = DriverElicitationDecision> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// 读线程反向结构化提问路由选择器（返回 `None` 时立即回复空答案且不挂起看门狗）。
+pub type CodexUserInputRouter =
+    Arc<dyn Fn(&CodexUserInputParamsWire) -> Option<CodexUserInputCallback> + Send + Sync>;
+
 /// 启动并连接原生 `codex app-server` 受管进程的配置。
 #[derive(Clone)]
 pub struct CodexAppServerLaunchConfig {
@@ -80,6 +95,10 @@ pub struct CodexAppServerLaunchConfig {
     pub thread_established_observer: Option<CodexThreadEstablishedObserver>,
     /// 读线程反向审批路由选择器（先于任何看门狗登记执行来源归属判定）。
     pub approval_router: Option<CodexApprovalRouter>,
+    /// 默认结构化提问处理回调（未设置且无路由器时立即返回空答案）。
+    pub user_input_handler: Option<CodexUserInputCallback>,
+    /// 读线程反向结构化提问路由选择器（先于任何看门狗登记执行线程归属判定）。
+    pub user_input_router: Option<CodexUserInputRouter>,
     /// 客户端版本号（透传至 `initialize.params.clientInfo.version`）。
     pub client_version: String,
     /// 是否请求开启实验 API（默认 `false`）。
@@ -103,6 +122,8 @@ impl CodexAppServerLaunchConfig {
             notification_observer: None,
             thread_established_observer: None,
             approval_router: None,
+            user_input_handler: None,
+            user_input_router: None,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             experimental_api: false,
         }
@@ -220,6 +241,8 @@ pub async fn connect_codex_app_server(
             approval_handler: config.approval_handler,
             notification_observer: config.notification_observer,
             approval_router: config.approval_router,
+            user_input_handler: config.user_input_handler,
+            user_input_router: config.user_input_router,
         },
     )?;
 
@@ -390,6 +413,27 @@ impl CodexAppServerConnection {
             )
             .await?;
         Ok(())
+    }
+
+    /// 发起 `model/list` 查询当前受管实例支持的模型清单（遇 `-32601` 精确映射 `CapabilityUnsupported`）。
+    ///
+    /// # Errors
+    ///
+    /// 对端不支持（`-32601`）、请求失败或超时时返回 [`DriverError`]。
+    pub async fn model_list(
+        &self,
+        params: &ModelListParams,
+    ) -> Result<ModelListResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "model/list",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
     }
 
     /// 发起 `turn/start` 提交新一轮输入（受短请求超时约束，立即返回 `inProgress` 回合句柄）。
@@ -704,6 +748,8 @@ struct StdoutDispatchContext {
     approval_handler: Option<CodexApprovalCallback>,
     notification_observer: Option<CodexNotificationObserver>,
     approval_router: Option<CodexApprovalRouter>,
+    user_input_handler: Option<CodexUserInputCallback>,
+    user_input_router: Option<CodexUserInputRouter>,
 }
 
 fn spawn_stdin_writer_thread(
@@ -876,6 +922,10 @@ fn handle_server_request(
     params: Option<&RawValue>,
     ctx: &StdoutDispatchContext,
 ) {
+    if method == "item/tool/requestUserInput" {
+        handle_user_input_request(raw_id, id, params, ctx);
+        return;
+    }
     let kind = match method {
         "item/commandExecution/requestApproval" => CodexApprovalKind::CommandExecution,
         "item/fileChange/requestApproval" => CodexApprovalKind::FileChange,
@@ -973,6 +1023,105 @@ fn handle_server_request(
     });
 }
 
+fn handle_user_input_request(
+    raw_id: Box<RawValue>,
+    id: RpcCorrelationId,
+    params: Option<&RawValue>,
+    ctx: &StdoutDispatchContext,
+) {
+    let Some((wire_params, questions, allow_custom_input)) =
+        params.and_then(|raw| parse_codex_user_input_params(raw).ok())
+    else {
+        let cancel_val =
+            build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        return;
+    };
+
+    let callback = if let Some(router_cb) = &ctx.user_input_router {
+        router_cb(&wire_params)
+    } else {
+        ctx.user_input_handler.clone()
+    };
+
+    let Some(callback) = callback else {
+        // 未绑定来源或无结构化提问处理器时立即直接回传空答案，严禁登记进 PendingPermissionRegistry 污染看门狗。
+        let cancel_val =
+            build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        return;
+    };
+
+    let req_cancel = CancellationToken::new();
+    let Some(seq) = ctx.pending_permissions.try_insert(&id, &req_cancel) else {
+        let cancel_val =
+            build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        return;
+    };
+
+    let (committed_tx, response_committed) = oneshot::channel();
+    let req = CodexUserInputRequest {
+        raw_id: raw_id.clone(),
+        correlation_id: id.clone(),
+        thread_id: wire_params.thread_id,
+        turn_id: wire_params.turn_id,
+        item_id: wire_params.item_id,
+        questions: questions.clone(),
+        allow_custom_input,
+        cancellation: req_cancel.child_token(),
+        response_committed,
+    };
+
+    let pending_permissions = Arc::clone(&ctx.pending_permissions);
+    let stdin_queue = ctx.router.stdin_queue().clone();
+    let conn_cancel = ctx.router.cancel_token().clone();
+    ctx.runtime_handle.spawn(async move {
+        let mut guard = PendingPermissionGuard::new(
+            Arc::clone(&pending_permissions),
+            id.clone(),
+            seq,
+            req_cancel.clone(),
+        );
+        let decision = tokio::select! {
+            biased;
+            () = req_cancel.cancelled() => None,
+            () = conn_cancel.cancelled() => None,
+            outcome = callback(req) => Some(outcome),
+        };
+        let committed = pending_permissions.complete_if_active(&id, seq, &req_cancel, || {
+            !conn_cancel.is_cancelled()
+                && decision.is_some_and(|d| {
+                    let resp_val = build_codex_user_input_response_value(&questions, &d);
+                    send_user_input_response(&stdin_queue, &raw_id, &resp_val)
+                })
+        });
+        guard.disarm();
+        if !committed {
+            req_cancel.cancel();
+        }
+        let _ = committed_tx.send(committed);
+    });
+}
+
+fn send_user_input_response(
+    stdin_queue: &StdinWriterQueue,
+    raw_id: &RawValue,
+    result_val: &serde_json::Value,
+) -> bool {
+    let payload = OutgoingCodexResponse {
+        id: raw_id,
+        result: result_val,
+    };
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    if bytes.len() > MAX_CODEX_LINE_BYTES {
+        return false;
+    }
+    stdin_queue.push_line(bytes).is_ok()
+}
+
 fn send_approval_response(
     stdin_queue: &StdinWriterQueue,
     raw_id: &RawValue,
@@ -1014,8 +1163,8 @@ fn send_error_response(
 mod tests {
     use super::*;
     use crate::engines::codex_app_server::protocol::{
-        CodexThread, CodexThreadItem, CodexTurnStatus, CollabAgentStatus, CollabAgentTool,
-        parse_incoming_codex_message,
+        CodexSandboxPolicy, CodexThread, CodexThreadItem, CodexTurnStatus, CollabAgentStatus,
+        CollabAgentTool, parse_incoming_codex_message,
     };
     use crate::error::DriverErrorHint;
     use crate::transport::framing::JsonlFrameReader;
@@ -1363,6 +1512,101 @@ mod tests {
             revert_unsupported,
             DriverError::CapabilityUnsupported {
                 capability: "thread/revert".to_owned()
+            }
+        );
+
+        // 4. TurnStartParams 策略线格式精确序列化（含 ReadOnly/WorkspaceWrite/DangerFullAccess 与省略）及 ModelListResult 解析
+        let ts_full = TurnStartParams {
+            thread_id: "thr-cfg".to_owned(),
+            input: vec![
+                RawValue::from_string(r#"{"type":"text","text":"hi"}"#.to_owned()).expect("raw"),
+            ],
+            cwd: None,
+            effort: Some("high".to_owned()),
+            model: Some("gpt-5.4".to_owned()),
+            approval_policy: Some("on-request".to_owned()),
+            sandbox_policy: Some(CodexSandboxPolicy::WorkspaceWrite),
+            extra: std::collections::BTreeMap::new(),
+        };
+        let ts_json = serde_json::to_value(&ts_full).expect("serialize TurnStartParams");
+        assert_eq!(ts_json["model"], "gpt-5.4");
+        assert_eq!(ts_json["approvalPolicy"], "on-request");
+        assert_eq!(
+            ts_json["sandboxPolicy"],
+            serde_json::json!({"type": "workspaceWrite"})
+        );
+        let ts_ro = TurnStartParams {
+            sandbox_policy: Some(CodexSandboxPolicy::ReadOnly),
+            ..ts_full.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(&ts_ro).expect("ro")["sandboxPolicy"],
+            serde_json::json!({"type": "readOnly"})
+        );
+        let ts_danger = TurnStartParams {
+            approval_policy: Some("never".to_owned()),
+            sandbox_policy: Some(CodexSandboxPolicy::DangerFullAccess),
+            ..ts_full
+        };
+        assert_eq!(
+            serde_json::to_value(&ts_danger).expect("danger")["sandboxPolicy"],
+            serde_json::json!({"type": "dangerFullAccess"})
+        );
+
+        let ts_min = TurnStartParams {
+            thread_id: "thr-min".to_owned(),
+            input: Vec::new(),
+            cwd: None,
+            effort: None,
+            model: None,
+            approval_policy: None,
+            sandbox_policy: None,
+            extra: std::collections::BTreeMap::new(),
+        };
+        let ts_min_str = serde_json::to_string(&ts_min).expect("min");
+        assert!(!ts_min_str.contains("approvalPolicy"));
+        assert!(!ts_min_str.contains("sandboxPolicy"));
+        assert!(!ts_min_str.contains("\"model\""));
+
+        let ml_res: ModelListResult = serde_json::from_str(
+            r#"{
+                "data": [
+                    {
+                        "id": "gpt-5.4",
+                        "model": "gpt-5.4",
+                        "displayName": "GPT-5.4",
+                        "hidden": false,
+                        "isDefault": true,
+                        "defaultReasoningEffort": "high",
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": "low", "description": "fast"},
+                            {"reasoningEffort": "high", "description": "deep"}
+                        ],
+                        "futureField": 900719925474099312345
+                    },
+                    {
+                        "id": "internal-hidden",
+                        "hidden": true
+                    }
+                ],
+                "nextCursor": null,
+                "extraMeta": {"v": 1}
+            }"#,
+        )
+        .expect("parse ModelListResult");
+        assert_eq!(ml_res.data.len(), 2);
+        assert_eq!(ml_res.data[0].canonical_model_id(), Some("gpt-5.4"));
+        assert_eq!(ml_res.data[1].canonical_model_id(), Some("internal-hidden"));
+        assert_eq!(
+            ml_res.data[0].extra["futureField"].get(),
+            "900719925474099312345"
+        );
+        let model_list_unsupported =
+            sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "model/list");
+        assert_eq!(
+            model_list_unsupported,
+            DriverError::CapabilityUnsupported {
+                capability: "model/list".to_owned()
             }
         );
     }

@@ -67,6 +67,10 @@ fn sample_session(
         archived,
         created_at_ms: created,
         updated_at_ms: updated,
+        git_branch: None,
+        is_worktree: false,
+        worktree_path: None,
+        worktree_cleaned: false,
     }
 }
 
@@ -440,6 +444,8 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     store
@@ -476,6 +482,8 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     assert!(

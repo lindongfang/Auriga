@@ -227,6 +227,8 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
                     payload_raw_bytes: (item.payload_raw_bytes > 0)
                         .then_some(item.payload_raw_bytes),
                     prompt_status: item.prompt_status,
+                    plan_checklist: item.plan_checklist,
+                    elicitation_card: item.elicitation_card,
                 })
             })
             .collect::<Result<Vec<_>, ContractErrorCategory>>()?;

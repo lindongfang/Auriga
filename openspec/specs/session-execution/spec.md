@@ -142,3 +142,54 @@
 
 - **WHEN** 下行驱动向活跃根会话推送小补丁与超过 `16 KiB`（或合计超 `64 KiB`）的大文件 Unified Diff，控制面下发 `StreamDelta` 并落盘快照后，分别经本机 `auriga-blob` 协议与远程配对网关端点携带合法 `diffBlobId` 与 `Range` 请求拉取全文时
 - **THEN** 下行控制流帧内的单个与总预览字节数 MUST 严格受控在阈值内并携带非空 `diffBlobId`；桌面与远程受鉴权读取接口 MUST 返回完整原始 UTF-8 Unified Diff（含 `Range 206` 分片支持），且该控制流防膨胀逻辑不依赖具体驱动实现
+
+### Requirement: 会话重命名持久幂等执行、标题归一化脱敏与摘要实时广播
+
+控制面 MUST 对 `session_rename` 强制校验 `SessionWriteToken` 并执行 `CommandDurability::Persistent` 持久级幂等（同一 `(clientId, requestId)` 与相同参数重放原结果而不重复写库，同键异参拒绝）；控制面 MUST 校验非空 `sessionId` 且拦截不存在或正在并发硬删除的会话，将 `None`、空串或纯空白标题归一化为 `None`（恢复默认路径派生展示），裁剪合法标题首尾空白并拒绝含控制字符或超长（超过 `200` 字符或 `1024` UTF-8 字节）标题；持久化更新 `control.db` 后 MUST 同步触发 `WatchTopic::SessionsSummary` 修订号递增广播并返回最新 `SessionSummary`，全程零 Harness 子进程拉起且错误响应、调试输出与日志均不得泄露用户标题原文。
+
+#### Scenario: `session_rename` 权限隔离、标题归一化脱敏、状态校验与零进程执行
+
+- **WHEN** 分别以 `LocalOwner`、`RemoteClient`、`LocalAdmin` 与 `RemoteNotifier` 调用控制面 `session_rename`（覆盖合法标题首尾裁剪、`title: None` 与纯空白恢复默认、含控制字符与超长 `> 200` 字符或 `> 1024` UTF-8 字节标题、空白或不存在 `sessionId`、正处于硬删除守卫中的 `sessionId` 以及冷态/已归档会话）时
+- **THEN** `LocalOwner` 与 `RemoteClient` 对合法请求 MUST 成功持久化更新并按规范化语义返回最新 `SessionSummary`（`None` / 空串 / 纯空白返回 `title: None`，`archived` 会话保持 `archived: true`），且全程 `HarnessPort::start_session` 与 `HarnessPort::resume_session` 调用次数 MUST 为 `0`；`LocalAdmin` 与 `RemoteNotifier` MUST 被拦截返回 `Unauthorized`；空白/不存在/硬删除中 `sessionId` 与超长或含控制字符标题 MUST 返回 `InvalidRequest` 且原会话标题保持不变；所有失败响应与 `SessionRenameParams`/`SessionSummary` `Debug` 输出 MUST 不含标题原文
+
+#### Scenario: `session_rename` 跨连接 `SessionsSummary` 实时广播与持久幂等跨重启重放
+
+- **WHEN** 已授权客户端订阅 `WatchTopic::SessionsSummary` 期间，另一客户端先后通过 `ingress` 对活跃及冷态会话发送 `session_rename`（先重命名为自定义标题，再传 `title: None` 清空恢复），随后以同一 `(clientId, requestId)` 在同实例及共享持久化存储重建的新控制面实例上重放相同请求并对比同键异参请求时
+- **THEN** 观察订阅端 MUST 实时收到 `revision` 严格递增的 `WatchUpdate(SessionsSummary)` 快照并精确反映最新 `title` 及清空回 `None` 结果；同键同参在持久窗口内（含跨实例重建后）MUST 直接重放先前的 `SessionSummary` 且 `ControlStore::update_session_title` 写入次数不再递增；同键异参请求 MUST 返回 `InvalidRequest`（幂等冲突）且不覆盖既有标题
+
+### Requirement: Git Worktree 隔离创建、原生 Fork 挂载与按需先排空回收
+
+控制面 MUST 通过窄端口支持在 `session_create` 与 `session_fork` 中按需创建绑定隔离的 Git Worktree（持久化元数据并脱敏路径，非法/空分支名与冲突报错，下游失败时补偿回滚）；`session_archive` 与 `session_delete_hard` 在 `cleanup_worktree == false` 或存在同工作区兄弟会话时 MUST 保留磁盘目录；仅当 `cleanup_worktree == true` 清理受管 Worktree 前 MUST 先加锁阻断并发重建与预热，等待全部绑定该路径的 `SessionActor` 进程组与全后端只读热进程退出后再移除并 `prune`。
+
+#### Scenario: 并发双 Worktree 隔离创建、原生 Fork 挂载、冲突报错与失败补偿回滚
+
+- **WHEN** 在同一 Git 仓库并发创建两个独立 Worktree 会话及一次启用 Worktree 的 `session_fork`，随后尝试以已被占用的分支名或空分支名创建 Worktree，并模拟驱动 `fork_thread` 失败时
+- **THEN** 两个并发会话与派生会话 MUST 各自绑定独立隔离目录并写入互不干扰的文件（主仓库工作区保持干净），`SessionSummary` 准确回填且跨重启保留 `gitBranch`、`isWorktree`、`worktreePath`（`Debug` 脱敏）与 `worktreeCleaned`；冲突分支与显式空分支名创建 MUST 返回 `InvalidRequest`；`fork_thread` 失败 MUST 自动补偿清理刚创建的 Worktree 目录不留孤儿残留
+
+#### Scenario: `cleanupWorktree: false` 防误删保护与 `cleanupWorktree: true` 句柄先排空清理
+
+- **WHEN** 存在一个运行中或已缓存外部只读热进程（占用 Worktree 目录句柄）的受管 Worktree 会话时，先分别执行 `session_archive(cleanupWorktree: false)`、存在共享兄弟会话下的 `cleanupWorktree: true` 清理及针对非受管普通会话的 `session_delete_hard(cleanupWorktree: true)`，随后在无共享兄弟会话且活跃进程、在途关闭/TTL 回收任务与只读热连接同时占锁窗口内执行 `session_archive(archived: true, cleanupWorktree: true)` 与 `session_delete_hard(cleanupWorktree: true)` 时
+- **THEN** `cleanupWorktree: false`、共享兄弟会话场景与非受管工作区场景 MUST 完整保留磁盘目录（共享兄弟会话触发清理返回 `InvalidRequest`）；`cleanupWorktree: true` 清理受管 Worktree 前 MUST 先在工作区清理互斥守卫保护下将绑定该目录的活跃 `SessionActor` 受管进程组与 `ExternalReadWarmer` 热进程（含在途关闭任务）彻底排空归零，再无错误移除磁盘 Worktree 目录并清理 Git 元数据，同步将 `worktreeCleaned` 更新为 `true`（归档场景）或完成全链路硬删除清理（硬删除场景）
+
+### Requirement: 会话运行配置动态切换串行校验、权限拦截与摘要广播
+
+控制面 `session_config_update` MUST 强制要求 `SessionWriteToken`（`LocalAdmin`/`RemoteNotifier` 返回 `Unauthorized`）并以 `Persistent` 语义幂等去重；空白会话、空更新与归档会话 MUST 被拒绝为 `InvalidRequest`。`SessionActor` 串行对照实时或探测 `HarnessCapabilities` 校验（无可用维度返回 `CapabilityUnsupported`，越界/空白返回 `InvalidRequest`）；活跃会话须驱动下发成功后再更新运行态，冷/重连会话记录并在唤醒就绪后自动同步，成功后通过 `WatchTopic::SessionsSummary` 广播最新 `SessionSummary`。
+
+#### Scenario: `session_config_update` 权限矩阵、能力与枚举校验、幂等重放及 `SessionsSummary` 实时广播
+
+- **WHEN** 在控制面分别执行：（1）以 `LocalAdmin` 与 `RemoteNotifier` 调用 `session_config_update`；（2）以合法写令牌向未声明 `permissionModes` 的驱动（如 `pi`）提交 `permissionMode`、向已声明能力的会话提交越界 `model`/`permissionMode`、向已归档会话提交或提交全空字段；（3）先验证驱动下发失败时运行态不被脏写，再以 `LocalOwner`/`RemoteClient` 对冷会话与活跃会话成功切换有效 `model`/`permissionMode` 并重复发送同幂等键请求
+- **THEN** 场景（1）MUST 返回 `Unauthorized`；场景（2）不支持维度 MUST 返回 `CapabilityUnsupported`，越界/空参数/归档会话 MUST 返回 `InvalidRequest`（冷态越界不得拉起子进程）；场景（3）失败时 `SessionSummary` 生效值 MUST 保持原值，成功时同幂等键重放返回一致结果且仅执行一次真实切换、`WatchTopic::SessionsSummary` MUST 立即推送最新 `model`/`permissionMode`/`capabilities`，且冷会话后续唤醒提交回合时自动沿用已选配置
+
+### Requirement: 控制面结构化提问单次裁决屏障、状态持久化与隐私脱敏
+
+控制面 `SessionActor` 与 `AttentionTracker` MUST 在收到提问请求时广播 `Pending` 卡片并记录待答提醒；`elicitation_respond` MUST 校验 `SessionWriteToken` 与答案合法性（每道子题须有选中项或受控补充文本，非法返回 `InvalidRequest` 且不消费卡片），经单次消费屏障提交后冻结 `Submitted`/`Cancelled` 并消除提醒（抢答后到冲突拒绝，同键遵循 `Persistent` 幂等）；未决期间 MUST 阻止空闲回收，取消、子回合结束、失败或停机 MUST 自动失败关闭并随 `transcript.db` 还原；日志与审计表 MUST 零选项与补充文本泄漏。
+
+#### Scenario: 权鉴校验、答案合法性约束、并发抢答互斥、持久幂等与历史还原
+
+- **WHEN** `LocalAdmin`、`RemoteNotifier`、`LocalOwner` 与 `RemoteClient` 对待决结构化提问发起 `elicitation_respond`（依次覆盖越权访问、缺失必答题或禁用 `allowCustomInput` 提交 `customNote`、两写客户端并发抢答、同 `(clientId, requestId)` 重试与重开历史分页查询）时
+- **THEN** `LocalAdmin` 与 `RemoteNotifier` MUST 返回 `Unauthorized`；非法答案提交 MUST 返回 `InvalidRequest` 且保持待决提问未消费；并发抢答 MUST 仅胜出者成功并将卡片冻结为 `Submitted`（含规范化 `submittedAnswer`），落败方 MUST 返回 `InvalidRequest` 且驱动仅收到一次写入；胜出者同键重试 MUST 通过 `Persistent` 幂等窗口直接重放；`session_history_page` MUST 无损还原终态 `ElicitationCardPayload` 且不改变 `transcript.db` Schema 版本
+
+#### Scenario: 全生命周期自动 `Cancelled` 失败关闭、`AttentionTracker` 联动与零文本泄漏
+
+- **WHEN** 会话在存在待决结构化提问期间发生对端取消、用户 `session_cancel`、子回合结束（仅清理所属子会话提问）、回合失败、热删除或宿主停机，同时启用控制面 `tracing` 日志与 `control.db` 审计记录（提问含敏感特征哨兵文本）时
+- **THEN** 所有受影响待决提问 MUST 自动进入 `Cancelled` 终态并清除待决槽位及 `AttentionTracker` 提醒（异常失败跃迁须在同一原子锁内清除待决提问并标为失败，不产生虚假 `Silent` 闪烁）；`tracing` 日志输出与 `control.db` 持久化审计表中 MUST 零任何选项文本、题干或 `custom_note` 哨兵出现

@@ -13,26 +13,28 @@ use auriga_contract::{
     AccessScope, ApprovalDecideParams, ApprovalDecidedResult, AttentionDigestEnvelope,
     AttentionUrgency, BlobLeaseReleaseParams, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
-    DeviceRevokeResult, EmptyCommandAck, ExternalNativeSessionSummary, ExternalPreviewItem,
-    ExternalSessionPreviewParams, ExternalSessionPreviewResult, ExternalSessionPromptParams,
-    ExternalSessionPromptResult, ExternalSessionsListParams, ExternalSessionsListResult,
-    HarnessCapabilities, HarnessCircuitResetParams, HarnessConfigListResult,
-    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, HostBackupCreateParams,
-    HostBackupCreatedResult, HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult,
-    HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION,
-    PairedDeviceSummary, PairingRequestDecideParams, PairingRequestDecidedResult,
-    PairingRequestsListResult, PushTargetRegisterParams, PushTargetRegisteredResult,
-    PushTargetUnregisteredResult, RemoteEnableParams, RemoteGatewayStatusResult,
-    RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams,
-    SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams,
-    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionForkParams,
-    SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
-    SessionListResult, SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult,
-    SessionPromptParams, SessionRenameParams, SessionRevertParams, SessionRevertedResult,
-    SessionReviewParams, SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
+    DeviceRevokeResult, ElicitationRespondParams, ElicitationRespondedResult, EmptyCommandAck,
+    ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
+    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
+    ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
+    HarnessCircuitResetParams, HarnessConfigListResult, HarnessConfigUpdateParams,
+    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult,
+    HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult, HostDoctorSummary,
+    HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
+    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
+    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
+    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
+    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
+    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
+    SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult, SessionPromptParams,
+    SessionRenameParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
+    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
     SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
-    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
+    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
+    WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -42,10 +44,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
-use crate::domain::ops::TwoTierIdempotencyService;
+use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionResourcePolicy,
-    WorkspaceCanonicalizer, default_workspace_canonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionConfigSnapshot, SessionHub,
+    SessionLiveSummary, SessionResourcePolicy, WorkspaceCanonicalizer,
+    default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, DEFAULT_MIN_PAIRING_TTL_SECONDS, DEFAULT_PAIRING_TTL_SECONDS,
@@ -58,7 +61,7 @@ use crate::domain::trust::{
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
-    PushTargetRecord,
+    PushTargetRecord, SessionRecord,
 };
 use crate::ports::harness::{ExternalPreviewBudget, HarnessLaunchSpec, HarnessPort};
 use crate::ports::remote_gateway::{
@@ -68,6 +71,7 @@ use crate::ports::snapshot::{
     NoopSnapshotReadSource, NoopStorageMaintenancePort, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotWriteSink, StorageMaintenancePort,
 };
+use crate::ports::worktree::{UnsupportedWorktreePort, WorktreePort};
 
 /// 单连接待发流合并缓冲区默认硬上限（`4 MiB`）。
 pub const DEFAULT_APP_STREAM_COALESCER_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -115,6 +119,8 @@ pub struct AppConfig {
     pub node_key_signer: Option<Arc<dyn NodeKeySigner>>,
     /// 宿主机存储拆解账单与 L1 冷态瘦身维护端口（默认空降级，宿主装配时注入真实适配器）。
     pub storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
+    /// 无 Shell Git Worktree 隔离管理端口（默认占位拒绝，兼容 `C-01`）。
+    pub worktree_port: Arc<dyn WorktreePort>,
 }
 
 impl AppConfig {
@@ -154,6 +160,7 @@ impl AppConfig {
             }),
             node_key_signer: None,
             storage_maintenance_port: Arc::new(NoopStorageMaintenancePort),
+            worktree_port: Arc::new(UnsupportedWorktreePort),
         }
     }
 }
@@ -246,7 +253,8 @@ impl ControlPlaneApp {
             .with_idle_reclaim_override(config.idle_reclaim_override)
             .with_prewarm_idle_reclaim_override(config.prewarm_idle_reclaim_override)
             .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer))
-            .with_blob_lease(Arc::clone(&blob_lease)),
+            .with_blob_lease(Arc::clone(&blob_lease))
+            .with_worktree_port(Arc::clone(&config.worktree_port)),
         );
         Self {
             config,
@@ -313,6 +321,14 @@ impl ControlPlaneApp {
         self.session_hub.prewarm_actor_closed_retries()
     }
 
+    #[cfg(test)]
+    pub(crate) fn begin_deleting_session_for_test(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::domain::session_hub::DeletingSessionGuard, ContractErrorCategory> {
+        self.session_hub.begin_deleting_session(session_id)
+    }
+
     /// 克隆返回唯一信任闸门共享句柄（供连接注册表等后台任务订阅撤销事件）。
     #[must_use]
     pub fn trust_arc(&self) -> Arc<TrustGate> {
@@ -368,7 +384,9 @@ impl ControlPlaneApp {
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
             | CommandPayload::ExternalSessionsList(_)
-            | CommandPayload::ExternalSessionPreview(_) => {
+            | CommandPayload::ExternalSessionPreview(_)
+            | CommandPayload::WorkspaceFilesList(_)
+            | CommandPayload::WorkspaceReadFile(_) => {
                 self.dispatch_admin_or_read_command(grant, command).await
             }
             CommandPayload::DeviceList(_)
@@ -397,6 +415,7 @@ impl ControlPlaneApp {
             | CommandPayload::SessionRevert(_)
             | CommandPayload::SessionReview(_)
             | CommandPayload::ApprovalDecide(_)
+            | CommandPayload::ElicitationRespond(_)
             | CommandPayload::BlobLeaseRelease(_) => {
                 self.dispatch_session_write_command(grant, command).await
             }
@@ -430,6 +449,7 @@ impl ControlPlaneApp {
             let msg = match command {
                 CommandPayload::SessionPrewarm(_) => "当前连接范围无会话预热权限",
                 CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
+                CommandPayload::ElicitationRespond(_) => "当前连接范围无结构化提问回答权限",
                 CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
                 _ => "当前连接范围无会话写入权限",
             };
@@ -490,6 +510,11 @@ impl ControlPlaneApp {
                 self.approval_decide(grant, write, params).await,
                 CommandResponse::ApprovalDecide,
                 "权限审批裁决被拒绝",
+            ),
+            CommandPayload::ElicitationRespond(params) => map_outcome(
+                self.elicitation_respond(write, params).await,
+                CommandResponse::ElicitationRespond,
+                "提交结构化提问裁决失败",
             ),
             CommandPayload::BlobLeaseRelease(params) => map_outcome(
                 self.release_ephemeral_blob(grant, write, params).await,
@@ -616,60 +641,79 @@ impl ControlPlaneApp {
                     "创建宿主一致性备份失败",
                 )
             }
-            CommandPayload::SessionHistoryPage(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无会话历史只读权限");
-                };
-                map_outcome(
-                    self.session_history_page(read, params).await,
-                    CommandResponse::SessionHistoryPage,
-                    "查询会话历史分页失败",
-                )
-            }
-            CommandPayload::SessionSubagentsList(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无子 Agent 侧表只读权限");
-                };
-                map_outcome(
-                    self.session_subagents_list(read, params).await,
-                    CommandResponse::SessionSubagentsList,
-                    "查询子 Agent 侧表失败",
-                )
-            }
-            CommandPayload::SessionList(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无会话列表只读权限");
-                };
-                map_outcome(
-                    self.session_list(read, params).await,
-                    CommandResponse::SessionList,
-                    "查询会话列表失败",
-                )
-            }
-            CommandPayload::ExternalSessionsList(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无外部原生会话列表只读权限");
-                };
-                map_outcome(
-                    self.external_sessions_list(read, params).await,
-                    CommandResponse::ExternalSessionsList,
-                    "列举外部原生会话失败",
-                )
-            }
-            CommandPayload::ExternalSessionPreview(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无外部原生会话只读预览权限");
-                };
-                map_outcome(
-                    self.external_session_preview(read, params).await,
-                    CommandResponse::ExternalSessionPreview,
-                    "预览外部原生会话失败",
-                )
+            CommandPayload::SessionHistoryPage(_)
+            | CommandPayload::SessionSubagentsList(_)
+            | CommandPayload::SessionList(_)
+            | CommandPayload::ExternalSessionsList(_)
+            | CommandPayload::ExternalSessionPreview(_)
+            | CommandPayload::WorkspaceFilesList(_)
+            | CommandPayload::WorkspaceReadFile(_) => {
+                self.dispatch_read_command(grant, command).await
             }
             _ => err_outcome(
                 ContractErrorCategory::InvalidRequest,
                 "未受支持的只读或管理命令",
             ),
+        }
+    }
+
+    async fn dispatch_read_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(read) = grant.read_token() else {
+            let msg = match command {
+                CommandPayload::SessionHistoryPage(_) => "当前连接范围无会话历史只读权限",
+                CommandPayload::SessionSubagentsList(_) => "当前连接范围无子 Agent 侧表只读权限",
+                CommandPayload::SessionList(_) => "当前连接范围无会话列表只读权限",
+                CommandPayload::ExternalSessionsList(_) => "当前连接范围无外部原生会话列表只读权限",
+                CommandPayload::ExternalSessionPreview(_) => {
+                    "当前连接范围无外部原生会话只读预览权限"
+                }
+                CommandPayload::WorkspaceFilesList(_) => "当前连接范围无工作区文件列表只读权限",
+                CommandPayload::WorkspaceReadFile(_) => "当前连接范围无工作区文件只读读取权限",
+                _ => "当前连接范围无只读查询权限",
+            };
+            return unauthorized_outcome(msg);
+        };
+        match command {
+            CommandPayload::SessionHistoryPage(params) => map_outcome(
+                self.session_history_page(read, params).await,
+                CommandResponse::SessionHistoryPage,
+                "查询会话历史分页失败",
+            ),
+            CommandPayload::SessionSubagentsList(params) => map_outcome(
+                self.session_subagents_list(read, params).await,
+                CommandResponse::SessionSubagentsList,
+                "查询子 Agent 侧表失败",
+            ),
+            CommandPayload::SessionList(params) => map_outcome(
+                self.session_list(read, params).await,
+                CommandResponse::SessionList,
+                "查询会话列表失败",
+            ),
+            CommandPayload::ExternalSessionsList(params) => map_outcome(
+                self.external_sessions_list(read, params).await,
+                CommandResponse::ExternalSessionsList,
+                "列举外部原生会话失败",
+            ),
+            CommandPayload::ExternalSessionPreview(params) => map_outcome(
+                self.external_session_preview(read, params).await,
+                CommandResponse::ExternalSessionPreview,
+                "预览外部原生会话失败",
+            ),
+            CommandPayload::WorkspaceFilesList(params) => map_outcome(
+                self.workspace_files_list(read, params).await,
+                CommandResponse::WorkspaceFilesList,
+                "查询工作区文件列表失败",
+            ),
+            CommandPayload::WorkspaceReadFile(params) => map_outcome(
+                self.workspace_read_file(read, params).await,
+                CommandResponse::WorkspaceReadFile,
+                "读取工作区文件失败",
+            ),
+            _ => unreachable!("仅只读查询指令应分发到此路由"),
         }
     }
 
@@ -864,16 +908,33 @@ impl ControlPlaneApp {
         self.harness_port.update_harness_config(params).await
     }
 
+    /// 在全局进程池触顶时，优先驱逐 `1` 个后台闲置热保活根会话底层进程（绝不误杀在途会话）。
+    pub async fn evict_one_idle_warm_session(
+        &self,
+        target_harness_id: Option<&str>,
+        exclude_session_id: Option<&str>,
+    ) -> bool {
+        self.session_hub
+            .evict_one_idle_warm_session(target_harness_id, exclude_session_id)
+            .await
+    }
+
     /// 更新本机节点级全局并发进程池最大并发上限（需持 [`LocalAdminToken`]）。
     ///
     /// # Errors
     ///
-    /// 底层适配器暂不支持或参数越界时返回 [`ContractErrorCategory`]。
+    /// 参数越界（非 `1..=16`）返回 [`ContractErrorCategory::InvalidRequest`]；底层适配器暂不支持时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     pub async fn host_concurrency_update(
         &self,
         _admin: &LocalAdminToken,
         params: HostConcurrencyUpdateParams,
     ) -> Result<HostConcurrencyUpdatedResult, ContractErrorCategory> {
+        if !(auriga_contract::MIN_GLOBAL_MAX_CONCURRENT_PROCESSES
+            ..=auriga_contract::MAX_GLOBAL_MAX_CONCURRENT_PROCESSES)
+            .contains(&params.global_max_concurrent_processes)
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
         self.harness_port.update_host_concurrency(params).await
     }
 
@@ -1375,45 +1436,89 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionCreateParams,
     ) -> Result<SessionCreatedResult, ContractErrorCategory> {
-        if params.model.is_some()
-            || params.permission_mode.is_some()
-            || params.use_worktree == Some(true)
-            || params.base_branch.is_some()
-            || params.new_branch.is_some()
-        {
+        if params.model.is_some() || params.permission_mode.is_some() {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         self.session_hub
-            .create_session(params.workspace_path, params.harness_id, params.title)
+            .create_session_with_worktree(
+                params.workspace_path,
+                params.harness_id,
+                params.title,
+                params.use_worktree,
+                params.base_branch,
+                params.new_branch,
+            )
             .await
     }
 
-    /// 重命名指定会话展示标题占位入口（需持 [`SessionWriteToken`]，后续后端任务接入持久化与广播）。
+    /// 重命名指定会话展示标题（需持 [`SessionWriteToken`]，持久化更新并触发摘要广播）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话标识空白/不存在/正在硬删除、标题含控制字符或超长返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 存储不可用或超时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn session_rename(
         &self,
         _write: &SessionWriteToken,
-        _params: SessionRenameParams,
+        params: SessionRenameParams,
     ) -> Result<SessionSummary, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        if params.session_id.trim().is_empty()
+            || self.session_hub.is_deleting_session(&params.session_id)?
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let normalized_title = normalize_session_title(params.title)?;
+        let sid = params.session_id;
+        let store = Arc::clone(&self.control_store);
+        let now_ms = current_unix_ms();
+        let bridge = spawn_blocking(move || {
+            let updated = store.update_session_title(&sid, normalized_title, now_ms)?;
+            let ws_path = store
+                .get_workspace(&updated.workspace_id)?
+                .map_or_else(String::new, |w| w.canonical_path);
+            Ok::<_, ControlStoreError>((updated, ws_path))
+        });
+        let (updated, ws_path) = tokio::time::timeout(Duration::from_secs(5), bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        self.session_hub.notify_watch_updated();
+        let live_map = self.session_hub.live_summaries();
+        let live = live_map.get(&updated.session_id);
+        let cfg_map = self.session_hub.session_configs();
+        let cfg_snap = cfg_map.get(&updated.session_id);
+        let capabilities = self.harness_port.capabilities(&updated.harness_id).await;
+        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
+        Ok(build_session_summary(
+            updated,
+            ws_path,
+            live,
+            cfg_snap,
+            fallback_gen,
+            Some(&capabilities),
+        ))
     }
 
-    /// 运行期更新会话模型或权限模式占位入口（需持 [`SessionWriteToken`]，后续后端任务接入驱动切换）。
+    /// 运行期动态更新会话模型或受控权限模式（需持 [`SessionWriteToken`]，走 `Persistent` 幂等）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 参数非法、会话不存在/已归档、越界枚举返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 驱动不支持目标维度或返回 `-32601` 时返回 [`ContractErrorCategory::CapabilityUnsupported`]。
     pub async fn session_config_update(
         &self,
         _write: &SessionWriteToken,
-        _params: SessionConfigUpdateParams,
+        params: SessionConfigUpdateParams,
     ) -> Result<SessionSummary, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        let sid = params.session_id.clone();
+        self.session_hub.update_session_config(params).await?;
+        let summaries = self.load_session_summaries(true).await?;
+        summaries
+            .into_iter()
+            .find(|item| item.session_id == sid)
+            .ok_or(ContractErrorCategory::InvalidRequest)
     }
 
     /// 非阻塞后台预热已登记会话底层进程（需持 [`SessionWriteToken`]）。
@@ -1521,13 +1626,14 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionForkParams,
     ) -> Result<SessionForkedResult, ContractErrorCategory> {
-        if params.use_worktree == Some(true)
-            || params.base_branch.is_some()
-            || params.new_branch.is_some()
-        {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        self.session_hub.fork_session(&params.session_id).await
+        self.session_hub
+            .fork_session_with_worktree(
+                &params.session_id,
+                params.use_worktree,
+                params.base_branch,
+                params.new_branch,
+            )
+            .await
     }
 
     /// 在空闲态回退指定会话历史至指定轮次边界，同步推进时间线代际且绝不改写磁盘文件（需持 [`SessionWriteToken`]）。
@@ -1581,6 +1687,47 @@ impl ControlPlaneApp {
                 source_actor,
             )
             .await
+    }
+
+    /// 对指定会话下待决的多子题结构化提问卡执行单次串行裁决（需持 [`SessionWriteToken`]）。
+    ///
+    /// # Errors
+    ///
+    /// 会话不存在、提问卡已决/不存在或答案不合规时返回 [`ContractErrorCategory::InvalidRequest`]。
+    pub async fn elicitation_respond(
+        &self,
+        _write: &SessionWriteToken,
+        params: ElicitationRespondParams,
+    ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
+        self.session_hub.respond_elicitation(params).await
+    }
+
+    /// 只读查询工作区文件树占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入真实文件枚举）。
+    ///
+    /// # Errors
+    ///
+    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    pub async fn workspace_files_list(
+        &self,
+        _read: &ClientReadToken,
+        _params: WorkspaceFilesListParams,
+    ) -> Result<WorkspaceFilesListResult, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    /// 只读读取工作区文件源码（内联/Blob 混合）占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入）。
+    ///
+    /// # Errors
+    ///
+    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    pub async fn workspace_read_file(
+        &self,
+        _read: &ClientReadToken,
+        _params: WorkspaceReadFileParams,
+    ) -> Result<WorkspaceReadFileResult, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
     }
 
     /// 由受控旁路入口为已授权连接暂存临时上行 `Blob`（归属严格取自 [`ConnectionGrant::client_id`]）。
@@ -1792,26 +1939,96 @@ impl ControlPlaneApp {
         })
     }
 
-    /// 切换指定主会话归档标记（需持 [`SessionWriteToken`]，不强制停止运行中进程）。
+    /// 切换指定主会话归档标记（需持 [`SessionWriteToken`]，不强制停止运行中进程；`cleanup_worktree == true` 时先排空进程句柄再移除受管 Worktree）。
     ///
     /// # Errors
     ///
-    /// 会话不存在或标识空白返回 [`ContractErrorCategory::InvalidRequest`]；存储故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    /// 会话不存在、参数非法或共享工作区存在其他关联会话返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// Worktree 未启用返回 [`ContractErrorCategory::CapabilityUnsupported`]；存储故障返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn session_archive(
         &self,
         _write: &SessionWriteToken,
         params: SessionArchiveParams,
     ) -> Result<SessionArchivedResult, ContractErrorCategory> {
-        if params.cleanup_worktree {
+        if params.cleanup_worktree && !self.config.worktree_port.is_enabled() {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         if params.session_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        let store = Arc::clone(&self.control_store);
+        if params.cleanup_worktree && !params.archived {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
         let sid = params.session_id;
         let archived = params.archived;
         let now_ms = current_unix_ms();
+
+        if params.cleanup_worktree {
+            let store_meta = Arc::clone(&self.control_store);
+            let sid_meta = sid.clone();
+            let meta = spawn_blocking(
+                move || -> Result<Option<(bool, bool, String, usize)>, ContractErrorCategory> {
+                    let Some(sess) = store_meta
+                        .get_session(&sid_meta)
+                        .map_err(|err| ContractErrorCategory::from(&err))?
+                    else {
+                        return Ok(None);
+                    };
+                    let ws_path = store_meta
+                        .get_workspace(&sess.workspace_id)
+                        .map_err(|err| ContractErrorCategory::from(&err))?
+                        .ok_or(ContractErrorCategory::InternalUnavailable)?
+                        .canonical_path;
+                    let other_sessions_in_ws = store_meta
+                        .list_sessions(true)
+                        .map_err(|err| ContractErrorCategory::from(&err))?
+                        .into_iter()
+                        .filter(|other| {
+                            other.workspace_id == sess.workspace_id && other.session_id != sid_meta
+                        })
+                        .count();
+                    Ok(Some((
+                        sess.is_worktree,
+                        sess.worktree_cleaned,
+                        ws_path,
+                        other_sessions_in_ws,
+                    )))
+                },
+            )
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+            let Some((is_worktree, worktree_cleaned, ws_path, other_sessions_in_ws)) = meta else {
+                return Err(ContractErrorCategory::InvalidRequest);
+            };
+
+            if is_worktree && !worktree_cleaned {
+                if other_sessions_in_ws > 0 {
+                    return Err(ContractErrorCategory::InvalidRequest);
+                }
+                let _cleaning_guard = self.session_hub.begin_cleaning_workspace(&ws_path)?;
+                let _ = self
+                    .session_hub
+                    .shutdown_actors_for_workspace(&ws_path)
+                    .await;
+                self.harness_port
+                    .evict_read_warmers_for_workspace(&ws_path)
+                    .await;
+                let _ = self.config.worktree_port.remove_worktree(&ws_path).await?;
+
+                let store_cleaned = Arc::clone(&self.control_store);
+                let sid_cleaned = sid.clone();
+                spawn_blocking(move || {
+                    store_cleaned.mark_session_worktree_cleaned(&sid_cleaned, true, now_ms)
+                })
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+            }
+        }
+
+        let store = Arc::clone(&self.control_store);
         let updated = spawn_blocking(move || store.set_session_archived(&sid, archived, now_ms))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -1827,17 +2044,28 @@ impl ControlPlaneApp {
         })
     }
 
-    /// 彻底硬删除指定会话（停用 Actor 与受管进程组、发 `SessionDeleted` 关订阅、排空删快照及 `Blob`、删控制面记录、尽力原生删除）。
+    /// 彻底硬删除指定会话（停用 Actor 与受管进程组、发 `SessionDeleted` 关订阅、排空删快照及 `Blob`、删控制面记录、尽力原生删除；`cleanup_worktree == true` 时先排空全部进程与只读池句柄再移除受管 Worktree）。
     ///
     /// # Errors
     ///
-    /// 会话不存在或正并发删除返回 [`ContractErrorCategory::InvalidRequest`]；底层库或排空故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    /// 会话不存在、正并发删除或存在共享兄弟会话阻断清理返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// Worktree 未启用返回 [`ContractErrorCategory::CapabilityUnsupported`]；底层库或排空故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    #[allow(clippy::too_many_lines)]
     pub async fn session_delete_hard(
         &self,
         _write: &SessionWriteToken,
         params: SessionDeleteHardParams,
     ) -> Result<SessionDeletedResult, ContractErrorCategory> {
-        if params.cleanup_worktree {
+        struct DeleteSessionMeta {
+            harness_id: String,
+            native_session_id: Option<String>,
+            workspace_path: String,
+            is_worktree: bool,
+            worktree_cleaned: bool,
+            other_sessions_in_ws: usize,
+        }
+
+        if params.cleanup_worktree && !self.config.worktree_port.is_enabled() {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         let _deleting_guard = self
@@ -1847,7 +2075,7 @@ impl ControlPlaneApp {
         let store = Arc::clone(&self.control_store);
         let sid_lookup = params.session_id.clone();
         let meta = spawn_blocking(
-            move || -> Result<Option<(String, Option<String>, String)>, ContractErrorCategory> {
+            move || -> Result<Option<DeleteSessionMeta>, ContractErrorCategory> {
                 let Some(sess) = store
                     .get_session(&sid_lookup)
                     .map_err(|err| ContractErrorCategory::from(&err))?
@@ -1859,34 +2087,116 @@ impl ControlPlaneApp {
                     .map_err(|err| ContractErrorCategory::from(&err))?
                     .ok_or(ContractErrorCategory::InternalUnavailable)?
                     .canonical_path;
-                Ok(Some((sess.harness_id, sess.native_session_id, ws_path)))
+                let other_sessions_in_ws = store
+                    .list_sessions(true)
+                    .map_err(|err| ContractErrorCategory::from(&err))?
+                    .into_iter()
+                    .filter(|other| {
+                        other.workspace_id == sess.workspace_id && other.session_id != sid_lookup
+                    })
+                    .count();
+                Ok(Some(DeleteSessionMeta {
+                    harness_id: sess.harness_id,
+                    native_session_id: sess.native_session_id,
+                    workspace_path: ws_path,
+                    is_worktree: sess.is_worktree,
+                    worktree_cleaned: sess.worktree_cleaned,
+                    other_sessions_in_ws,
+                }))
             },
         )
         .await
         .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
 
-        let Some((harness_id, native_session_id, workspace_path)) = meta else {
+        let Some(DeleteSessionMeta {
+            harness_id,
+            native_session_id,
+            workspace_path,
+            is_worktree,
+            worktree_cleaned,
+            other_sessions_in_ws,
+        }) = meta
+        else {
             return Err(ContractErrorCategory::InvalidRequest);
+        };
+
+        let should_cleanup_wt = params.cleanup_worktree && is_worktree && !worktree_cleaned;
+        if should_cleanup_wt && other_sessions_in_ws > 0 {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        let _cleaning_guard = if should_cleanup_wt {
+            Some(self.session_hub.begin_cleaning_workspace(&workspace_path)?)
+        } else {
+            None
         };
 
         self.session_hub
             .delete_active_session(&params.session_id)
             .await;
 
-        let sink = Arc::clone(&self.snapshot_sink);
-        let sid_snap = params.session_id.clone();
-        spawn_blocking(move || sink.delete_session_hard(&sid_snap))
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        let (native_delete_attempted, native_delete_succeeded) = if should_cleanup_wt {
+            // 当需移除受管 Worktree 时，先在目录尚存阶段尽力完成原生会话删除（避免 cwd 不存在），
+            // 再紧接着排空全部同路径 Actor 与只读热连接池后执行目录移除。
+            let native_res = if let Some(native_id) = native_session_id {
+                let spec = HarnessLaunchSpec {
+                    harness_id,
+                    workspace_path: workspace_path.clone(),
+                    root_session_id: None,
+                };
+                match self
+                    .harness_port
+                    .delete_native_session(spec, native_id)
+                    .await
+                {
+                    Ok(succeeded) => (true, succeeded),
+                    Err(_) => (true, false),
+                }
+            } else {
+                (false, false)
+            };
 
-        let store_del = Arc::clone(&self.control_store);
-        let sid_ctrl = params.session_id.clone();
-        spawn_blocking(move || store_del.delete_session_hard(&sid_ctrl))
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|err| ContractErrorCategory::from(&err))?;
+            let _ = self
+                .session_hub
+                .shutdown_actors_for_workspace(&workspace_path)
+                .await;
+            self.harness_port
+                .evict_read_warmers_for_workspace(&workspace_path)
+                .await;
+            let _ = self
+                .config
+                .worktree_port
+                .remove_worktree(&workspace_path)
+                .await?;
 
-        let (native_delete_attempted, native_delete_succeeded) =
+            let sink = Arc::clone(&self.snapshot_sink);
+            let sid_snap = params.session_id.clone();
+            spawn_blocking(move || sink.delete_session_hard(&sid_snap))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+            let store_del = Arc::clone(&self.control_store);
+            let sid_ctrl = params.session_id.clone();
+            spawn_blocking(move || store_del.delete_session_hard(&sid_ctrl))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+
+            native_res
+        } else {
+            let sink = Arc::clone(&self.snapshot_sink);
+            let sid_snap = params.session_id.clone();
+            spawn_blocking(move || sink.delete_session_hard(&sid_snap))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+            let store_del = Arc::clone(&self.control_store);
+            let sid_ctrl = params.session_id.clone();
+            spawn_blocking(move || store_del.delete_session_hard(&sid_ctrl))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+
             if let Some(native_id) = native_session_id {
                 let spec = HarnessLaunchSpec {
                     harness_id,
@@ -1903,7 +2213,8 @@ impl ControlPlaneApp {
                 }
             } else {
                 (false, false)
-            };
+            }
+        };
 
         self.session_hub.clear_session_attention(&params.session_id);
         self.session_hub.notify_watch_updated();
@@ -1934,6 +2245,9 @@ impl ControlPlaneApp {
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
+        if self.session_hub.is_cleaning_workspace(&canonical_ws)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
         let workspace_id = SessionHub::workspace_id_for_canonical(&canonical_ws);
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id.clone(),
@@ -2000,6 +2314,9 @@ impl ControlPlaneApp {
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
+        if self.session_hub.is_cleaning_workspace(&canonical_ws)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id,
             workspace_path: canonical_ws,
@@ -2229,6 +2546,7 @@ impl ControlPlaneApp {
             .map_err(|err| ContractErrorCategory::from(&err))?;
         let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
         let live_map = self.session_hub.live_summaries();
+        let cfg_map = self.session_hub.session_configs();
         let mut cap_cache: HashMap<String, HarnessCapabilities> = HashMap::new();
         for s in &sessions {
             if !cap_cache.contains_key(&s.harness_id) {
@@ -2243,26 +2561,10 @@ impl ControlPlaneApp {
                     .iter()
                     .find(|w| w.workspace_id == s.workspace_id)
                     .map_or_else(String::new, |w| w.canonical_path.clone());
-                let live = live_map.get(&s.session_id).copied();
-                let capabilities = cap_cache.get(&s.harness_id).cloned().unwrap_or_default();
-                SessionSummary {
-                    session_id: s.session_id,
-                    workspace_path: ws_path,
-                    harness_id: s.harness_id,
-                    title: s.title,
-                    archived: s.archived,
-                    generation: live.map_or(fallback_gen, |l| l.generation),
-                    is_running: live.is_some_and(|l| l.is_running),
-                    pending_approvals: live.map_or(0, |l| l.pending_approvals),
-                    queued_inputs: live.map_or(0, |l| l.queued_inputs),
-                    capabilities,
-                    model: None,
-                    permission_mode: None,
-                    git_branch: None,
-                    is_worktree: false,
-                    worktree_path: None,
-                    worktree_cleaned: false,
-                }
+                let live = live_map.get(&s.session_id);
+                let cfg_snap = cfg_map.get(&s.session_id);
+                let default_caps = cap_cache.get(&s.harness_id);
+                build_session_summary(s, ws_path, live, cfg_snap, fallback_gen, default_caps)
             })
             .collect();
         Ok(summaries)
@@ -2467,6 +2769,47 @@ fn err_outcome(category: ContractErrorCategory, msg: &str) -> CommandOutcome {
     CommandOutcome::Err {
         category,
         message: msg.to_owned(),
+    }
+}
+
+fn build_session_summary(
+    record: SessionRecord,
+    workspace_path: String,
+    live: Option<&SessionLiveSummary>,
+    cfg_snap: Option<&SessionConfigSnapshot>,
+    fallback_gen: TimelineGeneration,
+    default_caps: Option<&HarnessCapabilities>,
+) -> SessionSummary {
+    let capabilities = live
+        .and_then(|l| l.capabilities.clone())
+        .or_else(|| cfg_snap.and_then(|c| c.capabilities.clone()))
+        .or_else(|| default_caps.cloned())
+        .unwrap_or_default();
+    let model = live
+        .and_then(|l| l.model.clone())
+        .or_else(|| cfg_snap.and_then(|c| c.display_model.clone()))
+        .or_else(|| capabilities.default_model.clone());
+    let permission_mode = live
+        .and_then(|l| l.permission_mode.clone())
+        .or_else(|| cfg_snap.and_then(|c| c.display_permission_mode.clone()))
+        .or_else(|| capabilities.default_permission_mode.clone());
+    SessionSummary {
+        session_id: record.session_id,
+        workspace_path,
+        harness_id: record.harness_id,
+        title: record.title,
+        archived: record.archived,
+        generation: live.map_or(fallback_gen, |l| l.generation),
+        is_running: live.is_some_and(|l| l.is_running),
+        pending_approvals: live.map_or(0, |l| l.pending_approvals),
+        queued_inputs: live.map_or(0, |l| l.queued_inputs),
+        capabilities,
+        model,
+        permission_mode,
+        git_branch: record.git_branch,
+        is_worktree: record.is_worktree,
+        worktree_path: record.worktree_path,
+        worktree_cleaned: record.worktree_cleaned,
     }
 }
 

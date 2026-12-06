@@ -14,10 +14,11 @@ use auriga_contract::{
     ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome,
     CommandPayload, CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
     DisconnectReason, EmptyCommandParams, HelloFrame, PermissionDecisionInput, ServerFrame,
-    SessionCreateParams, SessionHistoryPageParams, SessionHistoryPageResult, SessionPromptParams,
-    SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary, SubagentIndexEntry,
-    SubagentStatus, SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration,
-    TimelineHistoryItem, TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
+    SessionArchiveParams, SessionCreateParams, SessionHistoryPageParams, SessionHistoryPageResult,
+    SessionPromptParams, SessionRenameParams, SessionSubagentsListParams,
+    SessionSubagentsListResult, SessionSummary, SubagentIndexEntry, SubagentStatus,
+    SubscriptionTarget, TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineHistoryItem,
+    TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -75,6 +76,7 @@ struct FaultyControlStore {
     fail_approval_finalization_once: AtomicBool,
     approval_finalized: Notify,
     persistent_record_calls: AtomicUsize,
+    update_title_calls: AtomicUsize,
 }
 
 impl FaultyControlStore {
@@ -87,6 +89,7 @@ impl FaultyControlStore {
             fail_approval_finalization_once: AtomicBool::new(false),
             approval_finalized: Notify::new(),
             persistent_record_calls: AtomicUsize::new(0),
+            update_title_calls: AtomicUsize::new(0),
         }
     }
 }
@@ -135,6 +138,7 @@ impl ControlStore for FaultyControlStore {
         title: Option<String>,
         updated_at_ms: i64,
     ) -> Result<SessionRecord, ControlStoreError> {
+        self.update_title_calls.fetch_add(1, Ordering::SeqCst);
         self.inner
             .update_session_title(session_id, title, updated_at_ms)
     }
@@ -234,6 +238,16 @@ impl ControlStore for FaultyControlStore {
     ) -> Result<SessionRecord, ControlStoreError> {
         self.inner
             .set_session_archived(session_id, archived, updated_at_ms)
+    }
+
+    fn mark_session_worktree_cleaned(
+        &self,
+        session_id: &str,
+        cleaned: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        self.inner
+            .mark_session_worktree_cleaned(session_id, cleaned, updated_at_ms)
     }
 
     fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
@@ -591,6 +605,9 @@ impl HarnessPort for InteractiveHarnessPort {
                 native_session_id: Some(format!("native-{calls}")),
                 handle,
                 events: outer_rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
@@ -986,7 +1003,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -2400,6 +2417,8 @@ impl SnapshotReadSource for StubSnapshotReadSource {
                 compacted_at_ms: None,
                 payload_raw_bytes: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             }],
             next_cursor_turn: None,
             persisted_watermark_seq: 42,
@@ -2516,6 +2535,9 @@ impl HarnessPort for ManualHarnessPort {
                     cancelled: AtomicBool::new(false),
                 }),
                 events: rx,
+                session_capabilities: None,
+                initial_model: None,
+                initial_permission_mode: None,
             })
         })
     }
@@ -3128,6 +3150,10 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
         native_session_id: None,
         title: Some("Cold".to_owned()),
         archived: false,
+        git_branch: None,
+        is_worktree: false,
+        worktree_path: None,
+        worktree_cleaned: false,
         created_at_ms: 100,
         updated_at_ms: 100,
     });
@@ -3834,6 +3860,9 @@ mod m2_3_tests {
                         events_tx: tx,
                     }),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -3857,6 +3886,9 @@ mod m2_3_tests {
                         events_tx: tx,
                     }),
                     events: rx,
+                    session_capabilities: None,
+                    initial_model: None,
+                    initial_permission_mode: None,
                 })
             })
         }
@@ -4329,7 +4361,7 @@ mod m2_3_tests {
     #[test]
     fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
         let store = InMemoryControlStore::new();
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
 
         store
             .register_workspace(WorkspaceRecord {
@@ -4347,6 +4379,10 @@ mod m2_3_tests {
                 native_session_id: Some("nat-1".to_owned()),
                 title: Some("First".to_owned()),
                 archived: false,
+                git_branch: None,
+                is_worktree: false,
+                worktree_path: None,
+                worktree_cleaned: false,
                 created_at_ms: 100,
                 updated_at_ms: 100,
             })
@@ -4360,6 +4396,10 @@ mod m2_3_tests {
             native_session_id: Some("nat-1".to_owned()),
             title: None,
             archived: false,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
             created_at_ms: 101,
             updated_at_ms: 101,
         });
@@ -5871,4 +5911,316 @@ mod m2_3_tests {
         env.shutdown.cancel();
         env.app.shutdown_sessions().await;
     }
+}
+
+#[tokio::test]
+async fn sess_026_rename_watch_broadcast_and_persistent_idempotency_across_restart() {
+    let env = build_env(
+        InteractiveScript::Immediate,
+        SessionResourcePolicy::default(),
+        DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+    );
+
+    let (owner_tx, owner_rx) = connect_local_owner(&env).await;
+    let mut owner = TestClient::new(owner_tx, owner_rx);
+
+    let obs_grant = pair_and_admit_remote(&env, "dev-obs-b01", PairedDeviceKind::Client);
+    let (obs_tx, obs_rx) =
+        connect_remote_with_grant(&env, obs_grant, ClientKind::RemoteSessionClient).await;
+    let mut observer = TestClient::new(obs_tx, obs_rx);
+
+    // 观察端订阅 WatchTopic::SessionsSummary。
+    observer
+        .send(ClientFrame::Subscribe {
+            subscription_id: "watch-b01-ss".to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::SessionsSummary,
+            },
+        })
+        .await;
+    let initial_rev = match tokio::time::timeout(Duration::from_secs(2), observer.rx.recv()).await {
+        Ok(Some(ServerFrame::WatchUpdate {
+            subscription_id,
+            revision,
+            state: WatchState::SessionsSummary(items),
+        })) => {
+            assert_eq!(subscription_id, "watch-b01-ss");
+            assert!(items.is_empty());
+            revision
+        }
+        other => panic!("expected initial SessionsSummary WatchUpdate, got {other:?}"),
+    };
+
+    // 创建活跃会话与冷会话（冷会话随后卸载出内存）。
+    let hot_sid = create_session_via_client(&owner.tx, &mut owner.rx, "D:/ws/b01-h").await;
+    let cold_sid = create_session_via_client(&owner.tx, &mut owner.rx, "D:/ws/b01-c").await;
+    env.app.unload_session(&cold_sid).await;
+    let (rev_after_create, _) = observer
+        .wait_for_session_summary(&cold_sid, initial_rev + 1, |_| true)
+        .await;
+
+    // 1. 对冷态会话重命名并验证跨连接实时广播递增。
+    let req_id_cold = "req-rename-b01";
+    let rename_cmd = CommandPayload::SessionRename(SessionRenameParams {
+        session_id: cold_sid.clone(),
+        title: Some("项目进度_A".to_owned()),
+    });
+    owner
+        .send(ClientFrame::Command {
+            request_id: req_id_cold.to_owned(),
+            command: rename_cmd.clone(),
+        })
+        .await;
+    let first_outcome = owner.recv_cmd_outcome(req_id_cold).await;
+    match &first_outcome {
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionRename(summary),
+        } => {
+            assert_eq!(summary.session_id, cold_sid);
+            assert_eq!(summary.title.as_deref(), Some("项目进度_A"));
+        }
+        other => panic!("expected rename cold Ok, got {other:?}"),
+    }
+    let writes_after_first = env.store.update_title_calls.load(Ordering::SeqCst);
+    assert_eq!(writes_after_first, 1);
+
+    let (rev_cold_named, summary_cold) = observer
+        .wait_for_session_summary(&cold_sid, rev_after_create + 1, |s| {
+            s.title.as_deref() == Some("项目进度_A")
+        })
+        .await;
+    assert_eq!(summary_cold.title.as_deref(), Some("项目进度_A"));
+
+    // 2. 对活跃会话重命名为自定义标题，再传 None 清空恢复。
+    owner
+        .send(ClientFrame::Command {
+            request_id: "req-hot-name".to_owned(),
+            command: CommandPayload::SessionRename(SessionRenameParams {
+                session_id: hot_sid.clone(),
+                title: Some("活跃会话新名".to_owned()),
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner.recv_cmd_outcome("req-hot-name").await,
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionRename(ref s),
+        } if s.title.as_deref() == Some("活跃会话新名")
+    ));
+    let (rev_hot_named, _) = observer
+        .wait_for_session_summary(&hot_sid, rev_cold_named + 1, |s| {
+            s.title.as_deref() == Some("活跃会话新名")
+        })
+        .await;
+
+    owner
+        .send(ClientFrame::Command {
+            request_id: "req-hot-clear".to_owned(),
+            command: CommandPayload::SessionRename(SessionRenameParams {
+                session_id: hot_sid.clone(),
+                title: None,
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner.recv_cmd_outcome("req-hot-clear").await,
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionRename(ref s),
+        } if s.title.is_none()
+    ));
+    let (rev_hot_cleared, summary_hot_cleared) = observer
+        .wait_for_session_summary(&hot_sid, rev_hot_named + 1, |s| s.title.is_none())
+        .await;
+    assert_eq!(summary_hot_cleared.title, None);
+
+    // 3. 归档会话重命名成功但不向未归档订阅端推送冗余变更帧。
+    owner
+        .send(ClientFrame::Command {
+            request_id: "req-arch-hot".to_owned(),
+            command: CommandPayload::SessionArchive(SessionArchiveParams {
+                session_id: hot_sid.clone(),
+                archived: true,
+                cleanup_worktree: false,
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner.recv_cmd_outcome("req-arch-hot").await,
+        CommandOutcome::Ok { .. }
+    ));
+    // 确定性等待观察端收到归档剔除后的 SessionsSummary 快照，再测后续重命名无冗余帧。
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), observer.rx.recv()).await {
+            Ok(Some(ServerFrame::WatchUpdate {
+                revision,
+                state: WatchState::SessionsSummary(items),
+                ..
+            })) if revision > rev_hot_cleared && !items.iter().any(|s| s.session_id == hot_sid) => {
+                break;
+            }
+            Ok(Some(_)) => {}
+            other => panic!("timeout waiting for archived removal WatchUpdate: {other:?}"),
+        }
+    }
+    while observer.rx.try_recv().is_ok() {}
+    observer.buffered.clear();
+
+    owner
+        .send(ClientFrame::Command {
+            request_id: "req-arch-rename".to_owned(),
+            command: CommandPayload::SessionRename(SessionRenameParams {
+                session_id: hot_sid.clone(),
+                title: Some("归档后新名".to_owned()),
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner.recv_cmd_outcome("req-arch-rename").await,
+        CommandOutcome::Ok {
+            response: CommandResponse::SessionRename(ref s),
+        } if s.archived && s.title.as_deref() == Some("归档后新名")
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), observer.rx.recv())
+            .await
+            .is_err(),
+        "已归档会话重命名不应向默认未归档 SessionsSummary 订阅端推送多余帧"
+    );
+    let writes_before_replay = env.store.update_title_calls.load(Ordering::SeqCst);
+    assert_eq!(writes_before_replay, 4);
+
+    // 4. 同实例持久幂等重放：写库计数不递增且结果完全一致。
+    owner
+        .send(ClientFrame::Command {
+            request_id: req_id_cold.to_owned(),
+            command: rename_cmd.clone(),
+        })
+        .await;
+    let same_inst_replay = owner.recv_cmd_outcome(req_id_cold).await;
+    assert_eq!(same_inst_replay, first_outcome);
+    assert_eq!(
+        env.store.update_title_calls.load(Ordering::SeqCst),
+        writes_before_replay
+    );
+
+    // 5. 销毁原 ControlPlaneApp，基于同一持久化 ControlStore 重建新实例（模拟重启）。
+    let shared_store = Arc::clone(&env.store);
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+    drop(owner);
+    drop(observer);
+    drop(env);
+
+    let owner_id2 = OsUserId::new("owner-test").unwrap_or_else(|| unreachable!());
+    let trust2 = Arc::new(TrustGate::new(
+        0xCAFF,
+        owner_id2,
+        Box::new(AlwaysValidVerifier),
+    ));
+    let idemp2 = Arc::new(TwoTierIdempotencyService::with_limits(
+        Arc::clone(&shared_store) as Arc<dyn ControlStore>,
+        DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+        DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS,
+        DEFAULT_MAX_PERSISTENT_IDEMPOTENCY_PER_CLIENT,
+    ));
+    let probe2 = InteractiveHarnessProbe::new(InteractiveScript::Immediate);
+    let port2 = Arc::new(InteractiveHarnessPort::new(Arc::clone(&probe2)));
+    let app2 = Arc::new(ControlPlaneApp::with_services(
+        AppConfig::new("node-m2-test"),
+        trust2,
+        Arc::clone(&shared_store) as Arc<dyn ControlStore>,
+        Arc::new(UnavailableRecovery),
+        Arc::new(NoopSnapshotWriteSink),
+        port2,
+        Arc::new(InMemoryBlobLeasePort::new()),
+        idemp2,
+    ));
+    let registry2 = ConnectionRegistry::new();
+    let shutdown2 = CancellationToken::new();
+    let (owner2_tx, mut owner2_rx) = open_in_process_channel(
+        Arc::clone(&app2),
+        Arc::clone(&registry2),
+        shutdown2.child_token(),
+    );
+    let _ = owner2_tx
+        .send(ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::LocalWorkbench),
+            device_assertion: None,
+        })
+        .await;
+    assert!(matches!(
+        owner2_rx.recv().await,
+        Some(ServerFrame::Welcome { .. })
+    ));
+    let mut owner2 = TestClient::new(owner2_tx, owner2_rx);
+
+    // 跨重启重放同一 (client_id, request_id, params) -> 返回原结果且不写库。
+    owner2
+        .send(ClientFrame::Command {
+            request_id: req_id_cold.to_owned(),
+            command: rename_cmd,
+        })
+        .await;
+    let restart_replay = owner2.recv_cmd_outcome(req_id_cold).await;
+    assert_eq!(restart_replay, first_outcome);
+    assert_eq!(
+        shared_store.update_title_calls.load(Ordering::SeqCst),
+        writes_before_replay
+    );
+
+    // 同键异参（包括不同 title、None vs Some("  ")、不同 session_id）均返回 InvalidRequest 且不改标题。
+    for conflict_cmd in [
+        CommandPayload::SessionRename(SessionRenameParams {
+            session_id: cold_sid.clone(),
+            title: Some("冲突标题".to_owned()),
+        }),
+        CommandPayload::SessionRename(SessionRenameParams {
+            session_id: hot_sid.clone(),
+            title: Some("项目进度_A".to_owned()),
+        }),
+    ] {
+        owner2
+            .send(ClientFrame::Command {
+                request_id: req_id_cold.to_owned(),
+                command: conflict_cmd,
+            })
+            .await;
+        assert!(matches!(
+            owner2.recv_cmd_outcome(req_id_cold).await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+    }
+    // None 与 Some("  ") 原始载荷指纹不同，同 request_id 重放必须触发幂等冲突。
+    owner2
+        .send(ClientFrame::Command {
+            request_id: "req-hot-clear".to_owned(),
+            command: CommandPayload::SessionRename(SessionRenameParams {
+                session_id: hot_sid.clone(),
+                title: Some("  ".to_owned()),
+            }),
+        })
+        .await;
+    assert!(matches!(
+        owner2.recv_cmd_outcome("req-hot-clear").await,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::InvalidRequest,
+            ..
+        }
+    ));
+
+    assert_eq!(
+        shared_store
+            .get_session(&cold_sid)
+            .unwrap_or_else(|e| unreachable!("{e:?}"))
+            .and_then(|s| s.title),
+        Some("项目进度_A".to_owned())
+    );
+    assert_eq!(probe2.start_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(probe2.resume_calls.load(Ordering::SeqCst), 0);
+
+    shutdown2.cancel();
+    app2.shutdown_sessions().await;
 }

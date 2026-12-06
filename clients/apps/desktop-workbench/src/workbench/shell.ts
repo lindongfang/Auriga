@@ -9,6 +9,9 @@ import { BLOB_URI_SCHEME, PROTOCOL_VERSION, type HelloFrame } from "@auriga/cont
 import type { TimelineItemModel } from "../components/timeline/model.js";
 import type { DesktopPlatformTag } from "../styles/theme.js";
 
+export * from "./layout/escape-stack.js";
+export * from "./layout/layout-model.js";
+
 export const DESKTOP_APP_ID = "auriga-desktop-workbench" as const;
 export const DEFAULT_DESKTOP_PLATFORM: DesktopPlatformTag = "tauri-windows";
 export const DESKTOP_BLOB_SCHEME = BLOB_URI_SCHEME;

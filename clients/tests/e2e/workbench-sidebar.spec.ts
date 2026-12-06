@@ -1,0 +1,496 @@
+import { expect, test, type Page } from "@playwright/test";
+
+function attachErrorGuards(page: Page) {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+  return {
+    assertZeroErrors() {
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    },
+  };
+}
+
+async function assertZeroOverflow(page: Page) {
+  const metrics = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const shell = document.querySelector('[data-testid="workbench-shell"]');
+    if (!shell) {
+      throw new Error("missing workbench-shell");
+    }
+    return {
+      docScrollW: doc.scrollWidth,
+      docClientW: doc.clientWidth,
+      docScrollH: doc.scrollHeight,
+      docClientH: doc.clientHeight,
+      shellScrollW: shell.scrollWidth,
+      shellClientW: shell.clientWidth,
+      shellScrollH: shell.scrollHeight,
+      shellClientH: shell.clientHeight,
+    };
+  });
+  expect(metrics.docScrollW).toBeLessThanOrEqual(metrics.docClientW);
+  expect(metrics.docScrollH).toBeLessThanOrEqual(metrics.docClientH);
+  expect(metrics.shellScrollW).toBeLessThanOrEqual(metrics.shellClientW);
+  expect(metrics.shellScrollH).toBeLessThanOrEqual(metrics.shellClientH);
+}
+
+test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与四类受控弹窗双内核验收", () => {
+  test("WKBN-028: 三级树折叠、同名目录消歧、置顶、超 3 条折叠、状态筛选、断连探针与底部设置入口", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?sidebar-preview=1");
+
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await expect(page.locator("select")).toHaveCount(0);
+
+    // 同节点同名目录自动补齐父路径段消歧
+    await expect(
+      page.getByTestId("sidebar-dir-label-auriga-preview::D:/Workspace/Auriga"),
+    ).toHaveText("Workspace/Auriga");
+    await expect(
+      page.getByTestId("sidebar-dir-label-auriga-preview::D:/Sandbox/Auriga"),
+    ).toHaveText("Sandbox/Auriga");
+
+    // 单目录默认最多展示 3 条，隐藏其余 1 条
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toBeVisible();
+    await expect(page.getByTestId("sidebar-session-sess-done-2")).toHaveCount(0);
+    await page.getByTestId("sidebar-dir-expand-more-auriga-preview::D:/Workspace/Auriga").click();
+    await expect(page.getByTestId("sidebar-session-sess-done-2")).toBeVisible();
+    await page.getByTestId("sidebar-dir-collapse-more-auriga-preview::D:/Workspace/Auriga").click();
+    await expect(page.getByTestId("sidebar-session-sess-done-2")).toHaveCount(0);
+
+    // 会话行简洁展示，不含代码增删行数噪音（如 +12 / -4）
+    const sessionRowText = await page.getByTestId("sidebar-session-sess-alpha").innerText();
+    expect(sessionRowText).not.toMatch(/\+\d+\s*\/?\s*-\d+/);
+
+    // 目录置顶后排在最前
+    await page.getByTestId("sidebar-dir-pin-auriga-preview::D:/Sandbox/Auriga").click();
+    const firstDirTestId = await page
+      .locator('[data-testid="sidebar-node-auriga-preview"] [data-testid^="sidebar-dir-label-"]')
+      .first()
+      .getAttribute("data-testid");
+    expect(firstDirTestId).toBe("sidebar-dir-label-auriga-preview::D:/Sandbox/Auriga");
+
+    // 本地过滤框打开、过滤与 Escape 收起
+    await page.getByTestId("sidebar-toggle-search").click();
+    const searchInput = page.getByTestId("sidebar-search-input");
+    await expect(searchInput).toBeVisible();
+    await searchInput.fill("Delta");
+    await expect(page.getByTestId("sidebar-session-sess-done-2")).toBeVisible();
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toHaveCount(0);
+    await searchInput.press("Escape");
+    await expect(page.getByTestId("sidebar-search-wrap")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toBeVisible();
+
+    // 五胶囊状态筛选切换
+    await page.getByTestId("sidebar-filter-blocked").click();
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toBeVisible();
+    await expect(page.getByTestId("sidebar-session-sess-run-1")).toHaveCount(0);
+    await page.getByTestId("sidebar-filter-archived").click();
+    await expect(page.getByTestId("sidebar-session-sess-archived")).toBeVisible();
+    await page.getByTestId("sidebar-filter-all").click();
+
+    // 一键折叠/展开全部目录
+    await page.getByTestId("sidebar-toggle-collapse-all").click();
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toHaveCount(0);
+    await page.getByTestId("sidebar-toggle-collapse-all").click();
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toBeVisible();
+
+    // 断连节点一键发送重连探针
+    await page.getByTestId("sidebar-probe-node-remote-offline").click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__aurigaSidebarPreview?.getProbedNodeIds() ?? []))
+      .toContain("remote-offline");
+
+    // 底部设置入口与摘要栏
+    await expect(page.getByTestId("sidebar-footer-node")).toContainText("本机宿主");
+    await page.getByTestId("sidebar-open-settings").click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__aurigaSidebarPreview?.getSettingsOpenCount() ?? 0))
+      .toBe(1);
+
+    await assertZeroOverflow(page);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-029: 零自动扫描、单驱动懒加载与乱序防护、Pi 降级、零落库预览与双路径接管", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?sidebar-preview=1");
+
+    const countExternalListCalls = () =>
+      page.evaluate(
+        () =>
+          (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "external_sessions_list",
+          ).length,
+      );
+
+    // 首屏加载与切换节点范围/状态筛选时，external_sessions_list 调用次数严格为 0
+    expect(await countExternalListCalls()).toBe(0);
+    await page.getByTestId("sidebar-node-scope-trigger").click();
+    await page.getByRole("option", { name: /离线构建机/ }).click();
+    await page.getByTestId("sidebar-node-scope-trigger").click();
+    await page.getByRole("option", { name: /全部环境/ }).click();
+    await page.getByTestId("sidebar-filter-blocked").click();
+    await page.getByTestId("sidebar-filter-all").click();
+    expect(await countExternalListCalls()).toBe(0);
+
+    // 显式点击加载外部历史会话 -> 单驱动单次查询
+    const dirKey = "auriga-preview::D:/Workspace/Auriga";
+    await page.getByTestId(`dir-load-external-${dirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    expect(await countExternalListCalls()).toBe(1);
+
+    // 游标加载更多
+    await page.getByTestId(`dir-external-more-${dirKey}`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-page2")).toBeVisible();
+
+    // 快切驱动模拟前序慢响应晚归（requestToken 乱序防护）
+    await page.evaluate(() => window.__aurigaSidebarPreview?.setExternalListDelayMs(180));
+    await page.getByTestId(`dir-external-driver-${dirKey}-agy`).click();
+    await page.evaluate(() => window.__aurigaSidebarPreview?.setExternalListDelayMs(0));
+    await page.getByTestId(`dir-external-driver-${dirKey}-pi`).click();
+
+    // Pi 返回 capability_unsupported 友好降级提示，且不被延迟的 agy 响应覆盖
+    await expect(page.getByTestId(`dir-external-unsupported-${dirKey}`)).toBeVisible();
+    await page.waitForTimeout(240);
+    await expect(page.getByTestId(`dir-external-unsupported-${dirKey}`)).toBeVisible();
+
+    // 切回 Codex：预览 XSS 载荷与截断条目，确认零落库、零 XSS 执行
+    await page.getByTestId(`dir-external-driver-${dirKey}-codex`).click();
+    await expect(page.getByTestId("dir-external-item-ext-nat-xss")).toBeVisible();
+    const sessionsBeforePreview = await page.evaluate(
+      () => window.__aurigaSidebarPreview?.getStoreSnapshot().sessionIds.length ?? 0,
+    );
+
+    await page.getByTestId("dir-external-item-ext-nat-xss").click();
+    await expect(page.getByTestId("external-preview-thread-card")).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __aurigaXss?: unknown }).__aurigaXss)).toBeUndefined();
+    expect(
+      await page.evaluate(
+        () => window.__aurigaSidebarPreview?.getStoreSnapshot().sessionIds.length ?? 0,
+      ),
+    ).toBe(sessionsBeforePreview);
+
+    // 验证外部只读预览下 Fork 被锁定
+    await page.getByTestId("external-preview-fork-locked-btn").click();
+    await expect(page.getByTestId("modal-fork-session")).toHaveCount(0);
+
+    // 路径 1：登记并接管（external_session_prompt 传 text: null）
+    await page.getByTestId("external-adopt-only-btn").click();
+    await expect(page.getByTestId("external-preview-thread-card")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "external_session_prompt",
+          );
+          const last = calls[calls.length - 1]?.payload as
+            | { text?: string | null }
+            | undefined;
+          if (!last) {
+            return "NO_CALL";
+          }
+          return last.text === undefined ? "UNDEFINED" : last.text;
+        }),
+      )
+      .toBeNull();
+
+    // 路径 2：预览第 2 页含 truncated: true 条目并直接发消息接管
+    await page.getByTestId(`dir-external-more-${dirKey}`).click();
+    await page.getByTestId("dir-external-item-ext-nat-page2").click();
+    await expect(page.getByTestId("external-preview-truncated")).toBeVisible();
+    await page.getByTestId("external-adopt-prompt-input").fill("继续处理第二页外部会话");
+    await page.getByTestId("external-adopt-send-btn").click();
+    await expect(page.getByTestId("external-preview-thread-card")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "external_session_prompt",
+          );
+          const last = calls[calls.length - 1]?.payload as { text?: string | null } | undefined;
+          return last?.text ?? null;
+        }),
+      )
+      .toBe("继续处理第二页外部会话");
+
+    await assertZeroOverflow(page);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-030: 上下文菜单、四类受控弹窗、Fork 降级护栏、默认不清理 Worktree 与 390×600 零溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?sidebar-preview=1");
+
+    // 0. 右键 contextmenu 触发上下文菜单并验证 Escape 单层关闭
+    await page.getByTestId("sidebar-session-sess-done-1").click({ button: "right" });
+    await expect(page.getByTestId("session-context-menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("session-context-menu")).toHaveCount(0);
+
+    // 1. 三点菜单打开重命名弹窗：先验证自定义重命名，再验证空白提交恢复默认名（title: null）
+    await page.getByTestId("sidebar-session-menu-sess-done-1").click();
+    await expect(page.getByTestId("session-context-menu")).toBeVisible();
+    await page.getByTestId("context-menu-rename").click();
+    await expect(page.getByTestId("modal-rename-session")).toBeVisible();
+    await page.getByTestId("rename-session-input").fill("Gamma 重命名后标题");
+    await page.getByTestId("rename-session-submit").click();
+    await expect(page.getByTestId("modal-rename-session")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-session-sess-done-1")).toContainText(
+      "Gamma 重命名后标题",
+    );
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_rename",
+          );
+          return calls[calls.length - 1]?.payload ?? null;
+        }),
+      )
+      .toEqual({ sessionId: "sess-done-1", title: "Gamma 重命名后标题" });
+
+    // 空白提交恢复默认展示名（title: null）
+    await page.getByTestId("sidebar-session-menu-sess-done-1").click();
+    await page.getByTestId("context-menu-rename").click();
+    await page.getByTestId("rename-session-input").fill("   ");
+    await page.getByTestId("rename-session-submit").click();
+    await expect(page.getByTestId("modal-rename-session")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_rename",
+          );
+          return calls[calls.length - 1]?.payload ?? null;
+        }),
+      )
+      .toEqual({ sessionId: "sess-done-1", title: null });
+
+    // 2. 新建会话弹窗：测试离线节点强拦截 + 前往环境设置回调 + 弹窗内下拉 Escape 放行 + 预设切换与后台广播不重置表单
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await page.getByTestId("new-session-node-remote-offline").click();
+    await expect(page.getByTestId("new-session-offline-alert")).toBeVisible();
+    await expect(page.getByTestId("new-session-submit")).toBeDisabled();
+    await page.getByTestId("new-session-open-env-settings").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => window.__aurigaSidebarPreview?.getEnvSettingsTargetNodeId()),
+      )
+      .toBe("remote-offline");
+
+    // 重新打开新建弹窗：点击第二项预设芯片 D:/Sandbox/Auriga 验证真实回填，启用 Worktree，测试后台广播不丢失表单
+    await page.getByTestId("sidebar-header-new-session").click();
+    await page.getByTestId("new-session-worktree-switch").click();
+    await page.getByTestId("new-session-base-branch-trigger").click();
+    await expect(page.getByTestId("new-session-base-branch-content")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("new-session-base-branch-content")).toHaveCount(0);
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+
+    await page.getByTestId("new-session-title-input").fill("新建 Worktree 会话");
+    await page.getByRole("button", { name: "D:/Sandbox/Auriga" }).click();
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Sandbox/Auriga");
+
+    // 触发后台 sessions_summary 广播，验证用户输入与 Worktree 开关不被静默重置（F03-R1-02）
+    await page.evaluate(() =>
+      window.__aurigaSidebarPreview?.triggerBackgroundSessionsRefresh(),
+    );
+    await expect(page.getByTestId("new-session-title-input")).toHaveValue("新建 Worktree 会话");
+    await expect(page.getByTestId("new-session-dir-input")).toHaveValue("D:/Sandbox/Auriga");
+    await expect(page.getByTestId("new-session-worktree-input")).toBeChecked();
+
+    await page.getByRole("button", { name: "D:/Workspace/Auriga" }).click();
+    await page.getByTestId("new-session-submit").click();
+    await expect(page.getByTestId("modal-new-session")).toHaveCount(0);
+
+    // 3. Fork 弹窗：非法与重名拦截 -> 同驱动原生 session_fork -> 异构驱动降级 session_create
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await page.getByTestId("context-menu-fork").click();
+    await expect(page.getByTestId("modal-fork-session")).toBeVisible();
+    await expect(page.getByTestId("fork-mode-badge")).toContainText("原生分叉");
+
+    // 非法 Git 引用字符拦截
+    await page.getByTestId("fork-branch-input").fill("bad..branch");
+    await expect(page.getByTestId("fork-branch-error")).toBeVisible();
+    await expect(page.getByTestId("fork-submit-btn")).toBeDisabled();
+
+    // 重名分支拦截
+    await page.getByTestId("fork-branch-input").fill("feat/sidebar-tree");
+    await expect(page.getByTestId("fork-branch-error")).toBeVisible();
+    await expect(page.getByTestId("fork-submit-btn")).toBeDisabled();
+    await page.getByTestId("fork-reset-branch-btn").click();
+    await expect(page.getByTestId("fork-submit-btn")).toBeEnabled();
+    await page.getByTestId("fork-submit-btn").click();
+    await expect(page.getByTestId("modal-fork-session")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_fork",
+          );
+          return calls[calls.length - 1]?.payload ?? null;
+        }),
+      )
+      .toMatchObject({
+        sessionId: "sess-alpha",
+        useWorktree: true,
+        baseBranch: "feat/sidebar-tree",
+      });
+
+    // 再次打开 Fork 弹窗切换异构驱动 agy，并验证后台刷新不重置驱动选择后提交 session_create
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await page.getByTestId("context-menu-fork").click();
+    await page.getByTestId("fork-harness-agy").click();
+    await expect(page.getByTestId("fork-mode-badge")).toContainText("独立 Worktree 全新会话");
+    await page.evaluate(() =>
+      window.__aurigaSidebarPreview?.triggerBackgroundSessionsRefresh(),
+    );
+    await expect(page.getByTestId("fork-mode-badge")).toContainText("独立 Worktree 全新会话");
+    await page.getByTestId("fork-submit-btn").click();
+    await expect(page.getByTestId("modal-fork-session")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_create",
+          );
+          return calls[calls.length - 1]?.payload ?? null;
+        }),
+      )
+      .toMatchObject({
+        workspacePath: "D:/Workspace/Auriga",
+        harnessId: "agy",
+        useWorktree: true,
+      });
+
+    // 4. 归档与彻底删除确认弹窗：每次打开 cleanupWorktree 强制默认不勾选（false）
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await page.getByTestId("context-menu-archive").click();
+    await expect(page.getByTestId("modal-archive-delete-session")).toBeVisible();
+    await expect(page.getByTestId("archive-cleanup-worktree-input")).not.toBeChecked();
+    await page.getByTestId("archive-delete-confirm-btn").click();
+    await expect(page.getByTestId("modal-archive-delete-session")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_archive",
+          );
+          const last = calls[calls.length - 1]?.payload as
+            | { cleanupWorktree?: boolean; archived?: boolean }
+            | undefined;
+          return last?.cleanupWorktree ?? null;
+        }),
+      )
+      .toBe(false);
+
+    // 切到已归档并取消归档，再打开彻底删除弹窗：再次验证初始未勾选，然后显式勾选清理提交
+    await page.getByTestId("sidebar-filter-archived").click();
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await page.getByTestId("context-menu-unarchive").click();
+    await page.getByTestId("sidebar-filter-all").click();
+
+    await page.getByTestId("sidebar-session-menu-sess-alpha").click();
+    await page.getByTestId("context-menu-delete-hard").click();
+    await expect(page.getByTestId("archive-cleanup-worktree-input")).not.toBeChecked();
+    await page.getByTestId("archive-cleanup-worktree-checkbox").click();
+    await expect(page.getByTestId("archive-cleanup-worktree-input")).toBeChecked();
+    await page.getByTestId("archive-delete-confirm-btn").click();
+    await expect(page.getByTestId("modal-archive-delete-session")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-session-sess-alpha")).toHaveCount(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls = (window.__aurigaMockHost?.getCommandCalls() ?? []).filter(
+            (c) => c.action === "session_delete_hard",
+          );
+          const last = calls[calls.length - 1]?.payload as
+            | { cleanupWorktree?: boolean }
+            | undefined;
+          return last?.cleanupWorktree ?? null;
+        }),
+      )
+      .toBe(true);
+
+    // 5. 390×600 窄视口全覆盖：
+    //    5a. 抽屉内展开本地过滤框按 Escape 仅收起过滤框而不误关整张抽屉（F03-R1-01）
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("aw-toggle-sidebar-btn").click();
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await page.getByTestId("sidebar-toggle-search").click();
+    await expect(page.getByTestId("sidebar-search-input")).toBeVisible();
+    await page.getByTestId("sidebar-search-input").fill("Sandbox");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("sidebar-search-wrap")).toHaveCount(0);
+    await expect(page.getByTestId("workbench-sidebar")).toBeVisible();
+    await assertZeroOverflow(page);
+
+    //    5b. 窄视口抽屉内上下文菜单零溢出
+    await page.getByTestId("sidebar-session-menu-sess-sandbox-1").click();
+    await expect(page.getByTestId("session-context-menu")).toBeVisible();
+    await assertZeroOverflow(page);
+
+    //    5c. 窄视口下依次打开 Rename / Fork / Archive / New 弹窗并注入超长不可换行文本验证零溢出
+    const longToken = "UNBREAKABLE_SEGMENT_".repeat(5);
+
+    // Rename 弹窗
+    await page.getByTestId("context-menu-rename").click();
+    await expect(page.getByTestId("modal-rename-session")).toBeVisible();
+    await page.getByTestId("rename-session-input").fill(longToken);
+    await assertZeroOverflow(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-rename-session")).toHaveCount(0);
+
+    // Fork 弹窗（超长分支名）
+    await page.getByTestId("sidebar-session-menu-sess-sandbox-1").click();
+    await page.getByTestId("context-menu-fork").click();
+    await expect(page.getByTestId("modal-fork-session")).toBeVisible();
+    await page.getByTestId("fork-branch-input").fill(`fork/${longToken}`);
+    await assertZeroOverflow(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-fork-session")).toHaveCount(0);
+
+    // Archive 弹窗
+    await page.getByTestId("sidebar-session-menu-sess-sandbox-1").click();
+    await page.getByTestId("context-menu-archive").click();
+    await expect(page.getByTestId("modal-archive-delete-session")).toBeVisible();
+    await assertZeroOverflow(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("modal-archive-delete-session")).toHaveCount(0);
+
+    // New 弹窗（超长路径 + 无模糊遮罩）
+    await page.getByTestId("sidebar-header-new-session").click();
+    await expect(page.getByTestId("modal-new-session")).toBeVisible();
+    await page.getByTestId("new-session-dir-input").fill(`/srv/${longToken}`);
+    const modalBackdropFilter = await page.evaluate(() => {
+      const overlay = document.querySelector(".aw-modal-overlay");
+      return overlay ? getComputedStyle(overlay).backdropFilter : "missing";
+    });
+    expect(modalBackdropFilter).toBe("none");
+    await assertZeroOverflow(page);
+
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+});

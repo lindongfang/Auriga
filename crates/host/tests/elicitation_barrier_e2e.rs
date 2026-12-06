@@ -1,0 +1,1298 @@
+//! Elicitation 多题结构化提问卡与单次裁决屏障端到端验收测试（ACP-045 / ACP-046 / SESS-031 / SESS-032）。
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use auriga_contract::{
+    AccessScope, ApprovalCardStatus, ClientKind, CommandPayload, CommandResponse,
+    ContractErrorCategory, DeviceAssertion, ElicitationCardPayload, ElicitationCardStatus,
+    ElicitationDecisionInput, ElicitationQuestionAnswerWire, ElicitationRespondParams,
+    ElicitationRespondedResult, HelloFrame, PermissionDecisionInput, ServerFrame,
+    SessionCancelParams, SessionCreateParams, SessionDeleteHardParams, SessionHistoryPageParams,
+    SessionPromptParams, SubagentStatus, TimelineItemKind, TurnPageDirectionWire,
+};
+use auriga_control_plane::domain::trust::{
+    LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
+};
+use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
+use auriga_host::login_env::LoginEnvProvider;
+use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_platform::HostPaths;
+use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::ipc::current_os_user_id;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+use support::{
+    AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
+    assert_dir_zero_secret_occurrences, live_os_process_ids, mock_harness_registry,
+};
+
+const WAIT: Duration = Duration::from_secs(12);
+const ACP_OPT_SECRET_A: &str = "AURIGA_E2E_ELICIT_SECRET_OPT_A";
+const ACP_OPT_SECRET_B: &str = "AURIGA_E2E_ELICIT_SECRET_OPT_B";
+const ACP_AFTER_PERM_SECRET: &str = "AURIGA_E2E_AFTER_ELICIT_SECRET";
+const ACP_HANG_SECRET: &str = "AURIGA_E2E_ELICIT_SECRET_HANG";
+const CODEX_OPT_SECRET: &str = "AURIGA_E2E_CODEX_SECRET_OPT";
+const CODEX_SUSPEND_SECRET: &str = "AURIGA_E2E_CODEX_SECRET_SUSPEND";
+const E2E_NOTE_SECRET: &str = "AURIGA_E2E_ELICIT_SECRET_CUSTOM_NOTE_904";
+
+fn find_mock_codex_exe() -> PathBuf {
+    let cur = std::env::current_exe().expect("current_exe");
+    let deps_dir = cur.parent().expect("deps_dir");
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+
+    for entry in fs::read_dir(deps_dir).expect("read deps_dir").flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("mock_codex_app_server-") {
+            continue;
+        }
+        #[cfg(windows)]
+        let valid_ext = path.extension().and_then(|e| e.to_str()) == Some("exe");
+        #[cfg(not(windows))]
+        let valid_ext = path.extension().is_none();
+        if !valid_ext {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, path));
+        }
+    }
+
+    best.map(|(_, p)| p)
+        .expect("mock_codex_app_server executable not found")
+}
+
+fn mock_codex_registry(env_overrides: BTreeMap<String, String>) -> HarnessRegistryConfig {
+    let mut full_env = env_overrides;
+    full_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
+    let mut cfg = HarnessRegistryConfig::new();
+    cfg.register_native(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: full_env,
+        },
+    );
+    cfg
+}
+
+fn build_isolated_host_config(
+    tmp: &TempTestDir,
+    registry: HarnessRegistryConfig,
+    turn_idle_timeout: Duration,
+) -> (HeadlessHostConfig, PathBuf) {
+    let workspace = tmp.sub("workspace");
+    fs::create_dir_all(&workspace).expect("create workspace");
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("host paths");
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    cfg.bind_local_ipc = false;
+    cfg.harness_registry = registry;
+    cfg.harness_request_timeout = Duration::from_secs(5);
+    cfg.harness_turn_idle_timeout = turn_idle_timeout;
+    cfg.harness_approval_timeout = None;
+    cfg.harness_soft_cancel_grace_timeout = Duration::from_millis(250);
+    cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+    )));
+    (cfg, workspace)
+}
+
+fn install_test_logger(tmp: &TempTestDir) -> tracing::subscriber::DefaultGuard {
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(RotatingLogWriter::new(
+            RotatingLogConfig::for_dir(tmp.sub("logs")),
+            false,
+        ))
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::subscriber::set_default(subscriber)
+}
+
+fn admit_owner_grant(host: &HeadlessHost) -> auriga_control_plane::domain::trust::ConnectionGrant {
+    host.trust_gate()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .expect("admit owner")
+}
+
+async fn connect_local_admin(host: &HeadlessHost) -> InProcessProtocolClient {
+    let admin_uid =
+        OsUserId::new(current_os_user_id().expect("os user id")).expect("valid os user id");
+    let grant = host
+        .trust_gate()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalAdminCli),
+            &LocalPeerEvidence::OsPeerCredential(admin_uid),
+        )
+        .expect("admit LocalAdmin cli");
+    InProcessProtocolClient::connect_pre_authorized(
+        host,
+        grant,
+        ClientKind::LocalAdminCli,
+        AccessScope::LocalAdmin,
+    )
+    .await
+}
+
+async fn connect_remote_notifier(host: &HeadlessHost, device_id: &str) -> InProcessProtocolClient {
+    let owner = admit_owner_grant(host);
+    let admin = owner.admin_token().expect("owner admin token");
+    host.trust_gate()
+        .approve_pairing(
+            admin,
+            PairedDevice {
+                device_id: device_id.to_owned(),
+                kind: PairedDeviceKind::Notifier {
+                    notifier_scope_id: 901,
+                },
+                public_key: vec![7, 8, 9, 10],
+            },
+        )
+        .expect("approve notifier pairing");
+    let grant = host
+        .trust_gate()
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            &DeviceAssertion {
+                device_id: device_id.to_owned(),
+                compact_jws: "valid-test-jws".to_owned(),
+            },
+        )
+        .expect("admit remote notifier");
+    InProcessProtocolClient::connect_pre_authorized(
+        host,
+        grant,
+        ClientKind::RemoteNotifierRelay,
+        AccessScope::RemoteNotifier,
+    )
+    .await
+}
+
+async fn create_and_subscribe_session(
+    client: &mut InProcessProtocolClient,
+    workspace: &Path,
+    harness_id: &str,
+    sub_id: &str,
+) -> String {
+    let CommandResponse::SessionCreate(created) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: harness_id.to_owned(),
+            title: Some(format!("elicit-e2e-{harness_id}")),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("SessionCreate")
+    else {
+        panic!("expected SessionCreate");
+    };
+    assert!(
+        client
+            .subscribe_cursor(sub_id, &created.session_id, None)
+            .await
+            .is_none()
+    );
+    created.session_id
+}
+
+async fn send_prompt(client: &mut InProcessProtocolClient, session_id: &str, text: &str) {
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session_id.to_owned(),
+            text: text.to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("SessionPrompt");
+}
+
+async fn respond_elicitation(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+    elicitation_id: &str,
+    decision: ElicitationDecisionInput,
+) -> Result<ElicitationRespondedResult, (ContractErrorCategory, String)> {
+    match client
+        .send_command(CommandPayload::ElicitationRespond(
+            ElicitationRespondParams {
+                session_id: session_id.to_owned(),
+                elicitation_id: elicitation_id.to_owned(),
+                decision,
+            },
+        ))
+        .await
+    {
+        Ok(CommandResponse::ElicitationRespond(res)) => Ok(res),
+        Ok(other) => panic!("expected ElicitationRespond, got {other:?}"),
+        Err(err) => Err(err),
+    }
+}
+
+async fn respond_elicitation_with_id(
+    client: &mut InProcessProtocolClient,
+    req_id: &str,
+    session_id: &str,
+    elicitation_id: &str,
+    decision: ElicitationDecisionInput,
+) -> Result<ElicitationRespondedResult, (ContractErrorCategory, String)> {
+    match client
+        .send_command_with_id(
+            req_id,
+            CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                session_id: session_id.to_owned(),
+                elicitation_id: elicitation_id.to_owned(),
+                decision,
+            }),
+        )
+        .await
+    {
+        Ok(CommandResponse::ElicitationRespond(res)) => Ok(res),
+        Ok(other) => panic!("expected ElicitationRespond, got {other:?}"),
+        Err(err) => Err(err),
+    }
+}
+
+async fn wait_for_pending_elicitation(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+) -> ElicitationCardPayload {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == session_id
+            && let Some(card) = d.delta.elicitation_card
+            && card.status == ElicitationCardStatus::Pending
+        {
+            return card;
+        }
+    }
+    panic!("timeout waiting for pending elicitation card on {session_id}");
+}
+
+async fn wait_for_turn_end_collecting(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+) -> (Vec<ElicitationCardPayload>, Vec<String>) {
+    let deadline = Instant::now() + WAIT;
+    let mut cards = Vec::new();
+    let mut texts = Vec::new();
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == session_id
+        {
+            if let Some(card) = d.delta.elicitation_card {
+                cards.push(card);
+            }
+            if let Some(text) = d.delta.text_delta {
+                texts.push(text);
+            }
+            if d.delta.subagent_session_id.is_none()
+                && (d.delta.item_key.ends_with(":turn_end") || d.delta.item_key.ends_with(":error"))
+            {
+                return (cards, texts);
+            }
+        }
+    }
+    panic!("timeout waiting for turn end on {session_id}");
+}
+
+async fn query_history_elicitations(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+    subagent_session_id: Option<&str>,
+) -> Vec<ElicitationCardPayload> {
+    let CommandResponse::SessionHistoryPage(page) = client
+        .send_command(CommandPayload::SessionHistoryPage(
+            SessionHistoryPageParams {
+                session_id: session_id.to_owned(),
+                generation: None,
+                subagent_session_id: subagent_session_id.map(str::to_owned),
+                direction: Some(TurnPageDirectionWire::BackwardFromLatest),
+                cursor_turn: None,
+                turns_per_page: Some(20),
+            },
+        ))
+        .await
+        .expect("SessionHistoryPage")
+    else {
+        panic!("expected SessionHistoryPage");
+    };
+    page.items
+        .into_iter()
+        .filter(|item| item.kind == TimelineItemKind::ElicitationCard)
+        .filter_map(|item| item.elicitation_card)
+        .collect()
+}
+
+fn assert_control_db_zero_secret_occurrences(data_dir: &Path, forbidden_secrets: &[&str]) {
+    for entry in fs::read_dir(data_dir).expect("read data_dir").flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| name.starts_with("control.db"))
+        {
+            let bytes = fs::read(&path).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
+            for secret in forbidden_secrets {
+                assert!(
+                    !text.contains(secret),
+                    "control.db 文件 {} 中发现未脱敏违禁秘文 '{}'",
+                    path.display(),
+                    secret
+                );
+            }
+        }
+    }
+}
+
+async fn wait_for_pid_file(pid_file: &Path) -> u32 {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Ok(raw) = fs::read_to_string(pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "pid file was not written");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+async fn assert_pid_reaped(pid: u32) {
+    let reap_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !live_os_process_ids()
+            .expect("list os pids after shutdown")
+            .contains(&pid)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "grandchild process {pid} leaked after five-step shutdown"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn verify_acp044_happy_part(
+    client: &mut InProcessProtocolClient,
+    sid: &str,
+    cap_init_file: &Path,
+) -> String {
+    send_prompt(client, sid, "[ELICIT_FORM_HAPPY] deploy").await;
+    let card = wait_for_pending_elicitation(client, sid).await;
+    assert_eq!(card.questions.len(), 2);
+    let q_region = card
+        .questions
+        .iter()
+        .find(|q| q.id == "region")
+        .expect("region question");
+    let q_features = card
+        .questions
+        .iter()
+        .find(|q| q.id == "features")
+        .expect("features question");
+    assert!(!q_region.multi_select);
+    assert!(q_features.multi_select);
+    assert!(card.allow_custom_input);
+
+    let init_raw = fs::read_to_string(cap_init_file).expect("read initialize capture");
+    let init_params: Value = serde_json::from_str(init_raw.trim()).expect("parse initialize");
+    assert_eq!(
+        init_params["capabilities"]["elicitation"]["form"],
+        serde_json::json!({})
+    );
+    assert!(
+        init_params["capabilities"]["elicitation"]
+            .get("url")
+            .is_none()
+    );
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let res = respond_elicitation(
+        client,
+        sid,
+        &card.elicitation_id,
+        ElicitationDecisionInput::Submit {
+            answers: vec![
+                ElicitationQuestionAnswerWire {
+                    question_id: "region".to_owned(),
+                    selected_option_ids: vec!["us-east".to_owned()],
+                },
+                ElicitationQuestionAnswerWire {
+                    question_id: "features".to_owned(),
+                    selected_option_ids: vec!["metrics".to_owned(), "audit".to_owned()],
+                },
+            ],
+            custom_note: Some(E2E_NOTE_SECRET.to_owned()),
+        },
+    )
+    .await
+    .expect("submit happy elicitation");
+    assert_eq!(res.status, ElicitationCardStatus::Submitted);
+
+    let deadline = Instant::now() + WAIT;
+    let mut perm_answered = false;
+    let mut final_texts = Vec::new();
+    let mut saw_submitted_card = false;
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid
+        {
+            if let Some(ec) = d.delta.elicitation_card
+                && ec.elicitation_id == card.elicitation_id
+                && ec.status == ElicitationCardStatus::Submitted
+            {
+                saw_submitted_card = true;
+            }
+            if let Some(appr) = d.delta.approval_card
+                && !perm_answered
+            {
+                client
+                    .approval_decide(
+                        sid,
+                        &appr.approval_id,
+                        PermissionDecisionInput::Selected {
+                            option_id: "allow_once".to_owned(),
+                        },
+                    )
+                    .await
+                    .expect("approve subsequent perm");
+                perm_answered = true;
+            }
+            if let Some(text) = d.delta.text_delta {
+                final_texts.push(text);
+            }
+            if d.delta.subagent_session_id.is_none() && d.delta.item_key.ends_with(":turn_end") {
+                break;
+            }
+        }
+    }
+    assert!(saw_submitted_card);
+    assert!(perm_answered);
+    let combined = final_texts.concat();
+    assert!(
+        combined.contains("elicit-ok:accept:perm-selected")
+            || combined.contains("elicit-ok:accept"),
+        "unexpected happy text: {combined}"
+    );
+    card.elicitation_id
+}
+
+async fn verify_acp044_subagent_part(
+    client: &mut InProcessProtocolClient,
+    sid: &str,
+    subagent_gate_file: &Path,
+) {
+    send_prompt(client, sid, "[ELICIT_SUBAGENT] child elicit").await;
+    let mut saw_delegation = false;
+    let mut first_child_card: Option<ElicitationCardPayload> = None;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid
+        {
+            if let Some(del) = d.delta.delegation
+                && del.subagent_session_id == "sub-elicit-1"
+                && del.status == SubagentStatus::Running
+            {
+                saw_delegation = true;
+            }
+            if let Some(ec) = d.delta.elicitation_card
+                && ec.status == ElicitationCardStatus::Pending
+            {
+                assert!(
+                    saw_delegation,
+                    "subagent elicitation card must follow subagent_delegated publication"
+                );
+                assert_eq!(ec.subagent_session_id.as_deref(), Some("sub-elicit-1"));
+                first_child_card = Some(ec);
+                break;
+            }
+        }
+    }
+    let first_child = first_child_card.expect("first subagent card");
+    respond_elicitation(
+        client,
+        sid,
+        &first_child.elicitation_id,
+        ElicitationDecisionInput::Submit {
+            answers: vec![ElicitationQuestionAnswerWire {
+                question_id: "choice".to_owned(),
+                selected_option_ids: vec!["go".to_owned()],
+            }],
+            custom_note: None,
+        },
+    )
+    .await
+    .expect("submit first subagent elicitation");
+
+    let second_child = wait_for_pending_elicitation(client, sid).await;
+    assert_eq!(
+        second_child.subagent_session_id.as_deref(),
+        Some("sub-elicit-1")
+    );
+    fs::write(subagent_gate_file, "release").expect("write subagent finish gate");
+
+    let (sub_cards, sub_texts) = wait_for_turn_end_collecting(client, sid).await;
+    assert!(sub_texts.concat().contains("subagent-elicit-done"));
+    assert!(
+        sub_cards.iter().any(|c| {
+            c.elicitation_id == second_child.elicitation_id
+                && c.status == ElicitationCardStatus::Cancelled
+        }),
+        "second subagent card must transition to Cancelled on subagent_turn_finished"
+    );
+}
+
+#[tokio::test]
+async fn acp_045_capabilities_normalization_subagent_and_invalid() {
+    let tmp = TempTestDir::new("e2e-acp044");
+    let _logger = install_test_logger(&tmp);
+    let cap_init_file = tmp.sub("initialize_params.json");
+    let elicit_log_file = tmp.sub("acp_elicit.log");
+    let subagent_gate_file = tmp.sub("subagent_finish.gate");
+
+    let registry = mock_harness_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CAPTURE_INITIALIZE_FILE".to_owned(),
+            cap_init_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_ELICITATION_LOG".to_owned(),
+            elicit_log_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_ELICIT_SUBAGENT_GATE_FILE".to_owned(),
+            subagent_gate_file.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(400));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_and_subscribe_session(&mut client, &ws, "mock", "sub-044").await;
+
+    let happy_id = verify_acp044_happy_part(&mut client, &sid, &cap_init_file).await;
+
+    send_prompt(&mut client, &sid, "[ELICIT_URL_AND_INVALID] test").await;
+    let (invalid_cards, invalid_texts) = wait_for_turn_end_collecting(&mut client, &sid).await;
+    assert!(
+        invalid_cards.is_empty(),
+        "url/empty/blank sessionId requests must not surface cards"
+    );
+    assert!(
+        invalid_texts
+            .concat()
+            .contains("invalid-modes:cancel:-32602:-32602:cancel"),
+        "unexpected invalid modes text: {}",
+        invalid_texts.concat()
+    );
+
+    verify_acp044_subagent_part(&mut client, &sid, &subagent_gate_file).await;
+
+    let mock_log = fs::read_to_string(&elicit_log_file).expect("read mock elicit log");
+    assert!(mock_log.contains("happy_elicit_resp={\"action\":\"accept\""));
+    assert!(mock_log.contains("subagent_finish_resp={\"action\":\"cancel\"}"));
+
+    let history_cards = query_history_elicitations(&mut client, &sid, None).await;
+    assert!(
+        history_cards
+            .iter()
+            .any(|c| c.elicitation_id == happy_id && c.status == ElicitationCardStatus::Submitted)
+    );
+
+    drop(client);
+    host.shutdown().await;
+    assert_dir_zero_secret_occurrences(
+        &tmp.sub("logs"),
+        &[
+            ACP_OPT_SECRET_A,
+            ACP_OPT_SECRET_B,
+            ACP_AFTER_PERM_SECRET,
+            E2E_NOTE_SECRET,
+        ],
+    );
+    assert_control_db_zero_secret_occurrences(
+        &tmp.sub("data"),
+        &[
+            ACP_OPT_SECRET_A,
+            ACP_OPT_SECRET_B,
+            ACP_AFTER_PERM_SECRET,
+            E2E_NOTE_SECRET,
+        ],
+    );
+}
+
+async fn wait_turn_end_approving_once(
+    client: &mut InProcessProtocolClient,
+    sid: &str,
+    approve_option_id: &str,
+) -> Vec<String> {
+    let deadline = Instant::now() + WAIT;
+    let mut perm_decided = false;
+    let mut texts = Vec::new();
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid
+        {
+            if let Some(appr) = d.delta.approval_card
+                && !perm_decided
+                && appr.status == ApprovalCardStatus::Pending
+            {
+                client
+                    .approval_decide(
+                        sid,
+                        &appr.approval_id,
+                        PermissionDecisionInput::Selected {
+                            option_id: approve_option_id.to_owned(),
+                        },
+                    )
+                    .await
+                    .expect("approve perm");
+                perm_decided = true;
+            }
+            if let Some(text) = d.delta.text_delta {
+                texts.push(text);
+            }
+            if d.delta.subagent_session_id.is_none() && d.delta.item_key.ends_with(":turn_end") {
+                assert!(
+                    perm_decided,
+                    "expected subsequent approval card before turn_end"
+                );
+                return texts;
+            }
+        }
+    }
+    panic!("timeout waiting for turn_end with approval on {sid}");
+}
+
+async fn verify_acp045_codex_happy_part() {
+    let tmp = TempTestDir::new("e2e-acp045-codex-happy");
+    let _logger = install_test_logger(&tmp);
+    let codex_log = tmp.sub("codex_wire.log");
+    let registry = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "elicit_happy".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_LOG".to_owned(),
+            codex_log.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(400));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start codex happy host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_and_subscribe_session(&mut client, &ws, "codex", "sub-045-a").await;
+
+    send_prompt(&mut client, &sid, "ask structured user input").await;
+    let card = wait_for_pending_elicitation(&mut client, &sid).await;
+    assert_eq!(card.questions.len(), 2);
+    assert_eq!(card.questions[0].id, "deploy_env");
+    assert_eq!(card.questions[0].short_stem.as_deref(), Some("环境选择"));
+    assert_eq!(card.questions[0].options[0].id, "opt_1");
+    assert_eq!(card.questions[1].id, "confirm_mode");
+    assert_eq!(card.questions[1].options[0].id, "dup");
+    assert_eq!(card.questions[1].options[1].id, "dup#2");
+
+    tokio::time::sleep(Duration::from_millis(850)).await;
+    respond_elicitation(
+        &mut client,
+        &sid,
+        &card.elicitation_id,
+        ElicitationDecisionInput::Submit {
+            answers: vec![
+                ElicitationQuestionAnswerWire {
+                    question_id: "deploy_env".to_owned(),
+                    selected_option_ids: vec!["opt_1".to_owned()],
+                },
+                ElicitationQuestionAnswerWire {
+                    question_id: "confirm_mode".to_owned(),
+                    selected_option_ids: vec!["dup#2".to_owned()],
+                },
+            ],
+            custom_note: Some(E2E_NOTE_SECRET.to_owned()),
+        },
+    )
+    .await
+    .expect("submit codex elicitation");
+
+    let texts = wait_turn_end_approving_once(&mut client, &sid, "accept").await;
+    assert!(texts.concat().contains("codex-elicit-answered"));
+
+    let raw_wire = fs::read_to_string(&codex_log).expect("read codex wire log");
+    let answer_line = raw_wire
+        .lines()
+        .find(|line| line.contains("\"id\":9101") && line.contains("\"result\""))
+        .expect("9101 response in codex wire log");
+    let parsed: Value = serde_json::from_str(answer_line).expect("parse 9101 response");
+    assert_eq!(
+        parsed["result"]["answers"]["deploy_env"]["answers"],
+        serde_json::json!([format!("Staging [{CODEX_OPT_SECRET}]"), E2E_NOTE_SECRET])
+    );
+    assert_eq!(
+        parsed["result"]["answers"]["confirm_mode"]["answers"],
+        serde_json::json!(["第二选项"])
+    );
+
+    drop(client);
+    host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[CODEX_OPT_SECRET, E2E_NOTE_SECRET]);
+    assert_control_db_zero_secret_occurrences(
+        &tmp.sub("data"),
+        &[CODEX_OPT_SECRET, E2E_NOTE_SECRET],
+    );
+}
+
+async fn verify_acp045_codex_subagent_and_resolved_part() {
+    let tmp = TempTestDir::new("e2e-acp045-codex-sub");
+    let codex_log = tmp.sub("codex_sub_wire.log");
+    let registry = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "elicit_subagent_and_unbound_and_resolved".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_LOG".to_owned(),
+            codex_log.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_secs(3));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start codex sub host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_and_subscribe_session(&mut client, &ws, "codex", "sub-045-b").await;
+
+    send_prompt(&mut client, &sid, "subagent and resolved").await;
+    let mut saw_resolved_pending = false;
+    let mut saw_resolved_cancelled = false;
+    let mut live_card: Option<ElicitationCardPayload> = None;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid
+            && let Some(card) = d.delta.elicitation_card
+        {
+            assert_ne!(
+                card.questions[0].id, "q_rogue",
+                "unbound thread request must never surface"
+            );
+            assert_eq!(
+                card.subagent_session_id.as_deref(),
+                Some("codex-elicit-child-1")
+            );
+            if card.questions[0].id == "q_res" {
+                if card.status == ElicitationCardStatus::Pending {
+                    saw_resolved_pending = true;
+                } else if card.status == ElicitationCardStatus::Cancelled {
+                    saw_resolved_cancelled = true;
+                }
+            } else if card.questions[0].id == "q_live"
+                && card.status == ElicitationCardStatus::Pending
+            {
+                live_card = Some(card);
+                if saw_resolved_cancelled {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(saw_resolved_pending && saw_resolved_cancelled);
+    let live = live_card.expect("live child user input card");
+    respond_elicitation(
+        &mut client,
+        &sid,
+        &live.elicitation_id,
+        ElicitationDecisionInput::Submit {
+            answers: Vec::new(),
+            custom_note: Some("subagent-note".to_owned()),
+        },
+    )
+    .await
+    .expect("submit child user input");
+
+    let (_, texts) = wait_for_turn_end_collecting(&mut client, &sid).await;
+    assert!(texts.concat().contains("codex-subagent-elicit-complete"));
+
+    let wire = fs::read_to_string(&codex_log).expect("read codex sub wire");
+    assert!(
+        wire.lines()
+            .any(|l| l.contains("\"id\":\"rogue-ui-1\"") && l.contains("\"answers\":{}")),
+        "rogue thread must receive immediate empty answers"
+    );
+
+    drop(client);
+    host.shutdown().await;
+}
+
+async fn verify_acp045_peer_cancel_watchdog_part() {
+    let tmp = TempTestDir::new("e2e-acp045-peer-cancel");
+    let registry = mock_harness_registry(BTreeMap::new());
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(400));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start acp peer cancel host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_and_subscribe_session(&mut client, &ws, "mock", "sub-045-c").await;
+
+    send_prompt(&mut client, &sid, "[ELICIT_PEER_CANCEL] concurrent").await;
+    let mut perm_id: Option<String> = None;
+    let mut elicit_cancelled = false;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline && !(perm_id.is_some() && elicit_cancelled) {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == sid
+        {
+            if let Some(appr) = d.delta.approval_card {
+                perm_id = Some(appr.approval_id);
+            }
+            if let Some(ec) = d.delta.elicitation_card
+                && ec.status == ElicitationCardStatus::Cancelled
+            {
+                elicit_cancelled = true;
+            }
+        }
+    }
+    assert!(elicit_cancelled);
+    let appr_id = perm_id.expect("concurrent approval must stay open");
+    tokio::time::sleep(Duration::from_millis(850)).await;
+    client
+        .approval_decide(
+            &sid,
+            &appr_id,
+            PermissionDecisionInput::Selected {
+                option_id: "allow_once".to_owned(),
+            },
+        )
+        .await
+        .expect("approve remaining permission");
+    let (_, texts) = wait_for_turn_end_collecting(&mut client, &sid).await;
+    assert!(texts.concat().contains("peer-cancelled:cancel"));
+
+    drop(client);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_046_codex_user_input_and_peer_cancel_watchdog() {
+    verify_acp045_codex_happy_part().await;
+    verify_acp045_codex_subagent_and_resolved_part().await;
+    verify_acp045_peer_cancel_watchdog_part().await;
+}
+
+async fn verify_sess027_auth_and_validation(
+    admin: &mut InProcessProtocolClient,
+    notifier: &mut InProcessProtocolClient,
+    owner: &mut InProcessProtocolClient,
+    sid: &str,
+    elicit_id: &str,
+) {
+    let dummy_submit = ElicitationDecisionInput::Submit {
+        answers: vec![ElicitationQuestionAnswerWire {
+            question_id: "region".to_owned(),
+            selected_option_ids: vec!["us-east".to_owned()],
+        }],
+        custom_note: None,
+    };
+    let (admin_cat, _) = respond_elicitation(admin, sid, elicit_id, dummy_submit.clone())
+        .await
+        .expect_err("LocalAdmin must be rejected");
+    assert_eq!(admin_cat, ContractErrorCategory::Unauthorized);
+    let (notif_cat, _) = respond_elicitation(notifier, sid, elicit_id, dummy_submit)
+        .await
+        .expect_err("RemoteNotifier must be rejected");
+    assert_eq!(notif_cat, ContractErrorCategory::Unauthorized);
+
+    let (invalid_cat, _) = respond_elicitation(
+        owner,
+        sid,
+        elicit_id,
+        ElicitationDecisionInput::Submit {
+            answers: vec![ElicitationQuestionAnswerWire {
+                question_id: "region".to_owned(),
+                selected_option_ids: vec!["us-east".to_owned(), "eu-west".to_owned()],
+            }],
+            custom_note: None,
+        },
+    )
+    .await
+    .expect_err("multi-select on single-choice must fail");
+    assert_eq!(invalid_cat, ContractErrorCategory::InvalidRequest);
+
+    let (too_long_cat, _) = respond_elicitation(
+        owner,
+        sid,
+        elicit_id,
+        ElicitationDecisionInput::Submit {
+            answers: Vec::new(),
+            custom_note: Some("x".repeat(16_385)),
+        },
+    )
+    .await
+    .expect_err("oversize customNote must fail");
+    assert_eq!(too_long_cat, ContractErrorCategory::InvalidRequest);
+}
+
+async fn verify_sess027_restart_history_v5(tmp: &TempTestDir, sid: &str, elicit_id: &str) {
+    let transcript_db = tmp.sub("data").join("transcript.db");
+    let conn = Connection::open_with_flags(&transcript_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("open transcript.db");
+    let schema_ver: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("query PRAGMA user_version");
+    assert_eq!(schema_ver, 5, "transcript.db schema version must remain 5");
+    drop(conn);
+
+    let (restarted_cfg, _) = build_isolated_host_config(
+        tmp,
+        mock_harness_registry(BTreeMap::new()),
+        Duration::from_secs(5),
+    );
+    let restarted_host =
+        HeadlessHost::start_with_device_verifier(restarted_cfg, Box::new(AcceptMatchingTestJws))
+            .expect("restart host");
+    let mut restarted_client = InProcessProtocolClient::connect_local_owner(&restarted_host).await;
+    let restored = query_history_elicitations(&mut restarted_client, sid, None).await;
+    let restored_card = restored
+        .into_iter()
+        .find(|c| c.elicitation_id == elicit_id)
+        .expect("restored elicitation card after restart");
+    assert_eq!(restored_card.status, ElicitationCardStatus::Submitted);
+    assert_eq!(restored_card.questions.len(), 2);
+    assert!(restored_card.submitted_answer.is_some());
+
+    drop(restarted_client);
+    restarted_host.shutdown().await;
+}
+
+async fn verify_sess027_race_and_replay(
+    owner: &mut InProcessProtocolClient,
+    remote: &mut InProcessProtocolClient,
+    sid: &str,
+    elicitation_id: &str,
+) {
+    let win_req_id = "elicit-race-winner-req-1";
+    let lose_req_id = "elicit-race-loser-req-1";
+    let win_decision = ElicitationDecisionInput::Submit {
+        answers: vec![
+            ElicitationQuestionAnswerWire {
+                question_id: "region".to_owned(),
+                selected_option_ids: vec!["eu-west".to_owned()],
+            },
+            ElicitationQuestionAnswerWire {
+                question_id: "features".to_owned(),
+                selected_option_ids: vec!["metrics".to_owned()],
+            },
+        ],
+        custom_note: Some("chosen-by-winner".to_owned()),
+    };
+    let lose_decision = ElicitationDecisionInput::Submit {
+        answers: vec![
+            ElicitationQuestionAnswerWire {
+                question_id: "region".to_owned(),
+                selected_option_ids: vec!["us-east".to_owned()],
+            },
+            ElicitationQuestionAnswerWire {
+                question_id: "features".to_owned(),
+                selected_option_ids: vec!["audit".to_owned()],
+            },
+        ],
+        custom_note: None,
+    };
+
+    let (res_a, res_b) = tokio::join!(
+        respond_elicitation_with_id(owner, win_req_id, sid, elicitation_id, win_decision.clone()),
+        respond_elicitation_with_id(
+            remote,
+            lose_req_id,
+            sid,
+            elicitation_id,
+            lose_decision.clone()
+        ),
+    );
+    let (winner_outcome, loser_err, owner_won) = match (res_a, res_b) {
+        (Ok(ok), Err(err)) => (ok, err, true),
+        (Err(err), Ok(ok)) => (ok, err, false),
+        other => panic!("concurrent race must yield exactly 1 Ok and 1 Err, got {other:?}"),
+    };
+    assert_eq!(winner_outcome.status, ElicitationCardStatus::Submitted);
+    assert_eq!(loser_err.0, ContractErrorCategory::InvalidRequest);
+
+    let (replay_req, replay_same, replay_diff, winner_client) = if owner_won {
+        (win_req_id, win_decision, lose_decision, owner)
+    } else {
+        (lose_req_id, lose_decision, win_decision, remote)
+    };
+    let replay_ok =
+        respond_elicitation_with_id(winner_client, replay_req, sid, elicitation_id, replay_same)
+            .await
+            .expect("replayed winner request must return Persistent cached result");
+    assert_eq!(replay_ok.status, ElicitationCardStatus::Submitted);
+    let conflict =
+        respond_elicitation_with_id(winner_client, replay_req, sid, elicitation_id, replay_diff)
+            .await
+            .expect_err("reused requestId with modified payload must return InvalidRequest");
+    assert_eq!(conflict.0, ContractErrorCategory::InvalidRequest);
+}
+
+#[tokio::test]
+async fn sess_031_auth_validation_race_idempotency_and_history_restore() {
+    let tmp = TempTestDir::new("e2e-sess027");
+    let elicit_log = tmp.sub("sess027_elicit.log");
+    let registry = mock_harness_registry(BTreeMap::from([(
+        "AURIGA_MOCK_ELICITATION_LOG".to_owned(),
+        elicit_log.to_string_lossy().into_owned(),
+    )]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_secs(5));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start sess027 host");
+
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let remote_grant = admit_remote_client_grant(&host, "remote-phone-27");
+    let mut remote = InProcessProtocolClient::connect_pre_authorized(
+        &host,
+        remote_grant,
+        ClientKind::RemoteSessionClient,
+        AccessScope::RemoteClient,
+    )
+    .await;
+    let mut admin = connect_local_admin(&host).await;
+    let mut notifier = connect_remote_notifier(&host, "notifier-27").await;
+
+    let sid = create_and_subscribe_session(&mut owner, &ws, "mock", "sub-027-owner").await;
+    assert!(
+        remote
+            .subscribe_cursor("sub-027-remote", &sid, None)
+            .await
+            .is_none()
+    );
+
+    send_prompt(&mut owner, &sid, "[ELICIT_FORM_HAPPY] race check").await;
+    let card = wait_for_pending_elicitation(&mut owner, &sid).await;
+
+    verify_sess027_auth_and_validation(
+        &mut admin,
+        &mut notifier,
+        &mut owner,
+        &sid,
+        &card.elicitation_id,
+    )
+    .await;
+    verify_sess027_race_and_replay(&mut owner, &mut remote, &sid, &card.elicitation_id).await;
+
+    let _ = wait_turn_end_approving_once(&mut owner, &sid, "allow_once").await;
+
+    let mock_log = fs::read_to_string(&elicit_log).expect("read sess027 mock log");
+    assert_eq!(mock_log.matches("happy_elicit_resp=").count(), 1);
+
+    drop((owner, remote, admin, notifier));
+    host.shutdown().await;
+    verify_sess027_restart_history_v5(&tmp, &sid, &card.elicitation_id).await;
+}
+
+async fn verify_sess028_cancel_and_hard_delete(client: &mut InProcessProtocolClient, ws: &Path) {
+    let sid_cancel = create_and_subscribe_session(client, ws, "mock", "sub-028-cancel").await;
+    send_prompt(client, &sid_cancel, "[ELICIT_HANG_GRANDCHILD] cancel").await;
+    let pending_cancel = wait_for_pending_elicitation(client, &sid_cancel).await;
+    client
+        .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: sid_cancel.clone(),
+        }))
+        .await
+        .expect("SessionCancel");
+    let (cancel_cards, _) = wait_for_turn_end_collecting(client, &sid_cancel).await;
+    assert!(cancel_cards.iter().any(|c| {
+        c.elicitation_id == pending_cancel.elicitation_id
+            && c.status == ElicitationCardStatus::Cancelled
+    }));
+
+    let sid_delete = create_and_subscribe_session(client, ws, "mock", "sub-028-delete").await;
+    send_prompt(client, &sid_delete, "[ELICIT_HANG_GRANDCHILD] delete").await;
+    let _pending_del = wait_for_pending_elicitation(client, &sid_delete).await;
+    let CommandResponse::SessionDeleteHard(del_res) = client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: sid_delete.clone(),
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("SessionDeleteHard")
+    else {
+        panic!("expected SessionDeleteHard");
+    };
+    assert!(del_res.deleted);
+}
+
+async fn verify_sess028_acp_cancel_delete_and_shutdown_reap() {
+    let tmp = TempTestDir::new("e2e-sess028");
+    let _logger = install_test_logger(&tmp);
+    let grandchild_pid_file = tmp.sub("acp_grandchild.pid");
+    let elicit_log = tmp.sub("sess028_elicit.log");
+
+    let registry = mock_harness_registry(BTreeMap::from([
+        (
+            "AURIGA_GRANDCHILD_PID_FILE".to_owned(),
+            grandchild_pid_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_ELICITATION_LOG".to_owned(),
+            elicit_log.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_secs(10));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start sess028 host");
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    verify_sess028_cancel_and_hard_delete(&mut client, &ws).await;
+
+    let _ = fs::remove_file(&grandchild_pid_file);
+    let sid_shutdown = create_and_subscribe_session(&mut client, &ws, "mock", "sub-028-sd").await;
+    send_prompt(
+        &mut client,
+        &sid_shutdown,
+        "[ELICIT_HANG_GRANDCHILD] shutdown",
+    )
+    .await;
+    let pending_sd = wait_for_pending_elicitation(&mut client, &sid_shutdown).await;
+    let grandchild_pid = wait_for_pid_file(&grandchild_pid_file).await;
+    assert!(
+        live_os_process_ids()
+            .expect("list os pids")
+            .contains(&grandchild_pid)
+    );
+
+    host.shutdown().await;
+    let mut saw_goodbye = false;
+    while let Some(frame) = client.next_frame(Duration::from_millis(250)).await {
+        if matches!(
+            frame,
+            ServerFrame::Goodbye {
+                reason: auriga_contract::DisconnectReason::HostShutdown
+            }
+        ) {
+            saw_goodbye = true;
+            break;
+        }
+    }
+    assert!(
+        saw_goodbye,
+        "online client must receive Goodbye(HostShutdown)"
+    );
+    drop(client);
+    assert_pid_reaped(grandchild_pid).await;
+
+    let (restarted_cfg, _) = build_isolated_host_config(
+        &tmp,
+        mock_harness_registry(BTreeMap::new()),
+        Duration::from_secs(5),
+    );
+    let restarted_host =
+        HeadlessHost::start_with_device_verifier(restarted_cfg, Box::new(AcceptMatchingTestJws))
+            .expect("restart sess028 host");
+    let mut restarted_client = InProcessProtocolClient::connect_local_owner(&restarted_host).await;
+    let restored = query_history_elicitations(&mut restarted_client, &sid_shutdown, None).await;
+    let restored_card = restored
+        .into_iter()
+        .find(|c| c.elicitation_id == pending_sd.elicitation_id)
+        .expect("shutdown elicitation card must be restored");
+    assert_eq!(restored_card.status, ElicitationCardStatus::Cancelled);
+    assert!(restored_card.submitted_answer.is_none());
+
+    drop(restarted_client);
+    restarted_host.shutdown().await;
+    assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[ACP_HANG_SECRET]);
+    assert_control_db_zero_secret_occurrences(&tmp.sub("data"), &[ACP_HANG_SECRET]);
+}
+
+async fn verify_sess028_codex_shutdown_reap() {
+    let tmp_codex = TempTestDir::new("e2e-sess028-codex");
+    let _codex_logger = install_test_logger(&tmp_codex);
+    let codex_pid_file = tmp_codex.sub("codex_grandchild.pid");
+    let registry_codex = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "elicit_suspend_grandchild".to_owned(),
+        ),
+        (
+            "AURIGA_GRANDCHILD_PID_FILE".to_owned(),
+            codex_pid_file.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (codex_cfg, codex_ws) =
+        build_isolated_host_config(&tmp_codex, registry_codex, Duration::from_secs(10));
+    let codex_host =
+        HeadlessHost::start_with_device_verifier(codex_cfg, Box::new(AcceptMatchingTestJws))
+            .expect("start codex shutdown host");
+    let mut codex_client = InProcessProtocolClient::connect_local_owner(&codex_host).await;
+    let codex_sid =
+        create_and_subscribe_session(&mut codex_client, &codex_ws, "codex", "sub-028-cx").await;
+    send_prompt(&mut codex_client, &codex_sid, "suspend codex").await;
+    let _codex_pending = wait_for_pending_elicitation(&mut codex_client, &codex_sid).await;
+
+    let codex_gc_pid = wait_for_pid_file(&codex_pid_file).await;
+    assert!(
+        live_os_process_ids()
+            .expect("list codex os pids")
+            .contains(&codex_gc_pid)
+    );
+    codex_host.shutdown().await;
+    drop(codex_client);
+    assert_pid_reaped(codex_gc_pid).await;
+    assert_dir_zero_secret_occurrences(&tmp_codex.sub("logs"), &[CODEX_SUSPEND_SECRET]);
+}
+
+#[tokio::test]
+async fn sess_032_lifecycle_fail_close_reap_and_zero_secret_leak() {
+    verify_sess028_acp_cancel_delete_and_shutdown_reap().await;
+    verify_sess028_codex_shutdown_reap().await;
+}

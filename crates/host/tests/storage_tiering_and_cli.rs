@@ -92,6 +92,8 @@ fn write_heavy_tool_call(
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append tool_call");
@@ -505,6 +507,10 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             archived: true,
             created_at_ms: old_ms,
             updated_at_ms: old_ms,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
         })
         .expect("create arch-off");
         cs.shutdown().expect("shutdown cs");
@@ -593,6 +599,10 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             archived,
             created_at_ms: updated,
             updated_at_ms: updated,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
         })
         .expect("create seeded session");
     }
@@ -625,6 +635,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append user");
@@ -645,6 +657,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append assistant");
@@ -679,6 +693,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append delegation");
