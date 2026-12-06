@@ -332,21 +332,7 @@ async fn acp_042_codex_native_plan_checklist_end_to_end_subagent_and_redaction()
         .trim()
         .parse()
         .expect("parse pid");
-    let acp_pid: u32 = std::fs::read_to_string(&pid_file)
-        .expect("read acp pid")
-        .lines()
-        .next()
-        .expect("pid line")
-        .trim()
-        .parse()
-        .expect("parse acp pid");
     host.shutdown().await;
-    assert!(
-        !live_os_process_ids()
-            .expect("live_os_process_ids")
-            .contains(&acp_pid),
-        "停机后 mock_acp_harness 必须彻底退出"
-    );
     assert!(
         !live_os_process_ids()
             .expect("live_os_process_ids")

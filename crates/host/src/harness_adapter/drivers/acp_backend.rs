@@ -2559,7 +2559,9 @@ fn translate_acp_update(
     }
 
     let kind = match update_kind {
-        Some("agent_thought" | "agent_thought_chunk" | "plan") => TimelineItemKind::ReasoningBlock,
+        Some("agent_thought" | "agent_thought_chunk" | "plan" | "plan_update") => {
+            TimelineItemKind::ReasoningBlock
+        }
         Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
             TimelineItemKind::ToolCall
         }
@@ -3233,5 +3235,26 @@ mod tests {
         assert!(preview.text.contains("[x] "));
         assert!(preview.text.contains("[~] 检查配置"));
         assert!(!preview.text.contains("sk-1234567890abcdef"));
+    }
+
+    #[test]
+    fn acp_042_plain_text_plan_update_falls_back_to_reasoning_block() {
+        for update_kind in ["plan", "plan_update"] {
+            let payload: Value = serde_json::from_str(&format!(
+                r#"{{"sessionUpdate":"{update_kind}","text":"plain plan note"}}"#
+            ))
+            .expect("json");
+            let mut seq = 0_u64;
+            let event = translate_acp_update(&payload, Some(update_kind), None, &mut seq);
+            match event {
+                Some(HarnessStreamEvent::Delta {
+                    kind, text_delta, ..
+                }) => {
+                    assert_eq!(kind, TimelineItemKind::ReasoningBlock);
+                    assert_eq!(text_delta.as_deref(), Some("plain plan note"));
+                }
+                other => panic!("预期 {update_kind} 回退为 ReasoningBlock，实际：{other:?}"),
+            }
+        }
     }
 }
