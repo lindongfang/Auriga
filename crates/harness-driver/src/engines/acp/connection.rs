@@ -1,6 +1,6 @@
 //! ACP 受管进程异步连接引擎、三线程同步管道桥接与防 OOM 换行读取。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::future::Future;
 use std::io::{Read, Write};
@@ -18,6 +18,11 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::elicitation::{
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationRequest,
+    DriverElicitationDecision, PendingReverseKind, build_acp_elicitation_response_value,
+    parse_acp_elicitation_params,
+};
 use crate::engines::acp::protocol::{
     AcpNegotiatedInfo, AcpPermissionDecision, AcpPermissionParams, AcpPermissionRequest,
     AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpUpdateEvent, ClientInfo,
@@ -56,6 +61,17 @@ pub type SessionEstablishedObserver = Arc<dyn Fn(&str, AcpProtocolGeneration) + 
 pub type PermissionRouter =
     Arc<dyn Fn(&AcpPermissionParams) -> Option<PermissionCallback> + Send + Sync>;
 
+/// 异步反向结构化提问回调签名。
+pub type AcpElicitationCallback = Arc<
+    dyn Fn(AcpElicitationRequest) -> Pin<Box<dyn Future<Output = DriverElicitationDecision> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// 在读取线程上为反向结构化提问选择回调；返回 `None` 时立即回复取消且不挂起看门狗。
+pub type AcpElicitationRouter =
+    Arc<dyn Fn(&AcpElicitationParams) -> Option<AcpElicitationCallback> + Send + Sync>;
+
 /// 启动并连接 ACP 受管 Harness 的配置参数。
 #[derive(Clone)]
 pub struct AcpLaunchConfig {
@@ -78,6 +94,10 @@ pub struct AcpLaunchConfig {
     /// 在读取线程上选择审批回调，返回 `None` 时回复取消，必须迅速返回。
     /// 未配置路由器时使用 `permission_handler`。
     pub permission_router: Option<PermissionRouter>,
+    /// 可选反向结构化提问默认处理器（未配置时一律默认取消，绝不自动放行）。
+    pub elicitation_handler: Option<AcpElicitationCallback>,
+    /// 在读取线程上选择结构化提问回调，返回 `None` 时立即回复取消且不计入看门狗挂起。
+    pub elicitation_router: Option<AcpElicitationRouter>,
 }
 
 impl AcpLaunchConfig {
@@ -97,6 +117,8 @@ impl AcpLaunchConfig {
             update_observer: None,
             session_established_observer: None,
             permission_router: None,
+            elicitation_handler: None,
+            elicitation_router: None,
         }
     }
 }
@@ -195,6 +217,9 @@ pub async fn connect_acp(
     let negotiated_generation = Arc::new(OnceLock::new());
     let (update_tx, update_rx) = mpsc::channel(config.event_channel_capacity.max(16));
 
+    let announce_elicitation_form =
+        config.elicitation_handler.is_some() || config.elicitation_router.is_some();
+    let pending_reverse_kinds = Arc::new(Mutex::new(HashMap::new()));
     let stderr_thread = stderr_file
         .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&router)))
         .transpose()?;
@@ -206,10 +231,13 @@ pub async fn connect_acp(
             negotiated_generation: Arc::clone(&negotiated_generation),
             sync_state: ReaderSyncState::default(),
             pending_permissions: Arc::clone(router.pending_permissions()),
+            pending_reverse_kinds: Arc::clone(&pending_reverse_kinds),
             update_tx,
             permission_handler: config.permission_handler,
             update_observer: config.update_observer,
             permission_router: config.permission_router,
+            elicitation_handler: config.elicitation_handler,
+            elicitation_router: config.elicitation_router,
         },
     )?;
 
@@ -233,7 +261,7 @@ pub async fn connect_acp(
         })),
     };
 
-    match io.negotiate_initialize().await {
+    match io.negotiate_initialize(announce_elicitation_form).await {
         Ok((generation, initialize_result)) => {
             let _ = negotiated_generation.set(generation);
             let session_capabilities =
@@ -571,14 +599,20 @@ impl AcpConnection {
 impl ConnectionIo {
     async fn negotiate_initialize(
         &self,
+        announce_elicitation_form: bool,
     ) -> Result<(AcpProtocolGeneration, InitializeResult), DriverError> {
+        let client_capabilities = if announce_elicitation_form {
+            RawValue::from_string(r#"{"elicitation":{"form":{}}}"#.to_owned()).ok()
+        } else {
+            None
+        };
         let params = InitializeParams {
             protocol_version: AcpProtocolGeneration::preferred_highest().as_u32(),
             client_info: Some(ClientInfo {
                 name: "auriga-harness-driver".to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
             }),
-            client_capabilities: None,
+            client_capabilities,
             extra: BTreeMap::new(),
         };
         let result: InitializeResult = match self.call_rpc("initialize", &params).await {
@@ -816,10 +850,13 @@ struct StdoutDispatchContext {
     negotiated_generation: Arc<OnceLock<AcpProtocolGeneration>>,
     sync_state: ReaderSyncState,
     pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
+    pending_reverse_kinds: Arc<Mutex<HashMap<RpcCorrelationId, (u64, PendingReverseKind)>>>,
     update_tx: mpsc::Sender<AcpUpdateEvent>,
     permission_handler: Option<PermissionCallback>,
     update_observer: Option<UpdateObserver>,
     permission_router: Option<PermissionRouter>,
+    elicitation_handler: Option<AcpElicitationCallback>,
+    elicitation_router: Option<AcpElicitationRouter>,
 }
 
 fn spawn_stdout_reader_thread(
@@ -842,6 +879,9 @@ fn spawn_stdout_reader_thread(
             ctx.router.cancel_token().cancel();
             ctx.router.stdin_queue().close();
             ctx.router.wait_stderr_drained();
+            if let Ok(mut kinds) = ctx.pending_reverse_kinds.lock() {
+                kinds.clear();
+            }
             ctx.router.fail_pending();
         })
         .map_err(|err| DriverError::ProcessSpawnFailed {
@@ -889,14 +929,35 @@ fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<
                 && let Ok(cancel_req) = serde_json::from_str::<CancelRequest>(params.get())
             {
                 let corr_id = RpcCorrelationId::from(&cancel_req.request_id);
+                let reverse_kind = ctx
+                    .pending_reverse_kinds
+                    .lock()
+                    .ok()
+                    .and_then(|mut map| map.remove(&corr_id).map(|(_, kind)| kind))
+                    .unwrap_or(PendingReverseKind::Permission);
                 if let Some(token) = ctx.pending_permissions.remove_by_peer_cancel(&corr_id) {
                     token.cancel();
                     if !ctx.router.cancel_token().is_cancelled() {
-                        send_permission_decision(
-                            ctx.router.stdin_queue(),
-                            &cancel_req.request_id,
-                            &cancelled_permission(),
-                        )?;
+                        match reverse_kind {
+                            PendingReverseKind::Permission => {
+                                send_permission_decision(
+                                    ctx.router.stdin_queue(),
+                                    &cancel_req.request_id,
+                                    &cancelled_permission(),
+                                )?;
+                            }
+                            PendingReverseKind::Elicitation => {
+                                let cancel_val = build_acp_elicitation_response_value(
+                                    &[],
+                                    &DriverElicitationDecision::Cancelled,
+                                );
+                                send_elicitation_response(
+                                    ctx.router.stdin_queue(),
+                                    &cancel_req.request_id,
+                                    &cancel_val,
+                                )?;
+                            }
+                        }
                     }
                 }
             }
@@ -904,6 +965,8 @@ fn handle_incoming_line(ctx: &mut StdoutDispatchContext, line: &[u8]) -> Result<
         IncomingRpcMessage::Request { id, method, params } => {
             if method == "session/request_permission" {
                 handle_permission_request(ctx, id, params);
+            } else if method == "elicitation/create" {
+                handle_elicitation_request(ctx, id, params);
             } else {
                 send_method_not_found(ctx.router.stdin_queue(), &id);
             }
@@ -954,6 +1017,9 @@ fn handle_permission_request(
     let Some(seq) = ctx.pending_permissions.try_insert(&corr_id, &cancellation) else {
         return;
     };
+    if let Ok(mut kinds) = ctx.pending_reverse_kinds.lock() {
+        kinds.insert(corr_id.clone(), (seq, PendingReverseKind::Permission));
+    }
     let (committed_tx, response_committed) = oneshot::channel();
     let req = AcpPermissionRequest {
         request_id: id.clone(),
@@ -965,6 +1031,7 @@ fn handle_permission_request(
     let stdin_queue = ctx.router.stdin_queue().clone();
     let cancel = ctx.router.cancel_token().clone();
     let pending_permissions = Arc::clone(&ctx.pending_permissions);
+    let pending_reverse_kinds = Arc::clone(&ctx.pending_reverse_kinds);
     ctx.runtime_handle.spawn(async move {
         let mut guard = PendingPermissionGuard::new(
             Arc::clone(&pending_permissions),
@@ -985,6 +1052,105 @@ fn handle_permission_request(
                         send_permission_decision(&stdin_queue, &id, &decision).is_ok()
                     })
             });
+        if let Ok(mut kinds) = pending_reverse_kinds.lock()
+            && kinds.get(&corr_id).is_some_and(|(s, _)| *s == seq)
+        {
+            kinds.remove(&corr_id);
+        }
+        guard.disarm();
+        if !committed {
+            cancellation.cancel();
+        }
+        let _ = committed_tx.send(committed);
+    });
+}
+
+fn handle_elicitation_request(
+    ctx: &StdoutDispatchContext,
+    id: JsonRpcId,
+    params: Option<Box<RawValue>>,
+) {
+    let corr_id = RpcCorrelationId::from(&id);
+    if ctx.router.cancel_token().is_cancelled() || ctx.pending_permissions.contains(&corr_id) {
+        return;
+    }
+    let Some(raw) = params else {
+        send_invalid_params(ctx.router.stdin_queue(), &id);
+        return;
+    };
+    let Ok((parsed_params, outcome)) = parse_acp_elicitation_params(&raw) else {
+        send_invalid_params(ctx.router.stdin_queue(), &id);
+        return;
+    };
+    let AcpElicitationParseOutcome::Normalized {
+        questions,
+        allow_custom_input,
+    } = outcome
+    else {
+        let cancel_val =
+            build_acp_elicitation_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_elicitation_response(ctx.router.stdin_queue(), &id, &cancel_val);
+        return;
+    };
+
+    let handler = match &ctx.elicitation_router {
+        Some(router) => router(&parsed_params),
+        None => ctx.elicitation_handler.clone(),
+    };
+    let Some(handler) = handler else {
+        let cancel_val =
+            build_acp_elicitation_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_elicitation_response(ctx.router.stdin_queue(), &id, &cancel_val);
+        return;
+    };
+
+    let cancellation = CancellationToken::new();
+    let Some(seq) = ctx.pending_permissions.try_insert(&corr_id, &cancellation) else {
+        return;
+    };
+    if let Ok(mut kinds) = ctx.pending_reverse_kinds.lock() {
+        kinds.insert(corr_id.clone(), (seq, PendingReverseKind::Elicitation));
+    }
+    let (committed_tx, response_committed) = oneshot::channel();
+    let req = AcpElicitationRequest {
+        request_id: id.clone(),
+        params: parsed_params,
+        questions: questions.clone(),
+        allow_custom_input,
+        cancellation: cancellation.child_token(),
+        response_committed,
+    };
+
+    let stdin_queue = ctx.router.stdin_queue().clone();
+    let cancel = ctx.router.cancel_token().clone();
+    let pending_permissions = Arc::clone(&ctx.pending_permissions);
+    let pending_reverse_kinds = Arc::clone(&ctx.pending_reverse_kinds);
+    ctx.runtime_handle.spawn(async move {
+        let mut guard = PendingPermissionGuard::new(
+            Arc::clone(&pending_permissions),
+            corr_id.clone(),
+            seq,
+            cancellation.clone(),
+        );
+        let decision = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => None,
+            () = cancel.cancelled() => None,
+            decision = async { handler(req).await } => Some(decision),
+        };
+        let committed =
+            pending_permissions.complete_if_active(&corr_id, seq, &cancellation, || {
+                !cancel.is_cancelled()
+                    && decision.is_some_and(|decision| {
+                        let resp_val = build_acp_elicitation_response_value(&questions, &decision);
+                        send_elicitation_response(&stdin_queue, &id, &resp_val).is_ok()
+                    })
+            });
+        if let Ok(mut kinds) = pending_reverse_kinds.lock()
+            && kinds.get(&corr_id).is_some_and(|(s, _)| *s == seq)
+        {
+            kinds.remove(&corr_id);
+        }
         guard.disarm();
         if !committed {
             cancellation.cancel();
@@ -1013,6 +1179,27 @@ fn send_permission_decision(
     let bytes = serde_json::to_vec(&resp).map_err(|_| DriverError::InvalidPayload {
         context: "序列化权限响应失败",
     })?;
+    stdin_queue.push_line(bytes)
+}
+
+fn send_elicitation_response(
+    stdin_queue: &StdinWriterQueue,
+    id: &JsonRpcId,
+    result_val: &serde_json::Value,
+) -> Result<(), DriverError> {
+    let resp = OutgoingRpcResponse {
+        jsonrpc: "2.0",
+        id,
+        result: result_val,
+    };
+    let bytes = serde_json::to_vec(&resp).map_err(|_| DriverError::InvalidPayload {
+        context: "序列化结构化提问响应失败",
+    })?;
+    if bytes.len() > MAX_ACP_LINE_BYTES {
+        return Err(DriverError::LineTooLarge {
+            limit: MAX_ACP_LINE_BYTES,
+        });
+    }
     stdin_queue.push_line(bytes)
 }
 

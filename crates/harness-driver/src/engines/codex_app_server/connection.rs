@@ -17,6 +17,10 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::elicitation::{
+    CodexUserInputParamsWire, CodexUserInputRequest, DriverElicitationDecision,
+    build_codex_user_input_response_value, parse_codex_user_input_params,
+};
 use crate::engines::codex_app_server::protocol::{
     ApprovalDecisionResponseBody, CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec,
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
@@ -59,6 +63,17 @@ pub type CodexThreadEstablishedObserver = Arc<dyn Fn(&str) + Send + Sync>;
 pub type CodexApprovalRouter =
     Arc<dyn Fn(&CodexApprovalMeta) -> Option<CodexApprovalCallback> + Send + Sync>;
 
+/// 异步反向结构化提问回调签名（`item/tool/requestUserInput`）。
+pub type CodexUserInputCallback = Arc<
+    dyn Fn(CodexUserInputRequest) -> Pin<Box<dyn Future<Output = DriverElicitationDecision> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// 读线程反向结构化提问路由选择器（返回 `None` 时立即回复空答案且不挂起看门狗）。
+pub type CodexUserInputRouter =
+    Arc<dyn Fn(&CodexUserInputParamsWire) -> Option<CodexUserInputCallback> + Send + Sync>;
+
 /// 启动并连接原生 `codex app-server` 受管进程的配置。
 #[derive(Clone)]
 pub struct CodexAppServerLaunchConfig {
@@ -80,6 +95,10 @@ pub struct CodexAppServerLaunchConfig {
     pub thread_established_observer: Option<CodexThreadEstablishedObserver>,
     /// 读线程反向审批路由选择器（先于任何看门狗登记执行来源归属判定）。
     pub approval_router: Option<CodexApprovalRouter>,
+    /// 默认结构化提问处理回调（未设置且无路由器时立即返回空答案）。
+    pub user_input_handler: Option<CodexUserInputCallback>,
+    /// 读线程反向结构化提问路由选择器（先于任何看门狗登记执行线程归属判定）。
+    pub user_input_router: Option<CodexUserInputRouter>,
     /// 客户端版本号（透传至 `initialize.params.clientInfo.version`）。
     pub client_version: String,
     /// 是否请求开启实验 API（默认 `false`）。
@@ -103,6 +122,8 @@ impl CodexAppServerLaunchConfig {
             notification_observer: None,
             thread_established_observer: None,
             approval_router: None,
+            user_input_handler: None,
+            user_input_router: None,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             experimental_api: false,
         }
@@ -220,6 +241,8 @@ pub async fn connect_codex_app_server(
             approval_handler: config.approval_handler,
             notification_observer: config.notification_observer,
             approval_router: config.approval_router,
+            user_input_handler: config.user_input_handler,
+            user_input_router: config.user_input_router,
         },
     )?;
 
@@ -704,6 +727,8 @@ struct StdoutDispatchContext {
     approval_handler: Option<CodexApprovalCallback>,
     notification_observer: Option<CodexNotificationObserver>,
     approval_router: Option<CodexApprovalRouter>,
+    user_input_handler: Option<CodexUserInputCallback>,
+    user_input_router: Option<CodexUserInputRouter>,
 }
 
 fn spawn_stdin_writer_thread(
@@ -876,6 +901,10 @@ fn handle_server_request(
     params: Option<&RawValue>,
     ctx: &StdoutDispatchContext,
 ) {
+    if method == "item/tool/requestUserInput" {
+        handle_user_input_request(raw_id, id, params, ctx);
+        return;
+    }
     let kind = match method {
         "item/commandExecution/requestApproval" => CodexApprovalKind::CommandExecution,
         "item/fileChange/requestApproval" => CodexApprovalKind::FileChange,
@@ -971,6 +1000,105 @@ fn handle_server_request(
         }
         let _ = committed_tx.send(committed);
     });
+}
+
+fn handle_user_input_request(
+    raw_id: Box<RawValue>,
+    id: RpcCorrelationId,
+    params: Option<&RawValue>,
+    ctx: &StdoutDispatchContext,
+) {
+    let Some((wire_params, questions, allow_custom_input)) =
+        params.and_then(|raw| parse_codex_user_input_params(raw).ok())
+    else {
+        let cancel_val =
+            build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        return;
+    };
+
+    let callback = if let Some(router_cb) = &ctx.user_input_router {
+        router_cb(&wire_params)
+    } else {
+        ctx.user_input_handler.clone()
+    };
+
+    let Some(callback) = callback else {
+        // 未绑定来源或无结构化提问处理器时立即直接回传空答案，严禁登记进 PendingPermissionRegistry 污染看门狗。
+        let cancel_val =
+            build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        return;
+    };
+
+    let req_cancel = CancellationToken::new();
+    let Some(seq) = ctx.pending_permissions.try_insert(&id, &req_cancel) else {
+        let cancel_val =
+            build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
+        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        return;
+    };
+
+    let (committed_tx, response_committed) = oneshot::channel();
+    let req = CodexUserInputRequest {
+        raw_id: raw_id.clone(),
+        correlation_id: id.clone(),
+        thread_id: wire_params.thread_id,
+        turn_id: wire_params.turn_id,
+        item_id: wire_params.item_id,
+        questions: questions.clone(),
+        allow_custom_input,
+        cancellation: req_cancel.child_token(),
+        response_committed,
+    };
+
+    let pending_permissions = Arc::clone(&ctx.pending_permissions);
+    let stdin_queue = ctx.router.stdin_queue().clone();
+    let conn_cancel = ctx.router.cancel_token().clone();
+    ctx.runtime_handle.spawn(async move {
+        let mut guard = PendingPermissionGuard::new(
+            Arc::clone(&pending_permissions),
+            id.clone(),
+            seq,
+            req_cancel.clone(),
+        );
+        let decision = tokio::select! {
+            biased;
+            () = req_cancel.cancelled() => None,
+            () = conn_cancel.cancelled() => None,
+            outcome = callback(req) => Some(outcome),
+        };
+        let committed = pending_permissions.complete_if_active(&id, seq, &req_cancel, || {
+            !conn_cancel.is_cancelled()
+                && decision.is_some_and(|d| {
+                    let resp_val = build_codex_user_input_response_value(&questions, &d);
+                    send_user_input_response(&stdin_queue, &raw_id, &resp_val)
+                })
+        });
+        guard.disarm();
+        if !committed {
+            req_cancel.cancel();
+        }
+        let _ = committed_tx.send(committed);
+    });
+}
+
+fn send_user_input_response(
+    stdin_queue: &StdinWriterQueue,
+    raw_id: &RawValue,
+    result_val: &serde_json::Value,
+) -> bool {
+    let payload = OutgoingCodexResponse {
+        id: raw_id,
+        result: result_val,
+    };
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return false;
+    };
+    if bytes.len() > MAX_CODEX_LINE_BYTES {
+        return false;
+    }
+    stdin_queue.push_line(bytes).is_ok()
 }
 
 fn send_approval_response(

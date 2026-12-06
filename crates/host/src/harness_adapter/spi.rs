@@ -4,10 +4,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{ContractErrorCategory, HarnessCapabilities};
+use auriga_contract::{
+    ContractErrorCategory, ElicitationOptionWire, ElicitationQuestionWire, HarnessCapabilities,
+};
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessConnectionHealth,
-    HarnessLaunchSpec, OpenedHarnessSession,
+    HarnessElicitationDecision, HarnessLaunchSpec, OpenedHarnessSession,
+};
+use auriga_harness_driver::{
+    DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationQuestion,
 };
 use auriga_platform::process::ManagedProcessRegistry;
 use tokio_util::sync::CancellationToken;
@@ -190,5 +195,54 @@ pub trait HarnessDriverBackend: Send + Sync {
     /// 停机阶段异步排空该后端持有的连接池与后台资源（默认空操作）。
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+}
+
+/// 将驱动层归一化提问子题集合转换为上行契约 [`ElicitationQuestionWire`] 列表。
+#[must_use]
+pub fn driver_questions_to_wire(
+    questions: &[DriverElicitationQuestion],
+) -> Vec<ElicitationQuestionWire> {
+    questions
+        .iter()
+        .map(|q| ElicitationQuestionWire {
+            id: q.id.clone(),
+            short_stem: q.short_stem.clone(),
+            prompt: q.prompt.clone(),
+            multi_select: q.multi_select,
+            options: q
+                .options
+                .iter()
+                .map(|opt| ElicitationOptionWire {
+                    id: opt.id.clone(),
+                    label: opt.label.clone(),
+                    description: opt.description.clone(),
+                    recommended: opt.recommended,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// 将控制面回传的 [`HarnessElicitationDecision`] 转换为驱动层决策模型。
+#[must_use]
+pub fn harness_decision_to_driver(
+    decision: HarnessElicitationDecision,
+) -> DriverElicitationDecision {
+    match decision {
+        HarnessElicitationDecision::Submit {
+            answers,
+            custom_note,
+        } => DriverElicitationDecision::Submit {
+            answers: answers
+                .into_iter()
+                .map(|ans| DriverElicitationAnswer {
+                    question_id: ans.question_id,
+                    selected_option_ids: ans.selected_option_ids,
+                })
+                .collect(),
+            custom_note,
+        },
+        HarnessElicitationDecision::Cancelled => DriverElicitationDecision::Cancelled,
     }
 }
