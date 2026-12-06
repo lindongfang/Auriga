@@ -65,6 +65,8 @@ fn make_entry(
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     }
 }
@@ -1020,6 +1022,8 @@ fn legacy_v1_schema_backfills_missing_columns_and_persists_approval_card() {
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     store
@@ -1107,6 +1111,8 @@ fn trns_008_v2_schema_migration_and_downgrade_protection() {
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         })
         .unwrap_or_default();
         c.execute(
@@ -1546,6 +1552,8 @@ fn make_scoped_entry(
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     }
 }
