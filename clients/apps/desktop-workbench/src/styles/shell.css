@@ -1,0 +1,469 @@
+/* ==========================================================================
+   Auriga Workbench Shell Layout Styles (desktop-workbench/src/styles/shell.css)
+   承载平台中立无边框顶栏、可拖拽三栏弹性插槽壳层、窄视口抽屉遮罩与标准模态层容器。
+   性能红线：遮罩统一采用实色半透明 `var(--modal-mask)`，严禁大面积 `backdrop-filter: blur()`。
+   ========================================================================== */
+
+/* 统一窄滚动条与焦点环基线 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
+  }
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.aw-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 图标基线 */
+.aw-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+@keyframes aw-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.aw-icon-spin {
+  animation: aw-spin 1s linear infinite;
+}
+
+/* 壳层根容器 */
+.aw-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.aw-shell.aw-resizing-panes,
+.aw-shell.aw-resizing-panes * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+/* 平台中立无边框拖拽顶栏 */
+.aw-topbar {
+  position: relative;
+  z-index: 30;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: calc(var(--topbar-height) + var(--safe-top));
+  padding-top: var(--safe-top);
+  padding-right: calc(12px + var(--safe-right));
+  padding-bottom: 0;
+  padding-left: calc(12px + var(--safe-left));
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.aw-topbar button,
+.aw-topbar input,
+.aw-topbar a,
+.aw-topbar [data-no-drag] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.aw-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.aw-brand-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aw-brand-badge {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.aw-brand-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.aw-topbar-center {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 6px;
+}
+
+.aw-cmd-trigger {
+  width: 100%;
+  max-width: 340px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.aw-cmd-trigger-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aw-cmd-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aw-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.aw-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.aw-icon-btn[aria-pressed="true"] {
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+}
+
+.aw-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.aw-kbd-right {
+  display: none;
+}
+
+@media (min-width: 1140px) {
+  .aw-kbd-right {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 520px) {
+  .aw-cmd-trigger-label {
+    display: none;
+  }
+  .aw-cmd-trigger {
+    max-width: 120px;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .aw-cmd-trigger:hover {
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+  .aw-icon-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+}
+
+/* 顶栏下方横幅插槽 */
+.aw-top-banner-slot {
+  flex: 0 0 auto;
+  min-width: 0;
+  z-index: 25;
+}
+
+/* 主工作区三栏弹性容器 */
+.aw-workspace {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 窄视口左栏抽屉遮罩（仅使用实色半透明 --modal-mask，严禁 backdrop-filter） */
+.aw-sidebar-backdrop {
+  position: fixed;
+  top: calc(var(--topbar-height) + var(--safe-top));
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 24;
+  background: var(--modal-mask);
+}
+
+/* 左栏 */
+.aw-sidebar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+  z-index: 25;
+}
+
+.aw-sidebar-drawer {
+  position: fixed;
+  top: calc(var(--topbar-height) + var(--safe-top));
+  bottom: var(--safe-bottom);
+  left: 0;
+  max-width: calc(100vw - 44px);
+  z-index: 26;
+  box-shadow: var(--shadow-elevated);
+}
+
+/* 中央主画布 */
+.aw-main {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+/* 右栏 */
+.aw-right-panel {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-sidebar);
+  border-left: 1px solid var(--border-subtle);
+  z-index: 20;
+}
+
+/* 可拖拽分隔条 */
+.aw-sash {
+  position: relative;
+  flex: 0 0 auto;
+  width: 5px;
+  margin: 0 -2px;
+  cursor: col-resize;
+  z-index: 25;
+  user-select: none;
+  touch-action: none;
+}
+
+.aw-sash::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: transparent;
+  transition: background-color 140ms ease, width 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .aw-sash:hover::after {
+    left: 1px;
+    width: 2px;
+    background: var(--accent);
+  }
+}
+
+.aw-sash[data-dragging="true"]::after,
+.aw-sash:focus-visible::after {
+  left: 1px;
+  width: 2px;
+  background: var(--accent);
+}
+
+/* 插槽默认滚动安全区域 */
+.aw-slot-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* RemoteNotifier 受限视图分流容器 */
+.aw-restricted-view {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-canvas);
+}
+
+.aw-restricted-card {
+  width: min(520px, 100%);
+  padding: 20px;
+  border-radius: var(--radius-panel);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.aw-restricted-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.aw-restricted-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+/* 标准模态挂载层容器（实色半透明遮罩） */
+.aw-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--modal-mask);
+}
+
+.aw-modal-card {
+  width: min(480px, 100%);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  color: var(--text-primary);
+}
+
+.aw-popover-surface {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-popover);
+}
+
+[data-popper-positioner] {
+  z-index: 95;
+}
