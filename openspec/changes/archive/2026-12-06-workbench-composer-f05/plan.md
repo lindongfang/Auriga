@@ -40,7 +40,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Security]`：写范围防冲突、`HarnessCapabilities` 显隐与协议契约一致性（`session_config_update` vs `session_prompt` `effort`、`session_archive(archived=false)`、外部预览 `text: null`、`queuedInputs` 只读展示）、`@` 单一事实源与同名消歧、`16 MiB` 上限、权限与 `Ctrl+C` 门控、零 `<select>`/零 `innerHTML`/零硬编码色值 | `verify-suite.mjs --change workbench-composer-f05` 与 `npm run check:spec` 通过，且达成 R1/R2 收敛放行判据 | passed | `R1 -> R2 (clean-pass)`：R1 `F05-R1-01`~`F05-R1-05` 已修复并由原 R1 reviewer (`e10ea1cb`) 核验关闭；R2 冷启动收敛审 (`df50292b`) `0 findings / passed`（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Security]`：核查实际 `git diff`（严守独占目录与未修改红线）、SolidJS 响应式/计时器与事件清理、IME 与 `Ctrl+C` 防误抢、双内核 `720px`/`390×600` 零溢出及测试断言防假阳性 | 全部有效高危问题达成两步收敛闭环 | pending | 待开发提交受测 `commit SHA` 后执行 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Security]`：核查实际 `git diff`（严守独占目录与未修改红线）、SolidJS 响应式/计时器与事件清理、IME 与 `Ctrl+C` 防误抢、双内核 `720px`/`390×600` 零溢出及测试断言防假阳性 | 全部有效高危问题达成两步收敛闭环 | passed | `R1 (clean-pass) on 6a48b09ae328164e77438d329b5b9b0136f4853e`：独立 reviewer (`f4776548`) 只读核查 `0 blocker / 0 major`（1 轮闭环直通）；3 项非阻断 `minor`（`F05-IG-R1-01`~`03`）留存记录，与独立 tester (`df354fbf`) 的 `git diff --stat` 及全量检查交叉印证 |
 
 ## Main E2E
 
@@ -70,7 +70,26 @@ mode: required
 | F05-R1-03 | R1 pre-code reviewer | major | working-tree | `WorkspaceFileEntryWire` 无 `isBinary` 字段且 `mock-transport.ts` 无 Monorepo 同名文件夹具 | working-tree (pre-code) | closed | 已定义 `WorkspaceFileCandidate`（`isBinary` + 扩展名过滤）并在 `ComposerPreview` 注入同名夹具，R1 reviewer (`e10ea1cb`) 核验关闭 |
 | F05-R1-04 | R1 pre-code reviewer | major | working-tree | `Ctrl+C` 快捷中断遗漏 `canWrite` 与 `!hasDraft` 门控，`ComposerPreview` 缺少 `<EscapeStackProvider>` 挂载设计且 `EscapeEntry.tier` 拼写为 `priority` | working-tree (pre-code) | closed | 已补全 `Ctrl+C` 安全门控、更正 `tier: "floating_menu"` 与 `<EscapeStackProvider>` 捕获分发设计，R1 reviewer (`e10ea1cb`) 核验关闭 |
 | F05-R1-05 | R1 pre-code reviewer | minor | working-tree | 预热连击首字不丢触发、切会话复位 `PlanChecklist`、默认配置回显、单点释放租约与 CSS/局部裁剪断言细节建议 | working-tree (pre-code) | closed | 已全部吸收写入 `design.md` 与 `tests.md`，R1 reviewer (`e10ea1cb`) 核验关闭 |
+| F05-IG-R1-01 | R1 integration reviewer | minor | 6a48b09ae328164e77438d329b5b9b0136f4853e | `extractInlineHandTypedRefs` 末尾 `\s{2,}` 会将多行提示词的段间换行折叠为空格，建议改为仅合并水平空白 | - | open | 非阻断 `minor` 局部改进项，保留记录待后续 `#316 I-01` 总装配或增量润色时按需吸收 |
+| F05-IG-R1-02 | R1 integration reviewer | minor | 6a48b09ae328164e77438d329b5b9b0136f4853e | `ComposerDock.tsx` `handleCancelActiveTurn` 建议增加 `submitting()` 防连击守卫 | - | open | 非阻断 `minor` 局部改进项，服务端 `session_cancel` 幂等，留存记录待后续按需吸收 |
+| F05-IG-R1-03 | R1 integration reviewer | minor | 6a48b09ae328164e77438d329b5b9b0136f4853e | `@` 浮层点击空白外部区域未自动收起，且 `DriverForkPopover` `useEscapeHandler` 建议同步叠加 `!isForkButtonDisabled()` 条件 | - | open | 非阻断 `minor` 局部改进项，留存记录待后续按需吸收 |
 
 ## Verification Results
 
-待 `WP1`–`WP3` 实现完成并锁定受测集成 `commit SHA` 后由独立 `openspec-tester` 填充。
+- 受测版本：`6a48b09ae328164e77438d329b5b9b0136f4853e`（分支 `issue311_auriga_progress`）
+- 执行者与环境：独立 `openspec-tester` (`df354fbf`)，Windows 本地隔离工作树，原始运行日志位于被 `.gitignore` 忽略的 `testing/runs/workbench-composer-f05/`（`00-verify-suite.log` 至 `05-test-e2e.log`）
+- 核心不变量 Red Check：临时失效 `validateAttachmentFile`（`composer-model.ts`）中 `16 MiB` 单文件上限后，`workbench-composer.test.ts` 精确报错拦截（`expected true to be false`），随即恢复并通过 `10/10`
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change workbench-composer-f05` -> exit `0`（`implementation-ready`, `2 cases`）
+  - `npm run check:spec` -> exit `0`（`13 passed`, `31 passed`, `12 durable suite(s) (250 cases, 199/199 scenarios mapped)`）
+  - `npm --prefix clients run check:static` -> exit `0`（`tsc` + `eslint .` + 边界测试 `10/10 pass`）
+  - `npm --prefix clients run test:unit` -> exit `0`（`13 passed (13)` files, `73 passed (73)` tests, `0 skipped`；其中 `workbench-composer.test.ts` `10/10 passed`）
+  - `npm --prefix clients run build` -> exit `0`（`143 modules transformed`）
+  - `$env:CI="1"; npm --prefix clients run test:e2e -- --workers=4` -> exit `0`（Playwright `42 passed`：`chromium` 21 + `webkit` 21, `0 failed, 0 skipped`；其中 `workbench-composer.spec.ts` `4/4 passed`）
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| WKBN-023 | 独立 `openspec-tester` (`df354fbf`) | `6a48b09ae328164e77438d329b5b9b0136f4853e` | passed | 详见 `testing/runs/workbench-composer-f05/02-check-static.log`、`03-test-unit.log`、`05-test-e2e.log`（能力显隐、高危警示、`session_config_update`、分叉菜单、任务条、防抖预热、离线重连、归档禁用与恢复全绿）；Linux/macOS 物理真机及 E2E 切会话折叠复位交 CI/源码印证 |
+| WKBN-024 | 独立 `openspec-tester` (`df354fbf`) | `6a48b09ae328164e77438d329b5b9b0136f4853e` | passed | 详见 `testing/runs/workbench-composer-f05/03-test-unit.log` 与 `05-test-e2e.log`（`@` 二进制/已删过滤、手打行号与 Monorepo 歧义保留、`16 MiB` 校验、单点释放 `blob_lease_release`、纯载荷发送、外部接管、`Ctrl+C` 权限/选区门控、IME、`Enter` 入队、`session_steer` 及 `720px`/`390×600` 三主题零溢出零裁剪与既有全回归全绿） |
+
+- 未执行项（`not-run`）：Linux（`WebKitGTK`）与 macOS（`WKWebView`）物理机真机渲染验证（交 GitHub Actions 三平台矩阵执行）以及 Rust 工作区构建测试（`npm run build:rust` / `cargo test`，本变更零 `crates/*` 及 `contract-client` 改动）。
