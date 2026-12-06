@@ -520,8 +520,10 @@ export function InspectorPreview() {
     if (key && key !== prevSessionKey) {
       if (prevSessionKey !== "") {
         setCodeModalOpen(false);
+        setCodeModalPath(null);
         setCodeModalSnapshot(null);
         setSubagentModalOpen(false);
+        setActiveSubagentId(null);
         setReturnToSubagentId(null);
         void loadWorkspaceFiles(nid, sid, false);
       }

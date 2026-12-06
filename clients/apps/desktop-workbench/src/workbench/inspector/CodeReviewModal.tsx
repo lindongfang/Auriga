@@ -16,6 +16,7 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  untrack,
 } from "solid-js";
 import type {
   SessionTransportPort,
@@ -278,7 +279,8 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
       activeAbort = null;
       return;
     }
-    const targetPath = props.initialPath ?? sourceFiles()[0]?.path ?? null;
+    const targetPath =
+      props.initialPath ?? untrack(() => sourceFiles()[0]?.path ?? null);
     setActivePath(targetPath);
     setViewMode(props.initialViewMode ?? "source");
     setSearchOpen(false);
@@ -290,7 +292,9 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
 
     // 若从外部打开了未变更工作区文件，自动把左侧列表筛选切为全部，保证文件可见。
     if (!props.snapshotBundle && targetPath) {
-      const targetEntry = props.files.find((f) => f.path === targetPath);
+      const targetEntry = untrack(() =>
+        props.files.find((f) => f.path === targetPath),
+      );
       if (targetEntry && normalizeFileChangeKind(targetEntry.changeKind) === null) {
         setSidebarFilter("all");
       }
@@ -320,7 +324,9 @@ export function CodeReviewModal(props: CodeReviewModalProps) {
       return;
     }
 
-    const fileEntry = props.files.find((f) => f.path === path);
+    const fileEntry = untrack(() =>
+      props.files.find((f) => f.path === path),
+    );
     const changeHint = normalizeFileChangeKind(fileEntry?.changeKind);
     activeAbort?.abort();
     const controller = new AbortController();

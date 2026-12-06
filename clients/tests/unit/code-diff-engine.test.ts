@@ -216,6 +216,15 @@ describe("code/diff-engine — 行级 LCS、词级差异、上下文折叠与快
     expect(
       formatLineRangeRef("src/service.ts", model.newLines[1]!.lineNumber, model.newLines[2]!.lineNumber),
     ).toBe("@src/service.ts:L121-L122");
+
+    // 无标准 Hunk 头的纯摘要文本平滑降级为只读预览（isFallbackPreview: true）。
+    const fallback = parseUnifiedDiffToSplitModel("line one\nline two", "add");
+    expect(fallback.isFallbackPreview).toBe(true);
+    expect(fallback.additions).toBe(2);
+    expect(fallback.newLines).toEqual([
+      { lineNumber: 1, text: "line one" },
+      { lineNumber: 2, text: "line two" },
+    ]);
   });
 
   test("新版行号闭区间格式化与非法/旧版坐标拒绝", () => {

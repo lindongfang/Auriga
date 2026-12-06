@@ -295,7 +295,7 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
     await page.keyboard.press("Escape");
     await expect(saModal).toHaveCount(0);
 
-    // 切主会话防串台（模拟外部切走会话时自动清理已打开弹窗与返回栈）。
+    // 切主会话防串台（模拟外部切走会话时自动清理已打开弹窗与返回栈）并验证无子代理空态。
     await page.getByTestId("inspector-subagent-card-sub-sec-1").click();
     await expect(saModal).toBeVisible();
     await page.evaluate(() => {
@@ -305,7 +305,9 @@ test.describe("F-06: 右侧检视面板、双栏代码审阅工作台与子 Agen
       btn?.click();
     });
     await expect(saModal).toHaveCount(0);
+    await expect(page.getByTestId("inspector-subagents-empty")).toBeVisible();
     await page.getByTestId("insp-preview-switch-session").click();
+    await expect(page.getByTestId("inspector-subagent-card-sub-sec-1")).toBeVisible();
 
     // 4. 三主题与 390x600 窄视口双内核零水平溢出、零 XSS。
     for (const themeId of ["obsidian", "slate", "daylight"] as const) {

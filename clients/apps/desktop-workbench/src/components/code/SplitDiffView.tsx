@@ -213,7 +213,7 @@ export function SplitDiffView(props: SplitDiffViewProps) {
           }
         >
           <Show
-            when={props.changeKind !== null && props.pairs.length > 0}
+            when={props.pairs.length > 0}
             fallback={
               <div class="insp-guard-card" data-testid="split-view-no-changes">
                 <div class="insp-guard-icon">
