@@ -27,6 +27,9 @@ jobs:
             clients/package-lock.json
       - name: 读取 Rust 工具链
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
       - run: npm ci
       - run: npm ci --prefix clients
       - name: 安装 Playwright 双内核浏览器（Chromium + WebKit）
@@ -56,6 +59,9 @@ jobs:
             clients/package-lock.json
       - name: 读取 Rust 工具链
         run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
       - name: 安装 Ubuntu WebKitGTK 与虚拟显示依赖
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -84,9 +90,11 @@ jobs:
           AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
-            xvfb-run -a cargo test --workspace --all-targets --all-features --locked
+            xvfb-run -a cargo test --workspace --lib --bins --all-features --locked
+            xvfb-run -a cargo test --workspace --tests --all-features --locked -- --test-threads=2
           else
-            cargo test --workspace --all-targets --all-features --locked
+            cargo test --workspace --lib --bins --all-features --locked
+            cargo test --workspace --tests --all-features --locked -- --test-threads=2
           fi
           cargo test --workspace --doc --locked
       - name: Ubuntu xvfb-run 桌面壳冷启动与附着探针

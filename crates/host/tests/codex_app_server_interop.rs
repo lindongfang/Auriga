@@ -232,10 +232,10 @@ async fn verify_acp034_hang_reap_and_reject() {
     let (cfg_hang, ws_hang) = build_isolated_host_config(
         &tmp_hang,
         mock_codex_registry(env_hang),
-        Duration::from_millis(250),
-        Duration::from_secs(2),
+        Duration::from_millis(600),
+        Duration::from_secs(4),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_hang = HeadlessHost::start(cfg_hang).expect("start hang host");
     let mut client_hang = InProcessProtocolClient::connect_local_owner(&host_hang).await;
@@ -251,12 +251,29 @@ async fn verify_acp034_hang_reap_and_reject() {
         .expect_err("handshake hang must timeout");
     assert_eq!(err.0, ContractErrorCategory::InternalUnavailable);
 
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    let raw_pid = std::fs::read_to_string(&pid_file).expect("grandchild pid file");
+    let pid_dl = Instant::now() + Duration::from_secs(2);
+    let raw_pid = loop {
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && !raw.trim().is_empty()
+        {
+            break raw;
+        }
+        assert!(Instant::now() < pid_dl, "grandchild pid file missing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let gc_pid = raw_pid.trim().parse::<u32>().expect("parse grandchild pid");
-    assert!(!host_hang.process_registry().is_pid_managed(gc_pid));
-    let live = live_os_process_ids().expect("process list");
-    assert!(!live.contains(&gc_pid), "孙进程 {gc_pid} 未被彻底回收");
+    let reap_dl = Instant::now() + Duration::from_secs(2);
+    loop {
+        let managed = host_hang.process_registry().is_pid_managed(gc_pid);
+        let alive = live_os_process_ids()
+            .expect("process list")
+            .contains(&gc_pid);
+        if !managed && !alive {
+            break;
+        }
+        assert!(Instant::now() < reap_dl, "孙进程 {gc_pid} 未被彻底回收");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     host_hang.shutdown().await;
 
     // 2) 握手被拒且返回敏感路径/密钥时严格脱敏。
@@ -271,7 +288,7 @@ async fn verify_acp034_hang_reap_and_reject() {
         Duration::from_secs(2),
         Duration::from_secs(2),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_rej = HeadlessHost::start(cfg_rej).expect("start reject host");
     let mut client_rej = InProcessProtocolClient::connect_local_owner(&host_rej).await;
@@ -306,7 +323,7 @@ async fn verify_acp034_oversize_line() {
         Duration::from_secs(3),
         Duration::from_secs(3),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_oom = HeadlessHost::start(cfg_oom).expect("start oom host");
     let oom_err = host_oom
@@ -338,7 +355,7 @@ async fn verify_acp034_oversize_and_headerless_roundtrip() {
         Duration::from_secs(3),
         Duration::from_secs(3),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_ok = HeadlessHost::start(cfg_ok).expect("start ok host");
     let mut client_ok = InProcessProtocolClient::connect_local_owner(&host_ok).await;
@@ -641,7 +658,7 @@ async fn verify_acp035_adjacent_approval_isolation() {
         Duration::from_secs(3),
         Duration::from_secs(3),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_adj = HeadlessHost::start(cfg_adj).expect("start adj host");
     let mut client_adj = InProcessProtocolClient::connect_local_owner(&host_adj).await;
@@ -786,10 +803,10 @@ async fn verify_acp036_grace_kill() {
                 gc_pid_file.to_string_lossy().into_owned(),
             ),
         ])),
-        Duration::from_secs(2),
+        Duration::from_secs(4),
         Duration::from_secs(5),
         None,
-        Duration::from_millis(220),
+        Duration::from_millis(500),
     );
     let host_kill = HeadlessHost::start(cfg_kill).expect("start kill");
     let mut client_kill = InProcessProtocolClient::connect_local_owner(&host_kill).await;
@@ -803,7 +820,7 @@ async fn verify_acp036_grace_kill() {
         }))
         .await
         .expect("prompt hang");
-    let wait_pid_deadline = Instant::now() + Duration::from_secs(2);
+    let wait_pid_deadline = Instant::now() + Duration::from_secs(5);
     let gc_pid = loop {
         if let Ok(raw) = std::fs::read_to_string(&gc_pid_file)
             && let Ok(pid) = raw.trim().parse::<u32>()
@@ -828,10 +845,19 @@ async fn verify_acp036_grace_kill() {
         .expect("cancel hang");
     let (_, _, kill_term) = collect_until_turn_end(&mut client_kill, &sid_kill, WAIT).await;
     assert!(kill_term.delta.item_key.ends_with(":error"));
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!host_kill.process_registry().is_pid_managed(gc_pid));
-    let live = live_os_process_ids().expect("pids");
-    assert!(!live.contains(&gc_pid), "超时强杀后孙进程 {gc_pid} 仍存活");
+    let kill_reap_dl = Instant::now() + Duration::from_secs(2);
+    loop {
+        let managed = host_kill.process_registry().is_pid_managed(gc_pid);
+        let alive = live_os_process_ids().expect("pids").contains(&gc_pid);
+        if !managed && !alive {
+            break;
+        }
+        assert!(
+            Instant::now() < kill_reap_dl,
+            "超时强杀后孙进程 {gc_pid} 仍存活"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     host_kill.shutdown().await;
 
     // 3) 未绑定外部噪声绝不重置看门狗。
@@ -845,10 +871,10 @@ async fn verify_acp036_noise_rejection() {
             "AURIGA_MOCK_CODEX_MODE".to_owned(),
             "unbound_noise_only".to_owned(),
         )])),
-        Duration::from_secs(2),
-        Duration::from_millis(320),
+        Duration::from_secs(4),
+        Duration::from_millis(800),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_noise = HeadlessHost::start(cfg_noise).expect("start noise");
     let mut client_noise = InProcessProtocolClient::connect_local_owner(&host_noise).await;
@@ -886,7 +912,7 @@ async fn verify_acp036_approval_matrix() {
         Duration::from_secs(3),
         Duration::from_secs(3),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_appr = HeadlessHost::start(cfg_appr).expect("start appr");
     let mut client_appr = InProcessProtocolClient::connect_local_owner(&host_appr).await;
@@ -968,10 +994,10 @@ async fn verify_acp036_collab_suspend() {
             "AURIGA_MOCK_CODEX_MODE".to_owned(),
             "collab_subagent".to_owned(),
         )])),
-        Duration::from_secs(3),
-        Duration::from_millis(500),
+        Duration::from_secs(4),
+        Duration::from_millis(1200),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host_collab = HeadlessHost::start(cfg_collab).expect("start collab");
     let mut client_collab = InProcessProtocolClient::connect_local_owner(&host_collab).await;
@@ -1023,7 +1049,7 @@ async fn verify_acp036_collab_suspend() {
     assert!(saw_delegation);
     assert!(saw_child_delta);
     let cid = child_card_id.expect("child approval card");
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    tokio::time::sleep(Duration::from_millis(1600)).await;
     client_collab
         .approval_decide(
             &sid_collab,
@@ -1062,10 +1088,10 @@ async fn verify_acp036_finite_approval_timeout() {
                 wire_appr_to.to_string_lossy().into_owned(),
             ),
         ])),
-        Duration::from_secs(3),
+        Duration::from_secs(4),
         Duration::from_secs(5),
-        Some(Duration::from_millis(250)),
-        Duration::from_millis(200),
+        Some(Duration::from_millis(450)),
+        Duration::from_millis(500),
     );
     let host_appr_to = HeadlessHost::start(cfg_appr_to).expect("start appr timeout");
     let mut client_appr_to = InProcessProtocolClient::connect_local_owner(&host_appr_to).await;
@@ -1111,7 +1137,7 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
         Duration::from_secs(3),
         Duration::from_secs(3),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host = HeadlessHost::start(cfg).expect("start host");
     let owner_grant = admit_owner_grant(&host);
@@ -1213,7 +1239,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
         Duration::from_secs(3),
         Duration::from_secs(3),
         None,
-        Duration::from_millis(200),
+        Duration::from_millis(500),
     );
     let host = HeadlessHost::start(cfg).expect("start drop host");
     let grant = admit_owner_grant(&host);

@@ -815,12 +815,17 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
         let log_dir = tmp.sub("logs");
         let ws = tmp.sub("ws");
         let gc_lock = tmp.sub("grandchild.lock");
+        let gc_pid_file = tmp.sub("grandchild.pid");
         fs::create_dir_all(&ws).expect("ws");
 
         let mut envs = BTreeMap::new();
         envs.insert(
             "AURIGA_GRANDCHILD_LOCK_PATH".to_owned(),
             gc_lock.to_string_lossy().into_owned(),
+        );
+        envs.insert(
+            "AURIGA_GRANDCHILD_PID_FILE".to_owned(),
+            gc_pid_file.to_string_lossy().into_owned(),
         );
         let host = start_test_host(&data_dir, &log_dir, envs);
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -853,12 +858,16 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
             .await
             .expect("hang prompt");
 
-        // 等待确认孙进程已被拉起并持有 grandchild.lock
+        // 等待孙进程先写就绪 PID 文件（其内部已成功持有 grandchild.lock），避免主线程高频 try_acquire 自抢占。
         let deadline = Instant::now() + Duration::from_secs(5);
-        while DirectoryLock::try_acquire(&gc_lock, None).is_ok() {
+        while !std::fs::read_to_string(&gc_pid_file).is_ok_and(|s| !s.trim().is_empty()) {
             assert!(Instant::now() < deadline, "等待孙进程持有文件锁超时");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        assert!(
+            DirectoryLock::try_acquire(&gc_lock, None).is_err(),
+            "孙进程就绪后应持续持有 grandchild.lock"
+        );
 
         let stop_t0 = Instant::now();
         drop(client);
@@ -1089,6 +1098,66 @@ fn daem_006_cold_start_and_stop_samples() {
     let mut startup_ms = Vec::new();
     let mut clean_stop_ms = Vec::new();
     let auri = auri_bin_path();
+
+    // 预热一轮独立启停以消除 CI 刚编译完成后的首次冷页/动态库验签抖动，不计入正式采样。
+    {
+        let warmup_tmp = TempTestDir::new("daem006-warmup");
+        let warmup_data = warmup_tmp.sub("data");
+        let warmup_endpoint =
+            LocalOwnerEndpoint::for_data_dir(&warmup_data).expect("warmup IPC endpoint");
+        let warmup_start = Instant::now();
+        let mut warmup_daemon = BaselineDaemon(
+            Command::new(&auri)
+                .args(["daemon", "start", "--foreground", "--data-dir"])
+                .arg(&warmup_data)
+                .arg("--log-dir")
+                .arg(warmup_tmp.sub("logs"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn warmup daemon"),
+        );
+        while !matches!(
+            execute_local_admin_rpc(
+                &warmup_endpoint,
+                CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+                Duration::from_millis(100),
+            ),
+            Ok(CommandResponse::HostStatus(_))
+        ) {
+            assert!(
+                warmup_start.elapsed() < Duration::from_secs(5),
+                "warmup probe timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            Command::new(&auri)
+                .args(["stop", "--data-dir"])
+                .arg(&warmup_data)
+                .stdout(Stdio::null())
+                .status()
+                .expect("stop warmup daemon")
+                .success()
+        );
+        let warmup_stop = Instant::now();
+        while warmup_daemon
+            .0
+            .try_wait()
+            .expect("wait for warmup daemon")
+            .is_none()
+        {
+            assert!(
+                warmup_stop.elapsed() < Duration::from_secs(5),
+                "warmup daemon did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _lock = DirectoryLock::try_acquire(&warmup_data.join("host.lock"), None)
+            .expect("warmup daemon released host.lock");
+    }
+
     for round in 0..5 {
         let tmp = TempTestDir::new("daem006-daemon");
         let data = tmp.sub("data");

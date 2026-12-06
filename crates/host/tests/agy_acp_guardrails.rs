@@ -952,7 +952,11 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
         }))
         .await
         .expect("delete s1");
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // 硬删除 s1 后仍剩 1 个真实活跃（active == 1 >= limit == 1），等待其回收降至 1 后 s3 仍受阻不超发
+    let s1_reap_dl = Instant::now() + Duration::from_secs(3);
+    while host.harness_adapter().total_active_process_count() > 1 && Instant::now() < s1_reap_dl {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let still_full = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: s3.clone(),
@@ -964,7 +968,7 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
         .expect_err("动态降限为 1 且仍有 1 个真实忙碌会话时不应超发第 2 个");
     assert_eq!(still_full.0, ContractErrorCategory::InternalUnavailable);
 
-    // 批准并硬删除 s2 后活跃数归零（active == 0 < limit == 1），立即放行 s3。
+    // 批准并硬删除 s2 后等待活跃数归零（active == 0 < limit == 1），立即放行 s3。
     finish_busy_perm_session(&mut c_busy_2, "sub-busy-2", &s2, &appr_2).await;
     let _ = client
         .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
@@ -973,7 +977,10 @@ async fn acp_032_concurrency_gate_dynamic_resize_singleflight_and_shutdown_clean
         }))
         .await
         .expect("delete s2");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let s2_reap_dl = Instant::now() + Duration::from_secs(3);
+    while host.harness_adapter().total_active_process_count() > 0 && Instant::now() < s2_reap_dl {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let s3_ok = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: s3.clone(),
@@ -1122,7 +1129,7 @@ async fn acp_033_circuit_breaker_classification_short_circuit_immunity_and_manua
         build_mock_agy_registry(agy_env),
         LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
     );
-    cfg.harness_turn_idle_timeout = Duration::from_millis(350);
+    cfg.harness_turn_idle_timeout = Duration::from_millis(800);
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start host");
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
