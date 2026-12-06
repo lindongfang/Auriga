@@ -93,23 +93,47 @@ impl ManagedProcessSpec {
             for (k, v) in std::env::vars() {
                 // Windows `cmd.exe` 会注入以 `=` 开头的内部隐藏变量（如 `=C:`、`=ExitCode`），
                 // 受管进程已有显式工作目录，不继承此类内部变量以免阻塞环境块构建。
-                if !k.starts_with('=') && !is_local_ipc_env_key(&k) {
+                if is_valid_clean_env_entry(&k, &v) {
                     merged.insert(k, v);
                 }
             }
         }
         for (k, v) in &self.base_env {
-            if !is_local_ipc_env_key(k) {
-                merged.insert(k.clone(), v.clone());
-            }
+            insert_clean_env_entry(&mut merged, k, v);
         }
         for (k, v) in &self.env_overrides {
-            if !is_local_ipc_env_key(k) {
-                merged.insert(k.clone(), v.clone());
-            }
+            insert_clean_env_entry(&mut merged, k, v);
         }
         merged
     }
+}
+
+fn is_valid_clean_env_entry(key: &str, value: &str) -> bool {
+    !key.is_empty()
+        && !key.contains('=')
+        && !key.contains('\0')
+        && !value.contains('\0')
+        && !is_local_ipc_env_key(key)
+}
+
+fn insert_clean_env_entry(merged: &mut BTreeMap<String, String>, key: &str, value: &str) {
+    if !is_valid_clean_env_entry(key, value) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        // Windows 环境变量名大小写不敏感（如父进程常见 `Path` vs 显式注入 `PATH`），
+        // 写入覆盖键前必须先清除 ASCII 大小写等价旧键，防止产生双键歧义。
+        let stale_keys: Vec<String> = merged
+            .keys()
+            .filter(|existing| existing.eq_ignore_ascii_case(key) && existing.as_str() != key)
+            .cloned()
+            .collect();
+        for stale in stale_keys {
+            merged.remove(&stale);
+        }
+    }
+    merged.insert(key.to_owned(), value.to_owned());
 }
 
 /// 进程拉起后同时返回受管进程组句柄与按需开启的输入/输出管道端。

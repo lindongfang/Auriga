@@ -1795,6 +1795,16 @@ impl ControlStore for FailOnApproveStore {
             .set_session_archived(session_id, archived, updated_at_ms)
     }
 
+    fn mark_session_worktree_cleaned(
+        &self,
+        session_id: &str,
+        cleaned: bool,
+        updated_at_ms: i64,
+    ) -> Result<crate::ports::control_store::SessionRecord, ControlStoreError> {
+        self.inner
+            .mark_session_worktree_cleaned(session_id, cleaned, updated_at_ms)
+    }
+
     fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
         self.inner.delete_session_hard(session_id)
     }
@@ -3751,6 +3761,10 @@ async fn cstr_storage_ops_four_role_rbac_path_redaction_and_ephemeral_durability
                 native_session_id: None,
                 title: None,
                 archived,
+                git_branch: None,
+                is_worktree: false,
+                worktree_path: None,
+                worktree_cleaned: false,
                 created_at_ms: 100,
                 updated_at_ms,
             })

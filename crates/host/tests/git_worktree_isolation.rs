@@ -1,0 +1,673 @@
+//! `B-04` 无 Shell Git Worktree 隔离创建、原生 Fork、跨重启持久、兄弟共享守卫
+//! 与 Windows 句柄先排空后清理端到端集成验收（覆盖 `PLAT-024`、`SESS-025`、`SESS-026`）。
+#![allow(clippy::too_many_lines, clippy::similar_names)]
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use auriga_contract::{
+    CommandPayload, CommandResponse, ContractErrorCategory, ExternalSessionsListParams,
+    ServerFrame, SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams,
+    SessionForkParams, SessionListParams, SessionPromptParams, SessionSummary,
+};
+use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
+use auriga_control_plane::ports::control_store::ControlStore;
+use auriga_host::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_platform::HostPaths;
+use auriga_platform::worktree::{GitWorktreeExecOptions, resolve_git_executable};
+
+use support::{
+    AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, find_mock_acp_exe,
+    live_os_process_ids,
+};
+
+fn find_mock_codex_exe() -> PathBuf {
+    let cur = std::env::current_exe().expect("current_exe");
+    let deps_dir = cur.parent().expect("deps_dir");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+
+    for entry in fs::read_dir(deps_dir).expect("read deps_dir").flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("mock_codex_app_server-") {
+            continue;
+        }
+        #[cfg(windows)]
+        let valid_ext = path.extension().and_then(|e| e.to_str()) == Some("exe");
+        #[cfg(not(windows))]
+        let valid_ext = path.extension().is_none();
+        if !valid_ext {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, path));
+        }
+    }
+
+    best.map(|(_, p)| p)
+        .expect("未找到 mock_codex_app_server 测试二进制")
+}
+
+fn dual_mock_registry(codex_env: BTreeMap<String, String>) -> HarnessRegistryConfig {
+    let mut cfg = HarnessRegistryConfig::new();
+    let mut full_codex_env = codex_env;
+    full_codex_env.insert("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned());
+    cfg.register_native(
+        "codex",
+        HarnessCommandSpec {
+            program: find_mock_codex_exe(),
+            args: Vec::new(),
+            env_overrides: full_codex_env,
+        },
+    );
+
+    let mut acp_env = BTreeMap::new();
+    acp_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    cfg.register(
+        "mock",
+        HarnessCommandSpec {
+            program: find_mock_acp_exe(),
+            args: Vec::new(),
+            env_overrides: acp_env,
+        },
+    );
+    cfg
+}
+
+fn run_git_checked(cwd: &Path, args: &[&str]) -> String {
+    let git_exe = resolve_git_executable(&GitWorktreeExecOptions::default().base_env)
+        .expect("系统测试环境必须包含可用 git");
+    let out = Command::new(git_exe)
+        .current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .args(args)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: stdout={}, stderr={}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn init_real_git_repo(repo_dir: &Path) {
+    fs::create_dir_all(repo_dir).expect("create repo_dir");
+    run_git_checked(repo_dir, &["init"]);
+    run_git_checked(repo_dir, &["checkout", "-B", "main"]);
+    run_git_checked(repo_dir, &["config", "user.name", "AurigaTest"]);
+    run_git_checked(repo_dir, &["config", "user.email", "auriga@example.com"]);
+    run_git_checked(repo_dir, &["config", "commit.gpgsign", "false"]);
+    run_git_checked(repo_dir, &["config", "core.autocrlf", "false"]);
+    fs::write(repo_dir.join("README.md"), b"# auriga b04 test\n").expect("write README");
+    run_git_checked(repo_dir, &["add", "README.md"]);
+    run_git_checked(repo_dir, &["commit", "-m", "initial commit"]);
+}
+
+fn start_host(data_dir: &Path, log_dir: &Path, registry: HarnessRegistryConfig) -> HeadlessHost {
+    let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("host paths");
+    let mut cfg = HeadlessHostConfig::for_paths(paths);
+    cfg.keyvault_prefer_hardware = false;
+    cfg.harness_registry = registry;
+    cfg.policy = SessionResourcePolicy::default();
+    cfg.external_read_warmer_ttl = Duration::from_secs(45);
+    cfg.harness_request_timeout = Duration::from_secs(15);
+    cfg.bind_local_ipc = false;
+    HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start HeadlessHost")
+}
+
+async fn wait_turn_done(client: &mut InProcessProtocolClient, sub_id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        assert!(!rem.is_zero(), "等待 {sub_id} 回合结束超时");
+        if let Some(frame) = client.next_frame(rem).await {
+            match frame {
+                ServerFrame::StreamDelta {
+                    subscription_id,
+                    frame: df,
+                } if subscription_id == sub_id && df.delta.item_key.ends_with(":turn_end") => {
+                    return;
+                }
+                ServerFrame::StreamReset {
+                    subscription_id, ..
+                }
+                | ServerFrame::StreamLagged {
+                    subscription_id, ..
+                } if subscription_id == sub_id => {
+                    panic!("会话流异常中断：{subscription_id}");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn current_managed_pids(host: &HeadlessHost) -> Vec<u32> {
+    live_os_process_ids()
+        .expect("live_os_process_ids")
+        .into_iter()
+        .filter(|&pid| host.process_registry().is_pid_managed(pid))
+        .collect()
+}
+
+fn resolve_session_workspace_dir(host: &HeadlessHost, session_id: &str) -> PathBuf {
+    let rec = host
+        .control_store()
+        .get_session(session_id)
+        .expect("get_session")
+        .expect("session record exists");
+    let ws = host
+        .control_store()
+        .get_workspace(&rec.workspace_id)
+        .expect("get_workspace")
+        .expect("workspace record exists");
+    PathBuf::from(ws.canonical_path)
+}
+
+async fn fetch_session_summary(client: &mut InProcessProtocolClient, sid: &str) -> SessionSummary {
+    let CommandResponse::SessionList(list) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: true,
+        }))
+        .await
+        .expect("session_list")
+    else {
+        panic!("expected SessionList");
+    };
+    list.sessions
+        .into_iter()
+        .find(|s| s.session_id == sid)
+        .expect("session summary exists")
+}
+
+#[tokio::test]
+async fn sess_025_git_worktree_create_auto_branch_fork_conflict_and_restart_persistence() {
+    let temp = TempTestDir::new("b04-sess025");
+    let repo_dir = temp.sub("repo");
+    let data_dir = temp.sub("data");
+    let log_dir = temp.sub("logs");
+    init_real_git_repo(&repo_dir);
+
+    let host = start_host(&data_dir, &log_dir, dual_mock_registry(BTreeMap::new()));
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 显式分支创建隔离 Git Worktree，主仓库维持在 main 分支不受切换。
+    let CommandResponse::SessionCreate(explicit_wt) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo_dir.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Explicit WT".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: Some("main".to_owned()),
+            new_branch: Some("feat/b04-main".to_owned()),
+        }))
+        .await
+        .expect("create explicit worktree session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let wt1_sum = fetch_session_summary(&mut client, &explicit_wt.session_id).await;
+    assert!(wt1_sum.is_worktree);
+    assert_eq!(wt1_sum.git_branch.as_deref(), Some("feat/b04-main"));
+    let wt1_path = resolve_session_workspace_dir(&host, &explicit_wt.session_id);
+    assert!(wt1_path.exists() && wt1_path.join("README.md").exists());
+    assert_ne!(
+        auriga_platform::paths::canonicalize_workspace_path(&wt1_path).expect("canon wt1"),
+        auriga_platform::paths::canonicalize_workspace_path(&repo_dir).expect("canon repo")
+    );
+    let main_branch = run_git_checked(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    assert_eq!(main_branch.trim(), "main");
+
+    // 2. 缺省 new_branch 自动生成安全分支名 auriga/wt-* 并隔离到独立目录。
+    let CommandResponse::SessionCreate(auto_wt) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo_dir.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Auto WT".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create auto-branch worktree session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let auto_sum = fetch_session_summary(&mut client, &auto_wt.session_id).await;
+    assert!(auto_sum.is_worktree);
+    let auto_branch = auto_sum.git_branch.clone().expect("auto git branch");
+    assert!(auto_branch.starts_with("auriga/wt-"), "{auto_branch}");
+    let auto_path = resolve_session_workspace_dir(&host, &auto_wt.session_id);
+    assert_ne!(auto_path, wt1_path);
+
+    // 3. 发送一回合提示以绑定 native_session_id 后，执行带 Worktree 隔离的原生 Fork。
+    assert!(
+        client
+            .subscribe_cursor("sub-explicit", &explicit_wt.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: explicit_wt.session_id.clone(),
+            text: "bind native thread".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt explicit_wt");
+    wait_turn_done(&mut client, "sub-explicit").await;
+
+    let CommandResponse::SessionFork(fork_wt) = client
+        .send_command(CommandPayload::SessionFork(SessionForkParams {
+            session_id: explicit_wt.session_id.clone(),
+            use_worktree: Some(true),
+            base_branch: Some("feat/b04-main".to_owned()),
+            new_branch: Some("feat/b04-fork".to_owned()),
+        }))
+        .await
+        .expect("fork session into new worktree")
+    else {
+        panic!("expected SessionFork");
+    };
+    assert_ne!(fork_wt.forked_session_id, explicit_wt.session_id);
+
+    // 4. 分支冲突拦截返回 InvalidRequest，既有会话及磁盘 Worktree 完好。
+    let dup_err = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo_dir.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: Some("main".to_owned()),
+            new_branch: Some("feat/b04-main".to_owned()),
+        }))
+        .await
+        .expect_err("duplicate branch must fail");
+    assert_eq!(dup_err.0, ContractErrorCategory::InvalidRequest);
+    assert!(wt1_path.exists());
+
+    // 5. 校验 SessionList 脱敏展示路径与字段映射，并在宿主重启后验证持久保真。
+    let data_dir_str = data_dir.to_string_lossy().into_owned();
+    let CommandResponse::SessionList(before_restart) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: true,
+        }))
+        .await
+        .expect("list sessions before restart")
+    else {
+        panic!("expected SessionList");
+    };
+    assert_eq!(before_restart.sessions.len(), 3);
+    for summary in &before_restart.sessions {
+        assert!(summary.is_worktree);
+        assert!(!summary.worktree_cleaned);
+        let wp = summary
+            .worktree_path
+            .as_deref()
+            .expect("worktree_path present");
+        assert!(wp.starts_with("worktrees/"), "{wp}");
+        assert!(!wp.contains(&data_dir_str), "必须隐匿宿主绝对 data_dir");
+    }
+
+    drop(client);
+    host.shutdown().await;
+
+    let reopened = start_host(&data_dir, &log_dir, dual_mock_registry(BTreeMap::new()));
+    let mut client2 = InProcessProtocolClient::connect_local_owner(&reopened).await;
+    let CommandResponse::SessionList(after_restart) = client2
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: true,
+        }))
+        .await
+        .expect("list sessions after restart")
+    else {
+        panic!("expected SessionList");
+    };
+    assert_eq!(after_restart.sessions.len(), before_restart.sessions.len());
+    for (after, before) in after_restart
+        .sessions
+        .iter()
+        .zip(before_restart.sessions.iter())
+    {
+        assert_eq!(after.session_id, before.session_id);
+        assert_eq!(after.workspace_path, before.workspace_path);
+        assert_eq!(after.harness_id, before.harness_id);
+        assert_eq!(after.title, before.title);
+        assert_eq!(after.archived, before.archived);
+        assert_eq!(after.git_branch, before.git_branch);
+        assert_eq!(after.is_worktree, before.is_worktree);
+        assert_eq!(after.worktree_path, before.worktree_path);
+        assert_eq!(after.worktree_cleaned, before.worktree_cleaned);
+    }
+    drop(client2);
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn sess_026_plat_024_worktree_default_preserve_sibling_guard_and_windows_handle_drain_remove()
+{
+    let temp = TempTestDir::new("b04-sess026");
+    let repo_dir = temp.sub("repo");
+    let data_dir = temp.sub("data");
+    let log_dir = temp.sub("logs");
+    init_real_git_repo(&repo_dir);
+
+    let host = start_host(&data_dir, &log_dir, dual_mock_registry(BTreeMap::new()));
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // A. 普通非 Worktree 主仓库会话即使传 cleanup_worktree: true 也绝不能误删主仓库。
+    let CommandResponse::SessionCreate(plain) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo_dir.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: Some("Plain Root".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(false),
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("create plain session")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let plain_sum = fetch_session_summary(&mut client, &plain.session_id).await;
+    assert!(!plain_sum.is_worktree);
+    assert_eq!(plain_sum.git_branch.as_deref(), Some("main"));
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: plain.session_id.clone(),
+            archived: true,
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect("archive plain with cleanup flag succeeds safely");
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: plain.session_id,
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect("hard delete plain with cleanup flag succeeds safely");
+    assert!(repo_dir.join("README.md").exists(), "主仓库绝不能被误删");
+
+    // B. 默认 cleanup_worktree == false 保留磁盘目录；共享兄弟会话阻止清理 Worktree。
+    let CommandResponse::SessionCreate(wt_arch) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo_dir.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("WT Archive".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: Some("main".to_owned()),
+            new_branch: Some("feat/b04-arch".to_owned()),
+        }))
+        .await
+        .expect("create wt_arch")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let wt_arch_dir = resolve_session_workspace_dir(&host, &wt_arch.session_id);
+    let wt_arch_ws = wt_arch_dir.to_string_lossy().into_owned();
+    assert!(
+        client
+            .subscribe_cursor("sub-arch", &wt_arch.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: wt_arch.session_id.clone(),
+            text: "turn 1".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt wt_arch");
+    wait_turn_done(&mut client, "sub-arch").await;
+
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: wt_arch.session_id.clone(),
+            archived: true,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("default archive preserves worktree");
+    assert!(wt_arch_dir.exists());
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: wt_arch.session_id.clone(),
+            archived: false,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("unarchive wt_arch");
+
+    let CommandResponse::SessionFork(sibling) = client
+        .send_command(CommandPayload::SessionFork(SessionForkParams {
+            session_id: wt_arch.session_id.clone(),
+            use_worktree: Some(false),
+            base_branch: None,
+            new_branch: None,
+        }))
+        .await
+        .expect("plain fork sibling on same worktree")
+    else {
+        panic!("expected SessionFork");
+    };
+    let sib_arch_err = client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: wt_arch.session_id.clone(),
+            archived: true,
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect_err("sibling session must block cleanup on archive");
+    assert_eq!(sib_arch_err.0, ContractErrorCategory::InvalidRequest);
+    let sib_del_err = client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: wt_arch.session_id.clone(),
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect_err("sibling session must block cleanup on delete");
+    assert_eq!(sib_del_err.0, ContractErrorCategory::InvalidRequest);
+    assert!(wt_arch_dir.exists());
+
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: sibling.forked_session_id.clone(),
+            archived: true,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("archive sibling");
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: sibling.forked_session_id,
+            cleanup_worktree: false,
+        }))
+        .await
+        .expect("delete sibling");
+
+    // C. 在 Worktree cwd 同时挂载活跃 SessionActor + codex/mock 双后端 ReadWarmer 热进程，
+    // 验证归档 cleanup_worktree == true 先排空全进程再零锁死清除目录。
+    client
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: wt_arch_ws.clone(),
+                harness_id: "codex".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm CodexReadWarmer on wt_arch");
+    client
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: wt_arch_ws,
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm ExternalReadWarmer on wt_arch");
+
+    let resident_pids = current_managed_pids(&host);
+    assert!(
+        resident_pids.len() >= 2,
+        "清理前应观测到活跃 SessionActor 与只读连接池子进程：{resident_pids:?}"
+    );
+
+    client
+        .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+            session_id: wt_arch.session_id.clone(),
+            archived: true,
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect("archive with cleanup_worktree removes locked directory after draining handles");
+
+    let live_after_arch = live_os_process_ids().expect("live pids after archive");
+    for pid in &resident_pids {
+        assert!(
+            !live_after_arch.contains(pid),
+            "清理返回后 Worktree 关联进程 PID={pid} 必须已彻底退出"
+        );
+    }
+    assert!(
+        !wt_arch_dir.exists(),
+        "排空全部句柄后受管 Worktree 目录必须彻底清除"
+    );
+    let wt_list_after_arch = run_git_checked(&repo_dir, &["worktree", "list", "--porcelain"]);
+    assert!(!wt_list_after_arch.contains("feat/b04-arch"));
+
+    let CommandResponse::SessionList(list_after_arch) = client
+        .send_command(CommandPayload::SessionList(SessionListParams {
+            include_archived: true,
+        }))
+        .await
+        .expect("list after archive cleanup")
+    else {
+        panic!("expected SessionList");
+    };
+    let archived_summary = list_after_arch
+        .sessions
+        .iter()
+        .find(|s| s.session_id == wt_arch.session_id)
+        .expect("archived summary");
+    assert!(archived_summary.archived);
+    assert!(archived_summary.worktree_cleaned);
+
+    // D. 新建 Worktree 会话并挂起双后端只读池与活跃 SessionActor，直接硬删除并校验彻底回收移除。
+    let CommandResponse::SessionCreate(wt_hard) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo_dir.to_string_lossy().into_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("WT Hard".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: Some("main".to_owned()),
+            new_branch: Some("feat/b04-hard".to_owned()),
+        }))
+        .await
+        .expect("create wt_hard")
+    else {
+        panic!("expected SessionCreate");
+    };
+    let wt_hard_dir = resolve_session_workspace_dir(&host, &wt_hard.session_id);
+    let wt_hard_ws = wt_hard_dir.to_string_lossy().into_owned();
+    assert!(
+        client
+            .subscribe_cursor("sub-hard", &wt_hard.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: wt_hard.session_id.clone(),
+            text: "turn hard".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }))
+        .await
+        .expect("prompt wt_hard");
+    wait_turn_done(&mut client, "sub-hard").await;
+
+    client
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: wt_hard_ws.clone(),
+                harness_id: "codex".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm CodexReadWarmer on wt_hard");
+    client
+        .send_command(CommandPayload::ExternalSessionsList(
+            ExternalSessionsListParams {
+                workspace_path: wt_hard_ws,
+                harness_id: "mock".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("warm ExternalReadWarmer on wt_hard");
+
+    let hard_pids = current_managed_pids(&host);
+    assert!(hard_pids.len() >= 2, "{hard_pids:?}");
+
+    client
+        .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+            session_id: wt_hard.session_id.clone(),
+            cleanup_worktree: true,
+        }))
+        .await
+        .expect("hard delete with cleanup removes worktree");
+
+    let live_after_hard = live_os_process_ids().expect("live pids after hard delete");
+    for pid in &hard_pids {
+        assert!(
+            !live_after_hard.contains(pid),
+            "硬删除清理返回后关联进程 PID={pid} 必须已彻底退出"
+        );
+    }
+    assert!(!wt_hard_dir.exists());
+    let wt_list_after_hard = run_git_checked(&repo_dir, &["worktree", "list", "--porcelain"]);
+    assert!(!wt_list_after_hard.contains("feat/b04-hard"));
+
+    drop(client);
+    host.shutdown().await;
+}

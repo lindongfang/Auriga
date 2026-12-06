@@ -182,8 +182,13 @@ pub trait HarnessDriverBackend: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
-    /// 驱逐指定工作区的只读连接缓存（默认空操作）。
+    /// 驱逐指定工作区与 Harness 的只读连接缓存（默认空操作）。
     fn evict_read_cache(&self, _harness_id: &str, _workspace_path: &str) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// 驱逐指定工作区在全 Harness 维度下的只读连接缓存并等待在途关闭完成（默认空操作）。
+    fn evict_read_cache_for_workspace<'a>(&'a self, _workspace_path: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
 
