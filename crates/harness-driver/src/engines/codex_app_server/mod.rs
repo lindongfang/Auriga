@@ -9,7 +9,7 @@ pub mod protocol;
 pub use connection::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
     CodexApprovalRouter, CodexNotificationObserver, CodexThreadEstablishedObserver,
-    connect_codex_app_server,
+    CodexUserInputCallback, CodexUserInputRouter, connect_codex_app_server,
 };
 pub use protocol::{
     CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec, CodexApprovalDecision,
@@ -18,12 +18,13 @@ pub use protocol::{
     CodexInitializeParams, CodexInitializeResult, CodexModelEntry, CodexPatchChangeKind,
     CodexReasoningEffortOption, CodexReviewTarget, CodexRpcErrorObject, CodexSandboxPolicy,
     CodexServerNotification, CodexThread, CodexThreadItem, CodexThreadTokenUsage,
-    CodexTokenUsageBreakdown, CodexTurn, CodexTurnError, CodexTurnStatus, CollabAgentState,
-    CollabAgentStatus, CollabAgentTool, CollabAgentToolCallStatus, IncomingCodexMessage,
-    MAX_CODEX_LINE_BYTES, ModelListParams, ModelListResult, ReviewStartParams, ReviewStartResult,
-    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
-    ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams, ThreadResumeResult,
-    ThreadRevertParams, ThreadRevertResult, ThreadStartParams, ThreadStartResult,
-    TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams, TurnSteerResult,
-    sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
+    CodexTokenUsageBreakdown, CodexTurn, CodexTurnError, CodexTurnPlanStep,
+    CodexTurnPlanStepStatus, CodexTurnStatus, CollabAgentState, CollabAgentStatus, CollabAgentTool,
+    CollabAgentToolCallStatus, IncomingCodexMessage, MAX_CODEX_LINE_BYTES, ModelListParams,
+    ModelListResult, ReviewStartParams, ReviewStartResult, ThreadArchiveParams, ThreadDeleteParams,
+    ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult, ThreadReadParams,
+    ThreadReadResult, ThreadResumeParams, ThreadResumeResult, ThreadRevertParams,
+    ThreadRevertResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
+    TurnStartResult, TurnSteerParams, TurnSteerResult, sanitize_codex_rpc_error,
+    sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
 };

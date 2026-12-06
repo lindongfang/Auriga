@@ -165,6 +165,101 @@
 - **WHEN** 在 Vitest 纯模型单测与 Playwright `chromium` / `webkit` 双内核回归中依次验证：① 同一会话经历“待决提问 → 运行中 → 待决审批 → 全部完结”完整周期后计算生命周期状态；② 在侧栏处于「待介入」或「运行中」筛选条件时，对当前打开会话执行回答提问或批准审批使其状态转为完成，对照用户随后主动点击另一筛选胶囊时的行为；③ 在同节点多会话与跨节点会话间分别录入草稿文本、`@` 引用芯片与待发临时附件并来回切换，随后仅在当前会话执行发送；④ 分别触发移除未发附件、硬删除会话、断开与移除远程节点及离开未接管的外部预览会话；⑤ 打开外部原生会话预览并校验已登记会话列表长度与内容，随后切回常规会话或登记转正；⑥ 在 `mock-transport.ts` 按权限矩阵调用会话与工作区指令（`session_rename`、`session_config_update`、Worktree 创建/归档清理、`elicitation_respond`、`workspace_files_list`、`workspace_read_file` 含内联、`Blob` 旁路、二进制、`> 512 KiB` 超限返回 `exceedsSizeLimit: true` 与路径穿越拒绝）、本机管理指令（`pairing_request_decide` 角色降级/防提级、`host_concurrency_update`）及展开子会话检验审批归属时
 - **THEN** 会话状态 MUST 精确按 `question -> running -> approval -> done` 收敛且终态零残留运行态；在非用户主动换筛选操作期间 `canKeepActiveThreadPinned` MUST 保持返回 `true` 杜绝画布跳台，仅在用户主动切换筛选后按新条件重选会话；同节点及跨节点切会话草稿、引用芯片与待发附件 MUST 零串台且发送仅消费当前会话自身数据；全部四类清理场景 MUST 按所属 `nodeId` 触发 `blob_lease_release`（单项异常不阻断其余释放）；外部预览槽位 MUST 零写入 `sessions` 并在离开时销毁清理；`mock-transport.ts` 全部新契约响应与子/孙会话外层 `subagentSessionId` 归属 MUST 确定性通过，且全仓静态检查与双内核全量回归保持全绿零退化
 
+### Requirement: 零 innerHTML 块级 Markdown 与流式词法着色渲染器
+
+桌面工作台组件层 SHALL 提供纯 AST/Token 驱动、严格零 `innerHTML` 的块级 Markdown 与流式代码块词法着色渲染器，支持 CRLF 归一化、流式未闭合代码块围栏、多语言族词法高亮、一键复制代码及危险协议链接纯文本降级。
+
+#### Scenario: CRLF 归一化、流式未闭合代码块词法高亮与危险链接安全降级
+- **WHEN** 渲染器接收包含 CRLF（`\r\n`）换行、标题/列表/引用/行内代码、流式尚未闭合的 fenced 代码块（涵盖 Shell 含 URL `#` 片段、CSS 含 `#hex` 色值、Python 与 Rust/TypeScript），以及 `javascript:`/`data:`/`vbscript:`/`file:` 等危险协议链接的不可信文本
+- **THEN** 渲染器 MUST 先执行 CRLF 归一化并将正文与代码全部以结构化 SolidJS 节点渲染（严禁任何 `innerHTML` / 原始 HTML 注入）
+- **AND** 流式未闭合代码块 MUST 即时识别围栏语言、保持高亮渲染并展示流式输出中指示，且提供一键复制代码按钮
+- **AND** Shell 仅将行首或空白后的 `#` 识别为注释（URL 中 `#fragment` 不误判为注释），CSS `#hex` 色值 MUST 着色为字面量而非注释，仅 `http(s)://` 链接保留受控外链，危险协议链接一律降级为不可点击纯文本
+
+### Requirement: 主子共用结构化时间线、4 档过程展示密度与提问审批清单变更卡片套件
+
+桌面工作台 `src/components/timeline/` 原语层 MUST 在绝对不反向导入任何 `src/workbench/*` 模块的前提下，提供主会话与子 Agent 1:1 共用的结构化时间线渲染器，落地 `expanded` / `all` / `compact` / `zen` 4 档过程展示密度过滤、只读任务清单卡、本轮文件变更卡、多题左右翻页提问卡、双形态权限审批卡及非对称消息气泡操作。
+
+#### Scenario: 4 档过程展示密度过滤与专注模式保底可见规则
+- **WHEN** 共用时间线渲染器分别以 `expanded`、`all`（标准）、`compact`（精简）与 `zen`（专注）四种展示密度渲染包含思考块、只读工具组、常规工具调用、只读任务清单、子 Agent 委派、文件变更、运行中/失败工具及待决审批与待决提问的时间线
+- **THEN** `expanded` MUST 默认展开思考块、只读工具组、任务清单、常规工具输出与子代理面板；`all` MUST 将连续只读探索工具合并为默认折叠摘要组并对常规工具输出施加 `196px` 封顶与按需 `auriga-blob` 分片拉取全文能力；`compact` MUST 将连续已完成可折叠中间活动收敛为单行「已执行 N 步工作流」折叠条
+- **AND** `zen` MUST 隐藏中间思考/工具/变更/用量卡片与被同轮后续回复取代的中间助手消息，但待决审批、待决提问、带待决冒泡门禁的子代理、运行中与失败工具调用及错误提示条目（含错误状态工具或失败 `unknown` 提示）在 `zen` 模式下 MUST 永不隐藏
+
+#### Scenario: 多题左右翻页 `ElicitationCard` 推荐预选计数隔离、自由取消与终态锁定回显
+- **WHEN** 渲染多子题结构化提问卡 `ElicitationCard`（含 `recommended` 默认预选项与 `allowCustomInput` 门控）并执行切题、取消选中最后一项、填写补充说明及提交或跳过裁决
+- **THEN** 卡片 MUST 严格区分「推荐预选」与「已确认」进度计数，支持顶部题号 Tab 与底部上一题/下一题左右翻页，单选与多选点击已选项时 MUST 允许自由取消最后一项，且自定义补充说明输入与提交载荷 MUST 受 `allowCustomInput` 严格门控
+- **AND** 提交或跳过成功后卡片 MUST 立即终态锁定，并提供「全部对照 / 左右翻看」两种只读模式完整回显每道题干、所选答案及自定义补充说明（跳过态明确标识已跳过）
+
+#### Scenario: 双形态 `ApprovalCard`、只读 `PlanChecklistCard`、`TurnFileChangesCard` 与气泡非对称操作
+- **WHEN** 时间线渲染命令/补丁双形态 `ApprovalCard`、`PlanChecklistCard`、`TurnFileChangesCard`、`SubagentDelegationCard` 及带能力门控的用户/助手气泡
+- **THEN** `ApprovalCard` MUST 区分命令与补丁预览形态、100% 依据服务端 `options` 动态渲染按钮并保留显式「取消本轮」分支，子代理冒泡审批 MUST 标注来源并提供跳转查看子 Agent；`PlanChecklistCard` MUST 保持纯单向只读且禁止任何假勾选控件；`TurnFileChangesCard` MUST 展示文件增删统计并触发点击审阅回调；`SubagentDelegationCard` 折叠态 MUST 同步呈现子代理待审/待答/运行冒泡计数徽章并在展开后 1:1 复用共用时间线渲染器
+- **AND** 用户气泡 MUST 保留 `cancelled_queued`「已取消（未派发）」徽章并按 `supportsRevert` 门控「重新编辑」（二次确认明确声明仅回退对话、不改动磁盘文件）；已完成助手气泡 MUST 展示模型（取自会话 `model` 或条目可选覆盖）与同轮 `TurnUsage` 统计（可选运行时耗时仅在提供时展示，且 `zen` 模式下隐藏非必要的 `TurnUsage` 遥测卡片/统计）、按 `supportsFork` 门控单条 `Fork` 并保留 `RawInspector` 原始载荷检查入口
+
+### Requirement: 会话顶栏工作区拓扑胶囊、顶部唯一待介入聚合提醒条与冷历史锚点分页画布
+
+桌面工作台 `src/workbench/conversation/` 画布容器层 SHALL 连接多节点会话状态存储，提供会话顶栏与工作区拓扑详情弹层、对话区顶部唯一待介入聚合提醒条、顶部向上分页滚动锚点保持与底部悬浮「最新输出」回底胶囊，并在 `chromium` 与 `webkit` 双内核（含 `390x600` 窄视口）下保持零溢出与零控制台错误。
+
+#### Scenario: 顶栏工作区拓扑与密度切换、顶部唯一提醒条定位与冷历史滚动锚点保真
+- **WHEN** 用户在对话画布中点击顶栏工作区胶囊打开拓扑详情与 Fork 入口、切换 4 档展示模式并使用 `Esc` 关闭弹层、在顶部唯一聚合提醒条通过 `◀ / ▶` 切换未决提问/待审并点击「定位处理」、或在长对话中点击顶部「加载更早历史轮次」及底部「最新输出」回底胶囊
+- **THEN** 顶栏弹层 MUST 接入全局 LIFO `Escape` 焦点栈优先逐层收起；顶部待介入提醒条 MUST 聚合主会话与嵌套子/孙会话全部待提问与待审批计数（绝不提供高危盲批按钮），点击「定位处理」后 MUST 自动展开目标祖先子代理链、平滑滚动至目标卡片并施加高亮闪烁
+- **AND** 向上加载更早历史轮次插入时间线顶部后 MUST 计算高度差并保持当前阅读滚动锚点不跳动，全部交互在 `390x600` 窄视口及 `chromium` + `webkit` 双内核下零水平/垂直溢出且无未捕获错误
+
+### Requirement: 右侧工作区文件与子 Agent 检视面板
+
+桌面工作台 `src/workbench/inspector/` 检视面板层 SHALL 提供面向当前活动会话的右侧「文件 / 子 Agent」双标签检视面板，支持会话变更优先过滤、截断友好提示、目录变更色点聚合、单击直接打开代码审阅窗、悬浮 `@` 一键注入引用芯片以及子 Agent 详情入口。
+
+#### Scenario: 右侧文件标签页筛选、截断提示、刷新与目录变更色点聚合
+- **WHEN** 用户在右侧面板切换到「文件」标签页（默认聚焦「会话变更」并可切换至「工作区文件」）、输入路径关键字过滤、点击刷新按钮或折叠包含变更文件的子目录
+- **THEN** 面板 MUST 调用 `workspace_files_list` 展示对应文件树，并在服务端返回 `truncated == true` 时显示明确友好的截断提示与总数统计
+- **AND** 折叠的目录节点 MUST 聚合展示其子树内的修改、新增与删除状态色点，且在按关键字或「会话变更」筛选时自动过滤空目录并展开匹配子树
+
+#### Scenario: 单击文件行直达代码审阅窗与悬浮 `@` 一键加入输入框引用芯片
+- **WHEN** 用户在右侧文件树单击任意文件行（或触发键盘激活），或点击文件行尾的 `@` 引用按钮
+- **THEN** 单击文件行 MUST 直接在代码审阅窗打开对应文件（不额外嵌套二次确认）
+- **AND** 点击行尾 `@` 按钮 MUST 阻止冒泡（不触发打开代码审阅窗）并将该工作区相对路径注入当前会话的输入框引用芯片
+
+#### Scenario: 右侧子 Agent 标签页展示委派列表、状态圆点、驱动徽章与详情入口
+- **WHEN** 当前会话包含委派的子 Agent 记录且用户切换至右侧「子 Agent」标签页并点击任意子 Agent 条目
+- **THEN** 面板 MUST 展示各子 Agent 的标题、运行/待审/待答/完成状态圆点（含运行中或待决门禁脉冲提示）、驱动徽章与最近摘要，并在无子代理时展示明确空态
+- **AND** 点击任意子 Agent 条目 MUST 打开对应子 Agent 协同审阅弹窗
+
+### Requirement: 双栏只读源码与 Split Diff 代码审阅工作台及双源加载
+
+桌面工作台 `src/components/code/` 原语层与 `src/workbench/inspector/` 代码审阅弹窗层 SHALL 在严守 `styles -> components -> workbench` 单向分层与零 `innerHTML` 的前提下，提供兼容「内联直返 + `auriga-blob` 旁路双源」和「不可变历史轮次快照」的只读 `源码 / Split Diff` 双栏审阅工作台，并支持新版行号区间连选与 `@relative/path:Lstart-Lend` 引用回填。
+
+#### Scenario: 顶栏仅保留源码与 Split 双视图及变更导航、上下文折叠、换行、搜索与 `[`/`]` 切换
+- **WHEN** 用户打开代码审阅模态框并在顶栏切换视图模式、步进变更块、折叠或展开未修改上下文、开关自动换行、按 `⌘F`/`Ctrl+F`（或点击搜索图标）执行页内搜索并以 `Enter`/`Shift+Enter` 跳转、或按 `[` / `]` 切换文件
+- **THEN** 顶栏 MUST 仅保留 `源码`（默认）与 `Split` 双视图切换，严禁出现单栏 Unified Diff 视图或任何工作区文件还原/写入按钮
+- **AND** 变更块步进 MUST 定位至上一个/下一个变更块并显示游标计数；Split 视图在非搜索态下 MUST 自动折叠超过 5 行的连续未修改上下文并允许逐块或全量展开/收起；`⌘F`/`Ctrl+F` MUST 激活页内搜索框并按全局命中序号高亮定位，且搜索框打开时首按 `Esc` MUST 经 LIFO 焦点栈优先关闭搜索框而非关闭审阅窗
+
+#### Scenario: 实时工作区双源透明加载、并发竞态隔离、安全拦截与已删文件引导
+- **WHEN** 代码审阅窗处于实时工作区模式加载小文件（`<= 128 KiB`）、大文件（`128..=512 KiB`）、二进制文件、超限文件（`> 512 KiB`）或已删除文件，或在加载未完成时快速切换至另一文件
+- **THEN** 当 `workspace_read_file` 返回内联 `content`/`baseContent` 时 MUST 直接渲染；当返回 `contentBlobId`/`baseContentBlobId` 时 MUST 自动通过 `HostPlatformPort`（`auriga-blob`）拉取全文；快速切换或关闭弹窗 MUST 中止并丢弃过期请求的返回
+- **AND** 当 `isBinary == true` 或 `exceedsSizeLimit == true` 时 MUST 展示只读安全拦截卡片；当文件已删除且当前处于 `源码` 视图时 MUST 展示已删引导并提供一键切换至 `Split` 查看旧版基线代码的按钮
+
+#### Scenario: 不可变轮次快照模式消费内联预览或 `diffBlobId` 并与实时工作区完全隔离
+- **WHEN** 用户从时间线文件变更卡打开某历史轮次的文件审阅快照（包含 `FileDiffPayload` 内联 `preview` 与截断走 `diffBlobId` 旁路补丁两种场景）
+- **THEN** 审阅窗 MUST 基于该不可变轮次快照数据解析渲染 `源码`（新版行内容）与 `Split`（旧/新对比）视图，且后续实时工作区的文件变更、还原或覆写 MUST NOT 篡改该历史快照内容
+- **AND** 顶栏 MUST 显式标识当前处于「历史轮次快照 · 只读」模式，并将左侧目录树限定为该快照所含文件集合
+
+#### Scenario: 新版行号单击与 `Shift + 单击` 区间连选生成 `@relative/path:Lstart-Lend` 引用且禁止旧版坐标引用
+- **WHEN** 用户在 `源码` 视图或 `Split` 视图右栏（Working Tree / New）点击行号并配合 `Shift + 单击` 连选行区间，或尝试点击 `Split` 视图左栏（Base / Old）旧版删除行号
+- **THEN** 点击与 `Shift + 单击` 新版行号 MUST 选中规范化后的闭区间并在底部弹出选区胶囊，展示 `@relative/path:Lstart` 或 `@relative/path:Lstart-Lend` 与选中行数，支持「复制选区」、「引用到输入框」（回填精确 `@relative/path:Lstart-Lend` 芯片）与「追问选区」（附带问题文本提交追问）
+- **AND** `Split` 视图左栏旧版行号 MUST 保持不可交互的只读坐标展示，严禁将其作为 `@relative/path:L...` 当前文件引用坐标
+
+### Requirement: 双栏子 Agent 协同审阅弹窗与 Esc 往返焦点栈
+
+桌面工作台 `src/workbench/inspector/` SHALL 提供与代码审阅窗外壳 1:1 统一的双栏子 Agent 协同审阅弹窗，右侧主视口直接复用主/子共用受控 `TimelineView` 渲染器，并接入全局 LIFO `Escape` 焦点栈以支持从关联文件代码审阅窗原路返回子 Agent 弹窗。
+
+#### Scenario: 双栏子 Agent 弹窗外壳统一、复用 `TimelineView`、4 档密度切换与取消归属提示
+- **WHEN** 用户打开子 Agent 协同审阅弹窗并切换左侧子代理、调整顶栏 4 档展示密度（`expanded` / `all` / `compact` / `zen`）、使用 `[` / `]` 步进切换或查看底部工具范围与关联文件胶囊
+- **THEN** 弹窗 MUST 保持与代码审阅窗统一的双栏结构与底栏规范，右侧主视口 MUST 直接复用受控 `TimelineView`（`isSubagent = true`）并支持复制完整委派对话文本
+- **AND** 子 Agent 弹窗内 MUST NOT 提供独立的子代理停止按钮，当子 Agent 处于 `running` 状态时顶栏 MUST 显式提示「随主回合统一取消」
+
+#### Scenario: 关联文件跳转代码审阅窗、「返回子 Agent」按钮与 `Esc` 往返栈及窄视口零溢出
+- **WHEN** 用户在子 Agent 弹窗底部点击关联文件（或子代理时间线内的文件变更卡）打开代码审阅窗，随后点击顶栏「返回子 Agent」或按 `Esc` 键；并在 Obsidian / Slate / Daylight 三主题与 `390x600` 窄视口及 `chromium` / `webkit` 双内核下执行上述交互
+- **THEN** 打开代码审阅窗时 MUST 记录来源 `returnToSubagentId`，点击「返回子 Agent」或按 `Esc`（在无页内搜索框展开时）MUST 关闭代码审阅窗并原路退回至原来源子 Agent 弹窗，再次按 `Esc` MUST 关闭子 Agent 弹窗
+- **AND** 全部新增源码 MUST 严格零 `innerHTML`、零反向层导入，且在 `chromium` 与 `webkit` 双内核的常规与 `390x600` 窄视口下均保持零水平溢出（`scrollWidth <= clientWidth`）与零控制台未捕获错误
+
 ### Requirement: 能力驱动的悬浮弹性输入坞、状态栈与归档离线保护
 
 桌面工作台输入坞 MUST 在上方按需挂载可原地展开的只读 `PlanChecklist` 进度条（全部完成且回合结束后自动隐藏收起）、基于 `queuedInputs` 与可选只读明细的服务端托管排队展示（禁止前端 `splice` 撤回）及离线重连横幅（离线锁定发送）；具写权限时对非归档、非外部预览冷会话的用户主动聚焦或键入非空首字 MUST 异步防抖触发 `session_prewarm`（屏蔽程序自动聚焦与冷却期重复）；`archived === true` 时 MUST 禁用输入框及全部工具栏并提供「取消归档后继续」（派发 `session_archive(archived=false)`）；工具栏 MUST 展示会话锁定驱动徽章（支持按能力发起同驱动分叉或跨驱动新 Worktree 引导，外部预览与归档禁用），并基于 `@kobalte/core` 零原生 `<select>`、零硬编码 CLI 标志按 `HarnessCapabilities` 动态显隐模型、推理强度与权限模式选择器（高危档 MUST 显式警示）。
