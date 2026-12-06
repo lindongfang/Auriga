@@ -1682,18 +1682,17 @@ impl ControlPlaneApp {
             .await
     }
 
-    /// 结构化提问卡裁决占位入口（需持 [`SessionWriteToken`]，待后续 `#306` 接入挂起状态机）。
+    /// 对指定会话下待决的多子题结构化提问卡执行单次串行裁决（需持 [`SessionWriteToken`]）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话不存在、提问卡已决/不存在或答案不合规时返回 [`ContractErrorCategory::InvalidRequest`]。
     pub async fn elicitation_respond(
         &self,
         _write: &SessionWriteToken,
-        _params: ElicitationRespondParams,
+        params: ElicitationRespondParams,
     ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        self.session_hub.respond_elicitation(params).await
     }
 
     /// 只读查询工作区文件树占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入真实文件枚举）。

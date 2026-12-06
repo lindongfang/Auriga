@@ -42,6 +42,7 @@ pub struct AttentionTransition {
 #[derive(Default)]
 struct AttentionState {
     pending_approvals: BTreeSet<(String, String)>,
+    pending_elicitations: BTreeSet<(String, String)>,
     failed_sessions: BTreeSet<String>,
     push_revisions: HashMap<Box<str>, u64>,
 }
@@ -54,6 +55,9 @@ impl AttentionState {
             session_set.insert(session_id.clone());
             pending_approval_ids.push(approval_id.clone());
         }
+        for (session_id, _) in &self.pending_elicitations {
+            session_set.insert(session_id.clone());
+        }
         for session_id in &self.failed_sessions {
             session_set.insert(session_id.clone());
         }
@@ -64,6 +68,7 @@ impl AttentionState {
         let total_count = self
             .pending_approvals
             .len()
+            .saturating_add(self.pending_elicitations.len())
             .saturating_add(self.failed_sessions.len());
 
         AttentionSnapshot {
@@ -173,11 +178,48 @@ impl AttentionTracker {
         }
     }
 
-    /// 原子处理会话运行异常终态：在同一锁内清除该会话挂起审批并标为失败，仅发布一次 `Alert`（零 `Silent` 闪烁）。
+    /// 记录新增的待决结构化提问请求；仅首次插入该 `(session_id, elicitation_id)` 时广播 `Alert`。
+    pub fn record_pending_elicitation(&self, session_id: &str, elicitation_id: &str) {
+        let now_ms = current_unix_ms();
+        let mut guard = lock_state(&self.state);
+        let inserted = guard
+            .pending_elicitations
+            .insert((session_id.to_owned(), elicitation_id.to_owned()));
+        if inserted {
+            let transition = AttentionTransition {
+                urgency: AttentionUrgency::Alert,
+                snapshot: guard.snapshot(now_ms),
+                target_filter: None,
+            };
+            let _ = self.broadcast_tx.send(transition);
+        }
+    }
+
+    /// 移除指定已裁决或已取消的待决结构化提问；仅在原本存在时广播 `Silent`。
+    pub fn resolve_pending_elicitation(&self, session_id: &str, elicitation_id: &str) {
+        let now_ms = current_unix_ms();
+        let mut guard = lock_state(&self.state);
+        let removed = guard
+            .pending_elicitations
+            .remove(&(session_id.to_owned(), elicitation_id.to_owned()));
+        if removed {
+            let transition = AttentionTransition {
+                urgency: AttentionUrgency::Silent,
+                snapshot: guard.snapshot(now_ms),
+                target_filter: None,
+            };
+            let _ = self.broadcast_tx.send(transition);
+        }
+    }
+
+    /// 原子处理会话运行异常终态：在同一锁内清除该会话挂起审批与挂起提问并标为失败，仅发布一次 `Alert`（零 `Silent` 闪烁）。
     pub fn transition_session_failed(&self, session_id: &str) {
         let now_ms = current_unix_ms();
         let mut guard = lock_state(&self.state);
         guard.pending_approvals.retain(|(sid, _)| sid != session_id);
+        guard
+            .pending_elicitations
+            .retain(|(sid, _)| sid != session_id);
         guard.failed_sessions.insert(session_id.to_owned());
         let transition = AttentionTransition {
             urgency: AttentionUrgency::Alert,
@@ -187,7 +229,7 @@ impl AttentionTracker {
         let _ = self.broadcast_tx.send(transition);
     }
 
-    /// 原子清除指定会话的全部待决审批与异常失败标记（供热删除、冷删除与归档调用）；
+    /// 原子清除指定会话的全部待决审批、待决提问与异常失败标记（供热删除、冷删除与归档调用）；
     /// 仅在实际清除至少一项关注状态时广播 `Silent`。
     pub fn clear_session_attention(&self, session_id: &str) {
         let now_ms = current_unix_ms();
@@ -195,8 +237,13 @@ impl AttentionTracker {
         let before_pending = guard.pending_approvals.len();
         guard.pending_approvals.retain(|(sid, _)| sid != session_id);
         let pending_removed = guard.pending_approvals.len() != before_pending;
+        let before_elicit = guard.pending_elicitations.len();
+        guard
+            .pending_elicitations
+            .retain(|(sid, _)| sid != session_id);
+        let elicit_removed = guard.pending_elicitations.len() != before_elicit;
         let failed_removed = guard.failed_sessions.remove(session_id);
-        if pending_removed || failed_removed {
+        if pending_removed || elicit_removed || failed_removed {
             let transition = AttentionTransition {
                 urgency: AttentionUrgency::Silent,
                 snapshot: guard.snapshot(now_ms),
@@ -306,5 +353,40 @@ mod tests {
         assert_eq!(tracker.allocate_revision("pt_a"), 1);
         assert_eq!(tracker.allocate_revision("pt_a"), 2);
         assert_eq!(tracker.allocate_revision("pt_b"), 1);
+
+        // 待决结构化提问计入 total_count 与 session_ids，但不污染 pending_approval_count / pending_approval_ids
+        tracker.record_pending_elicitation("sess-el", "el-1");
+        let t_el = rx.try_recv().expect("alert elicitation");
+        assert_eq!(t_el.urgency, AttentionUrgency::Alert);
+        assert_eq!(t_el.snapshot.total_count, 2);
+        assert_eq!(t_el.snapshot.plaintext.pending_approval_count, 1);
+        assert_eq!(
+            t_el.snapshot.plaintext.pending_approval_ids,
+            vec!["appr-2".to_owned()]
+        );
+        assert!(
+            t_el.snapshot
+                .plaintext
+                .session_ids
+                .contains(&"sess-el".to_owned())
+        );
+
+        // 故障跃迁同锁原子清理挂起提问，仅发 1 次 Alert
+        tracker.transition_session_failed("sess-el");
+        let t_el_fail = rx.try_recv().expect("single alert on elicitation failure");
+        assert_eq!(t_el_fail.urgency, AttentionUrgency::Alert);
+        assert_eq!(t_el_fail.snapshot.plaintext.failed_run_count, 1);
+        assert_eq!(t_el_fail.snapshot.total_count, 2);
+        assert!(rx.try_recv().is_err());
+
+        // clear_session_attention 与 resolve_pending_elicitation 准确消角标
+        tracker.clear_session_attention("sess-el");
+        let _ = rx.try_recv().expect("silent clear sess-el");
+        tracker.record_pending_elicitation("sess-el-2", "el-2");
+        let _ = rx.try_recv().expect("alert el-2");
+        tracker.resolve_pending_elicitation("sess-el-2", "el-2");
+        let t_el_res = rx.try_recv().expect("silent resolve el-2");
+        assert_eq!(t_el_res.urgency, AttentionUrgency::Silent);
+        assert_eq!(t_el_res.snapshot.total_count, 1);
     }
 }

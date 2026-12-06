@@ -21,17 +21,19 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
-    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
-    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
+    HarnessElicitationRequest, HarnessLaunchSpec, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession,
 };
 use auriga_harness_driver::{
-    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig,
-    AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse,
-    AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent, MAX_ACP_LINE_BYTES, PermissionCallback,
-    PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams, SessionListParams,
-    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams,
-    SessionSetModeParams, SessionSetModelParams, connect_acp,
+    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpElicitationCallback,
+    AcpElicitationRequest, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
+    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent,
+    DriverElicitationDecision, MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome,
+    SessionCancelParams, SessionDeleteParams, SessionListParams, SessionLoadParams,
+    SessionNewParams, SessionPromptParams, SessionResumeParams, SessionSetModeParams,
+    SessionSetModelParams, connect_acp,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -48,7 +50,10 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, build_prompt_blocks_with_attachments,
     build_text_prompt_block, validate_outgoing_prompt_frame_len,
 };
-use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use crate::harness_adapter::spi::{
+    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
+    harness_decision_to_driver,
+};
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use crate::harness_guardrails::{
@@ -58,6 +63,7 @@ use crate::harness_guardrails::{
 use crate::logging::redact_sensitive_text;
 
 static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 单个会话树允许的最大子代理委派递归深度。
 const MAX_SUBAGENT_DELEGATION_DEPTH: usize = 3;
@@ -301,9 +307,10 @@ impl AcpBackend {
             Box::pin(async move { forward_permission_request(req, events_tx, None).await })
         });
         let child_root = Arc::clone(&native_root);
+        let child_events = events_tx.clone();
         let publication_timeout = runtime.request_timeout;
         let child_callback: PermissionCallback = Arc::new(move |req| {
-            let events_tx = events_tx.clone();
+            let events_tx = child_events.clone();
             let child_root = Arc::clone(&child_root);
             Box::pin(async move {
                 let Some(mut published) = child_root
@@ -323,6 +330,11 @@ impl AcpBackend {
                 forward_permission_request(req, events_tx, Some(subagent_session_id)).await
             })
         });
+        cfg.elicitation_router = Some(build_acp_elicitation_router(
+            Arc::clone(&native_root),
+            events_tx,
+            publication_timeout,
+        ));
         cfg.permission_router = Some(Arc::new(move |req| {
             let session_id = &req.session_id;
             if session_id.trim().is_empty() {
@@ -3037,6 +3049,92 @@ fn cancelled_permission() -> AcpPermissionDecision {
     AcpPermissionDecision {
         outcome: PermissionDecisionOutcome::Cancelled,
         extra: BTreeMap::new(),
+    }
+}
+
+fn build_acp_elicitation_router(
+    native_root: Arc<OnceLock<NativeSessionRoute>>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    publication_timeout: Duration,
+) -> auriga_harness_driver::AcpElicitationRouter {
+    let root_events = events_tx.clone();
+    let root_cb: AcpElicitationCallback = Arc::new(move |req| {
+        let events_tx = root_events.clone();
+        Box::pin(async move { forward_elicitation_request(req, events_tx, None).await })
+    });
+    let child_root = Arc::clone(&native_root);
+    let child_cb: AcpElicitationCallback = Arc::new(move |req| {
+        let events_tx = events_tx.clone();
+        let child_root = Arc::clone(&child_root);
+        Box::pin(async move {
+            let Some(mut published) = child_root
+                .get()
+                .and_then(|root| root.subagent_publication(&req.params.session_id))
+            else {
+                return DriverElicitationDecision::Cancelled;
+            };
+            if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+                .await
+                .is_ok_and(|result| result.is_ok())
+            {
+                return DriverElicitationDecision::Cancelled;
+            }
+            let subagent_session_id = req.params.session_id.clone();
+            forward_elicitation_request(req, events_tx, Some(subagent_session_id)).await
+        })
+    });
+    Arc::new(move |req| {
+        let session_id = req.session_id.trim();
+        if session_id.is_empty() {
+            return None;
+        }
+        let root = native_root.get()?;
+        if root.id == session_id {
+            Some(Arc::clone(&root_cb))
+        } else if root.owns_subagent(session_id) {
+            Some(Arc::clone(&child_cb))
+        } else {
+            None
+        }
+    })
+}
+
+async fn forward_elicitation_request(
+    req: AcpElicitationRequest,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    subagent_session_id: Option<String>,
+) -> DriverElicitationDecision {
+    let seq = NEXT_ELICITATION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let elicitation_id = format!("elicit_{seq}");
+    let wire_questions = driver_questions_to_wire(&req.questions);
+
+    let (responder, resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
+    let (committed_tx, committed_rx) = oneshot::channel();
+    let event = HarnessStreamEvent::ElicitationRequested(HarnessElicitationRequest {
+        elicitation_id: elicitation_id.clone(),
+        subagent_session_id,
+        questions: wire_questions,
+        allow_custom_input: req.allow_custom_input,
+        responder,
+        response_committed: committed_rx,
+    });
+    if events_tx.send(event).await.is_err() {
+        return DriverElicitationDecision::Cancelled;
+    }
+
+    tokio::spawn(async move {
+        let committed = req.response_committed.await.unwrap_or(false);
+        let _ = committed_tx.send(committed);
+        if !committed {
+            let _ = events_tx
+                .send(HarnessStreamEvent::ElicitationCancelled { elicitation_id })
+                .await;
+        }
+    });
+
+    match resp_rx.await {
+        Ok(decision) => harness_decision_to_driver(decision),
+        Err(_) => DriverElicitationDecision::Cancelled,
     }
 }
 

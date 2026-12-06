@@ -19,7 +19,7 @@
 | WP1 | 落地节点级全局并发进程池存储与单一共享状态双层漏斗门控（默认 `8`、`1..=16` 校验与原子持久化、`agy <= 3` 隐式防封号上限、按根会话树计费、`PermitKind` 升降级），保持 `enabled`/`custom_program`/Windows `.cmd` 硬拦截/二态熔断器/合规提示 | none | coder | `crates/host/src/harness_guardrails.rs` | 重构后的 `HarnessRuntimeStore`、`HarnessConcurrencyGate`、`ConcurrencyPermit`、`PermitKind`、`PoolBlockReason` 及对应单元测试 | `cargo test -p auriga-host --lib harness_guardrails --locked` |
 | WP2 | 实现 `ShortTtlReadPool` LRU/定向驱逐、驱动 SPI 短期许可回调与只读驱逐契约、`ExternalReadWarmer`/`CodexReadWarmer` 的 `WarmCache` 全生命期许可绑定与无阻塞 `try_lock` 驱逐，以及 `agy` 只读直连短期许可对齐与 `CodexAppServerBackend::delete_native_session` 短连对齐（消除双倍占槽） | WP1 | coder | `crates/host/src/harness_adapter/read_pool.rs`, `crates/host/src/harness_adapter/spi.rs`, `crates/host/src/harness_adapter/drivers/acp_backend.rs`, `crates/host/src/harness_adapter/drivers/codex_app_server_backend.rs` | `ShortTtlReadPool::{evict_lru, evict_oldest_matching}`、`DriverRuntimeConfig.short_lived_permit_acquirer`、`HarnessDriverBackend::evict_one_idle_read_cache`、`agy` 只读直连许可绑定、`CodexAppServerBackend::delete_native_session` 短连改造及两侧 `ReadWarmer` 绑定实现与单元测试 | `cargo test -p auriga-host --lib harness_adapter --locked` |
 | WP3 | 落地控制面 `SessionHub` 闲置热状态索引与受串行复核保护的 `evict_one_idle_warm_session`（`PrewarmOnly` > `PromptActive` LRU，绝不误杀 `is_busy`）、`host_concurrency_update` 入口校验、宿主 `HostHarnessAdapter` 三级优先驱逐编排与 `runtime.rs` `Weak<ControlPlaneApp>` 绑定 | WP1, WP2 | coder | `crates/control-plane/src/domain/session_hub.rs`, `crates/control-plane/src/app/mod.rs`, `crates/host/src/harness_adapter/mod.rs`, `crates/host/src/runtime.rs` | 控制面闲置热会话驱逐、入口范围校验、宿主 `host_concurrency_status`/`update_host_concurrency` 实现、优先驱逐编排与 `runtime.rs` 装配接线 | `cargo test -p auriga-control-plane --locked` 与 `cargo test -p auriga-host --lib --locked` |
-| WP4 | 更新并增补 `ACP-032`、`ACP-045`、`ACP-046` 自动化验收测试，执行核心不变量 Red Check，运行全量工作区格式化、Clippy、全测试与 `npm run check:spec`，确认零 `clients/*` 与零 `crates/contract` 改动 | WP1, WP2, WP3 | coder | `crates/host/tests/agy_acp_guardrails.rs`, `crates/control-plane/src/tests.rs` | 完整覆盖默认 `8`/`1..=16`/`agy <= 3`/多子代理单槽位/三级优先驱逐/跨驱动隔离/保留红线的集成测试与 Red Check 证据 | `cargo test -p auriga-host --test agy_acp_guardrails --locked`、`cargo test -p auriga-host --test workspace_dependency_rules --locked`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`、`cargo test --workspace --all-targets --all-features --locked`、`npm run check:spec` |
+| WP4 | 更新并增补 `ACP-032`、`ACP-047`、`ACP-048` 自动化验收测试，执行核心不变量 Red Check，运行全量工作区格式化、Clippy、全测试与 `npm run check:spec`，确认零 `clients/*` 与零 `crates/contract` 改动 | WP1, WP2, WP3 | coder | `crates/host/tests/agy_acp_guardrails.rs`, `crates/control-plane/src/tests.rs` | 完整覆盖默认 `8`/`1..=16`/`agy <= 3`/多子代理单槽位/三级优先驱逐/跨驱动隔离/保留红线的集成测试与 Red Check 证据 | `cargo test -p auriga-host --test agy_acp_guardrails --locked`、`cargo test -p auriga-host --test workspace_dependency_rules --locked`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`、`cargo test --workspace --all-targets --all-features --locked`、`npm run check:spec` |
 
 ## Merge Order
 
@@ -34,8 +34,8 @@
 
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
-| PV1 | `npm run check:spec`（仓库根目录） | OpenSpec 变更、`specs/`、`tests.md`（`ACP-032`、`ACP-045`、`ACP-046`）、`plan.md` 与 `tasks.md` 结构及覆盖率 100% 校验通过，退出码 `0` |
-| PV2 | `cargo test -p auriga-host --test agy_acp_guardrails --locked`（仓库根目录） | `ACP-032`、`ACP-045`、`ACP-046` 集成场景全绿，受管子进程树、临时目录与活跃计数归零，退出码 `0` |
+| PV1 | `npm run check:spec`（仓库根目录） | OpenSpec 变更、`specs/`、`tests.md`（`ACP-032`、`ACP-047`、`ACP-048`）、`plan.md` 与 `tasks.md` 结构及覆盖率 100% 校验通过，退出码 `0` |
+| PV2 | `cargo test -p auriga-host --test agy_acp_guardrails --locked`（仓库根目录） | `ACP-032`、`ACP-047`、`ACP-048` 集成场景全绿，受管子进程树、临时目录与活跃计数归零，退出码 `0` |
 | PV3 | `cargo test -p auriga-host --test workspace_dependency_rules --locked`（仓库根目录） | 7-Crate 工作区单向依赖、纯净 Crate 闭包与系统调用隔离门禁全绿，退出码 `0` |
 | PV4 | `cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo test --workspace --all-targets --all-features --locked && cargo test --workspace --doc --locked`（Windows PowerShell 下按 `;` 分段校验 `$LASTEXITCODE`） | 全工作区零格式/Clippy 警告、全部单测/集成测试/文档测试全绿，退出码 `0`；且 `git diff --name-only origin/main..HEAD` 零 `clients/` 与零 `crates/contract/` 改动 |
 
@@ -78,7 +78,7 @@ mode: required
 - 受测版本：`52737d5f8d5fbc1d4c0fd55e3acec0b7a75e716b`（分支 `feat/b02-global-concurrency-pool`，基于 `origin/main` `0d434d0d`；`git diff --name-only origin/main..52737d5f` 零 `clients/*` 与零 `crates/contract/*` 改动）
 - 执行者与环境：开发自测 + 独立 `openspec-tester` + 独立 `openspec-reviewer`（Windows 11 / PowerShell 5.1，离线 Mock ACP / Mock `codex app-server` 跨进程桩）；独立验收日志：`testing/runs/host-global-concurrency-pool/2026-12-06-52737d5f.md`
 - 验证命令及退出码：
-  - Red Check：临时取消 `crates/host/src/harness_guardrails.rs:515` 的 `agy <= min(global, 3)` 钳制后执行 `cargo test -p auriga-host --test agy_acp_guardrails acp_045 --locked`（重编号前原 `acp_042`）精确失败（命中 `L2157`：`全局 16 下 agy 第 4 个活跃根会话仍须被 <= 3 拦截`），恢复后回归通过（`3.59s`，exit `0`）
+  - Red Check：临时取消 `crates/host/src/harness_guardrails.rs:515` 的 `agy <= min(global, 3)` 钳制后执行 `cargo test -p auriga-host --test agy_acp_guardrails acp_047 --locked`（重编号前原 `acp_042`）精确失败（命中 `L2157`：`全局 16 下 agy 第 4 个活跃根会话仍须被 <= 3 拦截`），恢复后回归通过（`3.59s`，exit `0`）
   - `cargo fmt --all --check`（exit `0`）
   - `npm run check:spec`：13 active / 25 archived / schema valid / 12 durable suites，exit `0`
   - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`：0 warnings / 0 errors，exit `0`
@@ -91,8 +91,8 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | ACP-032 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_032` + `harness_guardrails` 单测全过（默认 2、1..=3 钳制、5 并发 Singleflight 去重、闲置优先驱逐放行与 resume、真实忙碌占满 `InternalUnavailable`、动态降限 1、Leader 错误/停机唤醒、停机进程与计数归零） |
-| ACP-045 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_045`（重编号前原 `acp_042`）+ `harness_guardrails`/`control-plane` 单测全过（全局默认 8、四角色 RBAC、0/17 越界拒绝、原子写盘与重启保留 12、旧配置回填 8 与清理非 agy 覆写、全局 16 下 `agy <= 3` vs `codex` 4 并发、单根多子代理 `activeRootProcesses == 1` 与双根递增 2、停机归零） |
-| ACP-046 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_046`（重编号前原 `acp_043`）+ `read_pool`/`control-plane` 单测全过（`WarmCache` 占槽与复用零增量、`try_lock()` 借出跳过不死锁、三级优先驱逐与同订阅流 `session/resume`、跨驱动不误驱 `codex`、`enabled`/`detected_program`/Windows `.cmd` 拦截/二态熔断/远程 `agy` 告警保持完好、零前端/契约改动与停机 OS 进程表归零） |
+| ACP-047 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_047`（重编号前原 `acp_042`）+ `harness_guardrails`/`control-plane` 单测全过（全局默认 8、四角色 RBAC、0/17 越界拒绝、原子写盘与重启保留 12、旧配置回填 8 与清理非 agy 覆写、全局 16 下 `agy <= 3` vs `codex` 4 并发、单根多子代理 `activeRootProcesses == 1` 与双根递增 2、停机归零） |
+| ACP-048 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_048`（重编号前原 `acp_043`）+ `read_pool`/`control-plane` 单测全过（`WarmCache` 占槽与复用零增量、`try_lock()` 借出跳过不死锁、三级优先驱逐与同订阅流 `session/resume`、跨驱动不误驱 `codex`、`enabled`/`detected_program`/Windows `.cmd` 拦截/二态熔断/远程 `agy` 告警保持完好、零前端/契约改动与停机 OS 进程表归零） |
 
-- 未执行项与已知限制：Windows 本机未运行 Linux / macOS 实机构建测试（均标记为本地 `not-run`，待 GitHub Actions CI 覆盖）；未运行真实远程大模型 L6 探针；独立 `tester` 记录 `ACP-045`（原 `ACP-042`）磁盘越界样本钳制由单测钳制函数覆盖、`ACP-046`（原 `ACP-043`）跨进程集成侧实测 `pi` `ExternalReadWarmer`（`CodexReadWarmer` 由同构单测覆盖）。
+- 未执行项与已知限制：Windows 本机未运行 Linux / macOS 实机构建测试（均标记为本地 `not-run`，待 GitHub Actions CI 覆盖）；未运行真实远程大模型 L6 探针；独立 `tester` 记录 `ACP-047`（原 `ACP-042`）磁盘越界样本钳制由单测钳制函数覆盖、`ACP-048`（原 `ACP-043`）跨进程集成侧实测 `pi` `ExternalReadWarmer`（`CodexReadWarmer` 由同构单测覆盖）。
 - 问题关闭依据：`PRE-R1-01`、`PRE-R1-02` 均已闭环关闭；集成审查零 `blocker`/`major`（仅 `R1-MIN-01`、`R1-MIN-02` 非阻断 `minor`，记入上表留存）。

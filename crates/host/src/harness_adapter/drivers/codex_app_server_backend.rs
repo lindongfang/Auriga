@@ -21,20 +21,22 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
-    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessFileDiffItem,
-    HarnessLaunchSpec, HarnessPermissionDecision, HarnessPermissionOption,
-    HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
+    HarnessElicitationRequest, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession,
 };
 use auriga_harness_driver::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
     CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexSandboxPolicy,
     CodexServerNotification, CodexThreadItem, CodexThreadTokenUsage, CodexTokenUsageBreakdown,
-    CodexTurn, CodexTurnStatus, CollabAgentStatus, DriverError, DriverErrorHint, ModelListParams,
-    ModelListResult, ReviewStartParams, ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams,
-    ThreadListParams, ThreadReadParams, ThreadResumeParams, ThreadRevertParams, ThreadStartParams,
-    TurnInterruptParams, TurnStartParams, TurnSteerParams, connect_codex_app_server,
-    sanitize_turn_error_message,
+    CodexTurn, CodexTurnStatus, CodexUserInputCallback, CodexUserInputParamsWire,
+    CodexUserInputRequest, CollabAgentStatus, DriverElicitationDecision, DriverError,
+    DriverErrorHint, ModelListParams, ModelListResult, ReviewStartParams, ThreadArchiveParams,
+    ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams, ThreadResumeParams,
+    ThreadRevertParams, ThreadStartParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
+    connect_codex_app_server, sanitize_turn_error_message,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -49,7 +51,10 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, CodexAttachmentTempDir,
     build_codex_turn_inputs_with_attachments,
 };
-use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use crate::harness_adapter::spi::{
+    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
+    harness_decision_to_driver,
+};
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
 use crate::harness_guardrails::{
     ConcurrencyPermit, HarnessRuntimeStore, validate_configured_program_path,
@@ -133,6 +138,7 @@ fn extract_codex_models_from_list(res: &ModelListResult) -> Option<CodexDiscover
 }
 
 static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_CODEX_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 幂等为原生 Codex `threadId` 加上 `codex-thread:` 前缀。
 #[must_use]
@@ -463,9 +469,10 @@ impl CodexAppServerBackend {
         });
 
         let child_route = Arc::clone(&route_lock);
+        let child_events = events_tx.clone();
         let publication_timeout = runtime.request_timeout;
         let child_callback: CodexApprovalCallback = Arc::new(move |req| {
-            let events_tx = events_tx.clone();
+            let events_tx = child_events.clone();
             let child_route = Arc::clone(&child_route);
             Box::pin(async move {
                 let Some(mut published) = child_route
@@ -484,6 +491,49 @@ impl CodexAppServerBackend {
                 forward_codex_approval(req, events_tx, Some(subagent_id)).await
             })
         });
+
+        let elicit_root_events = events_tx.clone();
+        let elicit_root_cb: CodexUserInputCallback = Arc::new(move |req| {
+            let events_tx = elicit_root_events.clone();
+            Box::pin(async move { forward_codex_user_input(req, events_tx, None).await })
+        });
+        let elicit_child_route = Arc::clone(&route_lock);
+        let elicit_child_events = events_tx.clone();
+        let elicit_child_cb: CodexUserInputCallback = Arc::new(move |req| {
+            let events_tx = elicit_child_events.clone();
+            let child_route = Arc::clone(&elicit_child_route);
+            Box::pin(async move {
+                let Some(mut published) = child_route
+                    .get()
+                    .and_then(|route| route.subagent_publication(&req.thread_id))
+                else {
+                    return DriverElicitationDecision::Cancelled;
+                };
+                if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+                    .await
+                    .is_ok_and(|res| res.is_ok())
+                {
+                    return DriverElicitationDecision::Cancelled;
+                }
+                let subagent_id = req.thread_id.clone();
+                forward_codex_user_input(req, events_tx, Some(subagent_id)).await
+            })
+        });
+        let elicit_router_route = Arc::clone(&route_lock);
+        cfg.user_input_router = Some(Arc::new(move |wire: &CodexUserInputParamsWire| {
+            let thread_id = wire.thread_id.trim();
+            if thread_id.is_empty() {
+                return None;
+            }
+            let route = elicit_router_route.get()?;
+            if route.raw_root_id == thread_id {
+                Some(Arc::clone(&elicit_root_cb))
+            } else if route.owns_subagent(thread_id) {
+                Some(Arc::clone(&elicit_child_cb))
+            } else {
+                None
+            }
+        }));
 
         cfg.approval_router = Some(Arc::new(move |meta: &CodexApprovalMeta| {
             let thread_id = meta.thread_id.trim();
@@ -2947,6 +2997,45 @@ async fn forward_codex_approval(
             CodexApprovalDecision::from_raw_json_or_id(&option_id_raw_json)
         }
         Ok(HarnessPermissionDecision::Cancelled) | Err(_) => CodexApprovalDecision::Cancel,
+    }
+}
+
+async fn forward_codex_user_input(
+    req: CodexUserInputRequest,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    subagent_session_id: Option<String>,
+) -> DriverElicitationDecision {
+    let seq = NEXT_CODEX_ELICITATION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let elicitation_id = format!("elicit_codex_{seq}");
+    let wire_questions = driver_questions_to_wire(&req.questions);
+
+    let (responder, resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
+    let (committed_tx, committed_rx) = oneshot::channel();
+    let event = HarnessStreamEvent::ElicitationRequested(HarnessElicitationRequest {
+        elicitation_id: elicitation_id.clone(),
+        subagent_session_id,
+        questions: wire_questions,
+        allow_custom_input: req.allow_custom_input,
+        responder,
+        response_committed: committed_rx,
+    });
+    if events_tx.send(event).await.is_err() {
+        return DriverElicitationDecision::Cancelled;
+    }
+
+    tokio::spawn(async move {
+        let committed = req.response_committed.await.unwrap_or(false);
+        let _ = committed_tx.send(committed);
+        if !committed {
+            let _ = events_tx
+                .send(HarnessStreamEvent::ElicitationCancelled { elicitation_id })
+                .await;
+        }
+    });
+
+    match resp_rx.await {
+        Ok(decision) => harness_decision_to_driver(decision),
+        Err(_) => DriverElicitationDecision::Cancelled,
     }
 }
 

@@ -1,36 +1,132 @@
 /**
- * 受控安全对话消息卡片（零 `innerHTML`，支持结构化段落、代码块与安全链接降级）。
+ * 受控安全对话消息卡片（零 `innerHTML`）：
+ * - 使用块级 AST `MarkdownContent` 渲染正文，支持 CRLF、流式代码块高亮与危险协议纯文本降级；
+ * - 用户气泡保留 `cancelled_queued`「已取消（未派发）」徽章，并按 `supportsRevert` 门控「重新编辑」二次确认；
+ * - 已完成助手气泡展示模型、`TurnUsage` 缓存与 Token 统计（及可选运行时耗时）、按 `supportsFork` 门控单条 `Fork` 及 `RawInspector` 入口。
  */
 
-import { For, Show } from "solid-js";
-import type { ProjectedTimelineItem } from "@auriga/contract-client";
-import { parseMessageBlocks, type InlineSegment } from "./helpers.js";
+import { Show, createMemo, createSignal, onCleanup } from "solid-js";
+import type { ProjectedTimelineItem, TurnUsagePayload } from "@auriga/contract-client";
+import { MarkdownContent } from "../markdown/MarkdownContent.js";
+import { DriverIcon, Icon } from "../ui/Icon.js";
 
 export interface MessageCardProps {
   readonly item: ProjectedTimelineItem;
+  readonly showIcons?: boolean | undefined;
+  readonly providerId?: string | undefined;
+  readonly modelLabel?: string | undefined;
+  readonly durationLabel?: string | undefined;
+  readonly turnUsage?: TurnUsagePayload | null | undefined;
+  readonly isSubagent?: boolean | undefined;
+  readonly isReadOnly?: boolean | undefined;
+  readonly supportsFork?: boolean | undefined;
+  readonly supportsRevert?: boolean | undefined;
+  readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
+  readonly onCopyCode?: ((code: string) => void) | undefined;
+  readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
+  readonly onRevertMessage?:
+    | ((item: ProjectedTimelineItem, nextText: string) => Promise<void> | void)
+    | undefined;
+  readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
 }
 
-function renderSegment(seg: InlineSegment) {
-  if (seg.kind === "link") {
-    return (
-      <a
-        class="tl-safe-link"
-        href={seg.href}
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        {seg.label}
-      </a>
-    );
-  }
-  return <span>{seg.text}</span>;
+function formatUsageLabel(usage: TurnUsagePayload): string {
+  const last = usage.last;
+  const cacheHit = last.cachedInputTokens;
+  const cachePart = cacheHit > 0 ? ` · 缓存命中 ${cacheHit}` : "";
+  return `Tokens ${last.totalTokens}（入 ${last.inputTokens} / 出 ${last.outputTokens}${cachePart}）`;
 }
 
 export function MessageCard(props: MessageCardProps) {
+  const [copied, setCopied] = createSignal(false);
+  const [editing, setEditing] = createSignal(false);
+  const [editDraft, setEditDraft] = createSignal("");
+  const [confirmingRevert, setConfirmingRevert] = createSignal(false);
+  const [reverting, setReverting] = createSignal(false);
+  const [revertError, setRevertError] = createSignal<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onCleanup(() => {
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+    }
+  });
+
   const isUser = () => props.item.kind === "user_prompt";
   const isCancelledQueued = () =>
     isUser() && props.item.promptStatus === "cancelled_queued";
-  const blocks = () => parseMessageBlocks(props.item.text);
+
+  const canRevert = () =>
+    isUser() &&
+    !props.isSubagent &&
+    !props.isReadOnly &&
+    !isCancelledQueued() &&
+    Boolean(props.supportsRevert) &&
+    Boolean(props.onRevertMessage);
+
+  const canFork = () =>
+    !isUser() &&
+    props.item.isComplete &&
+    !props.isSubagent &&
+    !props.isReadOnly &&
+    Boolean(props.supportsFork) &&
+    Boolean(props.onForkFromItem);
+
+  const usageSummaryText = createMemo(() =>
+    props.turnUsage ? formatUsageLabel(props.turnUsage) : null,
+  );
+
+  const handleCopyMessage = async () => {
+    if (props.onCopyMessage) {
+      props.onCopyMessage(props.item);
+    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(props.item.text);
+      } catch {
+        // 剪贴板受限时仅保留局部状态反馈。
+      }
+    }
+    setCopied(true);
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+    }
+    copyTimer = setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleStartEdit = () => {
+    setEditDraft(props.item.text);
+    setConfirmingRevert(false);
+    setRevertError(null);
+    setEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setEditing(false);
+    setConfirmingRevert(false);
+    setRevertError(null);
+  };
+
+  const handleConfirmRevert = async () => {
+    if (!props.onRevertMessage || reverting()) {
+      return;
+    }
+    const nextText = editDraft().trim();
+    if (!nextText) {
+      setRevertError("重发内容不能为空");
+      return;
+    }
+    setReverting(true);
+    setRevertError(null);
+    try {
+      await props.onRevertMessage(props.item, nextText);
+      setEditing(false);
+      setConfirmingRevert(false);
+    } catch (err) {
+      setRevertError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReverting(false);
+    }
+  };
 
   return (
     <article
@@ -47,9 +143,22 @@ export function MessageCard(props: MessageCardProps) {
     >
       <header class="tl-card-header">
         <span class="tl-header-badges">
+          <Show when={!isUser() && props.showIcons && props.providerId}>
+            {(pid) => <DriverIcon providerId={pid()} size={13} />}
+          </Show>
           <span class="tl-role-badge">
             {isUser() ? "用户提示" : "助手回复"}
           </span>
+          <Show when={!isUser() && props.modelLabel}>
+            {(model) => (
+              <span
+                class="tl-model-badge"
+                data-testid={`message-model-${props.item.itemKey}`}
+              >
+                {model()}
+              </span>
+            )}
+          </Show>
           <Show when={isCancelledQueued()}>
             <span
               class="tl-status-cancelled-queued"
@@ -59,32 +168,170 @@ export function MessageCard(props: MessageCardProps) {
             </span>
           </Show>
         </span>
-        <span class="tl-meta-muted">
+        <span class="tl-meta-muted tl-tabular">
           #{props.item.anchorSeq} · {props.item.isComplete ? "已完成" : "生成中…"}
         </span>
       </header>
+
       <div class="tl-card-body selectable-content">
-        <For each={blocks()}>
-          {(block) =>
-            block.kind === "code" ? (
-              <pre class="tl-code-block scroll-region">
-                <code data-language={block.language || undefined}>{block.code}</code>
-              </pre>
-            ) : (
-              <p class="tl-paragraph">
-                <For each={block.lines}>
-                  {(lineSegs, lineIdx) => (
-                    <>
-                      {lineIdx() > 0 ? <br /> : null}
-                      <For each={lineSegs}>{(seg) => renderSegment(seg)}</For>
-                    </>
-                  )}
-                </For>
-              </p>
-            )
+        <Show
+          when={editing()}
+          fallback={
+            <MarkdownContent
+              text={props.item.text}
+              showIcons={props.showIcons}
+              onCopyCode={props.onCopyCode}
+            />
           }
-        </For>
+        >
+          <div
+            class="tl-message-edit-box"
+            data-testid={`message-edit-box-${props.item.itemKey}`}
+          >
+            <textarea
+              class="tl-message-edit-textarea"
+              rows={3}
+              data-testid={`message-edit-textarea-${props.item.itemKey}`}
+              value={editDraft()}
+              disabled={reverting()}
+              onInput={(ev) => setEditDraft(ev.currentTarget.value)}
+            />
+            <Show when={revertError()}>
+              {(msg) => <div class="tl-error-note">{msg()}</div>}
+            </Show>
+            <Show
+              when={confirmingRevert()}
+              fallback={
+                <div class="tl-message-edit-actions">
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact"
+                    data-testid={`message-edit-cancel-${props.item.itemKey}`}
+                    disabled={reverting()}
+                    onClick={handleCancelEdit}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-primary"
+                    data-testid={`message-edit-next-${props.item.itemKey}`}
+                    disabled={reverting() || !editDraft().trim()}
+                    onClick={() => setConfirmingRevert(true)}
+                  >
+                    重新发送…
+                  </button>
+                </div>
+              }
+            >
+              <div
+                class="tl-revert-confirm-box"
+                data-testid={`message-revert-confirm-${props.item.itemKey}`}
+              >
+                <div class="tl-revert-confirm-text">
+                  <Show when={props.showIcons}>
+                    <Icon name="alert-triangle" size={14} />
+                  </Show>
+                  <span>
+                    确认从此处回退对话并重发吗？仅回退后续对话记录，工作区磁盘文件保持不变。
+                  </span>
+                </div>
+                <div class="tl-message-edit-actions">
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact"
+                    disabled={reverting()}
+                    onClick={handleCancelEdit}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-warn"
+                    data-testid={`message-revert-confirm-btn-${props.item.itemKey}`}
+                    disabled={reverting()}
+                    onClick={() => void handleConfirmRevert()}
+                  >
+                    {reverting() ? "回退中…" : "确认回退对话并重发"}
+                  </button>
+                </div>
+              </div>
+            </Show>
+          </div>
+        </Show>
       </div>
+
+      <Show when={!editing() && (props.item.isComplete || isUser())}>
+        <footer class="tl-message-footer">
+          <div class="tl-message-telemetry tl-tabular">
+            <Show when={!isUser() && props.durationLabel}>
+              {(dur) => <span class="tl-meta-muted">耗时 {dur()}</span>}
+            </Show>
+            <Show when={!isUser() && usageSummaryText()}>
+              {(usage) => (
+                <span
+                  class="tl-usage-badge"
+                  data-testid={`message-usage-${props.item.itemKey}`}
+                >
+                  {usage()}
+                </span>
+              )}
+            </Show>
+          </div>
+          <div class="tl-message-actions">
+            <button
+              type="button"
+              class="tl-action-link"
+              data-testid={`message-copy-${props.item.itemKey}`}
+              onClick={() => void handleCopyMessage()}
+            >
+              <Show when={props.showIcons}>
+                <Icon name={copied() ? "check" : "copy"} size={12} />
+              </Show>
+              <span>{copied() ? "已复制" : "复制"}</span>
+            </button>
+            <Show when={canRevert()}>
+              <button
+                type="button"
+                class="tl-action-link"
+                data-testid={`message-revert-${props.item.itemKey}`}
+                onClick={handleStartEdit}
+              >
+                <Show when={props.showIcons}>
+                  <Icon name="pencil" size={12} />
+                </Show>
+                <span>重新编辑</span>
+              </button>
+            </Show>
+            <Show when={canFork()}>
+              <button
+                type="button"
+                class="tl-action-link"
+                data-testid={`message-fork-${props.item.itemKey}`}
+                onClick={() => props.onForkFromItem?.(props.item)}
+              >
+                <Show when={props.showIcons}>
+                  <Icon name="git-fork" size={12} />
+                </Show>
+                <span>Fork</span>
+              </button>
+            </Show>
+            <Show when={props.onInspectRaw}>
+              <button
+                type="button"
+                class="tl-action-link"
+                data-testid={`inspect-raw-${props.item.itemKey}`}
+                onClick={() => props.onInspectRaw?.(props.item)}
+              >
+                <Show when={props.showIcons}>
+                  <Icon name="code-2" size={12} />
+                </Show>
+                <span>原始载荷</span>
+              </button>
+            </Show>
+          </div>
+        </footer>
+      </Show>
     </article>
   );
 }

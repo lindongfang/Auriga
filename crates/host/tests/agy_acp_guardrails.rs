@@ -1929,7 +1929,7 @@ async fn daem_024_doctor_online_offline_probe_acp_byok_and_backup_isolation() {
 }
 
 #[tokio::test]
-async fn acp_045_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting() {
+async fn acp_047_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting() {
     // 1. 全新宿主默认全局上限为 8，权限矩阵校验 LocalOwner/LocalAdmin 放行、RemoteClient/RemoteNotifier 拒绝，0/17 越界拒绝
     let tmp = TempTestDir::new("acp042-global-pool");
     let spawn_file = tmp.sub("spawns.log");
@@ -2286,7 +2286,7 @@ async fn acp_045_global_concurrency_pool_rbac_agy_cap_and_root_tree_accounting()
 }
 
 #[tokio::test]
-async fn acp_046_three_tier_idle_eviction_cross_driver_isolation_and_guardrail_regression() {
+async fn acp_048_three_tier_idle_eviction_cross_driver_isolation_and_guardrail_regression() {
     // 1. 验证 ExternalReadWarmer WarmCache 占槽、命中复用零增量与 try_lock 借出跳过
     let tmp = TempTestDir::new("acp043-evict");
     let spawn_file = tmp.sub("spawns.log");
