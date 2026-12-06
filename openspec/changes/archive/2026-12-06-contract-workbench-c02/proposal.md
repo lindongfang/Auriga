@@ -49,4 +49,4 @@
 
 - **外部权威输入依据**：依据 GitHub Issue `#300`（`[C-02]`）规格说明与封板原型 `docs/prototypes/auriga_agent.html` 中只读任务清单（`ev-todo-main`）和多题提问卡（`ev-question-1`）交互字段，并已核对现有 `crates/contract/src/lib.rs` 中 `PermissionDecisionInput`（`#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]`）与 `FileDiffEntry` 脱敏 `Debug` 规范。
 - **兼容性与存量基线核查**：已核查 `C-01`（PR `#317`）合入后的 `crates/contract`、`crates/control-plane`、`crates/transcript`、`openspec/specs/client-protocol/spec.md` 与 `testing/suites/client-protocol/tests.md`（现存 `PROT-001..PROT-032`，本变更用例从 `PROT-033` 起编）。无未确认的阻断性未知。
-- **术语与 ADR 复核**：已复核 [领域术语表](../../../docs/glossary.md) 与 [架构决策记录](../../../docs/architecture/decisions.md)，本变更遵循既有 `auriga-contract` 单一真源（`ADR-0007`、`ADR-0008`、`ADR-0011`、`ADR-0025`）及控制面准入/脱敏基线，无需新增术语或 ADR。
+- **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有 `auriga-contract` 单一真源（`ADR-0007`、`ADR-0008`、`ADR-0011`、`ADR-0025`）及控制面准入/脱敏基线，无需新增术语或 ADR。

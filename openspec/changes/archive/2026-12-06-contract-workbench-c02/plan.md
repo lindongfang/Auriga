@@ -40,7 +40,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：协议向后兼容默认值、闭合安全枚举 `ElicitationDecisionInput` 失败关闭、脱敏 `Debug` 全覆盖、`128 KiB` 内联 + `512 KiB` Blob 旁路设计、控制面 `SessionWriteToken`/`ClientReadToken` 准入与 `ts-rs`/Schema 一致性 | `verify-suite.mjs --change contract-workbench-c02` 与 `npm run check:spec` 通过，且 R1/R2 无未闭环 `blocker`/`major` | passed | `R1 (blocker=0, major=0, minor=3 已吸收) -> passed`：已吸收 `F-MIN-01`（`AnchorMeta` 与 `Replace` 语义）、`F-MIN-02`（`tag = "kind"` 表述）与 `F-MIN-03`（`CommandResponse` 44 分支断言与 `mock-transport` 本地/远程双路由对齐），放行进入编码 |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查 `origin/main..<tested-sha>` 全量 diff、无 `unwrap`/`expect`、依赖单向门禁、跨端 TS/JSON Schema 零漂移、自定义 `Debug` 脱敏实证、占位路由权限保护及前端正负向类型断言真伪 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待开发锁定 `commit SHA` 后发起 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]`：核查 `origin/main..<tested-sha>` 全量 diff、无 `unwrap`/`expect`、依赖单向门禁、跨端 TS/JSON Schema 零漂移、自定义 `Debug` 脱敏实证、占位路由权限保护及前端正负向类型断言真伪 | 全部有效高危问题达成受控两步收敛闭环 | passed | `R1 (clean-pass on 46c7ab14)`：针对 `origin/main..46c7ab14ed40b7514922ce5e3d85f3fa1ef41a64` 只读检视，**0 `blocker` / 0 `major` / 0 `minor`**，确认脱敏 `Debug` 矩阵、闭合 `ElicitationDecisionInput`、控制面准入与流合并透传全量合规，放行归档 |
 
 ## Main E2E
 
@@ -75,4 +75,23 @@ alternative_checks:
 
 ## Verification Results
 
-（待独立 `tester` 完成受测集成 `commit SHA` 验收后回填）
+- 受测版本：`46c7ab14ed40b7514922ce5e3d85f3fa1ef41a64`（分支 `feat/contract-workbench-c02`）
+- 执行者与环境：独立 `tester`（Windows 本地环境）
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change contract-workbench-c02` → 退出码 `0`（`implementation-ready, 3 cases`）
+  - `cargo test -p auriga-contract --all-targets --all-features --locked`（未设置 `AURIGA_UPDATE_*`）→ 退出码 `0`（33 passed, 0 failed, 0 ignored）
+  - `cargo test -p auriga-control-plane -p auriga-transcript -p auriga-host --all-targets --all-features --locked` → 退出码 `0`（独享复测 28 套件/doc-test：252 passed, 0 failed, 15 ignored；初次与 `check:web` 16 worker 并发抢占 CPU 时曾触发 `m2_lifecycle_external_backup::sess_016` 5s 退出超时，独享复测与后续 `check:rust` 均一次性全绿）
+  - `npm run check:spec` → 退出码 `0`（13 specs/changes、25 archived、12 长期套件 229 用例 / 181 场景全映射）
+  - `npm run check:web` → 退出码 `0`（静态检查与 10 项边界/安全测试、Vitest 11 files / 47 tests、Vite 构建、Playwright Chromium + WebKit 32 passed）
+  - `npm run check:rust` → 退出码 `0`（`build:web`、`cargo fmt --check`、`clippy -D warnings`、workspace 全部 40 套件/doc-test：350 passed, 0 failed, 16 ignored）
+  - 原始日志路径：`testing/runs/contract-workbench-c02/`（`00-verify-suite.log` 至 `05-rust.log`）
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| PROT-033 | 独立 `tester` (Windows) | `46c7ab14ed40b7514922ce5e3d85f3fa1ef41a64` | passed | `auriga-contract`（`prot_033_034_035_workbench_c02_contracts_compat_and_redaction` 等 5 项）与 `auriga-control-plane`（`prot_033_034_coalesced_stream_preserves_and_replaces_checklist_and_elicitation`）全绿，验证 `PlanChecklist` 编解码、旧版兼容、脱敏 `Debug` 与流合并透传 |
+| PROT-034 | 独立 `tester` (Windows) | `46c7ab14ed40b7514922ce5e3d85f3fa1ef41a64` | passed | `ElicitationCard` 与 `elicitation_respond` 编解码、闭合 `ElicitationDecisionInput` 未知变体失败关闭、全量脱敏 `Debug`、`Persistent` 归类、四类身份鉴权与 `CapabilityUnsupported` 占位保护全绿 |
+| PROT-035 | 独立 `tester` (Windows) | `46c7ab14ed40b7514922ce5e3d85f3fa1ef41a64` | passed | 阈值常量 `512 KiB`/`128 KiB`、内联+Blob 双模式 `v1` 样本回归、全量脱敏 `Debug`、`ClientReadToken` 鉴权与 `Ephemeral` 归类、TS/Schema 零漂移（44 变体闭合）、`workspace_dependency_rules` 8/8 与前端正负向断言全绿 |
+| Linux / macOS 跨平台验证 | — | `46c7ab14ed40b7514922ce5e3d85f3fa1ef41a64` | not-run | 当前物理环境为 Windows，未在 Linux/macOS 实机执行（由 GitHub Actions CI 覆盖） |
+
+- 未执行项与已知限制：Linux 与 macOS 平台构建与测试在本地为 `not-run`；`cargo test` 默认跳过仓库既有标注 `#[ignore]` 的外部真实探针与性能基线用例；`crates/contract/Cargo.toml` 核查保持零新增生产依赖。
+- 问题关闭依据：编码前 R1 `F-MIN-01`–`F-MIN-03` 均已在编码前吸收关闭；集成审查 **0 `blocker` / 0 `major` / 0 `minor`**，全部必检用例全绿放行。
