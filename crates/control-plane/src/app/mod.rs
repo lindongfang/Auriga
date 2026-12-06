@@ -69,6 +69,7 @@ use crate::ports::snapshot::{
     NoopSnapshotReadSource, NoopStorageMaintenancePort, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotWriteSink, StorageMaintenancePort,
 };
+use crate::ports::worktree::{UnsupportedWorktreePort, WorktreePort};
 
 /// 单连接待发流合并缓冲区默认硬上限（`4 MiB`）。
 pub const DEFAULT_APP_STREAM_COALESCER_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -116,6 +117,8 @@ pub struct AppConfig {
     pub node_key_signer: Option<Arc<dyn NodeKeySigner>>,
     /// 宿主机存储拆解账单与 L1 冷态瘦身维护端口（默认空降级，宿主装配时注入真实适配器）。
     pub storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
+    /// 无 Shell Git Worktree 隔离管理端口（默认占位拒绝，兼容 `C-01`）。
+    pub worktree_port: Arc<dyn WorktreePort>,
 }
 
 impl AppConfig {
@@ -155,6 +158,7 @@ impl AppConfig {
             }),
             node_key_signer: None,
             storage_maintenance_port: Arc::new(NoopStorageMaintenancePort),
+            worktree_port: Arc::new(UnsupportedWorktreePort),
         }
     }
 }
@@ -247,7 +251,8 @@ impl ControlPlaneApp {
             .with_idle_reclaim_override(config.idle_reclaim_override)
             .with_prewarm_idle_reclaim_override(config.prewarm_idle_reclaim_override)
             .with_workspace_canonicalizer(Arc::clone(&config.workspace_canonicalizer))
-            .with_blob_lease(Arc::clone(&blob_lease)),
+            .with_blob_lease(Arc::clone(&blob_lease))
+            .with_worktree_port(Arc::clone(&config.worktree_port)),
         );
         Self {
             config,
@@ -1423,16 +1428,18 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionCreateParams,
     ) -> Result<SessionCreatedResult, ContractErrorCategory> {
-        if params.model.is_some()
-            || params.permission_mode.is_some()
-            || params.use_worktree == Some(true)
-            || params.base_branch.is_some()
-            || params.new_branch.is_some()
-        {
+        if params.model.is_some() || params.permission_mode.is_some() {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         self.session_hub
-            .create_session(params.workspace_path, params.harness_id, params.title)
+            .create_session_with_worktree(
+                params.workspace_path,
+                params.harness_id,
+                params.title,
+                params.use_worktree,
+                params.base_branch,
+                params.new_branch,
+            )
             .await
     }
 
@@ -1598,13 +1605,14 @@ impl ControlPlaneApp {
         _write: &SessionWriteToken,
         params: SessionForkParams,
     ) -> Result<SessionForkedResult, ContractErrorCategory> {
-        if params.use_worktree == Some(true)
-            || params.base_branch.is_some()
-            || params.new_branch.is_some()
-        {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        self.session_hub.fork_session(&params.session_id).await
+        self.session_hub
+            .fork_session_with_worktree(
+                &params.session_id,
+                params.use_worktree,
+                params.base_branch,
+                params.new_branch,
+            )
+            .await
     }
 
     /// 在空闲态回退指定会话历史至指定轮次边界，同步推进时间线代际且绝不改写磁盘文件（需持 [`SessionWriteToken`]）。
@@ -1911,26 +1919,96 @@ impl ControlPlaneApp {
         })
     }
 
-    /// 切换指定主会话归档标记（需持 [`SessionWriteToken`]，不强制停止运行中进程）。
+    /// 切换指定主会话归档标记（需持 [`SessionWriteToken`]，不强制停止运行中进程；`cleanup_worktree == true` 时先排空进程句柄再移除受管 Worktree）。
     ///
     /// # Errors
     ///
-    /// 会话不存在或标识空白返回 [`ContractErrorCategory::InvalidRequest`]；存储故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    /// 会话不存在、参数非法或共享工作区存在其他关联会话返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// Worktree 未启用返回 [`ContractErrorCategory::CapabilityUnsupported`]；存储故障返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn session_archive(
         &self,
         _write: &SessionWriteToken,
         params: SessionArchiveParams,
     ) -> Result<SessionArchivedResult, ContractErrorCategory> {
-        if params.cleanup_worktree {
+        if params.cleanup_worktree && !self.config.worktree_port.is_enabled() {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         if params.session_id.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        let store = Arc::clone(&self.control_store);
+        if params.cleanup_worktree && !params.archived {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
         let sid = params.session_id;
         let archived = params.archived;
         let now_ms = current_unix_ms();
+
+        if params.cleanup_worktree {
+            let store_meta = Arc::clone(&self.control_store);
+            let sid_meta = sid.clone();
+            let meta = spawn_blocking(
+                move || -> Result<Option<(bool, bool, String, usize)>, ContractErrorCategory> {
+                    let Some(sess) = store_meta
+                        .get_session(&sid_meta)
+                        .map_err(|err| ContractErrorCategory::from(&err))?
+                    else {
+                        return Ok(None);
+                    };
+                    let ws_path = store_meta
+                        .get_workspace(&sess.workspace_id)
+                        .map_err(|err| ContractErrorCategory::from(&err))?
+                        .ok_or(ContractErrorCategory::InternalUnavailable)?
+                        .canonical_path;
+                    let other_sessions_in_ws = store_meta
+                        .list_sessions(true)
+                        .map_err(|err| ContractErrorCategory::from(&err))?
+                        .into_iter()
+                        .filter(|other| {
+                            other.workspace_id == sess.workspace_id && other.session_id != sid_meta
+                        })
+                        .count();
+                    Ok(Some((
+                        sess.is_worktree,
+                        sess.worktree_cleaned,
+                        ws_path,
+                        other_sessions_in_ws,
+                    )))
+                },
+            )
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+            let Some((is_worktree, worktree_cleaned, ws_path, other_sessions_in_ws)) = meta else {
+                return Err(ContractErrorCategory::InvalidRequest);
+            };
+
+            if is_worktree && !worktree_cleaned {
+                if other_sessions_in_ws > 0 {
+                    return Err(ContractErrorCategory::InvalidRequest);
+                }
+                let _cleaning_guard = self.session_hub.begin_cleaning_workspace(&ws_path)?;
+                let _ = self
+                    .session_hub
+                    .shutdown_actors_for_workspace(&ws_path)
+                    .await;
+                self.harness_port
+                    .evict_read_warmers_for_workspace(&ws_path)
+                    .await;
+                let _ = self.config.worktree_port.remove_worktree(&ws_path).await?;
+
+                let store_cleaned = Arc::clone(&self.control_store);
+                let sid_cleaned = sid.clone();
+                spawn_blocking(move || {
+                    store_cleaned.mark_session_worktree_cleaned(&sid_cleaned, true, now_ms)
+                })
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+            }
+        }
+
+        let store = Arc::clone(&self.control_store);
         let updated = spawn_blocking(move || store.set_session_archived(&sid, archived, now_ms))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
@@ -1946,17 +2024,28 @@ impl ControlPlaneApp {
         })
     }
 
-    /// 彻底硬删除指定会话（停用 Actor 与受管进程组、发 `SessionDeleted` 关订阅、排空删快照及 `Blob`、删控制面记录、尽力原生删除）。
+    /// 彻底硬删除指定会话（停用 Actor 与受管进程组、发 `SessionDeleted` 关订阅、排空删快照及 `Blob`、删控制面记录、尽力原生删除；`cleanup_worktree == true` 时先排空全部进程与只读池句柄再移除受管 Worktree）。
     ///
     /// # Errors
     ///
-    /// 会话不存在或正并发删除返回 [`ContractErrorCategory::InvalidRequest`]；底层库或排空故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    /// 会话不存在、正并发删除或存在共享兄弟会话阻断清理返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// Worktree 未启用返回 [`ContractErrorCategory::CapabilityUnsupported`]；底层库或排空故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    #[allow(clippy::too_many_lines)]
     pub async fn session_delete_hard(
         &self,
         _write: &SessionWriteToken,
         params: SessionDeleteHardParams,
     ) -> Result<SessionDeletedResult, ContractErrorCategory> {
-        if params.cleanup_worktree {
+        struct DeleteSessionMeta {
+            harness_id: String,
+            native_session_id: Option<String>,
+            workspace_path: String,
+            is_worktree: bool,
+            worktree_cleaned: bool,
+            other_sessions_in_ws: usize,
+        }
+
+        if params.cleanup_worktree && !self.config.worktree_port.is_enabled() {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         let _deleting_guard = self
@@ -1966,7 +2055,7 @@ impl ControlPlaneApp {
         let store = Arc::clone(&self.control_store);
         let sid_lookup = params.session_id.clone();
         let meta = spawn_blocking(
-            move || -> Result<Option<(String, Option<String>, String)>, ContractErrorCategory> {
+            move || -> Result<Option<DeleteSessionMeta>, ContractErrorCategory> {
                 let Some(sess) = store
                     .get_session(&sid_lookup)
                     .map_err(|err| ContractErrorCategory::from(&err))?
@@ -1978,34 +2067,116 @@ impl ControlPlaneApp {
                     .map_err(|err| ContractErrorCategory::from(&err))?
                     .ok_or(ContractErrorCategory::InternalUnavailable)?
                     .canonical_path;
-                Ok(Some((sess.harness_id, sess.native_session_id, ws_path)))
+                let other_sessions_in_ws = store
+                    .list_sessions(true)
+                    .map_err(|err| ContractErrorCategory::from(&err))?
+                    .into_iter()
+                    .filter(|other| {
+                        other.workspace_id == sess.workspace_id && other.session_id != sid_lookup
+                    })
+                    .count();
+                Ok(Some(DeleteSessionMeta {
+                    harness_id: sess.harness_id,
+                    native_session_id: sess.native_session_id,
+                    workspace_path: ws_path,
+                    is_worktree: sess.is_worktree,
+                    worktree_cleaned: sess.worktree_cleaned,
+                    other_sessions_in_ws,
+                }))
             },
         )
         .await
         .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
 
-        let Some((harness_id, native_session_id, workspace_path)) = meta else {
+        let Some(DeleteSessionMeta {
+            harness_id,
+            native_session_id,
+            workspace_path,
+            is_worktree,
+            worktree_cleaned,
+            other_sessions_in_ws,
+        }) = meta
+        else {
             return Err(ContractErrorCategory::InvalidRequest);
+        };
+
+        let should_cleanup_wt = params.cleanup_worktree && is_worktree && !worktree_cleaned;
+        if should_cleanup_wt && other_sessions_in_ws > 0 {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+
+        let _cleaning_guard = if should_cleanup_wt {
+            Some(self.session_hub.begin_cleaning_workspace(&workspace_path)?)
+        } else {
+            None
         };
 
         self.session_hub
             .delete_active_session(&params.session_id)
             .await;
 
-        let sink = Arc::clone(&self.snapshot_sink);
-        let sid_snap = params.session_id.clone();
-        spawn_blocking(move || sink.delete_session_hard(&sid_snap))
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        let (native_delete_attempted, native_delete_succeeded) = if should_cleanup_wt {
+            // 当需移除受管 Worktree 时，先在目录尚存阶段尽力完成原生会话删除（避免 cwd 不存在），
+            // 再紧接着排空全部同路径 Actor 与只读热连接池后执行目录移除。
+            let native_res = if let Some(native_id) = native_session_id {
+                let spec = HarnessLaunchSpec {
+                    harness_id,
+                    workspace_path: workspace_path.clone(),
+                    root_session_id: None,
+                };
+                match self
+                    .harness_port
+                    .delete_native_session(spec, native_id)
+                    .await
+                {
+                    Ok(succeeded) => (true, succeeded),
+                    Err(_) => (true, false),
+                }
+            } else {
+                (false, false)
+            };
 
-        let store_del = Arc::clone(&self.control_store);
-        let sid_ctrl = params.session_id.clone();
-        spawn_blocking(move || store_del.delete_session_hard(&sid_ctrl))
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|err| ContractErrorCategory::from(&err))?;
+            let _ = self
+                .session_hub
+                .shutdown_actors_for_workspace(&workspace_path)
+                .await;
+            self.harness_port
+                .evict_read_warmers_for_workspace(&workspace_path)
+                .await;
+            let _ = self
+                .config
+                .worktree_port
+                .remove_worktree(&workspace_path)
+                .await?;
 
-        let (native_delete_attempted, native_delete_succeeded) =
+            let sink = Arc::clone(&self.snapshot_sink);
+            let sid_snap = params.session_id.clone();
+            spawn_blocking(move || sink.delete_session_hard(&sid_snap))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+            let store_del = Arc::clone(&self.control_store);
+            let sid_ctrl = params.session_id.clone();
+            spawn_blocking(move || store_del.delete_session_hard(&sid_ctrl))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+
+            native_res
+        } else {
+            let sink = Arc::clone(&self.snapshot_sink);
+            let sid_snap = params.session_id.clone();
+            spawn_blocking(move || sink.delete_session_hard(&sid_snap))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+
+            let store_del = Arc::clone(&self.control_store);
+            let sid_ctrl = params.session_id.clone();
+            spawn_blocking(move || store_del.delete_session_hard(&sid_ctrl))
+                .await
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .map_err(|err| ContractErrorCategory::from(&err))?;
+
             if let Some(native_id) = native_session_id {
                 let spec = HarnessLaunchSpec {
                     harness_id,
@@ -2022,7 +2193,8 @@ impl ControlPlaneApp {
                 }
             } else {
                 (false, false)
-            };
+            }
+        };
 
         self.session_hub.clear_session_attention(&params.session_id);
         self.session_hub.notify_watch_updated();
@@ -2053,6 +2225,9 @@ impl ControlPlaneApp {
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
+        if self.session_hub.is_cleaning_workspace(&canonical_ws)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
         let workspace_id = SessionHub::workspace_id_for_canonical(&canonical_ws);
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id.clone(),
@@ -2119,6 +2294,9 @@ impl ControlPlaneApp {
         let canonical_ws = self
             .session_hub
             .canonicalize_workspace(&params.workspace_path)?;
+        if self.session_hub.is_cleaning_workspace(&canonical_ws)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
         let spec = HarnessLaunchSpec {
             harness_id: params.harness_id,
             workspace_path: canonical_ws,
@@ -2353,10 +2531,10 @@ impl ControlPlaneApp {
             capabilities,
             model: None,
             permission_mode: None,
-            git_branch: None,
-            is_worktree: false,
-            worktree_path: None,
-            worktree_cleaned: false,
+            git_branch: record.git_branch,
+            is_worktree: record.is_worktree,
+            worktree_path: record.worktree_path,
+            worktree_cleaned: record.worktree_cleaned,
         }
     }
 

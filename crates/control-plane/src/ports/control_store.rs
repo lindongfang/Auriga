@@ -189,8 +189,8 @@ pub struct WorkspaceRecord {
     pub created_at_ms: i64,
 }
 
-/// 已创建的主会话实体记录。
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// 已创建的主会话实体记录（自定义脱敏 `Debug` 隐匿会话标题与隔离目录路径原文）。
+#[derive(Clone, Eq, PartialEq)]
 pub struct SessionRecord {
     /// 主会话稳定唯一标识。
     pub session_id: String,
@@ -204,10 +204,40 @@ pub struct SessionRecord {
     pub title: Option<String>,
     /// 是否已归档。
     pub archived: bool,
+    /// 关联的 Git 分支名（非 Git 仓库或未探测时为 `None`）。
+    pub git_branch: Option<String>,
+    /// 是否运行在独立的受管 Git Worktree 隔离目录中。
+    pub is_worktree: bool,
+    /// 脱敏展示路径或受管 Worktree 相对标识（`None` 表示非 Worktree）。
+    pub worktree_path: Option<String>,
+    /// 关联受管 Worktree 磁盘目录是否已被按需清理。
+    pub worktree_cleaned: bool,
     /// 创建时间戳（Unix 毫秒）。
     pub created_at_ms: i64,
     /// 最近更新时间戳（Unix 毫秒）。
     pub updated_at_ms: i64,
+}
+
+impl fmt::Debug for SessionRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionRecord")
+            .field("session_id", &self.session_id)
+            .field("workspace_id", &self.workspace_id)
+            .field("harness_id", &self.harness_id)
+            .field("native_session_id", &self.native_session_id)
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
+            .field("archived", &self.archived)
+            .field("git_branch", &self.git_branch)
+            .field("is_worktree", &self.is_worktree)
+            .field(
+                "worktree_path",
+                &self.worktree_path.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("worktree_cleaned", &self.worktree_cleaned)
+            .field("created_at_ms", &self.created_at_ms)
+            .field("updated_at_ms", &self.updated_at_ms)
+            .finish()
+    }
 }
 
 /// 持久级指令幂等查询结果。
@@ -674,7 +704,7 @@ pub trait ControlStore: Send + Sync {
         session_id: &str,
     ) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError>;
 
-    /// 切换指定主会话归档状态并更新时间戳。
+    /// 切换指定主会话归档标记并更新时间戳。
     ///
     /// # Errors
     ///
@@ -683,6 +713,18 @@ pub trait ControlStore: Send + Sync {
         &self,
         session_id: &str,
         archived: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError>;
+
+    /// 更新指定主会话的受管 Worktree 清理标记（`worktree_cleaned`）并刷新更新时间。
+    ///
+    /// # Errors
+    ///
+    /// `session_id` 空白返回 [`ControlStoreError::InvalidInput`]，会话不存在返回 [`ControlStoreError::NotFound`]。
+    fn mark_session_worktree_cleaned(
+        &self,
+        session_id: &str,
+        cleaned: bool,
         updated_at_ms: i64,
     ) -> Result<SessionRecord, ControlStoreError>;
 
@@ -863,10 +905,10 @@ impl Default for InMemoryControlStore {
 }
 
 impl InMemoryControlStore {
-    /// 构造默认结构版本为 `5` 的纯内存控制面存储（与 `control.db` v5 契约对齐）。
+    /// 构造默认结构版本为 `6` 的纯内存控制面存储（与 `control.db` v6 契约对齐）。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(5)
+        Self::with_schema_version(6)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。
@@ -1288,6 +1330,29 @@ impl ControlStore for InMemoryControlStore {
             ControlStoreError::NotFound(format!("session_id={session_id} 不存在"))
         })?;
         row.archived = archived;
+        row.updated_at_ms = updated_at_ms;
+        Ok(row.clone())
+    }
+
+    fn mark_session_worktree_cleaned(
+        &self,
+        session_id: &str,
+        cleaned: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".to_owned()))?;
+        let row = guard.sessions_by_id.get_mut(session_id).ok_or_else(|| {
+            ControlStoreError::NotFound(format!("session_id={session_id} 不存在"))
+        })?;
+        row.worktree_cleaned = cleaned;
         row.updated_at_ms = updated_at_ms;
         Ok(row.clone())
     }

@@ -1569,6 +1569,27 @@ impl HarnessPort for HostHarnessAdapter {
     fn notify_idle_session_reclaimable(&self) {
         self.coordinator.concurrency_gate.notify_waiters();
     }
+
+    fn evict_read_warmers_for_workspace<'a>(
+        &'a self,
+        workspace_path: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let acp = self.coordinator.acp_backend();
+            acp.evict_read_cache_for_workspace(workspace_path).await;
+            let codex = self.coordinator.codex_backend();
+            codex.evict_read_cache_for_workspace(workspace_path).await;
+            let native_list: Vec<Arc<dyn HarnessDriverBackend>> = self
+                .coordinator
+                .native_backends
+                .read()
+                .map(|guard| guard.values().cloned().collect())
+                .unwrap_or_default();
+            for backend in native_list {
+                backend.evict_read_cache_for_workspace(workspace_path).await;
+            }
+        })
+    }
 }
 
 struct PermittedSessionHandle {

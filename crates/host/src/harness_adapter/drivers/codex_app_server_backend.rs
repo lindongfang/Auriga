@@ -520,6 +520,16 @@ impl NativeThreadRoute {
     }
 }
 
+fn canonicalize_codex_warmer_workspace(workspace_path: &str) -> String {
+    let trimmed = workspace_path.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        canonicalize_workspace_path(std::path::Path::new(trimmed))
+            .map_or_else(|_| trimmed.to_owned(), |p| p.display().to_string())
+    }
+}
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct ReadWarmerKey {
     canonical_workspace: String,
@@ -528,10 +538,8 @@ struct ReadWarmerKey {
 
 impl ReadWarmerKey {
     fn new(workspace_path: &str, harness_id: &str) -> Self {
-        let canonical = canonicalize_workspace_path(std::path::Path::new(workspace_path))
-            .map_or_else(|_| workspace_path.to_owned(), |p| p.display().to_string());
         Self {
-            canonical_workspace: canonical,
+            canonical_workspace: canonicalize_codex_warmer_workspace(workspace_path),
             harness_id: harness_id.to_owned(),
         }
     }
@@ -564,6 +572,7 @@ struct CodexReadWarmer {
     slots: tokio::sync::Mutex<HashMap<ReadWarmerKey, Arc<ReadWarmerSlot>>>,
     harness_generations: Mutex<HashMap<String, u64>>,
     reapers: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
+    in_flight_closes: Mutex<HashMap<String, Vec<JoinHandle<()>>>>,
     pool_cancel: CancellationToken,
     shutting_down: AtomicBool,
 }
@@ -581,6 +590,7 @@ impl CodexReadWarmer {
             slots: tokio::sync::Mutex::new(HashMap::new()),
             harness_generations: Mutex::new(HashMap::new()),
             reapers: tokio::sync::Mutex::new(Vec::new()),
+            in_flight_closes: Mutex::new(HashMap::new()),
             pool_cancel: CancellationToken::new(),
             shutting_down: AtomicBool::new(false),
         }
@@ -683,6 +693,7 @@ impl CodexReadWarmer {
 
         Ok(BorrowedCodexReadConn {
             warmer: self,
+            workspace_key: key.canonical_workspace,
             slot,
             slot_guard: Some(slot_guard),
             conn_state: Some(warm),
@@ -740,6 +751,35 @@ impl CodexReadWarmer {
         }
     }
 
+    async fn evict_workspace(&self, workspace_path: &str) {
+        let ws_key = canonicalize_codex_warmer_workspace(workspace_path);
+        let matched_slots: Vec<Arc<ReadWarmerSlot>> = {
+            let mut guard = self.slots.lock().await;
+            let keys: Vec<ReadWarmerKey> = guard
+                .keys()
+                .filter(|k| k.canonical_workspace == ws_key)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
+        };
+        for slot in matched_slots {
+            let mut inner = slot.inner.lock().await;
+            if let Some(warm) = inner.take() {
+                warm.reaper_cancel.cancel();
+                close_codex_connection(&warm.conn).await;
+            }
+        }
+        loop {
+            let in_flight = self.take_in_flight_closes(&ws_key);
+            if in_flight.is_empty() {
+                break;
+            }
+            for handle in in_flight {
+                let _ = handle.await;
+            }
+        }
+    }
+
     async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
         self.pool_cancel.cancel();
@@ -765,6 +805,15 @@ impl CodexReadWarmer {
         for handle in reapers {
             let _ = handle.await;
         }
+        loop {
+            let in_flight = self.drain_all_in_flight_closes();
+            if in_flight.is_empty() {
+                break;
+            }
+            for handle in in_flight {
+                let _ = handle.await;
+            }
+        }
     }
 
     async fn record_reaper(&self, handle: JoinHandle<()>) {
@@ -772,10 +821,42 @@ impl CodexReadWarmer {
         guard.retain(|h| !h.is_finished());
         guard.push(handle);
     }
+
+    fn record_in_flight_close(&self, ws_key: &str, handle: JoinHandle<()>) {
+        if let Ok(mut guard) = self.in_flight_closes.lock() {
+            guard.retain(|_, handles| {
+                handles.retain(|h| !h.is_finished());
+                !handles.is_empty()
+            });
+            guard.entry(ws_key.to_owned()).or_default().push(handle);
+        }
+    }
+
+    fn take_in_flight_closes(&self, ws_key: &str) -> Vec<JoinHandle<()>> {
+        self.in_flight_closes
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(ws_key))
+            .unwrap_or_default()
+    }
+
+    fn drain_all_in_flight_closes(&self) -> Vec<JoinHandle<()>> {
+        self.in_flight_closes
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                guard
+                    .drain()
+                    .flat_map(|(_, handles)| handles)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
 }
 
 struct BorrowedCodexReadConn<'a> {
     warmer: &'a CodexReadWarmer,
+    workspace_key: String,
     slot: Arc<ReadWarmerSlot>,
     slot_guard: Option<tokio::sync::OwnedMutexGuard<Option<WarmCodexConn>>>,
     conn_state: Option<WarmCodexConn>,
@@ -850,12 +931,16 @@ impl Drop for BorrowedCodexReadConn<'_> {
     fn drop(&mut self) {
         if let Some(warm) = self.conn_state.take() {
             warm.reaper_cancel.cancel();
-            drop(self.slot_guard.take());
+            // 必须先登记异步关闭任务再释放 slot_guard，确保并发 evict_workspace
+            // 在拿到槽锁后必定能从 in_flight_closes 观察并等待该句柄完全退出。
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                rt.spawn(async move {
+                let handle = rt.spawn(async move {
                     close_codex_connection(&warm.conn).await;
                 });
+                self.warmer
+                    .record_in_flight_close(&self.workspace_key, handle);
             }
+            drop(self.slot_guard.take());
         }
     }
 }
@@ -867,16 +952,21 @@ async fn run_codex_read_warmer_reaper(
     cancel: CancellationToken,
 ) {
     tokio::select! {
+        biased;
         () = cancel.cancelled() => return,
         () = tokio::time::sleep(ttl) => {}
     }
     let mut inner = slot.inner.lock().await;
+    if cancel.is_cancelled() {
+        return;
+    }
     if inner
         .as_ref()
         .is_some_and(|w| w.epoch == expected_epoch && w.last_used.elapsed() >= ttl)
         && let Some(warm) = inner.take()
     {
-        drop(inner);
+        warm.reaper_cancel.cancel();
+        // 持有槽锁直到关闭完成，确保并发 evict_workspace 必然等待其彻底退出。
         close_codex_connection(&warm.conn).await;
         drop(warm);
     }
@@ -1214,6 +1304,12 @@ impl HarnessDriverBackend for CodexAppServerBackend {
     fn evict_one_idle_read_cache(&self, target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
         let target = target_harness_id.map(str::to_owned);
         Box::pin(async move { self.read_warmer.evict_one_idle(target.as_deref()).await })
+    }
+
+    fn evict_read_cache_for_workspace<'a>(&'a self, workspace_path: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.read_warmer.evict_workspace(workspace_path).await;
+        })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
@@ -2792,5 +2888,54 @@ mod tests {
         };
         let encoded = encode_frame_bytes(&wire).unwrap_or_else(|e| panic!("{e}"));
         assert!(encoded.len() < MAX_CONTROL_FRAME_BYTES);
+    }
+
+    #[tokio::test]
+    async fn codex_read_warmer_evict_workspace_waits_for_slot_lock_and_in_flight_closes() {
+        use std::sync::atomic::AtomicBool;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let ws = std::env::temp_dir().join(format!("auriga-codex-rw-evict-{nanos}"));
+        std::fs::create_dir_all(&ws).expect("mkdir");
+        let ws_str = ws.to_string_lossy().into_owned();
+        let ws_key = canonicalize_codex_warmer_workspace(&ws_str);
+
+        let warmer = Arc::new(CodexReadWarmer::new(Duration::from_millis(50)));
+        let slot = warmer
+            .get_or_create_slot(&ReadWarmerKey::new(&ws_str, "codex"))
+            .await;
+
+        // 模拟槽互斥锁（如 reaper 或未复用 finish 关闭期间）持有 50ms 后释放。
+        let slot_done = Arc::new(AtomicBool::new(false));
+        let slot_done_bg = Arc::clone(&slot_done);
+        let slot_guard = Arc::clone(&slot.inner).lock_owned().await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            slot_done_bg.store(true, Ordering::Release);
+            drop(slot_guard);
+        });
+
+        let drop_close_done = Arc::new(AtomicBool::new(false));
+        let drop_close_bg = Arc::clone(&drop_close_done);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            drop_close_bg.store(true, Ordering::Release);
+        });
+        warmer.record_in_flight_close(&ws_key, handle);
+
+        warmer.evict_workspace(&ws_str).await;
+        assert!(
+            slot_done.load(Ordering::Acquire),
+            "evict_workspace 必须等待持有槽互斥锁的关闭路径释放后返回"
+        );
+        assert!(
+            drop_close_done.load(Ordering::Acquire),
+            "evict_workspace 必须等待异步 Drop 关闭句柄彻底退出后返回"
+        );
+        assert!(warmer.slots.lock().await.is_empty());
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

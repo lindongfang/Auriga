@@ -214,7 +214,7 @@ pub trait HarnessDriverBackend: Send + Sync {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
     }
 
-    /// 驱逐指定工作区的只读连接缓存（默认空操作）。
+    /// 驱逐指定工作区与 Harness 的只读连接缓存（默认空操作）。
     fn evict_read_cache(&self, _harness_id: &str, _workspace_path: &str) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
@@ -222,6 +222,11 @@ pub trait HarnessDriverBackend: Send + Sync {
     /// 无阻塞尝试驱逐 `1` 个闲置的只读缓存连接以释放并发池槽位（优先匹配目标驱动；无闲置项返回 `false`）。
     fn evict_one_idle_read_cache(&self, _target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
         Box::pin(async { false })
+    }
+
+    /// 驱逐指定工作区在全 Harness 维度下的只读连接缓存并等待在途关闭完成（默认空操作）。
+    fn evict_read_cache_for_workspace<'a>(&'a self, _workspace_path: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 
     /// 停机阶段异步排空该后端持有的连接池与后台资源（默认空操作）。

@@ -827,10 +827,26 @@ impl HarnessDriverBackend for AcpBackend {
         Box::pin(async move { self.read_warmer.evict_one_idle(target.as_deref()).await })
     }
 
+    fn evict_read_cache_for_workspace<'a>(&'a self, workspace_path: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.read_warmer.evict_workspace(workspace_path).await;
+        })
+    }
+
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.read_warmer.shutdown().await;
         })
+    }
+}
+
+fn canonicalize_warmer_workspace(workspace_path: &str) -> String {
+    let trimmed = workspace_path.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        canonicalize_workspace_path(Path::new(trimmed))
+            .map_or_else(|_| trimmed.to_owned(), |p| p.to_string_lossy().into_owned())
     }
 }
 
@@ -842,15 +858,8 @@ struct ReadWarmerKey {
 
 impl ReadWarmerKey {
     fn new(workspace_path: &str, harness_id: &str) -> Self {
-        let trimmed = workspace_path.trim();
-        let canonical_workspace = if trimmed.is_empty() {
-            String::new()
-        } else {
-            canonicalize_workspace_path(Path::new(trimmed))
-                .map_or_else(|_| trimmed.to_owned(), |p| p.to_string_lossy().into_owned())
-        };
         Self {
-            canonical_workspace,
+            canonical_workspace: canonicalize_warmer_workspace(workspace_path),
             harness_id: harness_id.to_owned(),
         }
     }
@@ -884,6 +893,7 @@ struct ExternalReadWarmer {
     slots: tokio::sync::Mutex<HashMap<ReadWarmerKey, Arc<ReadWarmerSlot>>>,
     harness_generations: Mutex<HashMap<String, u64>>,
     reapers: tokio::sync::Mutex<Vec<JoinHandle<()>>>,
+    in_flight_closes: Mutex<HashMap<String, Vec<JoinHandle<()>>>>,
     pool_cancel: CancellationToken,
     shutting_down: AtomicBool,
 }
@@ -901,6 +911,7 @@ impl ExternalReadWarmer {
             slots: tokio::sync::Mutex::new(HashMap::new()),
             harness_generations: Mutex::new(HashMap::new()),
             reapers: tokio::sync::Mutex::new(Vec::new()),
+            in_flight_closes: Mutex::new(HashMap::new()),
             pool_cancel: CancellationToken::new(),
             shutting_down: AtomicBool::new(false),
         }
@@ -1010,6 +1021,7 @@ impl ExternalReadWarmer {
 
         Ok(BorrowedReadConn {
             warmer: self,
+            workspace_key: key.canonical_workspace,
             slot,
             slot_guard: Some(slot_guard),
             conn_state: Some(warm),
@@ -1067,6 +1079,35 @@ impl ExternalReadWarmer {
         }
     }
 
+    async fn evict_workspace(&self, workspace_path: &str) {
+        let ws_key = canonicalize_warmer_workspace(workspace_path);
+        let matched_slots: Vec<Arc<ReadWarmerSlot>> = {
+            let mut guard = self.slots.lock().await;
+            let keys: Vec<ReadWarmerKey> = guard
+                .keys()
+                .filter(|k| k.canonical_workspace == ws_key)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
+        };
+        for slot in matched_slots {
+            let mut inner = slot.inner.lock().await;
+            if let Some(warm) = inner.take() {
+                warm.reaper_cancel.cancel();
+                close_connection(&warm.conn).await;
+            }
+        }
+        loop {
+            let in_flight = self.take_in_flight_closes(&ws_key);
+            if in_flight.is_empty() {
+                break;
+            }
+            for handle in in_flight {
+                let _ = handle.await;
+            }
+        }
+    }
+
     async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
         self.pool_cancel.cancel();
@@ -1092,6 +1133,15 @@ impl ExternalReadWarmer {
         for handle in reapers {
             let _ = handle.await;
         }
+        loop {
+            let in_flight = self.drain_all_in_flight_closes();
+            if in_flight.is_empty() {
+                break;
+            }
+            for handle in in_flight {
+                let _ = handle.await;
+            }
+        }
     }
 
     async fn record_reaper(&self, handle: JoinHandle<()>) {
@@ -1099,10 +1149,42 @@ impl ExternalReadWarmer {
         guard.retain(|h| !h.is_finished());
         guard.push(handle);
     }
+
+    fn record_in_flight_close(&self, ws_key: &str, handle: JoinHandle<()>) {
+        if let Ok(mut guard) = self.in_flight_closes.lock() {
+            guard.retain(|_, handles| {
+                handles.retain(|h| !h.is_finished());
+                !handles.is_empty()
+            });
+            guard.entry(ws_key.to_owned()).or_default().push(handle);
+        }
+    }
+
+    fn take_in_flight_closes(&self, ws_key: &str) -> Vec<JoinHandle<()>> {
+        self.in_flight_closes
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.remove(ws_key))
+            .unwrap_or_default()
+    }
+
+    fn drain_all_in_flight_closes(&self) -> Vec<JoinHandle<()>> {
+        self.in_flight_closes
+            .lock()
+            .ok()
+            .map(|mut guard| {
+                guard
+                    .drain()
+                    .flat_map(|(_, handles)| handles)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
 }
 
 struct BorrowedReadConn<'a> {
     warmer: &'a ExternalReadWarmer,
+    workspace_key: String,
     slot: Arc<ReadWarmerSlot>,
     slot_guard: Option<tokio::sync::OwnedMutexGuard<Option<WarmReadConn>>>,
     conn_state: Option<WarmReadConn>,
@@ -1171,12 +1253,16 @@ impl Drop for BorrowedReadConn<'_> {
     fn drop(&mut self) {
         if let Some(warm) = self.conn_state.take() {
             warm.reaper_cancel.cancel();
-            drop(self.slot_guard.take());
+            // 必须先登记异步关闭任务再释放 slot_guard，确保并发 evict_workspace
+            // 在拿到槽锁后必定能从 in_flight_closes 观察并等待该句柄完全退出。
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                rt.spawn(async move {
+                let handle = rt.spawn(async move {
                     close_connection(&warm.conn).await;
                 });
+                self.warmer
+                    .record_in_flight_close(&self.workspace_key, handle);
             }
+            drop(self.slot_guard.take());
         }
     }
 }
@@ -3124,5 +3210,45 @@ mod tests {
             !route.owns_subagent("sub-burst-17-over-limit"),
             "超过 10s 窗口 16 次速率限制的突发委派必须被拦截"
         );
+    }
+
+    #[tokio::test]
+    async fn external_read_warmer_evict_workspace_waits_for_in_flight_close_tasks() {
+        use std::sync::atomic::AtomicBool;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let ws = std::env::temp_dir().join(format!("auriga-acp-rw-evict-{nanos}"));
+        std::fs::create_dir_all(&ws).expect("mkdir");
+        let ws_str = ws.to_string_lossy().into_owned();
+        let non_canon = ws.join(".").to_string_lossy().into_owned();
+        let ws_key = canonicalize_warmer_workspace(&ws_str);
+
+        let warmer = ExternalReadWarmer::new(Duration::from_secs(30));
+        // 预先创建两个不同 harness_id 的空槽，验证 evict_workspace 跨 harness 全量清除。
+        let _ = warmer
+            .get_or_create_slot(&ReadWarmerKey::new(&ws_str, "claude"))
+            .await;
+        let _ = warmer
+            .get_or_create_slot(&ReadWarmerKey::new(&non_canon, "opencode"))
+            .await;
+
+        let close_done = Arc::new(AtomicBool::new(false));
+        let close_done_bg = Arc::clone(&close_done);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            close_done_bg.store(true, Ordering::Release);
+        });
+        warmer.record_in_flight_close(&ws_key, handle);
+
+        warmer.evict_workspace(&non_canon).await;
+        assert!(
+            close_done.load(Ordering::Acquire),
+            "evict_workspace 返回前必须等待在途关闭任务彻底退出"
+        );
+        assert!(warmer.slots.lock().await.is_empty());
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }
