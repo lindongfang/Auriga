@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例审阅） | 独立 `reviewer` | `[Lens-Contract]` `[Lens-Security]`：核查 Codex `turn/plan/updated` 与 ACP `plan`/`plan_update` 线格式兼容、单帧 `16 KiB` 抗膨胀边界、`transcript.db` v5 复用与 `is_complete` 状态覆写正确性、`Debug`/日志脱敏、依赖方向隔离及 `tests.md` 覆盖真伪 | `verify-suite.mjs --change plan-checklist-b05` 与 `npm run check:spec` 通过且达成受控两步收敛放行判据 | passed | `R1 -> passed`（`blocker=0, major=0, minor=1`；`verify-suite.mjs` 与 `check:spec` 全绿；`F-B05-PRE-01` null 容错建议已纳入 `design.md`） |
-| 集成交付门禁（受测 `commit SHA`） | 独立 `reviewer` | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff`、全链路脱敏不变量、未绑定线程隔离、Red Check 证据、入库测试真实性与零 `clients/*` 越界 | 全部有效高危问题达成两步收敛闭环且 `tester` 必需项通过 | pending | 待锁定集成 `commit SHA` 后检视 |
+| 集成交付门禁（受测 `commit SHA`） | 独立 `reviewer` | `[Lens-Contract]` `[Lens-Security]`：核查受测 `commit SHA` `git diff`、全链路脱敏不变量、未绑定线程隔离、Red Check 证据、入库测试真实性与零 `clients/*` 越界 | 全部有效高危问题达成两步收敛闭环且 `tester` 必需项通过 | passed | `77d99fbd401964ce07b583e224a8db6c16db3ae9`：`R1 -> passed`（`blocker=0, major=0, minor=2`）；独立 `tester` 实测 `TRNS-024`、`ACP-042` 及全套门禁全部通过 |
 
 ## Main E2E
 
@@ -72,17 +72,27 @@ alternative_checks:
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| F-B05-PRE-01 | 编码前独立 `reviewer` | minor | pre-code | `TurnPlanUpdatedWire.plan` 与 `CodexTurnPlanStep.{step,status}` 建议容忍显式 JSON `null` 防止断流 | `77d99fbd` | resolved | 已在 `design.md` 与 `protocol.rs`（`deserialize_null_default`）落地并单测验证 |
+| F-B05-REV-01 | Gate 2 独立 `reviewer` | minor | `77d99fbd` | `acp_backend.rs:2562` 非结构化纯文本回退 `ReasoningBlock` 仅匹配 `"plan"` 未含 `"plan_update"`（真实旧版 `[PI_PLAN_CHECK]` 仅用 `"plan"`） | - | waived-minor | 非阻断轻微项，记录留档而不改动已过 Gate 2 的受测 `commit SHA` |
+| F-B05-REV-02 | Gate 2 独立 `reviewer` | minor | `77d99fbd` | `plan_checklist_dual_track.rs:330-349` 冗余读取同一 `mock_codex.pid` 变量 | - | waived-minor | 非阻断测试资产轻微冗余（OS 进程退出检查仍真实有效），记档留待后续清理 |
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`77d99fbd401964ce07b583e224a8db6c16db3ae9`（`feat/b05-plan-checklist`）
+- 执行者与环境：独立 `openspec_tester` 于 `D:/Project/Auriga/.worktrees/b05-plan-checklist`（Windows 隔离临时目录；原始日志保存于被忽略目录 `` `testing/runs/plan-checklist-b05/` ``：`trns-024.log`、`control-plane-harness.log`、`acp-042.log`、`deps-and-clippy.log`、`spec-check.log`）
+- 验证命令及退出码：
+  - `cargo test -p auriga-transcript --test plan_checklist_persistence --locked`：exit `0`（`1 passed; 0 failed`）
+  - `cargo test -p auriga-transcript --locked`：exit `0`（`34 passed; 0 failed`）
+  - `cargo test -p auriga-control-plane acp_042_session_actor_plan_checklist --locked`：exit `0`（`1 passed; 0 failed`）与全量 `auriga-control-plane`（`71 unit + 14 doctests passed`）、`auriga-harness-driver`（`15 unit + 14 integration passed`）
+  - `cargo test -p auriga-host --test mock_codex_app_server --test mock_acp_harness --test plan_checklist_dual_track --locked`：exit `0`（`3 passed; 0 failed`）；`acp_042_translate_update_to_preview` exit `0`（`1 passed`）；`m2_subagent_pi_e2e` exit `0`（`6 passed; 3 ignored` 既有关联外部探针/首屏基准）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked`：exit `0`（`8 passed; 0 failed`）；`cargo clippy --workspace --all-targets --locked -- -D warnings`：exit `0`
+  - 集成 commit 前全工作区回归：`cargo fmt --all --check`（exit `0`）、`cargo test --workspace --all-targets --locked -- --test-threads=2`（exit `0`）、`cargo test --workspace --doc --locked`（exit `0`）
+  - `node testing/suites/verify-suite.mjs --change plan-checklist-b05` 与 `npm run check:spec`：exit `0`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| TRNS-024 | 待执行 | - | pending | - |
-| ACP-042 | 待执行 | - | pending | - |
+| TRNS-024 | 独立 `tester` | `77d99fbd` | passed | `trns-024.log` 覆盖 v5 兼容、同批/跨批 `Replace` 与 `is_complete` 双向可逆、16 KiB/UTF-8 裁剪、L1 冷态豁免、`revert_session_turns` 迁移与 `HostSnapshotReadAdapter` 分页回读；注：持久化测试采用默认 `inline_offload_threshold_bytes`（未单列低外置阈值对照，但 `plan_checklist` 独立于 `text_delta` 落 `payload_json`） |
+| ACP-042 | 独立 `tester` | `77d99fbd` | passed | `acp-042.log`、`control-plane-harness.log` 与 `deps-and-clippy.log` 覆盖 Codex/ACP 双轨解析、纯文本 `[PI_PLAN_CHECK]` 向后兼容、外部线程不重设 watchdog、`SessionActor` 稳定键定序、日志/Debug 零哨兵泄漏与依赖门禁 |
 
-- 未执行项与已知限制：待填写
-- 问题关闭依据：none
+- 未执行项与已知限制：`m2_subagent_pi_e2e` 中 3 个既有 `#[ignore]` 外部/性能用例保持未运行（与 B-05 无关）；`git diff origin/main..77d99fbd -- clients/ crates/contract/` 为空。
+- 问题关闭依据：Gate 2 独立 `tester` 与独立 `reviewer` 均判定 `passed`（`blocker=0, major=0`），2 项 `minor` 非阻断留档说明。

@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 固定本地分支集成 `commit SHA`，完成独立 `tester` 验收与独立 `reviewer` 交付检视；完成判据：`TRNS-024`、`ACP-042` 及全工作区检查通过、阻断问题闭环且精简摘要写入 `plan.md`
+- [x] 2.1 WP4 固定本地分支集成 `commit SHA`，完成独立 `tester` 验收与独立 `reviewer` 交付检视；完成判据：`TRNS-024`、`ACP-042` 及全工作区检查通过、阻断问题闭环且精简摘要写入 `plan.md`
 
 ## Workflow follow-up
 
