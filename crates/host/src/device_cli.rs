@@ -19,7 +19,7 @@ use auriga_contract::{
 };
 use auriga_control_plane::domain::trust::{
     compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64,
-    decode_and_validate_p256_hpke_public_key_b64, sign_trust_record,
+    decode_and_validate_p256_hpke_public_key_b64, resolve_pairing_granted_role, sign_trust_record,
     verify_push_target_record_signature, verify_trust_record_signature,
 };
 use auriga_control_plane::ports::control_store::{
@@ -104,6 +104,31 @@ fn parse_role_str(raw: &str) -> Option<RemotePeerRole> {
         "client" => Some(RemotePeerRole::Client),
         "notifier" => Some(RemotePeerRole::Notifier),
         _ => None,
+    }
+}
+
+const fn role_display_name(role: RemotePeerRole) -> &'static str {
+    match role {
+        RemotePeerRole::Client => "client",
+        RemotePeerRole::Notifier => "notifier",
+        RemotePeerRole::Unknown => "unknown",
+    }
+}
+
+fn parse_granted_role_arg(
+    granted_role_raw: Option<&str>,
+) -> Result<Option<RemotePeerRole>, String> {
+    match granted_role_raw {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            match parse_role_str(trimmed) {
+                Some(role) => Ok(Some(role)),
+                None => Err(redact_sensitive_text(&format!(
+                    "非法授权角色 '{trimmed}'（仅支持 'client' 或 'notifier'）"
+                ))),
+            }
+        }
     }
 }
 
@@ -407,14 +432,16 @@ pub fn list_pending_pairing_requests(data_dir: &Path) -> Result<PairingRequestsL
     }
 }
 
-/// 核对指定在线 2A 配对请求指纹并由交互终端确认后批准落库（`auri device approve --request-id <ID>`）。
+/// 核对指定在线 2A 配对请求指纹并支持可选单向角色降级，经交互终端确认后批准落库（`auri device approve --request-id <ID> [--role <client|notifier>]`）。
 ///
 /// # Errors
 ///
-/// 非交互式终端、请求不存在/已过期、宿主离线、确认口令不匹配或落库失败时返回脱敏错误文本。
-pub fn approve_pending_with_terminal(
+/// 请求标识为空、可选角色参数非法、非交互式终端、尝试 `notifier -> client` 越权提级、
+/// 请求不存在/已过期、宿主离线、确认口令不匹配或落库失败时返回脱敏错误文本。
+pub fn approve_pending_with_role_and_terminal(
     data_dir: &Path,
     request_id: &str,
+    granted_role_raw: Option<&str>,
     is_terminal: bool,
     reader: &mut dyn BufRead,
     writer: &mut dyn Write,
@@ -423,6 +450,7 @@ pub fn approve_pending_with_terminal(
     if clean_id.is_empty() {
         return Err("待审配对请求标识 (--request-id) 不能为空".to_owned());
     }
+    let granted_role = parse_granted_role_arg(granted_role_raw)?;
     if !is_terminal {
         return Err(
             "安全拒启：auri device approve --request-id 必须在交互式终端（TTY）运行并由本人核对指纹后键入 APPROVE 确认"
@@ -441,12 +469,26 @@ pub fn approve_pending_with_terminal(
         ));
     };
 
+    // 在终端要求人工输入 APPROVE 前，先使用控制面权威单向降级函数拦截越权提级或非法角色。
+    let effective_role = resolve_pairing_granted_role(target.role, true, granted_role)
+        .map_err(|_| {
+            format!(
+                "安全拒绝：待审请求 '{}' 申请角色为 '{}'，禁止越权提级或授予非法角色",
+                target.request_id,
+                role_display_name(target.role)
+            )
+        })?
+        .ok_or_else(|| "内部错误：缺少有效授权角色".to_owned())?;
+
     let grouped = format_fingerprint_grouped(&target.public_key_fingerprint);
-    let role_str = match target.role {
-        RemotePeerRole::Client => "client",
-        RemotePeerRole::Notifier => "notifier",
-        RemotePeerRole::Unknown => "unknown",
-    };
+    let requested_role_str = role_display_name(target.role);
+    let granted_role_str = role_display_name(effective_role);
+    let downgrade_note =
+        if target.role == RemotePeerRole::Client && effective_role == RemotePeerRole::Notifier {
+            " [最小权限降级]"
+        } else {
+            ""
+        };
 
     writeln!(
         writer,
@@ -455,8 +497,14 @@ pub fn approve_pending_with_terminal(
     .map_err(|err| redact_sensitive_text(&format!("写入终端提示失败：{err}")))?;
     writeln!(
         writer,
-        "  请求标识: {}\n  设备标识: {}\n  申请角色: {}\n  SPKI 指纹: {}\n  SHA-256:  {}",
-        target.request_id, target.device_id, role_str, grouped, target.public_key_fingerprint
+        "  请求标识: {}\n  设备标识: {}\n  申请角色: {}\n  授予角色: {}{}\n  SPKI 指纹: {}\n  SHA-256:  {}",
+        target.request_id,
+        target.device_id,
+        requested_role_str,
+        granted_role_str,
+        downgrade_note,
+        grouped,
+        target.public_key_fingerprint
     )
     .map_err(|err| redact_sensitive_text(&format!("写入待审配对摘要失败：{err}")))?;
     write!(
@@ -485,7 +533,7 @@ pub fn approve_pending_with_terminal(
         CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
             request_id: clean_id.to_owned(),
             approve: true,
-            granted_role: None,
+            granted_role,
         }),
         Duration::from_secs(5),
     ) {
@@ -496,6 +544,21 @@ pub fn approve_pending_with_terminal(
             "连接本机 Auriga 宿主失败：{err}"
         ))),
     }
+}
+
+/// 核对指定在线 2A 配对请求指纹并由交互终端确认后批准落库（`auri device approve --request-id <ID>`）。
+///
+/// # Errors
+///
+/// 非交互式终端、请求不存在/已过期、宿主离线、确认口令不匹配或落库失败时返回脱敏错误文本。
+pub fn approve_pending_with_terminal(
+    data_dir: &Path,
+    request_id: &str,
+    is_terminal: bool,
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+) -> Result<auriga_contract::PairingRequestDecidedResult, String> {
+    approve_pending_with_role_and_terminal(data_dir, request_id, None, is_terminal, reader, writer)
 }
 
 /// 在明确已知守护进程离线且跳过交互提示的受控测试/内部入口下，持 `host.lock` 执行带真实签名的配对写入。

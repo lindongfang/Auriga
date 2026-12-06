@@ -2463,7 +2463,7 @@ pub struct PairingPollOutcome {
     pub status: PairingRequestStatusWire,
     /// 申请设备标识。
     pub device_id: String,
-    /// 申请角色。
+    /// 待审时为申请角色；批准后为实际授予角色。
     pub role: RemotePeerRole,
     /// 过期时间戳（Unix 毫秒）。
     pub expires_at_ms: i64,
@@ -2874,18 +2874,23 @@ impl PendingPairingRegistry {
         Ok(status)
     }
 
-    /// 在 `control.db` 与 [`TrustGate`] 落库提交成功后，使用锁前捕获快照原子登记 `Approved` 轮询回执。
+    /// 在 `control.db` 与 [`TrustGate`] 落库提交成功后，使用锁前捕获快照原子登记 `Approved` 轮询回执与实际授予角色。
     ///
     /// 若在异步写库期间该请求恰逢 TTL 到达或被同设备新请求覆盖，仍必须依据已落库事实返回
-    /// `Approved` 并保留原 `request_id` 的轮询结果，避免控制面与内存队列分叉。
+    /// `Approved` 并保留原 `request_id` 与实际生效 `granted_role` 的轮询结果，避免控制面与内存队列分叉。
     ///
     /// # Errors
     ///
+    /// `granted_role` 为 [`RemotePeerRole::Unknown`] 时返回 [`ContractErrorCategory::InvalidRequest`]（不移出待审队列）；
     /// 内部锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub fn finalize_approved_decision(
         &self,
         snapshot: PendingPairingRecord,
+        granted_role: RemotePeerRole,
     ) -> Result<PairingRequestStatusWire, ContractErrorCategory> {
+        if granted_role == RemotePeerRole::Unknown {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
         let now_ms = (self.clock_ms)();
         let mut guard = self
             .state
@@ -2905,12 +2910,58 @@ impl PendingPairingRegistry {
         guard.decided.push_back(DecidedPairingEntry {
             request_id: snapshot.request_id,
             device_id: snapshot.device_id,
-            role: snapshot.role,
+            role: granted_role,
             status: PairingRequestStatusWire::Approved,
             expires_at_ms: snapshot.expires_at_ms,
             cache_until_ms: now_ms.saturating_add(DECIDED_PAIRING_POLL_TTL_MS),
             poll_token: snapshot.poll_token,
         });
         Ok(PairingRequestStatusWire::Approved)
+    }
+}
+
+/// 裁决在线 2A 配对请求的实际授予角色（仅允许保持原申请角色或将 `Client` 单向最小权限降级为 `Notifier`）。
+///
+/// # 裁决规则
+/// - `approve == false`：`granted_role` 必须为 `None`（返回 `Ok(None)`）；若携带任何 `Some(_)` 则返回 `InvalidRequest`。
+/// - `approve == true`：
+///   - `requested_role == Unknown` → 返回 `Err(InvalidRequest)`；
+///   - `(Client, None | Some(Client))` → 返回 `Ok(Some(Client))`；
+///   - `(Client, Some(Notifier))` → 返回 `Ok(Some(Notifier))`（合法单向最小权限降级）；
+///   - `(Notifier, None | Some(Notifier))` → 返回 `Ok(Some(Notifier))`；
+///   - `(Notifier, Some(Client))` → 返回 `Err(InvalidRequest)`（严禁越权提级）；
+///   - `(_, Some(Unknown))` → 返回 `Err(InvalidRequest)`（未知角色失败关闭）。
+///
+/// # Errors
+///
+/// 尝试 `Notifier -> Client` 越权提级、包含 `RemotePeerRole::Unknown` 或拒绝配对附带非空 `granted_role` 时，
+/// 失败关闭并返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn resolve_pairing_granted_role(
+    requested_role: RemotePeerRole,
+    approve: bool,
+    granted_role: Option<RemotePeerRole>,
+) -> Result<Option<RemotePeerRole>, ContractErrorCategory> {
+    if matches!(granted_role, Some(RemotePeerRole::Unknown)) {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    if !approve {
+        return if granted_role.is_some() {
+            Err(ContractErrorCategory::InvalidRequest)
+        } else {
+            Ok(None)
+        };
+    }
+    match (requested_role, granted_role) {
+        (RemotePeerRole::Unknown, _) | (RemotePeerRole::Notifier, Some(RemotePeerRole::Client)) => {
+            Err(ContractErrorCategory::InvalidRequest)
+        }
+        (RemotePeerRole::Client, None | Some(RemotePeerRole::Client)) => {
+            Ok(Some(RemotePeerRole::Client))
+        }
+        (RemotePeerRole::Client, Some(RemotePeerRole::Notifier))
+        | (RemotePeerRole::Notifier, None | Some(RemotePeerRole::Notifier)) => {
+            Ok(Some(RemotePeerRole::Notifier))
+        }
+        (_, Some(RemotePeerRole::Unknown)) => Err(ContractErrorCategory::InvalidRequest),
     }
 }
