@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, FileDiffChangeKind,
-    HarnessCapabilities, HarnessPermissionModeWire, ReviewTargetWire, SubagentStatus,
-    TimelineItemKind, TokenUsageBreakdownWire, TurnUsagePayload,
+    HarnessCapabilities, HarnessPermissionModeWire, PlanChecklistItem, PlanChecklistItemStatus,
+    PlanChecklistPayload, ReviewTargetWire, SubagentStatus, TimelineItemKind,
+    TokenUsageBreakdownWire, TurnUsagePayload,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
@@ -31,12 +32,12 @@ use auriga_harness_driver::{
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalMeta, CodexApprovalRequest,
     CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexSandboxPolicy,
     CodexServerNotification, CodexThreadItem, CodexThreadTokenUsage, CodexTokenUsageBreakdown,
-    CodexTurn, CodexTurnStatus, CodexUserInputCallback, CodexUserInputParamsWire,
-    CodexUserInputRequest, CollabAgentStatus, DriverElicitationDecision, DriverError,
-    DriverErrorHint, ModelListParams, ModelListResult, ReviewStartParams, ThreadArchiveParams,
-    ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams, ThreadResumeParams,
-    ThreadRevertParams, ThreadStartParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
-    connect_codex_app_server, sanitize_turn_error_message,
+    CodexTurn, CodexTurnPlanStep, CodexTurnPlanStepStatus, CodexTurnStatus, CodexUserInputCallback,
+    CodexUserInputParamsWire, CodexUserInputRequest, CollabAgentStatus, DriverElicitationDecision,
+    DriverError, DriverErrorHint, ModelListParams, ModelListResult, ReviewStartParams,
+    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams,
+    ThreadResumeParams, ThreadRevertParams, ThreadStartParams, TurnInterruptParams,
+    TurnStartParams, TurnSteerParams, connect_codex_app_server, sanitize_turn_error_message,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -2429,8 +2430,27 @@ impl CodexSessionPump {
                     });
                 }
             }
+            CodexServerNotification::TurnPlanUpdated {
+                thread_id,
+                explanation,
+                plan,
+                ..
+            } => {
+                let scope = self.thread_scope_for(thread_id);
+                if !matches!(scope, ThreadScope::External) {
+                    let payload = map_codex_turn_plan(explanation.as_deref(), plan);
+                    tracing::debug!(
+                        item_count = payload.items.len(),
+                        has_title = payload.title.is_some(),
+                        "codex_turn_plan_mapped"
+                    );
+                    out.push(HarnessStreamEvent::PlanChecklist {
+                        subagent_session_id: scope.into_subagent_id_opt(),
+                        payload,
+                    });
+                }
+            }
             CodexServerNotification::TurnCompleted { .. }
-            | CodexServerNotification::TurnPlanUpdated { .. }
             | CodexServerNotification::ThreadReverted { .. }
             | CodexServerNotification::ServerRequestResolved { .. }
             | CodexServerNotification::Error { .. }
@@ -3103,6 +3123,35 @@ const fn map_codex_token_usage(usage: &CodexThreadTokenUsage) -> TurnUsagePayloa
         total: map_token_breakdown(&usage.total),
         model_context_window: usage.model_context_window,
     }
+}
+
+fn map_codex_turn_plan(
+    explanation: Option<&str>,
+    plan: &[CodexTurnPlanStep],
+) -> PlanChecklistPayload {
+    let title = explanation
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut items = Vec::with_capacity(plan.len());
+    for step in plan {
+        let text = step.step.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let status = match step.status {
+            CodexTurnPlanStepStatus::Pending => PlanChecklistItemStatus::Pending,
+            CodexTurnPlanStepStatus::InProgress => PlanChecklistItemStatus::InProgress,
+            CodexTurnPlanStepStatus::Completed => PlanChecklistItemStatus::Completed,
+            CodexTurnPlanStepStatus::Unknown => PlanChecklistItemStatus::Unknown,
+        };
+        items.push(PlanChecklistItem {
+            id: format!("step-{}", items.len() + 1),
+            text: text.to_owned(),
+            status,
+        });
+    }
+    PlanChecklistPayload { title, items }
 }
 
 fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory {

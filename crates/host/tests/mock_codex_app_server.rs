@@ -58,6 +58,9 @@ fn spawn_grandchild_if_configured() {
 
 #[allow(clippy::too_many_lines)]
 fn run_mock_codex_app_server() {
+    if let Some(pid_path) = env::var_os("AURIGA_MOCK_CODEX_PID_FILE") {
+        let _ = fs::write(pid_path, std::process::id().to_string());
+    }
     let mode = env::var("AURIGA_MOCK_CODEX_MODE").unwrap_or_else(|_| "normal".to_owned());
     let delete_mode = env::var("AURIGA_MOCK_DELETE_MODE").unwrap_or_else(|_| "delete".to_owned());
     let log_path = env::var_os("AURIGA_MOCK_CODEX_LOG").map(PathBuf::from);
@@ -849,6 +852,177 @@ fn run_mock_codex_app_server() {
                                         "turnId": turn_id,
                                         "itemId": "msg-2",
                                         "delta": "after-turn-two"
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": { "id": turn_id, "status": "completed" }
+                                    }
+                                }),
+                            );
+                        }
+                    }
+                    "plan_checklist_unbound_watchdog" => {
+                        // 持续仅发送未绑定外部 threadId 的 turn/plan/updated，验证不得重设看门狗且绝不入库。
+                        for idx in 0..8 {
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/plan/updated",
+                                    "params": {
+                                        "threadId": "external-rogue-thread",
+                                        "turnId": turn_id,
+                                        "explanation": "ROGUE_WATCHDOG_SENTINEL",
+                                        "plan": [
+                                            { "step": format!("ROGUE_STEP_{idx}"), "status": "inProgress" }
+                                        ]
+                                    }
+                                }),
+                            );
+                            std::thread::sleep(Duration::from_millis(80));
+                        }
+                    }
+                    "plan_checklist_e2e" => {
+                        if turn_seq == 1 {
+                            // 1) 未绑定外部 threadId 噪声必须被直接丢弃
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/plan/updated",
+                                    "params": {
+                                        "threadId": "external-rogue-thread",
+                                        "turnId": turn_id,
+                                        "explanation": "ROGUE_TITLE_MUST_DROP",
+                                        "plan": [
+                                            { "step": "ROGUE_STEP_MUST_DROP", "status": "inProgress" }
+                                        ]
+                                    }
+                                }),
+                            );
+                            // 2) 根回合首次计划更新（含空白条目过滤、inProgress 与未知未来状态）
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/plan/updated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "explanation": "CODEX_PLAN_TITLE_SENTINEL_R1",
+                                        "plan": [
+                                            { "step": "CODEX_STEP_1_SENTINEL", "status": "inProgress" },
+                                            { "step": "   ", "status": "pending" },
+                                            { "step": "CODEX_STEP_2_SENTINEL", "status": "pending" }
+                                        ]
+                                    }
+                                }),
+                            );
+                            // 3) 根回合第二次原位覆写（含未知状态与 null 兼容测试）
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/plan/updated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "explanation": "CODEX_PLAN_TITLE_SENTINEL_R1",
+                                        "plan": [
+                                            { "step": "CODEX_STEP_1_SENTINEL", "status": "completed" },
+                                            { "step": "CODEX_STEP_2_SENTINEL", "status": "future_codex_state" }
+                                        ]
+                                    }
+                                }),
+                            );
+                            // 4) 注册并推送子线程计划清单
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "item/started",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "item": {
+                                            "type": "collabAgentToolCall",
+                                            "id": "collab-plan-1",
+                                            "tool": "spawnAgent",
+                                            "status": "inProgress",
+                                            "senderThreadId": tid,
+                                            "receiverThreadIds": ["codex-sub-plan-1"],
+                                            "prompt": "Subagent Plan Task",
+                                            "agentsStates": {
+                                                "codex-sub-plan-1": { "status": "running" }
+                                            }
+                                        }
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/plan/updated",
+                                    "params": {
+                                        "threadId": "codex-sub-plan-1",
+                                        "turnId": "sub-turn-1",
+                                        "explanation": null,
+                                        "plan": [
+                                            { "step": "CODEX_SUB_STEP_SENTINEL", "status": "completed" }
+                                        ]
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": "codex-sub-plan-1",
+                                        "turn": { "id": "sub-turn-1", "status": "completed" }
+                                    }
+                                }),
+                            );
+                            // 5) 对照保留 CodexThreadItem::Plan 原有 ToolCall 映射兼容
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "item/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "item": {
+                                            "type": "plan",
+                                            "id": "plan-item-compat-1",
+                                            "text": "compat-item-plan-text"
+                                        }
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": { "id": turn_id, "status": "completed" }
+                                    }
+                                }),
+                            );
+                        } else {
+                            // 第二回合独立生成新 PlanChecklist 条目
+                            write_frame(
+                                &mut stdout,
+                                &json!({
+                                    "method": "turn/plan/updated",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "explanation": "CODEX_PLAN_TITLE_SENTINEL_R2",
+                                        "plan": [
+                                            { "step": "CODEX_R2_STEP_SENTINEL", "status": "completed" }
+                                        ]
                                     }
                                 }),
                             );

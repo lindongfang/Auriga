@@ -1429,8 +1429,114 @@ fn v2_initial_response(
         "acp029-ansi-dup-delegation" => {
             Some(v2_run_acp029_ansi_dup_delegation(stdout, sid, message_id))
         }
+        "b05-plan-checklist-r1" | "b05-plan-checklist-r2" => Some(
+            v2_run_b05_plan_checklist_scenario(stdout, sid, message_id, scenario),
+        ),
         _ => None,
     }
+}
+
+fn v2_run_b05_plan_checklist_scenario(
+    stdout: &mut impl Write,
+    sid: &str,
+    message_id: &str,
+    scenario: &str,
+) -> bool {
+    v2_user(stdout, sid, message_id, false);
+    v2_state(stdout, sid, "running", None);
+    if scenario == "b05-plan-checklist-r1" {
+        // 1) 未绑定外部 sessionId 噪声（必须丢弃）
+        v2_update(
+            stdout,
+            "foreign-unbound-session",
+            &serde_json::json!({
+                "sessionUpdate": "plan",
+                "title": "FOREIGN_ACP_MUST_DROP",
+                "entries": [
+                    { "content": "FOREIGN_ACP_STEP_DROP", "status": "in_progress" }
+                ]
+            }),
+        );
+        // 2) v1 扁平 plan 通知（含 todo / in_progress / 未知状态）
+        v2_update(
+            stdout,
+            sid,
+            &serde_json::json!({
+                "sessionUpdate": "plan",
+                "title": "ACP_PLAN_TITLE_SENTINEL_R1",
+                "entries": [
+                    { "id": "e1", "content": "ACP_STEP_1_SENTINEL", "status": "todo" },
+                    { "content": { "type": "text", "text": "ACP_STEP_2_SENTINEL" }, "status": "in_progress" },
+                    { "content": "ACP_STEP_3_SENTINEL", "status": "future_acp_state" }
+                ]
+            }),
+        );
+        // 3) v2 嵌套 plan_update 覆写为全完成（is_complete = true）
+        v2_update(
+            stdout,
+            sid,
+            &serde_json::json!({
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "type": "items",
+                    "title": "ACP_PLAN_TITLE_SENTINEL_R1",
+                    "entries": [
+                        { "id": "e1", "content": "ACP_STEP_1_SENTINEL", "status": "done" },
+                        { "id": "e2", "content": "ACP_STEP_2_SENTINEL", "status": "completed" }
+                    ]
+                }
+            }),
+        );
+        // 4) 显式空数组清空，验证回落为 items: [] 与 is_complete = false
+        v2_update(
+            stdout,
+            sid,
+            &serde_json::json!({
+                "sessionUpdate": "plan_update",
+                "plan": { "type": "items", "entries": [] }
+            }),
+        );
+        // 5) Markdown checklist 格式 plan 通知（最终定稿）
+        v2_update(
+            stdout,
+            sid,
+            &serde_json::json!({
+                "sessionUpdate": "plan",
+                "plan": {
+                    "type": "markdown",
+                    "title": "ACP_MD_TITLE_SENTINEL",
+                    "content": "- [x] ACP_MD_DONE_SENTINEL\n- [ ] ACP_MD_TODO_SENTINEL"
+                }
+            }),
+        );
+        // 6) 无结构化条目的非 checklist 纯文本 plan，验证安全回退 ReasoningBlock
+        v2_update(
+            stdout,
+            sid,
+            &serde_json::json!({
+                "sessionUpdate": "plan",
+                "itemKey": "legacy-plain-plan",
+                "isComplete": true,
+                "text": "legacy-plain-plan-text"
+            }),
+        );
+    } else {
+        v2_update(
+            stdout,
+            sid,
+            &serde_json::json!({
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "title": "ACP_PLAN_TITLE_SENTINEL_R2",
+                    "entries": [
+                        { "id": "r2-1", "content": "ACP_R2_STEP_SENTINEL", "status": "completed" }
+                    ]
+                }
+            }),
+        );
+    }
+    v2_state(stdout, sid, "idle", Some(Value::from("end_turn")));
+    true
 }
 
 fn v2_run_soft_cancel_hang(stdout: &mut impl Write, sid: &str, message_id: &str) -> Option<bool> {

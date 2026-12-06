@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use auriga_contract::{
     ApprovalCardPayload, DeltaMergeMode, ElicitationCardPayload, FileDiffPayload,
-    SubagentDelegationPayload, SubagentStatus, TimelineDelta, TimelineEventStamp,
-    TimelineGeneration, TimelineItemKind, TurnUsagePayload, UserPromptStatus,
+    PlanChecklistPayload, SubagentDelegationPayload, SubagentStatus, TimelineDelta,
+    TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnUsagePayload, UserPromptStatus,
 };
 use auriga_platform::paths::exclude_from_cloud_backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -27,9 +27,9 @@ use crate::compaction::{
     DEFAULT_MAX_ITEM_PERSIST_BYTES, DEFAULT_ZSTD_COMPRESSION_LEVEL, ExtractedBlobRef,
     ExtractedInlineMedia, HARD_MAX_DECOMPRESS_BYTES, MIN_COLD_COMPACT_MIN_INLINE_BYTES,
     MIN_INLINE_OFFLOAD_THRESHOLD_BYTES, MIN_ITEM_PERSIST_BYTES, TRUNCATION_MARKER,
-    build_cold_compacted_preview, build_compact_preview, compute_effective_decompress_limit,
-    decompress_tz_blob_bounded, extract_inline_raster_media, is_truncatable_kind, sha256_hex,
-    truncate_head_tail, truncate_tail_keeping_head,
+    bound_plan_checklist_payload, build_cold_compacted_preview, build_compact_preview,
+    compute_effective_decompress_limit, decompress_tz_blob_bounded, extract_inline_raster_media,
+    is_truncatable_kind, sha256_hex, truncate_head_tail, truncate_tail_keeping_head,
 };
 use crate::error::TranscriptError;
 use crate::schema::{check_newer_schema_read_only, initialize_schema, map_open_or_corrupt};
@@ -187,6 +187,8 @@ pub struct StoredTimelineItem {
     pub turn_usage: Option<TurnUsagePayload>,
     /// 可选用户提示词状态（常规已派发提示词为 `None`，取消排队项为 `CancelledQueued`）。
     pub prompt_status: Option<UserPromptStatus>,
+    /// 可选单向只读任务规划清单载荷（仅 `PlanChecklist` 条目携带）。
+    pub plan_checklist: Option<PlanChecklistPayload>,
     /// 可选多子题结构化提问卡载荷（通过 `payload_json` 零表结构迁移透传与还原）。
     pub elicitation_card: Option<ElicitationCardPayload>,
     /// 因超出单条目落盘硬上限被截断丢弃的累计字节数（未截断为 `0`）。
@@ -1739,6 +1741,7 @@ fn decode_turn_row(
         file_diff,
         turn_usage,
         prompt_status: delta.prompt_status,
+        plan_checklist: delta.plan_checklist,
         elicitation_card: delta.elicitation_card,
         truncated_bytes: u64::try_from(raw.truncated_bytes_i64).unwrap_or(0),
         payload_blob_id: raw.payload_blob_id,
@@ -1801,6 +1804,7 @@ struct PendingAnchor {
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<UserPromptStatus>,
+    plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
 }
 
@@ -1831,13 +1835,20 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
     let new_diff = entry.delta.file_diff;
     let new_usage = entry.delta.turn_usage;
     let new_prompt_status = entry.delta.prompt_status;
+    let new_plan_checklist = entry.delta.plan_checklist;
     let new_elicitation_card = entry.delta.elicitation_card;
 
     if let Some(existing) = batch.get_mut(&key) {
         existing.event_seq = existing.event_seq.max(entry.stamp.event_seq().get());
         existing.turn_index = entry.delta.turn_index;
         existing.item_kind = entry.delta.kind;
-        existing.is_complete |= entry.delta.is_complete;
+        if entry.merge_mode == DeltaMergeMode::Replace
+            && entry.delta.kind == TimelineItemKind::PlanChecklist
+        {
+            existing.is_complete = entry.delta.is_complete;
+        } else {
+            existing.is_complete |= entry.delta.is_complete;
+        }
         existing.item_key = entry.delta.item_key;
         if existing.subagent_session_id.is_none() && new_sub.is_some() {
             existing.subagent_session_id = new_sub;
@@ -1859,6 +1870,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 existing.merge_mode = DeltaMergeMode::Replace;
                 existing.text = new_text;
                 existing.prompt_status = new_prompt_status;
+                existing.plan_checklist = new_plan_checklist;
                 existing.elicitation_card = new_elicitation_card;
             }
             DeltaMergeMode::Append | DeltaMergeMode::Unknown => {
@@ -1866,6 +1878,9 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 existing.text.push_str(&new_text);
                 if new_prompt_status.is_some() {
                     existing.prompt_status = new_prompt_status;
+                }
+                if new_plan_checklist.is_some() {
+                    existing.plan_checklist = new_plan_checklist;
                 }
                 if let Some(card) = new_elicitation_card {
                     existing.elicitation_card = Some(card);
@@ -1892,6 +1907,7 @@ fn merge_into_batch(batch: &mut BTreeMap<BatchKey, PendingAnchor>, entry: Transc
                 file_diff: new_diff,
                 turn_usage: new_usage,
                 prompt_status: new_prompt_status,
+                plan_checklist: new_plan_checklist,
                 elicitation_card: new_elicitation_card,
             },
         );
@@ -2392,6 +2408,7 @@ struct MergedAnchorPayload {
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<UserPromptStatus>,
+    plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
 }
 
@@ -2541,6 +2558,7 @@ struct ExistingAnchorState {
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<UserPromptStatus>,
+    plan_checklist: Option<PlanChecklistPayload>,
     elicitation_card: Option<ElicitationCardPayload>,
     old_payload_blob_id: Option<String>,
 }
@@ -2565,6 +2583,7 @@ fn load_existing_anchor_state(
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
             elicitation_card: None,
             old_payload_blob_id: None,
         });
@@ -2612,6 +2631,7 @@ fn load_existing_anchor_state(
             file_diff,
             turn_usage,
             prompt_status: None,
+            plan_checklist: None,
             elicitation_card: None,
             old_payload_blob_id: old.payload_blob_id,
         });
@@ -2657,6 +2677,7 @@ fn load_existing_anchor_state(
         file_diff,
         turn_usage,
         prompt_status: old_delta.prompt_status,
+        plan_checklist: old_delta.plan_checklist,
         elicitation_card: old_delta.elicitation_card,
         old_payload_blob_id: old.payload_blob_id,
     })
@@ -2792,6 +2813,7 @@ fn resolve_merged_anchor_payload(
         file_diff: state.file_diff,
         turn_usage: state.turn_usage,
         prompt_status: state.prompt_status,
+        plan_checklist: state.plan_checklist,
         elicitation_card: state.elicitation_card,
     })
 }
@@ -2858,6 +2880,12 @@ fn upsert_single_anchor_event(
     let final_file_diff = item.file_diff.clone().or(merged.file_diff);
     let final_turn_usage = item.turn_usage.or(merged.turn_usage);
     let final_prompt_status = item.prompt_status.or(merged.prompt_status);
+    let final_plan_checklist = if item.merge_mode == DeltaMergeMode::Replace {
+        item.plan_checklist.clone()
+    } else {
+        item.plan_checklist.clone().or(merged.plan_checklist)
+    }
+    .map(bound_plan_checklist_payload);
     let final_elicitation_card = if item.merge_mode == DeltaMergeMode::Replace {
         item.elicitation_card.clone()
     } else {
@@ -2894,7 +2922,7 @@ fn upsert_single_anchor_event(
         file_diff: final_file_diff,
         turn_usage: final_turn_usage,
         prompt_status: final_prompt_status,
-        plan_checklist: None,
+        plan_checklist: final_plan_checklist,
         elicitation_card: final_elicitation_card,
     };
     let payload_json =
@@ -2917,7 +2945,10 @@ fn upsert_single_anchor_event(
             turn_index = excluded.turn_index,
             item_kind = excluded.item_kind,
             merge_mode = excluded.merge_mode,
-            is_complete = MAX(transcript_events.is_complete, excluded.is_complete),
+            is_complete = CASE
+                WHEN excluded.item_kind = 'plan_checklist' AND excluded.merge_mode = 'replace' THEN excluded.is_complete
+                ELSE MAX(transcript_events.is_complete, excluded.is_complete)
+            END,
             payload_json = excluded.payload_json,
             approval_card_json = COALESCE(excluded.approval_card_json, transcript_events.approval_card_json),
             subagent_session_id = CASE
