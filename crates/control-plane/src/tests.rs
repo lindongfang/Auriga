@@ -6114,7 +6114,7 @@ mod c01_contract_stubs_tests {
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
 
-        // 4. session_rename / session_config_update 权限矩阵与占位返回。
+        // 4. session_rename（已实装，不存在会话返回 InvalidRequest）与 session_config_update（占位返回 CapabilityUnsupported）权限矩阵。
         let rename_cmd = CommandPayload::SessionRename(SessionRenameParams {
             session_id: "s-any".to_owned(),
             title: Some("新名称".to_owned()),
@@ -6124,7 +6124,10 @@ mod c01_contract_stubs_tests {
             model: Some("gpt-5.4".to_owned()),
             permission_mode: Some("workspace-write".to_owned()),
         });
-        for (idx, cmd) in [rename_cmd, cfg_upd_cmd].into_iter().enumerate() {
+        for (idx, cmd, expected_authorized_err) in [
+            (0, rename_cmd, ContractErrorCategory::InvalidRequest),
+            (1, cfg_upd_cmd, ContractErrorCategory::CapabilityUnsupported),
+        ] {
             for (tag, g) in [("adm", &admin_grant), ("not", &notifier_grant)] {
                 assert!(matches!(
                     app.execute_idempotent_command(g, &format!("unauth-{tag}-{idx}"), cmd.clone())
@@ -6140,9 +6143,9 @@ mod c01_contract_stubs_tests {
                     app.execute_idempotent_command(g, &format!("unsup-{tag}-{idx}"), cmd.clone())
                         .await,
                     CommandOutcome::Err {
-                        category: ContractErrorCategory::CapabilityUnsupported,
+                        category,
                         ..
-                    }
+                    } if category == expected_authorized_err
                 ));
             }
         }
@@ -6522,6 +6525,539 @@ mod c01_contract_stubs_tests {
                 );
             }
         }
+
+        app.shutdown_sessions().await;
+    }
+}
+
+mod b01_session_rename_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use auriga_contract::{
+        ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+        DeltaMergeMode, HarnessCapabilities, HarnessRuntimeConfigItem, HelloFrame,
+        SessionArchiveParams, SessionCreateParams, SessionRenameParams, TimelineDelta,
+        TimelineEventStamp,
+    };
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::ops::{
+        CommandDurability, MAX_SESSION_TITLE_BYTES, MAX_SESSION_TITLE_CHARS, command_durability,
+        normalize_session_title,
+    };
+    use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
+    use crate::ports::control_store::{ControlStore, InMemoryControlStore};
+    use crate::ports::harness::{
+        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
+    };
+
+    struct CountingZeroProcessHarnessPort {
+        start_calls: Arc<AtomicUsize>,
+        resume_calls: Arc<AtomicUsize>,
+    }
+
+    impl HarnessPort for CountingZeroProcessHarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.start_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            _native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.resume_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+
+        fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+            let is_codex = harness_id == "codex";
+            Box::pin(async move {
+                HarnessCapabilities {
+                    supports_fork: is_codex,
+                    ..HarnessCapabilities::default()
+                }
+            })
+        }
+
+        fn list_harness_configs(
+            &self,
+        ) -> BoxFuture<'_, Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    struct StubRecovery(SnapshotRecoveryState);
+
+    impl SnapshotRecoverySource for StubRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            self.0
+        }
+    }
+
+    struct StubSnapshotSink;
+
+    impl SnapshotWriteSink for StubSnapshotSink {
+        fn mark_session_active(&self, _root_session_id: &str) {}
+
+        fn append_delta(
+            &self,
+            _root_session_id: &str,
+            _stamp: TimelineEventStamp,
+            _merge_mode: DeltaMergeMode,
+            _delta: TimelineDelta,
+        ) {
+        }
+
+        fn flush_session_clean(&self, _root_session_id: &str) {}
+    }
+
+    #[test]
+    fn sess_025_normalize_session_title_boundaries() {
+        assert_eq!(MAX_SESSION_TITLE_CHARS, 200);
+        assert_eq!(MAX_SESSION_TITLE_BYTES, 1024);
+
+        // 1. None / 空串 / 纯空白（含制表符与全角空白）归一化为 None。
+        assert_eq!(normalize_session_title(None), Ok(None));
+        assert_eq!(normalize_session_title(Some(String::new())), Ok(None));
+        assert_eq!(
+            normalize_session_title(Some("  \t\u{3000} ".to_owned())),
+            Ok(None)
+        );
+
+        // 2. 合法标题裁剪首尾空白并保留内部空白与多字节字符。
+        assert_eq!(
+            normalize_session_title(Some("  \u{3000}中文标题 Alpha \t ".to_owned())),
+            Ok(Some("中文标题 Alpha".to_owned()))
+        );
+
+        // 3. 恰好 200 个 4 字节 UTF-8 字符（800 字节 <= 1024）成功。
+        let exactly_200_mb = "🚀".repeat(MAX_SESSION_TITLE_CHARS);
+        assert_eq!(exactly_200_mb.chars().count(), 200);
+        assert_eq!(exactly_200_mb.len(), 800);
+        assert_eq!(
+            normalize_session_title(Some(format!("  {exactly_200_mb}  "))),
+            Ok(Some(exactly_200_mb))
+        );
+
+        // 4. 201 个多字节字符（804 字节）被字符数上限拒收。
+        let over_200_mb = "🚀".repeat(MAX_SESSION_TITLE_CHARS + 1);
+        assert_eq!(
+            normalize_session_title(Some(over_200_mb)),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+
+        // 5. 超出 1024 UTF-8 字节的超大负载被快速拦截拒收。
+        let over_1024_bytes = "a".repeat(MAX_SESSION_TITLE_BYTES + 1);
+        assert_eq!(
+            normalize_session_title(Some(over_1024_bytes)),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+
+        // 6. 控制字符（\n / \r / \0 / \x1b）拒收。
+        for bad in ["line1\nline2", "ret\rchar", "nul\0byte", "esc\x1b[31m"] {
+            assert_eq!(
+                normalize_session_title(Some(bad.to_owned())),
+                Err(ContractErrorCategory::InvalidRequest)
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn sess_025_session_rename_auth_guards_redaction_and_zero_process() {
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xB1,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let start_calls = Arc::new(AtomicUsize::new(0));
+        let resume_calls = Arc::new(AtomicUsize::new(0));
+        let harness_port = Arc::new(CountingZeroProcessHarnessPort {
+            start_calls: Arc::clone(&start_calls),
+            resume_calls: Arc::clone(&resume_calls),
+        });
+        let app = Arc::new(ControlPlaneApp::new(
+            AppConfig::new("cp-b01-sess025"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSnapshotSink),
+            harness_port,
+        ));
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let owner_admin_tok = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                owner_admin_tok,
+                PairedDevice {
+                    device_id: "dev-b01-client".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                owner_admin_tok,
+                PairedDevice {
+                    device_id: "dev-b01-notifier".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 1,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("dev-b01-client", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-b01-notifier", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        // 创建活跃会话与冷会话（卸载释放内存 Actor）。
+        let hot_sid = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b01-create-hot",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/ws/b01-hot".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: Some("初始热标题".to_owned()),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(created),
+            } => created.session_id,
+            other => panic!("expected hot create Ok, got {other:?}"),
+        };
+
+        let cold_sid = match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b01-create-cold",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/ws/b01-cold".to_owned(),
+                    harness_id: "pi".to_owned(),
+                    title: Some("初始冷标题".to_owned()),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(created),
+            } => created.session_id,
+            other => panic!("expected cold create Ok, got {other:?}"),
+        };
+        app.unload_session(&cold_sid).await;
+
+        assert_eq!(
+            command_durability(&CommandPayload::SessionRename(SessionRenameParams {
+                session_id: hot_sid.clone(),
+                title: Some("持久".to_owned()),
+            })),
+            CommandDurability::Persistent
+        );
+
+        // 1. LocalOwner 成功重命名热会话（带首尾空白多字节标题）。
+        let sentinel_title = "  中文标题_SENTINEL_B01 \t ";
+        let rename_params = SessionRenameParams {
+            session_id: hot_sid.clone(),
+            title: Some(sentinel_title.to_owned()),
+        };
+        assert!(!format!("{rename_params:?}").contains("中文标题_SENTINEL_B01"));
+        match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b01-rename-hot-1",
+                CommandPayload::SessionRename(rename_params),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionRename(summary),
+            } => {
+                assert_eq!(summary.session_id, hot_sid);
+                assert_eq!(summary.title.as_deref(), Some("中文标题_SENTINEL_B01"));
+                assert!(summary.capabilities.supports_fork);
+                assert!(!summary.archived);
+                let dbg = format!("{summary:?}");
+                assert!(!dbg.contains("中文标题_SENTINEL_B01"));
+                assert!(!dbg.contains("b01-hot"));
+            }
+            other => panic!("expected rename hot Ok, got {other:?}"),
+        }
+
+        // 2. RemoteClient 成功将冷态会话重命名为合法多字节边界，再用纯空白与 None 清空恢复默认。
+        let boundary_200 = "界".repeat(MAX_SESSION_TITLE_CHARS);
+        match app
+            .execute_idempotent_command(
+                &remote_grant,
+                "b01-rename-cold-200",
+                CommandPayload::SessionRename(SessionRenameParams {
+                    session_id: cold_sid.clone(),
+                    title: Some(boundary_200.clone()),
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionRename(summary),
+            } => {
+                assert_eq!(summary.title.as_deref(), Some(boundary_200.as_str()));
+                assert!(!summary.is_running);
+            }
+            other => panic!("expected rename cold 200 Ok, got {other:?}"),
+        }
+        match app
+            .execute_idempotent_command(
+                &remote_grant,
+                "b01-rename-cold-blank",
+                CommandPayload::SessionRename(SessionRenameParams {
+                    session_id: cold_sid.clone(),
+                    title: Some("  \t\u{3000} ".to_owned()),
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionRename(summary),
+            } => assert_eq!(summary.title, None),
+            other => panic!("expected blank reset Ok, got {other:?}"),
+        }
+        match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b01-rename-hot-null",
+                CommandPayload::SessionRename(SessionRenameParams {
+                    session_id: hot_sid.clone(),
+                    title: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionRename(summary),
+            } => assert_eq!(summary.title, None),
+            other => panic!("expected null reset Ok, got {other:?}"),
+        }
+
+        // 3. 越权端（LocalAdmin / RemoteNotifier）拦截且原标题不改。
+        match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b01-rename-hot-restore",
+                CommandPayload::SessionRename(SessionRenameParams {
+                    session_id: hot_sid.clone(),
+                    title: Some("稳定标题".to_owned()),
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok { .. } => {}
+            other @ CommandOutcome::Err { .. } => {
+                panic!("expected restore title Ok, got {other:?}")
+            }
+        }
+        for (tag, g) in [("adm", &admin_grant), ("not", &notifier_grant)] {
+            let outcome = app
+                .execute_idempotent_command(
+                    g,
+                    &format!("b01-unauth-{tag}"),
+                    CommandPayload::SessionRename(SessionRenameParams {
+                        session_id: hot_sid.clone(),
+                        title: Some("越权改名_SECRET".to_owned()),
+                    }),
+                )
+                .await;
+            assert!(matches!(
+                outcome,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+
+        // 4. 非法输入（空白 session_id、不存在 session_id、控制字符、>200 字符、>1024 字节）拒绝且不泄露标题原文。
+        let bad_cases = vec![
+            ("blank-sid", "   ".to_owned(), Some("Valid".to_owned())),
+            (
+                "missing-sid",
+                "sess-does-not-exist".to_owned(),
+                Some("Valid".to_owned()),
+            ),
+            (
+                "ctrl-newline",
+                hot_sid.clone(),
+                Some("秘文标题_LEAK_GUARD\nnext".to_owned()),
+            ),
+            (
+                "ctrl-esc",
+                hot_sid.clone(),
+                Some("秘文标题_LEAK_GUARD\x1b[31m".to_owned()),
+            ),
+            (
+                "over-200-chars",
+                hot_sid.clone(),
+                Some(format!(
+                    "秘文标题_LEAK_GUARD_{}",
+                    "字".repeat(MAX_SESSION_TITLE_CHARS)
+                )),
+            ),
+            (
+                "over-1024-bytes",
+                hot_sid.clone(),
+                Some(format!(
+                    "秘文标题_LEAK_GUARD_{}",
+                    "x".repeat(MAX_SESSION_TITLE_BYTES + 32)
+                )),
+            ),
+        ];
+        for (tag, sid, title) in bad_cases {
+            let outcome = app
+                .execute_idempotent_command(
+                    &owner_grant,
+                    &format!("b01-bad-{tag}"),
+                    CommandPayload::SessionRename(SessionRenameParams {
+                        session_id: sid,
+                        title,
+                    }),
+                )
+                .await;
+            match outcome {
+                CommandOutcome::Err { category, message } => {
+                    assert_eq!(
+                        category,
+                        ContractErrorCategory::InvalidRequest,
+                        "case {tag}"
+                    );
+                    assert!(
+                        !message.contains("LEAK_GUARD"),
+                        "错误消息不能包含标题原文: {message}"
+                    );
+                }
+                other @ CommandOutcome::Ok { .. } => {
+                    panic!("case {tag} expected InvalidRequest, got {other:?}")
+                }
+            }
+        }
+        assert_eq!(
+            store
+                .get_session(&hot_sid)
+                .unwrap_or_else(|e| unreachable!("{e:?}"))
+                .and_then(|s| s.title),
+            Some("稳定标题".to_owned())
+        );
+
+        // 5. 并发硬删除守卫中拦截 session_rename。
+        {
+            let _deleting_guard = app
+                .begin_deleting_session_for_test(&hot_sid)
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let outcome = app
+                .execute_idempotent_command(
+                    &owner_grant,
+                    "b01-rename-while-deleting",
+                    CommandPayload::SessionRename(SessionRenameParams {
+                        session_id: hot_sid.clone(),
+                        title: Some("删除窗口标题".to_owned()),
+                    }),
+                )
+                .await;
+            assert!(matches!(
+                outcome,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+
+        // 6. 已归档会话允许重命名并保持 archived: true。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "b01-archive-cold",
+                CommandPayload::SessionArchive(SessionArchiveParams {
+                    session_id: cold_sid.clone(),
+                    archived: true,
+                    cleanup_worktree: false,
+                }),
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        match app
+            .execute_idempotent_command(
+                &owner_grant,
+                "b01-rename-archived",
+                CommandPayload::SessionRename(SessionRenameParams {
+                    session_id: cold_sid.clone(),
+                    title: Some("已归档新名".to_owned()),
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionRename(summary),
+            } => {
+                assert!(summary.archived);
+                assert_eq!(summary.title.as_deref(), Some("已归档新名"));
+            }
+            other => panic!("expected archived rename Ok, got {other:?}"),
+        }
+
+        // 7. 全程零 Harness 进程拉起。
+        assert_eq!(start_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(resume_calls.load(Ordering::SeqCst), 0);
 
         app.shutdown_sessions().await;
     }

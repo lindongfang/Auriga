@@ -34,7 +34,7 @@
 | openspec/specs/client-protocol/spec.md | `HarnessCapabilities` 能力协商契约与运行视图扩展 | 能力清单向后兼容往返与旧版样本解码 | PROT-026、PROT-030 |
 | openspec/specs/client-protocol/spec.md | 会话超集控制指令与原生反馈响应契约 | 超集指令、审查目标与省略新字段旧样本编解码 | PROT-027 |
 | openspec/specs/client-protocol/spec.md | 结构化文件 Diff（Blob 旁路引用）与 Token 缓存遥测时间线契约 | Diff 与 Token 遥测往返、旧版样本兼容及 TypeScript 契约零漂移 | PROT-028、PROT-029 |
-| openspec/specs/client-protocol/spec.md | 会话重命名与运行配置动态切换强类型指令契约 | `session_rename` 与 `session_config_update` 往返序列化、脱敏调试与控制面占位鉴权 | PROT-030 |
+| openspec/specs/client-protocol/spec.md | 会话重命名与运行配置动态切换强类型指令契约 | `session_rename` 与 `session_config_update` 往返序列化、脱敏调试与控制面占位鉴权 | PROT-030、SESS-025 |
 | openspec/specs/client-protocol/spec.md | 宿主级全局并发进程池向后兼容契约与管理指令 | 全局并发池默认回填、可选单驱动并发字段与管理权限门禁 | PROT-031 |
 | openspec/specs/client-protocol/spec.md | Git Worktree 隔离生命周期字段与 2A 配对最小权限降级契约 | Worktree 与 `grantedRole` 向后兼容、失败关闭及跨端 TS/Schema 零漂移 | PROT-032 |
 | openspec/specs/client-protocol/spec.md | 单向只读任务规划清单时间线契约 | `PlanChecklist` 编解码、旧版省略兼容、脱敏 `Debug` 与流合并透传 | PROT-033 |

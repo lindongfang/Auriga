@@ -97,6 +97,47 @@ pub fn command_payload_sha256(command: &CommandPayload) -> Result<String, Contra
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// 会话用户自定义标题最大允许字符数（按 Unicode 标量值计）。
+pub const MAX_SESSION_TITLE_CHARS: usize = 200;
+
+/// 会话用户自定义标题最大允许 UTF-8 字节数（`O(1)` 体积防御上限，先于字符数遍历生效）。
+pub const MAX_SESSION_TITLE_BYTES: usize = 1024;
+
+/// 归一化并校验用户提交的会话标题：
+/// - `None`、空串或裁剪首尾空白后为空时归一化为 `Ok(None)`（恢复默认路径派生展示）；
+/// - 裁剪后若超过 [`MAX_SESSION_TITLE_BYTES`]（`O(1)` 拦截）、包含控制字符（`char::is_control`）
+///   或超过 [`MAX_SESSION_TITLE_CHARS`]，返回 [`ContractErrorCategory::InvalidRequest`]；
+/// - 合法则返回裁剪首尾空白后的 `Ok(Some(String))`。
+///
+/// # Errors
+///
+/// 标题超长或包含控制字符时返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn normalize_session_title(
+    raw: Option<String>,
+) -> Result<Option<String>, ContractErrorCategory> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_SESSION_TITLE_BYTES {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    let mut char_count = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_control() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        char_count += 1;
+        if char_count > MAX_SESSION_TITLE_CHARS {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// 一致性备份包默认是否仅打包 `control.db` 而排除体积较大的展示快照库（`transcript.db` 与 `blobs/`，见 ADR-0016、ADR-0017）。
 pub const BACKUP_EXCLUDES_TRANSCRIPT_DB: bool = true;
 

@@ -2925,7 +2925,15 @@ impl SessionHub {
         })
     }
 
-    fn is_deleting_session(&self, session_id: &str) -> Result<bool, ContractErrorCategory> {
+    /// 检查指定会话是否正处于并发硬删除守卫窗口内。
+    ///
+    /// # Errors
+    ///
+    /// 删除守卫锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub(crate) fn is_deleting_session(
+        &self,
+        session_id: &str,
+    ) -> Result<bool, ContractErrorCategory> {
         let guard = self
             .deleting_sessions
             .lock()
