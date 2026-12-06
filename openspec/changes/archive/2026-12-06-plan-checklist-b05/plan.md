@@ -73,8 +73,8 @@ alternative_checks:
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | F-B05-PRE-01 | 编码前独立 `reviewer` | minor | pre-code | `TurnPlanUpdatedWire.plan` 与 `CodexTurnPlanStep.{step,status}` 建议容忍显式 JSON `null` 防止断流 | `77d99fbd` | resolved | 已在 `design.md` 与 `protocol.rs`（`deserialize_null_default`）落地并单测验证 |
-| F-B05-REV-01 | Gate 2 独立 `reviewer` | minor | `77d99fbd` | `acp_backend.rs:2562` 非结构化纯文本回退 `ReasoningBlock` 仅匹配 `"plan"` 未含 `"plan_update"`（真实旧版 `[PI_PLAN_CHECK]` 仅用 `"plan"`） | - | waived-minor | 非阻断轻微项，记录留档而不改动已过 Gate 2 的受测 `commit SHA` |
-| F-B05-REV-02 | Gate 2 独立 `reviewer` | minor | `77d99fbd` | `plan_checklist_dual_track.rs:330-349` 冗余读取同一 `mock_codex.pid` 变量 | - | waived-minor | 非阻断测试资产轻微冗余（OS 进程退出检查仍真实有效），记档留待后续清理 |
+| F-B05-REV-01 | Gate 2 独立 `reviewer` | minor | `77d99fbd` | `acp_backend.rs:2562` 非结构化纯文本回退 `ReasoningBlock` 仅匹配 `"plan"` 未含 `"plan_update"`（真实旧版 `[PI_PLAN_CHECK]` 仅用 `"plan"`） | `f98ad692` | resolved | 已补充 `"plan_update"` 纯文本回退至 `ReasoningBlock` 并新增单测 `acp_042_plain_text_plan_update_falls_back_to_reasoning_block` 回归通过 |
+| F-B05-REV-02 | Gate 2 独立 `reviewer` | minor | `77d99fbd` | `plan_checklist_dual_track.rs:330-349` 冗余读取同一 `mock_codex.pid` 变量 | `f98ad692` | resolved | 已清理冗余 `acp_pid` 校验，仅保留 `child_pid` 对 `mock_codex_app_server` 退出的真实校验并回归通过 |
 
 ## Verification Results
 
@@ -88,6 +88,7 @@ alternative_checks:
   - `cargo test -p auriga-host --test workspace_dependency_rules --locked`：exit `0`（`8 passed; 0 failed`）；`cargo clippy --workspace --all-targets --locked -- -D warnings`：exit `0`
   - 集成 commit 前全工作区回归：`cargo fmt --all --check`（exit `0`）、`cargo test --workspace --all-targets --locked -- --test-threads=2`（exit `0`）、`cargo test --workspace --doc --locked`（exit `0`）
   - `node testing/suites/verify-suite.mjs --change plan-checklist-b05` 与 `npm run check:spec`：exit `0`
+  - 修复 `F-B05-REV-01`/`F-B05-REV-02`（`f98ad692`）后补充回归：`cargo fmt --all --check`（exit `0`）、`cargo clippy --workspace --all-targets --locked -- -D warnings`（exit `0`）、`cargo test -p auriga-host acp_042_ --locked`（exit `0`，新增 `acp_042_plain_text_plan_update_falls_back_to_reasoning_block` 与全量 `acp_042` 均通过）、`plan_checklist_dual_track`（exit `0`，`3 passed`）、`m2_subagent_pi_e2e`（exit `0`，`6 passed; 3 ignored`）、`workspace_dependency_rules`（exit `0`，`8 passed`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
@@ -95,4 +96,4 @@ alternative_checks:
 | ACP-042 | 独立 `tester` | `77d99fbd` | passed | `acp-042.log`、`control-plane-harness.log` 与 `deps-and-clippy.log` 覆盖 Codex/ACP 双轨解析、纯文本 `[PI_PLAN_CHECK]` 向后兼容、外部线程不重设 watchdog、`SessionActor` 稳定键定序、日志/Debug 零哨兵泄漏与依赖门禁 |
 
 - 未执行项与已知限制：`m2_subagent_pi_e2e` 中 3 个既有 `#[ignore]` 外部/性能用例保持未运行（与 B-05 无关）；`git diff origin/main..77d99fbd -- clients/ crates/contract/` 为空。
-- 问题关闭依据：Gate 2 独立 `tester` 与独立 `reviewer` 均判定 `passed`（`blocker=0, major=0`），2 项 `minor` 非阻断留档说明。
+- 问题关闭依据：Gate 2 独立 `tester` 与独立 `reviewer` 均判定 `passed`（`blocker=0, major=0`），2 项 `minor`（`F-B05-REV-01`、`F-B05-REV-02`）已于 `f98ad692` 一并修复并通过补充回归。
