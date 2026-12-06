@@ -44,7 +44,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal`/`specs`/`design`/`tests`/`plan`/`tasks` 全套产物） | 独立 `reviewer` 子 Agent（不继承规划与 `tests.md` 对话） | `[Lens-Security]` `[Lens-Platform]` `[Lens-Contract]`：核查 `agy <= 3` 双层漏斗不可绕过性、无死锁锁序证明、`WarmCache` 升降级不双占不漏算、`is_busy` 二次复核与无 Shell `.cmd` 拦截、`C-01` 契约零破坏、零 `clients/*` 改动 | `verify-suite.mjs --change host-global-concurrency-pool` 与 `npm run check:spec` 通过，且 R1/R2 收敛后有效 `blocker`/`major` 为 `0` | passed | R1 -> R2 (clean-pass): 编码前门禁审阅通过（PRE-R1-01/PRE-R1-02 已闭环，[Lens-Security]/[Lens-Platform]/[Lens-Contract] 零新增有效高危） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer` 子 Agent（不继承 `coder` 开发对话） | `[Lens-Security]` `[Lens-Platform]` `[Lens-Contract]`：核查受测 `commit SHA` 的 `git diff` 实际改动、并发锁序与进程组清理、`PermittedSessionHandle::shutdown` 先退后释槽、Red Check 证据、集成测试防假阳性及 `plan.md` 摘要真实性 | 全部有效高危问题完成 R1/R2 收敛闭环，独立 `tester` 与 `reviewer` 均达成通过 | pending | 待受测 `commit SHA` 锁定后执行 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer` 子 Agent（不继承 `coder` 开发对话） | `[Lens-Security]` `[Lens-Platform]` `[Lens-Contract]`：核查受测 `commit SHA` 的 `git diff` 实际改动、并发锁序与进程组清理、`PermittedSessionHandle::shutdown` 先退后释槽、Red Check 证据、集成测试防假阳性及 `plan.md` 摘要真实性 | 全部有效高危问题完成 R1/R2 收敛闭环，独立 `tester` 与 `reviewer` 均达成通过 | passed | commit `52737d5f8d5fbc1d4c0fd55e3acec0b7a75e716b`: 独立 `tester` 全绿 PASS，独立 `reviewer` Clean Pass（0 `blocker` / 0 `major`；2 条非阻断 `minor`：`R1-MIN-01` 非 `agy` 超限显式覆写回显对齐、`R1-MIN-02` `ShortTtlReadPool::evict_oldest_matching` 仅单测直调路径） |
 
 ## Main E2E
 
@@ -75,15 +75,24 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待实施并锁定集成 `commit SHA`
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`52737d5f8d5fbc1d4c0fd55e3acec0b7a75e716b`（分支 `feat/b02-global-concurrency-pool`，基于 `origin/main` `0d434d0d`；`git diff --name-only origin/main..52737d5f` 零 `clients/*` 与零 `crates/contract/*` 改动）
+- 执行者与环境：开发自测 + 独立 `openspec-tester` + 独立 `openspec-reviewer`（Windows 11 / PowerShell 5.1，离线 Mock ACP / Mock `codex app-server` 跨进程桩）；独立验收日志：`testing/runs/host-global-concurrency-pool/2026-12-06-52737d5f.md`
+- 验证命令及退出码：
+  - Red Check：临时取消 `crates/host/src/harness_guardrails.rs:515` 的 `agy <= min(global, 3)` 钳制后执行 `cargo test -p auriga-host --test agy_acp_guardrails acp_042 --locked` 精确失败（命中 `L2157`：`全局 16 下 agy 第 4 个活跃根会话仍须被 <= 3 拦截`），恢复后回归通过（`3.59s`，exit `0`）
+  - `cargo fmt --all --check`（exit `0`）
+  - `npm run check:spec`：13 active / 25 archived / schema valid / 12 durable suites，exit `0`
+  - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`：0 warnings / 0 errors，exit `0`
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked`：`8 passed; 0 failed`，exit `0`
+  - `cargo test -p auriga-host --test agy_acp_guardrails --locked`：`6 passed; 0 failed`，exit `0`
+  - `cargo test -p auriga-host --lib --locked`：`37 passed; 0 failed`，exit `0`
+  - `cargo test -p auriga-control-plane --locked`：unit `66 passed; 0 failed`、doctests `1 passed + 13 compile_fail passed`，exit `0`
+  - `cargo test --workspace --all-targets --all-features --locked` & `cargo test --workspace --doc --locked`：全工作区测试及文档测试全通过，exit `0`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-032 | 待执行 | - | pending | - |
-| ACP-042 | 待执行 | - | pending | - |
-| ACP-043 | 待执行 | - | pending | - |
+| ACP-032 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_032` + `harness_guardrails` 单测全过（默认 2、1..=3 钳制、5 并发 Singleflight 去重、闲置优先驱逐放行与 resume、真实忙碌占满 `InternalUnavailable`、动态降限 1、Leader 错误/停机唤醒、停机进程与计数归零） |
+| ACP-042 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_042` + `harness_guardrails`/`control-plane` 单测全过（全局默认 8、四角色 RBAC、0/17 越界拒绝、原子写盘与重启保留 12、旧配置回填 8 与清理非 agy 覆写、全局 16 下 `agy <= 3` vs `codex` 4 并发、单根多子代理 `activeRootProcesses == 1` 与双根递增 2、停机归零） |
+| ACP-043 | 独立 `openspec-tester` | `52737d5f` | pass | `agy_acp_guardrails::acp_043` + `read_pool`/`control-plane` 单测全过（`WarmCache` 占槽与复用零增量、`try_lock()` 借出跳过不死锁、三级优先驱逐与同订阅流 `session/resume`、跨驱动不误驱 `codex`、`enabled`/`detected_program`/Windows `.cmd` 拦截/二态熔断/远程 `agy` 告警保持完好、零前端/契约改动与停机 OS 进程表归零） |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：Windows 本机未运行 Linux / macOS 实机构建测试（均标记为本地 `not-run`，待 GitHub Actions CI 覆盖）；未运行真实远程大模型 L6 探针；独立 `tester` 记录 `ACP-042` 磁盘越界样本钳制由单测钳制函数覆盖、`ACP-043` 跨进程集成侧实测 `pi` `ExternalReadWarmer`（`CodexReadWarmer` 由同构单测覆盖）。
+- 问题关闭依据：`PRE-R1-01`、`PRE-R1-02` 均已闭环关闭；集成审查零 `blocker`/`major`（仅 `R1-MIN-01`、`R1-MIN-02` 非阻断 `minor`，记入上表留存）。

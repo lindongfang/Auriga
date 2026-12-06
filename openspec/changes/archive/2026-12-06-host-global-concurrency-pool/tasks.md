@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 固定本地分支集成 `commit SHA`（工作区仅含受控改动），交由独立 `tester` 与独立 `reviewer` 并行完成集成验收（`ACP-032`、`ACP-042`、`ACP-043`）与靶向交付检视；完成判据：全部必需用例通过、所有有效高危 Findings 经 R1/R2 收敛关闭且摘要写入 `plan.md`
+- [x] 2.1 WP4 固定本地分支集成 `commit SHA`（工作区仅含受控改动），交由独立 `tester` 与独立 `reviewer` 并行完成集成验收（`ACP-032`、`ACP-042`、`ACP-043`）与靶向交付检视；完成判据：全部必需用例通过、所有有效高危 Findings 经 R1/R2 收敛关闭且摘要写入 `plan.md`
 
 ## Workflow follow-up
 
