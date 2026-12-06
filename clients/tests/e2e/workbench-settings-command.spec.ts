@@ -1,0 +1,533 @@
+import { expect, test, type Page } from "@playwright/test";
+
+function attachErrorGuards(page: Page) {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+  return {
+    assertZeroErrors() {
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    },
+  };
+}
+
+function encodeBase64Url(json: unknown): string {
+  return Buffer.from(JSON.stringify(json), "utf8").toString("base64url");
+}
+
+function makePairingCode(overrides?: Partial<Record<string, unknown>>): string {
+  return `auriga-pair:v1:${encodeBase64Url({
+    v: 1,
+    nodeId: "remote-edge-99",
+    url: "https://10.9.0.22:48443",
+    spkiSha256: "abcdef0123456789".repeat(4),
+    pairingToken: "tok_e2e_secret_must_scrub",
+    expiresAtMs: Date.now() + 300_000,
+    ...overrides,
+  })}`;
+}
+
+async function assertContainerBoundsAndScrollRegions(
+  page: Page,
+  containerSelector: string,
+) {
+  const metrics = await page.evaluate((sel) => {
+    const doc = document.documentElement;
+    const container = document.querySelector(sel);
+    if (!container) {
+      throw new Error(`missing container: ${sel}`);
+    }
+    const scrollRegions = Array.from(container.querySelectorAll(".scroll-region"));
+    const scrollRegionOverflowX = scrollRegions.map((el) => ({
+      testId: el.getAttribute("data-testid") ?? el.className,
+      scrollW: el.scrollWidth,
+      clientW: el.clientWidth,
+    }));
+    return {
+      docScrollW: doc.scrollWidth,
+      docClientW: doc.clientWidth,
+      docScrollH: doc.scrollHeight,
+      docClientH: doc.clientHeight,
+      boxScrollW: container.scrollWidth,
+      boxClientW: container.clientWidth,
+      boxScrollH: container.scrollHeight,
+      boxClientH: container.clientHeight,
+      scrollRegionOverflowX,
+    };
+  }, containerSelector);
+
+  expect(metrics.docScrollW).toBeLessThanOrEqual(metrics.docClientW);
+  expect(metrics.docScrollH).toBeLessThanOrEqual(metrics.docClientH);
+  expect(metrics.boxScrollW).toBeLessThanOrEqual(metrics.boxClientW);
+  expect(metrics.boxScrollH).toBeLessThanOrEqual(metrics.boxClientH);
+  for (const sr of metrics.scrollRegionOverflowX) {
+    expect(sr.scrollW, `${sr.testId} 发生横向溢出`).toBeLessThanOrEqual(sr.clientW);
+  }
+}
+
+test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅、诊断与 ⌘K 命令中心", () => {
+  test("WKBN-032: 六标签排序、双视口防溢出、LIFO Escape、环境节点运维与失败关闭配对码擦除", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?settings-preview=1");
+
+    await expect(page.locator("select")).toHaveCount(0);
+    await expect(page.getByTestId("preview-running-turn-badge")).toContainText("活跃运行回合：进行中");
+
+    // 1. 打开设置中心并验证 6 标签顺序与双轴外框防溢出
+    await page.getByTestId("preview-open-settings-btn").click();
+    const modal = page.getByTestId("settings-modal");
+    await expect(modal).toBeVisible();
+
+    const navLabels = await page
+      .locator('[data-testid="settings-nav"] button .aw-settings-nav-btn-label > span')
+      .allInnerTexts();
+    expect(navLabels).toEqual([
+      "环境节点",
+      "Harness",
+      "会话与权限",
+      "外观与排版",
+      "快捷键",
+      "维护与诊断",
+    ]);
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+
+    // 2. 打开内嵌配对抽屉，验证 LIFO Escape 逐层剥离且不中断运行回合
+    await page.getByTestId("env-open-pairing-btn").click();
+    await expect(page.getByTestId("settings-pairing-drawer")).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-pairing-drawer")).toHaveCount(0);
+    await expect(modal).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(modal).toHaveCount(0);
+    await expect(page.getByTestId("preview-running-turn-badge")).toContainText("活跃运行回合：进行中");
+
+    // 3. 切到 390x600 窄视口核实顶部横向标签与零横向溢出
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("preview-open-settings-btn").click();
+    await expect(modal).toBeVisible();
+    const mobileLabels = await page
+      .locator('[data-testid="settings-mobile-tabs"] button')
+      .allInnerTexts();
+    expect(mobileLabels).toEqual([
+      "环境节点",
+      "Harness",
+      "会话与权限",
+      "外观与排版",
+      "快捷键",
+      "维护与诊断",
+    ]);
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+    await page.getByTestId("settings-close-btn").click();
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 4. remote_only 模式一键开启本机宿主 + 停机二次确认与重连 + 远程节点移除
+    await page.getByTestId("preview-mode-remote_only").click();
+    await page.getByTestId("preview-open-settings-btn").click();
+    await page.getByTestId("env-enable-local-host-btn").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText(
+      "desktop_enable_local_host",
+    );
+    await expect(page.getByTestId("env-node-card-auriga-preview")).toBeVisible();
+
+    // 本机停机二次确认：先取消，再确认，再重连
+    await page.getByTestId("env-shutdown-local-btn").click();
+    await expect(page.getByTestId("env-shutdown-confirm-dialog")).toBeVisible();
+    await page.getByTestId("env-shutdown-cancel").click();
+    await expect(page.getByTestId("preview-action-log")).not.toContainText("host_shutdown");
+
+    await page.getByTestId("env-shutdown-local-btn").click();
+    await page.getByTestId("env-shutdown-confirm").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText("host_shutdown");
+
+    await page.getByTestId("env-reconnect-local-btn").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText("desktop_reconnect_host");
+
+    // 远程节点移除专属二次确认
+    await page.getByTestId("env-remove-remote-btn-gpu-prod-01").click();
+    const removeDialog = page.getByTestId("env-remove-confirm-dialog-gpu-prod-01");
+    await expect(removeDialog).toContainText("仅断开本地连接");
+    await expect(removeDialog).toContainText("释放 2 个未发送暂存附件租约");
+    await expect(removeDialog).toContainText("绝不会修改或删除远端真实会话");
+    await page.getByTestId("env-remove-cancel-gpu-prod-01").click();
+    await expect(page.getByTestId("env-node-card-gpu-prod-01")).toBeVisible();
+
+    await page.getByTestId("env-remove-remote-btn-gpu-prod-01").click();
+    await page.getByTestId("env-remove-confirm-gpu-prod-01").click();
+    await expect(page.getByTestId("env-node-card-gpu-prod-01")).toHaveCount(0);
+    await expect(page.getByTestId("preview-action-log")).toContainText(
+      "desktop_remove_remote_node:gpu-prod-01",
+    );
+
+    // 5. 失败关闭配对抽屉：非法输入拦截 + 带前缀失败输入擦除 + 合法 paste/input 立即擦除 DOM
+    await page.getByTestId("env-open-pairing-btn").click();
+    const codeInput = page.getByTestId("pairing-code-input");
+
+    await codeInput.fill("http://plain.example.com");
+    await expect(page.getByTestId("pairing-error")).toBeVisible();
+    await expect(page.getByTestId("pairing-submit-btn")).toBeDisabled();
+
+    // 携带 auriga-pair:v1: 前缀但端点非法：立即擦除 DOM value 且阻断提交
+    const invalidHttpPrefixed = makePairingCode({ url: "http://insecure.local:48443" });
+    await codeInput.fill(invalidHttpPrefixed);
+    await expect(page.getByTestId("pairing-error")).toContainText("https:// 或 wss://");
+    await expect(codeInput).toHaveValue("");
+    await expect(page.getByTestId("pairing-submit-btn")).toBeDisabled();
+
+    // 合法配对码 via paste 事件 + input 事件：DOM input.value === ""
+    const validCode = makePairingCode();
+    await codeInput.evaluate((el, text) => {
+      const input = el as HTMLInputElement;
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      input.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        }),
+      );
+    }, validCode);
+    await expect(codeInput).toHaveValue("");
+    await expect(page.getByTestId("pairing-preview-card")).toContainText("remote-edge-99");
+
+    await codeInput.fill(makePairingCode({ nodeId: "remote-edge-100" }));
+    await expect(codeInput).toHaveValue("");
+    await expect(page.getByTestId("pairing-preview-card")).toContainText("remote-edge-100");
+
+    await page.getByTestId("pairing-label-input").fill("边缘测试节点");
+    await page.getByTestId("pairing-submit-btn").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText("pairing_submit:");
+    await expect(page.locator("body")).not.toContainText("tok_e2e_secret_must_scrub");
+
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-033: 本机远程网关热启、倒计时刷新、2A 单向降级与禁提级警示、分级撤销及 DOM 零泄露", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?settings-preview=1");
+
+    // 1. remote_client 与 remote_notifier 物理隐藏本机网关与 2A 设备账本
+    await page.getByTestId("preview-scope-remote_client").click();
+    await page.getByTestId("preview-open-settings-btn").click();
+    await expect(page.getByTestId("local-gateway-section")).toHaveCount(0);
+    await page.getByTestId("settings-close-btn").click();
+
+    await page.getByTestId("preview-scope-remote_notifier").click();
+    await page.getByTestId("restricted-open-settings-btn").click();
+    await expect(page.getByTestId("local-gateway-section")).toHaveCount(0);
+    await page.getByTestId("settings-close-btn").click();
+
+    // 2. 切回 local_owner，切至环境节点核验网关热启确认回显与单次配对码倒计时
+    await page.getByTestId("restricted-reset-owner-btn").click();
+    await page.getByTestId("preview-open-settings-btn").click();
+    await page.getByTestId("settings-nav-environments").click();
+    await expect(page.getByTestId("local-gateway-section")).toBeVisible();
+
+    await page.getByTestId("gateway-prepare-enable-btn").click();
+    const enableDialog = page.getByTestId("gateway-enable-confirm");
+    await expect(enableDialog).toContainText("SelfSignedSpkiPinned");
+    await expect(enableDialog).toContainText("1234 5678");
+    await page.getByTestId("gateway-enable-cancel").click();
+    await expect(enableDialog).toHaveCount(0);
+
+    await page.getByTestId("gateway-prepare-enable-btn").click();
+    await page.getByTestId("gateway-enable-confirm-btn").click();
+    await expect(page.getByTestId("gateway-pairing-issue-box")).toBeVisible();
+
+    await page.getByTestId("gateway-issue-pairing-btn").click();
+    await expect(page.getByTestId("gateway-pairing-countdown")).toContainText(/\d{2}:\d{2}/);
+    await page.getByTestId("gateway-issue-pairing-btn").click();
+    await expect(page.getByTestId("gateway-pairing-countdown")).toContainText(/\d{2}:\d{2}/);
+
+    // 3. 2A 审批：client 请求单向降级为 notifier
+    await page.getByTestId("pending-approve-open-req-pair-alpha").click();
+    await expect(page.getByTestId("grant-role-option-client")).toBeVisible();
+    await expect(page.getByTestId("grant-role-option-notifier")).toBeVisible();
+    await page.getByTestId("grant-role-option-notifier").click();
+    await page.getByTestId("pairing-approve-confirm").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText(
+      "pairing_request_decide:req-pair-alpha:notifier",
+    );
+
+    // 4. 2A 审批：notifier 请求展示只读禁提级警示且不提供 client 选项
+    await page.getByTestId("pending-approve-open-req-pair-beta").click();
+    await expect(page.getByTestId("notifier-only-warning")).toBeVisible();
+    await expect(page.getByTestId("grant-role-option-client")).toHaveCount(0);
+    await page.getByTestId("pairing-approve-confirm").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText(
+      "pairing_request_decide:req-pair-beta:notifier",
+    );
+
+    // 5. 核验脱敏绑定计数与按角色分级撤销
+    await expect(page.getByTestId("device-push-summary-dev_notifier_beta")).toContainText("1");
+    await page.getByTestId("device-revoke-btn-dev_notifier_beta").click();
+    await expect(page.getByTestId("device-revoke-confirm-dialog")).toContainText(
+      "1 个加密推送绑定将同步失效",
+    );
+    await page.getByTestId("device-revoke-cancel").click();
+    await page.getByTestId("device-revoke-btn-dev_notifier_beta").click();
+    await page.getByTestId("device-revoke-confirm").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText(
+      "device_revoke:dev_notifier_beta",
+    );
+
+    // 6. 全量 DOM 零暴露原始 HPKE 公钥或 pt_* 哨兵令牌与 mock_tok_*
+    const domLeakCheck = await page.evaluate(() => {
+      const text = document.body.innerText;
+      const attrs: string[] = [];
+      for (const el of Array.from(document.querySelectorAll("*"))) {
+        for (const attr of Array.from(el.attributes)) {
+          attrs.push(attr.value);
+        }
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+          attrs.push(el.value);
+        }
+      }
+      const combined = `${text}\n${attrs.join("\n")}`;
+      return {
+        hasHpkeSentinel: combined.includes("BMOCK_SECRET_HPKE_PUBKEY_DO_NOT_LEAK_DOM_9999"),
+        hasPtToken: /\bpt_[0-9a-f]{16,}/i.test(combined),
+        hasPairingTok: /mock_tok_|tok_secret/i.test(combined),
+      };
+    });
+    expect(domLeakCheck.hasHpkeSentinel).toBe(false);
+    expect(domLeakCheck.hasPtToken).toBe(false);
+    expect(domLeakCheck.hasPairingTok).toBe(false);
+
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-034: Harness 全局进程池、只读指引、.cmd/.bat 拦截、熔断横幅闭环与维护诊断三卡片", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?settings-preview=1");
+
+    // 1. 停用驱动 pi 置为 open 不应显示顶栏熔断横幅；启用驱动 codex 置为 open 应双处显示
+    await page.getByTestId("preview-inject-circuit-disabled-pi-btn").click();
+    await expect(page.getByTestId("circuit-breaker-banner")).toHaveCount(0);
+
+    await page.getByTestId("preview-inject-circuit-codex-btn").click();
+    const banner = page.getByTestId("circuit-breaker-banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("codex");
+
+    // 从顶栏横幅直达 Harness 设置
+    await page.getByTestId("circuit-banner-open-settings").click();
+    await expect(page.getByTestId("settings-tab-harnesses")).toBeVisible();
+    await expect(page.getByTestId("harness-inline-circuit-codex")).toBeVisible();
+
+    // 2. 全局并发进程池预设与步进器保存
+    await expect(page.getByTestId("global-pool-usage")).toContainText("0 / 8");
+    await page.getByTestId("pool-preset-16").click();
+    await page.getByTestId("pool-stepper-dec").click();
+    await expect(page.getByTestId("pool-stepper-value")).toHaveText("15");
+    await page.getByTestId("pool-save-btn").click();
+    await expect(page.getByTestId("preview-action-log")).toContainText("host_concurrency_update:15");
+    await expect(page.getByTestId("global-pool-usage")).toContainText("0 / 15");
+
+    // 3. 零内置安装按钮/凭证表单、未检测驱动只读命令、.cmd/.bat 拦截与网关下 agy 单租户提醒
+    const forbiddenHarnessControls = await page
+      .locator('[data-testid="settings-tab-harnesses"]')
+      .evaluate((root) => {
+        const btns = Array.from(root.querySelectorAll("button")).map((b) => b.textContent ?? "");
+        const pwdInputs = root.querySelectorAll('input[type="password"]');
+        return {
+          hasInstallBtn: btns.some((t) => /一键安装|自动更新/.test(t)),
+          pwdCount: pwdInputs.length,
+        };
+      });
+    expect(forbiddenHarnessControls.hasInstallBtn).toBe(false);
+    expect(forbiddenHarnessControls.pwdCount).toBe(0);
+
+    // 展开 codex 配置测试 .cmd/.bat 拦截
+    const codexInput = page.getByTestId("harness-custom-program-codex");
+    await codexInput.fill("C:\\tools\\codex.cmd");
+    await expect(page.getByTestId("harness-program-error-codex")).toContainText(".cmd / .bat");
+    await expect(page.getByTestId("harness-save-program-codex")).toBeDisabled();
+
+    await codexInput.fill("C:\\tools\\codex.BAT");
+    await expect(page.getByTestId("harness-program-error-codex")).toBeVisible();
+
+    await codexInput.fill("");
+    await expect(page.getByTestId("harness-save-program-codex")).toBeEnabled();
+    await page.getByTestId("harness-save-program-codex").click();
+
+    // 验证开启网关后 Antigravity 单租户提醒
+    await page.getByTestId("settings-nav-environments").click();
+    await page.getByTestId("gateway-prepare-enable-btn").click();
+    await page.getByTestId("gateway-enable-confirm-btn").click();
+    await page.getByTestId("settings-nav-harnesses").click();
+    await expect(page.getByTestId("agy-single-tenant-advisory")).toBeVisible();
+
+    // 4. 手动重置熔断后，顶栏横幅与行内横幅同步消失
+    await page.getByTestId("harness-inline-reset-codex").click();
+    await expect(page.getByTestId("harness-inline-circuit-codex")).toHaveCount(0);
+    await expect(page.getByTestId("circuit-breaker-banner")).toHaveCount(0);
+
+    // 5. 维护与诊断三卡片
+    await page.getByTestId("settings-nav-diagnostics").click();
+    await page.getByTestId("diag-run-doctor-btn").click();
+    await expect(page.getByTestId("diag-doctor-report")).toContainText("OS:");
+
+    // 本机与远程存储切换及二次确认冷态瘦身
+    await expect(page.getByTestId("diag-storage-metrics")).toBeVisible();
+    await expect(page.getByTestId("diag-storage-host-path")).toBeVisible();
+    await page.getByTestId("diag-storage-node-gpu-prod-01").click();
+    await expect(page.getByTestId("diag-storage-path-hidden")).toBeVisible();
+
+    await page.getByTestId("diag-storage-compact-open-btn").click();
+    await expect(page.getByTestId("diag-compact-confirm-dialog")).toBeVisible();
+    await page.getByTestId("diag-compact-cancel").click();
+    await page.getByTestId("diag-storage-compact-open-btn").click();
+    await page.getByTestId("diag-compact-confirm").click();
+    await expect(page.getByTestId("diag-compact-result")).toBeVisible();
+
+    // 备份卡强制物理绝对路径校验（拦截 ~ 与相对路径）
+    const backupInput = page.getByTestId("diag-backup-path-input");
+    await backupInput.fill("~/backup.auribak");
+    await page.getByTestId("diag-backup-create-btn").click();
+    await expect(page.getByTestId("diag-backup-error")).toContainText("`~`");
+    await expect(page.getByTestId("preview-action-log")).not.toContainText("host_backup_create");
+
+    await backupInput.fill("backups/rel.auribak");
+    await page.getByTestId("diag-backup-create-btn").click();
+    await expect(page.getByTestId("diag-backup-error")).toContainText("禁止相对路径");
+
+    await backupInput.fill("C:\\Auriga\\backups\\valid-node.auribak");
+    await page.getByTestId("diag-backup-create-btn").click();
+    await expect(page.getByTestId("diag-backup-result")).toContainText("valid-node.auribak");
+    await expect(page.getByTestId("diag-backup-restore-cmd")).toContainText(
+      "auri backup restore --input",
+    );
+
+    // 6. remote_client 保留存储账单，但隐匿物理路径、doctor 与备份卡
+    await page.getByTestId("settings-close-btn").click();
+    await page.getByTestId("preview-scope-remote_client").click();
+    await page.getByTestId("preview-open-settings-btn").click();
+    await page.getByTestId("settings-nav-diagnostics").click();
+    await expect(page.getByTestId("diag-storage-card")).toBeVisible();
+    await expect(page.getByTestId("diag-storage-path-hidden")).toBeVisible();
+    await expect(page.getByTestId("diag-doctor-card")).toHaveCount(0);
+    await expect(page.getByTestId("diag-backup-card")).toHaveCount(0);
+
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-035: ⌘K 全局命令中心键盘导航、已归档切筛选、跳过二进制与已删直达 Split 及四级权限矩阵", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?settings-preview=1");
+
+    // 1. 快捷键 / 顶栏按钮打开命令中心，校验零 backdrop-filter 与键盘上下导航
+    await page.keyboard.press("Meta+k");
+    const cmdModal = page.getByTestId("command-center-modal");
+    await expect(cmdModal).toBeVisible();
+    const backdropFilter = await page
+      .getByTestId("command-center-backdrop")
+      .evaluate((el) => getComputedStyle(el).backdropFilter);
+    expect(backdropFilter).toBe("none");
+
+    // 键盘 ArrowDown / ArrowUp
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="command-center-modal"]');
+
+    // 2. 搜索并回车跳转已归档会话，验证侧栏自动切至 archived 筛选
+    const cmdInput = page.getByTestId("command-center-input");
+    await cmdInput.fill("历史归档");
+    await page.keyboard.press("Enter");
+    await expect(cmdModal).toHaveCount(0);
+    await expect(page.getByTestId("preview-active-session")).toHaveText("sess-archived-1");
+    await expect(page.getByTestId("preview-sidebar-filter")).toHaveText("archived");
+
+    // 3. 过滤检查跳过二进制源码；普通源码直达 source；已删源码直达 split
+    await page.getByTestId("preview-open-command-btn").click();
+    await expect(page.locator('[data-testid*="preview-sprite.bin"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid*="brand-logo.png"]')).toHaveCount(0);
+
+    await page.getByTestId("command-center-input").fill("SettingsModal.tsx");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("preview-opened-file")).toContainText("SettingsModal.tsx");
+    await expect(page.getByTestId("preview-opened-file-mode")).toHaveText("source");
+
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("DeprecatedPanel.tsx");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("preview-opened-file")).toContainText("DeprecatedPanel.tsx");
+    await expect(page.getByTestId("preview-opened-file-mode")).toHaveText("split");
+
+    // 4. 切换主题、展示密度、跳转设置页及 Escape 不中断运行回合
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("Slate");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "slate");
+
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("紧凑总览");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("preview-density-value")).toHaveText("compact");
+
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("快捷键");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("settings-tab-shortcuts")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("settings-modal")).toHaveCount(0);
+
+    // 5. 四级 AccessScope 在 390x600 窄屏下的裁剪与防溢出全矩阵
+    await page.setViewportSize({ width: 390, height: 600 });
+    for (const scope of ["local_owner", "local_admin", "remote_client"] as const) {
+      await page.getByTestId(`preview-scope-${scope}`).click();
+      await page.getByTestId("preview-open-settings-btn").click();
+      await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+      await page.getByTestId("settings-close-btn").click();
+
+      await page.getByTestId("preview-open-command-btn").click();
+      await assertContainerBoundsAndScrollRegions(page, '[data-testid="command-center-modal"]');
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("preview-running-turn-badge")).toContainText("活跃运行回合：进行中");
+    }
+
+    // remote_notifier：顶栏隐藏、⌘K 被屏蔽，通过受限插槽按钮验证无会话/源码条目
+    await page.getByTestId("preview-scope-remote_notifier").click();
+    await expect(page.getByTestId("restricted-notifier-preview")).toBeVisible();
+    await page.keyboard.press("Meta+k");
+    await expect(page.getByTestId("command-center-modal")).toHaveCount(0);
+
+    await page.getByTestId("restricted-open-settings-btn").click();
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+    const notifierTabs = await page
+      .locator('[data-testid="settings-mobile-tabs"] button')
+      .allInnerTexts();
+    expect(notifierTabs).toEqual(["外观与排版", "快捷键"]);
+    await page.getByTestId("settings-close-btn").click();
+
+    await page.getByTestId("restricted-open-command-btn").click();
+    await expect(page.locator('[data-testid^="cmd-item-session:"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="cmd-item-file:"]')).toHaveCount(0);
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="command-center-modal"]');
+    await page.keyboard.press("Escape");
+
+    guards.assertZeroErrors();
+  });
+});

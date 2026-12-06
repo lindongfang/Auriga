@@ -5,6 +5,7 @@
  * - `?sidebar-preview=1` 挂载 F-03 左侧导航树与四类会话生命周期弹窗独立验证视图 `SidebarPreviewApp`；
  * - `?conversation-preview=1` 挂载 F-04 对话时间线与卡片套件独立验证视图 `ConversationPreview`；
  * - `?inspector-preview=1` 挂载 F-06 右侧检视面板与双栏审阅/子 Agent 协同工作台独立验证视图 `InspectorPreview`；
+ * - `?settings-preview=1` 挂载 F-07 弹窗式设置中心与 ⌘K 全局命令面板独立验证视图 `SettingsCenterPreview`；
  * - `?shell-preview=1` 挂载 F-01 三栏壳层与三主题独立验证视图 `WorkbenchShellPreview`；
  * - `?smoke=1` 隔离挂载 M3-1 纯冒烟验证壳 `DesktopSmokeApp`；
  * - 默认 `/` 干净挂载正式工作台 `DesktopWorkbenchApp`（最终根入口切换统一由 #316 I-01 收口）。
@@ -23,6 +24,7 @@ import { DesktopWorkbenchApp } from "./workbench/DesktopWorkbenchApp.js";
 import { ConversationPreview } from "./workbench/conversation/ConversationPreview.js";
 import { InspectorPreview } from "./workbench/inspector/InspectorPreview.js";
 import { WorkbenchShellPreview } from "./workbench/layout/WorkbenchShellPreview.js";
+import { SettingsCenterPreview } from "./workbench/settings/SettingsCenterPreview.js";
 import { SidebarPreviewApp } from "./workbench/sidebar/SidebarPreviewApp.js";
 
 const rootEl = document.getElementById("root");
@@ -33,6 +35,7 @@ if (rootEl) {
   const isShellPreview = params?.get("shell-preview") === "1";
   const isConversationPreview = params?.get("conversation-preview") === "1";
   const isInspectorPreview = params?.get("inspector-preview") === "1";
+  const isSettingsPreview = params?.get("settings-preview") === "1";
   const isSmokeMode = params?.get("smoke") === "1";
 
   render(
@@ -45,6 +48,8 @@ if (rootEl) {
         <ConversationPreview />
       ) : isInspectorPreview ? (
         <InspectorPreview />
+      ) : isSettingsPreview ? (
+        <SettingsCenterPreview />
       ) : isSmokeMode ? (
         <DesktopSmokeApp />
       ) : (
