@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal`/`specs`/`design`/`tests`/`plan`/`tasks`） | 独立 `reviewer` (R2) | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：单向分层红线、零 `innerHTML` 与三层纯数据片段合成、大文件 LCS 预算保护、双源/快照与竞态隔离契约、新版行号坐标铁律、LIFO `Escape` 往返栈与 `tests.md` 100% 覆盖且防假阳性 | 全部有效 `blocker`/`major` 问题按两步收敛闭环 | passed | R1 -> R2 (clean-pass)：F06-R1-01..05 全部闭环，R2 0 blocker / 0 major / 0 minor |
-| 集成交付门禁（绑定受测集成 `commit SHA`） | 独立 `reviewer` | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：`git diff` 隔离边界（零触碰冻结文件）、零 `innerHTML`、SolidJS 信号追踪与无 `props` 解构、`WKWebView` 溢出防线、并发 `AbortController` 回收与双内核 E2E 断言真伪 | 全部有效高危问题达成两步收敛闭环 | pending | 待阶段 3 锁定受测 `commit SHA` 后与独立 `tester` 并行检视 |
+| 集成交付门禁（绑定受测集成 `commit SHA`） | 独立 `reviewer` (R1) | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：`git diff` 隔离边界（零触碰冻结文件）、零 `innerHTML`、SolidJS 信号追踪与无 `props` 解构、`WKWebView` 溢出防线、并发 `AbortController` 回收与双内核 E2E 断言真伪 | 全部有效高危问题达成两步收敛闭环 | passed | `R1 (66828e49, 0 blocker / 0 major; F06-ID-R1-01..04 closed) -> passed on 62b67a31b7f7cff8e28da8165b35542b95fe0c53` |
 
 ## Main E2E
 
@@ -73,7 +73,14 @@ mode: required
 | F06-R1-03 | R1 pre-code reviewer | major | working-tree | `tests.md` 缺少对生产适配器 `createHostBlobTextLoader` 的直接单测断言，存在假阳性死角 | working-tree (pre-code) | closed | 独立 `tester` 已在 `tests.md` `WKBN-025` 补全 `createHostBlobTextLoader` 断言；原 R1 reviewer 核验关闭 |
 | F06-R1-04 | R1 pre-code reviewer | minor | working-tree | `parseUnifiedDiffToSplitModel` 产出的 `newLines` 未明确携带真实 `newLineNumber` | working-tree (pre-code) | closed | 已在 `design.md` 明确 `SourceCodeLine` 保留真实 `newLineNumber` 并同步 `tests.md`；原 R1 reviewer 核验关闭 |
 | F06-R1-05 | R1 pre-code reviewer | minor | working-tree | `InspectorPreview` 缺少对 `ConversationCanvas` 无输入区及冻结 `mock-transport.ts` 仅单子代理的衔接说明 | working-tree (pre-code) | closed | 已在 `design.md` Decision 6 明确挂载预览草稿芯片栏与多子代理增量注入；原 R1 reviewer 核验关闭 |
+| F06-ID-R1-01 | R1 integration reviewer (`66828e49`) | minor | `66828e49ed8995d4a899796dca0ff777c7c6c5e2` | `CodeReviewModal.tsx` 初始化 `createEffect` 追踪了 `props.files` 范围过宽 | `62b67a31b7f7cff8e28da8165b35542b95fe0c53` | closed | 已改用 `untrack` 包裹初始化查找与实时读取查找；原 R1 reviewer 核验关闭 |
+| F06-ID-R1-02 | R1 integration reviewer (`66828e49`) | minor | `66828e49ed8995d4a899796dca0ff777c7c6c5e2` | `SplitDiffView.tsx` 仅凭 `changeKind !== null` 判断可能使 `unknown` 有效差异快照落空态 | `62b67a31b7f7cff8e28da8165b35542b95fe0c53` | closed | 已改为 `props.pairs.length > 0`；原 R1 reviewer 核验关闭 |
+| F06-ID-R1-03 | R1 integration reviewer (`66828e49`) | minor | `66828e49ed8995d4a899796dca0ff777c7c6c5e2` | `InspectorPreview.tsx` 切主会话时未清空 `codeModalPath` 与 `activeSubagentId` | `62b67a31b7f7cff8e28da8165b35542b95fe0c53` | closed | 已补充清零逻辑；原 R1 reviewer 核验关闭 |
+| F06-ID-R1-04 | R1 integration reviewer (`66828e49`) | minor | `66828e49ed8995d4a899796dca0ff777c7c6c5e2` | `code-diff-engine.test.ts` 缺少无 Hunk 头降级断言及 `WKBN-026/027` 缺少无子代理空态断言 | `62b67a31b7f7cff8e28da8165b35542b95fe0c53` | closed | 已补齐 `isFallbackPreview: true` 单测与 `inspector-subagents-empty` E2E 断言；原 R1 reviewer 核验关闭 |
 
 ## Verification Results
 
-- 待阶段 3 锁定受测集成 `commit SHA` 后，依据独立 `tester` 与独立 `reviewer` 实测证据回填 `WKBN-025`–`WKBN-027` 及 `not-run` 边界。
+- `WKBN-025`：`passed`（受测 commit `62b67a31b7f7cff8e28da8165b35542b95fe0c53`：`npm run check:spec` 1 active + 33 archived + 12 durable suites 256 cases 208/208 scenarios 全通过，日志 `testing/runs/workbench-inspector-f06/check-spec-retest.log`；`npm --prefix clients run check:static` 零错误通过，含 `tsc`、`eslint-plugin-solid` 及 `security-boundaries.test.mjs` 9/9 + `workspace-boundaries.test.mjs` 1/1 共 10/10 通过，日志 `testing/runs/workbench-inspector-f06/check-static-retest.log`；`npm --prefix clients run test:unit` Vitest 17 文件 88/88 用例全通过，耗时 884ms、零跳过，含新增 `code-diff-engine.test.ts` 7 项与 `workbench-inspector-model.test.ts` 7 项共 14 项及既有 15 文件 74 项全绿，日志 `testing/runs/workbench-inspector-f06/test-unit-retest.log`；`npm run build:web` 156 模块生产构建通过，日志 `testing/runs/workbench-inspector-f06/vite-build-retest.log`）
+- `WKBN-026`：`passed`（受测 commit `62b67a31b7f7cff8e28da8165b35542b95fe0c53`：`npm --prefix clients run test:e2e -- --workers=4` Playwright `chromium`（2.1s）与 `webkit`（13.7s）双内核一次通过，日志 `testing/runs/workbench-inspector-f06/playwright-e2e-retest.log`）
+- `WKBN-027`：`passed`（受测 commit `62b67a31b7f7cff8e28da8165b35542b95fe0c53`：`npm --prefix clients run test:e2e -- --workers=4` Playwright `chromium`（1.2s）与 `webkit`（10.4s）双内核一次通过；全量 E2E 44/44 全绿无重试无退化，日志 `testing/runs/workbench-inspector-f06/playwright-e2e-retest.log`；另保留初测 `66828e49` 原始日志 `check-spec.log`、`check-static.log`、`test-unit.log`、`vite-build.log`、`playwright-e2e.log`、`playwright-e2e-rerun.log`）
+- Linux `WebKitGTK` / macOS `WKWebView` 原生桌面壳构建与真机渲染验收：`not-run`（当前为 Windows 物理环境，留待 GitHub Actions 跨平台 CI 矩阵执行）

@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 WP3 WP4 锁定本地分支 `feat/f06-workbench-inspector` 干净的受测集成 `commit SHA`，运行全量规范、静态与双内核验证并交独立 `tester` 与独立 `reviewer` 并行验收与检视收敛；完成判据：必需用例全部通过、高危问题全部闭环且精简验证摘要写入 `plan.md`
+- [x] 2.1 WP1 WP2 WP3 WP4 锁定本地分支 `feat/f06-workbench-inspector` 干净的受测集成 `commit SHA`，运行全量规范、静态与双内核验证并交独立 `tester` 与独立 `reviewer` 并行验收与检视收敛；完成判据：必需用例全部通过、高危问题全部闭环且精简验证摘要写入 `plan.md`
 
 ## Workflow follow-up
 
