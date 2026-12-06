@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use auriga_contract::{
     ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessCapabilities,
-    HarnessCircuitReasonWire, HarnessCircuitStateWire, SubagentStatus, TimelineItemKind,
+    HarnessCircuitReasonWire, HarnessCircuitStateWire, HarnessPermissionModeWire, SubagentStatus,
+    TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
@@ -25,11 +26,12 @@ use auriga_control_plane::ports::harness::{
     HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_harness_driver::{
-    AcpConnection, AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
-    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent,
-    MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome, SessionCancelParams,
-    SessionDeleteParams, SessionListParams, SessionLoadParams, SessionNewParams,
-    SessionPromptParams, SessionResumeParams, connect_acp,
+    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig,
+    AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse,
+    AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent, MAX_ACP_LINE_BYTES, PermissionCallback,
+    PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams, SessionListParams,
+    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams,
+    SessionSetModeParams, SessionSetModelParams, connect_acp,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -70,6 +72,7 @@ pub const DEFAULT_EXTERNAL_READ_WARMER_TTL: Duration = Duration::from_secs(45);
 pub struct AcpBackend {
     commands: Arc<RwLock<HarnessRegistryConfig>>,
     read_warmer: Arc<ExternalReadWarmer>,
+    discovered_caps: Arc<RwLock<HashMap<String, HarnessCapabilities>>>,
 }
 
 impl AcpBackend {
@@ -79,6 +82,7 @@ impl AcpBackend {
         Self {
             commands,
             read_warmer: Arc::new(ExternalReadWarmer::new(DEFAULT_EXTERNAL_READ_WARMER_TTL)),
+            discovered_caps: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -100,9 +104,24 @@ impl AcpBackend {
         self.read_warmer.cancel_now();
     }
 
-    /// 递增指定 Harness 的命令代际，立即失效只读池内旧连接。
+    /// 递增指定 Harness 的命令代际，立即失效只读池内旧连接并驱逐已发现能力缓存。
     pub fn bump_harness_generation(&self, harness_id: &str) {
         self.read_warmer.bump_harness_generation(harness_id);
+        if let Ok(mut guard) = self.discovered_caps.write() {
+            guard.remove(harness_id);
+        }
+    }
+
+    fn record_discovered_capabilities(
+        &self,
+        harness_id: &str,
+        discovered: &AcpDiscoveredSessionConfig,
+    ) -> HarnessCapabilities {
+        let caps = build_acp_capabilities(discovered);
+        if let Ok(mut guard) = self.discovered_caps.write() {
+            guard.insert(harness_id.to_owned(), caps.clone());
+        }
+        caps
     }
 
     fn default_args_for_harness(
@@ -211,6 +230,8 @@ impl AcpBackend {
             .map_err(|err| {
                 Self::map_and_trip_driver_error(&runtime.circuit_breaker, harness_id, &err)
             })?;
+        let init_cfg = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result());
+        let _ = self.record_discovered_capabilities(harness_id, &init_cfg);
         let info = conn.negotiated_info();
         let version_summary = info.agent_info.and_then(|agent| {
             let name = agent
@@ -497,6 +518,15 @@ impl HarnessDriverBackend for AcpBackend {
         }
     }
 
+    fn capabilities_for(&self, harness_id: &str) -> HarnessCapabilities {
+        if let Ok(guard) = self.discovered_caps.read()
+            && let Some(caps) = guard.get(harness_id)
+        {
+            return caps.clone();
+        }
+        self.capabilities()
+    }
+
     fn connection_health(
         &self,
         _connection_id: &str,
@@ -523,7 +553,7 @@ impl HarnessDriverBackend for AcpBackend {
                 Self::map_and_trip_driver_error(&runtime.circuit_breaker, &spec.harness_id, &err)
             })?;
             let conn = Arc::new(conn);
-            if let Err(err) = conn
+            let created = match conn
                 .session_new(&SessionNewParams {
                     cwd: spec.workspace_path,
                     mcp_servers: None,
@@ -531,13 +561,29 @@ impl HarnessDriverBackend for AcpBackend {
                 })
                 .await
             {
-                close_connection(&conn).await;
-                return Err(Self::map_and_trip_driver_error(
-                    &runtime.circuit_breaker,
-                    &spec.harness_id,
-                    &err,
+                Ok(created) => created,
+                Err(err) => {
+                    close_connection(&conn).await;
+                    return Err(Self::map_and_trip_driver_error(
+                        &runtime.circuit_breaker,
+                        &spec.harness_id,
+                        &err,
+                    ));
+                }
+            };
+            let discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result())
+                .merge_with(&AcpDiscoveredSessionConfig::from_session_extra(
+                    &created.extra,
                 ));
-            }
+            let caps = self.record_discovered_capabilities(&spec.harness_id, &discovered);
+            let initial_model = discovered
+                .default_model
+                .clone()
+                .or_else(|| caps.default_model.clone());
+            let initial_permission_mode = discovered
+                .default_mode
+                .clone()
+                .or_else(|| caps.default_permission_mode.clone());
             let route = established_route(&conn, &native_root).await?;
             Ok(wrap_opened_session(
                 conn,
@@ -556,6 +602,9 @@ impl HarnessDriverBackend for AcpBackend {
                 InitialActivity::default(),
                 runtime.active_permit,
                 runtime.circuit_breaker,
+                Some(caps),
+                initial_model,
+                initial_permission_mode,
             ))
         })
     }
@@ -602,8 +651,8 @@ impl HarnessDriverBackend for AcpBackend {
             };
             let restored =
                 drain_restore_updates(&conn, &native_session_id, &mut update_rx, restore).await;
-            let mut activity = match restored {
-                Ok(activity) => activity,
+            let (mut activity, resumed_payload) = match restored {
+                Ok(pair) => pair,
                 Err(err) => {
                     close_connection(&conn).await;
                     return Err(Self::map_and_trip_driver_error(
@@ -613,6 +662,19 @@ impl HarnessDriverBackend for AcpBackend {
                     ));
                 }
             };
+            let discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result())
+                .merge_with(&AcpDiscoveredSessionConfig::from_session_extra(
+                    &resumed_payload.extra,
+                ));
+            let caps = self.record_discovered_capabilities(&spec.harness_id, &discovered);
+            let initial_model = discovered
+                .default_model
+                .clone()
+                .or_else(|| caps.default_model.clone());
+            let initial_permission_mode = discovered
+                .default_mode
+                .clone()
+                .or_else(|| caps.default_permission_mode.clone());
             let route = established_route(&conn, &native_root).await?;
             activity.foreground_active &= route.id == native_session_id;
             Ok(wrap_opened_session(
@@ -632,6 +694,9 @@ impl HarnessDriverBackend for AcpBackend {
                 activity,
                 runtime.active_permit,
                 runtime.circuit_breaker,
+                Some(caps),
+                initial_model,
+                initial_permission_mode,
             ))
         })
     }
@@ -1340,7 +1405,7 @@ async fn drain_restore_updates<T>(
     native_session_id: &str,
     updates: &mut mpsc::Receiver<AcpUpdateEvent>,
     restore: impl Future<Output = Result<T, AcpDriverError>>,
-) -> Result<InitialActivity, AcpDriverError> {
+) -> Result<(InitialActivity, T), AcpDriverError> {
     tokio::pin!(restore);
     let is_v2 = conn.protocol_generation() == AcpProtocolGeneration::V2;
     let mut activity = InitialActivity::default();
@@ -1362,28 +1427,74 @@ async fn drain_restore_updates<T>(
         }
         true
     };
-    loop {
+    let restored_value = loop {
         tokio::select! {
             biased;
             result = &mut restore => {
-                result?;
+                let value = result?;
                 while let Ok(event) = updates.try_recv() {
                     if !drain_replay(event) {
                         break;
                     }
                 }
-                break;
+                break value;
             }
             event = updates.recv() => {
                 let event = event.ok_or_else(|| conn.transport_error())?;
                 if !drain_replay(event) {
-                    (&mut restore).await?;
-                    break;
+                    break (&mut restore).await?;
                 }
             }
         }
+    };
+    Ok((activity, restored_value))
+}
+
+fn is_dangerous_acp_mode(mode_id: &str) -> bool {
+    let lower = mode_id.to_ascii_lowercase();
+    lower.contains("bypass")
+        || lower.contains("yolo")
+        || lower.contains("danger")
+        || lower.contains("full-access")
+        || lower.contains("full_access")
+}
+
+fn build_acp_capabilities(discovered: &AcpDiscoveredSessionConfig) -> HarnessCapabilities {
+    let models = discovered.models.clone();
+    let default_model = discovered
+        .default_model
+        .as_ref()
+        .filter(|dm| models.iter().any(|m| m == *dm))
+        .cloned()
+        .or_else(|| models.first().cloned());
+
+    let permission_modes: Vec<HarnessPermissionModeWire> = discovered
+        .modes
+        .iter()
+        .map(|mode| HarnessPermissionModeWire {
+            id: mode.id.clone(),
+            label: mode.label.clone(),
+            description: mode.description.clone(),
+            dangerous: is_dangerous_acp_mode(&mode.id),
+        })
+        .collect();
+    let default_permission_mode = discovered
+        .default_mode
+        .as_ref()
+        .filter(|dm| permission_modes.iter().any(|m| &m.id == *dm))
+        .cloned()
+        .or_else(|| permission_modes.first().map(|m| m.id.clone()));
+
+    HarnessCapabilities {
+        driver_track: DriverTrackWire::StandardAcp,
+        supports_effort: false,
+        supported_efforts: Vec::new(),
+        models,
+        default_model,
+        permission_modes,
+        default_permission_mode,
+        ..HarnessCapabilities::default()
     }
-    Ok(activity)
 }
 
 async fn close_connection(conn: &AcpConnection) -> bool {
@@ -1412,6 +1523,9 @@ fn wrap_opened_session(
     activity: InitialActivity,
     active_permit: Option<Arc<Mutex<Option<ConcurrencyPermit>>>>,
     circuit_breaker: Arc<HarnessCircuitBreaker>,
+    session_capabilities: Option<HarnessCapabilities>,
+    initial_model: Option<String>,
+    initial_permission_mode: Option<String>,
 ) -> OpenedHarnessSession {
     let requested_version = AcpProtocolGeneration::preferred_highest().as_u32();
     let selected_version = conn.protocol_generation().as_u32();
@@ -1441,6 +1555,8 @@ fn wrap_opened_session(
     let stop = CancellationToken::new();
     let pump_stop = stop.clone();
     let pump_conn = Arc::clone(&conn);
+    let pump_harness_id = harness_id.clone();
+    let pump_breaker = Arc::clone(&circuit_breaker);
     let pump_task = tokio::spawn(async move {
         let result = tokio::select! {
             () = pump_stop.cancelled() => Ok(()),
@@ -1449,7 +1565,7 @@ fn wrap_opened_session(
         let closed = close_connection(&pump_conn).await;
         if let Err(mut failure) = result {
             if let Some(signal) = failure.risk_signal {
-                let tripped_cat = circuit_breaker.trip(&harness_id, signal);
+                let tripped_cat = pump_breaker.trip(&pump_harness_id, signal);
                 failure.category = tripped_cat;
                 if let Some(safe) = safe_circuit_detail(
                     HarnessCircuitStateWire::Open,
@@ -1480,6 +1596,8 @@ fn wrap_opened_session(
     });
     let handle: Arc<dyn HarnessSessionHandle> = Arc::new(AcpHarnessSessionHandle {
         conn,
+        harness_id,
+        circuit_breaker,
         native_session_id: native_session_id.clone(),
         root_session_id,
         prompt_tx,
@@ -1496,6 +1614,9 @@ fn wrap_opened_session(
         native_session_id: Some(native_session_id),
         handle,
         events: events_rx,
+        session_capabilities,
+        initial_model,
+        initial_permission_mode,
     }
 }
 
@@ -1514,6 +1635,8 @@ enum PromptSubmission {
 
 struct AcpHarnessSessionHandle {
     conn: Arc<AcpConnection>,
+    harness_id: String,
+    circuit_breaker: Arc<HarnessCircuitBreaker>,
     native_session_id: String,
     root_session_id: Option<String>,
     prompt_tx: mpsc::Sender<PromptRequest>,
@@ -1581,6 +1704,73 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
             ack_rx
                 .await
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        })
+    }
+
+    fn set_session_config<'a>(
+        &'a self,
+        model: Option<&'a str>,
+        permission_mode: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        let model = model.map(str::to_owned);
+        let permission_mode = permission_mode.map(str::to_owned);
+        Box::pin(async move {
+            if model.is_none() && permission_mode.is_none() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let normalized_mode = match permission_mode {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(ContractErrorCategory::InvalidRequest);
+                    }
+                    Some(trimmed.to_owned())
+                }
+                None => None,
+            };
+            let normalized_model = match model {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(ContractErrorCategory::InvalidRequest);
+                    }
+                    Some(trimmed.to_owned())
+                }
+                None => None,
+            };
+            if let Some(mode_id) = normalized_mode {
+                self.conn
+                    .session_set_mode(&SessionSetModeParams {
+                        session_id: self.native_session_id.clone(),
+                        mode_id,
+                        extra: BTreeMap::new(),
+                    })
+                    .await
+                    .map_err(|err| {
+                        AcpBackend::map_and_trip_driver_error(
+                            &self.circuit_breaker,
+                            &self.harness_id,
+                            &err,
+                        )
+                    })?;
+            }
+            if let Some(model_id) = normalized_model {
+                self.conn
+                    .session_set_model(&SessionSetModelParams {
+                        session_id: self.native_session_id.clone(),
+                        model_id,
+                        extra: BTreeMap::new(),
+                    })
+                    .await
+                    .map_err(|err| {
+                        AcpBackend::map_and_trip_driver_error(
+                            &self.circuit_breaker,
+                            &self.harness_id,
+                            &err,
+                        )
+                    })?;
+            }
+            Ok(())
         })
     }
 
