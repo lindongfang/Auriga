@@ -43,7 +43,7 @@
 - `layout-model.ts` 集中维护纯数值钳位与断点迁移规则：`clampLeftSidebarWidth`（`240..=360`，默认 `276`）、`clampRightPanelWidth`（`240..=640`，默认 `288`）、`computeDragWidth`、`classifyViewportMode`（`<768` `"narrow"`、`<1140` `"compact"`、`>=1140` `"wide"`）与 `reconcilePaneVisibilityOnResize`。
 - `WorkbenchShell.tsx` 暴露 `topBanner`、`sidebar`、`main`、`rightPanel`、`modals`、`restrictedView` 插槽及 `startupModeDialog` / `closeGuard` / `rawInspector` 标准守护挂接属性：
   - 在 `grantedScope === "remote_notifier"`（`isRestricted()`）时物理跳过三栏工作区并渲染受限视图，同时对 `rawInspector` 施加 `!isRestricted()` 纵深门控（既不注册其 `Escape` 栈项也不挂载 `<RawInspectorDrawer>`，防止误传泄露会话时间线载荷）；
-  - 在 `<768px`（`narrow`）模式下隐藏顶栏右栏切换按钮（因右栏在该视口下不挂载）；
+  - 在 `<768px`（`narrow`）模式下隐藏顶栏右栏切换按钮（因右栏在该视口下不挂载），并在 `narrow` 及阻断性外围守护弹窗（`startupModeDialog` / `closeGuard`）打开期间拦截全局 `Cmd/Ctrl + K / B / J / I` 快捷键；
   - 所有滚动插槽与布局层严格声明 `min-width: 0; min-height: 0` 防止 Blink / WebKit 溢出；所有分隔条拖拽监听与全局快捷键监听均在 `onCleanup` 确定性释放。
 - 新增 `WorkbenchShellPreview.tsx` 挂载于 `/?shell-preview=1`，供 F-01 独立验证三主题、三平台安全区、拖拽/复位、断点抽屉、LIFO 栈、外围守护及 `RemoteNotifier` 分流。
 
@@ -51,4 +51,4 @@
 
 - **旧入口与新壳层样式共存带来的 CSS 体积微增** → 通过独立 `.aw-*` 命名前缀与分文件隔离，互不污染样式选择器，待 `#316` `I-01` 完成切换后再清理旧类名。
 - **高并发下 Playwright `chromium` / `webkit` 定时器抖动** → 对拖拽、焦点与动画断言不依赖固定 `waitForTimeout`，全部使用 Playwright 条件等待（`toBeVisible` / `toHaveCount` / `toBeFocused`）与同步状态读取。
-- **SolidJS `props` 插槽二次求值风险** → 对 `props.modals` 判空采用 `props.modals !== undefined` 而非真值求值，避免子组件在 `<Show>` 条件表达式中被提前求值或丢失上下文。
+- **SolidJS `props` 插槽二次求值与幽灵实例化风险** → 将主渲染体拆入 `<EscapeStackProvider>` 内部的 `<WorkbenchShellBody>`，对 `topBanner` / `restrictedView` / `modals` 使用 `SingleRenderSlot`（内部 `children(() => props.content)` 单次求值），对 `hasRightPaneSlot` 改用 `"rightPanel" in props` 与 `hasRightPanel` 属性存在性检测，确保 `props.rightPanel` 仅在展开且非受限/非窄视口分支内单次实例化与挂载；捕获阶段 Kobalte 放行判定过滤 `item.active`（`snapshot().find((item) => item.active)?.tier`），防止停用态 `floating_menu` 阻塞下拉收起。

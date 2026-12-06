@@ -10,6 +10,7 @@
 
 import {
   Show,
+  children,
   createEffect,
   createMemo,
   createSignal,
@@ -87,10 +88,8 @@ export interface WorkbenchShellProps {
   readonly modals?: JSX.Element | undefined;
   readonly restrictedView?: JSX.Element | undefined;
 
-  /** 外围守护组件标准挂接参数。 */
-  readonly startupModeDialog?: ShellStartupModeSlotProps | undefined;
-  readonly closeGuard?: ShellCloseGuardSlotProps | undefined;
-  readonly rawInspector?: ShellRawInspectorSlotProps | undefined;
+  /** 可选显式开关：用于外层已传递 `rightPanel` 属性但动态禁用右栏入口的场景（不触发 getter）。 */
+  readonly hasRightPanel?: boolean | undefined;
 
   /** 可选受控宽度与开关状态（省略时由壳层内部自持）。 */
   readonly leftOpen?: boolean | undefined;
@@ -101,6 +100,11 @@ export interface WorkbenchShellProps {
   readonly onLeftWidthChange?: ((width: number) => void) | undefined;
   readonly rightWidth?: number | undefined;
   readonly onRightWidthChange?: ((width: number) => void) | undefined;
+
+  /** 外围守护组件标准挂接参数。 */
+  readonly startupModeDialog?: ShellStartupModeSlotProps | undefined;
+  readonly closeGuard?: ShellCloseGuardSlotProps | undefined;
+  readonly rawInspector?: ShellRawInspectorSlotProps | undefined;
 
   /** 顶栏与快捷键回调。 */
   readonly commandPlaceholder?: string | undefined;
@@ -126,8 +130,59 @@ function hasExpandedExternalPopperLayer(): boolean {
   );
 }
 
-export function WorkbenchShell(props: WorkbenchShellProps) {
-  const stack = untrack(() => props.escapeStack) ?? createEscapeStack();
+/**
+ * 在 `<EscapeStackProvider>` 内部仅求值一次可空 JSX 插槽（避免 SolidJS getter 重复构造子组件）。
+ * 若插槽求值结果为非空值，则渲染对应容器包裹节点。
+ */
+function SingleRenderSlot(props: {
+  readonly content: JSX.Element | undefined;
+  readonly class: string;
+  readonly testId: string;
+}) {
+  const resolved = children(() => props.content);
+  return (
+    <Show when={resolved() !== undefined}>
+      <div class={props.class} data-testid={props.testId}>
+        {resolved()}
+      </div>
+    </Show>
+  );
+}
+
+/**
+ * 受限视图插槽包装器：仅在受限视图挂载时单次求值自定义 `restrictedView`，缺省渲染安全提示卡。
+ */
+function RestrictedViewSlot(props: {
+  readonly content: JSX.Element | undefined;
+}) {
+  const resolved = children(() => props.content);
+  return (
+    <Show
+      when={resolved() !== undefined}
+      fallback={
+        <div class="aw-restricted-card">
+          <div class="aw-restricted-header">
+            <Icon name="radio" size={16} />
+            <span>RemoteNotifier 受限只读中继视图</span>
+          </div>
+          <p class="aw-restricted-desc">
+            当前连接以 <code>remote_notifier</code> 权限接入，仅允许中继通知摘要；会话目录、时间线正文与宿主管控面板已按安全边界隐藏。
+          </p>
+        </div>
+      }
+    >
+      {resolved()}
+    </Show>
+  );
+}
+
+interface WorkbenchShellBodyProps {
+  readonly shellProps: WorkbenchShellProps;
+  readonly stack: EscapeStackController;
+}
+
+function WorkbenchShellBody(bodyProps: WorkbenchShellBodyProps) {
+  const stack = untrack(() => bodyProps.stack);
   const initialWidth = readWindowWidth();
   const initialVisibility = resolveInitialPaneVisibility(initialWidth);
 
@@ -142,73 +197,94 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
   const viewportMode = createMemo(() => classifyViewportMode(viewportWidth()));
   const isNarrow = createMemo(() => viewportMode() === "narrow");
-  const isRestricted = createMemo(() => isRestrictedNotifierScope(props.grantedScope));
+  const isRestricted = createMemo(() =>
+    isRestrictedNotifierScope(bodyProps.shellProps.grantedScope),
+  );
 
   const leftOpen = createMemo(() =>
-    props.leftOpen !== undefined ? props.leftOpen : internalLeftOpen(),
+    bodyProps.shellProps.leftOpen !== undefined
+      ? bodyProps.shellProps.leftOpen
+      : internalLeftOpen(),
   );
   const rightOpen = createMemo(() => {
     if (isNarrow()) return false;
-    return props.rightOpen !== undefined ? props.rightOpen : internalRightOpen();
+    return bodyProps.shellProps.rightOpen !== undefined
+      ? bodyProps.shellProps.rightOpen
+      : internalRightOpen();
   });
   const leftWidth = createMemo(() =>
     clampLeftSidebarWidth(
-      props.leftWidth !== undefined ? props.leftWidth : internalLeftWidth(),
+      bodyProps.shellProps.leftWidth !== undefined
+        ? bodyProps.shellProps.leftWidth
+        : internalLeftWidth(),
     ),
   );
   const rightWidth = createMemo(() =>
     clampRightPanelWidth(
-      props.rightWidth !== undefined ? props.rightWidth : internalRightWidth(),
+      bodyProps.shellProps.rightWidth !== undefined
+        ? bodyProps.shellProps.rightWidth
+        : internalRightWidth(),
     ),
   );
 
   const setLeftOpen = (next: boolean): void => {
-    if (props.onLeftOpenChange) {
-      props.onLeftOpenChange(next);
+    if (bodyProps.shellProps.onLeftOpenChange) {
+      bodyProps.shellProps.onLeftOpenChange(next);
     }
-    if (props.leftOpen === undefined) {
+    if (bodyProps.shellProps.leftOpen === undefined) {
       setInternalLeftOpen(next);
     }
   };
 
   const setRightOpen = (next: boolean): void => {
     autoCollapsedRight = false;
-    if (props.onRightOpenChange) {
-      props.onRightOpenChange(next);
+    if (bodyProps.shellProps.onRightOpenChange) {
+      bodyProps.shellProps.onRightOpenChange(next);
     }
-    if (props.rightOpen === undefined) {
+    if (bodyProps.shellProps.rightOpen === undefined) {
       setInternalRightOpen(next);
     }
   };
 
   const setLeftWidth = (next: number): void => {
     const clamped = clampLeftSidebarWidth(next);
-    if (props.onLeftWidthChange) {
-      props.onLeftWidthChange(clamped);
+    if (bodyProps.shellProps.onLeftWidthChange) {
+      bodyProps.shellProps.onLeftWidthChange(clamped);
     }
-    if (props.leftWidth === undefined) {
+    if (bodyProps.shellProps.leftWidth === undefined) {
       setInternalLeftWidth(clamped);
     }
   };
 
   const setRightWidth = (next: number): void => {
     const clamped = clampRightPanelWidth(next);
-    if (props.onRightWidthChange) {
-      props.onRightWidthChange(clamped);
+    if (bodyProps.shellProps.onRightWidthChange) {
+      bodyProps.shellProps.onRightWidthChange(clamped);
     }
-    if (props.rightWidth === undefined) {
+    if (bodyProps.shellProps.rightWidth === undefined) {
       setInternalRightWidth(clamped);
     }
   };
 
-  const hasRightPaneSlot = createMemo(
-    () => props.rightPanel !== undefined || props.onRightOpenChange !== undefined,
-  );
+  // 使用属性存在性检测与显式开关判定右栏可用性，严禁提前读取 `rightPanel` getter 引发幽灵实例化
+  const hasRightPaneSlot = createMemo(() => {
+    if (bodyProps.shellProps.hasRightPanel !== undefined) {
+      return bodyProps.shellProps.hasRightPanel;
+    }
+    return (
+      bodyProps.shellProps.onRightOpenChange !== undefined ||
+      "rightPanel" in bodyProps.shellProps
+    );
+  });
 
   // 同步文档根节点平台与三套主题属性
   createEffect(() => {
     if (typeof document !== "undefined") {
-      applyDesktopThemeAttributes(document.documentElement, props.platform, props.theme);
+      applyDesktopThemeAttributes(
+        document.documentElement,
+        bodyProps.shellProps.platform,
+        bodyProps.shellProps.theme,
+      );
     }
   });
 
@@ -229,7 +305,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
   // 注册外围守护模态层至全局 Escape 栈，防止按键穿透误操作
   createEffect(() => {
-    if (!props.startupModeDialog?.open) {
+    if (!bodyProps.shellProps.startupModeDialog?.open) {
       return;
     }
     const unregister = stack.push({
@@ -243,7 +319,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   });
 
   createEffect(() => {
-    const guard = props.closeGuard;
+    const guard = bodyProps.shellProps.closeGuard;
     if (!guard || guard.summary === null) {
       return;
     }
@@ -260,7 +336,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   });
 
   createEffect(() => {
-    const inspector = props.rawInspector;
+    const inspector = bodyProps.shellProps.rawInspector;
     if (isRestricted() || !inspector || !inspector.open || inspector.item === null) {
       return;
     }
@@ -303,17 +379,17 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
       if (nextMode === "wide" && prevMode !== "wide" && autoCollapsedRight) {
         autoCollapsedRight = false;
-        if (props.onRightOpenChange) {
-          props.onRightOpenChange(true);
+        if (bodyProps.shellProps.onRightOpenChange) {
+          bodyProps.shellProps.onRightOpenChange(true);
         }
-        if (props.rightOpen === undefined) {
+        if (bodyProps.shellProps.rightOpen === undefined) {
           setInternalRightOpen(true);
         }
       } else if (reconciled.rightOpen !== currentVis.rightOpen) {
-        if (props.onRightOpenChange) {
-          props.onRightOpenChange(reconciled.rightOpen);
+        if (bodyProps.shellProps.onRightOpenChange) {
+          bodyProps.shellProps.onRightOpenChange(reconciled.rightOpen);
         }
-        if (props.rightOpen === undefined) {
+        if (bodyProps.shellProps.rightOpen === undefined) {
           setInternalRightOpen(reconciled.rightOpen);
         }
       }
@@ -321,9 +397,10 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        // 若存在已展开的第三方/Kobalte 弹出层且当前栈顶非显式接管的 floating_menu，
-        // 主动放行交由其自身的冒泡 DismissableLayer 优先收起下拉框。
-        if (hasExpandedExternalPopperLayer() && stack.snapshot()[0]?.tier !== "floating_menu") {
+        // 仅检视首个激活态（active === true）条目的层级；
+        // 避免停用态 floating_menu 阻塞未入栈 Kobalte 下拉层放行。
+        const topActiveTier = stack.snapshot().find((item) => item.active)?.tier;
+        if (hasExpandedExternalPopperLayer() && topActiveTier !== "floating_menu") {
           return;
         }
         stack.handleKeyDown(event);
@@ -339,10 +416,19 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         return;
       }
 
+      // 阻断性外围守护弹窗（首次启动引导 / 关窗守卫）打开时屏蔽底层快捷键面板与栏切换
+      const isBlockingGuardOpen =
+        Boolean(bodyProps.shellProps.startupModeDialog?.open) ||
+        (bodyProps.shellProps.closeGuard !== undefined &&
+          bodyProps.shellProps.closeGuard.summary !== null);
+      if (isBlockingGuardOpen) {
+        return;
+      }
+
       const lower = event.key.toLowerCase();
-      if (lower === "k" && !isRestricted() && props.onOpenCommandPalette) {
+      if (lower === "k" && !isRestricted() && bodyProps.shellProps.onOpenCommandPalette) {
         event.preventDefault();
-        props.onOpenCommandPalette();
+        bodyProps.shellProps.onOpenCommandPalette();
         return;
       }
       if (lower === "b" && !isRestricted()) {
@@ -350,7 +436,12 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         setLeftOpen(!leftOpen());
         return;
       }
-      if ((lower === "j" || lower === "i") && !isRestricted() && hasRightPaneSlot()) {
+      if (
+        (lower === "j" || lower === "i") &&
+        !isRestricted() &&
+        !isNarrow() &&
+        hasRightPaneSlot()
+      ) {
         event.preventDefault();
         setRightOpen(!rightOpen());
       }
@@ -426,250 +517,244 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     }
   };
 
-  const cmdShortcutLabel = createMemo(() => formatShortcutHint(props.platform, "K"));
-  const rightShortcutLabel = createMemo(() => formatShortcutHint(props.platform, "J"));
+  const cmdShortcutLabel = createMemo(() =>
+    formatShortcutHint(bodyProps.shellProps.platform, "K"),
+  );
+  const rightShortcutLabel = createMemo(() =>
+    formatShortcutHint(bodyProps.shellProps.platform, "J"),
+  );
 
   return (
-    <EscapeStackProvider stack={stack}>
-      <div
-        class={draggingSide() ? "aw-shell aw-resizing-panes" : "aw-shell"}
-        data-testid={props.testId ?? "workbench-shell"}
-        data-viewport-mode={viewportMode()}
-        data-restricted-scope={isRestricted() ? "remote_notifier" : "false"}
-      >
-        {/* 无边框平台中立拖拽顶栏（仅保留左栏开关、品牌标识、⌘K 搜索触发器、右栏开关 ⌘J） */}
-        <header
-          class="aw-topbar"
-          data-tauri-drag-region=""
-          data-testid="aw-topbar"
-        >
-          <div class="aw-topbar-left" data-tauri-drag-region="">
-            <Show when={!isRestricted()}>
-              <button
-                type="button"
-                class="aw-icon-btn"
-                title="折叠/展开左侧边栏"
-                aria-label="折叠/展开左侧边栏"
-                aria-pressed={leftOpen()}
-                data-testid="aw-toggle-sidebar-btn"
-                onClick={() => setLeftOpen(!leftOpen())}
-              >
-                <Icon name="panel-left" size={16} />
-              </button>
-            </Show>
-            <div class="aw-brand-group" data-tauri-drag-region="">
-              <span class="aw-brand-badge">
-                <Icon name="auriga-brand" size={14} />
-              </span>
-              <span class="aw-brand-name">Auriga</span>
-            </div>
-          </div>
-
-          <div class="aw-topbar-center" data-tauri-drag-region="">
-            <Show when={!isRestricted()}>
-              <button
-                type="button"
-                class="aw-cmd-trigger"
-                title="打开全局命令与搜索面板"
-                data-testid="aw-open-cmd-btn"
-                onClick={() => props.onOpenCommandPalette?.()}
-              >
-                <span class="aw-cmd-trigger-text">
-                  <Icon name="search" size={14} />
-                  <span class="aw-cmd-trigger-label">
-                    {props.commandPlaceholder ?? "搜索项目会话、工作区文件或输入命令..."}
-                  </span>
-                </span>
-                <kbd class="aw-kbd" data-testid="aw-cmd-kbd">
-                  {cmdShortcutLabel()}
-                </kbd>
-              </button>
-            </Show>
-          </div>
-
-          <div class="aw-topbar-right" data-tauri-drag-region="">
-            <Show when={!isRestricted() && !isNarrow() && hasRightPaneSlot()}>
-              <button
-                type="button"
-                class="aw-icon-btn"
-                title="切换右侧代码与子代理面板"
-                aria-label="切换右侧代码与子代理面板"
-                aria-pressed={rightOpen()}
-                data-testid="aw-toggle-right-btn"
-                onClick={() => setRightOpen(!rightOpen())}
-              >
-                <Icon name="panel-right" size={16} />
-                <kbd class="aw-kbd aw-kbd-right" data-testid="aw-right-kbd">
-                  {rightShortcutLabel()}
-                </kbd>
-              </button>
-            </Show>
-          </div>
-        </header>
-
-        {/* 顶栏下方全局提示/熔断告警横幅插槽 */}
-        <Show when={props.topBanner}>
-          <div class="aw-top-banner-slot" data-testid="aw-top-banner-slot">
-            {props.topBanner}
-          </div>
-        </Show>
-
-        {/* RemoteNotifier 受限视图分流 vs 常规三栏工作区 */}
-        <Show
-          when={!isRestricted()}
-          fallback={
-            <section
-              class="aw-restricted-view"
-              data-testid="aw-remote-notifier-view"
+    <div
+      class={draggingSide() ? "aw-shell aw-resizing-panes" : "aw-shell"}
+      data-testid={bodyProps.shellProps.testId ?? "workbench-shell"}
+      data-viewport-mode={viewportMode()}
+      data-restricted-scope={isRestricted() ? "remote_notifier" : "false"}
+    >
+      {/* 无边框平台中立拖拽顶栏（仅保留左栏开关、品牌标识、⌘K 搜索触发器、右栏开关 ⌘J） */}
+      <header class="aw-topbar" data-tauri-drag-region="" data-testid="aw-topbar">
+        <div class="aw-topbar-left" data-tauri-drag-region="">
+          <Show when={!isRestricted()}>
+            <button
+              type="button"
+              class="aw-icon-btn"
+              title="折叠/展开左侧边栏"
+              aria-label="折叠/展开左侧边栏"
+              aria-pressed={leftOpen()}
+              data-testid="aw-toggle-sidebar-btn"
+              onClick={() => setLeftOpen(!leftOpen())}
             >
-              <Show
-                when={props.restrictedView}
-                fallback={
-                  <div class="aw-restricted-card">
-                    <div class="aw-restricted-header">
-                      <Icon name="radio" size={16} />
-                      <span>RemoteNotifier 受限只读中继视图</span>
-                    </div>
-                    <p class="aw-restricted-desc">
-                      当前连接以 <code>remote_notifier</code> 权限接入，仅允许中继通知摘要；会话目录、时间线正文与宿主管控面板已按安全边界隐藏。
-                    </p>
-                  </div>
-                }
-              >
-                {props.restrictedView}
-              </Show>
-            </section>
-          }
-        >
-          <div class="aw-workspace" data-testid="aw-workspace">
-            {/* 窄视口左栏抽屉实色半透明遮罩 */}
-            <Show when={isNarrow() && leftOpen()}>
-              <div
-                class="aw-sidebar-backdrop"
-                data-testid="aw-sidebar-backdrop"
-                onClick={() => setLeftOpen(false)}
-              />
-            </Show>
-
-            {/* 左侧栏（宽屏固定栏 / <768px 浮层抽屉） */}
-            <Show when={leftOpen()}>
-              <aside
-                class={isNarrow() ? "aw-sidebar aw-sidebar-drawer" : "aw-sidebar"}
-                style={{ width: `${leftWidth()}px` }}
-                aria-label="项目与会话导航"
-                data-testid="aw-left-sidebar"
-              >
-                <div class="aw-slot-scroll">{props.sidebar}</div>
-              </aside>
-            </Show>
-
-            {/* 左侧拖拽分隔条 */}
-            <Show when={!isNarrow() && leftOpen()}>
-              <div
-                class="aw-sash"
-                role="separator"
-                tabIndex={0}
-                aria-orientation="vertical"
-                aria-label="调整左侧栏宽度"
-                aria-valuemin={LEFT_SIDEBAR_MIN_WIDTH}
-                aria-valuemax={LEFT_SIDEBAR_MAX_WIDTH}
-                aria-valuenow={leftWidth()}
-                title="拖拽调整左栏宽度 · 双击复位 (276px)"
-                data-testid="aw-sash-left"
-                data-dragging={draggingSide() === "left" ? "true" : "false"}
-                onPointerDown={(ev) => startDragSash("left", ev)}
-                onDblClick={() => setLeftWidth(LEFT_SIDEBAR_DEFAULT_WIDTH)}
-                onKeyDown={(ev) => handleSashKeyDown("left", ev)}
-              />
-            </Show>
-
-            {/* 中央主画布 */}
-            <main class="aw-main" data-testid="aw-main-canvas">
-              {props.main}
-            </main>
-
-            {/* 右侧拖拽分隔条 */}
-            <Show when={!isNarrow() && rightOpen() && hasRightPaneSlot()}>
-              <div
-                class="aw-sash"
-                role="separator"
-                tabIndex={0}
-                aria-orientation="vertical"
-                aria-label="调整右侧面板宽度"
-                aria-valuemin={RIGHT_PANEL_MIN_WIDTH}
-                aria-valuemax={RIGHT_PANEL_MAX_WIDTH}
-                aria-valuenow={rightWidth()}
-                title="拖拽调整右侧面板宽度 · 双击复位 (288px)"
-                data-testid="aw-sash-right"
-                data-dragging={draggingSide() === "right" ? "true" : "false"}
-                onPointerDown={(ev) => startDragSash("right", ev)}
-                onDblClick={() => setRightWidth(RIGHT_PANEL_DEFAULT_WIDTH)}
-                onKeyDown={(ev) => handleSashKeyDown("right", ev)}
-              />
-            </Show>
-
-            {/* 右侧面板 */}
-            <Show when={!isNarrow() && rightOpen() && hasRightPaneSlot()}>
-              <aside
-                class="aw-right-panel"
-                style={{ width: `${rightWidth()}px` }}
-                aria-label="工作区文件与子代理检视"
-                data-testid="aw-right-panel"
-              >
-                <div class="aw-slot-scroll">{props.rightPanel}</div>
-              </aside>
-            </Show>
+              <Icon name="panel-left" size={16} />
+            </button>
+          </Show>
+          <div class="aw-brand-group" data-tauri-drag-region="">
+            <span class="aw-brand-badge">
+              <Icon name="auriga-brand" size={14} />
+            </span>
+            <span class="aw-brand-name">Auriga</span>
           </div>
-        </Show>
+        </div>
 
-        {/* 全局模态层插槽 */}
-        <Show when={props.modals !== undefined}>
-          <div class="aw-modal-layer" data-testid="aw-modal-layer">
-            {props.modals}
-          </div>
-        </Show>
+        <div class="aw-topbar-center" data-tauri-drag-region="">
+          <Show when={!isRestricted()}>
+            <button
+              type="button"
+              class="aw-cmd-trigger"
+              title="打开全局命令与搜索面板"
+              data-testid="aw-open-cmd-btn"
+              onClick={() => bodyProps.shellProps.onOpenCommandPalette?.()}
+            >
+              <span class="aw-cmd-trigger-text">
+                <Icon name="search" size={14} />
+                <span class="aw-cmd-trigger-label">
+                  {bodyProps.shellProps.commandPlaceholder ??
+                    "搜索项目会话、工作区文件或输入命令..."}
+                </span>
+              </span>
+              <kbd class="aw-kbd" data-testid="aw-cmd-kbd">
+                {cmdShortcutLabel()}
+              </kbd>
+            </button>
+          </Show>
+        </div>
 
-        {/* 标准外围守护挂接：首次启动引导 */}
-        <Show when={props.startupModeDialog}>
-          {(dialog) => (
-            <StartupModeDialog
-              open={dialog().open}
-              busy={dialog().busy}
-              errorMessage={dialog().errorMessage}
-              onSelectMode={dialog().onSelectMode}
+        <div class="aw-topbar-right" data-tauri-drag-region="">
+          <Show when={!isRestricted() && !isNarrow() && hasRightPaneSlot()}>
+            <button
+              type="button"
+              class="aw-icon-btn"
+              title="切换右侧代码与子代理面板"
+              aria-label="切换右侧代码与子代理面板"
+              aria-pressed={rightOpen()}
+              data-testid="aw-toggle-right-btn"
+              onClick={() => setRightOpen(!rightOpen())}
+            >
+              <Icon name="panel-right" size={16} />
+              <kbd class="aw-kbd aw-kbd-right" data-testid="aw-right-kbd">
+                {rightShortcutLabel()}
+              </kbd>
+            </button>
+          </Show>
+        </div>
+      </header>
+
+      {/* 顶栏下方全局提示/熔断告警横幅插槽（单次求值） */}
+      <Show when={"topBanner" in bodyProps.shellProps}>
+        <SingleRenderSlot
+          content={bodyProps.shellProps.topBanner}
+          class="aw-top-banner-slot"
+          testId="aw-top-banner-slot"
+        />
+      </Show>
+
+      {/* RemoteNotifier 受限视图分流 vs 常规三栏工作区 */}
+      <Show
+        when={!isRestricted()}
+        fallback={
+          <section class="aw-restricted-view" data-testid="aw-remote-notifier-view">
+            <RestrictedViewSlot content={bodyProps.shellProps.restrictedView} />
+          </section>
+        }
+      >
+        <div class="aw-workspace" data-testid="aw-workspace">
+          {/* 窄视口左栏抽屉实色半透明遮罩 */}
+          <Show when={isNarrow() && leftOpen()}>
+            <div
+              class="aw-sidebar-backdrop"
+              data-testid="aw-sidebar-backdrop"
+              onClick={() => setLeftOpen(false)}
             />
-          )}
-        </Show>
+          </Show>
 
-        {/* 标准外围守护挂接：活跃回合关窗守卫 */}
-        <Show when={props.closeGuard}>
-          {(guard) => (
-            <ConfirmDialog
-              open={guard().summary !== null}
-              testId="close-guard-confirm-dialog"
-              title="后台仍有活跃任务或待决审批"
-              description={`当前存在 ${guard().summary?.activeRuns ?? 0} 个运行中任务、${guard().summary?.pendingApprovals ?? 0} 项待决审批。确认关闭窗口后，后台宿主与活跃任务将继续在后台运行。`}
-              confirmLabel={guard().busy ? "正在关闭…" : "仍要关闭窗口"}
-              cancelLabel="取消"
-              danger={false}
-              busy={guard().busy}
-              onCancel={guard().onCancel}
-              onConfirm={guard().onConfirm}
-            />
-          )}
-        </Show>
+          {/* 左侧栏（宽屏固定栏 / <768px 浮层抽屉） */}
+          <Show when={leftOpen()}>
+            <aside
+              class={isNarrow() ? "aw-sidebar aw-sidebar-drawer" : "aw-sidebar"}
+              style={{ width: `${leftWidth()}px` }}
+              aria-label="项目与会话导航"
+              data-testid="aw-left-sidebar"
+            >
+              <div class="aw-slot-scroll">{bodyProps.shellProps.sidebar}</div>
+            </aside>
+          </Show>
 
-        {/* 标准外围守护挂接：原始 ACP 载荷检查器抽屉（RemoteNotifier 受限视图物理屏蔽） */}
-        <Show when={!isRestricted() ? props.rawInspector : undefined}>
-          {(inspector) => (
-            <RawInspectorDrawer
-              open={inspector().open}
-              item={inspector().item}
-              onClose={inspector().onClose}
+          {/* 左侧拖拽分隔条 */}
+          <Show when={!isNarrow() && leftOpen()}>
+            <div
+              class="aw-sash"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="调整左侧栏宽度"
+              aria-valuemin={LEFT_SIDEBAR_MIN_WIDTH}
+              aria-valuemax={LEFT_SIDEBAR_MAX_WIDTH}
+              aria-valuenow={leftWidth()}
+              title="拖拽调整左栏宽度 · 双击复位 (276px)"
+              data-testid="aw-sash-left"
+              data-dragging={draggingSide() === "left" ? "true" : "false"}
+              onPointerDown={(ev) => startDragSash("left", ev)}
+              onDblClick={() => setLeftWidth(LEFT_SIDEBAR_DEFAULT_WIDTH)}
+              onKeyDown={(ev) => handleSashKeyDown("left", ev)}
             />
-          )}
-        </Show>
-      </div>
+          </Show>
+
+          {/* 中央主画布 */}
+          <main class="aw-main" data-testid="aw-main-canvas">
+            {bodyProps.shellProps.main}
+          </main>
+
+          {/* 右侧拖拽分隔条 */}
+          <Show when={!isNarrow() && rightOpen() && hasRightPaneSlot()}>
+            <div
+              class="aw-sash"
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="调整右侧面板宽度"
+              aria-valuemin={RIGHT_PANEL_MIN_WIDTH}
+              aria-valuemax={RIGHT_PANEL_MAX_WIDTH}
+              aria-valuenow={rightWidth()}
+              title="拖拽调整右侧面板宽度 · 双击复位 (288px)"
+              data-testid="aw-sash-right"
+              data-dragging={draggingSide() === "right" ? "true" : "false"}
+              onPointerDown={(ev) => startDragSash("right", ev)}
+              onDblClick={() => setRightWidth(RIGHT_PANEL_DEFAULT_WIDTH)}
+              onKeyDown={(ev) => handleSashKeyDown("right", ev)}
+            />
+          </Show>
+
+          {/* 右侧面板（仅在展开时单次求值与挂载，严禁在收起/窄视口/受限态幽灵实例化） */}
+          <Show when={!isNarrow() && rightOpen() && hasRightPaneSlot()}>
+            <aside
+              class="aw-right-panel"
+              style={{ width: `${rightWidth()}px` }}
+              aria-label="工作区文件与子代理检视"
+              data-testid="aw-right-panel"
+            >
+              <div class="aw-slot-scroll">{bodyProps.shellProps.rightPanel}</div>
+            </aside>
+          </Show>
+        </div>
+      </Show>
+
+      {/* 全局模态层插槽（单次求值） */}
+      <Show when={"modals" in bodyProps.shellProps}>
+        <SingleRenderSlot
+          content={bodyProps.shellProps.modals}
+          class="aw-modal-layer"
+          testId="aw-modal-layer"
+        />
+      </Show>
+
+      {/* 标准外围守护挂接：首次启动引导 */}
+      <Show when={bodyProps.shellProps.startupModeDialog}>
+        {(dialog) => (
+          <StartupModeDialog
+            open={dialog().open}
+            busy={dialog().busy}
+            errorMessage={dialog().errorMessage}
+            onSelectMode={dialog().onSelectMode}
+          />
+        )}
+      </Show>
+
+      {/* 标准外围守护挂接：活跃回合关窗守卫 */}
+      <Show when={bodyProps.shellProps.closeGuard}>
+        {(guard) => (
+          <ConfirmDialog
+            open={guard().summary !== null}
+            testId="close-guard-confirm-dialog"
+            title="后台仍有活跃任务或待决审批"
+            description={`当前存在 ${guard().summary?.activeRuns ?? 0} 个运行中任务、${guard().summary?.pendingApprovals ?? 0} 项待决审批。确认关闭窗口后，后台宿主与活跃任务将继续在后台运行。`}
+            confirmLabel={guard().busy ? "正在关闭…" : "仍要关闭窗口"}
+            cancelLabel="取消"
+            danger={false}
+            busy={guard().busy}
+            onCancel={guard().onCancel}
+            onConfirm={guard().onConfirm}
+          />
+        )}
+      </Show>
+
+      {/* 标准外围守护挂接：原始 ACP 载荷检查器抽屉（RemoteNotifier 受限视图物理屏蔽） */}
+      <Show when={!isRestricted() ? bodyProps.shellProps.rawInspector : undefined}>
+        {(inspector) => (
+          <RawInspectorDrawer
+            open={inspector().open}
+            item={inspector().item}
+            onClose={inspector().onClose}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
+export function WorkbenchShell(props: WorkbenchShellProps) {
+  const stack = untrack(() => props.escapeStack) ?? createEscapeStack();
+  return (
+    <EscapeStackProvider stack={stack}>
+      <WorkbenchShellBody shellProps={props} stack={stack} />
     </EscapeStackProvider>
   );
 }

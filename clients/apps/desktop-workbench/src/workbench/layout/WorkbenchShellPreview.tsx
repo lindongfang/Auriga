@@ -6,7 +6,7 @@
  * 及外围守护标准插槽进行独立交互与自动化验收。
  */
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onMount, untrack } from "solid-js";
 import type { ProjectedTimelineItem } from "@auriga/contract-client";
 import { PlatformSelect } from "../../components/PlatformSelect.js";
 import { SelectField, type SelectFieldOption } from "../../components/SelectField.js";
@@ -40,8 +40,47 @@ const SAMPLE_TIMELINE_ITEM: ProjectedTimelineItem = {
   promptStatus: null,
 };
 
+declare global {
+  interface Window {
+    __aurigaShellPreviewMetrics?: () => {
+      readonly rightInitCount: number;
+      readonly rightMountCount: number;
+      readonly modalsInitCount: number;
+      readonly modalsMountCount: number;
+    };
+  }
+}
+
+function PreviewRightPanel(props: {
+  readonly wideLines: readonly string[];
+  readonly onInit: () => void;
+  readonly onMountReport: () => void;
+}) {
+  untrack(() => props.onInit());
+  onMount(() => {
+    props.onMountReport();
+  });
+
+  return (
+    <div style={{ padding: "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
+      <div style={{ display: "flex", "align-items": "center", gap: "6px", "font-weight": 600 }}>
+        <Icon name="code-2" size={15} />
+        <span>右侧代码与子代理面板插槽</span>
+      </div>
+      <For each={props.wideLines}>
+        {(line) => (
+          <div class="tl-code-block" style={{ "font-size": "12px" }}>
+            {line}
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
+
 function PreviewEscapeLab(props: {
   readonly floatingMenuOpen: boolean;
+  readonly inactiveFloatingRegistered: boolean;
   readonly modalSubstateOpen: boolean;
   readonly modalOpen: boolean;
   readonly inlineEditOpen: boolean;
@@ -51,7 +90,27 @@ function PreviewEscapeLab(props: {
   readonly onCloseModalSubstate: () => void;
   readonly onCloseModal: () => void;
   readonly onCloseInlineEdit: () => void;
+  readonly onInit: () => void;
+  readonly onMountReport: () => void;
 }) {
+  untrack(() => props.onInit());
+  onMount(() => {
+    props.onMountReport();
+  });
+
+  useEscapeHandler(() =>
+    props.inactiveFloatingRegistered
+      ? {
+          id: "preview:inactive-floating-menu",
+          tier: "floating_menu",
+          isActive: () => false,
+          onEscape: () => {
+            // 停用态条目绝不应被触发，也不应阻止未入栈 Kobalte 浮层放行
+          },
+        }
+      : null,
+  );
+
   useEscapeHandler(() =>
     props.floatingMenuOpen
       ? {
@@ -153,16 +212,32 @@ export function WorkbenchShellPreview() {
   const initialScope = params?.get("scope") ?? "local_owner";
   const initialRawOpen = params?.get("raw") === "1";
 
+  let rightInitCount = 0;
+  let rightMountCount = 0;
+  let modalsInitCount = 0;
+  let modalsMountCount = 0;
+
+  if (typeof window !== "undefined") {
+    window.__aurigaShellPreviewMetrics = () => ({
+      rightInitCount,
+      rightMountCount,
+      modalsInitCount,
+      modalsMountCount,
+    });
+  }
+
   const [platform, setPlatform] = createSignal<DesktopPlatformTag>("tauri-windows");
   const [theme, setTheme] = createSignal<CanonicalThemeScheme>("obsidian");
   const [grantedScope, setGrantedScope] = createSignal<string>(initialScope);
 
   const [floatingMenuOpen, setFloatingMenuOpen] = createSignal(false);
+  const [inactiveFloatingRegistered, setInactiveFloatingRegistered] = createSignal(false);
   const [modalSubstateOpen, setModalSubstateOpen] = createSignal(false);
   const [modalOpen, setModalOpen] = createSignal(false);
   const [inlineEditOpen, setInlineEditOpen] = createSignal(false);
   const [activeTurnRunning, setActiveTurnRunning] = createSignal(true);
   const [wideLines, setWideLines] = createSignal<string[]>([]);
+  const [iconStrokeWidth, setIconStrokeWidth] = createSignal(1.5);
 
   const [startupDialogOpen, setStartupDialogOpen] = createSignal(false);
   const [startupModeSelected, setStartupModeSelected] = createSignal<string | null>(null);
@@ -200,6 +275,12 @@ export function WorkbenchShellPreview() {
               size={14}
               label="状态标识"
               testId="preview-labeled-icon"
+            />
+            <Icon
+              name="search"
+              size={16}
+              strokeWidth={iconStrokeWidth()}
+              testId="preview-dynamic-stroke-icon"
             />
             <span class="tl-meta-muted" data-testid="preview-icon-count">
               图标数：{iconCount()}
@@ -273,6 +354,22 @@ export function WorkbenchShellPreview() {
               onClick={() => setFloatingMenuOpen((v) => !v)}
             >
               切换浮动菜单
+            </button>
+            <button
+              type="button"
+              class="desktop-button"
+              data-testid="preview-register-inactive-floating-btn"
+              onClick={() => setInactiveFloatingRegistered(true)}
+            >
+              注册停用态浮层
+            </button>
+            <button
+              type="button"
+              class="desktop-button"
+              data-testid="preview-bump-stroke-btn"
+              onClick={() => setIconStrokeWidth(3.2)}
+            >
+              切换图标线宽
             </button>
             <button
               type="button"
@@ -395,23 +492,20 @@ export function WorkbenchShellPreview() {
         </div>
       }
       rightPanel={
-        <div style={{ padding: "12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
-          <div style={{ display: "flex", "align-items": "center", gap: "6px", "font-weight": 600 }}>
-            <Icon name="code-2" size={15} />
-            <span>右侧代码与子代理面板插槽</span>
-          </div>
-          <For each={wideLines()}>
-            {(line) => (
-              <div class="tl-code-block" style={{ "font-size": "12px" }}>
-                {line}
-              </div>
-            )}
-          </For>
-        </div>
+        <PreviewRightPanel
+          wideLines={wideLines()}
+          onInit={() => {
+            rightInitCount += 1;
+          }}
+          onMountReport={() => {
+            rightMountCount += 1;
+          }}
+        />
       }
       modals={
         <PreviewEscapeLab
           floatingMenuOpen={floatingMenuOpen()}
+          inactiveFloatingRegistered={inactiveFloatingRegistered()}
           modalSubstateOpen={modalSubstateOpen()}
           modalOpen={modalOpen()}
           inlineEditOpen={inlineEditOpen()}
@@ -428,6 +522,12 @@ export function WorkbenchShellPreview() {
           }}
           onCloseInlineEdit={() => {
             setInlineEditOpen(false);
+          }}
+          onInit={() => {
+            modalsInitCount += 1;
+          }}
+          onMountReport={() => {
+            modalsMountCount += 1;
           }}
         />
       }

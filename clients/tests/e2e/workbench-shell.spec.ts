@@ -176,6 +176,23 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
     await expect(labeledIcon).toHaveAttribute("aria-label", "状态标识");
     await expect(labeledIcon).not.toHaveAttribute("aria-hidden", "true");
 
+    // 验证动态更改 Icon strokeWidth 时 SVG 与内部 <path> 继承响应变更
+    await page.getByTestId("preview-bump-stroke-btn").click();
+    const dynamicStroke = await page.evaluate(() => {
+      const svg = document.querySelector('[data-testid="preview-dynamic-stroke-icon"]');
+      if (!svg) throw new Error("missing dynamic stroke icon");
+      const path = svg.querySelector("path");
+      if (!path) throw new Error("missing child path");
+      return {
+        svgAttr: svg.getAttribute("stroke-width"),
+        pathAttr: path.getAttribute("stroke-width"),
+        pathComputed: getComputedStyle(path).strokeWidth,
+      };
+    });
+    expect(dynamicStroke.svgAttr).toBe("3.2");
+    expect(dynamicStroke.pathAttr).toBeNull();
+    expect(dynamicStroke.pathComputed).toBe("3.2px");
+
     // 验证模态遮罩禁止 backdrop-filter blur（WebKitGTK 性能红线）
     await page.getByTestId("preview-open-stack-btn").click();
     const modalBackdropFilter = await page.evaluate(() => {
@@ -207,6 +224,15 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
 
     await expect(leftSidebar).toBeVisible();
     await expect(rightPanel).toBeVisible();
+
+    // 验证宽屏三栏下 rightPanel 与 modals 均严格仅构造与挂载 1 次（无幽灵实例）
+    const wideSlotMetrics = await page.evaluate(() => window.__aurigaShellPreviewMetrics?.());
+    expect(wideSlotMetrics).toEqual({
+      rightInitCount: 1,
+      rightMountCount: 1,
+      modalsInitCount: 1,
+      modalsMountCount: 1,
+    });
 
     const getWidths = async () =>
       page.evaluate(() => {
@@ -292,7 +318,9 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
     await expect(focusInput).not.toBeFocused();
     await expect(page.getByTestId("preview-running-badge")).toContainText("后台回合运行中");
 
-    // 验证 ⌘K / Ctrl+K 触发回调并打开模态，此时在模态内部展开 Kobalte 下拉不应被底层 modal 截胡
+    // 验证 ⌘K / Ctrl+K 触发回调并打开模态；再注册一条停用态（active: false）floating_menu 后，
+    // 展开模态内 Kobalte 下拉仍能放行优先收起下拉，不误关底层 modal
+    await page.getByTestId("preview-register-inactive-floating-btn").click();
     await page.keyboard.press("Control+k");
     await expect(page.getByTestId("preview-cmd-count")).toContainText("cmd=1");
     await expect(page.getByTestId("preview-modal")).toBeVisible();
@@ -319,11 +347,18 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
   }) => {
     const guards = attachErrorGuards(page);
 
-    // 1. 1000x800 下自动收起右栏，左栏保持固定展示
+    // 1. 1000x800 下自动收起右栏，左栏保持固定展示，且 rightPanel 零幽灵实例化
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto("/?shell-preview=1");
     await expect(page.getByTestId("aw-left-sidebar")).toBeVisible();
     await expect(page.getByTestId("aw-right-panel")).toHaveCount(0);
+    const compactMetrics = await page.evaluate(() => window.__aurigaShellPreviewMetrics?.());
+    expect(compactMetrics).toEqual({
+      rightInitCount: 0,
+      rightMountCount: 0,
+      modalsInitCount: 1,
+      modalsMountCount: 1,
+    });
 
     // 2. 390x600 窄视口下左栏转为默认收起抽屉、右栏切换按钮隐藏，注入超宽内容仍零溢出
     await page.setViewportSize({ width: 390, height: 600 });
@@ -380,26 +415,40 @@ test.describe("F-01: 三主题设计令牌、三栏可拖拽壳层与 LIFO Escap
     await expect(page.getByTestId("close-guard-confirm-dialog")).toHaveCount(0);
     await expect(page.getByTestId("preview-close-guard-outcome")).toHaveText("confirmed");
 
-    // 5. StartupModeDialog（不可按 Escape 跳过）
+    // 5. StartupModeDialog（不可按 Escape 跳过，且阻断态期间屏蔽 Ctrl+K 触发命令面板）
     await page.getByTestId("preview-open-startup-btn").click();
     await expect(page.getByTestId("startup-mode-dialog")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await expect(page.getByTestId("preview-cmd-count")).toContainText("cmd=0");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("startup-mode-dialog")).toBeVisible();
     await page.getByTestId("startup-choose-remote-only-btn").click();
     await expect(page.getByTestId("preview-startup-selected")).toHaveText("remote_only");
 
-    // 验证 CloseGuard 在 busy: true 时不可按 Escape 误关
+    // 验证 CloseGuard 在 busy: true 时不可按 Escape 误关且屏蔽 Ctrl+K
     await page.getByTestId("preview-open-close-guard-busy-btn").click();
     await expect(page.getByTestId("close-guard-confirm-dialog")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await expect(page.getByTestId("preview-cmd-count")).toContainText("cmd=0");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("close-guard-confirm-dialog")).toBeVisible();
 
-    // 6. RemoteNotifier 受限视图分流（即便传入 raw=1 也物理屏蔽 rawInspector，同时隐藏三栏与顶栏开关）
+    // 6. RemoteNotifier 受限视图分流（即便传入 raw=1 也物理屏蔽 rawInspector，隐藏三栏与全部顶栏操作按钮且 rightPanel 零实例化）
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?shell-preview=1&scope=remote_notifier&raw=1");
     await expect(page.getByTestId("aw-remote-notifier-view")).toBeVisible();
     await expect(page.getByTestId("aw-workspace")).toHaveCount(0);
     await expect(page.getByTestId("aw-toggle-sidebar-btn")).toHaveCount(0);
+    await expect(page.getByTestId("aw-open-cmd-btn")).toHaveCount(0);
+    await expect(page.getByTestId("aw-toggle-right-btn")).toHaveCount(0);
     await expect(page.getByTestId("raw-inspector-drawer")).toHaveCount(0);
+    const notifierMetrics = await page.evaluate(() => window.__aurigaShellPreviewMetrics?.());
+    expect(notifierMetrics).toEqual({
+      rightInitCount: 0,
+      rightMountCount: 0,
+      modalsInitCount: 1,
+      modalsMountCount: 1,
+    });
     await assertZeroOverflow(page);
 
     await expect(page.locator("select")).toHaveCount(0);

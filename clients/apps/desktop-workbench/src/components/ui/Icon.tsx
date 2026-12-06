@@ -33,7 +33,11 @@ export interface DriverIconProps {
   readonly testId?: string | undefined;
 }
 
-function renderPrimitive(primitive: SvgPrimitive, baseStrokeWidth: number) {
+/**
+ * 渲染单个受控矢量图元；仅当图元显式覆写 `strokeWidth`（如实心点 `0`）时单独输出 `stroke-width`，
+ * 其余情况下留空以直接继承父级 `<svg stroke-width={...}>` 的响应式变更。
+ */
+function renderPrimitive(primitive: SvgPrimitive) {
   return (
     <Switch>
       <Match when={primitive.kind === "path" && primitive}>
@@ -41,7 +45,7 @@ function renderPrimitive(primitive: SvgPrimitive, baseStrokeWidth: number) {
           <path
             d={p().d}
             fill={p().fill ?? "none"}
-            stroke-width={p().strokeWidth ?? baseStrokeWidth}
+            stroke-width={p().strokeWidth}
             stroke-linejoin={p().strokeLinejoin ?? "round"}
           />
         )}
@@ -53,7 +57,7 @@ function renderPrimitive(primitive: SvgPrimitive, baseStrokeWidth: number) {
             cy={c().cy}
             r={c().r}
             fill={c().fill ?? "none"}
-            stroke-width={c().strokeWidth ?? baseStrokeWidth}
+            stroke-width={c().strokeWidth}
           />
         )}
       </Match>
@@ -67,7 +71,7 @@ function renderPrimitive(primitive: SvgPrimitive, baseStrokeWidth: number) {
             rx={r().rx}
             ry={r().ry}
             fill={r().fill ?? "none"}
-            stroke-width={r().strokeWidth ?? baseStrokeWidth}
+            stroke-width={r().strokeWidth}
           />
         )}
       </Match>
@@ -78,7 +82,7 @@ function renderPrimitive(primitive: SvgPrimitive, baseStrokeWidth: number) {
             y1={l().y1}
             x2={l().x2}
             y2={l().y2}
-            stroke-width={l().strokeWidth ?? baseStrokeWidth}
+            stroke-width={l().strokeWidth}
           />
         )}
       </Match>
@@ -86,7 +90,7 @@ function renderPrimitive(primitive: SvgPrimitive, baseStrokeWidth: number) {
         {(pl) => (
           <polyline
             points={pl().points}
-            stroke-width={pl().strokeWidth ?? baseStrokeWidth}
+            stroke-width={pl().strokeWidth}
           />
         )}
       </Match>
@@ -95,7 +99,7 @@ function renderPrimitive(primitive: SvgPrimitive, baseStrokeWidth: number) {
           <polygon
             points={pg().points}
             fill={pg().fill ?? "none"}
-            stroke-width={pg().strokeWidth ?? baseStrokeWidth}
+            stroke-width={pg().strokeWidth}
           />
         )}
       </Match>
@@ -135,9 +139,7 @@ export function Icon(props: IconProps) {
       data-testid={props.testId}
     >
       <Show when={props.title}>{(t) => <title>{t()}</title>}</Show>
-      <For each={def().primitives}>
-        {(primitive) => renderPrimitive(primitive, strokeWidth())}
-      </For>
+      <For each={def().primitives}>{(primitive) => renderPrimitive(primitive)}</For>
     </svg>
   );
 }

@@ -72,6 +72,10 @@ mode: required
 | F01-R1-06 | R1 pre-code reviewer | minor | working-tree | `WKBN-020` 建议补充 `CloseGuard` 按钮取消/确认回调与 `busy: true` 不可 Escape 关闭验证 | working-tree (pre-code) | closed | 已在 `WorkbenchShellPreview`、`workbench-shell.spec.ts` 与 `tests.md` 补齐，R1 reviewer 复核关闭 |
 | F01-R1-07 | R1 pre-code reviewer | minor | working-tree | `<768px` 窄视口下顶栏右栏开关不可用但仍显示 | working-tree (pre-code) | closed | 已在 `WorkbenchShell`（`!isNarrow()`）与 `design.md` 中隐藏窄视口右栏开关，R1 reviewer 复核关闭 |
 | F01-R1-08 | R1 pre-code reviewer | minor | working-tree | `design.md` 引用 `tsconfig.json` 路径笔误 | working-tree (pre-code) | closed | 已修正为 `clients/apps/desktop-workbench/tsconfig.json`，R1 reviewer 复核关闭 |
+| F01-IG-R1-01 | R1 integration reviewer | major | dc1507adc5a6d4934f4bca70949dd3e74ae3df29 | `WorkbenchShell` 对 `rightPanel`/`modals`/`topBanner`/`restrictedView` 存在 JSX getter 二次求值与收起/受限态 `rightPanel` 幽灵实例化 | working-tree (post-dc1507ad) | open | 已引入 `WorkbenchShellBody` + `SingleRenderSlot`（`children()` 单次求值）+ `"rightPanel" in props` 惰性探测，并新增实例化/挂载次数双内核断言，待 R1 reviewer 核验关闭 |
+| F01-IG-R1-02 | R1 integration reviewer | major | dc1507adc5a6d4934f4bca70949dd3e74ae3df29 | `WorkbenchShell` 捕获阶段 Kobalte 放行判定读取 `stack.snapshot()[0]` 未过滤 `active` 状态 | working-tree (post-dc1507ad) | open | 已改为 `stack.snapshot().find((item) => item.active)?.tier` 并补充停用态 `floating_menu` + Kobalte 下拉双内核断言，待 R1 reviewer 核验关闭 |
+| F01-IG-R1-03 | R1 integration reviewer | minor | dc1507adc5a6d4934f4bca70949dd3e74ae3df29 | `Icon.tsx` `<For>` 内传递静态 `strokeWidth()` 值导致动态更新 `props.strokeWidth` 时子图元不跟随响应 | working-tree (post-dc1507ad) | open | 已改为子图元继承 `<svg stroke-width={strokeWidth()}>` 并补充动态线宽断言，待 R1 reviewer 核验关闭 |
+| F01-IG-R1-04 | R1 integration reviewer | minor | dc1507adc5a6d4934f4bca70949dd3e74ae3df29 | `narrow` 视口 `Cmd+J/I` 与阻断性外围守护弹窗期间未拦截全局快捷键 | working-tree (post-dc1507ad) | open | 已在 `WorkbenchShell` 补充 `!isNarrow()` 与 `isBlockingGuardOpen` 拦截并新增回归断言，待 R1 reviewer 核验关闭 |
 
 ## Verification Results
 
