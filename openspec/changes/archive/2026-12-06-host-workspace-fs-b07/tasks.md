@@ -9,7 +9,7 @@
 
 ## 2. 独立集成门禁与交付收尾
 
-- [ ] 2.1 WP2 固定本地分支 `feat/b07-workspace-fs` 干净受测集成 `commit SHA`，交由独立 `tester` 与独立 `reviewer` 并行完成集成交付门禁验收与收敛检视；完成判据：`DAEM-030`、`DAEM-031`、`DAEM-032` 及全量检查通过、所有有效高危问题闭环、`## Code Review` 标为 `passed` 且精简摘要写入 `plan.md`
+- [x] 2.1 WP2 固定本地分支 `feat/b07-workspace-fs` 干净受测集成 `commit SHA`，交由独立 `tester` 与独立 `reviewer` 并行完成集成交付门禁验收与收敛检视；完成判据：`DAEM-030`、`DAEM-031`、`DAEM-032` 及全量检查通过、所有有效高危问题闭环、`## Code Review` 标为 `passed` 且精简摘要写入 `plan.md`
 
 ## Workflow follow-up
 

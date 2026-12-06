@@ -39,7 +39,7 @@
 | openspec/specs/client-protocol/spec.md | Git Worktree 隔离生命周期字段与 2A 配对最小权限降级契约 | Worktree 与 `grantedRole` 向后兼容、失败关闭及跨端 TS/Schema 零漂移 | PROT-032 |
 | openspec/specs/client-protocol/spec.md | 单向只读任务规划清单时间线契约 | `PlanChecklist` 编解码、旧版省略兼容、脱敏 `Debug` 与流合并透传 | PROT-033 |
 | openspec/specs/client-protocol/spec.md | 多子题结构化提问卡与单次裁决强类型指令契约 | `ElicitationCard` 与 `elicitation_respond` 往返编解码、闭合裁决失败关闭、脱敏与控制面占位鉴权 | PROT-034 |
-| openspec/specs/client-protocol/spec.md | 严守 `256 KiB` 硬上限的工作区文件列表与内联加 Blob 源码读取契约 | 工作区文件列表、`workspace_read_file` 内联与 Blob 旁路双模式、脱敏、权鉴及跨端零漂移 | PROT-035 |
+| openspec/specs/client-protocol/spec.md | 严守 `256 KiB` 硬上限的工作区文件列表与内联加 Blob 源码读取契约 | 工作区文件列表、`workspace_read_file` 内联与 Blob 旁路双模式、脱敏、权鉴及跨端零漂移 | PROT-035、DAEM-030、DAEM-032 |
 
 ## Cases
 

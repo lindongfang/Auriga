@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `reviewer`（不继承开发/用例起草对话） | `[Lens-Platform]` `[Lens-Security]` `[Lens-Contract]`：三平台路径规范化与 Junction/软链逃逸拦截、Windows `CreateProcessW` 显式解析 `git.exe` 与管道死锁防护、受管进程超时强杀、控制帧 `256 KiB` 预算封顶、`ws-*` 内部保留所有者防越权、零日志泄露与用例防假阳性 | `verify-suite.mjs --change host-workspace-fs-b07` 与 `npm run check:spec` 通过，且 R1/R2 无未闭环 `blocker`/`major` | passed | `R1 -> R2 (clean-pass)`：R1 发现 F1–F5 已修订并经 R1 核验关闭；R2 冷启动收敛审 `0 findings / passed`（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Security]` `[Lens-Contract]`：核查 `origin/main..<tested-sha>` 实际 diff、零 `clients/*` 改动、无 `unwrap`/`expect`、Red Check 实证、测试断言真实性、脱敏保护与资源回收 | 全部有效高危问题达成受控两步收敛闭环 | pending | 待 `WP1` 提交受测集成 `commit SHA` 后执行 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Platform]` `[Lens-Security]` `[Lens-Contract]`：核查 `origin/main..<tested-sha>` 实际 diff、零 `clients/*` 改动、无 `unwrap`/`expect`、Red Check 实证、测试断言真实性、脱敏保护与资源回收 | 全部有效高危问题达成受控两步收敛闭环 | passed | `R1 (clean-pass on ccec65a0)`：独立 `reviewer` 针对 `333fd782..ccec65a0a14c55ba6c728ca864fb2afac35fa098` 全量改动只读检视给出 `0 findings / passed`；结合独立 `tester` 全量实测验收闭环放行 |
 
 ## Main E2E
 
@@ -73,4 +73,27 @@ mode: required
 
 ## Verification Results
 
-_待 `WP2` 集成交付门禁执行后由独立 `tester` 回填实测结论。_
+- 受测版本：`ccec65a0a14c55ba6c728ca864fb2afac35fa098`（分支 `feat/b07-workspace-fs`，相对基线 `333fd782`，隔离 worktree `d:\Project\Auriga\.worktrees\b07-workspace-fs`）
+- 执行者与环境：独立 `tester` 与独立 `reviewer`（Windows 本地环境）
+- 验证命令及退出码：
+  - `cargo test -p auriga-contract --all-targets --all-features --locked`（未设 `AURIGA_UPDATE_*`）→ 退出码 `0`（33 passed, 0 failed）
+  - `cargo test -p auriga-control-plane --locked` → 退出码 `0`（71 passed + doctests 14 passed）
+  - `cargo test -p auriga-host --lib workspace_fs --locked` → 退出码 `0`（6 passed）
+  - `cargo test -p auriga-host --test workspace_fs_sandbox --locked` → 退出码 `0`（3 passed：`daem_030`、`daem_031`、`daem_032`）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked` → 退出码 `0`（8 passed）
+  - `npm run check:rust` → 退出码 `0`（`build:web` + `cargo fmt --check` + `clippy -D warnings` + 全工作区 41 个测试集 364 passed / 0 failed / 16 ignored）
+  - `npm run check:web` → 默认 `16 workers` 下遭遇现有本机 `vite preview` 并发压测连接抖动/WebKit 视口超时（退出码 `1`）；降并发 `npm --prefix clients run test:e2e -- --workers=4` 复测 Chromium + WebKit **38 passed / 0 failed**（退出码 `0`），且本单零 `clients/*` 修改
+  - `npm run check:spec` → 退出码 `0`（13 active/specs passed, 28 archived passed, 12 durable suites / 236 cases / 188/188 scenarios mapped）
+  - `git diff --name-only 333fd782..ccec65a0a14c55ba6c728ca864fb2afac35fa098` → 仅 17 个预计文件，零 `clients/*`、`Cargo.toml`、`Cargo.lock`、`crates/contract/*` 改动
+  - Red Check 实证（开发阶段）：撤掉 `workspace_fs.rs` 中 `canonical_target.starts_with(&canonical_root)` 后执行 `daem_030`，确定性拦截 `"ext_junction/leak.txt"` 失败退出码 `1`，恢复后转绿
+  - 原始日志路径：`testing/runs/host-workspace-fs-b07/`（`01-auriga-contract.log`–`08-check-spec.log`）
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| DAEM-030 | 独立 `tester` (Windows) | `ccec65a0a14c55ba6c728ca864fb2afac35fa098` | passed | 覆盖控制面双态装配、`Ephemeral`、四角色鉴权、删除守卫并发拦截、Debug 脱敏、相对路径/ADS/`.git` 拦截、Windows Junction 逃逸拦截/内部放行、`524_288`/`524_289`/`1 MiB` 零分配超限及双侧二进制嗅探（Unix `#[cfg(unix)]` 软链/悬空软链路径在 Windows 本机记 `not-run`） |
+| DAEM-031 | 独立 `tester` (Windows) | `ccec65a0a14c55ba6c728ca864fb2afac35fa098` | passed | 覆盖真实 Git 仓库（`Added` 中文空格、`Modified` 增删行、`Deleted`、Rename、二进制 `-` 跳过）、子目录 `repo_prefix` 同步裁剪、无 `HEAD` 空库、非 Git/`>16` 层深度降级、`pathPrefix` 段边界、2,600+ 文件变更优先截断及帧 `< 256 KiB`、`fake_git_hang`/`fake_git_flood` 无 Shell 环境注入与超时/4 MiB 强杀降级 |
+| DAEM-032 | 独立 `tester` (Windows) | `ccec65a0a14c55ba6c728ca864fb2afac35fa098` | passed | 覆盖 `<= 128 KiB` 内联与 `131_073`/高 JSON 转义膨胀 `120 KiB`/双份 `220 KiB` `ws-*` 旁路、已删除大小文本 `includeBase: true`、`FailSecondStageBlobPort` 原子回滚、`read_blob_range_from_dir` 200 & Range 206 及 `tz-*` 隔离、防客户端认领/释放与断连保活、TTL 自动 GC、全目录轮转日志与错误零泄漏扫描及跨端契约/依赖门禁 |
+| Linux / macOS 跨平台实测 | — | `ccec65a0a14c55ba6c728ca864fb2afac35fa098` | not-run | 当前物理环境为 Windows，未在 Linux/macOS 实机执行（POSIX symlink、悬空软链与可执行权限位由 GitHub Actions CI 覆盖） |
+
+- 未执行项与已知限制：Windows 本地未执行 macOS/Linux 实机验证；workspace 测试中 16 项默认 `#[ignore]` 外部真实 CLI / Release 性能 / TPM 探针未执行；本单零 `clients/*` 改动。
+- 问题关闭依据：编码前门禁 `F1`–`F5` 已在编码前收敛关闭并过 R2 复核；集成交付门禁 `tester` 与 `reviewer` R1 均为 `0 findings / passed`。

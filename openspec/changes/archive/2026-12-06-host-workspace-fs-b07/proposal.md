@@ -42,4 +42,4 @@
 
 - **用户已确认需求**：通过 GitHub Issue `#307`（`[B-07]`）明确实现工作区沙箱文件列表、按需 Git 变更统计（`GIT_OPTIONAL_LOCKS=0`）、有界预算截断及「`<= 128 KiB` 内联 + `128..=512 KiB` 短期只读 `ws-*` Blob 旁路」自适应源码读取，保持零 `clients/*` 改动。
 - **代码基线核实**：`origin/main`（`333fd782`）已包含 `C-02`（PR `#319`）：`crates/contract` 已冻结 `WORKSPACE_READ_FILE_MAX_BYTES`（`524_288`）、`WORKSPACE_READ_FILE_INLINE_MAX_BYTES`（`131_072`）与相关请求/响应类型及脱敏 `Debug`；`crates/transcript/src/store.rs` `stage_ephemeral_blob` 已放行非 `cm-`/`tz-`/`df-` 前缀的合法 `blob_id` 暂存并在 `purge_expired_ephemeral_blobs` 按 `expires_at_ms` 原子清理；`crates/host/src/blob_read.rs` 已统一放行非 `tz-` Blob 的安全读取与 UTF-8 嗅探。
-- **术语与 ADR 复核**：已核对 [领域术语表](../../../docs/glossary.md) 与 [架构决策记录](../../../docs/architecture/decisions.md)，本变更遵循既有端口化分层（ADR-0013）、能力令牌鉴权及受管进程生命周期约束，无新增术语或架构级决策，无需新增 ADR。
+- **术语与 ADR 复核**：已核对 [领域术语表](../../../../docs/glossary.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有端口化分层（ADR-0013）、能力令牌鉴权及受管进程生命周期约束，无新增术语或架构级决策，无需新增 ADR。
