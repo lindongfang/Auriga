@@ -8,14 +8,18 @@
 import {
   FrameSessionTransport,
   PROTOCOL_VERSION,
+  WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
+  WORKSPACE_READ_FILE_MAX_BYTES,
   type AccessScope,
   type ApprovalCardPayload,
   type ClientFrame,
   type CommandAction,
   type CommandPayload,
   type CommandResponse,
+  type ElicitationCardPayload,
   type ExternalNativeSessionSummary,
   type ExternalPreviewItem,
+  type FileDiffPayload,
   type HarnessCapabilities,
   type HarnessCircuitReasonWire,
   type HarnessDeploymentAdvisoryWire,
@@ -23,6 +27,7 @@ import {
   type HarnessRuntimeConfigItem,
   type PairedDeviceSummary,
   type PendingPairingRequestSummary,
+  type PlanChecklistPayload,
   type RawFrameChannel,
   type RemoteGatewayStatusResult,
   type RemoteTlsProvisioningModeWire,
@@ -34,7 +39,11 @@ import {
   type TimelineDelta,
   type TimelineGenerationToken,
   type TimelineHistoryItem,
+  type TurnUsagePayload,
   type WelcomeFrame,
+  type WorkspaceFileChangeKind,
+  type WorkspaceFileEntryWire,
+  type WorkspaceReadFileResult,
 } from "@auriga/contract-client";
 import type {
   CloseGuardSummary,
@@ -314,6 +323,7 @@ export function createMockWorkbenchTransport(
   let remoteTlsSpki: string | null = null;
   let activePairingWindows = 0;
   let tamperedRecordCount = options.tamperedRecordCount ?? 0;
+  let globalMaxConcurrentProcesses = 8;
 
   interface MockHarnessState {
     enabled: boolean;
@@ -391,34 +401,90 @@ export function createMockWorkbenchTransport(
       ? "remote_headless_byok_recommended"
       : "local_single_tenant";
 
-  const mockCapabilitiesFor = (harnessId: string): HarnessCapabilities =>
-    harnessId.trim().toLowerCase() === "codex"
-      ? {
-          driverTrack: "native",
-          supportsEffort: true,
-          supportedEfforts: ["low", "medium", "high", "xhigh"],
-          supportsSteer: true,
-          supportsFork: true,
-          supportsRevert: true,
-          supportsReview: true,
-          supportsStructuredDiff: true,
-          supportsUsageTelemetry: true,
-          models: [],
-          permissionModes: [],
-        }
-      : {
-          driverTrack: "standard_acp",
-          supportsEffort: false,
-          supportedEfforts: [],
-          supportsSteer: false,
-          supportsFork: false,
-          supportsRevert: false,
-          supportsReview: false,
-          supportsStructuredDiff: false,
-          supportsUsageTelemetry: false,
-          models: [],
-          permissionModes: [],
-        };
+  const mockCapabilitiesFor = (harnessId: string): HarnessCapabilities => {
+    const normalized = harnessId.trim().toLowerCase();
+    if (normalized === "codex") {
+      return {
+        driverTrack: "native",
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high", "xhigh"],
+        supportsSteer: true,
+        supportsFork: true,
+        supportsRevert: true,
+        supportsReview: true,
+        supportsStructuredDiff: true,
+        supportsUsageTelemetry: true,
+        models: ["gpt-5-codex", "gpt-5.1-codex-mini", "o3"],
+        defaultModel: "gpt-5-codex",
+        permissionModes: [
+          {
+            id: "read-only",
+            label: "只读探索",
+            description: "仅允许读取文件与无副作用检查",
+            dangerous: false,
+          },
+          {
+            id: "workspace-write",
+            label: "工作区写入",
+            description: "允许读写当前工作区（默认）",
+            dangerous: false,
+          },
+          {
+            id: "danger-full-access",
+            label: "完全放行",
+            description: "跳过审批提示（高危）",
+            dangerous: true,
+          },
+        ],
+        defaultPermissionMode: "workspace-write",
+      };
+    }
+    if (normalized === "agy") {
+      return {
+        driverTrack: "standard_acp",
+        supportsEffort: true,
+        supportedEfforts: ["low", "medium", "high"],
+        supportsSteer: false,
+        supportsFork: false,
+        supportsRevert: false,
+        supportsReview: false,
+        supportsStructuredDiff: false,
+        supportsUsageTelemetry: false,
+        models: ["gemini-2.5-pro", "gemini-2.5-flash"],
+        defaultModel: "gemini-2.5-pro",
+        permissionModes: [
+          {
+            id: "ask",
+            label: "受控审批",
+            description: "高危工具需人工批准",
+            dangerous: false,
+          },
+          {
+            id: "auto-edit",
+            label: "自动编辑",
+            description: "允许自动修改工作区文件",
+            dangerous: false,
+          },
+        ],
+        defaultPermissionMode: "ask",
+      };
+    }
+    return {
+      driverTrack: "standard_acp",
+      supportsEffort: false,
+      supportedEfforts: [],
+      supportsSteer: false,
+      supportsFork: false,
+      supportsRevert: false,
+      supportsReview: false,
+      supportsStructuredDiff: false,
+      supportsUsageTelemetry: false,
+      models: ["claude-sonnet-4", "claude-haiku-3.5"],
+      defaultModel: "claude-sonnet-4",
+      permissionModes: [],
+      defaultPermissionMode: null,
+    };
+  };
 
   const toRuntimeItem = (harnessId: string, st: MockHarnessState): HarnessRuntimeConfigItem => ({
     harnessId,
@@ -844,10 +910,13 @@ export function createMockWorkbenchTransport(
       title: "Alpha 工作台集成会话",
       generation: GEN_ALPHA,
       isRunning: false,
-      pendingApprovals: 3,
+      pendingApprovals: 4,
       queuedInputs: 0,
       archived: false,
       capabilities: mockCapabilitiesFor("codex"),
+      model: "gpt-5-codex",
+      permissionMode: "workspace-write",
+      gitBranch: "main",
       isWorktree: false,
       worktreeCleaned: false,
     },
@@ -862,6 +931,9 @@ export function createMockWorkbenchTransport(
       queuedInputs: 0,
       archived: false,
       capabilities: mockCapabilitiesFor("pi"),
+      model: "claude-sonnet-4",
+      permissionMode: null,
+      gitBranch: "main",
       isWorktree: false,
       worktreeCleaned: false,
     },
@@ -876,6 +948,9 @@ export function createMockWorkbenchTransport(
       queuedInputs: 0,
       archived: true,
       capabilities: mockCapabilitiesFor("codex"),
+      model: "gpt-5-codex",
+      permissionMode: "read-only",
+      gitBranch: "legacy",
       isWorktree: false,
       worktreeCleaned: false,
     },
@@ -934,6 +1009,81 @@ export function createMockWorkbenchTransport(
       subagentSessionId: null,
     },
   ];
+
+  const samplePlanChecklistFixture: PlanChecklistPayload = {
+    title: "本轮任务规划清单",
+    items: [
+      { id: "plan-1", text: "补齐协议结构化字段投影", status: "completed" },
+      { id: "plan-2", text: "校验主子孙门禁冒泡计数", status: "in_progress" },
+      { id: "plan-3", text: "完成工作区双源只读验证", status: "pending" },
+    ],
+  };
+
+  const sampleFileDiffFixture: FileDiffPayload = {
+    itemId: "turn-diff",
+    totalRawBytes: 184,
+    files: [
+      {
+        path: "src/app.ts",
+        kind: "update",
+        movePath: null,
+        byteLen: 184,
+        preview: "@@ -1,2 +1,3 @@\n-export const appVersion = 1;\n+export const appVersion = 2;\n+export const ready = true;",
+        truncated: false,
+        diffBlobId: "df-0123456789abcdef",
+      },
+    ],
+  };
+
+  const sampleTurnUsageFixture: TurnUsagePayload = {
+    last: {
+      inputTokens: 1500,
+      cachedInputTokens: 900,
+      cacheWriteInputTokens: 120,
+      outputTokens: 380,
+      reasoningOutputTokens: 80,
+      totalTokens: 1880,
+    },
+    total: {
+      inputTokens: 6400,
+      cachedInputTokens: 3200,
+      cacheWriteInputTokens: 420,
+      outputTokens: 1620,
+      reasoningOutputTokens: 310,
+      totalTokens: 8020,
+    },
+    modelContextWindow: 200000,
+  };
+
+  const sampleElicitationFixture: ElicitationCardPayload = {
+    elicitationId: "elicit-alpha-1",
+    status: "pending",
+    allowCustomInput: true,
+    subagentSessionId: null,
+    submittedAnswer: null,
+    questions: [
+      {
+        id: "q-scope",
+        shortStem: "验证范围",
+        prompt: "请选择本轮需要覆盖的验证范围",
+        multiSelect: false,
+        options: [
+          { id: "opt-fast", label: "仅单元测试", description: "快速反馈", recommended: false },
+          { id: "opt-full", label: "单测与双内核 E2E", description: "完整回归", recommended: true },
+        ],
+      },
+      {
+        id: "q-targets",
+        shortStem: "目标内核",
+        prompt: "请选择验证内核组合",
+        multiSelect: true,
+        options: [
+          { id: "k-chromium", label: "Chromium", description: "Blink 内核", recommended: true },
+          { id: "k-webkit", label: "WebKit", description: "WebKit 内核", recommended: true },
+        ],
+      },
+    ],
+  };
 
   const alphaLatestItems: TimelineHistoryItem[] = [
     {
@@ -1002,23 +1152,6 @@ export function createMockWorkbenchTransport(
       ),
     },
     {
-      stamp: { generation: GEN_ALPHA, eventSeq: 16, anchorSeq: 16 },
-      turnIndex: 1,
-      itemKey: "alpha-appr-sub",
-      kind: "approval_card",
-      mergeMode: "replace",
-      isComplete: false,
-      text: "子会话请求读取凭证目录",
-      subagentSessionId: null,
-      approvalCard: makeApprovalCard(
-        "appr-sub-2",
-        "tc-sub-read",
-        "inspect_config",
-        "sub-sec-1",
-        2,
-      ),
-    },
-    {
       stamp: { generation: GEN_ALPHA, eventSeq: 17, anchorSeq: 17 },
       turnIndex: 1,
       itemKey: "alpha-appr-cancel",
@@ -1044,6 +1177,50 @@ export function createMockWorkbenchTransport(
       isComplete: true,
       text: "[bash] 超大日志输出 (>256KiB)\n请按 Range 分片拉取：auriga-blob://localhost/blob-huge0123456789",
       subagentSessionId: null,
+    },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 19, anchorSeq: 19 },
+      turnIndex: 1,
+      itemKey: "alpha-plan-1",
+      kind: "plan_checklist",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "本轮任务规划清单",
+      subagentSessionId: null,
+      planChecklist: samplePlanChecklistFixture,
+    },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 20, anchorSeq: 20 },
+      turnIndex: 1,
+      itemKey: "alpha-file-diff-1",
+      kind: "file_diff",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "结构化文件变更：src/app.ts",
+      subagentSessionId: null,
+      fileDiff: sampleFileDiffFixture,
+    },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 21, anchorSeq: 21 },
+      turnIndex: 1,
+      itemKey: "alpha-turn-usage-1",
+      kind: "turn_usage",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "本轮用量：1880 tokens",
+      subagentSessionId: null,
+      turnUsage: sampleTurnUsageFixture,
+    },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 22, anchorSeq: 22 },
+      turnIndex: 1,
+      itemKey: "alpha-elicit-1",
+      kind: "elicitation_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "请确认本轮测试范围",
+      subagentSessionId: null,
+      elicitationCard: sampleElicitationFixture,
     },
   ];
 
@@ -1076,11 +1253,28 @@ export function createMockWorkbenchTransport(
         status: "completed",
       },
     },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 32, anchorSeq: 3 },
+      turnIndex: 0,
+      itemKey: "alpha-appr-sub",
+      kind: "approval_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "子会话请求读取凭证目录",
+      subagentSessionId: "sub-sec-1",
+      approvalCard: makeApprovalCard(
+        "appr-sub-2",
+        "tc-sub-read",
+        "inspect_config",
+        "sub-sec-1",
+        2,
+      ),
+    },
   ];
 
   const sub1Page1: TimelineHistoryItem[] = [
     {
-      stamp: { generation: GEN_ALPHA, eventSeq: 32, anchorSeq: 3 },
+      stamp: { generation: GEN_ALPHA, eventSeq: 33, anchorSeq: 4 },
       turnIndex: 1,
       itemKey: "sub1-step-2",
       kind: "assistant_message",
@@ -1101,6 +1295,23 @@ export function createMockWorkbenchTransport(
       isComplete: true,
       text: "嵌套子会话步骤：WebKit overflow 检查通过。",
       subagentSessionId: "sub-nested-2",
+    },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 41, anchorSeq: 2 },
+      turnIndex: 0,
+      itemKey: "nested-appr-grandchild",
+      kind: "approval_card",
+      mergeMode: "replace",
+      isComplete: false,
+      text: "孙子会话请求执行只读检查",
+      subagentSessionId: "sub-nested-2",
+      approvalCard: makeApprovalCard(
+        "appr-grandchild-1",
+        "tc-grandchild-check",
+        "git_status",
+        "sub-nested-2",
+        2,
+      ),
     },
   ];
 
@@ -1141,10 +1352,25 @@ export function createMockWorkbenchTransport(
     },
   ];
 
+  const archivedCompactedItems: TimelineHistoryItem[] = [
+    {
+      stamp: { generation: GEN_ARCHIVED, eventSeq: 1, anchorSeq: 1 },
+      turnIndex: 0,
+      itemKey: "archived-compacted-1",
+      kind: "tool_call",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "[bash] 已冷态折叠历史工具输出摘要",
+      subagentSessionId: null,
+      compactedAtMs: 1_764_800_000_000,
+      payloadRawBytes: 12_288,
+    },
+  ];
+
   const mainHistoryBySession = new Map<string, TimelineHistoryItem[][]>([
     ["sess-alpha", [alphaOlderItems, alphaLatestItems]],
     ["sess-beta", [betaOlderItems, betaItems]],
-    ["sess-archived", []],
+    ["sess-archived", [archivedCompactedItems]],
   ]);
   const queuedPromptsBySession = new Map<
     string,
@@ -1163,6 +1389,17 @@ export function createMockWorkbenchTransport(
           parentTurnIndex: 1,
           parentToolCallId: "tc-sub-1",
           title: "安全与协议巡检子 Agent",
+          status: "completed",
+          hasHistory: true,
+        },
+        {
+          delegationId: "del-nested-2",
+          subagentSessionId: "sub-nested-2",
+          parentSessionId: "sub-sec-1",
+          parentAnchorSeq: 2,
+          parentTurnIndex: 0,
+          parentToolCallId: "tc-nested",
+          title: "嵌套 WebKit 核验子 Agent",
           status: "completed",
           hasHistory: true,
         },
@@ -1288,6 +1525,1143 @@ export function createMockWorkbenchTransport(
     }
   };
 
+  const remoteHistoryByNode = new Map<string, Map<string, TimelineHistoryItem[][]>>();
+
+  const buildDefaultRemoteHistory = (
+    targetNodeId: string,
+    generation: TimelineGenerationToken,
+  ): TimelineHistoryItem[][] => [
+    [
+      {
+        stamp: { generation, eventSeq: 1, anchorSeq: 1 },
+        turnIndex: 0,
+        itemKey: `remote-tool-${targetNodeId}`,
+        kind: "tool_call",
+        mergeMode: "replace",
+        isComplete: true,
+        text: [
+          `[bash] remote inspect (${targetNodeId})`,
+          ...Array.from(
+            { length: 24 },
+            (_, idx) => `remote stdout line ${idx + 1}: healthy`,
+          ),
+          "完整日志已保存：auriga-blob://localhost/blob-remote-demo-1",
+        ].join("\n"),
+        subagentSessionId: null,
+      },
+      {
+        stamp: { generation, eventSeq: 2, anchorSeq: 2 },
+        turnIndex: 0,
+        itemKey: `remote-elicit-${targetNodeId}`,
+        kind: "elicitation_card",
+        mergeMode: "replace",
+        isComplete: false,
+        text: "远程节点确认参数",
+        subagentSessionId: null,
+        elicitationCard: {
+          ...sampleElicitationFixture,
+          elicitationId: `elicit-remote-${targetNodeId}`,
+        },
+      },
+    ],
+  ];
+
+  interface MockWorkspaceFileFixture {
+    readonly path: string;
+    readonly changeKind: WorkspaceFileChangeKind | null;
+    readonly additions: number | null;
+    readonly deletions: number | null;
+    readonly isBinary: boolean;
+    readonly byteLen: number;
+    readonly content: string | null;
+    readonly contentBlobId: string | null;
+    readonly baseByteLen: number | null;
+    readonly baseContent: string | null;
+    readonly baseContentBlobId: string | null;
+  }
+
+  const largeCurContent = `// large-cur\n${"a".repeat(80_000 - 13)}`;
+  const largeBaseContent = `// large-base\n${"b".repeat(80_000 - 14)}`;
+
+  const workspaceFileFixtures: readonly MockWorkspaceFileFixture[] = [
+    {
+      path: "src/app.ts",
+      changeKind: "modified",
+      additions: 4,
+      deletions: 1,
+      isBinary: false,
+      byteLen: new TextEncoder().encode("export const appVersion = 2;\n").byteLength,
+      content: "export const appVersion = 2;\n",
+      contentBlobId: null,
+      baseByteLen: new TextEncoder().encode("export const appVersion = 1;\n").byteLength,
+      baseContent: "export const appVersion = 1;\n",
+      baseContentBlobId: null,
+    },
+    {
+      path: "src/new-feature.ts",
+      changeKind: "added",
+      additions: 3,
+      deletions: 0,
+      isBinary: false,
+      byteLen: new TextEncoder().encode("export const ready = true;\n").byteLength,
+      content: "export const ready = true;\n",
+      contentBlobId: null,
+      baseByteLen: null,
+      baseContent: null,
+      baseContentBlobId: null,
+    },
+    {
+      path: "src/legacy.ts",
+      changeKind: "deleted",
+      additions: 0,
+      deletions: 12,
+      isBinary: false,
+      byteLen: 0,
+      content: "",
+      contentBlobId: null,
+      baseByteLen: new TextEncoder().encode("export const legacy = true;\n").byteLength,
+      baseContent: "export const legacy = true;\n",
+      baseContentBlobId: null,
+    },
+    {
+      path: "README.md",
+      changeKind: null,
+      additions: null,
+      deletions: null,
+      isBinary: false,
+      byteLen: new TextEncoder().encode("# Auriga Workspace\n").byteLength,
+      content: "# Auriga Workspace\n",
+      contentBlobId: null,
+      baseByteLen: new TextEncoder().encode("# Auriga Workspace\n").byteLength,
+      baseContent: "# Auriga Workspace\n",
+      baseContentBlobId: null,
+    },
+    {
+      path: "assets/logo.png",
+      changeKind: null,
+      additions: null,
+      deletions: null,
+      isBinary: true,
+      byteLen: 4096,
+      content: null,
+      contentBlobId: null,
+      baseByteLen: null,
+      baseContent: null,
+      baseContentBlobId: null,
+    },
+    {
+      path: "fixtures/large-inline-with-base.ts",
+      changeKind: "modified",
+      additions: 120,
+      deletions: 120,
+      isBinary: false,
+      byteLen: 80_000,
+      content: largeCurContent,
+      contentBlobId: "blob-ws-large-cur",
+      baseByteLen: 80_000,
+      baseContent: largeBaseContent,
+      baseContentBlobId: "blob-ws-large-base",
+    },
+    {
+      path: "fixtures/medium-blob.ts",
+      changeKind: "modified",
+      additions: 50,
+      deletions: 10,
+      isBinary: false,
+      byteLen: 200_000,
+      content: null,
+      contentBlobId: "blob-ws-medium-cur",
+      baseByteLen: null,
+      baseContent: null,
+      baseContentBlobId: null,
+    },
+    {
+      path: "fixtures/oversize-file.log",
+      changeKind: null,
+      additions: null,
+      deletions: null,
+      isBinary: false,
+      byteLen: 600_000,
+      content: null,
+      contentBlobId: null,
+      baseByteLen: null,
+      baseContent: null,
+      baseContentBlobId: null,
+    },
+  ];
+
+  const isUnsafeWorkspacePath = (rawPath: string): boolean => {
+    const trimmed = rawPath.trim();
+    if (!trimmed || trimmed.includes("\0")) return true;
+    if (trimmed.startsWith("/") || trimmed.startsWith("\\")) return true;
+    if (/^[a-zA-Z]:/.test(trimmed)) return true;
+    return trimmed.split(/[\\/]/).some((seg) => seg === "..");
+  };
+
+  interface MockNodeCommandChannel {
+    readonly canRead: () => boolean;
+    readonly canWrite: () => boolean;
+    readonly getSessions: () => SessionSummary[];
+    readonly setSessions: (next: SessionSummary[]) => void;
+    readonly broadcastSessionsSummary: () => void;
+    readonly getHistoryPages: (sessionId: string) => TimelineHistoryItem[][];
+    readonly setHistoryPages: (sessionId: string, pages: TimelineHistoryItem[][]) => void;
+    readonly deleteSessionData: (sessionId: string) => void;
+    readonly emitDelta: (
+      streamId: string,
+      delta: TimelineDelta,
+      mergeMode: "append" | "replace",
+      anchorSeq: number,
+    ) => void;
+    readonly emitReset: (streamId: string, newGeneration: TimelineGenerationToken) => void;
+    readonly respondOk: (requestId: string, response: CommandResponse) => void;
+    readonly respondErr: (
+      requestId: string,
+      category: "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable",
+      message: string,
+    ) => void;
+    readonly onSpawnProcess?: (() => void) | undefined;
+  }
+
+  const updateApprovalCardInItems = (
+    items: TimelineHistoryItem[],
+    approvalId: string,
+    outcome: "approved" | "cancelled",
+    selectedOptionId: string | null,
+    nextSeq: number,
+  ): TimelineHistoryItem | null => {
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (it?.kind === "approval_card" && it.approvalCard?.approvalId === approvalId) {
+        const updated: TimelineHistoryItem = {
+          ...it,
+          stamp: { ...it.stamp, eventSeq: nextSeq },
+          isComplete: true,
+          approvalCard: {
+            ...it.approvalCard,
+            status: outcome,
+            selectedOptionId: outcome === "approved" ? selectedOptionId : null,
+          },
+        };
+        items[i] = updated;
+        return updated;
+      }
+    }
+    return null;
+  };
+
+  const updateElicitationCardInItems = (
+    items: TimelineHistoryItem[],
+    elicitationId: string,
+    status: "submitted" | "cancelled",
+    submittedAnswer: ElicitationCardPayload["submittedAnswer"],
+    nextSeq: number,
+  ): TimelineHistoryItem | null => {
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (
+        it?.kind === "elicitation_card" &&
+        it.elicitationCard?.elicitationId === elicitationId
+      ) {
+        const updated: TimelineHistoryItem = {
+          ...it,
+          stamp: { ...it.stamp, eventSeq: nextSeq },
+          isComplete: true,
+          elicitationCard: {
+            ...it.elicitationCard,
+            status,
+            submittedAnswer: submittedAnswer ?? null,
+          },
+        };
+        items[i] = updated;
+        return updated;
+      }
+    }
+    return null;
+  };
+
+  const applyApprovalResolution = (
+    ch: MockNodeCommandChannel,
+    sessionId: string,
+    approvalId: string,
+    outcome: "approved" | "cancelled",
+    selectedOptionId: string | null,
+  ) => {
+    const seq = ++eventSeqCounter;
+    let matched: TimelineHistoryItem | null = null;
+    for (const page of ch.getHistoryPages(sessionId)) {
+      matched = updateApprovalCardInItems(page, approvalId, outcome, selectedOptionId, seq);
+      if (matched) break;
+    }
+    if (!matched) {
+      matched =
+        updateApprovalCardInItems(sub1Page0, approvalId, outcome, selectedOptionId, seq) ??
+        updateApprovalCardInItems(sub1Page1, approvalId, outcome, selectedOptionId, seq) ??
+        updateApprovalCardInItems(nestedSubPage0, approvalId, outcome, selectedOptionId, seq);
+    }
+
+    const fallback =
+      approvalId === "appr-main-4"
+        ? {
+            itemKey: "alpha-appr-main",
+            anchorSeq: 14,
+            turnIndex: 1,
+            subagentSessionId: null as string | null,
+            baseCard: makeApprovalCard(
+              "appr-main-4",
+              "tc-main-exec",
+              "run_command: cargo build",
+              null,
+              4,
+            ),
+          }
+        : approvalId === "appr-local-cancel"
+          ? {
+              itemKey: "alpha-appr-cancel",
+              anchorSeq: 17,
+              turnIndex: 1,
+              subagentSessionId: null as string | null,
+              baseCard: makeApprovalCard(
+                "appr-local-cancel",
+                "tc-local-cancel",
+                "write_temp_file",
+                null,
+                2,
+              ),
+            }
+          : approvalId === "appr-grandchild-1"
+            ? {
+                itemKey: "nested-appr-grandchild",
+                anchorSeq: 2,
+                turnIndex: 0,
+                subagentSessionId: "sub-nested-2" as string | null,
+                baseCard: makeApprovalCard(
+                  "appr-grandchild-1",
+                  "tc-grandchild-check",
+                  "git_status",
+                  "sub-nested-2",
+                  2,
+                ),
+              }
+            : {
+                itemKey: "alpha-appr-sub",
+                anchorSeq: 3,
+                turnIndex: 0,
+                subagentSessionId: "sub-sec-1" as string | null,
+                baseCard: makeApprovalCard(
+                  "appr-sub-2",
+                  "tc-sub-read",
+                  "inspect_config",
+                  "sub-sec-1",
+                  2,
+                ),
+              };
+
+    const resolvedCard = matched?.approvalCard ?? {
+      ...fallback.baseCard,
+      status: outcome,
+      selectedOptionId: outcome === "approved" ? selectedOptionId : null,
+    };
+    const outerSubId =
+      matched?.subagentSessionId ??
+      resolvedCard.subagentSessionId ??
+      fallback.subagentSessionId;
+
+    ch.emitDelta(
+      sessionId,
+      {
+        itemKey: matched?.itemKey ?? fallback.itemKey,
+        kind: "approval_card",
+        turnIndex: matched?.turnIndex ?? fallback.turnIndex,
+        isComplete: true,
+        textDelta: null,
+        subagentSessionId: outerSubId,
+        approvalCard: {
+          ...resolvedCard,
+          subagentSessionId: outerSubId,
+        },
+      },
+      "replace",
+      matched?.stamp.anchorSeq ?? fallback.anchorSeq,
+    );
+    ch.setSessions(
+      ch.getSessions().map((s) =>
+        s.sessionId === sessionId
+          ? { ...s, pendingApprovals: Math.max(0, s.pendingApprovals - 1) }
+          : s,
+      ),
+    );
+    ch.broadcastSessionsSummary();
+  };
+
+  /** 本机与远程节点复用的会话与工作区命令处理器（严格执行读/写权限）。 */
+  const handleSharedSessionWorkspaceCommand = (
+    ch: MockNodeCommandChannel,
+    requestId: string,
+    command: CommandPayload,
+  ): boolean => {
+    switch (command.action) {
+      case "session_list": {
+        if (!ch.canRead()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无会话读取权限");
+          return true;
+        }
+        const list = command.payload.includeArchived
+          ? ch.getSessions()
+          : ch.getSessions().filter((s) => !s.archived);
+        ch.respondOk(requestId, {
+          action: "session_list",
+          data: { sessions: [...list] },
+        });
+        return true;
+      }
+
+      case "session_create": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无会话写入权限");
+          return true;
+        }
+        const p = command.payload;
+        sessionSeq += 1;
+        ch.onSpawnProcess?.();
+        const newId = `sess-created-${sessionSeq}`;
+        const newGen = `gen-created-${sessionSeq}` as TimelineGenerationToken;
+        const createdCaps = mockCapabilitiesFor(p.harnessId);
+        const useWorktree = p.useWorktree === true;
+        const branchName = p.newBranch?.trim() || (useWorktree ? `auri/${newId}` : p.baseBranch?.trim() || "main");
+        const createdSummary: SessionSummary = {
+          sessionId: newId,
+          workspacePath: p.workspacePath,
+          harnessId: p.harnessId,
+          title: p.title ?? `会话 ${sessionSeq}`,
+          generation: newGen,
+          isRunning: false,
+          pendingApprovals: 0,
+          queuedInputs: 0,
+          archived: false,
+          capabilities: createdCaps,
+          model: p.model ?? createdCaps.defaultModel ?? null,
+          permissionMode: p.permissionMode ?? createdCaps.defaultPermissionMode ?? null,
+          gitBranch: branchName,
+          isWorktree: useWorktree,
+          worktreePath: useWorktree ? `${p.workspacePath}/.worktrees/${newId}` : null,
+          worktreeCleaned: false,
+        };
+        ch.setSessions([createdSummary, ...ch.getSessions()]);
+        ch.setHistoryPages(newId, [[]]);
+        ch.respondOk(requestId, {
+          action: "session_create",
+          data: { sessionId: newId, generation: newGen, capabilities: createdCaps },
+        });
+        ch.broadcastSessionsSummary();
+        return true;
+      }
+
+      case "session_rename": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无会话重命名权限");
+          return true;
+        }
+        const p = command.payload;
+        const existing = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        if (!existing) {
+          ch.respondErr(requestId, "invalid_request", `未找到会话：${p.sessionId}`);
+          return true;
+        }
+        const trimmed = p.title?.trim() ?? "";
+        const updated: SessionSummary = {
+          ...existing,
+          title: trimmed.length > 0 ? trimmed : null,
+        };
+        ch.setSessions(
+          ch.getSessions().map((s) => (s.sessionId === p.sessionId ? updated : s)),
+        );
+        ch.broadcastSessionsSummary();
+        ch.respondOk(requestId, {
+          action: "session_rename",
+          data: updated,
+        });
+        return true;
+      }
+
+      case "session_config_update": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无会话配置变更权限");
+          return true;
+        }
+        const p = command.payload;
+        const existing = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        if (!existing) {
+          ch.respondErr(requestId, "invalid_request", `未找到会话：${p.sessionId}`);
+          return true;
+        }
+        let nextModel = existing.model ?? existing.capabilities.defaultModel ?? null;
+        let nextPermissionMode =
+          existing.permissionMode ?? existing.capabilities.defaultPermissionMode ?? null;
+
+        if (p.model !== undefined && p.model !== null) {
+          const cleanModel = p.model.trim();
+          if (
+            !cleanModel ||
+            (existing.capabilities.models.length > 0 &&
+              !existing.capabilities.models.includes(cleanModel))
+          ) {
+            ch.respondErr(requestId, "invalid_request", `不支持的模型标识：${p.model}`);
+            return true;
+          }
+          nextModel = cleanModel;
+        }
+
+        if (p.permissionMode !== undefined && p.permissionMode !== null) {
+          if (existing.capabilities.permissionModes.length === 0) {
+            ch.respondErr(
+              requestId,
+              "capability_unsupported",
+              `驱动 ${existing.harnessId} 不支持运行时切换权限模式`,
+            );
+            return true;
+          }
+          const validMode = existing.capabilities.permissionModes.some(
+            (m) => m.id === p.permissionMode,
+          );
+          if (!validMode) {
+            ch.respondErr(
+              requestId,
+              "invalid_request",
+              `不支持的权限模式：${p.permissionMode}`,
+            );
+            return true;
+          }
+          nextPermissionMode = p.permissionMode;
+        }
+
+        const updated: SessionSummary = {
+          ...existing,
+          model: nextModel,
+          permissionMode: nextPermissionMode,
+        };
+        ch.setSessions(
+          ch.getSessions().map((s) => (s.sessionId === p.sessionId ? updated : s)),
+        );
+        ch.broadcastSessionsSummary();
+        ch.respondOk(requestId, {
+          action: "session_config_update",
+          data: updated,
+        });
+        return true;
+      }
+
+      case "session_fork": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无派生会话权限");
+          return true;
+        }
+        const p = command.payload;
+        const source = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        if (!source) {
+          ch.respondErr(requestId, "invalid_request", `未找到源会话：${p.sessionId}`);
+          return true;
+        }
+        if (!source.capabilities.supportsFork) {
+          ch.respondErr(
+            requestId,
+            "capability_unsupported",
+            `驱动 ${source.harnessId} 不支持 session_fork`,
+          );
+          return true;
+        }
+        sessionSeq += 1;
+        const forkedSessionId = `sess-fork-${sessionSeq}`;
+        const generation = `gen-fork-${sessionSeq}` as TimelineGenerationToken;
+        const useWorktree = p.useWorktree === true;
+        const branchName =
+          p.newBranch?.trim() ||
+          (useWorktree ? `fork/${forkedSessionId}` : p.baseBranch?.trim() || source.gitBranch || "main");
+        const forkedSummary: SessionSummary = {
+          ...source,
+          sessionId: forkedSessionId,
+          title: source.title ? `${source.title} (Fork)` : `派生会话 ${sessionSeq}`,
+          generation,
+          isRunning: false,
+          pendingApprovals: 0,
+          queuedInputs: 0,
+          archived: false,
+          gitBranch: branchName,
+          isWorktree: useWorktree,
+          worktreePath: useWorktree
+            ? `${source.workspacePath}/.worktrees/${forkedSessionId}`
+            : null,
+          worktreeCleaned: false,
+        };
+        const clonedPages = ch
+          .getHistoryPages(p.sessionId)
+          .map((page) => page.map((item) => ({ ...item, stamp: { ...item.stamp, generation } })));
+        ch.setSessions([forkedSummary, ...ch.getSessions()]);
+        ch.setHistoryPages(forkedSessionId, clonedPages);
+        ch.broadcastSessionsSummary();
+        ch.respondOk(requestId, {
+          action: "session_fork",
+          data: {
+            sourceSessionId: p.sessionId,
+            forkedSessionId,
+            generation,
+          },
+        });
+        return true;
+      }
+
+      case "session_steer": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无实时插话权限");
+          return true;
+        }
+        const p = command.payload;
+        const sess = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        if (!sess) {
+          ch.respondErr(requestId, "invalid_request", `未找到会话：${p.sessionId}`);
+          return true;
+        }
+        if (!sess.capabilities.supportsSteer) {
+          ch.respondErr(
+            requestId,
+            "capability_unsupported",
+            `驱动 ${sess.harnessId} 不支持 session_steer`,
+          );
+          return true;
+        }
+        const seq = ++eventSeqCounter;
+        const anchor = ++nextAnchorSeq;
+        ch.respondOk(requestId, {
+          action: "session_steer",
+          data: {
+            sessionId: p.sessionId,
+            runId: `run-steer-${seq}`,
+            turnId: `turn-steer-${seq}`,
+          },
+        });
+        ch.emitDelta(
+          p.sessionId,
+          {
+            itemKey: `steer-${anchor}`,
+            kind: "user_prompt",
+            turnIndex: 2,
+            isComplete: true,
+            textDelta: p.text,
+            subagentSessionId: null,
+          },
+          "replace",
+          anchor,
+        );
+        return true;
+      }
+
+      case "session_revert": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无历史回退权限");
+          return true;
+        }
+        const p = command.payload;
+        const sess = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        if (!sess) {
+          ch.respondErr(requestId, "invalid_request", `未找到会话：${p.sessionId}`);
+          return true;
+        }
+        if (!sess.capabilities.supportsRevert) {
+          ch.respondErr(
+            requestId,
+            "capability_unsupported",
+            `驱动 ${sess.harnessId} 不支持 session_revert`,
+          );
+          return true;
+        }
+        if (!Number.isInteger(p.beforeTurnIndex) || p.beforeTurnIndex < 0) {
+          ch.respondErr(requestId, "invalid_request", "无效的回退轮次索引");
+          return true;
+        }
+        const nextGen = `gen-revert-${++eventSeqCounter}` as TimelineGenerationToken;
+        const prunedPages = ch
+          .getHistoryPages(p.sessionId)
+          .map((page) =>
+            page
+              .filter((item) => item.turnIndex < p.beforeTurnIndex)
+              .map((item) => ({ ...item, stamp: { ...item.stamp, generation: nextGen } })),
+          );
+        ch.setHistoryPages(p.sessionId, prunedPages.length > 0 ? prunedPages : [[]]);
+        ch.setSessions(
+          ch.getSessions().map((s) =>
+            s.sessionId === p.sessionId ? { ...s, generation: nextGen } : s,
+          ),
+        );
+        ch.emitReset(p.sessionId, nextGen);
+        ch.broadcastSessionsSummary();
+        ch.respondOk(requestId, {
+          action: "session_revert",
+          data: {
+            sessionId: p.sessionId,
+            generation: nextGen,
+            revertedToTurnIndex: p.beforeTurnIndex,
+            filesystemUnchanged: true,
+          },
+        });
+        return true;
+      }
+
+      case "session_review": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无代码审查权限");
+          return true;
+        }
+        const p = command.payload;
+        const sess = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        if (!sess) {
+          ch.respondErr(requestId, "invalid_request", `未找到会话：${p.sessionId}`);
+          return true;
+        }
+        if (!sess.capabilities.supportsReview) {
+          ch.respondErr(
+            requestId,
+            "capability_unsupported",
+            `驱动 ${sess.harnessId} 不支持 session_review`,
+          );
+          return true;
+        }
+        const runId = `run-review-${++eventSeqCounter}`;
+        ch.respondOk(requestId, {
+          action: "session_review",
+          data: {
+            sessionId: p.sessionId,
+            runId,
+            generation: sess.generation,
+          },
+        });
+        const anchor = ++nextAnchorSeq;
+        ch.emitDelta(
+          p.sessionId,
+          {
+            itemKey: `review-diff-${anchor}`,
+            kind: "file_diff",
+            turnIndex: 2,
+            isComplete: true,
+            textDelta: `内联代码审查完成（${p.target.type}）`,
+            subagentSessionId: null,
+            fileDiff: sampleFileDiffFixture,
+          },
+          "replace",
+          anchor,
+        );
+        return true;
+      }
+
+      case "session_archive": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无会话归档权限");
+          return true;
+        }
+        const p = command.payload;
+        ch.setSessions(
+          ch.getSessions().map((s) => {
+            if (s.sessionId !== p.sessionId) return s;
+            const shouldClean = p.archived && p.cleanupWorktree === true && s.isWorktree;
+            return {
+              ...s,
+              archived: p.archived,
+              ...(shouldClean ? { worktreeCleaned: true, worktreePath: null } : {}),
+            };
+          }),
+        );
+        ch.broadcastSessionsSummary();
+        ch.respondOk(requestId, {
+          action: "session_archive",
+          data: { sessionId: p.sessionId, archived: p.archived },
+        });
+        return true;
+      }
+
+      case "session_delete_hard": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无会话删除权限");
+          return true;
+        }
+        const p = command.payload;
+        ch.setSessions(ch.getSessions().filter((s) => s.sessionId !== p.sessionId));
+        ch.deleteSessionData(p.sessionId);
+        ch.broadcastSessionsSummary();
+        ch.respondOk(requestId, {
+          action: "session_delete_hard",
+          data: {
+            sessionId: p.sessionId,
+            deleted: true,
+            nativeDeleteAttempted: false,
+            nativeDeleteSucceeded: false,
+          },
+        });
+        return true;
+      }
+
+      case "approval_decide": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无审批裁决权限");
+          return true;
+        }
+        const p = command.payload;
+        const finishDecide = () => {
+          const outcome = p.decision.outcome === "selected" ? "approved" : "cancelled";
+          const optionId =
+            p.decision.outcome === "selected" ? p.decision.optionId : null;
+          applyApprovalResolution(ch, p.sessionId, p.approvalId, outcome, optionId);
+          ch.respondOk(requestId, {
+            action: "approval_decide",
+            data: {
+              sessionId: p.sessionId,
+              approvalId: p.approvalId,
+              applied: true,
+            },
+          });
+        };
+        if (approvalDelayMs > 0) {
+          setTimeout(finishDecide, approvalDelayMs);
+        } else {
+          finishDecide();
+        }
+        return true;
+      }
+
+      case "elicitation_respond": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无提问响应权限");
+          return true;
+        }
+        const p = command.payload;
+        if (p.decision.kind !== "submit" && p.decision.kind !== "cancelled") {
+          ch.respondErr(requestId, "invalid_request", "无效的结构化提问裁决类型");
+          return true;
+        }
+        const nextStatus = p.decision.kind === "submit" ? "submitted" : "cancelled";
+        const submittedAnswer =
+          p.decision.kind === "submit"
+            ? {
+                answers: p.decision.answers.map((a) => ({
+                  questionId: a.questionId,
+                  selectedOptionIds: [...a.selectedOptionIds],
+                })),
+                customNote: p.decision.customNote ?? null,
+              }
+            : null;
+        const seq = ++eventSeqCounter;
+        let matched: TimelineHistoryItem | null = null;
+        for (const page of ch.getHistoryPages(p.sessionId)) {
+          matched = updateElicitationCardInItems(
+            page,
+            p.elicitationId,
+            nextStatus,
+            submittedAnswer,
+            seq,
+          );
+          if (matched) break;
+        }
+        if (!matched) {
+          matched =
+            updateElicitationCardInItems(sub1Page0, p.elicitationId, nextStatus, submittedAnswer, seq) ??
+            updateElicitationCardInItems(nestedSubPage0, p.elicitationId, nextStatus, submittedAnswer, seq);
+        }
+        if (!matched || !matched.elicitationCard) {
+          ch.respondErr(
+            requestId,
+            "invalid_request",
+            `未找到结构化提问卡：${p.elicitationId}`,
+          );
+          return true;
+        }
+        const outerSubId =
+          matched.subagentSessionId ?? matched.elicitationCard.subagentSessionId ?? null;
+        ch.emitDelta(
+          p.sessionId,
+          {
+            itemKey: matched.itemKey,
+            kind: "elicitation_card",
+            turnIndex: matched.turnIndex,
+            isComplete: true,
+            textDelta: null,
+            subagentSessionId: outerSubId,
+            elicitationCard: matched.elicitationCard,
+          },
+          "replace",
+          matched.stamp.anchorSeq,
+        );
+        ch.respondOk(requestId, {
+          action: "elicitation_respond",
+          data: {
+            sessionId: p.sessionId,
+            elicitationId: p.elicitationId,
+            status: nextStatus,
+          },
+        });
+        return true;
+      }
+
+      case "blob_lease_release": {
+        if (!ch.canWrite()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无租约释放权限");
+          return true;
+        }
+        releasedBlobIds.push(command.payload.blobId);
+        ch.respondOk(requestId, {
+          action: "blob_lease_release",
+          data: { accepted: true },
+        });
+        return true;
+      }
+
+      case "workspace_files_list": {
+        if (!ch.canRead()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无工作区文件列举权限");
+          return true;
+        }
+        const p = command.payload;
+        if (p.pathPrefix && isUnsafeWorkspacePath(p.pathPrefix)) {
+          ch.respondErr(requestId, "invalid_request", "非法的路径前缀参数");
+          return true;
+        }
+        const prefix = p.pathPrefix?.trim() || "";
+        const filtered = workspaceFileFixtures
+          .filter((f) => (p.changedOnly ? f.changeKind !== null : true))
+          .filter((f) => (prefix ? f.path.startsWith(prefix) : true))
+          .map<WorkspaceFileEntryWire>((f) => ({
+            path: f.path,
+            changeKind: f.changeKind,
+            additions: f.additions,
+            deletions: f.deletions,
+          }));
+        ch.respondOk(requestId, {
+          action: "workspace_files_list",
+          data: {
+            sessionId: p.sessionId,
+            files: filtered,
+            truncated: false,
+            totalCount: filtered.length,
+          },
+        });
+        return true;
+      }
+
+      case "workspace_read_file": {
+        if (!ch.canRead()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无工作区只读访问权限");
+          return true;
+        }
+        const p = command.payload;
+        if (isUnsafeWorkspacePath(p.path)) {
+          ch.respondErr(
+            requestId,
+            "invalid_request",
+            "非法工作区相对路径：禁止绝对路径或 ../ 路径穿越",
+          );
+          return true;
+        }
+        const file = workspaceFileFixtures.find((f) => f.path === p.path);
+        if (!file) {
+          ch.respondErr(requestId, "invalid_request", `未找到工作区文件：${p.path}`);
+          return true;
+        }
+
+        let result: WorkspaceReadFileResult;
+        if (
+          file.byteLen > WORKSPACE_READ_FILE_MAX_BYTES ||
+          (p.includeBase && (file.baseByteLen ?? 0) > WORKSPACE_READ_FILE_MAX_BYTES)
+        ) {
+          result = {
+            sessionId: p.sessionId,
+            path: file.path,
+            content: null,
+            baseContent: null,
+            contentBlobId: null,
+            baseContentBlobId: null,
+            isBinary: false,
+            exceedsSizeLimit: true,
+            byteLen: file.byteLen,
+            baseByteLen: null,
+          };
+        } else if (file.isBinary) {
+          result = {
+            sessionId: p.sessionId,
+            path: file.path,
+            content: null,
+            baseContent: null,
+            contentBlobId: null,
+            baseContentBlobId: null,
+            isBinary: true,
+            exceedsSizeLimit: false,
+            byteLen: file.byteLen,
+            baseByteLen: null,
+          };
+        } else {
+          const baseBytes = p.includeBase ? (file.baseByteLen ?? 0) : 0;
+          const totalBytes = file.byteLen + baseBytes;
+          if (totalBytes <= WORKSPACE_READ_FILE_INLINE_MAX_BYTES) {
+            result = {
+              sessionId: p.sessionId,
+              path: file.path,
+              content: file.content,
+              baseContent: p.includeBase ? file.baseContent : null,
+              contentBlobId: null,
+              baseContentBlobId: null,
+              isBinary: false,
+              exceedsSizeLimit: false,
+              byteLen: file.byteLen,
+              baseByteLen: p.includeBase ? file.baseByteLen : null,
+            };
+          } else {
+            result = {
+              sessionId: p.sessionId,
+              path: file.path,
+              content: null,
+              baseContent: null,
+              contentBlobId: file.contentBlobId,
+              baseContentBlobId: p.includeBase ? file.baseContentBlobId : null,
+              isBinary: false,
+              exceedsSizeLimit: false,
+              byteLen: file.byteLen,
+              baseByteLen: p.includeBase ? file.baseByteLen : null,
+            };
+          }
+        }
+        ch.respondOk(requestId, {
+          action: "workspace_read_file",
+          data: result,
+        });
+        return true;
+      }
+
+      case "session_history_page": {
+        if (!ch.canRead()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无历史分页读取权限");
+          return true;
+        }
+        const p = command.payload;
+        if (p.subagentSessionId === "sub-sec-1") {
+          const turn = p.cursorTurn ?? 0;
+          const items = turn === 0 ? sub1Page0 : sub1Page1;
+          ch.respondOk(requestId, {
+            action: "session_history_page",
+            data: {
+              sessionId: p.sessionId,
+              generation: GEN_ALPHA,
+              subagentSessionId: "sub-sec-1",
+              items,
+              nextCursorTurn: turn === 0 ? 1 : null,
+              persistedWatermarkSeq: 40,
+              hasWriteGap: false,
+            },
+          });
+          return true;
+        }
+        if (p.subagentSessionId === "sub-nested-2") {
+          ch.respondOk(requestId, {
+            action: "session_history_page",
+            data: {
+              sessionId: p.sessionId,
+              generation: GEN_ALPHA,
+              subagentSessionId: "sub-nested-2",
+              items: nestedSubPage0,
+              nextCursorTurn: null,
+              persistedWatermarkSeq: 41,
+              hasWriteGap: false,
+            },
+          });
+          return true;
+        }
+        const pages = ch.getHistoryPages(p.sessionId);
+        const targetIdx =
+          p.cursorTurn === null || p.cursorTurn === undefined
+            ? Math.max(0, pages.length - 1)
+            : Math.max(0, Math.min(pages.length - 1, p.cursorTurn));
+        const items = pages[targetIdx] ?? [];
+        const nextCursorTurn = targetIdx > 0 ? targetIdx - 1 : null;
+        const sess = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        ch.respondOk(requestId, {
+          action: "session_history_page",
+          data: {
+            sessionId: p.sessionId,
+            generation: sess?.generation ?? GEN_ALPHA,
+            subagentSessionId: null,
+            items,
+            nextCursorTurn,
+            persistedWatermarkSeq: 15,
+            hasWriteGap: false,
+          },
+        });
+        return true;
+      }
+
+      case "session_subagents_list": {
+        if (!ch.canRead()) {
+          ch.respondErr(requestId, "unauthorized", "当前连接范围无子代理列表读取权限");
+          return true;
+        }
+        const p = command.payload;
+        const sess = ch.getSessions().find((s) => s.sessionId === p.sessionId);
+        const allEntries = subagentsBySession.get(p.sessionId) ?? [];
+        const targetParent = p.parentSessionId ?? p.sessionId;
+        const filtered = allEntries.filter(
+          (entry) => entry.parentSessionId === targetParent,
+        );
+        ch.respondOk(requestId, {
+          action: "session_subagents_list",
+          data: {
+            sessionId: p.sessionId,
+            generation: sess?.generation ?? GEN_ALPHA,
+            subagents: filtered,
+          },
+        });
+        return true;
+      }
+
+      default:
+        return false;
+    }
+  };
+
+  const localChannelContext: MockNodeCommandChannel = {
+    canRead: hasReadScope,
+    canWrite: hasWriteScope,
+    getSessions: () => sessions,
+    setSessions: (next) => {
+      sessions = next;
+    },
+    broadcastSessionsSummary,
+    getHistoryPages: (sessionId) => mainHistoryBySession.get(sessionId) ?? [[]],
+    setHistoryPages: (sessionId, pages) => {
+      mainHistoryBySession.set(sessionId, pages);
+    },
+    deleteSessionData: (sessionId) => {
+      mainHistoryBySession.delete(sessionId);
+      queuedPromptsBySession.delete(sessionId);
+    },
+    emitDelta: emitStreamDelta,
+    emitReset: (streamId, newGeneration) => {
+      for (const [subId, targetStreamId] of streamSubscriptions) {
+        if (targetStreamId === streamId) {
+          emitFrame({
+            type: "stream_reset",
+            subscriptionId: subId,
+            generation: newGeneration,
+          });
+        }
+      }
+    },
+    respondOk: (requestId, response) => respondOk(requestId, response),
+    respondErr: (requestId, category, message) => {
+      emitFrame({
+        type: "command_result",
+        requestId,
+        outcome: { status: "err", category, message },
+      });
+    },
+    onSpawnProcess: () => {
+      spawnedProcessCount += 1;
+    },
+  };
+
   const respondOk = (requestId: string, response: CommandResponse) => {
     emitFrame({
       type: "command_result",
@@ -1303,6 +2677,10 @@ export function createMockWorkbenchTransport(
       payload: command.payload,
       nodeId,
     });
+
+    if (handleSharedSessionWorkspaceCommand(localChannelContext, requestId, command)) {
+      return;
+    }
 
     const rejectUnauthorized = (message: string) => {
       emitFrame({
@@ -1415,49 +2793,6 @@ export function createMockWorkbenchTransport(
         });
         return;
 
-      case "session_list": {
-        if (!requireRead()) return;
-        const list = command.payload.includeArchived
-          ? sessions
-          : sessions.filter((s) => !s.archived);
-        respondOk(requestId, {
-          action: "session_list",
-          data: { sessions: [...list] },
-        });
-        return;
-      }
-
-      case "session_create": {
-        if (!requireWrite()) return;
-        sessionSeq += 1;
-        spawnedProcessCount += 1;
-        const newId = `sess-created-${sessionSeq}`;
-        const newGen = `gen-created-${sessionSeq}` as TimelineGenerationToken;
-        const createdCaps = mockCapabilitiesFor(command.payload.harnessId);
-        const createdSummary: SessionSummary = {
-          sessionId: newId,
-          workspacePath: command.payload.workspacePath,
-          harnessId: command.payload.harnessId,
-          title: command.payload.title ?? `会话 ${sessionSeq}`,
-          generation: newGen,
-          isRunning: false,
-          pendingApprovals: 0,
-          queuedInputs: 0,
-          archived: false,
-          capabilities: createdCaps,
-          isWorktree: false,
-          worktreeCleaned: false,
-        };
-        sessions = [createdSummary, ...sessions];
-        mainHistoryBySession.set(newId, [[]]);
-        respondOk(requestId, {
-          action: "session_create",
-          data: { sessionId: newId, generation: newGen, capabilities: createdCaps },
-        });
-        broadcastSessionsSummary();
-        return;
-      }
-
       case "session_prewarm": {
         if (!requireWrite()) return;
         const p = command.payload;
@@ -1507,79 +2842,6 @@ export function createMockWorkbenchTransport(
         } else {
           finishPrewarm();
         }
-        return;
-      }
-
-      case "session_history_page": {
-        if (!requireRead()) return;
-        const p = command.payload;
-        if (p.subagentSessionId === "sub-sec-1") {
-          const turn = p.cursorTurn ?? 0;
-          const items = turn === 0 ? sub1Page0 : sub1Page1;
-          respondOk(requestId, {
-            action: "session_history_page",
-            data: {
-              sessionId: p.sessionId,
-              generation: GEN_ALPHA,
-              subagentSessionId: "sub-sec-1",
-              items,
-              nextCursorTurn: turn === 0 ? 1 : null,
-              persistedWatermarkSeq: 40,
-              hasWriteGap: false,
-            },
-          });
-          return;
-        }
-        if (p.subagentSessionId === "sub-nested-2") {
-          respondOk(requestId, {
-            action: "session_history_page",
-            data: {
-              sessionId: p.sessionId,
-              generation: GEN_ALPHA,
-              subagentSessionId: "sub-nested-2",
-              items: nestedSubPage0,
-              nextCursorTurn: null,
-              persistedWatermarkSeq: 40,
-              hasWriteGap: false,
-            },
-          });
-          return;
-        }
-        const pages = mainHistoryBySession.get(p.sessionId) ?? [[]];
-        const targetIdx =
-          p.cursorTurn === null || p.cursorTurn === undefined
-            ? Math.max(0, pages.length - 1)
-            : Math.max(0, Math.min(pages.length - 1, p.cursorTurn));
-        const items = pages[targetIdx] ?? [];
-        const nextCursorTurn = targetIdx > 0 ? targetIdx - 1 : null;
-        const sess = sessions.find((s) => s.sessionId === p.sessionId);
-        respondOk(requestId, {
-          action: "session_history_page",
-          data: {
-            sessionId: p.sessionId,
-            generation: sess?.generation ?? GEN_ALPHA,
-            subagentSessionId: null,
-            items,
-            nextCursorTurn,
-            persistedWatermarkSeq: 15,
-            hasWriteGap: false,
-          },
-        });
-        return;
-      }
-
-      case "session_subagents_list": {
-        if (!requireRead()) return;
-        const p = command.payload;
-        const sess = sessions.find((s) => s.sessionId === p.sessionId);
-        respondOk(requestId, {
-          action: "session_subagents_list",
-          data: {
-            sessionId: p.sessionId,
-            generation: sess?.generation ?? GEN_ALPHA,
-            subagents: subagentsBySession.get(p.sessionId) ?? [],
-          },
-        });
         return;
       }
 
@@ -1853,132 +3115,6 @@ export function createMockWorkbenchTransport(
         return;
       }
 
-      case "approval_decide": {
-        if (!requireWrite()) return;
-        const p = command.payload;
-        const finishDecide = () => {
-          const isSelected = p.decision.outcome === "selected";
-          const cardMeta =
-            p.approvalId === "appr-main-4"
-              ? {
-                  itemKey: "alpha-appr-main",
-                  anchorSeq: 14,
-                  baseCard: makeApprovalCard(
-                    "appr-main-4",
-                    "tc-main-exec",
-                    "run_command: cargo build",
-                    null,
-                    4,
-                  ),
-                }
-              : p.approvalId === "appr-local-cancel"
-                ? {
-                    itemKey: "alpha-appr-cancel",
-                    anchorSeq: 17,
-                    baseCard: makeApprovalCard(
-                      "appr-local-cancel",
-                      "tc-local-cancel",
-                      "write_temp_file",
-                      null,
-                      2,
-                    ),
-                  }
-                : {
-                    itemKey: "alpha-appr-sub",
-                    anchorSeq: 16,
-                    baseCard: makeApprovalCard(
-                      "appr-sub-2",
-                      "tc-sub-read",
-                      "inspect_config",
-                      "sub-sec-1",
-                      2,
-                    ),
-                  };
-          emitStreamDelta(
-            p.sessionId,
-            {
-              itemKey: cardMeta.itemKey,
-              kind: "approval_card",
-              turnIndex: 1,
-              isComplete: true,
-              textDelta: null,
-              subagentSessionId: null,
-              approvalCard: {
-                ...cardMeta.baseCard,
-                status: isSelected ? "approved" : "cancelled",
-                selectedOptionId:
-                  p.decision.outcome === "selected" ? p.decision.optionId : null,
-              },
-            },
-            "replace",
-            cardMeta.anchorSeq,
-          );
-          sessions = sessions.map((s) =>
-            s.sessionId === p.sessionId
-              ? { ...s, pendingApprovals: Math.max(0, s.pendingApprovals - 1) }
-              : s,
-          );
-          broadcastSessionsSummary();
-          respondOk(requestId, {
-            action: "approval_decide",
-            data: {
-              sessionId: p.sessionId,
-              approvalId: p.approvalId,
-              applied: true,
-            },
-          });
-        };
-        if (approvalDelayMs > 0) {
-          setTimeout(finishDecide, approvalDelayMs);
-        } else {
-          finishDecide();
-        }
-        return;
-      }
-
-      case "blob_lease_release": {
-        if (!requireWrite()) return;
-        releasedBlobIds.push(command.payload.blobId);
-        respondOk(requestId, {
-          action: "blob_lease_release",
-          data: { accepted: true },
-        });
-        return;
-      }
-
-      case "session_archive": {
-        if (!requireWrite()) return;
-        const p = command.payload;
-        sessions = sessions.map((s) =>
-          s.sessionId === p.sessionId ? { ...s, archived: p.archived } : s,
-        );
-        broadcastSessionsSummary();
-        respondOk(requestId, {
-          action: "session_archive",
-          data: { sessionId: p.sessionId, archived: p.archived },
-        });
-        return;
-      }
-
-      case "session_delete_hard": {
-        if (!requireWrite()) return;
-        const p = command.payload;
-        sessions = sessions.filter((s) => s.sessionId !== p.sessionId);
-        mainHistoryBySession.delete(p.sessionId);
-        queuedPromptsBySession.delete(p.sessionId);
-        broadcastSessionsSummary();
-        respondOk(requestId, {
-          action: "session_delete_hard",
-          data: {
-            sessionId: p.sessionId,
-            deleted: true,
-            nativeDeleteAttempted: false,
-            nativeDeleteSucceeded: false,
-          },
-        });
-        return;
-      }
-
       case "remote_status": {
         if (!requireAdmin()) return;
         respondOk(requestId, {
@@ -2106,6 +3242,34 @@ export function createMockWorkbenchTransport(
           });
           return;
         }
+        const effectiveRole = p.grantedRole ?? target.role;
+        if (p.approve) {
+          if (effectiveRole === "unknown") {
+            emitFrame({
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "invalid_request",
+                message: "不允许授予 unknown 角色",
+              },
+            });
+            return;
+          }
+          if (target.role === "notifier" && effectiveRole === "client") {
+            emitFrame({
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "invalid_request",
+                message: "安全策略禁止将 notifier 申请越权提级为 client",
+              },
+            });
+            return;
+          }
+        }
+
         pendingPairingRequests = pendingPairingRequests.filter(
           (r) => r.requestId !== p.requestId,
         );
@@ -2119,10 +3283,10 @@ export function createMockWorkbenchTransport(
               d.pushBindingNotifierId === target.deviceId,
           ).length;
           const createdDevice: PairedDeviceSummary =
-            target.role === "notifier"
+            effectiveRole === "notifier"
               ? {
                   deviceId: target.deviceId,
-                  role: target.role,
+                  role: effectiveRole,
                   revoked: false,
                   authGeneration: 1,
                   publicKeyFingerprint: target.publicKeyFingerprint,
@@ -2130,7 +3294,7 @@ export function createMockWorkbenchTransport(
                 }
               : {
                   deviceId: target.deviceId,
-                  role: target.role,
+                  role: effectiveRole,
                   revoked: false,
                   authGeneration: 1,
                   publicKeyFingerprint: target.publicKeyFingerprint,
@@ -2227,37 +3391,6 @@ export function createMockWorkbenchTransport(
         return;
       }
 
-      case "session_rename":
-      case "session_config_update":
-      case "elicitation_respond": {
-        if (!requireWrite()) return;
-        emitFrame({
-          type: "command_result",
-          requestId,
-          outcome: {
-            status: "err",
-            category: "capability_unsupported",
-            message: `指令 ${command.action} 暂未启用`,
-          },
-        });
-        return;
-      }
-
-      case "workspace_files_list":
-      case "workspace_read_file": {
-        if (!requireRead()) return;
-        emitFrame({
-          type: "command_result",
-          requestId,
-          outcome: {
-            status: "err",
-            category: "capability_unsupported",
-            message: `指令 ${command.action} 暂未启用`,
-          },
-        });
-        return;
-      }
-
       case "harness_config_list": {
         if (!requireAdmin()) return;
         const harnesses = ["codex", "pi", "agy"]
@@ -2270,7 +3403,7 @@ export function createMockWorkbenchTransport(
           action: "harness_config_list",
           data: {
             harnesses,
-            globalMaxConcurrentProcesses: 8,
+            globalMaxConcurrentProcesses,
             activeRootProcesses: 0,
           },
         });
@@ -2324,13 +3457,29 @@ export function createMockWorkbenchTransport(
 
       case "host_concurrency_update": {
         if (!requireAdmin()) return;
-        emitFrame({
-          type: "command_result",
-          requestId,
-          outcome: {
-            status: "err",
-            category: "capability_unsupported",
-            message: "host_concurrency_update 暂未启用",
+        const nextLimit = command.payload.globalMaxConcurrentProcesses;
+        if (
+          !Number.isInteger(nextLimit) ||
+          nextLimit < 1 ||
+          nextLimit > 16
+        ) {
+          emitFrame({
+            type: "command_result",
+            requestId,
+            outcome: {
+              status: "err",
+              category: "invalid_request",
+              message: "全局进程池并发上限必须在 1..=16 范围内",
+            },
+          });
+          return;
+        }
+        globalMaxConcurrentProcesses = nextLimit;
+        respondOk(requestId, {
+          action: "host_concurrency_update",
+          data: {
+            globalMaxConcurrentProcesses,
+            activeRootProcesses: 0,
           },
         });
         return;
@@ -2747,36 +3896,13 @@ export function createMockWorkbenchTransport(
       }
     },
     resolveApprovalRemotely: (sessionId, approvalId, outcome, selectedOptionId = null) => {
-      const cardItemKey =
-        approvalId === "appr-main-4" ? "alpha-appr-main" : "alpha-appr-sub";
-      const baseCard =
-        approvalId === "appr-main-4"
-          ? makeApprovalCard("appr-main-4", "tc-main-exec", "run_command: cargo build", null, 4)
-          : makeApprovalCard("appr-sub-2", "tc-sub-read", "inspect_config", "sub-sec-1", 2);
-      emitStreamDelta(
+      applyApprovalResolution(
+        localChannelContext,
         sessionId,
-        {
-          itemKey: cardItemKey,
-          kind: "approval_card",
-          turnIndex: 1,
-          isComplete: true,
-          textDelta: null,
-          subagentSessionId: null,
-          approvalCard: {
-            ...baseCard,
-            status: outcome,
-            selectedOptionId: outcome === "approved" ? (selectedOptionId ?? "allow_once") : null,
-          },
-        },
-        "replace",
-        approvalId === "appr-main-4" ? 14 : 16,
+        approvalId,
+        outcome,
+        outcome === "approved" ? (selectedOptionId ?? "allow_once") : null,
       );
-      sessions = sessions.map((s) =>
-        s.sessionId === sessionId
-          ? { ...s, pendingApprovals: Math.max(0, s.pendingApprovals - 1) }
-          : s,
-      );
-      broadcastSessionsSummary();
     },
     setSessionsSummary: (nextSessions) => {
       sessions = [...nextSessions];
@@ -2896,7 +4022,7 @@ export function createMockWorkbenchTransport(
         const scope = snap.grantedScope ?? "remote_client";
         const canReadRemote = scope === "remote_client" || scope === "local_owner";
         const canWriteRemote = scope === "remote_client" || scope === "local_owner";
-        let nodeSessions = remoteSessionsByNode.get(targetNodeId) ?? [];
+        const nodeSessions = remoteSessionsByNode.get(targetNodeId) ?? [];
 
         if (frame.type === "subscribe") {
           if (frame.target.kind === "watch" && frame.target.topic === "sessions_summary") {
@@ -2931,129 +4057,86 @@ export function createMockWorkbenchTransport(
           nodeId: targetNodeId,
         });
 
+        const remoteCtx: MockNodeCommandChannel = {
+          canRead: () => canReadRemote,
+          canWrite: () => canWriteRemote,
+          getSessions: () => remoteSessionsByNode.get(targetNodeId) ?? [],
+          setSessions: (next) => {
+            remoteSessionsByNode.set(targetNodeId, next);
+          },
+          broadcastSessionsSummary: () => {
+            const subs = remoteWatchSubs.get(targetNodeId);
+            if (!subs) return;
+            const latest = remoteSessionsByNode.get(targetNodeId) ?? [];
+            watchRevision += 1;
+            for (const sub of subs) {
+              if (sub.topic === "sessions_summary") {
+                emitRemoteFrame(targetNodeId, {
+                  type: "watch_update",
+                  subscriptionId: sub.subId,
+                  revision: watchRevision,
+                  state: { topic: "sessions_summary", snapshot: [...latest] },
+                });
+              }
+            }
+          },
+          getHistoryPages: (sessionId) => {
+            let bySess = remoteHistoryByNode.get(targetNodeId);
+            if (!bySess) {
+              bySess = new Map();
+              remoteHistoryByNode.set(targetNodeId, bySess);
+            }
+            let pages = bySess.get(sessionId);
+            if (!pages) {
+              const sess = (remoteSessionsByNode.get(targetNodeId) ?? []).find(
+                (s) => s.sessionId === sessionId,
+              );
+              pages = buildDefaultRemoteHistory(
+                targetNodeId,
+                sess?.generation ?? GEN_BETA,
+              );
+              bySess.set(sessionId, pages);
+            }
+            return pages;
+          },
+          setHistoryPages: (sessionId, pages) => {
+            let bySess = remoteHistoryByNode.get(targetNodeId);
+            if (!bySess) {
+              bySess = new Map();
+              remoteHistoryByNode.set(targetNodeId, bySess);
+            }
+            bySess.set(sessionId, pages);
+          },
+          deleteSessionData: (sessionId) => {
+            remoteHistoryByNode.get(targetNodeId)?.delete(sessionId);
+          },
+          emitDelta: () => {
+            // 远程模拟通道目前不维护持久化游标流表，关键结果通过命令响应与历史回读暴露
+          },
+          emitReset: () => {
+            // 同上
+          },
+          respondOk: (reqId, response) => {
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId: reqId,
+              outcome: { status: "ok", response },
+            });
+          },
+          respondErr: (reqId, category, message) => {
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId: reqId,
+              outcome: { status: "err", category, message },
+            });
+          },
+        };
+
+        if (handleSharedSessionWorkspaceCommand(remoteCtx, requestId, command)) {
+          return;
+        }
+
         switch (command.action) {
-          case "session_list":
-            if (!canReadRemote) {
-              emitRemoteFrame(targetNodeId, {
-                type: "command_result",
-                requestId,
-                outcome: { status: "err", category: "unauthorized", message: "无读取权限" },
-              });
-              return;
-            }
-            emitRemoteFrame(targetNodeId, {
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "ok",
-                response: {
-                  action: "session_list",
-                  data: { sessions: [...nodeSessions] },
-                },
-              },
-            });
-            return;
-
-          case "session_create": {
-            if (!canWriteRemote) {
-              emitRemoteFrame(targetNodeId, {
-                type: "command_result",
-                requestId,
-                outcome: { status: "err", category: "unauthorized", message: "无创建权限" },
-              });
-              return;
-            }
-            sessionSeq += 1;
-            const createdId = `remote-${targetNodeId}-sess-${sessionSeq}`;
-            const createdCaps = mockCapabilitiesFor(command.payload.harnessId);
-            const createdSummary: SessionSummary = {
-              sessionId: createdId,
-              harnessId: command.payload.harnessId,
-              workspacePath: command.payload.workspacePath,
-              title: command.payload.title ?? `远程会话 ${sessionSeq}`,
-              isRunning: false,
-              queuedInputs: 0,
-              pendingApprovals: 0,
-              archived: false,
-              generation: GEN_BETA,
-              capabilities: createdCaps,
-              isWorktree: false,
-              worktreeCleaned: false,
-            };
-            nodeSessions = [createdSummary, ...nodeSessions];
-            remoteSessionsByNode.set(targetNodeId, nodeSessions);
-            emitRemoteFrame(targetNodeId, {
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "ok",
-                response: {
-                  action: "session_create",
-                  data: { sessionId: createdId, generation: GEN_BETA, capabilities: createdCaps },
-                },
-              },
-            });
-            return;
-          }
-
-          case "session_history_page":
-            emitRemoteFrame(targetNodeId, {
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "ok",
-                response: {
-                  action: "session_history_page",
-                  data: {
-                    sessionId: command.payload.sessionId,
-                    subagentSessionId: command.payload.subagentSessionId ?? null,
-                    generation: GEN_BETA,
-                    persistedWatermarkSeq: 2,
-                    hasWriteGap: false,
-                    items: [
-                      {
-                        stamp: { generation: GEN_BETA, eventSeq: 1, anchorSeq: 1 },
-                        turnIndex: 0,
-                        itemKey: `remote-tool-${targetNodeId}`,
-                        kind: "tool_call",
-                        mergeMode: "replace",
-                        isComplete: true,
-                        text: [
-                          `[bash] remote inspect (${targetNodeId})`,
-                          ...Array.from(
-                            { length: 24 },
-                            (_, idx) => `remote stdout line ${idx + 1}: healthy`,
-                          ),
-                          "完整日志已保存：auriga-blob://localhost/blob-remote-demo-1",
-                        ].join("\n"),
-                        subagentSessionId: null,
-                      },
-                    ],
-                    nextCursorTurn: null,
-                  },
-                },
-              },
-            });
-            return;
-
-          case "session_subagents_list":
-            emitRemoteFrame(targetNodeId, {
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "ok",
-                response: {
-                  action: "session_subagents_list",
-                  data: {
-                    sessionId: command.payload.sessionId,
-                    generation: GEN_BETA,
-                    subagents: [],
-                  },
-                },
-              },
-            });
-            return;
-
           case "session_prewarm": {
             if (!canWriteRemote) {
               emitRemoteFrame(targetNodeId, {
@@ -3159,56 +4242,6 @@ export function createMockWorkbenchTransport(
             return;
           }
 
-          case "elicitation_respond": {
-            if (!canWriteRemote) {
-              emitRemoteFrame(targetNodeId, {
-                type: "command_result",
-                requestId,
-                outcome: {
-                  status: "err",
-                  category: "unauthorized",
-                  message: "remote_notifier 无权响应结构化提问",
-                },
-              });
-              return;
-            }
-            emitRemoteFrame(targetNodeId, {
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "err",
-                category: "capability_unsupported",
-                message: `远程节点暂未启用指令：${command.action}`,
-              },
-            });
-            return;
-          }
-
-          case "workspace_files_list":
-          case "workspace_read_file": {
-            if (!canReadRemote) {
-              emitRemoteFrame(targetNodeId, {
-                type: "command_result",
-                requestId,
-                outcome: {
-                  status: "err",
-                  category: "unauthorized",
-                  message: "remote_notifier 无权读取工作区文件",
-                },
-              });
-              return;
-            }
-            emitRemoteFrame(targetNodeId, {
-              type: "command_result",
-              requestId,
-              outcome: {
-                status: "err",
-                category: "capability_unsupported",
-                message: `远程节点暂未启用指令：${command.action}`,
-              },
-            });
-            return;
-          }
           default:
             emitRemoteFrame(targetNodeId, {
               type: "command_result",
