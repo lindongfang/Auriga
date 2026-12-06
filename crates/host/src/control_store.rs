@@ -28,7 +28,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params}
 use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 6;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -104,7 +104,15 @@ CREATE INDEX IF NOT EXISTS idx_push_targets_notifier
   ON push_targets (notifier_device_id);
 ";
 
-/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5`）。
+/// `v5 -> v6` 增量只前进迁移 SQL（为 `sessions` 表增加 Git Worktree 隔离元数据列）。
+const MIGRATION_V5_TO_V6_SQL: &str = "
+ALTER TABLE sessions ADD COLUMN git_branch TEXT;
+ALTER TABLE sessions ADD COLUMN is_worktree INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
+ALTER TABLE sessions ADD COLUMN worktree_cleaned INTEGER NOT NULL DEFAULT 0;
+";
+
+/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5 -> v6`）。
 pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 2,
@@ -121,6 +129,10 @@ pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 5,
         sql: MIGRATION_V4_TO_V5_SQL,
+    },
+    MigrationStep {
+        target_version: 6,
+        sql: MIGRATION_V5_TO_V6_SQL,
     },
 ];
 
@@ -280,6 +292,12 @@ enum ControlDbRequest {
     SetSessionArchived {
         session_id: String,
         archived: bool,
+        updated_at_ms: i64,
+        reply: mpsc::SyncSender<Result<SessionRecord, ControlStoreError>>,
+    },
+    MarkSessionWorktreeCleaned {
+        session_id: String,
+        cleaned: bool,
         updated_at_ms: i64,
         reply: mpsc::SyncSender<Result<SessionRecord, ControlStoreError>>,
     },
@@ -701,6 +719,26 @@ impl ControlStore for SqliteControlStore {
         })
     }
 
+    fn mark_session_worktree_cleaned(
+        &self,
+        session_id: &str,
+        cleaned: bool,
+        updated_at_ms: i64,
+    ) -> Result<SessionRecord, ControlStoreError> {
+        if session_id.trim().is_empty() {
+            return Err(ControlStoreError::InvalidInput(
+                "session_id 不能为空".to_owned(),
+            ));
+        }
+        let session_id = session_id.to_owned();
+        self.send_req(|reply| ControlDbRequest::MarkSessionWorktreeCleaned {
+            session_id,
+            cleaned,
+            updated_at_ms,
+            reply,
+        })
+    }
+
     fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
         if session_id.trim().is_empty() {
             return Err(ControlStoreError::InvalidInput(
@@ -966,7 +1004,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v5_schema(&mut conn)?;
+        init_v6_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -981,7 +1019,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v5_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v6_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -999,7 +1037,11 @@ fn init_v5_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
            title             TEXT,
            archived          INTEGER NOT NULL DEFAULT 0,
            created_at_ms     INTEGER NOT NULL,
-           updated_at_ms     INTEGER NOT NULL
+           updated_at_ms     INTEGER NOT NULL,
+           git_branch        TEXT,
+           is_worktree       INTEGER NOT NULL DEFAULT 0,
+           worktree_path     TEXT,
+           worktree_cleaned  INTEGER NOT NULL DEFAULT 0
          );
 
          CREATE INDEX IF NOT EXISTS idx_sessions_workspace
@@ -1066,7 +1108,7 @@ fn init_v5_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
          CREATE INDEX IF NOT EXISTS idx_push_targets_notifier
            ON push_targets (notifier_device_id);
 
-         PRAGMA user_version = 5;",
+         PRAGMA user_version = 6;",
     )
     .map_err(|err| map_open_error(&err))?;
     tx.commit().map_err(|err| map_open_error(&err))?;
@@ -1431,9 +1473,26 @@ fn handle_m2_3_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool 
         ControlDbRequest::ListPushTargetRecords { reply } => {
             let _ = reply.send(exec_list_push_target_records(conn));
         }
-        _ => {}
+        other => handle_b04_db_request(conn, other),
     }
     false
+}
+
+fn handle_b04_db_request(conn: &mut Connection, req: ControlDbRequest) {
+    if let ControlDbRequest::MarkSessionWorktreeCleaned {
+        session_id,
+        cleaned,
+        updated_at_ms,
+        reply,
+    } = req
+    {
+        let _ = reply.send(exec_mark_session_worktree_cleaned(
+            conn,
+            &session_id,
+            cleaned,
+            updated_at_ms,
+        ));
+    }
 }
 
 fn exec_readiness(conn: &Connection) -> Result<StoreReadiness, ControlStoreError> {
@@ -1696,8 +1755,9 @@ fn exec_create_session(
     tx.execute(
         "INSERT INTO sessions (
            session_id, workspace_id, harness_id, native_session_id,
-           title, archived, created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+           title, archived, created_at_ms, updated_at_ms,
+           git_branch, is_worktree, worktree_path, worktree_cleaned
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             record.session_id,
             record.workspace_id,
@@ -1707,6 +1767,10 @@ fn exec_create_session(
             i64::from(u8::from(record.archived)),
             record.created_at_ms,
             record.updated_at_ms,
+            record.git_branch,
+            i64::from(u8::from(record.is_worktree)),
+            record.worktree_path,
+            i64::from(u8::from(record.worktree_cleaned)),
         ],
     )
     .map_err(|e| map_constraint_or_unavailable(&e, "会话记录或原生绑定冲突"))?;
@@ -1720,7 +1784,8 @@ fn exec_get_session(
 ) -> Result<Option<SessionRecord>, ControlStoreError> {
     conn.query_row(
         "SELECT session_id, workspace_id, harness_id, native_session_id,
-                title, archived, created_at_ms, updated_at_ms
+                title, archived, created_at_ms, updated_at_ms,
+                git_branch, is_worktree, worktree_path, worktree_cleaned
          FROM sessions WHERE session_id = ?1",
         params![session_id],
         map_session_row,
@@ -1736,7 +1801,8 @@ fn exec_list_sessions(
     let mut stmt = conn
         .prepare(
             "SELECT session_id, workspace_id, harness_id, native_session_id,
-                    title, archived, created_at_ms, updated_at_ms
+                    title, archived, created_at_ms, updated_at_ms,
+                    git_branch, is_worktree, worktree_path, worktree_cleaned
              FROM sessions
              WHERE (?1 = 1 OR archived = 0)
              ORDER BY updated_at_ms DESC, session_id ASC",
@@ -1798,7 +1864,8 @@ fn update_session_field<P: rusqlite::Params>(
     let updated = tx
         .query_row(
             "SELECT session_id, workspace_id, harness_id, native_session_id,
-                    title, archived, created_at_ms, updated_at_ms
+                    title, archived, created_at_ms, updated_at_ms,
+                    git_branch, is_worktree, worktree_path, worktree_cleaned
              FROM sessions WHERE session_id = ?1",
             params![session_id],
             map_session_row,
@@ -1847,6 +1914,8 @@ fn map_workspace_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecor
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     let archived_int: i64 = row.get(5)?;
+    let is_worktree_int: i64 = row.get(9)?;
+    let worktree_cleaned_int: i64 = row.get(11)?;
     Ok(SessionRecord {
         session_id: row.get(0)?,
         workspace_id: row.get(1)?,
@@ -1856,6 +1925,10 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         archived: archived_int != 0,
         created_at_ms: row.get(6)?,
         updated_at_ms: row.get(7)?,
+        git_branch: row.get(8)?,
+        is_worktree: is_worktree_int != 0,
+        worktree_path: row.get(10)?,
+        worktree_cleaned: worktree_cleaned_int != 0,
     })
 }
 
@@ -2199,6 +2272,20 @@ fn exec_set_session_archived(
     )
 }
 
+fn exec_mark_session_worktree_cleaned(
+    conn: &mut Connection,
+    session_id: &str,
+    cleaned: bool,
+    updated_at_ms: i64,
+) -> Result<SessionRecord, ControlStoreError> {
+    update_session_field(
+        conn,
+        "UPDATE sessions SET worktree_cleaned = ?1, updated_at_ms = ?2 WHERE session_id = ?3",
+        params![i64::from(u8::from(cleaned)), updated_at_ms, session_id],
+        session_id,
+    )
+}
+
 fn exec_delete_session_hard(
     conn: &mut Connection,
     session_id: &str,
@@ -2222,7 +2309,8 @@ fn exec_find_session_by_native_id(
 ) -> Result<Option<SessionRecord>, ControlStoreError> {
     conn.query_row(
         "SELECT session_id, workspace_id, harness_id, native_session_id,
-                title, archived, created_at_ms, updated_at_ms
+                title, archived, created_at_ms, updated_at_ms,
+                git_branch, is_worktree, worktree_path, worktree_cleaned
          FROM sessions
          WHERE workspace_id = ?1 AND harness_id = ?2 AND native_session_id = ?3",
         params![workspace_id, harness_id, native_session_id],
@@ -2640,7 +2728,12 @@ mod tests {
     }
 
     fn verify_cstr_007_v3_migration_and_archive_delete(store: &SqliteControlStore, dir: &Path) {
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
+        assert_eq!(
+            store.readiness(),
+            Ok(StoreReadiness {
+                schema_version: CURRENT_CONTROL_SCHEMA_VERSION
+            })
+        );
 
         let backups_dir = dir.join("backups");
         let entries: Vec<PathBuf> = std::fs::read_dir(&backups_dir)
@@ -2678,6 +2771,10 @@ mod tests {
             archived: false,
             created_at_ms: 200,
             updated_at_ms: 200,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
         });
         assert!(matches!(dup, Err(ControlStoreError::AlreadyExists(_))));
         for sid in ["s-null-1", "s-null-2"] {
@@ -2691,6 +2788,10 @@ mod tests {
                     archived: false,
                     created_at_ms: 201,
                     updated_at_ms: 201,
+                    git_branch: None,
+                    is_worktree: false,
+                    worktree_path: None,
+                    worktree_cleaned: false,
                 })
                 .unwrap_or_else(|e| panic!("{e}"));
         }
@@ -2754,7 +2855,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(meta.node_id, "node-host-1");
         assert_eq!(meta.identity_fingerprint, "fp-1");
-        assert_eq!(meta.control_schema_version, 5);
+        assert_eq!(meta.control_schema_version, CURRENT_CONTROL_SCHEMA_VERSION);
         assert!(meta.byte_len > 0);
         assert_eq!(meta.control_db_sha256.len(), 64);
 
@@ -2802,11 +2903,15 @@ mod tests {
                 target_version: 5,
                 sql: "",
             },
+            MigrationStep {
+                target_version: 6,
+                sql: "",
+            },
         ];
         let fail_res = SqliteControlStore::open_with_migrations(
             &rollback_db,
             ControlStoreConfig::default(),
-            5,
+            CURRENT_CONTROL_SCHEMA_VERSION,
             &bad_migrations,
         );
         assert!(matches!(
@@ -3414,6 +3519,46 @@ mod tests {
         }
     }
 
+    fn verify_cstr_009_bad_v5_rollback(rollback_src: &Path) {
+        let bad_migrations = [
+            MigrationStep {
+                target_version: 2,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 3,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 4,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 5,
+                sql: "CREATE TABLE partial_v5(id INTEGER PRIMARY KEY); INVALID V5 SQL;",
+            },
+            MigrationStep {
+                target_version: 6,
+                sql: "",
+            },
+        ];
+        assert!(matches!(
+            SqliteControlStore::open_with_migrations(
+                rollback_src,
+                ControlStoreConfig::default(),
+                CURRENT_CONTROL_SCHEMA_VERSION,
+                &bad_migrations,
+            ),
+            Err(ControlStoreInitError::MigrationFailed { .. })
+        ));
+        let ro_rb = Connection::open_with_flags(rollback_src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let rb_ver: u32 = ro_rb
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rb_ver, 4);
+    }
+
     #[test]
     fn cstr_009_sqlite_v4_to_v5_migration_push_targets_and_cascade() {
         let dir = TempTestDir::new("cstr009");
@@ -3426,7 +3571,12 @@ mod tests {
 
         let store = SqliteControlStore::open(&db_v4_path, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 5 }));
+        assert_eq!(
+            store.readiness(),
+            Ok(StoreReadiness {
+                schema_version: CURRENT_CONTROL_SCHEMA_VERSION
+            })
+        );
 
         let backups: Vec<PathBuf> = std::fs::read_dir(dir.0.join("backups"))
             .unwrap_or_else(|e| panic!("{e}"))
@@ -3464,40 +3614,7 @@ mod tests {
         drop(ro);
 
         // 2. 注入带 DDL 副作用的失败 v5 迁移脚本验证原子回滚保 v4
-        let bad_migrations = [
-            MigrationStep {
-                target_version: 2,
-                sql: "",
-            },
-            MigrationStep {
-                target_version: 3,
-                sql: "",
-            },
-            MigrationStep {
-                target_version: 4,
-                sql: "",
-            },
-            MigrationStep {
-                target_version: 5,
-                sql: "CREATE TABLE partial_v5(id INTEGER PRIMARY KEY); INVALID V5 SQL;",
-            },
-        ];
-        assert!(matches!(
-            SqliteControlStore::open_with_migrations(
-                &rollback_src,
-                ControlStoreConfig::default(),
-                5,
-                &bad_migrations,
-            ),
-            Err(ControlStoreInitError::MigrationFailed { .. })
-        ));
-        let ro_rb = Connection::open_with_flags(&rollback_src, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap_or_else(|e| panic!("{e}"));
-        let rb_ver: u32 = ro_rb
-            .query_row("PRAGMA user_version;", [], |r| r.get(0))
-            .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(rb_ver, 4);
-        drop(ro_rb);
+        verify_cstr_009_bad_v5_rollback(&rollback_src);
 
         // 3. v99 高版本库字节级零改写拒启
         let future_db = dir.0.join("future_v99.db");
@@ -3523,9 +3640,287 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             fresh_store.readiness(),
-            Ok(StoreReadiness { schema_version: 5 })
+            Ok(StoreReadiness {
+                schema_version: CURRENT_CONTROL_SCHEMA_VERSION
+            })
         );
         assert!(!fresh_dir.join("backups").exists());
         fresh_store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    fn seed_v5_control_db_for_cstr_010(db_path: &Path) {
+        let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
+        conn.execute_batch(
+            "CREATE TABLE workspaces (
+               workspace_id   TEXT PRIMARY KEY,
+               canonical_path TEXT NOT NULL UNIQUE,
+               display_name   TEXT NOT NULL,
+               created_at_ms  INTEGER NOT NULL
+             );
+             CREATE TABLE sessions (
+               session_id        TEXT PRIMARY KEY,
+               workspace_id      TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE RESTRICT,
+               harness_id        TEXT NOT NULL,
+               native_session_id TEXT,
+               title             TEXT,
+               archived          INTEGER NOT NULL DEFAULT 0,
+               created_at_ms     INTEGER NOT NULL,
+               updated_at_ms     INTEGER NOT NULL
+             );
+             CREATE INDEX idx_sessions_workspace
+               ON sessions (workspace_id, updated_at_ms DESC);
+             CREATE UNIQUE INDEX idx_sessions_ws_harness_native
+               ON sessions (workspace_id, harness_id, native_session_id)
+               WHERE native_session_id IS NOT NULL;
+             CREATE TABLE command_idempotency (
+               client_id     TEXT NOT NULL,
+               request_id    TEXT NOT NULL,
+               fingerprint   TEXT NOT NULL,
+               outcome_json  TEXT NOT NULL,
+               created_at_ms INTEGER NOT NULL,
+               PRIMARY KEY (client_id, request_id)
+             );
+             CREATE TABLE approval_audit (
+               audit_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+               session_id          TEXT NOT NULL,
+               subagent_session_id TEXT,
+               approval_id         TEXT NOT NULL,
+               decision            TEXT NOT NULL,
+               selected_option_id  TEXT,
+               source_channel      TEXT NOT NULL,
+               source_actor        TEXT NOT NULL,
+               decided_at_ms       INTEGER NOT NULL,
+               UNIQUE (session_id, approval_id)
+             );
+             CREATE TABLE node_identity (
+               singleton            INTEGER PRIMARY KEY CHECK (singleton = 1),
+               node_id              TEXT NOT NULL,
+               identity_fingerprint TEXT NOT NULL,
+               created_at_ms        INTEGER NOT NULL,
+               rotated_at_ms        INTEGER
+             );
+             CREATE TABLE paired_devices (
+               device_id        TEXT PRIMARY KEY,
+               role             TEXT NOT NULL,
+               public_key_b64   TEXT NOT NULL,
+               auth_generation  INTEGER NOT NULL,
+               revoked          INTEGER NOT NULL DEFAULT 0,
+               push_target_id   TEXT,
+               record_signature TEXT,
+               updated_at_ms    INTEGER NOT NULL
+             );
+             CREATE TABLE push_targets (
+               client_device_id    TEXT PRIMARY KEY,
+               notifier_device_id  TEXT NOT NULL,
+               push_target_id      TEXT NOT NULL UNIQUE,
+               hpke_public_key_b64 TEXT NOT NULL,
+               auth_generation     INTEGER NOT NULL,
+               record_signature    TEXT NOT NULL,
+               updated_at_ms       INTEGER NOT NULL
+             );
+             INSERT INTO workspaces VALUES ('ws-legacy-v5', 'D:/ws/v5', 'WS V5', 100);
+             INSERT INTO sessions VALUES ('sess-v5-legacy', 'ws-legacy-v5', 'codex', 'nat-v5-1', 'Legacy V5', 0, 100, 150);
+             PRAGMA user_version = 5;",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    fn sha256_file_bytes(path: &Path) -> [u8; 32] {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{e}"));
+        let digest = Sha256::digest(&bytes);
+        digest.into()
+    }
+
+    fn verify_cstr_010_dual_track_and_reopen(db_path: &Path) {
+        use auriga_control_plane::ports::control_store::InMemoryControlStore;
+
+        let mem = InMemoryControlStore::new();
+        let store = SqliteControlStore::open(db_path, ControlStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let ws = WorkspaceRecord {
+            workspace_id: "ws-wt-b04".to_owned(),
+            canonical_path: "D:/repo/.auriga-worktrees/repo1/br1".to_owned(),
+            display_name: "WT".to_owned(),
+            created_at_ms: 500,
+        };
+        mem.register_workspace(ws.clone())
+            .unwrap_or_else(|e| panic!("{e}"));
+        store
+            .register_workspace(ws)
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let rec = SessionRecord {
+            session_id: "sess-wt-b04".to_owned(),
+            workspace_id: "ws-wt-b04".to_owned(),
+            harness_id: "codex".to_owned(),
+            native_session_id: Some("nat-wt-b04".to_owned()),
+            title: Some("WT Session".to_owned()),
+            archived: false,
+            created_at_ms: 510,
+            updated_at_ms: 510,
+            git_branch: Some("feat/b04-wt".to_owned()),
+            is_worktree: true,
+            worktree_path: Some(".auriga-worktrees/repo1/br1".to_owned()),
+            worktree_cleaned: false,
+        };
+        assert_eq!(mem.create_session(rec.clone()), store.create_session(rec));
+        assert_eq!(
+            mem.get_session("sess-wt-b04"),
+            store.get_session("sess-wt-b04")
+        );
+        assert_eq!(
+            mem.find_session_by_native_id("ws-wt-b04", "codex", "nat-wt-b04"),
+            store.find_session_by_native_id("ws-wt-b04", "codex", "nat-wt-b04")
+        );
+
+        let mem_cleaned = mem
+            .mark_session_worktree_cleaned("sess-wt-b04", true, 620)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let db_cleaned = store
+            .mark_session_worktree_cleaned("sess-wt-b04", true, 620)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(mem_cleaned, db_cleaned);
+        assert!(db_cleaned.worktree_cleaned);
+        assert_eq!(db_cleaned.git_branch.as_deref(), Some("feat/b04-wt"));
+        assert!(db_cleaned.is_worktree);
+        assert_eq!(
+            db_cleaned.worktree_path.as_deref(),
+            Some(".auriga-worktrees/repo1/br1")
+        );
+
+        assert!(matches!(
+            mem.mark_session_worktree_cleaned("missing-sess", true, 700),
+            Err(ControlStoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.mark_session_worktree_cleaned("missing-sess", true, 700),
+            Err(ControlStoreError::NotFound(_))
+        ));
+        store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+        // 重启后全部 Worktree 元数据精确保真。
+        let reopened = SqliteControlStore::open(db_path, ControlStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let listed = reopened
+            .list_sessions(true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let persisted = listed
+            .iter()
+            .find(|s| s.session_id == "sess-wt-b04")
+            .expect("persisted worktree session");
+        assert_eq!(persisted, &db_cleaned);
+        reopened.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn cstr_010_sqlite_v5_to_v6_migration_worktree_fields_and_roundtrip() {
+        let dir = TempTestDir::new("cstr010");
+        let db_v5_path = dir.0.join("control_v5.db");
+        seed_v5_control_db_for_cstr_010(&db_v5_path);
+        let rollback_src = dir.0.join("control_v5_rollback.db");
+        std::fs::copy(&db_v5_path, &rollback_src).unwrap_or_else(|e| panic!("{e}"));
+
+        // 1. v5 -> v6 自动在线备份并迁移，历史会话保留且 Worktree 4 列回填默认值。
+        let store = SqliteControlStore::open(&db_v5_path, ControlStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+
+        let backups: Vec<PathBuf> = std::fs::read_dir(dir.0.join("backups"))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .collect();
+        assert!(!backups.is_empty());
+        let backup_conn =
+            Connection::open_with_flags(&backups[0], OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap_or_else(|e| panic!("{e}"));
+        let backup_ver: u32 = backup_conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(backup_ver, 5);
+        drop(backup_conn);
+
+        let legacy = store
+            .get_session("sess-v5-legacy")
+            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("legacy v5 session kept");
+        assert_eq!(legacy.git_branch, None);
+        assert!(!legacy.is_worktree);
+        assert_eq!(legacy.worktree_path, None);
+        assert!(!legacy.worktree_cleaned);
+        store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+        // 2. 注入部分失败的 v6 迁移脚本，验证事务回滚保持 user_version == 5 且无半残列。
+        let bad_v6_migrations = [
+            MigrationStep {
+                target_version: 2,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 3,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 4,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 5,
+                sql: "",
+            },
+            MigrationStep {
+                target_version: 6,
+                sql: "ALTER TABLE sessions ADD COLUMN git_branch TEXT; INVALID V6 SQL;",
+            },
+        ];
+        assert!(matches!(
+            SqliteControlStore::open_with_migrations(
+                &rollback_src,
+                ControlStoreConfig::default(),
+                6,
+                &bad_v6_migrations,
+            ),
+            Err(ControlStoreInitError::MigrationFailed { .. })
+        ));
+        let ro_rb = Connection::open_with_flags(&rollback_src, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let rb_ver: u32 = ro_rb
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rb_ver, 5);
+        let has_git_branch: i64 = ro_rb
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'git_branch'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(has_git_branch, 0);
+        drop(ro_rb);
+
+        // 3. 高版本 (v7 与 v99) 拒启前后 SHA-256 零字节改写。
+        for future_ver in [7_u32, 99_u32] {
+            let future_db = dir.0.join(format!("future_v{future_ver}.db"));
+            seed_v5_control_db_for_cstr_010(&future_db);
+            {
+                let c = Connection::open(&future_db).unwrap_or_else(|e| panic!("{e}"));
+                c.execute_batch(&format!("PRAGMA user_version = {future_ver};"))
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            let sha_before = sha256_file_bytes(&future_db);
+            assert!(matches!(
+                SqliteControlStore::open(&future_db, ControlStoreConfig::default()),
+                Err(ControlStoreInitError::IncompatibleNewerSchema {
+                    found,
+                    supported: 6
+                }) if found == future_ver
+            ));
+            let sha_after = sha256_file_bytes(&future_db);
+            assert_eq!(sha_before, sha_after);
+        }
+
+        // 4. 双轨行为一致与跨重启持久化保真。
+        verify_cstr_010_dual_track_and_reopen(&db_v5_path);
     }
 }

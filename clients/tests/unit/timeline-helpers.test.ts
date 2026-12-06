@@ -66,6 +66,12 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
       delegation: null,
       approvalCard: null,
       promptStatus: null,
+      fileDiff: null,
+      turnUsage: null,
+      compactedAtMs: null,
+      payloadRawBytes: null,
+      planChecklist: null,
+      elicitationCard: null,
     });
     expect(display.toolName).toBe("bash");
     expect(display.summary.isTruncated).toBe(true);

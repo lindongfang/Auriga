@@ -1,0 +1,358 @@
+import { describe, expect, it } from "vitest";
+import type {
+  ApprovalCardPayload,
+  ElicitationCardPayload,
+  FileDiffPayload,
+  ProjectedTimelineItem,
+  SubagentTimelineState,
+} from "@auriga/contract-client";
+import { resolveApprovalPayloadView } from "../../apps/desktop-workbench/src/components/timeline/ApprovalCard.js";
+import { buildTimelineDisplayEntries } from "../../apps/desktop-workbench/src/components/timeline/density.js";
+import {
+  buildElicitationSubmitDecision,
+  createInitialElicitationDraft,
+  getElicitationProgress,
+  navigateElicitationQuestion,
+  toggleElicitationOption,
+  updateElicitationCustomNote,
+} from "../../apps/desktop-workbench/src/components/timeline/elicitation-model.js";
+import {
+  countDiffPreviewLines,
+  summarizeFileDiffTotals,
+} from "../../apps/desktop-workbench/src/components/timeline/TurnFileChangesCard.js";
+
+function makeBaseItem(
+  overrides: Partial<ProjectedTimelineItem> & { itemKey: string; kind: ProjectedTimelineItem["kind"] },
+): ProjectedTimelineItem {
+  return {
+    anchorSeq: 1,
+    lastItemEventSeq: 1,
+    turnIndex: 0,
+    isComplete: true,
+    text: "",
+    subagentSessionId: null,
+    delegation: null,
+    approvalCard: null,
+    promptStatus: null,
+    fileDiff: null,
+    turnUsage: null,
+    compactedAtMs: null,
+    payloadRawBytes: null,
+    planChecklist: null,
+    elicitationCard: null,
+    ...overrides,
+  };
+}
+
+describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型", () => {
+  it("4 档展示密度过滤规则：zen 模式永不隐藏待审/待答/带待决门禁子代理/运行与失败工具", () => {
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({ itemKey: "u1", kind: "user_prompt", anchorSeq: 1, text: "开始排查" }),
+      makeBaseItem({ itemKey: "r1", kind: "reasoning_block", anchorSeq: 2, text: "思考中" }),
+      makeBaseItem({ itemKey: "ro1", kind: "tool_call", anchorSeq: 3, text: "[read_file] a.ts" }),
+      makeBaseItem({ itemKey: "ro2", kind: "tool_call", anchorSeq: 4, text: "[grep] foo" }),
+      makeBaseItem({ itemKey: "a-mid", kind: "assistant_message", anchorSeq: 5, text: "中间过渡消息" }),
+      makeBaseItem({
+        itemKey: "tool-run",
+        kind: "tool_call",
+        anchorSeq: 6,
+        isComplete: false,
+        text: "[bash] cargo test",
+      }),
+      makeBaseItem({
+        itemKey: "tool-fail",
+        kind: "tool_call",
+        anchorSeq: 7,
+        isComplete: true,
+        text: "[bash] exit failed: error code 1",
+      }),
+      makeBaseItem({
+        itemKey: "err-unk",
+        kind: "unknown",
+        anchorSeq: 8,
+        text: "异常：连接超时 failed",
+      }),
+      makeBaseItem({
+        itemKey: "sub-gate",
+        kind: "subagent_delegation",
+        anchorSeq: 9,
+        delegation: {
+          delegationId: "d-gate",
+          subagentSessionId: "sub-gate-1",
+          parentSessionId: "sess-1",
+          parentToolCallId: "tc-1",
+          title: "子代理巡检",
+          status: "completed",
+        },
+      }),
+      makeBaseItem({
+        itemKey: "sub-done",
+        kind: "subagent_delegation",
+        anchorSeq: 10,
+        delegation: {
+          delegationId: "d-done",
+          subagentSessionId: "sub-done-1",
+          parentSessionId: "sess-1",
+          parentToolCallId: "tc-2",
+          title: "已完成无待审子代理",
+          status: "completed",
+        },
+      }),
+      makeBaseItem({
+        itemKey: "plan-1",
+        kind: "plan_checklist",
+        anchorSeq: 11,
+        planChecklist: { title: "清单", items: [{ id: "1", text: "step", status: "completed" }] },
+      }),
+      makeBaseItem({
+        itemKey: "diff-1",
+        kind: "file_diff",
+        anchorSeq: 12,
+        fileDiff: { itemId: "turn-diff", totalRawBytes: 12, files: [] },
+      }),
+      makeBaseItem({
+        itemKey: "appr-pending",
+        kind: "approval_card",
+        anchorSeq: 13,
+        approvalCard: {
+          approvalId: "ap-1",
+          toolCallId: "tc-ap",
+          toolName: "write_file",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: null,
+        },
+      }),
+      makeBaseItem({
+        itemKey: "elicit-pending",
+        kind: "elicitation_card",
+        anchorSeq: 14,
+        elicitationCard: {
+          elicitationId: "el-1",
+          status: "pending",
+          allowCustomInput: false,
+          subagentSessionId: null,
+          submittedAnswer: null,
+          questions: [],
+        },
+      }),
+      makeBaseItem({
+        itemKey: "usage-1",
+        kind: "turn_usage",
+        anchorSeq: 15,
+        turnUsage: {
+          last: {
+            inputTokens: 100,
+            cachedInputTokens: 40,
+            cacheWriteInputTokens: 0,
+            outputTokens: 50,
+            reasoningOutputTokens: 0,
+            totalTokens: 150,
+          },
+          total: {
+            inputTokens: 100,
+            cachedInputTokens: 40,
+            cacheWriteInputTokens: 0,
+            outputTokens: 50,
+            reasoningOutputTokens: 0,
+            totalTokens: 150,
+          },
+        },
+      }),
+      makeBaseItem({
+        itemKey: "a-final",
+        kind: "assistant_message",
+        anchorSeq: 16,
+        text: "最终结论",
+      }),
+    ];
+
+    const subagentTimelines: Record<string, SubagentTimelineState> = {
+      "sub-gate-1": {
+        subagentSessionId: "sub-gate-1",
+        hasLoadedHistory: true,
+        hasWriteGap: false,
+        nextCursorTurn: null,
+        items: [
+          makeBaseItem({
+            itemKey: "sub-ap-item",
+            kind: "approval_card",
+            subagentSessionId: "sub-gate-1",
+            approvalCard: {
+              approvalId: "ap-sub",
+              toolCallId: "tc-sub",
+              toolName: "git_status",
+              status: "pending",
+              selectedOptionId: null,
+              options: [],
+              subagentSessionId: "sub-gate-1",
+            },
+          }),
+        ],
+      },
+      "sub-done-1": {
+        subagentSessionId: "sub-done-1",
+        hasLoadedHistory: true,
+        hasWriteGap: false,
+        nextCursorTurn: null,
+        items: [],
+      },
+    };
+
+    const expandedEntries = buildTimelineDisplayEntries(items, "expanded", { subagentTimelines });
+    expect(expandedEntries.some((e) => e.kind === "readonly_tool_group")).toBe(true);
+    expect(expandedEntries.some((e) => e.kind === "compact_work_fold")).toBe(false);
+    const finalInExpanded = expandedEntries.find(
+      (e) => e.kind === "item" && e.item.itemKey === "a-final",
+    );
+    expect(
+      finalInExpanded?.kind === "item" && finalInExpanded.associatedTurnUsage?.last.totalTokens,
+    ).toBe(150);
+
+    const allEntries = buildTimelineDisplayEntries(items, "all", { subagentTimelines });
+    expect(allEntries.some((e) => e.kind === "readonly_tool_group")).toBe(true);
+    const finalInAll = allEntries.find((e) => e.kind === "item" && e.item.itemKey === "a-final");
+    expect(finalInAll?.kind === "item" && finalInAll.associatedTurnUsage?.last.totalTokens).toBe(150);
+
+    const compactEntries = buildTimelineDisplayEntries(items, "compact", { subagentTimelines });
+    expect(compactEntries.some((e) => e.kind === "compact_work_fold")).toBe(true);
+    const compactItemKeys = compactEntries
+      .filter((e) => e.kind === "item")
+      .map((e) => e.item.itemKey);
+    expect(compactItemKeys).toContain("tool-run");
+    expect(compactItemKeys).toContain("tool-fail");
+    expect(compactItemKeys).toContain("sub-gate");
+    expect(compactItemKeys).not.toContain("sub-done");
+
+    const zenEntries = buildTimelineDisplayEntries(items, "zen", { subagentTimelines });
+    const zenKeys = zenEntries
+      .filter((e) => e.kind === "item")
+      .map((e) => e.item.itemKey);
+    expect(zenKeys).toEqual([
+      "u1",
+      "a-mid", // 待决门禁/子代理门禁紧邻前序助手上下文必须保留
+      "tool-run",
+      "tool-fail",
+      "err-unk",
+      "sub-gate",
+      "appr-pending",
+      "elicit-pending",
+      "a-final",
+    ]);
+    const finalInZen = zenEntries.find((e) => e.kind === "item" && e.item.itemKey === "a-final");
+    expect(finalInZen?.kind === "item" && finalInZen.associatedTurnUsage).toBeUndefined();
+  });
+
+  it("ElicitationCard 状态机：区分推荐预选与已确认、自由取消最后一项与 allowCustomInput 门控", () => {
+    const multiPayload: ElicitationCardPayload = {
+      elicitationId: "el-multi",
+      status: "pending",
+      allowCustomInput: false,
+      subagentSessionId: null,
+      submittedAnswer: null,
+      questions: [
+        {
+          id: "q1",
+          shortStem: "范围",
+          prompt: "选择验证范围",
+          multiSelect: false,
+          options: [
+            { id: "opt-a", label: "核心", description: null, recommended: true },
+            { id: "opt-b", label: "全量", description: null, recommended: false },
+          ],
+        },
+        {
+          id: "q2",
+          shortStem: "标签",
+          prompt: "选择特性标签",
+          multiSelect: true,
+          options: [
+            { id: "tag-1", label: "Chromium", description: null, recommended: true },
+            { id: "tag-2", label: "WebKit", description: null, recommended: false },
+          ],
+        },
+      ],
+    };
+
+    let draft = createInitialElicitationDraft(multiPayload);
+    const p0 = getElicitationProgress(multiPayload, draft);
+    expect(p0.reviewedCount).toBe(0);
+    expect(p0.hasRecommendedDefaults).toBe(true);
+    expect(p0.canSubmit).toBe(true);
+
+    // 即使 allowCustomInput: false 传入补充文本也应被忽略
+    draft = updateElicitationCustomNote(draft, "should ignore", false);
+    expect(draft.customNote).toBe("");
+
+    // 单选允许取消最后一项
+    draft = toggleElicitationOption(draft, multiPayload.questions[0]!, "opt-a", false);
+    expect(draft.byQuestionId.q1?.selectedIds).toEqual([]);
+    expect(draft.byQuestionId.q1?.reviewed).toBe(false);
+    expect(getElicitationProgress(multiPayload, draft).canSubmit).toBe(false);
+
+    // 选中并翻页到第 2 题，q1 标为已确认
+    draft = toggleElicitationOption(draft, multiPayload.questions[0]!, "opt-b", false);
+    draft = navigateElicitationQuestion(draft, multiPayload, 1);
+    expect(draft.activeIndex).toBe(1);
+    expect(getElicitationProgress(multiPayload, draft).reviewedCount).toBe(1);
+
+    // 多选允许取消最后一项并在重新选中后提交
+    draft = toggleElicitationOption(draft, multiPayload.questions[1]!, "tag-1", false);
+    expect(draft.byQuestionId.q2?.selectedIds).toEqual([]);
+    expect(draft.byQuestionId.q2?.reviewed).toBe(false);
+
+    draft = toggleElicitationOption(draft, multiPayload.questions[1]!, "tag-2", false);
+    const decision = buildElicitationSubmitDecision(multiPayload, draft);
+    expect(decision).toEqual({
+      kind: "submit",
+      answers: [
+        { questionId: "q1", selectedOptionIds: ["opt-b"] },
+        { questionId: "q2", selectedOptionIds: ["tag-2"] },
+      ],
+      customNote: null,
+    });
+  });
+
+  it("识别 ApprovalCard 命令/补丁双形态与 TurnFileChangesCard Diff 增删统计", () => {
+    const baseApproval: ApprovalCardPayload = {
+      approvalId: "ap-patch",
+      toolCallId: "tc-1",
+      toolName: "apply_patch",
+      status: "pending",
+      selectedOptionId: null,
+      options: [],
+      subagentSessionId: null,
+    };
+
+    expect(resolveApprovalPayloadView(baseApproval, "cargo test --workspace").mode).toBe(
+      "command",
+    );
+
+    const diffPayload: FileDiffPayload = {
+      itemId: "turn-diff",
+      totalRawBytes: 120,
+      files: [
+        {
+          path: "src/app.ts",
+          kind: "update",
+          movePath: null,
+          byteLen: 120,
+          truncated: false,
+          diffBlobId: null,
+          preview: "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2",
+        },
+      ],
+    };
+
+    expect(resolveApprovalPayloadView(baseApproval, null, diffPayload).mode).toBe("patch");
+    expect(countDiffPreviewLines(diffPayload.files[0]!.preview)).toEqual({
+      additions: 2,
+      deletions: 1,
+    });
+    expect(summarizeFileDiffTotals(diffPayload)).toEqual({
+      additions: 2,
+      deletions: 1,
+    });
+  });
+});

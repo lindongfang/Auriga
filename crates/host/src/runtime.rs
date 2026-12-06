@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -72,6 +72,7 @@ use crate::storage_ops::{
     load_storage_ops_config,
 };
 use crate::workspace_fs::HostWorkspaceFsAdapter;
+use crate::worktree_adapter::{DEFAULT_MANAGED_WORKTREES_DIR_NAME, HostWorktreeAdapter};
 
 /// 无头守护宿主启动配置。
 #[allow(clippy::struct_excessive_bools)]
@@ -1261,7 +1262,33 @@ fn assemble_host_control_plane(
         assembled.shutdown_token.child_token(),
         Arc::new(move || rg_probe.current_status().enabled),
     );
+    let app_weak_for_evict = Arc::downgrade(&assembled.app);
+    harness_adapter.bind_idle_session_evictor(Arc::new(move |target_harness_id, exclude_sid| {
+        let app_weak = Weak::clone(&app_weak_for_evict);
+        Box::pin(async move {
+            let Some(app) = app_weak.upgrade() else {
+                return false;
+            };
+            app.evict_one_idle_warm_session(target_harness_id.as_deref(), exclude_sid.as_deref())
+                .await
+        })
+    }));
     (assembled, remote_gateway)
+}
+
+fn build_storage_maintenance_port(
+    inputs: &HostRuntimeAssemblyInputs<'_>,
+    transcript_store: Option<Arc<TranscriptStore>>,
+) -> Arc<dyn StorageMaintenancePort> {
+    let mut storage_adapter = HostStorageMaintenanceAdapter::new(
+        inputs.paths.clone(),
+        transcript_store,
+        inputs.storage_policy.clamped(),
+    );
+    if let Some(overrides) = inputs.native_harness_dir_overrides {
+        storage_adapter = storage_adapter.with_native_harness_dir_overrides(overrides.to_vec());
+    }
+    Arc::new(storage_adapter)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1290,16 +1317,14 @@ fn assemble_control_plane_runtime(
         Arc::clone(&control_store),
     ));
     let storage_policy = inputs.storage_policy.clamped();
-    let mut storage_adapter = HostStorageMaintenanceAdapter::new(
-        inputs.paths.clone(),
-        transcript_store.clone(),
-        storage_policy,
-    );
-    if let Some(overrides) = inputs.native_harness_dir_overrides {
-        storage_adapter = storage_adapter.with_native_harness_dir_overrides(overrides.to_vec());
-    }
-    let storage_maintenance_port: Arc<dyn StorageMaintenancePort> = Arc::new(storage_adapter);
-    let app_cfg = build_app_config(
+    let storage_maintenance_port =
+        build_storage_maintenance_port(&inputs, transcript_store.clone());
+    let worktree_port: Arc<dyn auriga_control_plane::ports::worktree::WorktreePort> =
+        Arc::new(HostWorktreeAdapter::new(
+            inputs.data_dir.join(DEFAULT_MANAGED_WORKTREES_DIR_NAME),
+            Arc::clone(&login_env_provider),
+        ));
+    let mut app_cfg = build_app_config(
         inputs.node_id.to_owned(),
         inputs.policy,
         inputs.idle_reclaim_override,
@@ -1315,6 +1340,7 @@ fn assemble_control_plane_runtime(
         inputs.min_pairing_ttl_seconds,
         Arc::clone(&harness_adapter),
     );
+    app_cfg.worktree_port = worktree_port;
     let rec_port: Arc<dyn SnapshotRecoverySource> = recovery_adapter;
     let read_port: Arc<dyn SnapshotReadSource> = snapshot_read_adapter;
     let sink_port: Arc<dyn SnapshotWriteSink> = snapshot_write_adapter;

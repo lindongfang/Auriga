@@ -28,6 +28,7 @@ pub mod runtime;
 pub mod snapshot_adapter;
 pub mod storage_ops;
 pub mod workspace_fs;
+pub mod worktree_adapter;
 
 pub use blob_adapter::HostBlobLeaseAdapter;
 pub use blob_read::{BlobReadOutcome, MAX_BLOB_RESPONSE_BYTES, read_blob_range_from_dir};
@@ -43,6 +44,7 @@ pub use snapshot_adapter::{
 };
 pub use storage_ops::{HostStorageMaintenanceAdapter, StorageOpsConfig, load_storage_ops_config};
 pub use workspace_fs::HostWorkspaceFsAdapter;
+pub use worktree_adapter::{DEFAULT_MANAGED_WORKTREES_DIR_NAME, HostWorktreeAdapter};
 
 use auriga_contract::{AccessScope, product_version};
 pub use auriga_remote_gateway::{

@@ -333,6 +333,69 @@ fn run_mock_codex_app_server() {
                     write_frame(&mut stdout, &json!({ "id": req_id, "result": {} }));
                 }
             }
+            "model/list" => {
+                if mode == "b03_caps" {
+                    let data = if let Some(path) = env::var_os("AURIGA_MOCK_CODEX_MODELS_FILE")
+                        && let Ok(raw) = fs::read_to_string(path)
+                        && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                    {
+                        parsed
+                    } else {
+                        json!([
+                            {
+                                "id": "gpt-5.4",
+                                "model": "gpt-5.4",
+                                "isDefault": true,
+                                "defaultReasoningEffort": "high",
+                                "supportedReasoningEfforts": [
+                                    { "reasoningEffort": "low" },
+                                    { "reasoningEffort": "medium" },
+                                    { "reasoningEffort": "high" }
+                                ],
+                                "xOrder": 9_007_199_254_740_993_u64
+                            },
+                            {
+                                "id": "gpt-5.4-mini",
+                                "model": "gpt-5.4-mini",
+                                "isDefault": false,
+                                "defaultReasoningEffort": "low",
+                                "supportedReasoningEfforts": [
+                                    { "reasoningEffort": "low" },
+                                    { "reasoningEffort": "medium" }
+                                ]
+                            },
+                            {
+                                "id": "codex-b03-preview",
+                                "model": "codex-b03-preview",
+                                "isDefault": false,
+                                "defaultReasoningEffort": "medium",
+                                "supportedReasoningEfforts": [
+                                    { "reasoningEffort": "medium" },
+                                    { "reasoningEffort": "high" }
+                                ]
+                            }
+                        ])
+                    };
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "result": {
+                                "data": data,
+                                "nextCursor": null
+                            }
+                        }),
+                    );
+                } else {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": { "code": -32601, "message": format!("unknown method: {method}") }
+                        }),
+                    );
+                }
+            }
             "turn/start" => {
                 turn_seq += 1;
                 let tid = msg["params"]["threadId"]
@@ -343,6 +406,15 @@ fn run_mock_codex_app_server() {
                 let effort = msg["params"]["effort"].as_str().unwrap_or("");
                 if !effort.is_empty() {
                     append_log(log_path.as_ref(), &format!("OBSERVED_EFFORT={effort}"));
+                }
+                if env::var_os("AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG").is_some() {
+                    let obs = json!({
+                        "turnSeq": turn_seq,
+                        "model": msg["params"].get("model").cloned().unwrap_or(Value::Null),
+                        "approvalPolicy": msg["params"].get("approvalPolicy").cloned().unwrap_or(Value::Null),
+                        "sandboxPolicy": msg["params"].get("sandboxPolicy").cloned().unwrap_or(Value::Null),
+                    });
+                    append_log(log_path.as_ref(), &format!("OBSERVED_TURN_CONFIG={obs}"));
                 }
                 if mode == "turn_start_hang" {
                     std::thread::sleep(Duration::from_secs(10));
@@ -561,6 +633,150 @@ fn run_mock_codex_app_server() {
                     }
                     "adjacent_approval" => {
                         // 等待 9901 紧邻审批决策回包后再完成回合，消除并发竞态。
+                    }
+                    "elicit_happy" => {
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "id": 9101,
+                                "method": "item/tool/requestUserInput",
+                                "params": {
+                                    "threadId": tid,
+                                    "turnId": turn_id,
+                                    "itemId": "elicit-q-1",
+                                    "questions": [
+                                        {
+                                            "id": "deploy_env",
+                                            "header": "环境选择",
+                                            "question": "请选择目标发布环境",
+                                            "isOther": true,
+                                            "options": [
+                                                { "label": "Staging [AURIGA_E2E_CODEX_SECRET_OPT]", "description": "预发布环境" },
+                                                { "label": "Production", "description": "生产环境" }
+                                            ]
+                                        },
+                                        {
+                                            "id": "confirm_mode",
+                                            "header": "确认方式",
+                                            "question": "确认重复ID去重与单选",
+                                            "isOther": false,
+                                            "options": [
+                                                { "id": "dup", "label": "第一选项", "description": "desc1" },
+                                                { "id": "dup", "label": "第二选项", "description": "desc2" }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }),
+                        );
+                    }
+                    "elicit_subagent_and_unbound_and_resolved" => {
+                        // 1) 未登记线程应立即返回空答案
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "id": "rogue-ui-1",
+                                "method": "item/tool/requestUserInput",
+                                "params": {
+                                    "threadId": "rogue-codex-thread",
+                                    "turnId": turn_id,
+                                    "itemId": "rogue-ui-item",
+                                    "questions": [{
+                                        "id": "q_rogue",
+                                        "question": "should be rejected immediately",
+                                        "options": [{ "id": "x", "label": "X" }]
+                                    }]
+                                }
+                            }),
+                        );
+                        // 2) 建立 collab subagent 后派发两条子线程提问，其中一条由 serverRequest/resolved 撤回
+                        let child_id = "codex-elicit-child-1";
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "method": "item/started",
+                                "params": {
+                                    "threadId": tid,
+                                    "turnId": turn_id,
+                                    "item": {
+                                        "type": "collabAgentToolCall",
+                                        "id": "collab-elicit-1",
+                                        "tool": "spawnAgent",
+                                        "status": "inProgress",
+                                        "senderThreadId": tid,
+                                        "receiverThreadIds": [child_id],
+                                        "prompt": "subagent elicit check"
+                                    }
+                                }
+                            }),
+                        );
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "id": "child-ui-resolved",
+                                "method": "item/tool/requestUserInput",
+                                "params": {
+                                    "threadId": child_id,
+                                    "turnId": "child-turn-1",
+                                    "itemId": "child-ui-item-1",
+                                    "questions": [{
+                                        "id": "q_res",
+                                        "question": "待服务端主动撤回",
+                                        "options": [{ "id": "opt1", "label": "选项1" }]
+                                    }]
+                                }
+                            }),
+                        );
+                        std::thread::sleep(Duration::from_millis(250));
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "method": "serverRequest/resolved",
+                                "params": {
+                                    "threadId": child_id,
+                                    "requestId": "child-ui-resolved"
+                                }
+                            }),
+                        );
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "id": "child-ui-live",
+                                "method": "item/tool/requestUserInput",
+                                "params": {
+                                    "threadId": child_id,
+                                    "turnId": "child-turn-1",
+                                    "itemId": "child-ui-item-2",
+                                    "questions": [{
+                                        "id": "q_live",
+                                        "question": "请前端完成此子会话提问",
+                                        "isOther": true,
+                                        "options": [{ "id": "ok", "label": "继续执行" }]
+                                    }]
+                                }
+                            }),
+                        );
+                    }
+                    "elicit_suspend_grandchild" => {
+                        spawn_grandchild_if_configured();
+                        write_frame(
+                            &mut stdout,
+                            &json!({
+                                "id": 9201,
+                                "method": "item/tool/requestUserInput",
+                                "params": {
+                                    "threadId": tid,
+                                    "turnId": turn_id,
+                                    "itemId": "elicit-suspend-item",
+                                    "questions": [{
+                                        "id": "suspend_q",
+                                        "question": "挂起等待取消或停机 [AURIGA_E2E_CODEX_SECRET_SUSPEND]",
+                                        "isOther": false,
+                                        "options": [{ "id": "ok", "label": "确认" }]
+                                    }]
+                                }
+                            }),
+                        );
                     }
                     "superset_e2e" => {
                         if turn_seq == 1 {
@@ -970,6 +1186,79 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                 } else if mode == "adjacent_approval" && resp_id == json!(9901) {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turn": { "id": format!("turn-{turn_seq}"), "status": "completed" }
+                            }
+                        }),
+                    );
+                } else if mode == "elicit_happy" && resp_id == json!(9101) {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turnId": format!("turn-{turn_seq}"),
+                                "itemId": "msg-after-codex-elicit",
+                                "delta": "codex-elicit-answered"
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "id": 9102,
+                            "method": "item/commandExecution/requestApproval",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turnId": format!("turn-{turn_seq}"),
+                                "itemId": "cmd-after-elicit",
+                                "startedAtMs": 10
+                            }
+                        }),
+                    );
+                } else if mode == "elicit_happy" && resp_id == json!(9102) {
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turn": { "id": format!("turn-{turn_seq}"), "status": "completed" }
+                            }
+                        }),
+                    );
+                } else if mode == "elicit_subagent_and_unbound_and_resolved"
+                    && resp_id == json!("child-ui-live")
+                {
+                    let child_id = "codex-elicit-child-1";
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": child_id,
+                                "turn": { "id": "child-turn-1", "status": "completed" }
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &mut stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turnId": format!("turn-{turn_seq}"),
+                                "itemId": "root-after-sub-ui",
+                                "delta": "codex-subagent-elicit-complete"
+                            }
+                        }),
+                    );
                     write_frame(
                         &mut stdout,
                         &json!({

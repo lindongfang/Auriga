@@ -6,3 +6,4 @@ pub mod harness;
 pub mod remote_gateway;
 pub mod snapshot;
 pub mod workspace;
+pub mod worktree;

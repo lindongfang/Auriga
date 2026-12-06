@@ -12,6 +12,9 @@
 import type {
   ApprovalCardPayload,
   CursorStreamFrame,
+  ElicitationCardPayload,
+  FileDiffPayload,
+  PlanChecklistPayload,
   SessionHistoryPageResult,
   SessionSubagentsListResult,
   SubagentDelegationPayload,
@@ -20,6 +23,7 @@ import type {
   TimelineGenerationToken,
   TimelineHistoryItem,
   TimelineItemKind,
+  TurnUsagePayload,
   UserPromptStatus,
 } from "./generated/contract.js";
 
@@ -36,6 +40,12 @@ export interface ProjectedTimelineItem {
   readonly delegation: SubagentDelegationPayload | null;
   readonly approvalCard: ApprovalCardPayload | null;
   readonly promptStatus: UserPromptStatus | null;
+  readonly fileDiff: FileDiffPayload | null;
+  readonly turnUsage: TurnUsagePayload | null;
+  readonly compactedAtMs: number | null;
+  readonly payloadRawBytes: number | null;
+  readonly planChecklist: PlanChecklistPayload | null;
+  readonly elicitationCard: ElicitationCardPayload | null;
 }
 
 /** 单个子 Agent 会话的作用域状态。 */
@@ -125,6 +135,12 @@ function historyItemToProjected(item: TimelineHistoryItem): ProjectedTimelineIte
     delegation: item.delegation ?? null,
     approvalCard: item.approvalCard ?? null,
     promptStatus: item.promptStatus ?? null,
+    fileDiff: item.fileDiff ?? null,
+    turnUsage: item.turnUsage ?? null,
+    compactedAtMs: item.compactedAtMs ?? null,
+    payloadRawBytes: item.payloadRawBytes ?? null,
+    planChecklist: item.planChecklist ?? null,
+    elicitationCard: item.elicitationCard ?? null,
   };
 }
 
@@ -276,6 +292,12 @@ function mergeDeltaIntoList(
       delegation: delta.delegation ?? null,
       approvalCard: delta.approvalCard ?? null,
       promptStatus: delta.promptStatus ?? null,
+      fileDiff: delta.fileDiff ?? null,
+      turnUsage: delta.turnUsage ?? null,
+      compactedAtMs: null,
+      payloadRawBytes: null,
+      planChecklist: delta.planChecklist ?? null,
+      elicitationCard: delta.elicitationCard ?? null,
     };
     return [...items, created].sort(compareProjectedItems);
   }
@@ -307,6 +329,14 @@ function mergeDeltaIntoList(
       mergeMode === "replace"
         ? (delta.promptStatus ?? null)
         : (delta.promptStatus ?? current.promptStatus),
+    fileDiff: delta.fileDiff != null ? delta.fileDiff : current.fileDiff,
+    turnUsage: delta.turnUsage != null ? delta.turnUsage : current.turnUsage,
+    compactedAtMs: current.compactedAtMs,
+    payloadRawBytes: current.payloadRawBytes,
+    planChecklist:
+      delta.planChecklist != null ? delta.planChecklist : current.planChecklist,
+    elicitationCard:
+      delta.elicitationCard != null ? delta.elicitationCard : current.elicitationCard,
   };
 
   const next = [...items];
@@ -800,5 +830,229 @@ export function summarizeLargeOutput(
     fullText: text,
     totalLines,
     totalChars,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 主子会话树待决门禁聚合（去重、终态退场、环引用防御与祖先冒泡计数）
+// ---------------------------------------------------------------------------
+
+/** 会话树中单条活跃待决权限审批门禁条目。 */
+export interface TreePendingApprovalEntry {
+  readonly approvalId: string;
+  readonly itemKey: string;
+  readonly anchorSeq: number;
+  readonly lastItemEventSeq: number;
+  readonly depth: number;
+  readonly subagentSessionId: string | null;
+  readonly ancestryPath: readonly string[];
+  readonly approvalCard: ApprovalCardPayload;
+}
+
+/** 会话树中单条活跃待决结构化提问门禁条目。 */
+export interface TreePendingElicitationEntry {
+  readonly elicitationId: string;
+  readonly itemKey: string;
+  readonly anchorSeq: number;
+  readonly lastItemEventSeq: number;
+  readonly depth: number;
+  readonly subagentSessionId: string | null;
+  readonly ancestryPath: readonly string[];
+  readonly elicitationCard: ElicitationCardPayload;
+}
+
+/** 整棵主子会话树的活跃待决门禁汇总及向祖先子会话冒泡的计数映射。 */
+export interface SessionTreePendingGates {
+  readonly pendingApprovals: readonly TreePendingApprovalEntry[];
+  readonly pendingElicitations: readonly TreePendingElicitationEntry[];
+  readonly pendingApprovalCountBySubagent: Readonly<Record<string, number>>;
+  readonly pendingElicitationCountBySubagent: Readonly<Record<string, number>>;
+}
+
+const MAX_SUBAGENT_TREE_DEPTH = 64;
+
+function resolveSubagentAncestryPath(
+  subagentSessionId: string | null,
+  rootSessionId: string,
+  parentBySubagent: ReadonlyMap<string, string>,
+): readonly string[] {
+  if (!subagentSessionId || subagentSessionId === rootSessionId) {
+    return [];
+  }
+  const reversed: string[] = [];
+  const visited = new Set<string>();
+  let current: string | undefined = subagentSessionId;
+  while (
+    current &&
+    current !== rootSessionId &&
+    !visited.has(current) &&
+    reversed.length < MAX_SUBAGENT_TREE_DEPTH
+  ) {
+    visited.add(current);
+    reversed.push(current);
+    const parent = parentBySubagent.get(current);
+    if (!parent || parent === current || parent === rootSessionId) {
+      break;
+    }
+    current = parent;
+  }
+  reversed.reverse();
+  return reversed;
+}
+
+function comparePendingGateEntries<
+  T extends { readonly depth: number; readonly anchorSeq: number; readonly itemKey: string },
+>(a: T, b: T): number {
+  if (a.depth !== b.depth) {
+    return a.depth - b.depth;
+  }
+  if (a.anchorSeq !== b.anchorSeq) {
+    return a.anchorSeq - b.anchorSeq;
+  }
+  return a.itemKey < b.itemKey ? -1 : a.itemKey > b.itemKey ? 1 : 0;
+}
+
+/**
+ * 扫描主会话与任意深度子/孙会话时间线，按 `lastItemEventSeq` 最新态去重聚合
+ * 活跃 `pending` 审批与结构化提问，并将计数沿祖先子会话路径向上冒泡汇总。
+ */
+export function collectSessionTreePendingGates(
+  state: SessionTimelineState,
+): SessionTreePendingGates {
+  const parentBySubagent = new Map<string, string>();
+  const registerEdge = (childId: string, parentId: string) => {
+    if (!childId || !parentId) {
+      return;
+    }
+    if (parentId === state.sessionId || parentId === childId) {
+      return;
+    }
+    if (!parentBySubagent.has(childId)) {
+      parentBySubagent.set(childId, parentId);
+    }
+  };
+
+  for (const entry of state.subagentIndex) {
+    registerEdge(entry.subagentSessionId, entry.parentSessionId);
+  }
+
+  const scanDelegationEdges = (items: readonly ProjectedTimelineItem[]) => {
+    for (const item of items) {
+      if (item.kind === "subagent_delegation" && item.delegation !== null) {
+        registerEdge(item.delegation.subagentSessionId, item.delegation.parentSessionId);
+      }
+    }
+  };
+  scanDelegationEdges(state.mainItems);
+  for (const subTimeline of Object.values(state.subagentTimelines)) {
+    scanDelegationEdges(subTimeline.items);
+  }
+
+  const approvalById = new Map<string, TreePendingApprovalEntry>();
+  const elicitationById = new Map<string, TreePendingElicitationEntry>();
+
+  const scanScopeItems = (
+    items: readonly ProjectedTimelineItem[],
+    scopeSubagentId: string | null,
+  ) => {
+    for (const item of items) {
+      if (item.kind === "approval_card" && item.approvalCard !== null) {
+        const card = item.approvalCard;
+        const rawSubId = card.subagentSessionId ?? item.subagentSessionId ?? scopeSubagentId;
+        const effectiveSubId =
+          rawSubId && rawSubId !== state.sessionId ? rawSubId : null;
+        const ancestryPath = resolveSubagentAncestryPath(
+          effectiveSubId,
+          state.sessionId,
+          parentBySubagent,
+        );
+        const candidate: TreePendingApprovalEntry = {
+          approvalId: card.approvalId,
+          itemKey: item.itemKey,
+          anchorSeq: item.anchorSeq,
+          lastItemEventSeq: item.lastItemEventSeq,
+          depth: ancestryPath.length,
+          subagentSessionId: effectiveSubId,
+          ancestryPath,
+          approvalCard: card,
+        };
+        const existing = approvalById.get(card.approvalId);
+        if (
+          !existing ||
+          candidate.lastItemEventSeq > existing.lastItemEventSeq ||
+          (candidate.lastItemEventSeq === existing.lastItemEventSeq &&
+            candidate.depth > existing.depth)
+        ) {
+          approvalById.set(card.approvalId, candidate);
+        }
+      }
+
+      if (item.kind === "elicitation_card" && item.elicitationCard !== null) {
+        const card = item.elicitationCard;
+        const rawSubId = card.subagentSessionId ?? item.subagentSessionId ?? scopeSubagentId;
+        const effectiveSubId =
+          rawSubId && rawSubId !== state.sessionId ? rawSubId : null;
+        const ancestryPath = resolveSubagentAncestryPath(
+          effectiveSubId,
+          state.sessionId,
+          parentBySubagent,
+        );
+        const candidate: TreePendingElicitationEntry = {
+          elicitationId: card.elicitationId,
+          itemKey: item.itemKey,
+          anchorSeq: item.anchorSeq,
+          lastItemEventSeq: item.lastItemEventSeq,
+          depth: ancestryPath.length,
+          subagentSessionId: effectiveSubId,
+          ancestryPath,
+          elicitationCard: card,
+        };
+        const existing = elicitationById.get(card.elicitationId);
+        if (
+          !existing ||
+          candidate.lastItemEventSeq > existing.lastItemEventSeq ||
+          (candidate.lastItemEventSeq === existing.lastItemEventSeq &&
+            candidate.depth > existing.depth)
+        ) {
+          elicitationById.set(card.elicitationId, candidate);
+        }
+      }
+    }
+  };
+
+  scanScopeItems(state.mainItems, null);
+  for (const [subId, subTimeline] of Object.entries(state.subagentTimelines)) {
+    scanScopeItems(subTimeline.items, subId);
+  }
+
+  const pendingApprovals = [...approvalById.values()]
+    .filter((entry) => entry.approvalCard.status === "pending")
+    .sort(comparePendingGateEntries);
+
+  const pendingElicitations = [...elicitationById.values()]
+    .filter((entry) => entry.elicitationCard.status === "pending")
+    .sort(comparePendingGateEntries);
+
+  const pendingApprovalCountBySubagent: Record<string, number> = {};
+  for (const entry of pendingApprovals) {
+    for (const subId of entry.ancestryPath) {
+      pendingApprovalCountBySubagent[subId] =
+        (pendingApprovalCountBySubagent[subId] ?? 0) + 1;
+    }
+  }
+
+  const pendingElicitationCountBySubagent: Record<string, number> = {};
+  for (const entry of pendingElicitations) {
+    for (const subId of entry.ancestryPath) {
+      pendingElicitationCountBySubagent[subId] =
+        (pendingElicitationCountBySubagent[subId] ?? 0) + 1;
+    }
+  }
+
+  return {
+    pendingApprovals,
+    pendingElicitations,
+    pendingApprovalCountBySubagent,
+    pendingElicitationCountBySubagent,
   };
 }
