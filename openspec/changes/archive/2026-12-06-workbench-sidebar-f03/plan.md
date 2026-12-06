@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal.md`、`specs/desktop-workbench/spec.md`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | `openspec-reviewer`（独立只读） | `[Lens-Frontend]` `[Lens-Security]` 跨平台路径消歧、单驱动防脉冲与乱序竞态、`@kobalte/core` + `EscapeStack` 焦点分层、Wave 2 防冲突边界与用例防假阳性 | 0 有效 `blocker`/`major`（存在则遵循 R1 -> R2 受控两步收敛） | passed | R1 (`17422537`) 直通 `passed`：0 blocker / 0 major，3 minor（窄视口过滤框局部 Escape、预览延迟钩子对齐夹具、弹窗 z-index <= 90）已吸收至实施约束 |
-| 集成交付门禁（`feat/f03-workbench-sidebar` 干净受测集成 `commit SHA`） | `openspec-reviewer`（独立只读） | `[Lens-Frontend]` `[Lens-Security]` `git diff origin/main..HEAD` 全量代码、SolidJS 信号边界、零 `innerHTML`/零 `<select>`/零模糊遮罩、防溢出与双内核测试真伪 | 独立 `tester` 与 `reviewer` 均 `passed`，0 遗留高危项 | pending | 待开发完成锁定受测 `commit SHA` 后送审 |
+| 集成交付门禁（`feat/f03-workbench-sidebar` 干净受测集成 `commit SHA`） | `openspec-reviewer`（独立只读） | `[Lens-Frontend]` `[Lens-Security]` `git diff origin/main..HEAD` 全量代码、SolidJS 信号边界、零 `innerHTML`/零 `<select>`/零模糊遮罩、防溢出与双内核测试真伪 | 独立 `tester` 与 `reviewer` 均 `passed`，0 遗留高危项 | passed | R1 (`6e9abde5`, `630457a2`) 发现 3 major + 1 minor → 修复于 `392c8a23` 并经 R1 销单 → R2 冷启动收敛审 (`3594a9d8`) `R1 -> R2 (clean-pass)` 0 新增高危 `passed` |
 
 ## Main E2E
 
@@ -61,11 +61,28 @@ mode: required
 
 | ID | Source | Severity | Snapshot / SHA | Summary | Fix / Resolution SHA | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| F03-R1-01 | R1 (`[Lens-Frontend]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | 窄视口左栏抽屉内展开本地过滤框后按 `Escape`，被 `WorkbenchShell` 捕获阶段 `EscapeStack` 截胡直接关闭整张抽屉 | pending | open | 待改为 `modal_substate` + `ESCAPE_PASS_THROUGH` 并补 `390×600` 回归 |
-| F03-R1-02 | R1 (`[Lens-Frontend]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | 四类受控弹窗初始化 `createEffect` 过度追踪 `nodesById` / `sessions` 信号，后台推送会重置用户输入与目标驱动 | pending | open | 待改用 `on(..., untrack(...))` 边沿初始化 |
-| F03-R1-03 | R1 (`[Lens-Frontend]` / `[Lens-Security]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | `WKBN-023`–`WKBN-025` 对照 `tests.md` 存在命令参数、空白重命名、预设切换、右键菜单、`390×600` 全弹窗与超长文本溢出及 `requestToken` 单测缺口 | pending | open | 待补齐 E2E 断言与纯逻辑竞态单测 |
-| F03-R1-04 | R1 (`[Lens-Frontend]`) | minor | `630457a2d48fa083c03fe533099d40ef183139d5` | `ForkSessionModal` 空串 `baseBranch` 透传与 `SidebarHeader` `Select.Value` 缺省可选链防御 | pending | open | 随上述补丁一并修正 |
+| F03-R1-01 | R1 (`[Lens-Frontend]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | 窄视口左栏抽屉内展开本地过滤框后按 `Escape`，被 `WorkbenchShell` 捕获阶段 `EscapeStack` 截胡直接关闭整张抽屉 | `392c8a23e825b253728e3af8f387231acc6d9b39` | closed | `SidebarHeader.tsx` 已改用 `tier: "modal_substate"` + `ESCAPE_PASS_THROUGH` 并补 `390×600` 回归；R1 (`6e9abde5`) 销单、R2 (`3594a9d8`) 核验关闭 |
+| F03-R1-02 | R1 (`[Lens-Frontend]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | 四类受控弹窗初始化 `createEffect` 过度追踪 `nodesById` / `sessions` 信号，后台推送会重置用户输入与目标驱动 | `392c8a23e825b253728e3af8f387231acc6d9b39` | closed | 四类弹窗均已改用 `createEffect(on(..., () => untrack(...)))` 并补后台刷新不重置回归；R1 销单、R2 核验关闭 |
+| F03-R1-03 | R1 (`[Lens-Frontend]` / `[Lens-Security]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | `WKBN-023`–`WKBN-025` 对照 `tests.md` 存在命令参数、空白重命名、预设切换、右键菜单、`390×600` 全弹窗与超长文本溢出及 `requestToken` 单测缺口 | `392c8a23e825b253728e3af8f387231acc6d9b39` | closed | 已抽离 `applyExternalQuerySuccess` / `applyExternalQueryError` 单测并补全全部 E2E 断言；R1 销单、R2 核验关闭 |
+| F03-R1-04 | R1 (`[Lens-Frontend]`) | minor | `630457a2d48fa083c03fe533099d40ef183139d5` | `ForkSessionModal` 空串 `baseBranch` 透传与 `SidebarHeader` `Select.Value` 缺省可选链防御 | `392c8a23e825b253728e3af8f387231acc6d9b39` | closed | 已补充 `src.gitBranch?.trim() || "main"` 与 `sel.selectedOption()?.label ?? ""`；R1 销单、R2 核验关闭 |
 
 ## Verification Results
 
-_待受测集成 `commit SHA` 锁定后由独立 `openspec-tester` 执行并回填。_
+- 受测集成版本：`392c8a23e825b253728e3af8f387231acc6d9b39`
+- 执行者与环境：独立 `openspec-tester` (`9795a09c`)，Windows 本地隔离工作树，原始运行日志位于被忽略的 `testing/runs/workbench-sidebar-f03/`（`00-verify-suite.log` 至 `05-test-e2e.log`）
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change workbench-sidebar-f03` → exit `0`（`implementation-ready, 3 cases`）
+  - `npm run check:spec` → exit `0`（13 项活跃规格/变更、31 项归档变更、`spec-driven` Schema 与 12 套件 250 用例 / 199/199 场景映射全绿）
+  - `npm --prefix clients run check:static` → exit `0`（`tsc` 严格编译 + ESLint SolidJS + 边界与安全扫描 `10/10` 通过）
+  - `npm --prefix clients run test:unit` → exit `0`（Vitest `13 passed (13)` files, `68 passed (68)` tests, `0 skipped`）
+  - `npm --prefix clients run build` → exit `0`（`tsc --build` + Vite 生产构建 149 modules）
+  - `npm --prefix clients run test:e2e -- --workers=4` → exit `0`（Playwright `chromium` 22 + `webkit` 22 = `44 passed`, `0 failed, 0 skipped`, 耗时 `51.9s`）
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| WKBN-023 | 独立 `openspec-tester` (`9795a09c`) | `392c8a23e825b253728e3af8f387231acc6d9b39` | passed | 详见 `testing/runs/workbench-sidebar-f03/02-check-static.log`、`03-test-unit.log`、`05-test-e2e.log`（跨平台路径/同名目录消歧、三级树排序与折叠、断连探针、底部设置与 CSS/源码静态门禁全绿） |
+| WKBN-024 | 独立 `openspec-tester` (`9795a09c`) | `392c8a23e825b253728e3af8f387231acc6d9b39` | passed | 详见 `testing/runs/workbench-sidebar-f03/03-test-unit.log` 与 `05-test-e2e.log`（零自动扫描、单驱动懒加载、游标分页、`requestToken` 乱序防护、`Pi` 降级、XSS 零执行零落库预览与双路径接管全绿） |
+| WKBN-025 | 独立 `openspec-tester` (`9795a09c`) | `392c8a23e825b253728e3af8f387231acc6d9b39` | passed | 详见 `testing/runs/workbench-sidebar-f03/03-test-unit.log` 与 `05-test-e2e.log`（右键/三点上下文菜单、`Rename`/`New`/`Fork`/`ArchiveDelete` 四类受控弹窗、`cleanupWorktree` 强制默认 `false`、`390×600` 抽屉过滤框 `Escape` 与全弹窗超长不可换行零溢出及既有 38 项双内核回归全绿） |
+
+- 未执行项与实质限制：`not-run` 项为 Linux（`WebKitGTK`）与 macOS（`WKWebView`）真机物理外观验证（本地仅 Windows 物理宿主机，留待 GitHub Actions 三平台矩阵），以及 Rust 后端控制面与 `DesktopWorkbenchApp.tsx` 主视图联调（本变更严格遵循 Wave 2 隔离边界，零修改 `crates/*` 与旧工作台主视图，统一由后续集成变更收口）。
+- 问题关闭依据：`F03-R1-01`–`F03-R1-04` 经原 R1 `openspec-reviewer` (`6e9abde5`) 复核关闭且零局部副作用，并经全新冷启动 R2 `openspec-reviewer` (`3594a9d8`) 达成 `R1 -> R2 (clean-pass)` 0 新增高危 `passed`。
