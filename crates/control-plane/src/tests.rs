@@ -6391,7 +6391,7 @@ mod c01_contract_stubs_tests {
             .await;
         assert!(matches!(ok_del, CommandOutcome::Ok { .. }));
 
-        // 8. pairing_request_decide 的 granted_role 入口前置失败关闭（含不存在 request_id 与 approve: false）。
+        // 8. pairing_request_decide 的 granted_role 入口前置失败关闭与非法参数校验（含不存在 request_id 与 approve: false）。
         for (idx, approve) in [true, false].into_iter().enumerate() {
             assert!(matches!(
                 app.execute_idempotent_command(
@@ -6425,7 +6425,7 @@ mod c01_contract_stubs_tests {
                     )
                     .await,
                     CommandOutcome::Err {
-                        category: ContractErrorCategory::CapabilityUnsupported,
+                        category: ContractErrorCategory::InvalidRequest,
                         ..
                     }
                 ));
@@ -6472,6 +6472,33 @@ mod c01_contract_stubs_tests {
         assert_eq!(command_durability(&cmd_read), CommandDurability::Ephemeral);
 
         let store = Arc::new(InMemoryControlStore::default());
+        {
+            use crate::ports::control_store::ControlStore;
+            store
+                .register_workspace(crate::ports::control_store::WorkspaceRecord {
+                    workspace_id: "ws-c02".to_owned(),
+                    canonical_path: "/tmp/ws-c02".to_owned(),
+                    display_name: "ws-c02".to_owned(),
+                    created_at_ms: 1_700_000_000_000,
+                })
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            store
+                .create_session(crate::ports::control_store::SessionRecord {
+                    session_id: "sess-c02".to_owned(),
+                    workspace_id: "ws-c02".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    native_session_id: None,
+                    title: None,
+                    archived: false,
+                    git_branch: None,
+                    is_worktree: false,
+                    worktree_path: None,
+                    worktree_cleaned: false,
+                    created_at_ms: 1_700_000_000_000,
+                    updated_at_ms: 1_700_000_000_000,
+                })
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+        }
         let trust = Arc::new(TrustGate::new(
             0xC2,
             super::owner(),
@@ -6591,6 +6618,37 @@ mod c01_contract_stubs_tests {
                     "{tag} 调用 {name} 必须返回 Unauthorized，实际：{outcome:?}"
                 );
             }
+        }
+
+        for (name, cmd) in [("files", cmd_files.clone()), ("read", cmd_read.clone())] {
+            let missing_cmd = match cmd {
+                CommandPayload::WorkspaceFilesList(mut p) => {
+                    p.session_id = "sess-missing-c02".to_owned();
+                    CommandPayload::WorkspaceFilesList(p)
+                }
+                CommandPayload::WorkspaceReadFile(mut p) => {
+                    p.session_id = "sess-missing-c02".to_owned();
+                    CommandPayload::WorkspaceReadFile(p)
+                }
+                other => other,
+            };
+            let outcome = app
+                .execute_idempotent_command(
+                    &owner_grant,
+                    &format!("req-missing-{name}"),
+                    missing_cmd,
+                )
+                .await;
+            assert!(
+                matches!(
+                    outcome,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::InvalidRequest,
+                        ..
+                    }
+                ),
+                "不存在会话调用 {name} 必须返回 InvalidRequest，实际：{outcome:?}"
+            );
         }
 
         app.shutdown_sessions().await;
@@ -10118,6 +10176,402 @@ mod b06_elicitation_tests {
                 .and_then(|c| c.submitted_answer.as_ref()),
             None
         );
+
+        app.shutdown_sessions().await;
+    }
+}
+
+mod b07_workspace_fs_tests {
+    use std::sync::{Arc, Mutex};
+
+    use auriga_contract::{
+        ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
+        DeltaMergeMode, HarnessCapabilities, HarnessRuntimeConfigItem, HelloFrame, TimelineDelta,
+        TimelineEventStamp, WorkspaceFileChangeKind, WorkspaceFileEntryWire,
+        WorkspaceFilesListParams, WorkspaceFilesListResult, WorkspaceReadFileParams,
+        WorkspaceReadFileResult,
+    };
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::ops::{CommandDurability, command_durability};
+    use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
+    use crate::ports::control_store::{
+        ControlStore, InMemoryControlStore, SessionRecord, WorkspaceRecord,
+    };
+    use crate::ports::harness::{
+        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
+    };
+    use crate::ports::workspace::{
+        WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
+    };
+
+    struct StubRecovery;
+
+    impl SnapshotRecoverySource for StubRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            super::fresh_session()
+        }
+    }
+
+    struct StubSnapshotSink;
+
+    impl SnapshotWriteSink for StubSnapshotSink {
+        fn mark_session_active(&self, _root_session_id: &str) {}
+
+        fn append_delta(
+            &self,
+            _root_session_id: &str,
+            _stamp: TimelineEventStamp,
+            _merge_mode: DeltaMergeMode,
+            _delta: TimelineDelta,
+        ) {
+        }
+
+        fn flush_session_clean(&self, _root_session_id: &str) {}
+    }
+
+    struct StubHarnessPort;
+
+    impl HarnessPort for StubHarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            _native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+
+        fn capabilities(&self, _harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+            Box::pin(async { HarnessCapabilities::default() })
+        }
+
+        fn list_harness_configs(
+            &self,
+        ) -> BoxFuture<'_, Result<Vec<HarnessRuntimeConfigItem>, ContractErrorCategory>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingWorkspaceFsPort {
+        list_calls: Mutex<Vec<WorkspaceFilesListRequest>>,
+        read_calls: Mutex<Vec<WorkspaceReadFileRequest>>,
+    }
+
+    impl WorkspaceFsPort for RecordingWorkspaceFsPort {
+        fn list_files(
+            &self,
+            req: &WorkspaceFilesListRequest,
+        ) -> Result<WorkspaceFilesListResult, ContractErrorCategory> {
+            self.list_calls
+                .lock()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .push(req.clone());
+            Ok(WorkspaceFilesListResult {
+                session_id: req.session_id.clone(),
+                files: vec![WorkspaceFileEntryWire {
+                    path: "src/lib.rs".to_owned(),
+                    change_kind: Some(WorkspaceFileChangeKind::Modified),
+                    additions: Some(2),
+                    deletions: Some(1),
+                }],
+                truncated: false,
+                total_count: Some(1),
+            })
+        }
+
+        fn read_file(
+            &self,
+            req: &WorkspaceReadFileRequest,
+        ) -> Result<WorkspaceReadFileResult, ContractErrorCategory> {
+            self.read_calls
+                .lock()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+                .push(req.clone());
+            Ok(WorkspaceReadFileResult {
+                session_id: req.session_id.clone(),
+                path: req.path.clone(),
+                content: Some("fn main() {}\n".to_owned()),
+                base_content: None,
+                content_blob_id: None,
+                base_content_blob_id: None,
+                is_binary: false,
+                exceeds_size_limit: false,
+                byte_len: 13,
+                base_byte_len: None,
+            })
+        }
+    }
+
+    #[test]
+    fn workspace_fs_port_requests_redact_sensitive_paths_in_debug() {
+        let list_req = WorkspaceFilesListRequest {
+            session_id: "sess-red".to_owned(),
+            canonical_workspace_path: "/secret/workspace/root_b07".to_owned(),
+            changed_only: true,
+            path_prefix: Some("secret_prefix/inner".to_owned()),
+        };
+        let list_dbg = format!("{list_req:?}");
+        assert!(!list_dbg.contains("root_b07"));
+        assert!(!list_dbg.contains("secret_prefix"));
+        assert!(list_dbg.contains("[REDACTED]"));
+
+        let read_req = WorkspaceReadFileRequest {
+            session_id: "sess-red".to_owned(),
+            canonical_workspace_path: "/secret/workspace/root_b07".to_owned(),
+            path: "secret_dir/top_secret.rs".to_owned(),
+            include_base: true,
+        };
+        let read_dbg = format!("{read_req:?}");
+        assert!(!read_dbg.contains("root_b07"));
+        assert!(!read_dbg.contains("top_secret.rs"));
+        assert!(read_dbg.contains("[REDACTED]"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn b07_control_plane_delegates_trusted_workspace_path_guards_and_auth() {
+        let store = Arc::new(InMemoryControlStore::default());
+        store
+            .register_workspace(WorkspaceRecord {
+                workspace_id: "ws-b07".to_owned(),
+                canonical_path: "/trusted/workspace/b07-alpha".to_owned(),
+                display_name: "b07-alpha".to_owned(),
+                created_at_ms: 1_700_000_000_000,
+            })
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        store
+            .create_session(SessionRecord {
+                session_id: "sess-b07".to_owned(),
+                workspace_id: "ws-b07".to_owned(),
+                harness_id: "codex".to_owned(),
+                native_session_id: None,
+                title: None,
+                archived: false,
+                git_branch: None,
+                is_worktree: false,
+                worktree_path: None,
+                worktree_cleaned: false,
+                created_at_ms: 1_700_000_000_000,
+                updated_at_ms: 1_700_000_000_000,
+            })
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        let port = Arc::new(RecordingWorkspaceFsPort::default());
+        let trust = Arc::new(TrustGate::new(
+            0xB7,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let app = Arc::new(
+            ControlPlaneApp::new(
+                AppConfig::new("cp-b07"),
+                Arc::clone(&trust),
+                Arc::clone(&store) as Arc<dyn ControlStore>,
+                Arc::new(StubRecovery),
+                Arc::new(StubSnapshotSink),
+                Arc::new(StubHarnessPort),
+            )
+            .with_workspace_fs(Arc::clone(&port) as Arc<dyn WorkspaceFsPort>),
+        );
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_tok = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                admin_tok,
+                PairedDevice {
+                    device_id: "dev-client-b07".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                admin_tok,
+                PairedDevice {
+                    device_id: "dev-notifier-b07".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 3,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_client_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("dev-client-b07", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-notifier-b07", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        let cmd_list = CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+            session_id: "sess-b07".to_owned(),
+            changed_only: true,
+            path_prefix: Some("src".to_owned()),
+        });
+        let cmd_read = CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: "sess-b07".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            include_base: true,
+        });
+        assert_eq!(command_durability(&cmd_list), CommandDurability::Ephemeral);
+        assert_eq!(command_durability(&cmd_read), CommandDurability::Ephemeral);
+
+        for (tag, grant) in [("owner", &owner_grant), ("remote", &remote_client_grant)] {
+            match app
+                .execute_idempotent_command(grant, &format!("b07-{tag}-list"), cmd_list.clone())
+                .await
+            {
+                CommandOutcome::Ok {
+                    response: CommandResponse::WorkspaceFilesList(res),
+                } => {
+                    assert_eq!(res.session_id, "sess-b07");
+                    assert_eq!(res.files.len(), 1);
+                }
+                other => panic!("{tag} list 失败：{other:?}"),
+            }
+            match app
+                .execute_idempotent_command(grant, &format!("b07-{tag}-read"), cmd_read.clone())
+                .await
+            {
+                CommandOutcome::Ok {
+                    response: CommandResponse::WorkspaceReadFile(res),
+                } => {
+                    assert_eq!(res.session_id, "sess-b07");
+                    assert_eq!(res.path, "src/lib.rs");
+                }
+                other => panic!("{tag} read 失败：{other:?}"),
+            }
+        }
+
+        for (tag, grant) in [
+            ("admin", &admin_grant),
+            ("notifier", &remote_notifier_grant),
+        ] {
+            for (kind, cmd) in [("list", cmd_list.clone()), ("read", cmd_read.clone())] {
+                let outcome = app
+                    .execute_idempotent_command(grant, &format!("b07-{tag}-{kind}"), cmd)
+                    .await;
+                assert!(matches!(
+                    outcome,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ));
+            }
+        }
+
+        let before_list = port.list_calls.lock().map_or(0, |g| g.len());
+        let before_read = port.read_calls.lock().map_or(0, |g| g.len());
+        assert_eq!(before_list, 2);
+        assert_eq!(before_read, 2);
+
+        for bad_sid in ["  ", "sess-nonexistent"] {
+            let list_out = app
+                .execute_idempotent_command(
+                    &owner_grant,
+                    &format!("b07-bad-list-{bad_sid}"),
+                    CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+                        session_id: bad_sid.to_owned(),
+                        changed_only: false,
+                        path_prefix: None,
+                    }),
+                )
+                .await;
+            assert!(matches!(
+                list_out,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+
+        {
+            let _deleting = app
+                .begin_deleting_session_for_test("sess-b07")
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let del_list = app
+                .execute_idempotent_command(&owner_grant, "b07-del-list", cmd_list)
+                .await;
+            let del_read = app
+                .execute_idempotent_command(&owner_grant, "b07-del-read", cmd_read)
+                .await;
+            assert!(matches!(
+                del_list,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                del_read,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+
+        {
+            let calls = port
+                .list_calls
+                .lock()
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            assert_eq!(calls.len(), 2);
+            assert_eq!(
+                calls[0].canonical_workspace_path,
+                "/trusted/workspace/b07-alpha"
+            );
+        }
+        {
+            let reads = port
+                .read_calls
+                .lock()
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            assert_eq!(reads.len(), 2);
+            assert_eq!(
+                reads[0].canonical_workspace_path,
+                "/trusted/workspace/b07-alpha"
+            );
+        }
 
         app.shutdown_sessions().await;
     }

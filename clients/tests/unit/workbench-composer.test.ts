@@ -90,7 +90,7 @@ describe("F-05 源码/样式静态隔离与合规扫描", () => {
   });
 });
 
-describe("WKBN-031: HarnessCapabilities 显隐门控、PlanChecklist 与冷预热控制器", () => {
+describe("WKBN-036: HarnessCapabilities 显隐门控、PlanChecklist 与冷预热控制器", () => {
   it("按能力矩阵精确控制模型、推理强度、高危权限档与未知档位保真", () => {
     const codex = resolveCapabilityGateState(makeCaps(), null, undefined, "danger-full-access");
     expect(codex.showModelSelector).toBe(true);
@@ -344,7 +344,7 @@ describe("WKBN-031: HarnessCapabilities 显隐门控、PlanChecklist 与冷预�
   });
 });
 
-describe("WKBN-032: @工作区引用、16 MiB 校验、载荷构造与动作按钮状态机", () => {
+describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按钮状态机", () => {
   const sampleFiles: WorkspaceFileCandidate[] = [
     { path: "packages/a/index.ts", changeKind: "modified", additions: 5, deletions: 1 },
     { path: "packages/b/index.ts", changeKind: "added", additions: 10, deletions: 0 },

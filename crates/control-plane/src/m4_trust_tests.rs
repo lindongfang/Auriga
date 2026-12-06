@@ -2290,13 +2290,588 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
         .unwrap_or_else(|e| panic!("{e:?}"));
     race_now_ms.store(snapshot.expires_at_ms.saturating_add(1), Ordering::Release);
     assert_eq!(
-        race_reg.finalize_approved_decision(snapshot),
+        race_reg.finalize_approved_decision(snapshot, RemotePeerRole::Client),
         Ok(PairingRequestStatusWire::Approved)
     );
     let race_poll = race_reg
         .poll_request(&race_sub.request_id, &race_sub.poll_token)
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(race_poll.status, PairingRequestStatusWire::Approved);
+    assert_eq!(race_poll.role, RemotePeerRole::Client);
+
+    shutdown.cancel();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn trst_009_pairing_role_downgrade_matrix_and_escalation_guard() {
+    use crate::domain::trust::{PendingPairingRegistry, resolve_pairing_granted_role};
+    use auriga_contract::{
+        PairingRequestDecideParams, PairingRequestStatusWire, RemoteEnableParams,
+        RemotePairingCodeParams,
+    };
+
+    // 1. resolve_pairing_granted_role 全真值矩阵覆盖
+    for req_role in [
+        RemotePeerRole::Client,
+        RemotePeerRole::Notifier,
+        RemotePeerRole::Unknown,
+    ] {
+        assert_eq!(
+            resolve_pairing_granted_role(req_role, false, None),
+            Ok(None)
+        );
+        for bad_granted in [
+            RemotePeerRole::Client,
+            RemotePeerRole::Notifier,
+            RemotePeerRole::Unknown,
+        ] {
+            assert_eq!(
+                resolve_pairing_granted_role(req_role, false, Some(bad_granted)),
+                Err(ContractErrorCategory::InvalidRequest)
+            );
+        }
+    }
+    for granted in [
+        None,
+        Some(RemotePeerRole::Client),
+        Some(RemotePeerRole::Notifier),
+        Some(RemotePeerRole::Unknown),
+    ] {
+        assert_eq!(
+            resolve_pairing_granted_role(RemotePeerRole::Unknown, true, granted),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+    }
+    assert_eq!(
+        resolve_pairing_granted_role(RemotePeerRole::Client, true, None),
+        Ok(Some(RemotePeerRole::Client))
+    );
+    assert_eq!(
+        resolve_pairing_granted_role(RemotePeerRole::Client, true, Some(RemotePeerRole::Client)),
+        Ok(Some(RemotePeerRole::Client))
+    );
+    assert_eq!(
+        resolve_pairing_granted_role(RemotePeerRole::Client, true, Some(RemotePeerRole::Notifier)),
+        Ok(Some(RemotePeerRole::Notifier))
+    );
+    assert_eq!(
+        resolve_pairing_granted_role(RemotePeerRole::Client, true, Some(RemotePeerRole::Unknown)),
+        Err(ContractErrorCategory::InvalidRequest)
+    );
+    assert_eq!(
+        resolve_pairing_granted_role(RemotePeerRole::Notifier, true, None),
+        Ok(Some(RemotePeerRole::Notifier))
+    );
+    assert_eq!(
+        resolve_pairing_granted_role(
+            RemotePeerRole::Notifier,
+            true,
+            Some(RemotePeerRole::Notifier)
+        ),
+        Ok(Some(RemotePeerRole::Notifier))
+    );
+    assert_eq!(
+        resolve_pairing_granted_role(RemotePeerRole::Notifier, true, Some(RemotePeerRole::Client)),
+        Err(ContractErrorCategory::InvalidRequest)
+    );
+    assert_eq!(
+        resolve_pairing_granted_role(
+            RemotePeerRole::Notifier,
+            true,
+            Some(RemotePeerRole::Unknown)
+        ),
+        Err(ContractErrorCategory::InvalidRequest)
+    );
+
+    // 2. finalize_approved_decision(..., Unknown) 防御性失败关闭，不移出原 Pending
+    let def_reg = PendingPairingRegistry::new();
+    let def_code = def_reg
+        .issue_window(
+            "node-def",
+            "https://127.0.0.1:9443",
+            &"11".repeat(32),
+            60,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let k_def = TestDeviceKey::from_byte(51);
+    let def_sub = def_reg
+        .submit_request(
+            &def_code.pairing_token,
+            "dev-def",
+            "client",
+            &k_def.spki_b64,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let def_snap = def_reg
+        .get_pending_for_decision(&def_sub.request_id)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        def_reg.finalize_approved_decision(def_snap, RemotePeerRole::Unknown),
+        Err(ContractErrorCategory::InvalidRequest)
+    );
+    assert_eq!(
+        def_reg
+            .list_pending_summaries()
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .len(),
+        1
+    );
+    assert_eq!(
+        def_reg
+            .poll_request(&def_sub.request_id, &def_sub.poll_token)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .status,
+        PairingRequestStatusWire::Pending
+    );
+
+    // 3. 装配 ControlPlaneApp + InMemoryControlStore + TrustGate + NodeKeySigner + PairedDevices Watch
+    let signer = Arc::new(
+        InMemoryNodeKeySigner::from_seed([29_u8; 32], KeyProtectionLevel::DegradedKeyFile)
+            .unwrap_or_else(|e| panic!("{e:?}")),
+    );
+    let now_ms = Arc::new(AtomicI64::new(1_796_500_000_000));
+    let clock_for_reg = {
+        let now_ms = Arc::clone(&now_ms);
+        Arc::new(move || now_ms.load(Ordering::Acquire))
+    };
+    let clock_for_jws = {
+        let now_ms = Arc::clone(&now_ms);
+        Arc::new(move || now_ms.load(Ordering::Acquire) / 1000)
+    };
+    let verifier =
+        P256DeviceSignatureVerifier::new(signer.node_id(), signer.identity_fingerprint())
+            .with_clock(clock_for_jws);
+    let trust = Arc::new(TrustGate::new(9, test_owner(), Box::new(verifier)));
+    let store = Arc::new(InMemoryControlStore::new());
+    let mut cfg = AppConfig::new(signer.node_id());
+    cfg.node_key_signer = Some(Arc::clone(&signer) as Arc<dyn NodeKeySigner>);
+    cfg.remote_gateway_port = Arc::new(MockToggleRemotePort::new(
+        signer.identity_fingerprint().to_owned(),
+    ));
+    let pending_reg = Arc::new(PendingPairingRegistry::new().with_clock(clock_for_reg));
+    let app = Arc::new(
+        ControlPlaneApp::new(
+            cfg,
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn ControlStore>,
+            Arc::new(NoopRecovery),
+            Arc::new(NoopWriteSink),
+            Arc::new(DummyHarness),
+        )
+        .with_pending_pairings(pending_reg),
+    );
+    let registry = ConnectionRegistry::new();
+    let shutdown = CancellationToken::new();
+
+    let local_owner = trust
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let owner_admin = local_owner.admin_token().unwrap_or_else(|| unreachable!());
+    app.remote_enable(owner_admin, RemoteEnableParams::default())
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let code = app
+        .remote_pairing_code(
+            owner_admin,
+            RemotePairingCodeParams {
+                advertise_url: Some("https://127.0.0.1:9443".to_owned()),
+                ttl_seconds: Some(120),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+
+    let (owner_in, mut owner_out) = crate::ingress::open_in_process_channel(
+        Arc::clone(&app),
+        Arc::clone(&registry),
+        shutdown.clone(),
+    );
+    owner_in
+        .send(ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::LocalWorkbench),
+            device_assertion: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = owner_out.recv().await;
+    owner_in
+        .send(ClientFrame::Subscribe {
+            subscription_id: "watch-paired-b08".to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::PairedDevices,
+            },
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let init_watch = owner_out.recv().await.unwrap_or_else(|| unreachable!());
+    assert!(matches!(
+        init_watch,
+        ServerFrame::WatchUpdate {
+            state: WatchState::PairedDevices(ref devs),
+            ..
+        } if devs.is_empty()
+    ));
+
+    // 执行 5 组合法批准（Client None / Client / Notifier；Notifier None / Notifier）
+    let cases = [
+        (
+            "dev-c-none",
+            "client",
+            None,
+            RemotePeerRole::Client,
+            "client",
+            61_u8,
+        ),
+        (
+            "dev-c-same",
+            "client",
+            Some(RemotePeerRole::Client),
+            RemotePeerRole::Client,
+            "client",
+            62_u8,
+        ),
+        (
+            "dev-c-down",
+            "client",
+            Some(RemotePeerRole::Notifier),
+            RemotePeerRole::Notifier,
+            "notifier",
+            63_u8,
+        ),
+        (
+            "dev-n-none",
+            "notifier",
+            None,
+            RemotePeerRole::Notifier,
+            "notifier",
+            64_u8,
+        ),
+        (
+            "dev-n-same",
+            "notifier",
+            Some(RemotePeerRole::Notifier),
+            RemotePeerRole::Notifier,
+            "notifier",
+            65_u8,
+        ),
+    ];
+
+    let mut device_keys = std::collections::HashMap::new();
+    let mut poll_tokens = Vec::new();
+    for (idx, (dev_id, req_role_raw, granted_role, expected_role, expected_db_role, key_byte)) in
+        cases.into_iter().enumerate()
+    {
+        let dev_key = TestDeviceKey::from_byte(key_byte);
+        let sub = app
+            .submit_remote_pairing_request(
+                &code.pairing_token,
+                dev_id,
+                req_role_raw,
+                &dev_key.spki_b64,
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(!format!("{sub:?}").contains(&sub.poll_token));
+        poll_tokens.push(sub.poll_token.clone());
+        device_keys.insert(dev_id.to_owned(), dev_key);
+
+        let cmd_id = format!("cmd-ok-{idx}");
+        owner_in
+            .send(ClientFrame::Command {
+                request_id: cmd_id.clone(),
+                command: CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                    request_id: sub.request_id.clone(),
+                    approve: true,
+                    granted_role,
+                }),
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let mut got_cmd = false;
+        let mut got_watch = false;
+        for _ in 0..4 {
+            let frame = tokio::time::timeout(Duration::from_secs(2), owner_out.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timeout waiting frame for {dev_id}"))
+                .unwrap_or_else(|| unreachable!());
+            match frame {
+                ServerFrame::CommandResult {
+                    request_id,
+                    outcome:
+                        CommandOutcome::Ok {
+                            response: CommandResponse::PairingRequestDecide(res),
+                        },
+                } if request_id == cmd_id => {
+                    assert_eq!(res.status, PairingRequestStatusWire::Approved);
+                    let dev = res.approved_device.unwrap_or_else(|| unreachable!());
+                    assert_eq!(dev.device_id, dev_id);
+                    assert_eq!(dev.role, expected_role);
+                    got_cmd = true;
+                }
+                ServerFrame::WatchUpdate {
+                    state: WatchState::PairedDevices(devs),
+                    ..
+                } => {
+                    if let Some(found) = devs.iter().find(|d| d.device_id == dev_id) {
+                        assert_eq!(found.role, expected_role);
+                        got_watch = true;
+                    }
+                }
+                _ => {}
+            }
+            if got_cmd && got_watch {
+                break;
+            }
+        }
+        assert!(got_cmd && got_watch, "missing cmd/watch for {dev_id}");
+
+        let polled = app
+            .poll_remote_pairing_request(&sub.request_id, &sub.poll_token)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(polled.status, PairingRequestStatusWire::Approved);
+        assert_eq!(polled.role, expected_role);
+
+        let records = store
+            .list_paired_device_records()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let rec = records
+            .iter()
+            .find(|r| r.device_id == dev_id)
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(rec.role, expected_db_role);
+        assert!(verify_trust_record_signature(
+            signer.node_id(),
+            signer.spki_der(),
+            rec
+        ));
+    }
+
+    // 4. 模拟跨重启从持久化账本重新加载 TrustGate，验证降级设备仅获 RemoteNotifier
+    let persisted_records = store
+        .list_paired_device_records()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let restarted_verifier =
+        P256DeviceSignatureVerifier::new(signer.node_id(), signer.identity_fingerprint())
+            .with_clock({
+                let now_ms = Arc::clone(&now_ms);
+                Arc::new(move || now_ms.load(Ordering::Acquire) / 1000)
+            });
+    let restarted_trust = TrustGate::new(9, test_owner(), Box::new(restarted_verifier));
+    let load_report = restarted_trust
+        .load_verified_records(signer.node_id(), signer.spki_der(), &persisted_records)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(load_report.loaded_count, 5);
+    assert!(load_report.tampered_notices.is_empty());
+
+    let sec_now = now_ms.load(Ordering::Acquire) / 1000;
+    let k_down = device_keys
+        .get("dev-c-down")
+        .unwrap_or_else(|| unreachable!());
+    let jws_down_client = k_down.sign_standard_jws(
+        "dev-c-down",
+        signer.node_id(),
+        signer.identity_fingerprint(),
+        sec_now,
+        sec_now + 60,
+        "jti-down-cli-0001",
+        "ws",
+    );
+    assert_eq!(
+        restarted_trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &DeviceAssertion {
+                    device_id: "dev-c-down".to_owned(),
+                    compact_jws: jws_down_client.clone(),
+                },
+            )
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+    let jws_down_notif = k_down.sign_standard_jws(
+        "dev-c-down",
+        signer.node_id(),
+        signer.identity_fingerprint(),
+        sec_now,
+        sec_now + 60,
+        "jti-down-not-0001",
+        "ws",
+    );
+    let down_grant = restarted_trust
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            &DeviceAssertion {
+                device_id: "dev-c-down".to_owned(),
+                compact_jws: jws_down_notif.clone(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(down_grant.access_scope(), AccessScope::RemoteNotifier);
+
+    let k_cli = device_keys
+        .get("dev-c-none")
+        .unwrap_or_else(|| unreachable!());
+    let jws_cli = k_cli.sign_standard_jws(
+        "dev-c-none",
+        signer.node_id(),
+        signer.identity_fingerprint(),
+        sec_now,
+        sec_now + 60,
+        "jti-cli-ok-000001",
+        "ws",
+    );
+    let cli_grant = restarted_trust
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
+            &DeviceAssertion {
+                device_id: "dev-c-none".to_owned(),
+                compact_jws: jws_cli.clone(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(cli_grant.access_scope(), AccessScope::RemoteClient);
+
+    // 5. Notifier -> Client 越权提级、Unknown 与 approve: false 附带 grantedRole 硬拦截，零写入且原 Pending 留存
+    let k_esc = TestDeviceKey::from_byte(66);
+    let sub_esc = app
+        .submit_remote_pairing_request(
+            &code.pairing_token,
+            "dev-n-esc",
+            "notifier",
+            &k_esc.spki_b64,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    poll_tokens.push(sub_esc.poll_token.clone());
+
+    let records_before = store
+        .list_paired_device_records()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mem_before = trust
+        .list_device_summaries()
+        .unwrap_or_else(|e| panic!("{e:?}"));
+
+    let mut error_messages = Vec::new();
+    for (idx, (approve, granted_role)) in [
+        (true, Some(RemotePeerRole::Client)),
+        (true, Some(RemotePeerRole::Unknown)),
+        (false, Some(RemotePeerRole::Unknown)),
+        (false, Some(RemotePeerRole::Client)),
+        (false, Some(RemotePeerRole::Notifier)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = app
+            .execute_idempotent_command(
+                &local_owner,
+                &format!("cmd-reject-{idx}"),
+                CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                    request_id: sub_esc.request_id.clone(),
+                    approve,
+                    granted_role,
+                }),
+            )
+            .await;
+        match out {
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                message,
+                ..
+            } => error_messages.push(message),
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        store
+            .list_paired_device_records()
+            .unwrap_or_else(|e| panic!("{e}")),
+        records_before
+    );
+    assert_eq!(
+        trust
+            .list_device_summaries()
+            .unwrap_or_else(|e| panic!("{e:?}")),
+        mem_before
+    );
+    let pending_after_bad = app
+        .pairing_requests_list(owner_admin)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        pending_after_bad
+            .requests
+            .iter()
+            .any(|item| item.request_id == sub_esc.request_id
+                && item.role == RemotePeerRole::Notifier)
+    );
+    assert_eq!(
+        app.poll_remote_pairing_request(&sub_esc.request_id, &sub_esc.poll_token)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .status,
+        PairingRequestStatusWire::Pending
+    );
+
+    // 留存记录随后仍可按原角色 Notifier 正常批准
+    let esc_fixed = app
+        .pairing_request_decide(
+            owner_admin,
+            PairingRequestDecideParams {
+                request_id: sub_esc.request_id.clone(),
+                approve: true,
+                granted_role: None,
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(esc_fixed.status, PairingRequestStatusWire::Approved);
+    assert_eq!(
+        esc_fixed.approved_device.as_ref().map(|d| d.role),
+        Some(RemotePeerRole::Notifier)
+    );
+    let esc_polled = app
+        .poll_remote_pairing_request(&sub_esc.request_id, &sub_esc.poll_token)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(esc_polled.status, PairingRequestStatusWire::Approved);
+    assert_eq!(esc_polled.role, RemotePeerRole::Notifier);
+
+    // 6. RemoteClient 与 RemoteNotifier 调用 pairing_request_decide 一律返回 Unauthorized
+    for (tag, remote_grant) in [("rc", &cli_grant), ("rn", &down_grant)] {
+        let res = app
+            .execute_idempotent_command(
+                remote_grant,
+                &format!("cmd-unauth-{tag}"),
+                CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                    request_id: "any-req".to_owned(),
+                    approve: true,
+                    granted_role: Some(RemotePeerRole::Notifier),
+                }),
+            )
+            .await;
+        match res {
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                message,
+                ..
+            } => error_messages.push(message),
+            other => panic!("expected Unauthorized for {tag}, got {other:?}"),
+        }
+    }
+
+    // 7. 哨兵脱敏校验：pairingToken、pollToken 与 compact_jws 原文不得出现在错误与 Debug 文本中
+    let list_dbg = format!("{pending_after_bad:?}");
+    let code_dbg = format!("{code:?}");
+    let combined_text = format!("{}\n{list_dbg}\n{code_dbg}", error_messages.join("\n"));
+    assert!(!combined_text.contains(&code.pairing_token));
+    for tok in &poll_tokens {
+        assert!(!combined_text.contains(tok));
+    }
+    for jws in [&jws_down_client, &jws_down_notif, &jws_cli] {
+        assert!(!combined_text.contains(jws));
+    }
 
     shutdown.cancel();
 }

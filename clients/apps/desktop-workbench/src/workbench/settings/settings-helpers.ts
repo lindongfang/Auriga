@@ -1,0 +1,447 @@
+/**
+ * F-07 设置中心纯逻辑校验器、四级 `AccessScope` 权限裁剪矩阵与脱敏辅助。
+ *
+ * 严格零 DOM / 零 `@tauri-apps/*` 耦合，供设置组件与 Vitest 单元测试共用。
+ */
+
+import type {
+  AccessScope,
+  HarnessRuntimeConfigItem,
+  HostDoctorSummary,
+  PairedDeviceSummary,
+  RemotePeerRole,
+} from "@auriga/contract-client";
+import { formatSpkiGrouped, parsePairingCodeClientSide } from "../pairing-helpers.js";
+import { validateDoctorRedaction } from "../ops-helpers.js";
+
+/** 设置中心六个标签页标识（严格保持「环境节点 → Harness → 会话与权限 → 外观与排版 → 快捷键 → 维护与诊断」顺序）。 */
+export type SettingsTabId =
+  | "environments"
+  | "harnesses"
+  | "policy"
+  | "appearance"
+  | "shortcuts"
+  | "diagnostics";
+
+export interface SettingsTabMeta {
+  readonly id: SettingsTabId;
+  readonly group: "环境与驱动" | "会话与偏好";
+  readonly label: string;
+}
+
+/** 设置中心固定有序标签页清单。 */
+export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
+  { id: "environments", group: "环境与驱动", label: "环境节点" },
+  { id: "harnesses", group: "环境与驱动", label: "Harness" },
+  { id: "policy", group: "会话与偏好", label: "会话与权限" },
+  { id: "appearance", group: "会话与偏好", label: "外观与排版" },
+  { id: "shortcuts", group: "会话与偏好", label: "快捷键" },
+  { id: "diagnostics", group: "会话与偏好", label: "维护与诊断" },
+];
+
+/** 全局并发进程池预设与上下界。 */
+export const GLOBAL_CONCURRENCY_PRESETS: readonly number[] = [4, 8, 12, 16];
+export const GLOBAL_CONCURRENCY_DEFAULT = 8;
+export const GLOBAL_CONCURRENCY_MIN = 1;
+export const GLOBAL_CONCURRENCY_MAX = 16;
+
+/** 新建会话默认权限模式选项（严格不硬编码 CLI 标志，仅作 UI 语义标签）。 */
+export type DefaultPermissionPreset =
+  | "plan"
+  | "supervised"
+  | "accept_edits"
+  | "bypass_permissions";
+
+export interface PermissionPresetMeta {
+  readonly id: DefaultPermissionPreset;
+  readonly label: string;
+  readonly subtitle: string;
+  readonly description: string;
+}
+
+export const DEFAULT_PERMISSION_PRESETS: readonly PermissionPresetMeta[] = [
+  {
+    id: "plan",
+    label: "只读规划",
+    subtitle: "Plan",
+    description: "仅检索与生成规划，写入或执行操作前须先确认",
+  },
+  {
+    id: "supervised",
+    label: "受控监督",
+    subtitle: "Default",
+    description: "读取自动放行，修改与高风险命令逐次审批",
+  },
+  {
+    id: "accept_edits",
+    label: "自动接受编辑",
+    subtitle: "Accept Edits",
+    description: "工作区内代码修改自动执行，终端命令与外网仍受审批保护",
+  },
+  {
+    id: "bypass_permissions",
+    label: "全自动免确认",
+    subtitle: "Full Auto",
+    description: "仅限受控隔离环境使用，跳过常规交互审批",
+  },
+];
+
+/** 对话展示密度选项。 */
+export type ChatDisplayDensity = "compact" | "standard" | "detailed";
+
+export interface ChatDensityMeta {
+  readonly id: ChatDisplayDensity;
+  readonly label: string;
+  readonly description: string;
+}
+
+export const CHAT_DISPLAY_DENSITIES: readonly ChatDensityMeta[] = [
+  {
+    id: "compact",
+    label: "紧凑总览",
+    description: "折叠过程探索工具，优先呈现总结与关键产物",
+  },
+  {
+    id: "standard",
+    label: "标准时间线",
+    description: "平衡展示对话正文、只读工具组与代码改动",
+  },
+  {
+    id: "detailed",
+    label: "详尽审计",
+    description: "展开思考过程、工具耗时与完整增量输出",
+  },
+];
+
+/** 官方只读终端安装命令指引表（严禁内置安装/更新按钮与自定义凭证表单）。 */
+export interface OfficialHarnessInstallHint {
+  readonly harnessId: string;
+  readonly displayName: string;
+  readonly summary: string;
+  readonly command: string;
+}
+
+export const OFFICIAL_HARNESS_INSTALL_HINTS: Readonly<
+  Record<string, OfficialHarnessInstallHint>
+> = {
+  codex: {
+    harnessId: "codex",
+    displayName: "Codex",
+    summary: "OpenAI 官方终端编码代理（复用宿主机 CLI 登录态）",
+    command: "npm install -g @openai/codex && codex login",
+  },
+  agy: {
+    harnessId: "agy",
+    displayName: "Antigravity (agy)",
+    summary: "Google Antigravity 桌面随附 CLI（单租户本机认证）",
+    command: "agy --version  # 请通过 Antigravity 桌面端 Command Palette 安装 CLI 到 PATH",
+  },
+  pi: {
+    harnessId: "pi",
+    displayName: "Pi",
+    summary: "轻量级多模型终端 Agent（复用宿主机 CLI 配置）",
+    command: "npm install -g @mariozechner/pi-coding-agent && pi --version",
+  },
+};
+
+export function resolveOfficialHarnessInstallHint(
+  harnessId: string,
+): OfficialHarnessInstallHint {
+  const clean = harnessId.trim().toLowerCase();
+  const known = OFFICIAL_HARNESS_INSTALL_HINTS[clean];
+  if (known) {
+    return known;
+  }
+  return {
+    harnessId: clean || "unknown",
+    displayName: harnessId || "未知驱动",
+    summary: "请使用官方受管终端安装并确认可执行文件位于系统 PATH 中",
+    command: `${clean || "harness"} --version`,
+  };
+}
+
+/** 四级 `AccessScope` 能力裁剪结果模型。 */
+export interface SettingsAccessCapabilities {
+  readonly scope: AccessScope;
+  readonly canManageLocalHost: boolean;
+  readonly canViewLocalGateway: boolean;
+  readonly canManageHarnesses: boolean;
+  readonly canRunHostDoctor: boolean;
+  readonly canAccessStorage: boolean;
+  readonly canViewStorageHostPath: boolean;
+  readonly canCreateBackup: boolean;
+  readonly canAccessSessions: boolean;
+  readonly visibleTabs: readonly SettingsTabId[];
+}
+
+/** 根据连接授权范围解析设置中心与命令中心的精确能力可见性矩阵。 */
+export function resolveSettingsCapabilities(
+  scope: AccessScope,
+): SettingsAccessCapabilities {
+  const isLocalAdmin = scope === "local_owner" || scope === "local_admin";
+  const isRemoteClient = scope === "remote_client";
+  const canAccessSessions = isLocalAdmin || isRemoteClient;
+  const canAccessStorage = isLocalAdmin || isRemoteClient;
+
+  const visibleTabs: SettingsTabId[] = isLocalAdmin
+    ? ["environments", "harnesses", "policy", "appearance", "shortcuts", "diagnostics"]
+    : isRemoteClient
+      ? ["environments", "policy", "appearance", "shortcuts", "diagnostics"]
+      : ["appearance", "shortcuts"];
+
+  return {
+    scope,
+    canManageLocalHost: isLocalAdmin,
+    canViewLocalGateway: isLocalAdmin,
+    canManageHarnesses: isLocalAdmin,
+    canRunHostDoctor: isLocalAdmin,
+    canAccessStorage,
+    canViewStorageHostPath: isLocalAdmin,
+    canCreateBackup: isLocalAdmin,
+    canAccessSessions,
+    visibleTabs,
+  };
+}
+
+/** 失败关闭配对码解析结果（展示预览不含 `pairingToken` 原文，仅供提交层消费内存引用）。 */
+export interface FailClosedPairingPreview {
+  readonly nodeId: string;
+  readonly url: string;
+  readonly spkiSha256: string;
+  readonly spkiGroupedFingerprint: string;
+  readonly expiresAtMs: number;
+}
+
+export type FailClosedPairingParseResult =
+  | { readonly ok: true; readonly preview: FailClosedPairingPreview }
+  | { readonly ok: false; readonly message: string; readonly hasPairingPrefix: boolean };
+
+/** 判断原始输入是否携带 `auriga-pair:v1:` 前缀（用于强制擦除密码框 DOM）。 */
+export function hasPairingCodePrefix(rawCode: string): boolean {
+  return rawCode.trim().startsWith("auriga-pair:v1:");
+}
+
+/**
+ * 失败关闭解析粘贴的 `auriga-pair:v1:` 配对码：
+ * 仅允许无 query/fragment 的 `https://` 或 `wss://` 端点与完整 64 位 hex SPKI SHA-256 指纹，
+ * 返回给 UI 状态的预览彻底剔除 `pairingToken`。
+ */
+export function parseFailClosedPairingCode(
+  rawCode: string,
+): FailClosedPairingParseResult {
+  const hasPrefix = hasPairingCodePrefix(rawCode);
+  const base = parsePairingCodeClientSide(rawCode);
+  if (!base.ok) {
+    return { ok: false, message: base.message, hasPairingPrefix: hasPrefix };
+  }
+  return {
+    ok: true,
+    preview: {
+      nodeId: base.preview.nodeId,
+      url: base.preview.url,
+      spkiSha256: base.preview.spkiSha256,
+      spkiGroupedFingerprint: formatSpkiGrouped(base.preview.spkiSha256),
+      expiresAtMs: base.preview.expiresAtMs,
+    },
+  };
+}
+
+export type PairingRoleDecisionValidation =
+  | { readonly ok: true; readonly grantedRole: RemotePeerRole }
+  | { readonly ok: false; readonly message: string };
+
+/** 获取某个待审 2A 请求合法的可授予角色列表（仅允许同级确认或向 `notifier` 单向降级）。 */
+export function getAllowedGrantRoles(
+  requestedRole: RemotePeerRole,
+): readonly RemotePeerRole[] {
+  if (requestedRole === "client") {
+    return ["client", "notifier"];
+  }
+  if (requestedRole === "notifier") {
+    return ["notifier"];
+  }
+  return [];
+}
+
+/** 校验 2A 审批授予角色：严禁将 `notifier` 越权提级为 `client`，并拒绝 `unknown`。 */
+export function validatePairingGrantRole(
+  requestedRole: RemotePeerRole,
+  grantedRole: RemotePeerRole,
+): PairingRoleDecisionValidation {
+  if (requestedRole === "unknown" || grantedRole === "unknown") {
+    return {
+      ok: false,
+      message: "安全策略拒绝未知角色（unknown）的配对审批",
+    };
+  }
+  if (requestedRole === "notifier" && grantedRole === "client") {
+    return {
+      ok: false,
+      message:
+        "安全策略禁止将仅通知审批端（RemoteNotifier）申请越权提级为会话客户端（client）",
+    };
+  }
+  return { ok: true, grantedRole };
+}
+
+export type GlobalConcurrencyValidation =
+  | { readonly ok: true; readonly limit: number }
+  | { readonly ok: false; readonly message: string };
+
+/** 校验节点全局并发进程池上限（仅接受 `1..=16` 整数）。 */
+export function validateGlobalConcurrencyLimit(
+  rawLimit: number,
+): GlobalConcurrencyValidation {
+  if (
+    !Number.isInteger(rawLimit) ||
+    rawLimit < GLOBAL_CONCURRENCY_MIN ||
+    rawLimit > GLOBAL_CONCURRENCY_MAX
+  ) {
+    return {
+      ok: false,
+      message: `全局并发进程池上限必须为 ${GLOBAL_CONCURRENCY_MIN}..=${GLOBAL_CONCURRENCY_MAX} 的整数`,
+    };
+  }
+  return { ok: true, limit: rawLimit };
+}
+
+/** 将全局进程池输入框数值钳位至合法整数区间。 */
+export function clampGlobalConcurrencyLimit(value: number): number {
+  if (!Number.isFinite(value)) {
+    return GLOBAL_CONCURRENCY_DEFAULT;
+  }
+  return Math.min(
+    GLOBAL_CONCURRENCY_MAX,
+    Math.max(GLOBAL_CONCURRENCY_MIN, Math.round(value)),
+  );
+}
+
+export type CustomProgramValidation =
+  | { readonly ok: true; readonly customProgram: string | null }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * 校验 Harness 自定义可执行路径：
+ * 无 Shell 拉起下严禁配置 Windows `.cmd` / `.bat` 批处理包装脚本（含引号、大小写不敏感）。
+ */
+export function validateCustomProgramPath(raw: string): CustomProgramValidation {
+  if (/[\0\r\n]/.test(raw)) {
+    return { ok: false, message: "可执行文件路径不得包含控制字符或换行符" };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, customProgram: null };
+  }
+  const unquoted = trimmed.replace(/^["']+/, "").replace(/["']+$/, "").trim();
+  if (!unquoted) {
+    return { ok: true, customProgram: null };
+  }
+  if (/\.(cmd|bat)$/i.test(unquoted)) {
+    return {
+      ok: false,
+      message:
+        "Windows 安全校验拦截：无 Shell 模式严禁配置 .cmd / .bat 批处理脚本，请填入原生 .exe 可执行文件路径或留空回退 PATH",
+    };
+  }
+  return { ok: true, customProgram: trimmed };
+}
+
+export type PhysicalBackupPathValidation =
+  | { readonly ok: true; readonly cleanPath: string }
+  | { readonly ok: false; readonly message: string };
+
+const POSIX_ABSOLUTE_FILE_RE = /^\/(?!\/).+/;
+const WINDOWS_DRIVE_ABSOLUTE_FILE_RE = /^[A-Za-z]:[\\/].+/;
+const WINDOWS_UNC_ABSOLUTE_FILE_RE = /^\\\\[^\\/]+\\[^\\/]+\\.+/;
+
+/**
+ * 校验一致性备份 `.auribak` 物理绝对路径：
+ * - 严格拦截 `~`、`~/...`、`~\...`（后台守护不经过 Shell 展开波浪号）；
+ * - 严格拦截相对路径（`./`、`../`、`backups/a.auribak`、盘符相对路径 `C:a.auribak`）；
+ * - 严格拦截以 `/` 或 `\` 结尾的目录路径与空字节/换行；
+ * - 仅放行 POSIX `/...`、Windows 盘符 `X:\...` / `X:/...` 与 UNC `\\host\share\...`。
+ */
+export function validatePhysicalAbsoluteBackupPath(
+  rawPath: string,
+): PhysicalBackupPathValidation {
+  if (/[\0\r\n]/.test(rawPath)) {
+    return { ok: false, message: "备份路径不得包含空字节或换行符" };
+  }
+  const clean = rawPath.trim();
+  if (!clean) {
+    return { ok: false, message: "请输入物理绝对备份路径（例如 C:\\Auriga\\backup.auribak 或 /var/backups/node.auribak）" };
+  }
+  if (clean === "~" || clean.startsWith("~/") || clean.startsWith("~\\")) {
+    return {
+      ok: false,
+      message: "后台守护不经过 Shell 展开 `~`，请改用完整物理绝对路径",
+    };
+  }
+  if (clean.endsWith("/") || clean.endsWith("\\")) {
+    return {
+      ok: false,
+      message: "备份路径必须指向具体 .auribak 文件名，不能仅填写目录",
+    };
+  }
+  const isValidAbsolute =
+    POSIX_ABSOLUTE_FILE_RE.test(clean) ||
+    WINDOWS_DRIVE_ABSOLUTE_FILE_RE.test(clean) ||
+    WINDOWS_UNC_ABSOLUTE_FILE_RE.test(clean);
+  if (!isValidAbsolute) {
+    return {
+      ok: false,
+      message: "安全校验拦截：禁止相对路径，请填写以 `/`、`X:\\` 或 `\\\\host\\share\\` 开头的物理绝对路径",
+    };
+  }
+  return { ok: true, cleanPath: clean };
+}
+
+/** 筛选当前已启用且处于风控熔断（`circuitState === "open"`）的 Harness 列表。 */
+export function getOpenCircuitHarnesses(
+  items: readonly HarnessRuntimeConfigItem[],
+): readonly HarnessRuntimeConfigItem[] {
+  return items.filter((item) => item.enabled && item.circuitState === "open");
+}
+
+/** 格式化单向脱敏的设备推送绑定摘要（严禁返回原始 HPKE 公钥或 `pt_*`）。 */
+export function formatDesensitizedPushBindingSummary(
+  device: PairedDeviceSummary,
+): string {
+  if (device.role === "notifier") {
+    const count = device.boundPushTargetCount ?? 0;
+    return `受委托客户端推送绑定计数：${count}（HPKE 公钥与路由令牌已脱敏隐藏）`;
+  }
+  if (device.pushTargetConfigured) {
+    const relay = device.pushBindingNotifierId?.trim() || "已绑中继";
+    return `已启用加密推送绑定（中继：${relay}，令牌已脱敏）`;
+  }
+  return "未配置推送绑定";
+}
+
+/** 根据授权设备角色生成分级二次确认撤销提示文本。 */
+export function describeSettingsDeviceRevokePrompt(device: PairedDeviceSummary): {
+  readonly title: string;
+  readonly description: string;
+} {
+  if (device.role === "notifier") {
+    const count = device.boundPushTargetCount ?? 0;
+    return {
+      title: `确认撤销通知审批端「${device.deviceId}」？`,
+      description: `撤销后该 RemoteNotifier 中继连接将立即断开失效${
+        count > 0 ? `，且其关联的 ${count} 个加密推送绑定将同步失效` : ""
+      }。此操作不可撤销，重新接入需重新配对。`,
+    };
+  }
+  return {
+    title: `确认撤销会话客户端「${device.deviceId}」？`,
+    description:
+      "撤销后该远程桌面客户端的连接凭据与会话控制授权将立即吊销并从当前节点断线，本机已有会话数据不受影响。",
+  };
+}
+
+/** 对 `host_doctor` 返回结果执行脱敏白名单审计（返回所有违规描述，空数组表示通过）。 */
+export function checkDoctorReportRedaction(
+  summary: HostDoctorSummary,
+): readonly string[] {
+  return validateDoctorRedaction(summary);
+}

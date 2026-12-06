@@ -35,6 +35,7 @@ use auriga_control_plane::ports::remote_gateway::RemoteGatewayPort;
 use auriga_control_plane::ports::snapshot::{
     SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink, StorageMaintenancePort,
 };
+use auriga_control_plane::ports::workspace::WorkspaceFsPort;
 use auriga_platform::HostPaths;
 use auriga_platform::ipc::{
     LocalOwnerEndpoint, LocalOwnerListener, LocalOwnerStream, LocalPeerIdentity,
@@ -70,6 +71,7 @@ use crate::storage_ops::{
     HostStorageMaintenanceAdapter, StorageOpsConfig, filter_expired_archived_sessions,
     load_storage_ops_config,
 };
+use crate::workspace_fs::HostWorkspaceFsAdapter;
 use crate::worktree_adapter::{DEFAULT_MANAGED_WORKTREES_DIR_NAME, HostWorktreeAdapter};
 
 /// 无头守护宿主启动配置。
@@ -321,6 +323,7 @@ impl HeadlessHost {
             &trust,
             node_key_signer,
             Arc::clone(&login_env_provider),
+            &process_registry,
             &harness_adapter,
             config.probe_harness.clone(),
         );
@@ -1216,6 +1219,7 @@ fn assemble_host_control_plane(
     trust: &Arc<TrustGate>,
     node_key_signer: Arc<dyn NodeKeySigner>,
     login_env_provider: Arc<LoginEnvProvider>,
+    process_registry: &Arc<ManagedProcessRegistry>,
     harness_adapter: &Arc<HostHarnessAdapter>,
     probe_harness: Option<Arc<dyn HarnessPort>>,
 ) -> (AssembledControlPlane, Arc<HostRemoteGatewayController>) {
@@ -1239,6 +1243,7 @@ fn assemble_host_control_plane(
             Arc::clone(&persist.snapshot_write_adapter),
         ),
         persist.transcript_store.clone(),
+        Arc::clone(process_registry),
         (
             Arc::clone(harness_adapter),
             Arc::clone(&persist.blob_lease_adapter),
@@ -1271,6 +1276,21 @@ fn assemble_host_control_plane(
     (assembled, remote_gateway)
 }
 
+fn build_storage_maintenance_port(
+    inputs: &HostRuntimeAssemblyInputs<'_>,
+    transcript_store: Option<Arc<TranscriptStore>>,
+) -> Arc<dyn StorageMaintenancePort> {
+    let mut storage_adapter = HostStorageMaintenanceAdapter::new(
+        inputs.paths.clone(),
+        transcript_store,
+        inputs.storage_policy.clamped(),
+    );
+    if let Some(overrides) = inputs.native_harness_dir_overrides {
+        storage_adapter = storage_adapter.with_native_harness_dir_overrides(overrides.to_vec());
+    }
+    Arc::new(storage_adapter)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn assemble_control_plane_runtime(
     inputs: HostRuntimeAssemblyInputs<'_>,
@@ -1285,25 +1305,20 @@ fn assemble_control_plane_runtime(
         Arc<HostSnapshotWriteAdapter>,
     ),
     transcript_store: Option<Arc<TranscriptStore>>,
+    process_registry: Arc<ManagedProcessRegistry>,
     io_adapters: (Arc<HostHarnessAdapter>, Arc<HostBlobLeaseAdapter>),
     probe_harness: Option<Arc<dyn HarnessPort>>,
 ) -> AssembledControlPlane {
     let (recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) = snapshot_adapters;
     let (harness_adapter, blob_lease_adapter) = io_adapters;
+    let login_env_for_ws = Arc::clone(&login_env_provider);
     let backup_port: Arc<dyn HostBackupPort> = Arc::new(HostBackupService::new(
         inputs.data_dir.to_path_buf(),
         Arc::clone(&control_store),
     ));
     let storage_policy = inputs.storage_policy.clamped();
-    let mut storage_adapter = HostStorageMaintenanceAdapter::new(
-        inputs.paths.clone(),
-        transcript_store.clone(),
-        storage_policy,
-    );
-    if let Some(overrides) = inputs.native_harness_dir_overrides {
-        storage_adapter = storage_adapter.with_native_harness_dir_overrides(overrides.to_vec());
-    }
-    let storage_maintenance_port: Arc<dyn StorageMaintenancePort> = Arc::new(storage_adapter);
+    let storage_maintenance_port =
+        build_storage_maintenance_port(&inputs, transcript_store.clone());
     let worktree_port: Arc<dyn auriga_control_plane::ports::worktree::WorktreePort> =
         Arc::new(HostWorktreeAdapter::new(
             inputs.data_dir.join(DEFAULT_MANAGED_WORKTREES_DIR_NAME),
@@ -1342,6 +1357,10 @@ fn assemble_control_plane_runtime(
         shutdown_token.child_token(),
     );
     let blob_port: Arc<dyn BlobLeasePort> = blob_lease_adapter;
+    let workspace_fs_port: Arc<dyn WorkspaceFsPort> = Arc::new(
+        HostWorkspaceFsAdapter::new(process_registry, Arc::clone(&blob_port))
+            .with_login_env(login_env_for_ws),
+    );
     let control_store_for_compact = Arc::clone(&control_store);
     let app = Arc::new(
         ControlPlaneApp::with_blob_lease(
@@ -1353,7 +1372,8 @@ fn assemble_control_plane_runtime(
             harness_port,
             blob_port,
         )
-        .with_snapshot_reader(read_port),
+        .with_snapshot_reader(read_port)
+        .with_workspace_fs(workspace_fs_port),
     );
     let mut task_handles = vec![invalidation_task, purge_task];
     if let Some(store) = transcript_store {

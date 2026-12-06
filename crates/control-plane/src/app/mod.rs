@@ -55,7 +55,8 @@ use crate::domain::trust::{
     LocalAdminToken, NodeKeySigner, NotifierWatchToken, PairingPollError, PairingPollOutcome,
     PairingSubmitError, PairingSubmitOutcome, PendingPairingRegistry, SessionWriteToken, TrustGate,
     decode_and_canonicalize_p256_spki_b64, decode_and_validate_p256_hpke_public_key_b64,
-    generate_random_push_target_id, sign_push_target_record, sign_trust_record,
+    generate_random_push_target_id, resolve_pairing_granted_role, sign_push_target_record,
+    sign_trust_record,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::{
@@ -69,6 +70,9 @@ use crate::ports::remote_gateway::{
 use crate::ports::snapshot::{
     NoopSnapshotReadSource, NoopStorageMaintenancePort, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotWriteSink, StorageMaintenancePort,
+};
+use crate::ports::workspace::{
+    NoopWorkspaceFsPort, WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
 };
 use crate::ports::worktree::{UnsupportedWorktreePort, WorktreePort};
 
@@ -173,6 +177,7 @@ pub struct ControlPlaneApp {
     blob_lease: Arc<dyn BlobLeasePort>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     snapshot_reader: Arc<dyn SnapshotReadSource>,
+    workspace_fs: Arc<dyn WorkspaceFsPort>,
     idempotency: Arc<TwoTierIdempotencyService>,
     session_hub: Arc<SessionHub>,
     pending_pairings: Arc<PendingPairingRegistry>,
@@ -263,6 +268,7 @@ impl ControlPlaneApp {
             blob_lease,
             snapshot_sink,
             snapshot_reader: Arc::new(NoopSnapshotReadSource),
+            workspace_fs: Arc::new(NoopWorkspaceFsPort),
             idempotency,
             session_hub,
             pending_pairings: Arc::new(PendingPairingRegistry::new()),
@@ -300,6 +306,13 @@ impl ControlPlaneApp {
         storage_maintenance_port: Arc<dyn StorageMaintenancePort>,
     ) -> Self {
         self.config.storage_maintenance_port = storage_maintenance_port;
+        self
+    }
+
+    /// 注入工作区沙箱只读文件列表与源码读取端口（由 `auriga-host` 运行时装配调用）。
+    #[must_use]
+    pub fn with_workspace_fs(mut self, workspace_fs: Arc<dyn WorkspaceFsPort>) -> Self {
+        self.workspace_fs = workspace_fs;
         self
     }
 
@@ -1151,39 +1164,45 @@ impl ControlPlaneApp {
         Ok(PairingRequestsListResult { requests })
     }
 
-    /// 在本机管理端裁决待审在线配对请求（无死锁、先原子写签名信任账本后再移出待审队列）。
+    /// 在本机管理端裁决待审在线配对请求（无死锁、支持单向最小权限降级、先原子写签名信任账本后再移出待审队列）。
     ///
     /// # Errors
     ///
-    /// 请求不存在/已过期返回 [`ContractErrorCategory::InvalidRequest`]；写库失败保持原 `Pending` 状态并返回对应错误。
+    /// 携带 `Unknown`、拒绝配对附带 `granted_role`、尝试 `Notifier -> Client` 越权提级或请求不存在/已过期，
+    /// 返回 [`ContractErrorCategory::InvalidRequest`]；写库失败保持原 `Pending` 状态并返回对应错误。
     pub async fn pairing_request_decide(
         &self,
         admin: &LocalAdminToken,
         params: PairingRequestDecideParams,
     ) -> Result<PairingRequestDecidedResult, ContractErrorCategory> {
-        if matches!(params.granted_role, Some(RemotePeerRole::Unknown)) {
+        // 入口前置失败关闭：Unknown 与拒绝时携带 granted_role 不等待锁、不查询队列，直接拒绝。
+        if matches!(params.granted_role, Some(RemotePeerRole::Unknown))
+            || (!params.approve && params.granted_role.is_some())
+        {
             return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if params.granted_role.is_some() {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         let _write_guard = self.trust_write_lock.lock().await;
         let pending = self
             .pending_pairings
             .get_pending_for_decision(&params.request_id)?;
+        let effective_role_opt =
+            resolve_pairing_granted_role(pending.role, params.approve, params.granted_role)?;
 
         if params.approve {
+            let effective_role = effective_role_opt.ok_or(ContractErrorCategory::InvalidRequest)?;
             let summary = self
                 .device_approve_holding_lock(
                     admin,
                     DeviceApproveParams {
                         device_id: pending.device_id.clone(),
-                        role: pending.role,
+                        role: effective_role,
                         public_key_b64: pending.public_key_b64.clone(),
                     },
                 )
                 .await?;
-            let status = self.pending_pairings.finalize_approved_decision(pending)?;
+            let status = self
+                .pending_pairings
+                .finalize_approved_decision(pending, effective_role)?;
             Ok(PairingRequestDecidedResult {
                 request_id: params.request_id,
                 status,
@@ -1695,32 +1714,84 @@ impl ControlPlaneApp {
         self.session_hub.respond_elicitation(params).await
     }
 
-    /// 只读查询工作区文件树占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入真实文件枚举）。
+    /// 只读查询目标会话对应的已登记工作区规范物理路径（同时拦截空会话、不存在会话与并发硬删除会话）。
+    async fn resolve_session_workspace_path(
+        &self,
+        session_id: &str,
+    ) -> Result<String, ContractErrorCategory> {
+        if session_id.trim().is_empty() || self.session_hub.is_deleting_session(session_id)? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let sid = session_id.to_owned();
+        let store = Arc::clone(&self.control_store);
+        let bridge = spawn_blocking(move || {
+            let Some(session) = store.get_session(&sid)? else {
+                return Err(ControlStoreError::NotFound("会话不存在".to_owned()));
+            };
+            let Some(workspace) = store.get_workspace(&session.workspace_id)? else {
+                return Err(ControlStoreError::NotFound("工作区不存在".to_owned()));
+            };
+            Ok::<_, ControlStoreError>(workspace.canonical_path)
+        });
+        tokio::time::timeout(Duration::from_secs(5), bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))
+    }
+
+    /// 只读查询工作区文件树与按需 Git 变更统计（需持 [`ClientReadToken`]）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话不存在/正在硬删除或参数非法返回 [`ContractErrorCategory::InvalidRequest`]，
+    /// 未装配工作区适配器返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 底层存储或线程执行异常返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn workspace_files_list(
         &self,
         _read: &ClientReadToken,
-        _params: WorkspaceFilesListParams,
+        params: WorkspaceFilesListParams,
     ) -> Result<WorkspaceFilesListResult, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        let canonical_workspace_path = self
+            .resolve_session_workspace_path(&params.session_id)
+            .await?;
+        let req = WorkspaceFilesListRequest {
+            session_id: params.session_id,
+            canonical_workspace_path,
+            changed_only: params.changed_only,
+            path_prefix: params.path_prefix,
+        };
+        let workspace_fs = Arc::clone(&self.workspace_fs);
+        spawn_blocking(move || workspace_fs.list_files(&req))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
-    /// 只读读取工作区文件源码（内联/Blob 混合）占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入）。
+    /// 安全只读读取工作区文件源码及可选 Git `HEAD` 基线（`<= 128 KiB` 内联 + 短期只读 `ws-*` Blob 旁路，需持 [`ClientReadToken`]）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话不存在/正在硬删除、路径穿越或外链逃逸返回 [`ContractErrorCategory::InvalidRequest`]，
+    /// 未装配工作区适配器返回 [`ContractErrorCategory::CapabilityUnsupported`]，
+    /// 底层存储或线程执行异常返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn workspace_read_file(
         &self,
         _read: &ClientReadToken,
-        _params: WorkspaceReadFileParams,
+        params: WorkspaceReadFileParams,
     ) -> Result<WorkspaceReadFileResult, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        let canonical_workspace_path = self
+            .resolve_session_workspace_path(&params.session_id)
+            .await?;
+        let req = WorkspaceReadFileRequest {
+            session_id: params.session_id,
+            canonical_workspace_path,
+            path: params.path,
+            include_base: params.include_base,
+        };
+        let workspace_fs = Arc::clone(&self.workspace_fs);
+        spawn_blocking(move || workspace_fs.read_file(&req))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
     /// 由受控旁路入口为已授权连接暂存临时上行 `Blob`（归属严格取自 [`ConnectionGrant::client_id`]）。

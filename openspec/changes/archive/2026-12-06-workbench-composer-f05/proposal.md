@@ -43,5 +43,5 @@
 ## Exploration
 
 - **权威输入依据**：依据 GitHub Issue `#311`（`[F-05]`）、封板原型 [auriga_agent.html](../../../../docs/prototypes/auriga_agent.html) 及已合入的前置底座 `#308`（F-01）与 `#309`（F-02）；所有协议 DTO 字段已核对 [contract.ts](../../../../clients/packages/contract-client/src/generated/contract.ts)（确认取消归档协议为 `session_archive` 传 `archived: false`，`session_config_update` 仅负责 `model` 与 `permissionMode`，`effort` 随 `session_prompt`/`external_session_prompt` 传递；`SessionSummary` 仅下发 `queuedInputs: number` 计数，`WorkspaceFileEntryWire` 无 `isBinary` 字段）。
-- **规格与用例编号核查**：已核查 [desktop-workbench 长期规格](../../../../openspec/specs/desktop-workbench/spec.md) 与 [desktop-workbench 长期测试套件](../../../../testing/suites/desktop-workbench/tests.md) 现存用例编号 `WKBN-001..WKBN-030`，本变更顺延使用 `WKBN-031` 与 `WKBN-032`。
+- **规格与用例编号核查**：已核查 [desktop-workbench 长期规格](../../../../openspec/specs/desktop-workbench/spec.md) 与 [desktop-workbench 长期测试套件](../../../../testing/suites/desktop-workbench/tests.md) 现存用例编号 `WKBN-001..WKBN-035`，本变更顺延使用 `WKBN-036` 与 `WKBN-037`。
 - **术语与 ADR 复核**：已复核 [领域术语表](../../../../docs/glossary.md)、[前端模块与样式架构](../../../../docs/architecture/frontend.md) 与 [架构决策记录](../../../../docs/architecture/decisions.md)，本变更遵循既有两包单向架构、五道样式防线、零 `innerHTML` 与零原生 `<select>` 约束，无需新增术语或 ADR。
