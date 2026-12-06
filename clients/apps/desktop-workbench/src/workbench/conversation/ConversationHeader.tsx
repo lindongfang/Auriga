@@ -1,0 +1,265 @@
+/**
+ * 会话顶栏组件（Rank 3 画布容器）：
+ * - 左侧展示环境节点状态胶囊、会话标题、Git 分支与增删统计胶囊（点击弹出物理工作区拓扑详情与 Fork 入口）；
+ * - 右侧展示 4 档过程展示密度切换按钮与 Popover；
+ * - 两个 Popover 均通过 `useEscapeHandler` 接入 F-01 全局 LIFO `Escape` 焦点栈。
+ */
+
+import { For, Show, createMemo, createSignal } from "solid-js";
+import type { SessionSummary } from "@auriga/contract-client";
+import {
+  CHAT_DISPLAY_MODES,
+  getChatDisplayModeMeta,
+  type ChatDisplayMode,
+} from "../../components/timeline/density.js";
+import { DriverIcon, Icon } from "../../components/ui/Icon.js";
+import { useEscapeHandler } from "../layout/escape-context.js";
+import type { WorkspaceTopologySummary } from "./conversation-model.js";
+
+export interface ConversationHeaderProps {
+  readonly nodeLabel: string;
+  readonly nodeKind: "local" | "remote";
+  readonly nodeConnected: boolean;
+  readonly session: SessionSummary | null;
+  readonly topology: WorkspaceTopologySummary;
+  readonly displayMode: ChatDisplayMode;
+  readonly canFork: boolean;
+  readonly onChangeDisplayMode: (mode: ChatDisplayMode) => void;
+  readonly onForkWorktree?: (() => void) | undefined;
+}
+
+export function ConversationHeader(props: ConversationHeaderProps) {
+  const [topologyOpen, setTopologyOpen] = createSignal(false);
+  const [modeMenuOpen, setModeMenuOpen] = createSignal(false);
+
+  const activeModeMeta = createMemo(() =>
+    getChatDisplayModeMeta(props.displayMode),
+  );
+
+  useEscapeHandler(() =>
+    topologyOpen()
+      ? {
+          id: "conversation:worktree-topology-popover",
+          tier: "floating_menu",
+          isActive: () => topologyOpen(),
+          onEscape: () => setTopologyOpen(false),
+        }
+      : null,
+  );
+
+  useEscapeHandler(() =>
+    modeMenuOpen()
+      ? {
+          id: "conversation:display-mode-popover",
+          tier: "floating_menu",
+          isActive: () => modeMenuOpen(),
+          onEscape: () => setModeMenuOpen(false),
+        }
+      : null,
+  );
+
+  const toggleTopology = () => {
+    const next = !topologyOpen();
+    setTopologyOpen(next);
+    if (next) {
+      setModeMenuOpen(false);
+    }
+  };
+
+  const toggleModeMenu = () => {
+    const next = !modeMenuOpen();
+    setModeMenuOpen(next);
+    if (next) {
+      setTopologyOpen(false);
+    }
+  };
+
+  const sessionTitle = () =>
+    props.session?.title?.trim() ||
+    props.session?.sessionId ||
+    "未选择会话";
+
+  return (
+    <header class="conv-header" data-testid="conversation-header">
+      <div class="conv-header-left">
+        <span
+          class={
+            props.nodeConnected
+              ? "conv-node-pill conv-node-connected"
+              : "conv-node-pill conv-node-disconnected"
+          }
+          data-testid="conv-node-pill"
+        >
+          <span class="conv-node-dot" aria-hidden="true" />
+          <Icon
+            name={props.nodeKind === "local" ? "laptop" : "server"}
+            size={13}
+          />
+          <span>{props.nodeLabel}</span>
+        </span>
+
+        <Show when={props.session}>
+          {(sess) => (
+            <span class="conv-title-group">
+              <DriverIcon providerId={sess().harnessId} size={14} />
+              <h2 class="conv-title" data-testid="conv-session-title">
+                {sessionTitle()}
+              </h2>
+            </span>
+          )}
+        </Show>
+
+        <div class="conv-popover-anchor">
+          <button
+            type="button"
+            class="conv-topology-pill"
+            data-testid="conv-topology-trigger"
+            aria-expanded={topologyOpen()}
+            onClick={toggleTopology}
+          >
+            <Icon
+              name={props.topology.isWorktree ? "git-branch" : "folder"}
+              size={13}
+            />
+            <span class="conv-branch-name">{props.topology.branchLabel}</span>
+            <Show
+              when={
+                props.topology.additions > 0 || props.topology.deletions > 0
+              }
+            >
+              <span class="conv-diff-pills tl-tabular">
+                <span class="tl-stat-add">+{props.topology.additions}</span>
+                <span class="tl-stat-del">-{props.topology.deletions}</span>
+              </span>
+            </Show>
+            <Icon name="chevron-down" size={12} />
+          </button>
+
+          <Show when={topologyOpen()}>
+            <div
+              class="conv-popover conv-popover-left"
+              role="dialog"
+              aria-label="物理工作区拓扑详情"
+              data-testid="conv-topology-popover"
+            >
+              <div class="conv-popover-title-row">
+                <strong>工作区拓扑详情</strong>
+                <span class="conv-topology-tag">
+                  {props.topology.isWorktree ? "独立 Worktree" : "目录直连"}
+                </span>
+              </div>
+              <dl class="conv-topology-meta">
+                <div>
+                  <dt>所属节点</dt>
+                  <dd>{props.nodeLabel}</dd>
+                </div>
+                <div>
+                  <dt>分支</dt>
+                  <dd>{props.topology.branchLabel}</dd>
+                </div>
+                <div>
+                  <dt>物理路径</dt>
+                  <dd class="selectable-content">{props.topology.physicalPath}</dd>
+                </div>
+                <div>
+                  <dt>本轮变更</dt>
+                  <dd class="tl-tabular">
+                    {props.topology.changedFileCount} 个文件（+{props.topology.additions} / -{props.topology.deletions}）
+                  </dd>
+                </div>
+              </dl>
+              <Show when={props.topology.worktreeCleaned}>
+                <div class="tl-meta-muted">
+                  关联独立 Worktree 已清理（仅保留只读历史）。
+                </div>
+              </Show>
+              <Show when={props.canFork && props.onForkWorktree}>
+                <div class="conv-popover-actions">
+                  <button
+                    type="button"
+                    class="desktop-button tl-btn-compact"
+                    data-testid="conv-topology-fork-btn"
+                    onClick={() => {
+                      setTopologyOpen(false);
+                      props.onForkWorktree?.();
+                    }}
+                  >
+                    <Icon name="git-fork" size={13} />
+                    <span>Fork 新 Worktree</span>
+                  </button>
+                </div>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </div>
+
+      <div class="conv-header-right">
+        <div class="conv-popover-anchor">
+          <button
+            type="button"
+            class="conv-mode-trigger"
+            data-testid="conv-display-mode-trigger"
+            aria-expanded={modeMenuOpen()}
+            onClick={toggleModeMenu}
+          >
+            <Icon name={activeModeMeta().icon} size={13} />
+            <span>{activeModeMeta().shortLabel}</span>
+            <Icon name="chevron-down" size={12} />
+          </button>
+
+          <Show when={modeMenuOpen()}>
+            <div
+              class="conv-popover conv-popover-right"
+              role="menu"
+              aria-label="过程展示密度"
+              data-testid="conv-display-mode-popover"
+            >
+              <div class="conv-popover-title-row">
+                <strong>对话过程展示模式</strong>
+              </div>
+              <div class="conv-mode-list">
+                <For each={CHAT_DISPLAY_MODES}>
+                  {(modeItem) => {
+                    const isSelected = () => props.displayMode === modeItem.id;
+                    return (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected()}
+                        class={
+                          isSelected()
+                            ? "conv-mode-option conv-mode-option-active"
+                            : "conv-mode-option"
+                        }
+                        data-testid={`conv-mode-option-${modeItem.id}`}
+                        onClick={() => {
+                          props.onChangeDisplayMode(modeItem.id);
+                          setModeMenuOpen(false);
+                        }}
+                      >
+                        <div class="conv-mode-option-head">
+                          <span class="conv-mode-option-name">
+                            <Icon name={modeItem.icon} size={14} />
+                            <span>{modeItem.shortLabel}</span>
+                            <span class="tl-meta-muted">· {modeItem.label}</span>
+                          </span>
+                          <Show when={isSelected()}>
+                            <Icon name="check" size={13} />
+                          </Show>
+                        </div>
+                        <div class="conv-mode-option-desc">
+                          {modeItem.description}
+                        </div>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </header>
+  );
+}

@@ -21,17 +21,19 @@ use auriga_contract::{
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
-    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec,
-    HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
-    HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
+    ExternalSessionEntry, ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
+    HarnessElicitationRequest, HarnessLaunchSpec, HarnessPermissionDecision,
+    HarnessPermissionOption, HarnessPermissionRequest, HarnessSessionHandle, HarnessStreamEvent,
+    OpenedHarnessSession,
 };
 use auriga_harness_driver::{
-    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig,
-    AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpPromptResponse,
-    AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent, MAX_ACP_LINE_BYTES, PermissionCallback,
-    PermissionDecisionOutcome, SessionCancelParams, SessionDeleteParams, SessionListParams,
-    SessionLoadParams, SessionNewParams, SessionPromptParams, SessionResumeParams,
-    SessionSetModeParams, SessionSetModelParams, connect_acp,
+    AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpElicitationCallback,
+    AcpElicitationRequest, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
+    AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, AcpRiskSignal, AcpUpdateEvent,
+    DriverElicitationDecision, MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome,
+    SessionCancelParams, SessionDeleteParams, SessionListParams, SessionLoadParams,
+    SessionNewParams, SessionPromptParams, SessionResumeParams, SessionSetModeParams,
+    SessionSetModelParams, connect_acp,
 };
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -48,7 +50,10 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, build_prompt_blocks_with_attachments,
     build_text_prompt_block, validate_outgoing_prompt_frame_len,
 };
-use crate::harness_adapter::spi::{DriverRuntimeConfig, DriverTrack, HarnessDriverBackend};
+use crate::harness_adapter::spi::{
+    DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
+    harness_decision_to_driver,
+};
 use crate::harness_adapter::watchdog::TurnIdleWatchdog;
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use crate::harness_guardrails::{
@@ -58,6 +63,7 @@ use crate::harness_guardrails::{
 use crate::logging::redact_sensitive_text;
 
 static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 单个会话树允许的最大子代理委派递归深度。
 const MAX_SUBAGENT_DELEGATION_DEPTH: usize = 3;
@@ -301,9 +307,10 @@ impl AcpBackend {
             Box::pin(async move { forward_permission_request(req, events_tx, None).await })
         });
         let child_root = Arc::clone(&native_root);
+        let child_events = events_tx.clone();
         let publication_timeout = runtime.request_timeout;
         let child_callback: PermissionCallback = Arc::new(move |req| {
-            let events_tx = events_tx.clone();
+            let events_tx = child_events.clone();
             let child_root = Arc::clone(&child_root);
             Box::pin(async move {
                 let Some(mut published) = child_root
@@ -323,6 +330,11 @@ impl AcpBackend {
                 forward_permission_request(req, events_tx, Some(subagent_session_id)).await
             })
         });
+        cfg.elicitation_router = Some(build_acp_elicitation_router(
+            Arc::clone(&native_root),
+            events_tx,
+            publication_timeout,
+        ));
         cfg.permission_router = Some(Arc::new(move |req| {
             let session_id = &req.session_id;
             if session_id.trim().is_empty() {
@@ -509,6 +521,10 @@ impl NativeSessionRoute {
 impl HarnessDriverBackend for AcpBackend {
     fn track(&self) -> DriverTrack {
         DriverTrack::StandardAcp
+    }
+
+    fn manages_read_warmer_permit(&self) -> bool {
+        true
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
@@ -717,6 +733,7 @@ impl HarnessDriverBackend for AcpBackend {
                 let cfg = self
                     .build_short_lived_launch_config(&spec, &runtime)
                     .await?;
+                let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
                 let (conn, _update_rx) = connect_acp(Arc::clone(&runtime.registry), cfg)
                     .await
                     .map_err(|err| {
@@ -732,12 +749,13 @@ impl HarnessDriverBackend for AcpBackend {
                     r = conn.session_list(&list_params) => r,
                 };
                 close_connection(&conn).await;
+                drop(permit);
                 res
             } else {
                 let registry = Arc::clone(&runtime.registry);
                 let mut borrowed = self
                     .read_warmer
-                    .acquire(&spec, &registry, &runtime.circuit_breaker, || {
+                    .acquire(&spec, &registry, &runtime, || {
                         self.build_short_lived_launch_config(&spec, &runtime)
                     })
                     .await?;
@@ -790,6 +808,7 @@ impl HarnessDriverBackend for AcpBackend {
                 let cfg = self
                     .build_short_lived_launch_config(&spec, &runtime)
                     .await?;
+                let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
                 let (conn, mut update_rx) = connect_acp(Arc::clone(&runtime.registry), cfg)
                     .await
                     .map_err(|err| {
@@ -810,12 +829,13 @@ impl HarnessDriverBackend for AcpBackend {
                 )
                 .await;
                 close_connection(&conn).await;
+                drop(permit);
                 res
             } else {
                 let registry = Arc::clone(&runtime.registry);
                 let mut borrowed = self
                     .read_warmer
-                    .acquire(&spec, &registry, &runtime.circuit_breaker, || {
+                    .acquire(&spec, &registry, &runtime, || {
                         self.build_short_lived_launch_config(&spec, &runtime)
                     })
                     .await?;
@@ -879,6 +899,11 @@ impl HarnessDriverBackend for AcpBackend {
         })
     }
 
+    fn evict_one_idle_read_cache(&self, target_harness_id: Option<&str>) -> BoxFuture<'_, bool> {
+        let target = target_harness_id.map(str::to_owned);
+        Box::pin(async move { self.read_warmer.evict_one_idle(target.as_deref()).await })
+    }
+
     fn evict_read_cache_for_workspace<'a>(&'a self, workspace_path: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.read_warmer.evict_workspace(workspace_path).await;
@@ -924,6 +949,7 @@ struct WarmReadConn {
     command_generation: u64,
     last_used: tokio::time::Instant,
     reaper_cancel: CancellationToken,
+    permit: Option<ConcurrencyPermit>,
 }
 
 struct ReadWarmerSlot {
@@ -1007,7 +1033,7 @@ impl ExternalReadWarmer {
         &'a self,
         spec: &HarnessLaunchSpec,
         registry: &Arc<ManagedProcessRegistry>,
-        circuit_breaker: &HarnessCircuitBreaker,
+        runtime: &DriverRuntimeConfig,
         build_cfg: F,
     ) -> Result<BorrowedReadConn<'a>, ContractErrorCategory>
     where
@@ -1030,9 +1056,13 @@ impl ExternalReadWarmer {
                 && warm.command_generation == expected_cmd_gen
                 && drain_update_rx_nonblocking(&mut warm.update_rx, |_| {});
             if valid {
+                if let Some(ref mut permit) = warm.permit {
+                    permit.promote_to_short_lived();
+                }
                 reusable = Some(warm);
             } else {
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
 
@@ -1044,12 +1074,13 @@ impl ExternalReadWarmer {
             }
             let cmd_gen = self.current_generation(&spec.harness_id);
             let cfg = build_cfg().await?;
+            let permit = runtime.acquire_short_lived_permit(&spec.harness_id).await?;
             let (conn, update_rx) =
                 connect_acp(Arc::clone(registry), cfg)
                     .await
                     .map_err(|err| {
                         AcpBackend::map_and_trip_driver_error(
-                            circuit_breaker,
+                            &runtime.circuit_breaker,
                             &spec.harness_id,
                             &err,
                         )
@@ -1061,6 +1092,7 @@ impl ExternalReadWarmer {
                 command_generation: cmd_gen,
                 last_used: tokio::time::Instant::now(),
                 reaper_cancel: CancellationToken::new(),
+                permit,
             }
         };
 
@@ -1073,6 +1105,38 @@ impl ExternalReadWarmer {
         })
     }
 
+    async fn evict_one_idle(&self, target_harness_id: Option<&str>) -> bool {
+        let candidates: Vec<Arc<ReadWarmerSlot>> = {
+            let guard = self.slots.lock().await;
+            guard
+                .iter()
+                .filter(|(k, _)| target_harness_id.is_none_or(|target| k.harness_id == target))
+                .map(|(_, s)| Arc::clone(s))
+                .collect()
+        };
+        let mut ranked: Vec<(tokio::time::Instant, Arc<ReadWarmerSlot>)> = Vec::new();
+        for slot in candidates {
+            if let Ok(inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.as_ref()
+            {
+                ranked.push((warm.last_used, Arc::clone(&slot)));
+            }
+        }
+        ranked.sort_by_key(|(last_used, _)| *last_used);
+        for (_ts, slot) in ranked {
+            if let Ok(mut inner) = slot.inner.try_lock()
+                && let Some(warm) = inner.take()
+            {
+                drop(inner);
+                warm.reaper_cancel.cancel();
+                close_connection(&warm.conn).await;
+                drop(warm);
+                return true;
+            }
+        }
+        false
+    }
+
     async fn evict(&self, workspace_path: &str, harness_id: &str) {
         let key = ReadWarmerKey::new(workspace_path, harness_id);
         let slot = {
@@ -1080,10 +1144,14 @@ impl ExternalReadWarmer {
             guard.get(&key).cloned()
         };
         if let Some(slot) = slot {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
     }
@@ -1125,10 +1193,14 @@ impl ExternalReadWarmer {
             guard.drain().map(|(_, slot)| slot).collect()
         };
         for slot in slots {
-            let mut inner = slot.inner.lock().await;
-            if let Some(warm) = inner.take() {
+            let taken = {
+                let mut inner = slot.inner.lock().await;
+                inner.take()
+            };
+            if let Some(warm) = taken {
                 warm.reaper_cancel.cancel();
                 close_connection(&warm.conn).await;
+                drop(warm);
             }
         }
         let reapers = {
@@ -1219,6 +1291,7 @@ impl BorrowedReadConn<'_> {
         if !can_reuse {
             warm.reaper_cancel.cancel();
             close_connection(&warm.conn).await;
+            drop(warm);
             drop(slot_guard);
             return;
         }
@@ -1226,11 +1299,20 @@ impl BorrowedReadConn<'_> {
         warm.reaper_cancel.cancel();
         warm.epoch = warm.epoch.wrapping_add(1);
         warm.last_used = tokio::time::Instant::now();
+        let evict_notifier = if let Some(ref mut permit) = warm.permit {
+            permit.demote_to_warm_cache();
+            Some(permit.evict_notifier())
+        } else {
+            None
+        };
         let reaper_cancel = self.warmer.pool_cancel.child_token();
         warm.reaper_cancel = reaper_cancel.clone();
         let expected_epoch = warm.epoch;
         *slot_guard = Some(warm);
         drop(slot_guard);
+        if let Some(notifier) = evict_notifier {
+            notifier.notify();
+        }
 
         let slot = Arc::clone(&self.slot);
         let ttl = self.warmer.ttl;
@@ -1282,8 +1364,10 @@ async fn run_read_warmer_reaper(
         .as_ref()
         .is_some_and(|w| w.epoch == expected_epoch && w.last_used.elapsed() >= ttl);
     if should_evict && let Some(warm) = guard.take() {
+        drop(guard);
         warm.reaper_cancel.cancel();
         close_connection(&warm.conn).await;
+        drop(warm);
     }
 }
 
@@ -2965,6 +3049,92 @@ fn cancelled_permission() -> AcpPermissionDecision {
     AcpPermissionDecision {
         outcome: PermissionDecisionOutcome::Cancelled,
         extra: BTreeMap::new(),
+    }
+}
+
+fn build_acp_elicitation_router(
+    native_root: Arc<OnceLock<NativeSessionRoute>>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    publication_timeout: Duration,
+) -> auriga_harness_driver::AcpElicitationRouter {
+    let root_events = events_tx.clone();
+    let root_cb: AcpElicitationCallback = Arc::new(move |req| {
+        let events_tx = root_events.clone();
+        Box::pin(async move { forward_elicitation_request(req, events_tx, None).await })
+    });
+    let child_root = Arc::clone(&native_root);
+    let child_cb: AcpElicitationCallback = Arc::new(move |req| {
+        let events_tx = events_tx.clone();
+        let child_root = Arc::clone(&child_root);
+        Box::pin(async move {
+            let Some(mut published) = child_root
+                .get()
+                .and_then(|root| root.subagent_publication(&req.params.session_id))
+            else {
+                return DriverElicitationDecision::Cancelled;
+            };
+            if !tokio::time::timeout(publication_timeout, published.wait_for(|sent| *sent))
+                .await
+                .is_ok_and(|result| result.is_ok())
+            {
+                return DriverElicitationDecision::Cancelled;
+            }
+            let subagent_session_id = req.params.session_id.clone();
+            forward_elicitation_request(req, events_tx, Some(subagent_session_id)).await
+        })
+    });
+    Arc::new(move |req| {
+        let session_id = req.session_id.trim();
+        if session_id.is_empty() {
+            return None;
+        }
+        let root = native_root.get()?;
+        if root.id == session_id {
+            Some(Arc::clone(&root_cb))
+        } else if root.owns_subagent(session_id) {
+            Some(Arc::clone(&child_cb))
+        } else {
+            None
+        }
+    })
+}
+
+async fn forward_elicitation_request(
+    req: AcpElicitationRequest,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    subagent_session_id: Option<String>,
+) -> DriverElicitationDecision {
+    let seq = NEXT_ELICITATION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let elicitation_id = format!("elicit_{seq}");
+    let wire_questions = driver_questions_to_wire(&req.questions);
+
+    let (responder, resp_rx) = oneshot::channel::<HarnessElicitationDecision>();
+    let (committed_tx, committed_rx) = oneshot::channel();
+    let event = HarnessStreamEvent::ElicitationRequested(HarnessElicitationRequest {
+        elicitation_id: elicitation_id.clone(),
+        subagent_session_id,
+        questions: wire_questions,
+        allow_custom_input: req.allow_custom_input,
+        responder,
+        response_committed: committed_rx,
+    });
+    if events_tx.send(event).await.is_err() {
+        return DriverElicitationDecision::Cancelled;
+    }
+
+    tokio::spawn(async move {
+        let committed = req.response_committed.await.unwrap_or(false);
+        let _ = committed_tx.send(committed);
+        if !committed {
+            let _ = events_tx
+                .send(HarnessStreamEvent::ElicitationCancelled { elicitation_id })
+                .await;
+        }
+    });
+
+    match resp_rx.await {
+        Ok(decision) => harness_decision_to_driver(decision),
+        Err(_) => DriverElicitationDecision::Cancelled,
     }
 }
 

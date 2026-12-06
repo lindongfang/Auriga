@@ -1,0 +1,401 @@
+/**
+ * 对话画布主容器（Rank 3）：
+ * - 组合 `ConversationHeader` + 顶部唯一 `PendingAttentionBar` + 滚动时间线容器；
+ * - 保持子代理 UI 折叠态不变，静默预拉取未加载子/孙代理首页以支撑折叠态冒泡徽章与提醒条计数；
+ * - 顶部支持 `session_history_page`「加载更早历史轮次」并在插入后维持当前阅读滚动锚点不跳动；
+ * - 点击提醒条「定位处理」或「查看子 Agent」自动展开目标祖先子代理链、平滑滚动至对应卡片并闪烁高亮；
+ * - 离开底部时悬浮纯「最新输出」回底胶囊。
+ */
+
+import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import type {
+  ElicitationDecisionInput,
+  FileDiffEntry,
+  FileDiffPayload,
+  PermissionDecisionInput,
+  ProjectedTimelineItem,
+  SessionSummary,
+  SessionTimelineState,
+  SubagentIndexEntry,
+} from "@auriga/contract-client";
+import { collectSessionTreePendingGates } from "@auriga/contract-client";
+import type { ChatDisplayMode } from "../../components/timeline/density.js";
+import type { BlobRangeLoader } from "../../components/timeline/helpers.js";
+import { TimelineView } from "../../components/timeline/TimelineView.js";
+import { Icon } from "../../components/ui/Icon.js";
+import {
+  buildPendingAttentionSummary,
+  collectUnloadedSubagentIds,
+  computePrependedScrollTop,
+  summarizeWorkspaceTopology,
+  type PendingAttentionItem,
+} from "./conversation-model.js";
+import { ConversationHeader } from "./ConversationHeader.js";
+import { PendingAttentionBar } from "./PendingAttentionBar.js";
+
+export interface ConversationCanvasProps {
+  readonly nodeLabel: string;
+  readonly nodeKind: "local" | "remote";
+  readonly nodeConnected: boolean;
+  readonly session: SessionSummary | null;
+  readonly timeline: SessionTimelineState | null;
+  readonly subagentIndex?: readonly SubagentIndexEntry[] | undefined;
+  readonly canInteract: boolean;
+  readonly displayMode: ChatDisplayMode;
+  readonly loadingOlder?: boolean | undefined;
+  readonly durationLabel?: string | undefined;
+  readonly supportsFork?: boolean | undefined;
+  readonly supportsRevert?: boolean | undefined;
+  readonly delegationIds?: ReadonlySet<string> | undefined;
+  readonly onChangeDisplayMode: (mode: ChatDisplayMode) => void;
+  readonly onLoadOlderHistory?: (() => Promise<void>) | undefined;
+  readonly onSilentPrefetchSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
+  readonly onExpandSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
+  readonly onLoadMoreSubagent?: ((subagentSessionId: string) => Promise<void>) | undefined;
+  readonly onDecideApproval?:
+    | ((approvalId: string, decision: PermissionDecisionInput) => Promise<void>)
+    | undefined;
+  readonly onRespondElicitation?:
+    | ((elicitationId: string, decision: ElicitationDecisionInput) => Promise<void>)
+    | undefined;
+  readonly loadBlobRange?: BlobRangeLoader | undefined;
+  readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
+  readonly onOpenFileDiff?:
+    | ((entry: FileDiffEntry, payload: FileDiffPayload) => void)
+    | undefined;
+  readonly onForkWorktree?: (() => void) | undefined;
+  readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
+  readonly onRevertMessage?:
+    | ((item: ProjectedTimelineItem, nextText: string) => Promise<void> | void)
+    | undefined;
+  readonly onCopyCode?: ((code: string) => void) | undefined;
+  readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
+}
+
+export function ConversationCanvas(props: ConversationCanvasProps) {
+  const [autoExpandedSubagentIds, setAutoExpandedSubagentIds] = createSignal<
+    ReadonlySet<string>
+  >(new Set());
+  const [highlightedItemKey, setHighlightedItemKey] = createSignal<string | null>(
+    null,
+  );
+  const [showScrollBottom, setShowScrollBottom] = createSignal(false);
+
+  let scrollViewportRef: HTMLDivElement | undefined;
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  const prefetchInFlight = new Set<string>();
+  const prefetchAttempted = new Set<string>();
+  let lastSessionKey = "";
+
+  onCleanup(() => {
+    if (highlightTimer !== null) {
+      clearTimeout(highlightTimer);
+    }
+  });
+
+  const subagentIndexList = createMemo(
+    () => props.subagentIndex ?? props.timeline?.subagentIndex ?? [],
+  );
+
+  const pendingGates = createMemo(() =>
+    props.timeline ? collectSessionTreePendingGates(props.timeline) : null,
+  );
+
+  const attentionSummary = createMemo(() =>
+    buildPendingAttentionSummary(props.timeline, subagentIndexList()),
+  );
+
+  const topology = createMemo(() =>
+    summarizeWorkspaceTopology(
+      props.session,
+      props.timeline?.mainItems ?? [],
+    ),
+  );
+
+  // 切换会话时重置静默预拉取记录与定位高亮状态。
+  createEffect(() => {
+    const key = props.timeline
+      ? `${props.timeline.nodeId}::${props.timeline.sessionId}`
+      : "";
+    if (key !== lastSessionKey) {
+      lastSessionKey = key;
+      prefetchInFlight.clear();
+      prefetchAttempted.clear();
+      setAutoExpandedSubagentIds(new Set<string>());
+      setHighlightedItemKey(null);
+    }
+  });
+
+  // 折叠态静默预拉取未加载子/孙代理首页历史（UI 保持折叠不变），确保冒泡计数与提醒条完整聚合。
+  createEffect(() => {
+    const fetcher = props.onSilentPrefetchSubagent ?? props.onExpandSubagent;
+    const timeline = props.timeline;
+    if (!fetcher || !timeline) {
+      return;
+    }
+    const skip = new Set<string>([...prefetchInFlight, ...prefetchAttempted]);
+    const unloaded = collectUnloadedSubagentIds(
+      timeline,
+      subagentIndexList(),
+      skip,
+      16,
+    );
+    if (unloaded.length === 0) {
+      return;
+    }
+    for (const subId of unloaded) {
+      prefetchInFlight.add(subId);
+      prefetchAttempted.add(subId);
+      void fetcher(subId)
+        .catch(() => {
+          // 静默预拉取失败不阻断当前会话渲染，用户手动展开时仍可再次请求。
+        })
+        .finally(() => {
+          prefetchInFlight.delete(subId);
+        });
+    }
+  });
+
+  const syncScrollBottomState = () => {
+    if (!scrollViewportRef) {
+      return;
+    }
+    const distance =
+      scrollViewportRef.scrollHeight -
+      scrollViewportRef.scrollTop -
+      scrollViewportRef.clientHeight;
+    setShowScrollBottom(distance > 96);
+  };
+
+  const scrollToElementWhenReady = (
+    selector: string,
+    itemKeyToHighlight: string | null,
+    attemptsRemaining = 12,
+  ) => {
+    const tryLocate = () => {
+      const target = scrollViewportRef?.querySelector(selector);
+      if (target instanceof HTMLElement) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (itemKeyToHighlight) {
+          setHighlightedItemKey(itemKeyToHighlight);
+          if (highlightTimer !== null) {
+            clearTimeout(highlightTimer);
+          }
+          highlightTimer = setTimeout(() => setHighlightedItemKey(null), 2400);
+        }
+        return;
+      }
+      if (attemptsRemaining > 0 && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() =>
+          scrollToElementWhenReady(
+            selector,
+            itemKeyToHighlight,
+            attemptsRemaining - 1,
+          ),
+        );
+      }
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(tryLocate);
+    } else {
+      tryLocate();
+    }
+  };
+
+  const expandAncestryAndLocate = async (
+    ancestryPath: readonly string[],
+    targetSelector: string,
+    highlightKey: string | null,
+  ) => {
+    if (ancestryPath.length > 0) {
+      setAutoExpandedSubagentIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ancestryPath) {
+          next.add(id);
+        }
+        return next;
+      });
+      if (props.onExpandSubagent) {
+        for (const id of ancestryPath) {
+          if (!props.timeline?.subagentTimelines[id]?.hasLoadedHistory) {
+            await props.onExpandSubagent(id).catch(() => {});
+          }
+        }
+      }
+    }
+    scrollToElementWhenReady(targetSelector, highlightKey);
+  };
+
+  const handleLocateAttention = (item: PendingAttentionItem) => {
+    const selector = `[data-item-key="${item.itemKey}"]`;
+    void expandAncestryAndLocate(item.ancestryPath, selector, item.itemKey);
+  };
+
+  const handleJumpToSubagent = (subagentSessionId: string) => {
+    const ancestry: string[] = [];
+    const visited = new Set<string>();
+    const indexMap = new Map(
+      subagentIndexList().map((e) => [e.subagentSessionId, e.parentSessionId]),
+    );
+    const rootId = props.timeline?.sessionId ?? "";
+    let cur: string | undefined = subagentSessionId;
+    while (cur && cur !== rootId && !visited.has(cur) && ancestry.length < 32) {
+      visited.add(cur);
+      ancestry.unshift(cur);
+      const p = indexMap.get(cur);
+      if (!p || p === rootId || p === cur) {
+        break;
+      }
+      cur = p;
+    }
+    void expandAncestryAndLocate(
+      ancestry,
+      `[data-testid="subagent-card-${subagentSessionId}"]`,
+      null,
+    );
+  };
+
+  const handleLoadOlderWithAnchor = async () => {
+    if (!props.onLoadOlderHistory || props.loadingOlder) {
+      return;
+    }
+    const viewport = scrollViewportRef;
+    const prevHeight = viewport?.scrollHeight ?? 0;
+    const prevTop = viewport?.scrollTop ?? 0;
+    await props.onLoadOlderHistory();
+    if (viewport) {
+      const restoreAnchor = () => {
+        viewport.scrollTop = computePrependedScrollTop(
+          prevHeight,
+          prevTop,
+          viewport.scrollHeight,
+        );
+        syncScrollBottomState();
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => requestAnimationFrame(restoreAnchor));
+      } else {
+        restoreAnchor();
+      }
+    }
+  };
+
+  const handleScrollToBottom = () => {
+    if (!scrollViewportRef) {
+      return;
+    }
+    scrollViewportRef.scrollTo({
+      top: scrollViewportRef.scrollHeight,
+      behavior: "smooth",
+    });
+    setShowScrollBottom(false);
+  };
+
+  const mainNextCursor = () => props.timeline?.mainNextCursorTurn ?? null;
+
+  return (
+    <section
+      class="conv-canvas"
+      data-testid="conversation-canvas"
+      data-display-mode={props.displayMode}
+    >
+      <ConversationHeader
+        nodeLabel={props.nodeLabel}
+        nodeKind={props.nodeKind}
+        nodeConnected={props.nodeConnected}
+        session={props.session}
+        topology={topology()}
+        displayMode={props.displayMode}
+        canFork={Boolean(props.supportsFork && props.canInteract)}
+        onChangeDisplayMode={props.onChangeDisplayMode}
+        onForkWorktree={props.onForkWorktree}
+      />
+
+      <PendingAttentionBar
+        summary={attentionSummary()}
+        onLocateItem={handleLocateAttention}
+      />
+
+      <div class="conv-viewport-wrap">
+        <div
+          ref={(el) => {
+            scrollViewportRef = el;
+          }}
+          class="conv-scroll-viewport scroll-region"
+          data-testid="conv-scroll-viewport"
+          onScroll={syncScrollBottomState}
+        >
+          <Show when={mainNextCursor() !== null && props.onLoadOlderHistory}>
+            <div class="conv-history-pager">
+              <button
+                type="button"
+                class="conv-load-older-btn"
+                data-testid="conv-load-older-btn"
+                disabled={Boolean(props.loadingOlder)}
+                onClick={() => void handleLoadOlderWithAnchor()}
+              >
+                <Icon name="history" size={13} />
+                <span>
+                  {props.loadingOlder ? "正在加载历史轮次…" : "加载更早历史轮次"}
+                </span>
+              </button>
+            </div>
+          </Show>
+
+          <Show
+            when={props.timeline}
+            fallback={
+              <div class="conv-empty-state" data-testid="conv-empty-state">
+                请选择左侧会话以浏览对话时间线。
+              </div>
+            }
+          >
+            {(tl) => (
+              <TimelineView
+                items={tl().mainItems}
+                subagentTimelines={tl().subagentTimelines}
+                canInteract={props.canInteract}
+                displayMode={props.displayMode}
+                isSubagent={false}
+                providerId={props.session?.harnessId}
+                modelLabel={props.session?.model ?? undefined}
+                durationLabel={props.durationLabel}
+                supportsFork={props.supportsFork}
+                supportsRevert={props.supportsRevert}
+                pendingGates={pendingGates()}
+                highlightedItemKey={highlightedItemKey()}
+                autoExpandedSubagentIds={autoExpandedSubagentIds()}
+                delegationIds={props.delegationIds}
+                loadBlobRange={props.loadBlobRange}
+                onDecideApproval={props.onDecideApproval}
+                onRespondElicitation={props.onRespondElicitation}
+                onExpandSubagent={props.onExpandSubagent}
+                onLoadMoreSubagent={props.onLoadMoreSubagent}
+                onInspectRaw={props.onInspectRaw}
+                onOpenFileDiff={props.onOpenFileDiff}
+                onJumpToSubagent={handleJumpToSubagent}
+                onForkFromItem={props.onForkFromItem}
+                onRevertMessage={props.onRevertMessage}
+                onCopyCode={props.onCopyCode}
+                onCopyMessage={props.onCopyMessage}
+              />
+            )}
+          </Show>
+        </div>
+
+        <Show when={showScrollBottom()}>
+          <button
+            type="button"
+            class="conv-scroll-bottom-pill"
+            data-testid="conv-scroll-bottom-pill"
+            onClick={handleScrollToBottom}
+          >
+            <Icon name="arrow-down" size={13} />
+            <span>最新输出</span>
+          </button>
+        </Show>
+      </div>
+    </section>
+  );
+}

@@ -5,13 +5,22 @@
 //! 提供严格 `\n` 有界 `4 MiB` 单行硬上限读取防 OOM 与方言级空行策略、泛化请求关联与分级超时、
 //! 读线程同步完成钩子、标准 ACP v1/v2 协商与双向审批透传，以及确定性回收整棵进程树。
 
+pub mod elicitation;
 pub mod engines;
 pub mod error;
 pub mod transport;
 
+pub use elicitation::{
+    AcpElicitationParams, AcpElicitationParseOutcome, AcpElicitationRequest, AcpExplicitOptionWire,
+    AcpExplicitQuestionWire, CodexUserInputOptionWire, CodexUserInputParamsWire,
+    CodexUserInputQuestionWire, CodexUserInputRequest, DriverElicitationAnswer,
+    DriverElicitationDecision, DriverElicitationOption, DriverElicitationQuestion,
+    build_acp_elicitation_response_value, build_codex_user_input_response_value,
+    parse_acp_elicitation_params, parse_codex_user_input_params,
+};
 pub use engines::acp::connection::{
-    AcpConnection, AcpLaunchConfig, PermissionCallback, PermissionRouter,
-    SessionEstablishedObserver, UpdateObserver, connect_acp,
+    AcpConnection, AcpElicitationCallback, AcpElicitationRouter, AcpLaunchConfig,
+    PermissionCallback, PermissionRouter, SessionEstablishedObserver, UpdateObserver, connect_acp,
 };
 pub use engines::acp::protocol::{
     AcpDiscoveredSessionConfig, AcpListedSession, AcpNegotiatedInfo, AcpPermissionDecision,
@@ -33,14 +42,15 @@ pub use engines::codex_app_server::{
     CodexPatchChangeKind, CodexReasoningEffortOption, CodexReviewTarget, CodexRpcErrorObject,
     CodexSandboxPolicy, CodexServerNotification, CodexThread, CodexThreadEstablishedObserver,
     CodexThreadItem, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurn, CodexTurnError,
-    CodexTurnStatus, CollabAgentState, CollabAgentStatus, CollabAgentTool,
-    CollabAgentToolCallStatus, IncomingCodexMessage, MAX_CODEX_LINE_BYTES, ModelListParams,
-    ModelListResult, ReviewStartParams, ReviewStartResult, ThreadArchiveParams, ThreadDeleteParams,
-    ThreadForkParams, ThreadForkResult, ThreadListParams, ThreadListResult, ThreadReadParams,
-    ThreadReadResult, ThreadResumeParams, ThreadResumeResult, ThreadRevertParams,
-    ThreadRevertResult, ThreadStartParams, ThreadStartResult, TurnInterruptParams, TurnStartParams,
-    TurnStartResult, TurnSteerParams, TurnSteerResult, connect_codex_app_server,
-    sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
+    CodexTurnStatus, CodexUserInputCallback, CodexUserInputRouter, CollabAgentState,
+    CollabAgentStatus, CollabAgentTool, CollabAgentToolCallStatus, IncomingCodexMessage,
+    MAX_CODEX_LINE_BYTES, ModelListParams, ModelListResult, ReviewStartParams, ReviewStartResult,
+    ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult, ThreadListParams,
+    ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams, ThreadResumeResult,
+    ThreadRevertParams, ThreadRevertResult, ThreadStartParams, ThreadStartResult,
+    TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams, TurnSteerResult,
+    connect_codex_app_server, sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
+    sanitize_turn_error_message,
 };
 pub use error::{
     ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, AcpDriverError, AcpRiskSignal, DriverError,

@@ -77,7 +77,7 @@ function makeSession(overrides: Partial<SessionSummary> & { readonly sessionId: 
 }
 
 describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞态合并", () => {
-  test("WKBN-023: 正确解析 Windows 盘符、UNC 与 POSIX 路径并按节点完成多级同名目录消歧", () => {
+  test("WKBN-025: 正确解析 Windows 盘符、UNC 与 POSIX 路径并按节点完成多级同名目录消歧", () => {
     expect(extractPathBasename("D:\\work\\Auriga")).toBe("Auriga");
     expect(extractPathBasename("\\\\wsl$\\Ubuntu\\home\\dev\\Auriga\\")).toBe("Auriga");
     expect(extractPathBasename("/Users/dev/projects/Auriga/")).toBe("Auriga");
@@ -111,7 +111,7 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
     expect(middleTruncatePath("/very/long/root/workspace/folder/Auriga", 24)).toContain("…");
   });
 
-  test("WKBN-023: 三级树精确计算五胶囊计数、目录置顶、状态优先级排序与超 3 条折叠", () => {
+  test("WKBN-025: 三级树精确计算五胶囊计数、目录置顶、状态优先级排序与超 3 条折叠", () => {
     const store = createWorkbenchStore();
     store.setConnected("local-1", "local_owner");
     store.setSessions([
@@ -201,7 +201,7 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
     expect(searchedTree.nodes[0]!.directories[0]!.hiddenCount).toBe(0);
   });
 
-  test("WKBN-024: 外部会话分页合并去重、过滤已接管条目与上下文菜单坐标视口钳位", () => {
+  test("WKBN-026: 外部会话分页合并去重、过滤已接管条目与上下文菜单坐标视口钳位", () => {
     const initial = createClosedDirectoryExternalState("codex");
     expect(initial.open).toBe(false);
     expect(initial.items).toEqual([]);
@@ -285,7 +285,7 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
 });
 
 describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () => {
-  test("WKBN-025: 工作区预设收集、Fork 双模式判定、规则分支名生成与非法/重名拦截", () => {
+  test("WKBN-027: 工作区预设收集、Fork 双模式判定、规则分支名生成与非法/重名拦截", () => {
     const presets = collectWorkspacePresetsForNode(
       [
         makeSession({ sessionId: "s1", workspacePath: "~/projects/Auriga" }),
@@ -348,7 +348,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     );
   });
 
-  test("WKBN-023: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {
+  test("WKBN-025: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {
     const appRoot = resolve(import.meta.dirname, "../../apps/desktop-workbench/src");
     const sidebarCss = readFileSync(join(appRoot, "styles", "sidebar.css"), "utf8");
     const strippedCss = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, "");
