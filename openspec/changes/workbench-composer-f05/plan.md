@@ -1,0 +1,76 @@
+# Plan
+
+## Execution Model
+
+- 执行：主执行者统筹，严格先由不继承开发对话的独立 `openspec-tester` 起草 `tests.md` 并经独立 `openspec-reviewer` 通过编码前门禁后，按 `WP1 → WP2 → WP3` 推进实施与自测；提交干净本地 Git `commit SHA` 后，交由不继承开发对话的独立 `openspec-tester` 与独立 `openspec-reviewer` 针对同一 `commit SHA` 并行执行集成交付门禁。
+- 隔离：工作区即当前功能分支 `issue311_auriga_progress`，代码仅限定在 `src/styles/composer.css`、`src/workbench/composer/`、`src/app.tsx`（仅追加 `?composer-preview=1` 路由）及对应测试文件，零修改 `crates/*`、`clients/packages/contract-client/*`、`DesktopWorkbenchApp.tsx`、`workbench-store.ts`、`mock-transport.ts`、`tsconfig.json`，严禁执行 `git push`。
+- 门禁：仅设两道独立门禁——① 编码前门禁（`verify-suite.mjs --change workbench-composer-f05` 与 `npm run check:spec` 通过，且独立 `reviewer` 审阅 6 份产物收敛 `passed`）；② 集成交付门禁（绑定同一干净 `commit SHA` 并行验收与检视收敛 `passed`）。
+
+## Parallel Assessment
+
+- `WP1`（`composer.css` 与 `composer-model.ts` / `prewarm-controller.ts` 纯逻辑）无 UI 组件依赖，率先建成底层样式与纯函数契约；
+- `WP2`（SolidJS 组件套件、`ComposerPreview.tsx` 与 `app.tsx` 预览挂载）消费 `WP1` 样式与纯模型；
+- `WP3`（Vitest 单元测试与 Playwright 双内核 E2E 验收）验证 `WP1` 与 `WP2` 全部行为；集成门禁阶段由独立 `openspec-tester` 与 `openspec-reviewer` 并行执行。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | 落地 `.awc-*` 弹性输入坞样式、能力门控纯模型、工作区 `@` 引用提取/消歧、`16 MiB` 附件校验、载荷构造及非阻塞防抖预热控制器（覆盖 `WKBN-023`、`WKBN-024` 纯逻辑与样式防线） | none | coder | `clients/apps/desktop-workbench/src/styles/composer.css`, `clients/apps/desktop-workbench/src/workbench/composer/composer-model.ts`, `clients/apps/desktop-workbench/src/workbench/composer/prewarm-controller.ts` | 三主题兼容样式（零硬编码色值、零 `backdrop-filter`）、纯逻辑状态与引用提取函数及防抖预热控制器 | `npm --prefix clients run check:static` |
+| WP2 | 实现 `ComposerDock` 及子组件、`ComposerPreview` 独立验证页与 `/?composer-preview=1` 入口挂接（覆盖 `WKBN-023`、`WKBN-024` 界面与协议交互） | WP1 | coder | `clients/apps/desktop-workbench/src/workbench/composer/ComposerStatusStack.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/CapabilitySelectors.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/DriverForkPopover.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/AtMentionPopover.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/ComposerChipsBar.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/ComposerActionGroup.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/ComposerDock.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/ComposerPreview.tsx`, `clients/apps/desktop-workbench/src/workbench/composer/index.ts`, `clients/apps/desktop-workbench/src/app.tsx` | 全套 `@kobalte/core` 动态选择器、状态栈、分叉引导、`@` 浮层、芯片栏、动态动作组及 `/?composer-preview=1` 预览视图 | `npm --prefix clients run check:static && npm --prefix clients run build` |
+| WP3 | 补齐 Vitest 单元测试与 Playwright `chromium` + `webkit` 双内核端到端用例并完成全量检查（覆盖 `WKBN-023`、`WKBN-024`） | WP1, WP2 | coder | `clients/tests/unit/workbench-composer.test.ts`, `clients/tests/e2e/workbench-composer.spec.ts` | `WKBN-023`/`WKBN-024` 纯逻辑/源码扫描单测与 `720px` + `390×600` 双内核全量 E2E | `npm run check:spec && npm run check:web` |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 先固定样式类名与纯逻辑模型接口边界 | `npm --prefix clients run check:static` |
+| 2 | WP2 | 消费 `WP1` 样式与模型建成组件套件并挂接独立预览路由 | `npm --prefix clients run check:static && npm --prefix clients run build` |
+| 3 | WP3 | 以 Vitest 单测与 Playwright 双内核 E2E 完整验证全部交互与既有全回归 | `npm run check:spec && npm run check:web` |
+
+## Project Verify
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | `npm run check:spec`（当前工作树根目录） | OpenSpec 全部长期规格、归档变更、`workbench-composer-f05` 增量规格与 `verify-suite.mjs` 100% 通过（退出码 `0`） |
+| PV2 | `npm run check:web`（当前工作树根目录；E2E 并发稳定可按 `-- --workers=4` 分步对照执行） | 覆盖 `WKBN-023`、`WKBN-024` 与既有全套回归：`check:static`（TS + ESLint SolidJS + 边界扫描 10/10）、`test:unit`、Vite `build` 与 Playwright `chromium` + `webkit` 双内核全绿（退出码 `0`） |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁（`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Security]`：写范围防冲突、`HarnessCapabilities` 显隐与协议契约一致性（`session_config_update` vs `session_prompt` `effort`、`session_archive(archived=false)`、外部预览 `text: null`、`queuedInputs` 只读展示）、`@` 单一事实源与同名消歧、`16 MiB` 上限、权限与 `Ctrl+C` 门控、零 `<select>`/零 `innerHTML`/零硬编码色值 | `verify-suite.mjs --change workbench-composer-f05` 与 `npm run check:spec` 通过，且达成 R1/R2 收敛放行判据 | passed | `R1 -> R2 (clean-pass)`：R1 `F05-R1-01`~`F05-R1-05` 已修复并由原 R1 reviewer (`e10ea1cb`) 核验关闭；R2 冷启动收敛审 (`df50292b`) `0 findings / passed`（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Security]`：核查实际 `git diff`（严守独占目录与未修改红线）、SolidJS 响应式/计时器与事件清理、IME 与 `Ctrl+C` 防误抢、双内核 `720px`/`390×600` 零溢出及测试断言防假阳性 | 全部有效高危问题达成两步收敛闭环 | pending | 待开发提交受测 `commit SHA` 后执行 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+- 真实验证入口与数据隔离：通过 Vite Preview 静态服务（`http://127.0.0.1:4173`）在 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核分别加载 `/?composer-preview=1`（F-05 弹性输入坞独立验证视图）及既有 `/?shell-preview=1`、`/?smoke=1` 与 `/` 回归入口；全部运行于内存态 Mock 传输层，无真实数据库或外部子进程写入，测试结束后由 Playwright 自动关闭页面与服务进程。
+
+## Risks
+
+- 若 `origin/main` 后续在未合并本单前合入其他 Wave 2 分支修改 `src/app.tsx`，可能引起路由分支轻微上下文冲突 → `src/app.tsx` 仅在既有 `?shell-preview=1` 后追加独立的 `isComposerPreview` 判断行，极易合并且零破坏既有路由。
+- Windows 本地 Playwright 过高并发下既有 `WKBN-012` 曾有偶发轮询超时记录 → 必要时使用 `npm --prefix clients run test:e2e -- --workers=4` 并在验证结果中如实记录参数。
+- 本地为 Windows 宿主，Linux（`WebKitGTK`）与 macOS（`WKWebView`）物理机真机外观及 Rust 检查（本变更零 `crates/*` 修改）由 CI 矩阵补齐，在交付报告中如实记为 `not-run`。
+
+## Handoff
+
+- 分支：`issue311_auriga_progress`（基于 `origin/main` `33b5616d`）。
+- 受测交接原则：完成 `1.1`–`1.3` 后保持 `tasks.md` `2.1` 为 `- [ ]`，提交干净本地 `commit SHA`，交由独立 `openspec-tester` 与 `openspec-reviewer` 并行验收与检视；原始日志写入被忽略的 `testing/runs/workbench-composer-f05/`。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F05-R1-01 | R1 pre-code reviewer | major | working-tree | `agy` 的 `supportedEfforts` 预设与 `mock-transport.ts` 冲突，且误写 `createMockSessionTransport` | working-tree (pre-code) | closed | 已解绑 `agy` 为空描述并增设独立无推理预设、更正 `createMockWorkbenchTransport`，R1 reviewer (`e10ea1cb`) 核验关闭 |
+| F05-R1-02 | R1 pre-code reviewer | major | working-tree | 服务端只读排队展示缺少与 `SessionSummary.queuedInputs` 的协议/接口映射 | working-tree (pre-code) | closed | 已在 `design.md` §2 补齐 `queuedCount` + 可选 `queuedItems` 契约并对齐 `spec.md`/`tests.md`，R1 reviewer (`e10ea1cb`) 核验关闭 |
+| F05-R1-03 | R1 pre-code reviewer | major | working-tree | `WorkspaceFileEntryWire` 无 `isBinary` 字段且 `mock-transport.ts` 无 Monorepo 同名文件夹具 | working-tree (pre-code) | closed | 已定义 `WorkspaceFileCandidate`（`isBinary` + 扩展名过滤）并在 `ComposerPreview` 注入同名夹具，R1 reviewer (`e10ea1cb`) 核验关闭 |
+| F05-R1-04 | R1 pre-code reviewer | major | working-tree | `Ctrl+C` 快捷中断遗漏 `canWrite` 与 `!hasDraft` 门控，`ComposerPreview` 缺少 `<EscapeStackProvider>` 挂载设计且 `EscapeEntry.tier` 拼写为 `priority` | working-tree (pre-code) | closed | 已补全 `Ctrl+C` 安全门控、更正 `tier: "floating_menu"` 与 `<EscapeStackProvider>` 捕获分发设计，R1 reviewer (`e10ea1cb`) 核验关闭 |
+| F05-R1-05 | R1 pre-code reviewer | minor | working-tree | 预热连击首字不丢触发、切会话复位 `PlanChecklist`、默认配置回显、单点释放租约与 CSS/局部裁剪断言细节建议 | working-tree (pre-code) | closed | 已全部吸收写入 `design.md` 与 `tests.md`，R1 reviewer (`e10ea1cb`) 核验关闭 |
+
+## Verification Results
+
+待 `WP1`–`WP3` 实现完成并锁定受测集成 `commit SHA` 后由独立 `openspec-tester` 填充。

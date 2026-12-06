@@ -1,0 +1,558 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+import type { HarnessCapabilities, SessionTimelineState, TimelineGenerationToken } from "@auriga/contract-client";
+import {
+  FORBIDDEN_HTML_SINKS,
+  FORBIDDEN_NATIVE_SELECT,
+  findViolations,
+} from "../support/source-scan.mjs";
+import { MAX_EPHEMERAL_BLOB_BYTES } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
+import {
+  buildOutboundPromptPayload,
+  canonicalHarnessLabel,
+  computePlanBarSummary,
+  detectAtMentionTrigger,
+  extractInlineHandTypedRefs,
+  extractLatestPlanChecklist,
+  filterEligibleAtFiles,
+  formatByteSize,
+  formatEffortMeta,
+  hasComposerPayload,
+  isBinaryWorkspaceFile,
+  mergeMentionChips,
+  middleTruncateWorkspacePath,
+  parseWorkspaceRefSpec,
+  resolveCapabilityGateState,
+  resolveComposerActionState,
+  resolveEnterSubmitMode,
+  stripAtQueryOnSelect,
+  validateAttachmentFile,
+  type WorkspaceFileCandidate,
+} from "../../apps/desktop-workbench/src/workbench/composer/composer-model.js";
+import { createComposerPrewarmController } from "../../apps/desktop-workbench/src/workbench/composer/prewarm-controller.js";
+
+const APP_ROOT = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../apps/desktop-workbench",
+);
+
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+function makeCaps(overrides: Partial<HarnessCapabilities> = {}): HarnessCapabilities {
+  return {
+    driverTrack: "native",
+    supportsEffort: true,
+    supportedEfforts: ["low", "medium", "high", "xhigh"],
+    supportsSteer: true,
+    supportsFork: true,
+    supportsRevert: true,
+    supportsReview: true,
+    supportsStructuredDiff: true,
+    supportsUsageTelemetry: true,
+    models: ["gpt-5-codex", "o3"],
+    defaultModel: "gpt-5-codex",
+    permissionModes: [
+      { id: "read-only", label: "只读探索", description: "仅读取", dangerous: false },
+      { id: "danger-full-access", label: "完全放行", description: "高危放行", dangerous: true },
+    ],
+    defaultPermissionMode: "read-only",
+    ...overrides,
+  };
+}
+
+describe("F-05 源码/样式静态隔离与合规扫描", () => {
+  it("composer.css 剥离注释后零硬编码 #hex、零 backdrop-filter 与 -webkit-backdrop-filter", () => {
+    const cssPath = join(APP_ROOT, "src/styles/composer.css");
+    expect(existsSync(cssPath)).toBe(true);
+    const cleaned = stripCssComments(readFileSync(cssPath, "utf8"));
+    expect(cleaned).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(cleaned.toLowerCase()).not.toContain("backdrop-filter");
+    expect(cleaned.toLowerCase()).not.toContain("-webkit-backdrop-filter");
+  });
+
+  it("src/workbench/composer/ 全部文件零原生 <select>、零 innerHTML，app.tsx 挂载 ?composer-preview=1", () => {
+    const dir = join(APP_ROOT, "src/workbench/composer");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
+    expect(files.length).toBeGreaterThanOrEqual(8);
+    for (const file of files) {
+      const raw = readFileSync(join(dir, file), "utf8");
+      expect(findViolations(raw, FORBIDDEN_NATIVE_SELECT, file)).toEqual([]);
+      expect(findViolations(raw, FORBIDDEN_HTML_SINKS, file)).toEqual([]);
+    }
+    const appSource = readFileSync(join(APP_ROOT, "src/app.tsx"), "utf8");
+    expect(appSource).toContain('params?.get("composer-preview") === "1"');
+    expect(appSource).toContain('params?.get("shell-preview") === "1"');
+    expect(appSource).toContain('params?.get("smoke") === "1"');
+  });
+});
+
+describe("WKBN-023: HarnessCapabilities 显隐门控、PlanChecklist 与冷预热控制器", () => {
+  it("按能力矩阵精确控制模型、推理强度、高危权限档与未知档位保真", () => {
+    const codex = resolveCapabilityGateState(makeCaps(), null, undefined, "danger-full-access");
+    expect(codex.showModelSelector).toBe(true);
+    expect(codex.showEffortSelector).toBe(true);
+    expect(codex.showPermissionSelector).toBe(true);
+    expect(codex.supportsSteer).toBe(true);
+    expect(codex.supportsFork).toBe(true);
+    expect(codex.effectiveModel).toBe("gpt-5-codex");
+    expect(codex.effectiveEffort).toBe("medium");
+    expect(codex.effectivePermissionMode?.dangerous).toBe(true);
+
+    const agy = resolveCapabilityGateState(
+      makeCaps({
+        driverTrack: "standard_acp",
+        supportedEfforts: ["low", "medium", "high"],
+        supportsSteer: false,
+        supportsFork: false,
+        models: ["gemini-2.5-pro"],
+        defaultModel: "gemini-2.5-pro",
+      }),
+    );
+    expect(agy.showEffortSelector).toBe(true);
+    expect(agy.supportsSteer).toBe(false);
+    expect(agy.supportsFork).toBe(false);
+
+    const noEffort = resolveCapabilityGateState(
+      makeCaps({ supportsEffort: false, supportedEfforts: [] }),
+    );
+    expect(noEffort.showEffortSelector).toBe(false);
+    expect(noEffort.effectiveEffort).toBeNull();
+
+    const pi = resolveCapabilityGateState(
+      makeCaps({
+        driverTrack: "standard_acp",
+        supportsEffort: false,
+        supportedEfforts: [],
+        permissionModes: [],
+        defaultPermissionMode: null,
+        models: ["claude-sonnet-4"],
+        defaultModel: "claude-sonnet-4",
+      }),
+    );
+    expect(pi.showModelSelector).toBe(true);
+    expect(pi.showEffortSelector).toBe(false);
+    expect(pi.showPermissionSelector).toBe(false);
+    expect(pi.effectivePermissionMode).toBeNull();
+
+    expect(canonicalHarnessLabel("agy")).toBe("Antigravity");
+    expect(canonicalHarnessLabel("codex")).toBe("Codex");
+    expect(canonicalHarnessLabel("pi")).toBe("Pi");
+    expect(formatEffortMeta("custom-turbo").label).toBe("custom-turbo");
+  });
+
+  it("PlanChecklist 逆序提取最新清单并在全部完成且回合结束后自动隐藏", () => {
+    const timeline: SessionTimelineState = {
+      nodeId: "n1",
+      sessionId: "s1",
+      generation: "gen-1" as TimelineGenerationToken,
+      lastEventSeq: 10,
+      hasWriteGap: false,
+      mainNextCursorTurn: null,
+      subagentIndex: [],
+      subagentTimelines: {},
+      mainItems: [
+        {
+          itemKey: "plan-1",
+          anchorSeq: 1,
+          lastItemEventSeq: 1,
+          turnIndex: 1,
+          kind: "plan_checklist",
+          isComplete: true,
+          text: "",
+          subagentSessionId: null,
+          delegation: null,
+          approvalCard: null,
+          promptStatus: null,
+          fileDiff: null,
+          turnUsage: null,
+          compactedAtMs: null,
+          payloadRawBytes: null,
+          elicitationCard: null,
+          planChecklist: {
+            title: "旧任务",
+            items: [{ id: "1", text: "旧步骤", status: "completed" }],
+          },
+        },
+        {
+          itemKey: "plan-2",
+          anchorSeq: 2,
+          lastItemEventSeq: 2,
+          turnIndex: 2,
+          kind: "plan_checklist",
+          isComplete: true,
+          text: "",
+          subagentSessionId: null,
+          delegation: null,
+          approvalCard: null,
+          promptStatus: null,
+          fileDiff: null,
+          turnUsage: null,
+          compactedAtMs: null,
+          payloadRawBytes: null,
+          elicitationCard: null,
+          planChecklist: {
+            title: "新任务",
+            items: [
+              { id: "a", text: "步骤 A", status: "completed" },
+              { id: "b", text: "步骤 B", status: "completed" },
+            ],
+          },
+        },
+      ],
+    };
+
+    const latest = extractLatestPlanChecklist(timeline);
+    expect(latest?.title).toBe("新任务");
+
+    const activeSummary = computePlanBarSummary(latest, true);
+    expect(activeSummary.completed).toBe(2);
+    expect(activeSummary.total).toBe(2);
+    expect(activeSummary.allCompleted).toBe(true);
+    expect(activeSummary.shouldHide).toBe(false);
+
+    const idleCompletedSummary = computePlanBarSummary(latest, false);
+    expect(idleCompletedSummary.shouldHide).toBe(true);
+
+    expect(computePlanBarSummary(null, true).shouldHide).toBe(true);
+  });
+
+  it("预热控制器严格执行手势/程序自动聚焦/空白/冷却/归档/外部预览拦截，且防抖窗口连击不丢触发", async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000_000;
+      const dispatched: Array<readonly [string, string]> = [];
+      let currentDraft = "";
+
+      const ctrl = createComposerPrewarmController({
+        now: () => now,
+        debounceMs: 120,
+        cooldownMs: 30_000,
+        readLatestContext: () => ({
+          nodeId: "node-1",
+          sessionId: "sess-1",
+          connected: true,
+          canWrite: true,
+          isRunning: false,
+          archived: false,
+          isExternalPreview: false,
+          draftText: currentDraft,
+        }),
+        dispatchPrewarm: async (nid, sid) => {
+          dispatched.push([nid, sid]);
+        },
+      });
+
+      const baseCtx = {
+        nodeId: "node-1",
+        sessionId: "sess-1",
+        connected: true,
+        canWrite: true,
+        isRunning: false,
+        archived: false,
+        isExternalPreview: false,
+        draftText: "",
+      };
+
+      // 程序自动聚焦（无指针/Tab手势）及抑制窗口内均不触发
+      expect(ctrl.handleFocus(baseCtx)).toBe(false);
+      ctrl.suppressFocusWindow(500);
+      ctrl.markPointerGesture();
+      expect(ctrl.handleFocus(baseCtx)).toBe(false);
+
+      // 归档、外部预览、无写权限、离线、运行态与空白输入均禁止预热
+      now += 600;
+      expect(ctrl.handleFocus({ ...baseCtx, archived: true })).toBe(false);
+      expect(ctrl.handleFocus({ ...baseCtx, isExternalPreview: true })).toBe(false);
+      expect(ctrl.handleFocus({ ...baseCtx, canWrite: false })).toBe(false);
+      expect(ctrl.handleFocus({ ...baseCtx, connected: false })).toBe(false);
+      expect(ctrl.handleFocus({ ...baseCtx, isRunning: true })).toBe(false);
+      expect(
+        ctrl.handleDraftInput({ ...baseCtx, prevDraftText: "", nextDraftText: "   " }),
+      ).toBe(false);
+
+      // 防抖窗口内快速连击 "a" -> "ab"：第 2 次按键 prevDraftText 已非空，不得丢掉第 1 次触发
+      currentDraft = "a";
+      expect(
+        ctrl.handleDraftInput({ ...baseCtx, prevDraftText: "", nextDraftText: "a" }),
+      ).toBe(true);
+      currentDraft = "ab";
+      expect(
+        ctrl.handleDraftInput({ ...baseCtx, prevDraftText: "a", nextDraftText: "ab" }),
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(120);
+      expect(dispatched).toEqual([["node-1", "sess-1"]]);
+
+      // 冷却期内（<30s）不再重复触发，超过 30s 后重新标记用户手势可再次触发
+      now += 5_000;
+      ctrl.markPointerGesture();
+      expect(ctrl.handleFocus(baseCtx)).toBe(false);
+      now += 31_000;
+      ctrl.markPointerGesture();
+      expect(ctrl.handleFocus(baseCtx)).toBe(true);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(dispatched).toHaveLength(2);
+
+      // dispose 立即清理未到期定时器
+      now += 35_000;
+      ctrl.markPointerGesture();
+      expect(ctrl.handleFocus(baseCtx)).toBe(true);
+      ctrl.dispose();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(dispatched).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("预热失败吞错清理在途状态并允许后续重试", async () => {
+    let shouldFail = true;
+    const ctrl = createComposerPrewarmController({
+      debounceMs: 0,
+      dispatchPrewarm: async () => {
+        if (shouldFail) {
+          throw new Error("prewarm transient error");
+        }
+      },
+    });
+    const ctx = {
+      nodeId: "n1",
+      sessionId: "s1",
+      connected: true,
+      canWrite: true,
+      isRunning: false,
+      archived: false,
+      isExternalPreview: false,
+      draftText: "hi",
+    };
+    expect(ctrl.triggerPostCreate(ctx)).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctrl.isInFlight("n1", "s1")).toBe(false);
+    expect(ctrl.getWarmedAt("n1", "s1")).toBeUndefined();
+
+    shouldFail = false;
+    expect(ctrl.triggerPostCreate(ctx)).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctrl.getWarmedAt("n1", "s1")).toBeTypeOf("number");
+  });
+});
+
+describe("WKBN-024: @工作区引用、16 MiB 校验、载荷构造与动作按钮状态机", () => {
+  const sampleFiles: WorkspaceFileCandidate[] = [
+    { path: "packages/a/index.ts", changeKind: "modified", additions: 5, deletions: 1 },
+    { path: "packages/b/index.ts", changeKind: "added", additions: 10, deletions: 0 },
+    { path: "src/app.ts", changeKind: null },
+    { path: "assets/logo.png", changeKind: "added" },
+    { path: "data/blob.custom", changeKind: null, isBinary: true },
+    { path: "docs/old.md", changeKind: "deleted", additions: 0, deletions: 20 },
+  ];
+
+  it("强过滤二进制（显式 isBinary + 扩展名）与 deleted 已删文件，并支持路径与文件名匹配", () => {
+    expect(isBinaryWorkspaceFile({ path: "assets/logo.png" })).toBe(true);
+    expect(isBinaryWorkspaceFile({ path: "data/blob.custom", isBinary: true })).toBe(true);
+    expect(isBinaryWorkspaceFile({ path: "src/app.ts" })).toBe(false);
+
+    const eligible = filterEligibleAtFiles(sampleFiles);
+    expect(eligible.map((f) => f.path)).toEqual([
+      "packages/a/index.ts",
+      "packages/b/index.ts",
+      "src/app.ts",
+    ]);
+
+    const byIndex = filterEligibleAtFiles(sampleFiles, "INDEX");
+    expect(byIndex.map((f) => f.path)).toEqual([
+      "packages/a/index.ts",
+      "packages/b/index.ts",
+    ]);
+  });
+
+  it("支持 @ 触发检测、选中剥离、手打 @path:L1-L5 提取、路径穿越拒绝与 Monorepo 同名歧义保留", () => {
+    expect(detectAtMentionTrigger("查看 @src/ap", 11)).toEqual({ startPos: 3, query: "src/ap" });
+    expect(detectAtMentionTrigger("email@host.com", 14)).toBeNull();
+
+    const stripped = stripAtQueryOnSelect("查看 @src/ap 代码", 10, 10);
+    expect(stripped.nextText).toBe("查看 @src/ap 代码");
+
+    const strippedActual = stripAtQueryOnSelect("查看 @src/ap 代码", 3, 10);
+    expect(strippedActual.nextText).toBe("查看 代码");
+    expect(strippedActual.nextCursorPos).toBe(3);
+
+    expect(parseWorkspaceRefSpec("../secret.txt")).toBeNull();
+    expect(parseWorkspaceRefSpec("/etc/passwd")).toBeNull();
+    expect(parseWorkspaceRefSpec("src\\app.ts:12-20")?.canonical).toBe("src/app.ts:L12-L20");
+
+    const eligible = filterEligibleAtFiles(sampleFiles);
+    // 唯一文件（精确路径带行号 & 唯一裸文件名）应提取并剥离；Monorepo 歧义裸文件名 @index.ts 必须保留原文
+    const extracted = extractInlineHandTypedRefs(
+      "请检查 @src/app.ts:L1-L5 与歧义 @index.ts 还有 @../escape.ts",
+      eligible,
+    );
+    expect(extracted.extractedChips.map((c) => c.path)).toEqual(["src/app.ts:L1-L5"]);
+    expect(extracted.cleanedText).toBe("请检查 与歧义 @index.ts 还有 @../escape.ts");
+
+    // 显式完整相对路径命中其中一个 Monorepo 包时可以精确提取
+    const exactRepo = extractInlineHandTypedRefs("修复 @packages/b/index.ts:L3", eligible);
+    expect(exactRepo.extractedChips.map((c) => c.path)).toEqual(["packages/b/index.ts:L3"]);
+    expect(exactRepo.cleanedText).toBe("修复");
+
+    expect(middleTruncateWorkspacePath("clients/apps/desktop-workbench/src/app.ts", 28)).toContain(
+      "...",
+    );
+
+    const merged = mergeMentionChips(
+      [{ path: "src/app.ts:L1-L5" }],
+      [{ path: "src/app.ts:L1-L5" }, { path: "packages/a/index.ts" }],
+    );
+    expect(merged.map((m) => m.path)).toEqual(["src/app.ts:L1-L5", "packages/a/index.ts"]);
+  });
+
+  it("强制执行 16 MiB 单文件硬上限校验，并支持纯芯片/纯图片无正文构造合法载荷", () => {
+    expect(validateAttachmentFile({ name: "empty.png", size: 0 }).ok).toBe(false);
+    expect(validateAttachmentFile({ name: "exact.png", size: MAX_EPHEMERAL_BLOB_BYTES }).ok).toBe(
+      true,
+    );
+    const over = validateAttachmentFile({
+      name: "huge.bin",
+      size: MAX_EPHEMERAL_BLOB_BYTES + 1,
+    });
+    expect(over.ok).toBe(false);
+    if (!over.ok) {
+      expect(over.message).toContain("16 MiB");
+    }
+    expect(formatByteSize(512)).toBe("512 B");
+    expect(formatByteSize(2048)).toBe("2 KB");
+    expect(formatByteSize(2 * 1024 * 1024)).toBe("2.00 MiB");
+
+    expect(hasComposerPayload("   ", [], [])).toBe(false);
+    expect(hasComposerPayload("", [{ path: "src/app.ts" }], [])).toBe(true);
+    expect(
+      hasComposerPayload("", [], [{ blobId: "b1", name: "a.png", mediaType: "image/png", byteLen: 100 }]),
+    ).toBe(true);
+
+    const chipOnly = buildOutboundPromptPayload({
+      cleanedText: "",
+      mentions: [{ path: "src/app.ts:L1-L5" }],
+      attachments: [],
+    });
+    expect(chipOnly.text).toBe("[引用工作区文件: @src/app.ts:L1-L5]");
+    expect(chipOnly.attachmentBlobIds).toEqual([]);
+
+    const imageOnly = buildOutboundPromptPayload({
+      cleanedText: "",
+      mentions: [],
+      attachments: [{ blobId: "blob-1", name: "shot.png", mediaType: "image/png", byteLen: 1024 }],
+    });
+    expect(imageOnly.text).toContain("shot.png");
+    expect(imageOnly.attachmentBlobIds).toEqual(["blob-1"]);
+  });
+
+  it("动态动作按钮状态机与快捷键语义精确匹配各生命周期", () => {
+    expect(
+      resolveComposerActionState({
+        archived: true,
+        nodeConnected: true,
+        canWrite: true,
+        activeTurn: false,
+        blockedOnUser: false,
+        isExternalPreview: false,
+        hasDraft: false,
+        supportsSteer: true,
+      }).mode,
+    ).toBe("archived");
+
+    expect(
+      resolveComposerActionState({
+        archived: false,
+        nodeConnected: false,
+        canWrite: true,
+        activeTurn: true,
+        blockedOnUser: false,
+        isExternalPreview: false,
+        hasDraft: true,
+        supportsSteer: true,
+      }).mode,
+    ).toBe("offline");
+
+    const blockedNoDraft = resolveComposerActionState({
+      archived: false,
+      nodeConnected: true,
+      canWrite: true,
+      activeTurn: true,
+      blockedOnUser: true,
+      isExternalPreview: false,
+      hasDraft: false,
+      supportsSteer: true,
+    });
+    expect(blockedNoDraft.mode).toBe("active_stop_only");
+    expect(blockedNoDraft.stopLabel).toBe("取消本轮");
+
+    const activeSteer = resolveComposerActionState({
+      archived: false,
+      nodeConnected: true,
+      canWrite: true,
+      activeTurn: true,
+      blockedOnUser: false,
+      isExternalPreview: false,
+      hasDraft: true,
+      supportsSteer: true,
+    });
+    expect(activeSteer.mode).toBe("active_with_draft");
+    expect(activeSteer.canSteer).toBe(true);
+
+    const activeNoSteer = resolveComposerActionState({
+      archived: false,
+      nodeConnected: true,
+      canWrite: true,
+      activeTurn: true,
+      blockedOnUser: false,
+      isExternalPreview: false,
+      hasDraft: true,
+      supportsSteer: false,
+    });
+    expect(activeNoSteer.canSteer).toBe(false);
+
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: true,
+        activeTurn: false,
+        supportsSteer: true,
+      }),
+    ).toBe("newline");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: true,
+      }),
+    ).toBe("steer");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: true,
+        shiftKey: false,
+        activeTurn: true,
+        supportsSteer: false,
+      }),
+    ).toBe("queue");
+    expect(
+      resolveEnterSubmitMode({
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        activeTurn: false,
+        supportsSteer: false,
+      }),
+    ).toBe("send");
+  });
+});

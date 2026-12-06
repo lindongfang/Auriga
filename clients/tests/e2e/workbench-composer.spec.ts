@@ -1,0 +1,389 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { ComposerPreviewMetrics } from "../../apps/desktop-workbench/src/workbench/composer/ComposerPreview.js";
+
+function attachErrorGuards(page: Page) {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => {
+    pageErrors.push(err.message);
+  });
+  return {
+    assertZeroErrors() {
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    },
+  };
+}
+
+async function readPreviewMetrics(page: Page): Promise<ComposerPreviewMetrics> {
+  return page.evaluate(() => {
+    const fn = window.__aurigaComposerPreviewMetrics;
+    if (!fn) throw new Error("missing __aurigaComposerPreviewMetrics");
+    return fn();
+  });
+}
+
+async function assertComposerZeroOverflow(page: Page) {
+  const metrics = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const dock = document.querySelector('[data-testid="composer-dock"]');
+    if (!dock) throw new Error("missing composer-dock");
+    const dockRect = dock.getBoundingClientRect();
+    const toolbarButtons = Array.from(
+      dock.querySelectorAll('[data-testid="composer-toolbar"] button'),
+    )
+      .map((btn) => {
+        const rect = btn.getBoundingClientRect();
+        return {
+          testId: btn.getAttribute("data-testid") ?? "",
+          right: rect.right,
+          left: rect.left,
+          width: rect.width,
+        };
+      })
+      .filter((b) => b.width > 0);
+    return {
+      innerWidth: window.innerWidth,
+      docScrollW: doc.scrollWidth,
+      docClientW: doc.clientWidth,
+      docScrollH: doc.scrollHeight,
+      docClientH: doc.clientHeight,
+      dockScrollW: dock.scrollWidth,
+      dockClientW: dock.clientWidth,
+      dockRight: dockRect.right,
+      toolbarButtons,
+    };
+  });
+
+  expect(metrics.docScrollW).toBeLessThanOrEqual(metrics.docClientW);
+  expect(metrics.docScrollH).toBeLessThanOrEqual(metrics.docClientH);
+  expect(metrics.dockScrollW).toBeLessThanOrEqual(metrics.dockClientW);
+  expect(metrics.dockRight).toBeLessThanOrEqual(metrics.innerWidth + 1);
+  for (const btn of metrics.toolbarButtons) {
+    expect(btn.right, `toolbar button clipped: ${btn.testId}`).toBeLessThanOrEqual(
+      metrics.innerWidth + 1,
+    );
+    expect(btn.left, `toolbar button negative left: ${btn.testId}`).toBeGreaterThanOrEqual(-1);
+  }
+}
+
+test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与排队/转向双内核验收", () => {
+  test("WKBN-023: 能力矩阵动态显隐、配置更新、任务进度条、预热防抖与归档/离线保护", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?composer-preview=1");
+
+    await expect(page.getByTestId("composer-preview-page")).toHaveAttribute("data-ready", "true");
+    await expect(page.getByTestId("composer-dock")).toBeVisible();
+    await expect(page.locator("select")).toHaveCount(0);
+
+    // 1. Codex 全能力：模型 / 推理强度 / 权限三类选择器均可见
+    await expect(page.getByTestId("composer-model-wrap")).toBeVisible();
+    await expect(page.getByTestId("composer-effort-wrap")).toBeVisible();
+    await expect(page.getByTestId("composer-perm-wrap")).toBeVisible();
+    await expect(page.getByTestId("composer-model-trigger")).toContainText("gpt-5-codex");
+
+    // 切换模型 -> 派发 session_config_update(model: "o3")
+    await page.getByTestId("composer-model-trigger").click();
+    await page.getByTestId("composer-model-option-o3").click();
+    await expect(page.getByTestId("composer-model-trigger")).toContainText("o3");
+
+    // 切换高危权限档 -> 呈现 data-danger="true" 警示样式并派发 session_config_update
+    await page.getByTestId("composer-perm-trigger").click();
+    await page.getByTestId("composer-perm-option-danger-full-access").click();
+    await expect(page.getByTestId("composer-perm-trigger")).toHaveAttribute("data-danger", "true");
+
+    let metrics = await readPreviewMetrics(page);
+    expect(metrics.configUpdateCount).toBe(2);
+    expect(metrics.lastCommand?.action).toBe("session_config_update");
+    expect(metrics.lastCommand?.summary).toMatchObject({ permissionMode: "danger-full-access" });
+
+    // 2. 驱动锁定徽章与分叉菜单 + Escape 协同关闭
+    await expect(page.getByTestId("composer-locked-driver-badge")).toContainText("Codex");
+    await page.getByTestId("composer-driver-fork-btn").click();
+    await expect(page.getByTestId("composer-driver-popover")).toBeVisible();
+    await expect(page.getByTestId("composer-fork-same-driver-btn")).toBeVisible();
+    await page.getByTestId("composer-fork-same-driver-btn").click();
+    await expect(page.getByTestId("composer-driver-popover")).toHaveCount(0);
+
+    await page.getByTestId("composer-driver-fork-btn").click();
+    await expect(page.getByTestId("composer-driver-popover")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("composer-driver-popover")).toHaveCount(0);
+
+    // 3. 切换真实 agy / 无推理预设 / Pi 验证严格按 HarnessCapabilities 显隐
+    await page.getByTestId("preview-scenario-agy").click();
+    await expect(page.getByTestId("composer-model-wrap")).toBeVisible();
+    await expect(page.getByTestId("composer-effort-wrap")).toBeVisible();
+    await expect(page.getByTestId("composer-perm-wrap")).toBeVisible();
+
+    await page.getByTestId("preview-scenario-no_effort").click();
+    await expect(page.getByTestId("composer-model-wrap")).toBeVisible();
+    await expect(page.getByTestId("composer-effort-wrap")).toHaveCount(0);
+    await expect(page.getByTestId("composer-perm-wrap")).toBeVisible();
+
+    await page.getByTestId("preview-scenario-pi").click();
+    await expect(page.getByTestId("composer-model-wrap")).toBeVisible();
+    await expect(page.getByTestId("composer-effort-wrap")).toHaveCount(0);
+    await expect(page.getByTestId("composer-perm-wrap")).toHaveCount(0);
+
+    // 4. PlanChecklist 原地展开/收起与“全部完成 + 回合结束”自动隐藏
+    await page.getByTestId("preview-scenario-codex").click();
+    await page.getByTestId("preview-turn-running").click();
+    await page.getByTestId("preview-plan-active").click();
+    await expect(page.getByTestId("composer-plan-bar")).toBeVisible();
+    await expect(page.getByTestId("composer-plan-count")).toHaveText("1/3");
+    await page.getByTestId("composer-plan-toggle").click();
+    await expect(page.getByTestId("composer-plan-items")).toBeVisible();
+    expect(await page.locator('[data-testid="composer-plan-items"] input[type="checkbox"]').count()).toBe(0);
+
+    await page.getByTestId("preview-plan-completed").click();
+    await expect(page.getByTestId("composer-plan-bar")).toBeVisible();
+    await page.getByTestId("preview-turn-idle").click();
+    await expect(page.getByTestId("composer-plan-bar")).toHaveCount(0);
+
+    // 5. 冷会话预热：程序自动聚焦不触发（含 300ms 抑制窗口），过抑制窗口后用户主动点击聚焦/首字输入触发 1 次且冷却期去重
+    const beforePrewarm = (await readPreviewMetrics(page)).prewarmCount;
+    await page.getByTestId("preview-programmatic-focus-btn").click();
+    await expect(page.getByTestId("composer-input")).toBeFocused();
+    expect((await readPreviewMetrics(page)).prewarmCount).toBe(beforePrewarm);
+
+    await page.getByTestId("composer-input").blur();
+    await page.waitForTimeout(350);
+    await page.getByTestId("composer-input").click();
+    await expect.poll(async () => (await readPreviewMetrics(page)).prewarmCount).toBe(
+      beforePrewarm + 1,
+    );
+    await page.getByTestId("composer-input").fill("check prewarm cooldown");
+    expect((await readPreviewMetrics(page)).prewarmCount).toBe(beforePrewarm + 1);
+    await page.getByTestId("composer-input").fill("");
+
+    // 6. 离线节点横幅、发送锁定与点击立即重连恢复
+    await page.getByTestId("preview-scenario-offline").click();
+    await expect(page.getByTestId("composer-offline-banner")).toBeVisible();
+    await expect(page.getByTestId("composer-offline-lock-btn")).toBeDisabled();
+    await page.getByTestId("composer-reconnect-btn").click();
+    await expect(page.getByTestId("composer-offline-banner")).toHaveCount(0);
+    await expect(page.getByTestId("composer-send-btn")).toBeVisible();
+
+    // 7. 已归档只读锁定与点击「取消归档后继续」恢复
+    await page.getByTestId("preview-scenario-archived").click();
+    await expect(page.getByTestId("composer-input")).toBeDisabled();
+    await expect(page.getByTestId("composer-at-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-upload-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-driver-fork-btn")).toBeDisabled();
+    await expect(page.getByTestId("composer-unarchive-btn")).toBeVisible();
+
+    await page.getByTestId("composer-unarchive-btn").click();
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.unarchiveCount).toBe(1);
+    expect(metrics.lastCommand?.summary).toMatchObject({
+      archived: false,
+      cleanupWorktree: false,
+    });
+
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+
+  test("WKBN-024: @浮层过滤与手打提取、16 MiB 附件、纯载荷发送、排队转向与双视口三主题零溢出", async ({
+    page,
+  }) => {
+    const guards = attachErrorGuards(page);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?composer-preview=1");
+
+    await expect(page.getByTestId("composer-preview-page")).toHaveAttribute("data-ready", "true");
+    const input = page.getByTestId("composer-input");
+    await expect(input).toBeVisible();
+
+    // 1. @浮层弹出、二进制与 deleted 过滤、键盘导航插入、Escape 优先关闭
+    await input.click();
+    await input.fill("检查 @");
+    await expect(page.getByTestId("composer-at-popover")).toBeVisible();
+    await expect(page.locator('[data-testid="composer-at-item-assets/logo.png"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="composer-at-item-docs/obsolete-draft.md"]')).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("composer-at-popover")).toHaveCount(0);
+
+    await input.fill("查看 @src/app.ts");
+    await expect(page.getByTestId("composer-at-popover")).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-at-popover")).toHaveCount(0);
+    await expect(input).toHaveValue("查看 ");
+    const appChip = page.locator('[data-ref-path="src/app.ts"]');
+    await expect(appChip).toBeVisible();
+    await appChip.locator("button").first().click();
+    expect((await readPreviewMetrics(page)).openedFileRefs).toContain("src/app.ts");
+
+    // 2. 纯 @ 引用芯片无正文发送
+    await input.fill("");
+    await expect(page.getByTestId("composer-send-btn")).toBeEnabled();
+    await page.getByTestId("composer-send-btn").click();
+    let metrics = await readPreviewMetrics(page);
+    expect(metrics.lastCommand?.action).toBe("session_prompt");
+    expect(String(metrics.lastCommand?.summary["text"] ?? "")).toContain("@src/app.ts");
+
+    // 3. 手打 @path:L1-L5 提取与 Monorepo 同名文件 @index.ts 歧义保留
+    await input.fill("请看 @src/app.ts:L1-L5 和 @index.ts");
+    await page.getByTestId("composer-send-btn").click();
+    metrics = await readPreviewMetrics(page);
+    const handTypedText = String(metrics.lastCommand?.summary["text"] ?? "");
+    expect(handTypedText).toContain("@src/app.ts:L1-L5");
+    expect(handTypedText).toContain("和 @index.ts");
+
+    // 4. 附件 16 MiB 上限校验、合法文件与粘贴截图、单点释放租约 === 1 与纯图片发送
+    const fileInput = page.getByTestId("composer-file-input");
+    await fileInput.setInputFiles([
+      {
+        name: "oversized.bin",
+        mimeType: "application/octet-stream",
+        buffer: Buffer.alloc(16 * 1024 * 1024 + 8, 1),
+      },
+      {
+        name: "ok-shot.png",
+        mimeType: "image/png",
+        buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      },
+    ]);
+    await expect(page.getByTestId("composer-inline-error")).toContainText("16 MiB");
+    await expect(page.locator('[data-testid^="composer-attachment-chip-"]')).toHaveCount(1);
+
+    // 模拟粘贴截图
+    await input.evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["png-bytes"], "image.png", { type: "image/png" }));
+      const pasteEvent = new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      });
+      el.dispatchEvent(pasteEvent);
+    });
+    await expect(page.locator('[data-testid^="composer-attachment-chip-"]')).toHaveCount(2);
+
+    // 移除第 1 个附件芯片并核对仅触发 1 次 blob_lease_release
+    const firstRemoveBtn = page.locator('[data-testid^="composer-attachment-remove-"]').first();
+    await firstRemoveBtn.click();
+    await expect(page.locator('[data-testid^="composer-attachment-chip-"]')).toHaveCount(1);
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.blobReleaseCount).toBe(1);
+
+    // 纯图片无正文发送
+    await expect(input).toHaveValue("");
+    await expect(page.getByTestId("composer-send-btn")).toBeEnabled();
+    await page.getByTestId("composer-send-btn").click();
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.lastCommand?.action).toBe("session_prompt");
+    expect((metrics.lastCommand?.summary["attachmentBlobIds"] as string[]).length).toBe(1);
+
+    // 5. 外部只读预览：无草稿登记 (text: null) 与有草稿发送接管
+    await page.getByTestId("preview-scenario-external_preview").click();
+    await expect(page.getByTestId("composer-register-external-btn")).toBeVisible();
+    await page.getByTestId("composer-register-external-btn").click();
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.lastCommand).toMatchObject({
+      action: "external_session_prompt",
+      summary: { mode: "register_only", textIsNull: true, effort: null, attachmentCount: 0 },
+    });
+
+    await page.getByTestId("preview-scenario-external_preview").click();
+    await input.fill("接管并分析");
+    await expect(page.getByTestId("composer-send-btn")).toContainText("发送并接管");
+    await page.getByTestId("composer-send-btn").click();
+    metrics = await readPreviewMetrics(page);
+    expect(metrics.lastCommand).toMatchObject({
+      action: "external_session_prompt",
+      summary: { mode: "send_and_adopt", text: "接管并分析" },
+    });
+
+    // 6. 活跃回合：无选区 Ctrl+C 安全门控、只读队列、Enter 入队、IME 保护与 supportsSteer 门控
+    // 6a. 只读权限下按 Ctrl+C 不中断
+    await page.getByTestId("preview-scenario-readonly").click();
+    await page.getByTestId("preview-turn-running").click();
+    await input.focus();
+    const cancelBefore = (await readPreviewMetrics(page)).cancelCount;
+    await page.keyboard.press("Control+c");
+    expect((await readPreviewMetrics(page)).cancelCount).toBe(cancelBefore);
+
+    // 6b. 具写权限但存在选区时按 Ctrl+C 不误中断
+    await page.getByTestId("preview-scenario-codex").click();
+    await page.getByTestId("preview-turn-running").click();
+    await input.fill("selected text");
+    await input.selectText();
+    await page.keyboard.press("Control+c");
+    expect((await readPreviewMetrics(page)).cancelCount).toBe(cancelBefore);
+
+    // 6c. 清空草稿与选区，无草稿按 Ctrl+C 派发 session_cancel
+    await input.fill("");
+    await expect(page.getByTestId("composer-stop-btn")).toContainText("停止");
+    await page.keyboard.press("Control+c");
+    await expect.poll(async () => (await readPreviewMetrics(page)).cancelCount).toBe(
+      cancelBefore + 1,
+    );
+
+    // 6d. 阻塞等待态文案为“取消本轮”
+    await page.getByTestId("preview-turn-blocked").click();
+    await expect(page.getByTestId("composer-stop-btn")).toContainText("取消本轮");
+
+    // 6e. 有草稿时同时显示 停止/取消本轮 + 加入排队 + 转向纠偏，Enter 入队且渲染只读队列
+    await page.getByTestId("preview-turn-running").click();
+    await input.fill("排队指令 1");
+    await expect(page.getByTestId("composer-queue-btn")).toBeVisible();
+    await expect(page.getByTestId("composer-steer-btn")).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-queue-bar")).toBeVisible();
+    expect(await page.locator('[data-testid="composer-queue-bar"] button').count()).toBe(0);
+
+    // 6f. IME 组词期 Enter 不得误发送
+    await input.fill("输入法组词中");
+    const cmdCountBeforeIme = (await readPreviewMetrics(page)).commandCount;
+    await input.evaluate((el) => {
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          isComposing: true,
+        }),
+      );
+    });
+    expect((await readPreviewMetrics(page)).commandCount).toBe(cmdCountBeforeIme);
+
+    // 6g. Ctrl+Enter 触发 session_steer；切至 agy (supportsSteer: false) 隐藏转向按钮
+    await input.focus();
+    await page.keyboard.press("Control+Enter");
+    await expect.poll(async () => (await readPreviewMetrics(page)).steerCount).toBe(1);
+
+    await page.getByTestId("preview-scenario-agy").click();
+    await page.getByTestId("preview-turn-running").click();
+    await input.fill("无 steer 驱动草稿");
+    await expect(page.getByTestId("composer-queue-btn")).toBeVisible();
+    await expect(page.getByTestId("composer-steer-btn")).toHaveCount(0);
+
+    // 7. 720px 阅读列宽与 390×600 窄视口 + 三套主题弹性换行零溢出与无局部裁剪
+    await page.getByTestId("preview-scenario-codex").click();
+    await page.getByTestId("preview-turn-running").click();
+    await page.getByTestId("preview-width-720").click();
+    await assertComposerZeroOverflow(page);
+
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.getByTestId("preview-width-narrow").click();
+    for (const theme of ["obsidian", "slate", "daylight"] as const) {
+      await page.getByTestId(`preview-theme-${theme}`).click();
+      await assertComposerZeroOverflow(page);
+    }
+
+    await expect(page.locator("select")).toHaveCount(0);
+    guards.assertZeroErrors();
+  });
+});
