@@ -889,6 +889,11 @@ fn mock_finish_adjacent_child(
 }
 
 fn mock_init(params: &Value, v2: bool, replay: bool, pi_compat_mode: bool) -> Value {
+    if let Some(cap_path) = env::var_os("AURIGA_MOCK_CAPTURE_INITIALIZE_FILE")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(cap_path)
+    {
+        let _ = writeln!(f, "{params}");
+    }
     if pi_compat_mode {
         assert_eq!(params["protocolVersion"], 2);
         serde_json::json!({
@@ -2392,6 +2397,11 @@ fn handle_mock_prompt(
         return;
     }
 
+    if text.starts_with("[ELICIT_") {
+        handle_elicitation_prompt(sid, text, id, line_rx, stdout);
+        return;
+    }
+
     if handle_wp2_v1_scenario(sid, text, id, line_rx, stdout)
         || handle_agy_guardrail_v1_scenario(sid, text, id, stdout)
     {
@@ -3077,4 +3087,454 @@ fn handle_pi_plan_check_prompt(
             "result": { "stopReason": "end_turn" }
         }),
     );
+}
+
+fn record_elicitation_mock_event(line: &str) {
+    if let Some(path) = env::var_os("AURIGA_MOCK_ELICITATION_LOG")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn read_rpc_response_by_id(
+    line_rx: &mpsc::Receiver<String>,
+    target_id: u64,
+    timeout: Duration,
+) -> Option<Value> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match line_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(line) => {
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && v.get("id").and_then(Value::as_u64) == Some(target_id)
+                {
+                    return Some(v);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_lines)]
+fn handle_elicitation_prompt(
+    sid: &str,
+    text: &str,
+    prompt_rpc_id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
+    if text.starts_with("[ELICIT_FORM_HAPPY]") {
+        let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": elicit_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "form",
+                    "message": "请确认部署参数（包含单选与多选）",
+                    "allowCustomInput": true,
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "region": {
+                                "type": "string",
+                                "title": "目标区域",
+                                "description": "选择目标集群",
+                                "oneOf": [
+                                    { "const": "us-east", "title": "美东集群 [AURIGA_E2E_ELICIT_SECRET_OPT_A]" },
+                                    { "const": "eu-west", "title": "欧洲集群" }
+                                ]
+                            },
+                            "features": {
+                                "type": "array",
+                                "title": "附加组件",
+                                "items": {
+                                    "anyOf": [
+                                        { "const": "metrics", "title": "指标采集" },
+                                        { "const": "audit", "title": "审计归档 [AURIGA_E2E_ELICIT_SECRET_OPT_B]" }
+                                    ]
+                                }
+                            }
+                        },
+                        "required": ["region"]
+                    }
+                }
+            }),
+        );
+        let resp = read_rpc_response_by_id(line_rx, elicit_id, Duration::from_secs(15))
+            .expect("elicitation response");
+        record_elicitation_mock_event(&format!("happy_elicit_resp={}", resp["result"]));
+        let perm_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        send_permission_req(stdout, perm_id, sid, "AURIGA_E2E_AFTER_ELICIT_SECRET");
+        let perm_reply = read_permission_reply(line_rx, perm_id, Duration::from_secs(15))
+            .unwrap_or_else(|| "timeout".to_owned());
+        let action = resp["result"]["action"].as_str().unwrap_or("missing");
+        emit_chunk(
+            stdout,
+            sid,
+            &format!("elicit-ok:{action}:perm-{perm_reply}"),
+        );
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt_rpc_id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[ELICIT_URL_AND_INVALID]") {
+        let url_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": url_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "url",
+                    "message": "external oauth redirect",
+                    "url": "https://example.invalid/oauth"
+                }
+            }),
+        );
+        let url_resp = read_rpc_response_by_id(line_rx, url_id, Duration::from_secs(5))
+            .expect("url mode response");
+
+        let empty_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": empty_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "form",
+                    "message": "",
+                    "requestedSchema": { "type": "object", "properties": {} }
+                }
+            }),
+        );
+        let empty_resp = read_rpc_response_by_id(line_rx, empty_id, Duration::from_secs(5))
+            .expect("empty elicitation response");
+
+        let blank_sid_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": blank_sid_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": "   ",
+                    "mode": "form",
+                    "message": "blank session id should cancel",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "k": { "type": "string", "title": "自由文本" }
+                        }
+                    }
+                }
+            }),
+        );
+        let blank_resp = read_rpc_response_by_id(line_rx, blank_sid_id, Duration::from_secs(5))
+            .expect("blank sessionId response");
+
+        let rogue_sid_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": rogue_sid_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": "rogue-acp-session",
+                    "mode": "form",
+                    "message": "unregistered session id should cancel",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "k": { "type": "string", "title": "自由文本" }
+                        }
+                    }
+                }
+            }),
+        );
+        let rogue_resp = read_rpc_response_by_id(line_rx, rogue_sid_id, Duration::from_secs(5))
+            .expect("rogue sessionId response");
+
+        emit_chunk(
+            stdout,
+            sid,
+            &format!(
+                "invalid-modes:{}:{}:{}:{}",
+                url_resp["result"]["action"].as_str().unwrap_or("missing"),
+                empty_resp["error"]["code"].as_i64().unwrap_or(0),
+                blank_resp["error"]["code"].as_i64().unwrap_or(0),
+                rogue_resp["result"]["action"].as_str().unwrap_or("missing"),
+            ),
+        );
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt_rpc_id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[ELICIT_SUBAGENT]") {
+        let child_sid = "sub-elicit-1";
+        emit_delegation_update(
+            stdout,
+            sid,
+            "del-elicit-1",
+            Some(child_sid),
+            Some(sid),
+            "Subagent Elicit Task",
+            "running",
+        );
+        let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": elicit_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": child_sid,
+                    "mode": "form",
+                    "message": "子代理提问确认",
+                    "questions": [{
+                        "id": "choice",
+                        "prompt": "是否继续执行子任务",
+                        "multiSelect": false,
+                        "required": true,
+                        "allowCustomInput": true,
+                        "options": [
+                            { "id": "go", "label": "继续" },
+                            { "id": "stop", "label": "终止" }
+                        ]
+                    }]
+                }
+            }),
+        );
+        let resp = read_rpc_response_by_id(line_rx, elicit_id, Duration::from_secs(15))
+            .expect("subagent elicitation response");
+        record_elicitation_mock_event(&format!("subagent_elicit_resp={}", resp["result"]));
+        // 再发一笔不作答直接由 subagent_turn_finished 结束清理的提问，以及主会话并行审批。
+        let pending_child_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": pending_child_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": child_sid,
+                    "mode": "form",
+                    "message": "子回合结束待自动取消的提问",
+                    "questions": [{
+                        "id": "orphan_q",
+                        "prompt": "应随子回合结束自动取消",
+                        "multiSelect": false,
+                        "required": true,
+                        "allowCustomInput": false,
+                        "options": [{ "id": "yes", "label": "是" }]
+                    }]
+                }
+            }),
+        );
+        if let Some(gate_path) = env::var_os("AURIGA_MOCK_ELICIT_SUBAGENT_GATE_FILE") {
+            let gate = std::path::PathBuf::from(gate_path);
+            let gate_deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < gate_deadline && !gate.exists() {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(350));
+        }
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": child_sid,
+                    "update": {
+                        "sessionUpdate": "subagent_turn_finished",
+                        "subagentSessionId": child_sid,
+                        "stopReason": "end_turn"
+                    }
+                }
+            }),
+        );
+        let orphan_resp =
+            read_rpc_response_by_id(line_rx, pending_child_id, Duration::from_secs(5))
+                .expect("subagent finish auto cancel response");
+        record_elicitation_mock_event(&format!("subagent_finish_resp={}", orphan_resp["result"]));
+        emit_delegation_update(
+            stdout,
+            sid,
+            "del-elicit-1",
+            Some(child_sid),
+            Some(sid),
+            "Subagent Elicit Task",
+            "completed",
+        );
+        emit_chunk(stdout, sid, "subagent-elicit-done");
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt_rpc_id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[ELICIT_PEER_CANCEL]") {
+        let perm_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        send_permission_req(stdout, perm_id, sid, "AURIGA_E2E_PEER_CANCEL_PERM_SECRET");
+        let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": elicit_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "form",
+                    "message": "即将被对端主动撤回的提问",
+                    "questions": [{
+                        "id": "cancel_me",
+                        "prompt": "对端将发起 cancel_request",
+                        "multiSelect": false,
+                        "required": true,
+                        "allowCustomInput": false,
+                        "options": [{ "id": "a", "label": "选项A" }]
+                    }]
+                }
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "$/cancel_request",
+                "params": { "requestId": elicit_id }
+            }),
+        );
+        let mut elicit_action = "missing".to_owned();
+        let mut perm_outcome: Option<String> = None;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && (elicit_action == "missing" || perm_outcome.is_none()) {
+            match line_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(line) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if v.get("id").and_then(Value::as_u64) == Some(elicit_id) {
+                        v["result"]["action"]
+                            .as_str()
+                            .unwrap_or("missing")
+                            .clone_into(&mut elicit_action);
+                        record_elicitation_mock_event(&format!("peer_cancel_resp={}", v["result"]));
+                    } else if v.get("id").and_then(Value::as_u64) == Some(perm_id)
+                        && let Some(outcome) = v.get("result").and_then(|r| r.get("outcome"))
+                    {
+                        perm_outcome =
+                            Some(outcome["outcome"].as_str().unwrap_or("unknown").to_owned());
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        emit_chunk(
+            stdout,
+            sid,
+            &format!(
+                "peer-cancelled:{}:perm-{}",
+                elicit_action,
+                perm_outcome.as_deref().unwrap_or("timeout")
+            ),
+        );
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt_rpc_id,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        return;
+    }
+
+    if text.starts_with("[ELICIT_HANG_GRANDCHILD]") {
+        if let Ok(exe) = env::current_exe() {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--role=grandchild-sleep")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = cmd.spawn();
+        }
+        let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": elicit_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "form",
+                    "message": "挂起等待取消或停机",
+                    "questions": [{
+                        "id": "hang_q",
+                        "prompt": "等待中断 [AURIGA_E2E_ELICIT_SECRET_HANG]",
+                        "multiSelect": false,
+                        "required": true,
+                        "allowCustomInput": true,
+                        "options": [{ "id": "opt1", "label": "恢复选项" }]
+                    }]
+                }
+            }),
+        );
+        while let Ok(line) = line_rx.recv() {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if v.get("id").and_then(Value::as_u64) == Some(elicit_id) {
+                    record_elicitation_mock_event(&format!("hang_elicit_resp={}", v["result"]));
+                } else if v["method"].as_str() == Some("session/cancel") {
+                    write_json(
+                        stdout,
+                        &serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": prompt_rpc_id,
+                            "result": { "stopReason": "cancelled" }
+                        }),
+                    );
+                    return;
+                }
+            }
+        }
+    }
 }

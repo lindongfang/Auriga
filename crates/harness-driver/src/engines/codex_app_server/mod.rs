@@ -9,7 +9,7 @@ pub mod protocol;
 pub use connection::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalCallback,
     CodexApprovalRouter, CodexNotificationObserver, CodexThreadEstablishedObserver,
-    connect_codex_app_server,
+    CodexUserInputCallback, CodexUserInputRouter, connect_codex_app_server,
 };
 pub use protocol::{
     CODEX_APP_SERVER_PROTOCOL_CLIENT_NAME, CodexAppServerCodec, CodexApprovalDecision,

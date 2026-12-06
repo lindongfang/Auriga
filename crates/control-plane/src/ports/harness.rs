@@ -9,9 +9,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, FileDiffChangeKind, HarnessCapabilities,
-    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, ReviewTargetWire, TimelineItemKind,
-    TurnUsagePayload,
+    ContractErrorCategory, DeltaMergeMode, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
+    FileDiffChangeKind, HarnessCapabilities, HarnessConfigUpdateParams, HarnessRuntimeConfigItem,
+    ReviewTargetWire, TimelineItemKind, TurnUsagePayload,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -82,6 +82,63 @@ pub struct HarnessPermissionRequest {
     pub responder: oneshot::Sender<HarnessPermissionDecision>,
     /// 驱动将本地裁决提交到下行响应队列时回传 `true`。
     pub response_committed: oneshot::Receiver<bool>,
+}
+
+/// 控制面向下行 Harness 回送的结构化提问最终裁决（自定义 `Debug` 隐匿 `custom_note`）。
+#[derive(Clone, Eq, PartialEq)]
+pub enum HarnessElicitationDecision {
+    /// 提交各子题选中项及可选卡片级自由补充说明。
+    Submit {
+        /// 各子题选中项集合。
+        answers: Vec<ElicitationQuestionAnswerWire>,
+        /// 可选卡片级自由文本补充说明。
+        custom_note: Option<String>,
+    },
+    /// 用户主动跳过、对端取消、断连或停机触发的失败关闭取消裁决。
+    Cancelled,
+}
+
+impl std::fmt::Debug for HarnessElicitationDecision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Submit {
+                answers,
+                custom_note,
+            } => f
+                .debug_struct("Submit")
+                .field("answers", answers)
+                .field("custom_note", &custom_note.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+        }
+    }
+}
+
+/// 下行 Harness 发起的结构化提问反向请求（自定义 `Debug` 隐匿题干与选项文本）。
+pub struct HarnessElicitationRequest {
+    /// 宿主生成的唯一结构化提问标识。
+    pub elicitation_id: String,
+    /// 可选来源子 Agent 会话标识（根主会话请求为 `None`）。
+    pub subagent_session_id: Option<String>,
+    /// 归一化后的 `1..N` 子问题列表。
+    pub questions: Vec<ElicitationQuestionWire>,
+    /// 是否允许卡片级自定义补充说明。
+    pub allow_custom_input: bool,
+    /// 一次性提问结果回传通道。
+    pub responder: oneshot::Sender<HarnessElicitationDecision>,
+    /// 驱动将本地裁决提交到下行响应队列时回传 `true`。
+    pub response_committed: oneshot::Receiver<bool>,
+}
+
+impl std::fmt::Debug for HarnessElicitationRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessElicitationRequest")
+            .field("elicitation_id", &self.elicitation_id)
+            .field("subagent_session_id", &self.subagent_session_id)
+            .field("questions_len", &self.questions.len())
+            .field("allow_custom_input", &self.allow_custom_input)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 下行 Harness 推送的未裁剪单文件 Diff 条目（由控制面统一执行字节预算裁剪与 `df-` 旁路落盘）。
@@ -159,6 +216,13 @@ pub enum HarnessStreamEvent {
     PermissionCancelled {
         /// 宿主生成的审批标识。
         approval_id: String,
+    },
+    /// 下行 Harness 发起的多子题结构化提问反向请求。
+    ElicitationRequested(HarnessElicitationRequest),
+    /// 下行 Harness 撤销了一笔仍待决的结构化提问请求。
+    ElicitationCancelled {
+        /// 宿主生成的提问标识。
+        elicitation_id: String,
     },
     /// 结构化文件变更补丁更新（原始条目由控制面统一裁剪预览与 `df-` 只读旁路）。
     FileDiff {
