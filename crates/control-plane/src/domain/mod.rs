@@ -4,5 +4,6 @@ pub mod attention;
 pub mod elicitation;
 pub mod hpke_digest;
 pub mod ops;
+pub mod session_config;
 pub mod session_hub;
 pub mod trust;

@@ -715,6 +715,297 @@ impl_extensible_json_struct! {
 }
 
 impl_extensible_json_struct! {
+    /// ACP `session/set_mode` 请求参数。
+    #[derive(Debug)]
+    pub struct SessionSetModeParams {
+        required {
+            /// 目标原生会话标识。
+            session_id: String = "sessionId";
+            /// 目标权限模式标识。
+            mode_id: String = "modeId";
+        }
+        optional {}
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/set_mode` 成功响应结果（全可选且无损透传未知字段）。
+    #[derive(Debug, Default)]
+    pub struct SessionSetModeResult {
+        required {}
+        optional {
+            /// 服务端回显确认的当前模式标识。
+            current_mode_id: Option<String> = "currentModeId";
+        }
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/set_model` 请求参数。
+    #[derive(Debug)]
+    pub struct SessionSetModelParams {
+        required {
+            /// 目标原生会话标识。
+            session_id: String = "sessionId";
+            /// 目标模型标识。
+            model_id: String = "modelId";
+        }
+        optional {}
+    }
+}
+
+impl_extensible_json_struct! {
+    /// ACP `session/set_model` 成功响应结果（全可选且无损透传未知字段）。
+    #[derive(Debug, Default)]
+    pub struct SessionSetModelResult {
+        required {}
+        optional {
+            /// 服务端回显确认的当前模型标识。
+            current_model_id: Option<String> = "currentModelId";
+        }
+    }
+}
+
+/// 从标准 ACP 握手或会话建连响应中只读提取出的权限模式候选条目。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AcpSessionModeOption {
+    /// 模式唯一标识（供 `session/set_mode` 回传）。
+    pub id: String,
+    /// 展示名称。
+    pub label: String,
+    /// 可选说明。
+    pub description: Option<String>,
+}
+
+/// 从标准 ACP `initialize` 或 `session/new`/`session/resume`/`session/load` 只读提取的模型与模式枚举。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AcpDiscoveredSessionConfig {
+    /// 候选模型标识列表（按出现顺序去重）。
+    pub models: Vec<String>,
+    /// 对端建议的默认模型标识。
+    pub default_model: Option<String>,
+    /// 候选权限模式列表（按 `id` 去重）。
+    pub modes: Vec<AcpSessionModeOption>,
+    /// 对端建议的默认权限模式标识。
+    pub default_mode: Option<String>,
+}
+
+impl AcpDiscoveredSessionConfig {
+    /// 从 `initialize` 响应只读提取可选模型与模式声明（零破坏原 `extra` / `agent_capabilities`）。
+    #[must_use]
+    pub fn from_initialize(result: &InitializeResult) -> Self {
+        let mut discovered = Self::from_session_extra(&result.extra);
+        let raw_caps = result
+            .agent_capabilities
+            .as_deref()
+            .or_else(|| result.extra.get("agentCapabilities").map(Box::as_ref));
+        if let Some(raw_caps) = raw_caps
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_caps.get())
+            && let Some(obj) = val.as_object()
+        {
+            let mut from_caps = Self::default();
+            if let Some(modes_val) = obj.get("modes") {
+                parse_modes_value(modes_val, &mut from_caps);
+            }
+            if let Some(models_val) = obj.get("models") {
+                parse_models_value(models_val, &mut from_caps);
+            }
+            if from_caps.default_model.is_none()
+                && let Some(dm) = obj.get("defaultModel").and_then(non_empty_trimmed_json_str)
+            {
+                from_caps.default_model = Some(dm);
+            }
+            if from_caps.default_mode.is_none()
+                && let Some(dm) = obj.get("defaultMode").and_then(non_empty_trimmed_json_str)
+            {
+                from_caps.default_mode = Some(dm);
+            }
+            discovered = from_caps.merge_with(&discovered);
+        }
+        discovered
+    }
+
+    /// 从 `session/new` / `session/resume` / `session/load` 的 `extra` 借用只读提取 `modes` 与 `models`。
+    #[must_use]
+    pub fn from_session_extra(extra: &BTreeMap<String, Box<RawValue>>) -> Self {
+        let mut out = Self::default();
+        if let Some(raw_modes) = extra.get("modes")
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_modes.get())
+        {
+            parse_modes_value(&val, &mut out);
+        }
+        if let Some(raw_models) = extra.get("models")
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_models.get())
+        {
+            parse_models_value(&val, &mut out);
+        }
+        if out.default_model.is_none()
+            && let Some(raw_dm) = extra.get("defaultModel")
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_dm.get())
+        {
+            out.default_model = non_empty_trimmed_json_str(&val);
+        }
+        if out.default_mode.is_none()
+            && let Some(raw_dm) = extra.get("defaultMode")
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_dm.get())
+        {
+            out.default_mode = non_empty_trimmed_json_str(&val);
+        }
+        out
+    }
+
+    /// 合并两个发现结果（优先采用 `override_cfg` 中的非空列表与默认值）。
+    #[must_use]
+    pub fn merge_with(&self, override_cfg: &Self) -> Self {
+        Self {
+            models: if override_cfg.models.is_empty() {
+                self.models.clone()
+            } else {
+                override_cfg.models.clone()
+            },
+            default_model: override_cfg
+                .default_model
+                .clone()
+                .or_else(|| self.default_model.clone()),
+            modes: if override_cfg.modes.is_empty() {
+                self.modes.clone()
+            } else {
+                override_cfg.modes.clone()
+            },
+            default_mode: override_cfg
+                .default_mode
+                .clone()
+                .or_else(|| self.default_mode.clone()),
+        }
+    }
+}
+
+fn non_empty_trimmed_json_str(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn push_unique_model(out: &mut Vec<String>, candidate: String) {
+    if !out.iter().any(|existing| existing == &candidate) {
+        out.push(candidate);
+    }
+}
+
+fn push_unique_mode(out: &mut Vec<AcpSessionModeOption>, candidate: AcpSessionModeOption) {
+    if !out.iter().any(|existing| existing.id == candidate.id) {
+        out.push(candidate);
+    }
+}
+
+fn parse_modes_value(val: &serde_json::Value, out: &mut AcpDiscoveredSessionConfig) {
+    let arr = match val {
+        serde_json::Value::Object(obj) => {
+            if out.default_mode.is_none() {
+                out.default_mode = obj
+                    .get("currentModeId")
+                    .or_else(|| obj.get("defaultModeId"))
+                    .and_then(non_empty_trimmed_json_str);
+            }
+            obj.get("availableModes")
+                .or_else(|| obj.get("modes"))
+                .and_then(serde_json::Value::as_array)
+        }
+        serde_json::Value::Array(items) => Some(items),
+        _ => None,
+    };
+    let Some(items) = arr else {
+        return;
+    };
+    for item in items {
+        match item {
+            serde_json::Value::String(raw_id) => {
+                let id = raw_id.trim();
+                if !id.is_empty() {
+                    push_unique_mode(
+                        &mut out.modes,
+                        AcpSessionModeOption {
+                            id: id.to_owned(),
+                            label: id.to_owned(),
+                            description: None,
+                        },
+                    );
+                }
+            }
+            serde_json::Value::Object(map) => {
+                let Some(id) = map
+                    .get("id")
+                    .or_else(|| map.get("modeId"))
+                    .and_then(non_empty_trimmed_json_str)
+                else {
+                    continue;
+                };
+                let label = map
+                    .get("name")
+                    .or_else(|| map.get("label"))
+                    .and_then(non_empty_trimmed_json_str)
+                    .unwrap_or_else(|| id.clone());
+                let description = map.get("description").and_then(non_empty_trimmed_json_str);
+                push_unique_mode(
+                    &mut out.modes,
+                    AcpSessionModeOption {
+                        id,
+                        label,
+                        description,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_models_value(val: &serde_json::Value, out: &mut AcpDiscoveredSessionConfig) {
+    let arr = match val {
+        serde_json::Value::Object(obj) => {
+            if out.default_model.is_none() {
+                out.default_model = obj
+                    .get("currentModelId")
+                    .or_else(|| obj.get("defaultModelId"))
+                    .and_then(non_empty_trimmed_json_str);
+            }
+            obj.get("availableModels")
+                .or_else(|| obj.get("models"))
+                .and_then(serde_json::Value::as_array)
+        }
+        serde_json::Value::Array(items) => Some(items),
+        _ => None,
+    };
+    let Some(items) = arr else {
+        return;
+    };
+    for item in items {
+        match item {
+            serde_json::Value::String(raw_id) => {
+                let id = raw_id.trim();
+                if !id.is_empty() {
+                    push_unique_model(&mut out.models, id.to_owned());
+                }
+            }
+            serde_json::Value::Object(map) => {
+                let Some(id) = map
+                    .get("modelId")
+                    .or_else(|| map.get("id"))
+                    .or_else(|| map.get("model"))
+                    .and_then(non_empty_trimmed_json_str)
+                else {
+                    continue;
+                };
+                push_unique_model(&mut out.models, id);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl_extensible_json_struct! {
     /// ACP `session/update` 下行流式增量通知载荷。
     #[derive(Debug)]
     pub struct AcpUpdateEvent {
@@ -1134,6 +1425,108 @@ mod tests {
                 embedded_context: true,
                 resource_link: true,
             }
+        );
+    }
+
+    #[test]
+    fn discovered_session_config_extracts_modes_models_without_mutating_extra_or_big_ints() {
+        let init: InitializeResult = serde_json::from_str(
+            r#"{
+                "protocolVersion": 2,
+                "capabilities": {
+                    "models": {
+                        "currentModelId": "gemini-3.1-pro",
+                        "availableModels": [
+                            {"modelId": "gemini-3.1-pro", "name": "Gemini 3.1 Pro"},
+                            {"modelId": "gemini-3-flash", "name": "Gemini 3 Flash"}
+                        ]
+                    },
+                    "modes": {
+                        "currentModeId": "default",
+                        "availableModes": [
+                            {"id": "default", "name": "标准审批", "description": "需要确认"},
+                            {"id": "bypassPermissions", "name": "完全跳过"}
+                        ]
+                    }
+                }
+            }"#,
+        )
+        .expect("init");
+        let init_cfg = AcpDiscoveredSessionConfig::from_initialize(&init);
+        assert_eq!(init_cfg.models, vec!["gemini-3.1-pro", "gemini-3-flash"]);
+        assert_eq!(init_cfg.default_model.as_deref(), Some("gemini-3.1-pro"));
+        assert_eq!(init_cfg.modes.len(), 2);
+        assert_eq!(init_cfg.modes[1].id, "bypassPermissions");
+        assert_eq!(init_cfg.default_mode.as_deref(), Some("default"));
+
+        let created: SessionCreated = serde_json::from_str(
+            r#"{
+                "sessionId": "acp-s-1",
+                "modes": {
+                    "currentModeId": "plan",
+                    "availableModes": [
+                        {"id": "plan", "name": "只读规划"},
+                        {"id": "plan", "name": "重复忽略"},
+                        {"id": "accept-edits", "label": "自动编辑"}
+                    ]
+                },
+                "models": ["gemini-3.1-pro", "gemini-3-flash", "gemini-3.1-pro"],
+                "bigCounter": 900719925474099312345,
+                "unknownNested": {"keep": true}
+            }"#,
+        )
+        .expect("created");
+        let sess_cfg = AcpDiscoveredSessionConfig::from_session_extra(&created.extra);
+        assert_eq!(sess_cfg.models, vec!["gemini-3.1-pro", "gemini-3-flash"]);
+        assert_eq!(sess_cfg.modes.len(), 2);
+        assert_eq!(sess_cfg.modes[0].id, "plan");
+        assert_eq!(sess_cfg.modes[1].label, "自动编辑");
+        assert_eq!(sess_cfg.default_mode.as_deref(), Some("plan"));
+
+        let merged = init_cfg.merge_with(&sess_cfg);
+        assert_eq!(merged.default_mode.as_deref(), Some("plan"));
+        assert_eq!(merged.default_model.as_deref(), Some("gemini-3.1-pro"));
+
+        // 原 extra 与超 53 位大整数字面量必须 100% 原样保留。
+        let re_encoded = serde_json::to_string(&created).expect("encode");
+        assert!(re_encoded.contains("900719925474099312345"));
+        let re_val: serde_json::Value =
+            serde_json::from_str(&re_encoded).expect("parse re-encoded");
+        assert_eq!(re_val["unknownNested"], serde_json::json!({"keep": true}));
+        assert!(created.extra.contains_key("modes"));
+        assert!(created.extra.contains_key("models"));
+
+        // 畸形结构不 panic 且缺 modes 时返回空列表。
+        let malformed: SessionResumed = serde_json::from_str(
+            r#"{"sessionId": "acp-pi-1", "modes": 12345, "models": {"availableModels": [{"modelId": " "}]}}"#,
+        )
+        .expect("malformed");
+        let pi_cfg = AcpDiscoveredSessionConfig::from_session_extra(&malformed.extra);
+        assert!(pi_cfg.modes.is_empty());
+        assert!(pi_cfg.models.is_empty());
+        assert_eq!(pi_cfg.default_mode, None);
+
+        // set_mode / set_model 线格式校验。
+        let set_mode = serde_json::to_value(&SessionSetModeParams {
+            session_id: "s-1".to_owned(),
+            mode_id: "plan".to_owned(),
+            extra: BTreeMap::new(),
+        })
+        .expect("set_mode");
+        assert_eq!(
+            set_mode,
+            serde_json::json!({"sessionId": "s-1", "modeId": "plan"})
+        );
+
+        let set_model = serde_json::to_value(&SessionSetModelParams {
+            session_id: "s-1".to_owned(),
+            model_id: "gemini-3-flash".to_owned(),
+            extra: BTreeMap::new(),
+        })
+        .expect("set_model");
+        assert_eq!(
+            set_model,
+            serde_json::json!({"sessionId": "s-1", "modelId": "gemini-3-flash"})
         );
     }
 }

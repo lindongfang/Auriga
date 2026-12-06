@@ -520,6 +520,8 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
             || tree_v2
             || env::var_os("AURIGA_MOCK_ACP_V2").is_some());
     let replay = env::var_os("AURIGA_MOCK_ACP_REPLAY").is_some();
+    let b03_profile = env::var("AURIGA_MOCK_ACP_B03_PROFILE").ok();
+    let wire_log_path = env::var_os("AURIGA_MOCK_ACP_WIRE_LOG").map(PathBuf::from);
     let mut initialized = false;
     let mut prompt_seq = 0u64;
     let mut autonomous_active = false;
@@ -530,6 +532,7 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
             continue;
         };
         let method = msg["method"].as_str().unwrap_or("");
+        record_b03_wire(wire_log_path.as_deref(), method, &msg["params"]);
         let id = msg.get("id");
 
         match method {
@@ -537,33 +540,31 @@ fn run_mock_acp_stdio(pi_compat_mode: bool) {
                 record_counter_event("initialize");
                 assert!(!initialized, "initialize must only be sent once");
                 initialized = true;
-                let result = mock_init(&msg["params"], v2, replay, pi_compat_mode);
+                let mut result = mock_init(&msg["params"], v2, replay, pi_compat_mode);
+                if env::var_os("AURIGA_MOCK_ACP_CAPS_IN_INIT").is_some() {
+                    merge_b03_fields(&mut result, b03_profile.as_deref());
+                }
                 mock_result(&mut stdout, id, &result);
             }
             "session/new" => {
-                record_counter_event("session_new");
-                assert!(initialized);
-                assert_new_session_params(&msg["params"], v2);
-                seq += 1;
-                active_session = format!("mock-native-{}-{}", std::process::id(), seq);
-                if adjacent_child {
-                    mock_adjacent_child(
-                        &mut stdout,
-                        id,
-                        &serde_json::json!({ "sessionId": active_session }),
-                        &active_session,
-                        v2,
-                    );
-                    continue;
-                }
-                mock_new_session(
-                    &mut stdout,
+                handle_mock_session_new(
+                    &msg,
                     id,
-                    &active_session,
-                    v2,
-                    prompt_backlog,
-                    adjacent_permission,
+                    &mut seq,
+                    &mut active_session,
+                    &mut stdout,
+                    initialized,
+                    MockNewSessionFlags {
+                        v2,
+                        adjacent_child,
+                        prompt_backlog,
+                        adjacent_permission,
+                    },
+                    b03_profile.as_deref(),
                 );
+            }
+            "session/set_mode" | "session/set_model" if b03_profile.is_some() => {
+                handle_b03_session_config_rpc(&mut stdout, id, method, b03_profile.as_deref());
             }
             "session/resume" | "session/load" => {
                 restored_child_pending = dispatch_mock_session_restore(
@@ -734,6 +735,130 @@ fn handle_mock_session_resume(
             "result": { "sessionId": active_session }
         }),
     );
+}
+
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+struct MockNewSessionFlags {
+    v2: bool,
+    adjacent_child: bool,
+    prompt_backlog: bool,
+    adjacent_permission: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_mock_session_new(
+    msg: &Value,
+    id: Option<&Value>,
+    seq: &mut u64,
+    active_session: &mut String,
+    stdout: &mut impl Write,
+    initialized: bool,
+    flags: MockNewSessionFlags,
+    b03_profile: Option<&str>,
+) {
+    record_counter_event("session_new");
+    assert!(initialized);
+    assert_new_session_params(&msg["params"], flags.v2);
+    *seq += 1;
+    *active_session = format!("mock-native-{}-{}", std::process::id(), *seq);
+    if flags.adjacent_child {
+        mock_adjacent_child(
+            stdout,
+            id,
+            &serde_json::json!({ "sessionId": *active_session }),
+            active_session,
+            flags.v2,
+        );
+        return;
+    }
+    if b03_profile.is_some() {
+        let mut result = serde_json::json!({ "sessionId": *active_session });
+        merge_b03_fields(&mut result, b03_profile);
+        mock_result(stdout, id, &result);
+    } else {
+        mock_new_session(
+            stdout,
+            id,
+            active_session,
+            flags.v2,
+            flags.prompt_backlog,
+            flags.adjacent_permission,
+        );
+    }
+}
+
+fn record_b03_wire(wire_log_path: Option<&std::path::Path>, method: &str, params: &Value) {
+    if let Some(lp) = wire_log_path
+        && !method.is_empty()
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp)
+    {
+        let _ = writeln!(f, "RPC:{method}:{params}");
+    }
+}
+
+fn merge_b03_fields(result: &mut Value, profile: Option<&str>) {
+    if let Some(p) = profile
+        && let Some(obj) = result.as_object_mut()
+        && let Some(extra_obj) = b03_acp_session_config_fields(p).as_object()
+    {
+        for (k, v) in extra_obj {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn handle_b03_session_config_rpc(
+    stdout: &mut impl Write,
+    id: Option<&Value>,
+    method: &str,
+    profile: Option<&str>,
+) {
+    if method == "session/set_mode" && profile == Some("agy_unsupported_set") {
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": "Method not found: session/set_mode" }
+            }),
+        );
+    } else {
+        mock_result(stdout, id, &serde_json::json!({ "ok": true }));
+    }
+}
+
+fn b03_acp_session_config_fields(profile: &str) -> Value {
+    match profile {
+        "agy" | "agy_unsupported_set" => serde_json::json!({
+            "models": {
+                "currentModelId": "gemini-3.1-pro",
+                "availableModels": [
+                    { "modelId": "gemini-3.1-pro", "name": "Gemini 3.1 Pro" },
+                    { "modelId": "gemini-3.1-flash", "name": "Gemini 3.1 Flash" }
+                ],
+                "xOrder": 9_007_199_254_740_995_u64
+            },
+            "modes": {
+                "currentModeId": "edit",
+                "availableModes": [
+                    { "id": "plan", "name": "Plan Mode" },
+                    { "id": "edit", "name": "Edit Mode" },
+                    { "id": "bypass-all", "name": "Bypass All" }
+                ]
+            }
+        }),
+        "pi" => serde_json::json!({
+            "models": {
+                "currentModelId": "claude-sonnet-4",
+                "availableModels": [
+                    { "modelId": "claude-sonnet-4", "name": "Claude Sonnet 4" },
+                    { "modelId": "claude-opus-4", "name": "Claude Opus 4" }
+                ]
+            }
+        }),
+        _ => serde_json::json!({}),
+    }
 }
 
 fn mock_unknown_rpc(stdout: &mut impl Write, id: Option<&Value>, method: &str) {

@@ -1,4 +1,4 @@
-//! Elicitation 多题结构化提问卡与单次裁决屏障端到端验收测试（ACP-044 / ACP-045 / SESS-027 / SESS-028）。
+//! Elicitation 多题结构化提问卡与单次裁决屏障端到端验收测试（ACP-045 / ACP-046 / SESS-031 / SESS-032）。
 
 mod support;
 
@@ -586,7 +586,7 @@ async fn verify_acp044_subagent_part(
 }
 
 #[tokio::test]
-async fn acp_044_capabilities_normalization_subagent_and_invalid() {
+async fn acp_045_capabilities_normalization_subagent_and_invalid() {
     let tmp = TempTestDir::new("e2e-acp044");
     let _logger = install_test_logger(&tmp);
     let cap_init_file = tmp.sub("initialize_params.json");
@@ -924,7 +924,7 @@ async fn verify_acp045_peer_cancel_watchdog_part() {
 }
 
 #[tokio::test]
-async fn acp_045_codex_user_input_and_peer_cancel_watchdog() {
+async fn acp_046_codex_user_input_and_peer_cancel_watchdog() {
     verify_acp045_codex_happy_part().await;
     verify_acp045_codex_subagent_and_resolved_part().await;
     verify_acp045_peer_cancel_watchdog_part().await;
@@ -1086,7 +1086,7 @@ async fn verify_sess027_race_and_replay(
 }
 
 #[tokio::test]
-async fn sess_027_auth_validation_race_idempotency_and_history_restore() {
+async fn sess_031_auth_validation_race_idempotency_and_history_restore() {
     let tmp = TempTestDir::new("e2e-sess027");
     let elicit_log = tmp.sub("sess027_elicit.log");
     let registry = mock_harness_registry(BTreeMap::from([(
@@ -1292,7 +1292,7 @@ async fn verify_sess028_codex_shutdown_reap() {
 }
 
 #[tokio::test]
-async fn sess_028_lifecycle_fail_close_reap_and_zero_secret_leak() {
+async fn sess_032_lifecycle_fail_close_reap_and_zero_secret_leak() {
     verify_sess028_acp_cancel_delete_and_shutdown_reap().await;
     verify_sess028_codex_shutdown_reap().await;
 }

@@ -1278,6 +1278,10 @@ async fn create_and_verify_real_key_backup(
             archived: false,
             created_at_ms: 100,
             updated_at_ms: 100,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
         })
         .expect("create sess");
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;

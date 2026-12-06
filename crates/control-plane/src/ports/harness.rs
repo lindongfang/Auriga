@@ -326,6 +326,12 @@ pub struct OpenedHarnessSession {
     pub handle: Arc<dyn HarnessSessionHandle>,
     /// 下行流式更新事件接收端。
     pub events: mpsc::Receiver<HarnessStreamEvent>,
+    /// 建连或恢复握手阶段实际发现的协议能力清单（缺失时沿用适配器静态能力）。
+    pub session_capabilities: Option<HarnessCapabilities>,
+    /// 对端在新建或恢复响应中汇报的初始模型（仅供展示，不自动下发 `set_session_config`）。
+    pub initial_model: Option<String>,
+    /// 对端在新建或恢复响应中汇报的初始权限模式（仅供展示，不自动下发 `set_session_config`）。
+    pub initial_permission_mode: Option<String>,
 }
 
 /// 领域中性的外部原生会话摘要条目（来自标准 ACP `session/list`）。
@@ -686,5 +692,13 @@ pub trait HarnessPort: Send + Sync {
         _before_native_turn_id: String,
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 驱逐并等待退出全部后端占用指定规范化工作区路径的只读热连接缓存（用于 Worktree 删除前句柄排空）。
+    fn evict_read_warmers_for_workspace<'a>(
+        &'a self,
+        _canonical_workspace_path: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 }
