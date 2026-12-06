@@ -15,9 +15,9 @@
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
 | WP1 | 实现无 Shell Git Worktree 原语、严格 Ref 白名单全集拦截、受控两级隔离目录校验、`gitdir`/`commondir` 解析、防越界清理、超时进程树强杀与 `ManagedProcessSpec::build_clean_env` 净化（覆盖 `PLAT-022`、`PLAT-023`） | none | coder | `crates/platform/src/lib.rs`、`crates/platform/src/process.rs`、`crates/platform/src/worktree.rs` | `auriga_platform::worktree` 完整实现、环境净化修复与安全/功能单测 | `cargo test -p auriga-platform --locked` |
-| WP2 | 扩展控制面窄端口（`WorktreePort`、`ControlStore`、`HarnessPort`）、`SessionHub` 与 `ControlPlaneApp` 实现创建/Fork/失败回滚、`cleanupWorktree` 防误删与先排空后清理编排（覆盖 `SESS-025`、`SESS-026` 控制面语义） | none | coder | `crates/control-plane/src/ports/mod.rs`、`crates/control-plane/src/ports/worktree.rs`、`crates/control-plane/src/ports/control_store.rs`、`crates/control-plane/src/ports/harness.rs`、`crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/app/mod.rs`、`crates/control-plane/src/*.rs` | `WorktreePort`、内存存储与控制面全链路生命周期单测 | `cargo test -p auriga-control-plane --locked` |
+| WP2 | 扩展控制面窄端口（`WorktreePort`、`ControlStore`、`HarnessPort`）、`SessionHub` 与 `ControlPlaneApp` 实现创建/Fork/失败回滚、`cleanupWorktree` 防误删与先排空后清理编排（覆盖 `SESS-027`、`SESS-028` 控制面语义） | none | coder | `crates/control-plane/src/ports/mod.rs`、`crates/control-plane/src/ports/worktree.rs`、`crates/control-plane/src/ports/control_store.rs`、`crates/control-plane/src/ports/harness.rs`、`crates/control-plane/src/domain/session_hub.rs`、`crates/control-plane/src/app/mod.rs`、`crates/control-plane/src/*.rs` | `WorktreePort`、内存存储与控制面全链路生命周期单测 | `cargo test -p auriga-control-plane --locked` |
 | WP3 | 升级 `control.db` v5->v6、实现全后端按工作区路径驱逐 `ExternalReadWarmer`、新建 `HostWorktreeAdapter` 并在 `HeadlessHost` 完成装配（覆盖 `PLAT-024`、`CSTR-010`） | WP1, WP2 | coder | `crates/host/src/lib.rs`、`crates/host/src/worktree_adapter.rs`、`crates/host/src/control_store.rs`、`crates/host/src/runtime.rs`、`crates/host/src/harness_adapter/spi.rs`、`crates/host/src/harness_adapter/mod.rs`、`crates/host/src/harness_adapter/drivers/acp_backend.rs`、`crates/host/src/harness_adapter/drivers/codex_app_server_backend.rs`、`crates/host/src/*.rs`、`crates/host/tests/*.rs` | `v6` 在线迁移、跨后端驱逐与 `HostWorktreeAdapter` 及单元测试 | `cargo test -p auriga-host --lib --locked` |
-| WP4 | 编写并运行真实 Git + 真实 `HeadlessHost` 端到端集成测试，验证并发隔离、原生 Fork、防误删及 Windows 进程组与只读热池先排空后删除（覆盖 `PLAT-024`、`SESS-025`、`SESS-026`） | WP1, WP2, WP3 | coder | `crates/host/tests/git_worktree_isolation.rs` | 入库端到端集成验收测试与工作区全量验证 | `cargo test -p auriga-host --test git_worktree_isolation --locked` |
+| WP4 | 编写并运行真实 Git + 真实 `HeadlessHost` 端到端集成测试，验证并发隔离、原生 Fork、防误删及 Windows 进程组与只读热池先排空后删除（覆盖 `PLAT-024`、`SESS-027`、`SESS-028`） | WP1, WP2, WP3 | coder | `crates/host/tests/git_worktree_isolation.rs` | 入库端到端集成验收测试与工作区全量验证 | `cargo test -p auriga-host --test git_worktree_isolation --locked` |
 
 ## Merge Order
 
@@ -34,8 +34,8 @@
 | --- | --- | --- |
 | PV1 | `node testing/suites/verify-suite.mjs --change git-worktree-isolation`（工作树根目录） | `git-worktree-isolation` 变更 6 产物结构与 100% 映射校验退出码 `0` |
 | PV2 | `cargo test -p auriga-platform --locked`（工作树根目录） | 覆盖 `PLAT-022`、`PLAT-023`：非法分支名全拦截零进程拉起、超时全树强杀、隔离创建与防越界清理通过 |
-| PV3 | `cargo test -p auriga-control-plane --locked`（工作树根目录） | 覆盖 `CSTR-010`（内存轨）、`SESS-025`、`SESS-026`（控制面编排、补偿回滚、防误删与分层门禁）全部通过 |
-| PV4 | `cargo test -p auriga-host --test workspace_dependency_rules --test git_worktree_isolation --locked` 与 `cargo test -p auriga-host --lib --locked` | 覆盖 `PLAT-024`、`CSTR-010`（SQLite v6）、`SESS-025`、`SESS-026` 端到端与句柄排空通过 |
+| PV3 | `cargo test -p auriga-control-plane --locked`（工作树根目录） | 覆盖 `CSTR-010`（内存轨）、`SESS-027`、`SESS-028`（控制面编排、补偿回滚、防误删与分层门禁）全部通过 |
+| PV4 | `cargo test -p auriga-host --test workspace_dependency_rules --test git_worktree_isolation --locked` 与 `cargo test -p auriga-host --lib --locked` | 覆盖 `PLAT-024`、`CSTR-010`（SQLite v6）、`SESS-027`、`SESS-028` 端到端与句柄排空通过 |
 | PV5 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`、`cargo test --workspace --all-targets --all-features --locked`、`openspec validate --all --strict && openspec validate --archived --strict` 与 `git diff --name-only origin/main -- clients/ crates/contract/` | 全工作区编译/Clippy/全量测试零警告零失败；`clients/*` 与 `crates/contract` 改动文件数严格为 `0` |
 
 ## Code Review
@@ -97,8 +97,8 @@ mode: required
 | `PLAT-023` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | 真实 `git` 仓库探测、受控两级目录创建、同分支/基准分支报错、5 类越界防误删、半残缺目录兜底及 `share_mode(0)` 320 ms 占锁重试计数递增均通过（`plat-022-023.log`）；仅 Windows 本机实测 |
 | `PLAT-024` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | 依赖与分层门禁全绿、`clients/*` 与 `crates/contract` 零改动；`ExternalReadWarmer`/`CodexReadWarmer` 槽锁与在途关闭等待单测通过，真实受管 `codex`+`mock` 双后端 PID 清零与目录移除通过（`workspace-rules.log`、`plat-024-layering.log`、`plat-024-warmer.log`、`plat-024-sess-025-026-host-e2e.log`、`contract-clients-diff.log`） |
 | `CSTR-010` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `control.db` `v5 -> v6` 在线备份升级、失败回滚保 `v5`、`v7`/`v99` 零字节 SHA-256 拒启、双轨一致与跨重启持久化及脱敏 `Debug` 校验全部通过（`cstr-010-memory.log`、`cstr-010-sqlite.log`、`cstr-storage-integration.log`） |
-| `SESS-025` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `UnsupportedWorktreePort` 默认兼容拦截、空/未开标志分支拒收、`fork_thread` 失败回滚、真实 `git` + `HeadlessHost` + `mock_codex_app_server` 创建/自动命名/原生 Fork/冲突与重启持久通过（`sess-025-026-control.log`、`plat-024-sess-025-026-host-e2e.log`）；使用可控测试桩替代外部 CLI |
-| `SESS-026` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `cleanupWorktree: false` 保留、非 Worktree/共享兄弟会话禁删、清理窗口并发阻断、`remove_worktree` 失败中止与全链路排空顺序及 Windows 双后端占锁彻底清除均通过（`sess-025-026-control.log`、`plat-024-sess-025-026-host-e2e.log`）；仅 Windows 本机实测且使用可控测试桩 |
+| `SESS-027` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `UnsupportedWorktreePort` 默认兼容拦截、空/未开标志分支拒收、`fork_thread` 失败回滚、真实 `git` + `HeadlessHost` + `mock_codex_app_server` 创建/自动命名/原生 Fork/冲突与重启持久通过（`sess-025-026-control.log`、`plat-024-sess-025-026-host-e2e.log`）；使用可控测试桩替代外部 CLI |
+| `SESS-028` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `cleanupWorktree: false` 保留、非 Worktree/共享兄弟会话禁删、清理窗口并发阻断、`remove_worktree` 失败中止与全链路排空顺序及 Windows 双后端占锁彻底清除均通过（`sess-025-026-control.log`、`plat-024-sess-025-026-host-e2e.log`）；仅 Windows 本机实测且使用可控测试桩 |
 
 - 未执行项与已知限制：macOS 与 Linux 三平台特定系统路径（如 `-pgid` 进程树强杀、Unix `kill(pid, 0)` 存活检查与 POSIX 符号链接防御）未在本机 Windows 环境运行，需由三平台 CI 矩阵完成覆盖；集成测试调用本机真实 `git` 可执行文件，驱动侧采用仓库内可控 `mock_codex_app_server` 与 `mock_acp_harness` 测试桩。
 - 问题关闭依据：`PRE-001`~`PRE-007` 已于编码前门禁 R1->R2 核验关闭；集成交付审阅（`e017204c`，`[Lens-Platform]` + `[Lens-Security]`）结论为 `0 findings / clean-pass`，无新增未决问题。

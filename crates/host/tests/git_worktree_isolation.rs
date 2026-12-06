@@ -1,5 +1,5 @@
 //! `B-04` 无 Shell Git Worktree 隔离创建、原生 Fork、跨重启持久、兄弟共享守卫
-//! 与 Windows 句柄先排空后清理端到端集成验收（覆盖 `PLAT-024`、`SESS-025`、`SESS-026`）。
+//! 与 Windows 句柄先排空后清理端到端集成验收（覆盖 `PLAT-024`、`SESS-027`、`SESS-028`）。
 #![allow(clippy::too_many_lines, clippy::similar_names)]
 
 mod support;
@@ -201,7 +201,7 @@ async fn fetch_session_summary(client: &mut InProcessProtocolClient, sid: &str) 
 }
 
 #[tokio::test]
-async fn sess_025_git_worktree_create_auto_branch_fork_conflict_and_restart_persistence() {
+async fn sess_027_git_worktree_create_auto_branch_fork_conflict_and_restart_persistence() {
     let temp = TempTestDir::new("b04-sess025");
     let repo_dir = temp.sub("repo");
     let data_dir = temp.sub("data");
@@ -371,7 +371,7 @@ async fn sess_025_git_worktree_create_auto_branch_fork_conflict_and_restart_pers
 }
 
 #[tokio::test]
-async fn sess_026_plat_024_worktree_default_preserve_sibling_guard_and_windows_handle_drain_remove()
+async fn sess_028_plat_024_worktree_default_preserve_sibling_guard_and_windows_handle_drain_remove()
 {
     let temp = TempTestDir::new("b04-sess026");
     let repo_dir = temp.sub("repo");

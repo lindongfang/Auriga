@@ -223,6 +223,8 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
             file_diff: Some(diff_payload.clone()),
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     let _ = store.append_delta(TranscriptDeltaEntry {
@@ -241,6 +243,8 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
             file_diff: None,
             turn_usage: Some(usage_payload),
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     store
@@ -411,6 +415,8 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             }),
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     let _ = store.append_delta(TranscriptDeltaEntry {
@@ -456,6 +462,8 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             }),
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     store
@@ -490,6 +498,8 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         },
     });
     assert!(store.flush_pending_keep_dirty("s-main").is_err());

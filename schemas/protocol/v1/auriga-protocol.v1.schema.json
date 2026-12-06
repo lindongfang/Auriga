@@ -573,6 +573,23 @@
           "type": "object"
         },
         {
+          "description": "对待决多子题结构化提问卡提交回答或显式跳过。",
+          "properties": {
+            "action": {
+              "const": "elicitation_respond",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ElicitationRespondParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "显式释放未转正的临时上传 `Blob` 租约。",
           "properties": {
             "action": {
@@ -581,6 +598,40 @@
             },
             "payload": {
               "$ref": "#/$defs/BlobLeaseReleaseParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "只读查询会话关联工作区的文件树与 Git 变更统计列表（零进程拉起）。",
+          "properties": {
+            "action": {
+              "const": "workspace_files_list",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceFilesListParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "只读读取会话关联工作区文件源码（`<= 128 KiB` 内联，`<= 512 KiB` 转只读 Blob 旁路，零进程拉起）。",
+          "properties": {
+            "action": {
+              "const": "workspace_read_file",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceReadFileParams"
             }
           },
           "required": [
@@ -1275,6 +1326,23 @@
           "type": "object"
         },
         {
+          "description": "`elicitation_respond` 响应。",
+          "properties": {
+            "action": {
+              "const": "elicitation_respond",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ElicitationRespondedResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`blob_lease_release` 响应。",
           "properties": {
             "action": {
@@ -1283,6 +1351,40 @@
             },
             "data": {
               "$ref": "#/$defs/EmptyCommandAck"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`workspace_files_list` 只读工作区文件列表响应。",
+          "properties": {
+            "action": {
+              "const": "workspace_files_list",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/WorkspaceFilesListResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`workspace_read_file` 只读工作区文件源码混合响应。",
+          "properties": {
+            "action": {
+              "const": "workspace_read_file",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/WorkspaceReadFileResult"
             }
           },
           "required": [
@@ -2007,6 +2109,272 @@
           "type": "string"
         }
       ]
+    },
+    "ElicitationAnswerSnapshot": {
+      "description": "提问卡提交后冻结回显的回答快照（自定义 `Debug` 隐匿用户补充说明 `custom_note`）。",
+      "properties": {
+        "answers": {
+          "default": [],
+          "description": "按子题组织的选中项列表。",
+          "items": {
+            "$ref": "#/$defs/ElicitationQuestionAnswerWire"
+          },
+          "type": "array"
+        },
+        "customNote": {
+          "description": "可选卡片级用户自由文本补充说明。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ElicitationCardPayload": {
+      "description": "随时间线承载的多子题结构化提问卡载荷（自定义 `Debug` 隐匿题干、选项文本与自由文本回答）。",
+      "properties": {
+        "allowCustomInput": {
+          "default": false,
+          "description": "卡片级受控自定义补充文本开关。",
+          "type": "boolean"
+        },
+        "elicitationId": {
+          "description": "提问卡唯一标识。",
+          "type": "string"
+        },
+        "questions": {
+          "description": "1..N 个子问题列表。",
+          "items": {
+            "$ref": "#/$defs/ElicitationQuestionWire"
+          },
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ElicitationCardStatus",
+          "description": "当前提问卡状态。"
+        },
+        "subagentSessionId": {
+          "description": "可选归属子 Agent 会话标识（根主会话发起时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submittedAnswer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElicitationAnswerSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "提交后冻结回显的回答快照（未提交或跳过时为 `None`）。"
+        }
+      },
+      "required": [
+        "elicitationId",
+        "status",
+        "questions"
+      ],
+      "type": "object"
+    },
+    "ElicitationCardStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "submitted",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ElicitationDecisionInput": {
+      "description": "`elicitation_respond` 安全裁决输入（闭合安全枚举：无 `#[serde(other)]`，未知变体失败关闭；自定义 `Debug` 隐匿 `custom_note`）。",
+      "oneOf": [
+        {
+          "description": "按子题提交选中项与可选卡片级补充说明。",
+          "properties": {
+            "answers": {
+              "default": [],
+              "description": "各子题的选中选项集合。",
+              "items": {
+                "$ref": "#/$defs/ElicitationQuestionAnswerWire"
+              },
+              "type": "array"
+            },
+            "customNote": {
+              "description": "可选卡片级自由文本补充说明。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "submit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "显式跳过该结构化提问卡。",
+          "properties": {
+            "kind": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ElicitationOptionWire": {
+      "description": "结构化提问单个候选选项（自定义 `Debug` 隐匿 `label` 与 `description`）。",
+      "properties": {
+        "description": {
+          "description": "可选补充说明文案。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "选项稳定标识。",
+          "type": "string"
+        },
+        "label": {
+          "description": "选项主标题文案。",
+          "type": "string"
+        },
+        "recommended": {
+          "default": false,
+          "description": "是否为推荐默认选项。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "ElicitationQuestionAnswerWire": {
+      "description": "针对单个子问题提交的选中项标识集合。",
+      "properties": {
+        "questionId": {
+          "description": "目标子问题标识。",
+          "type": "string"
+        },
+        "selectedOptionIds": {
+          "default": [],
+          "description": "所选选项标识列表（单选时最多 1 项）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "questionId"
+      ],
+      "type": "object"
+    },
+    "ElicitationQuestionWire": {
+      "description": "结构化提问卡片内的单个子问题定义（自定义 `Debug` 隐匿 `short_stem` 与 `prompt`）。",
+      "properties": {
+        "id": {
+          "description": "子题稳定标识。",
+          "type": "string"
+        },
+        "multiSelect": {
+          "default": false,
+          "description": "是否允许多选。",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "候选选项列表。",
+          "items": {
+            "$ref": "#/$defs/ElicitationOptionWire"
+          },
+          "type": "array"
+        },
+        "prompt": {
+          "description": "完整问题描述文本。",
+          "type": "string"
+        },
+        "shortStem": {
+          "description": "可选短题干摘要（供横向分页条或折叠回显使用）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "prompt",
+        "options"
+      ],
+      "type": "object"
+    },
+    "ElicitationRespondParams": {
+      "description": "`elicitation_respond` 指令参数（自定义 `Debug` 委托脱敏 `decision`）。",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/ElicitationDecisionInput",
+          "description": "提交的回答或跳过裁决。"
+        },
+        "elicitationId": {
+          "description": "待决结构化提问卡标识。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "elicitationId",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "ElicitationRespondedResult": {
+      "description": "`elicitation_respond` 成功响应载荷。",
+      "properties": {
+        "elicitationId": {
+          "description": "已裁决的结构化提问卡标识。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ElicitationCardStatus",
+          "description": "裁决生效后的卡片状态（`Submitted` 或 `Cancelled`）。"
+        }
+      },
+      "required": [
+        "sessionId",
+        "elicitationId",
+        "status"
+      ],
+      "type": "object"
     },
     "EmptyCommandAck": {
       "description": "简单受理型指令统一确认载荷。",
@@ -3398,6 +3766,65 @@
         "optionIdRawJson",
         "rawJson"
       ],
+      "type": "object"
+    },
+    "PlanChecklistItem": {
+      "description": "单向只读任务规划清单单条目（自定义 `Debug` 隐匿条目正文 `text`）。",
+      "properties": {
+        "id": {
+          "description": "稳定条目唯一标识。",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PlanChecklistItemStatus",
+          "default": "pending",
+          "description": "当前执行状态。"
+        },
+        "text": {
+          "description": "条目展示文案。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "PlanChecklistItemStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "in_progress",
+            "completed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PlanChecklistPayload": {
+      "description": "随时间线承载的单向只读任务规划清单载荷（自定义 `Debug` 隐匿 `title`，元素自身已脱敏）。",
+      "properties": {
+        "items": {
+          "default": [],
+          "description": "按执行顺序排列的清单条目列表。",
+          "items": {
+            "$ref": "#/$defs/PlanChecklistItem"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "可选清单标题（如“本轮执行任务清单”）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "PrimitiveKind": {
@@ -5344,6 +5771,17 @@
           ],
           "description": "可选派生子 Agent 委派元数据载荷（仅 `SubagentDelegation` 条目携带，兼容旧版省略）。"
         },
+        "elicitationCard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElicitationCardPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选多子题结构化提问卡载荷（非提问卡条目省略序列化，兼容旧版缺失时默认为 `None`）。"
+        },
         "fileDiff": {
           "anyOf": [
             {
@@ -5366,6 +5804,17 @@
         "kind": {
           "$ref": "#/$defs/TimelineItemKind",
           "description": "目标时间线条目原子类型。"
+        },
+        "planChecklist": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanChecklistPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选单向只读任务规划清单载荷（非任务清单条目省略序列化，兼容旧版缺失时默认为 `None`）。"
         },
         "promptStatus": {
           "anyOf": [
@@ -5480,6 +5929,17 @@
           ],
           "description": "可选委派卡片载荷（仅 `SubagentDelegation` 条目携带）。"
         },
+        "elicitationCard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElicitationCardPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选多子题结构化提问卡载荷（仅 `ElicitationCard` 条目携带）。"
+        },
         "fileDiff": {
           "anyOf": [
             {
@@ -5515,6 +5975,17 @@
             "integer",
             "null"
           ]
+        },
+        "planChecklist": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanChecklistPayload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选单向只读任务规划清单载荷（仅 `PlanChecklist` 条目携带）。"
         },
         "promptStatus": {
           "anyOf": [
@@ -5582,7 +6053,9 @@
             "subagent_delegation",
             "approval_card",
             "file_diff",
-            "turn_usage"
+            "turn_usage",
+            "plan_checklist",
+            "elicitation_card"
           ],
           "type": "string"
         },
@@ -5828,6 +6301,218 @@
         "productVersion",
         "grantedScope",
         "acceptedFeatures"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFileChangeKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "added",
+            "modified",
+            "deleted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceFileEntryWire": {
+      "description": "工作区文件清单单文件条目（自定义 `Debug` 隐匿相对路径 `path`）。",
+      "properties": {
+        "additions": {
+          "description": "可选新增行数统计。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "changeKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceFileChangeKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可选 Git 变更状态（未变更文件为 `None`）。"
+        },
+        "deletions": {
+          "description": "可选删除行数统计。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "工作区相对路径。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFilesListParams": {
+      "description": "`workspace_files_list` 只读工作区文件清单查询参数（自定义 `Debug` 隐匿 `path_prefix`）。",
+      "properties": {
+        "changedOnly": {
+          "default": false,
+          "description": "是否仅返回存在工作区变更的文件。",
+          "type": "boolean"
+        },
+        "pathPrefix": {
+          "description": "可选工作区相对路径前缀过滤。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "目标会话标识（按会话归属工作区或 Worktree 查询）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "WorkspaceFilesListResult": {
+      "description": "`workspace_files_list` 只读响应载荷（受控帧预算防超 `256 KiB`；自定义 `Debug` 仅打印条目计数与截断标记）。",
+      "properties": {
+        "files": {
+          "description": "当前帧内返回的文件条目列表（服务端优先完整保留变更文件）。",
+          "items": {
+            "$ref": "#/$defs/WorkspaceFileEntryWire"
+          },
+          "type": "array"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        },
+        "totalCount": {
+          "description": "可选过滤后的总文件数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "truncated": {
+          "description": "是否因单帧条目/字节预算限制而被截断。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sessionId",
+        "files",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "WorkspaceReadFileParams": {
+      "description": "`workspace_read_file` 只读源码读取参数（自定义 `Debug` 隐匿相对路径 `path`）。",
+      "properties": {
+        "includeBase": {
+          "default": false,
+          "description": "是否同步返回 Git `HEAD` 基线内容以支撑 Split Diff 对比。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "工作区相对路径。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "path"
+      ],
+      "type": "object"
+    },
+    "WorkspaceReadFileResult": {
+      "description": "`workspace_read_file` 「内联 + Blob 自适应旁路」混合响应载荷（自定义 `Debug` 隐匿路径与源码正文）。\n\n当 `content` 与可选 `base_content` 合计 UTF-8 字节 `<= WORKSPACE_READ_FILE_INLINE_MAX_BYTES`（`128 KiB`）时内联直返；\n当单文件在 `<= WORKSPACE_READ_FILE_MAX_BYTES`（`512 KiB`）合法范围内但总载荷超出内联上限时，内联字符串置 `None`\n并经 `content_blob_id` / `base_content_blob_id` 返回只读 Blob 标识，严守 `256 KiB` 控制帧硬上限。",
+      "properties": {
+        "baseByteLen": {
+          "description": "可选 Git 基线文件字节长度。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "baseContent": {
+          "description": "Git 基线文件内容内联文本（`include_base == true` 且总载荷 `<= 128 KiB` 时填充）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseContentBlobId": {
+          "description": "Git 基线内容只读 Blob 标识（走旁路读取且存在基线时填充）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "byteLen": {
+          "description": "当前文件字节长度。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "content": {
+          "description": "当前文件内容内联文本（总载荷 `<= 128 KiB` 时填充，走 Blob 旁路/二进制/超限时为 `None`）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentBlobId": {
+          "description": "当前文件内容只读 Blob 标识（总载荷 `> 128 KiB` 且 `<= 512 KiB` 时走旁路读取）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exceedsSizeLimit": {
+          "description": "是否超出单文件 `WORKSPACE_READ_FILE_MAX_BYTES`（`512 KiB`）上限。",
+          "type": "boolean"
+        },
+        "isBinary": {
+          "description": "是否判定为二进制文件。",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "工作区相对路径。",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "目标会话标识。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "path",
+        "isBinary",
+        "exceedsSizeLimit",
+        "byteLen"
       ],
       "type": "object"
     }

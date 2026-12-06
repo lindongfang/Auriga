@@ -1203,6 +1203,8 @@ impl ActorContext {
                     file_diff: None,
                     turn_usage: None,
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
+                    plan_checklist: None,
+                    elicitation_card: None,
                 },
                 DeltaMergeMode::Replace,
             );
@@ -1331,6 +1333,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1393,6 +1397,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1560,6 +1566,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1672,6 +1680,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1714,6 +1724,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -1886,6 +1898,8 @@ impl ActorContext {
                         file_diff: None,
                         turn_usage: Some(usage),
                         prompt_status: None,
+                        plan_checklist: None,
+                        elicitation_card: None,
                     },
                     DeltaMergeMode::Replace,
                 );
@@ -2013,6 +2027,8 @@ impl ActorContext {
                 file_diff: Some(payload),
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2041,6 +2057,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Append,
         );
@@ -2112,6 +2130,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             merge_mode,
         );
@@ -2174,6 +2194,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2204,6 +2226,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Append,
         );
@@ -2244,6 +2268,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2283,6 +2309,8 @@ impl ActorContext {
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
             DeltaMergeMode::Replace,
         );
@@ -2924,7 +2952,15 @@ impl SessionHub {
         })
     }
 
-    fn is_deleting_session(&self, session_id: &str) -> Result<bool, ContractErrorCategory> {
+    /// 检查指定会话是否正处于并发硬删除守卫窗口内。
+    ///
+    /// # Errors
+    ///
+    /// 删除守卫锁异常时返回 [`ContractErrorCategory::InternalUnavailable`]。
+    pub(crate) fn is_deleting_session(
+        &self,
+        session_id: &str,
+    ) -> Result<bool, ContractErrorCategory> {
         let guard = self
             .deleting_sessions
             .lock()

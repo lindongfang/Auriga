@@ -50,6 +50,12 @@ pub const MIN_GLOBAL_MAX_CONCURRENT_PROCESSES: u32 = 1;
 /// 宿主级全局并发受管根会话进程数最大允许配置。
 pub const MAX_GLOBAL_MAX_CONCURRENT_PROCESSES: u32 = 16;
 
+/// 工作区源码只读查询（`workspace_read_file`）允许的单个文件最大逻辑字节上限（`512 KiB`）。
+pub const WORKSPACE_READ_FILE_MAX_BYTES: u64 = 512 * 1024;
+
+/// 工作区源码只读查询（`workspace_read_file`）内联直返的总 UTF-8 字节阈值（`128 KiB`，超出但未超 `512 KiB` 时走只读 `Blob` 旁路）。
+pub const WORKSPACE_READ_FILE_INLINE_MAX_BYTES: usize = 128 * 1024;
+
 const fn default_global_max_concurrent_processes() -> u32 {
     DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES
 }
@@ -1132,6 +1138,477 @@ pub struct BlobLeaseReleaseParams {
     pub blob_id: String,
 }
 
+/// 单向只读任务规划清单条目执行状态（非安全敏感开放枚举，保留 `Unknown` 兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanChecklistItemStatus {
+    /// 尚未开始。
+    #[default]
+    Pending,
+    /// 当前正在执行。
+    InProgress,
+    /// 已完成。
+    Completed,
+    /// 未知未来条目状态（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 单向只读任务规划清单单条目（自定义 `Debug` 隐匿条目正文 `text`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PlanChecklistItem {
+    /// 稳定条目唯一标识。
+    pub id: String,
+    /// 条目展示文案。
+    pub text: String,
+    /// 当前执行状态。
+    #[serde(default)]
+    pub status: PlanChecklistItemStatus,
+}
+
+impl fmt::Debug for PlanChecklistItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlanChecklistItem")
+            .field("id", &self.id)
+            .field("text", &"[REDACTED]")
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
+/// 随时间线承载的单向只读任务规划清单载荷（自定义 `Debug` 隐匿 `title`，元素自身已脱敏）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PlanChecklistPayload {
+    /// 可选清单标题（如“本轮执行任务清单”）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 按执行顺序排列的清单条目列表。
+    #[serde(default)]
+    pub items: Vec<PlanChecklistItem>,
+}
+
+impl fmt::Debug for PlanChecklistPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlanChecklistPayload")
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
+            .field("items", &self.items)
+            .finish()
+    }
+}
+
+/// 多子题结构化提问卡生命周期状态（非安全敏感开放枚举，保留 `Unknown` 兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationCardStatus {
+    /// 等待授权客户端提交回答或跳过。
+    #[default]
+    Pending,
+    /// 已提交并冻结回显回答。
+    Submitted,
+    /// 用户主动跳过或会话取消。
+    Cancelled,
+    /// 未知未来提问卡状态（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// 结构化提问单个候选选项（自定义 `Debug` 隐匿 `label` 与 `description`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationOptionWire {
+    /// 选项稳定标识。
+    pub id: String,
+    /// 选项主标题文案。
+    pub label: String,
+    /// 可选补充说明文案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 是否为推荐默认选项。
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+impl fmt::Debug for ElicitationOptionWire {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElicitationOptionWire")
+            .field("id", &self.id)
+            .field("label", &"[REDACTED]")
+            .field(
+                "description",
+                &self.description.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("recommended", &self.recommended)
+            .finish()
+    }
+}
+
+/// 结构化提问卡片内的单个子问题定义（自定义 `Debug` 隐匿 `short_stem` 与 `prompt`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationQuestionWire {
+    /// 子题稳定标识。
+    pub id: String,
+    /// 可选短题干摘要（供横向分页条或折叠回显使用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_stem: Option<String>,
+    /// 完整问题描述文本。
+    pub prompt: String,
+    /// 是否允许多选。
+    #[serde(default)]
+    pub multi_select: bool,
+    /// 候选选项列表。
+    pub options: Vec<ElicitationOptionWire>,
+}
+
+impl fmt::Debug for ElicitationQuestionWire {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElicitationQuestionWire")
+            .field("id", &self.id)
+            .field(
+                "short_stem",
+                &self.short_stem.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("prompt", &"[REDACTED]")
+            .field("multi_select", &self.multi_select)
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
+/// 针对单个子问题提交的选中项标识集合。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationQuestionAnswerWire {
+    /// 目标子问题标识。
+    pub question_id: String,
+    /// 所选选项标识列表（单选时最多 1 项）。
+    #[serde(default)]
+    pub selected_option_ids: Vec<String>,
+}
+
+/// 提问卡提交后冻结回显的回答快照（自定义 `Debug` 隐匿用户补充说明 `custom_note`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationAnswerSnapshot {
+    /// 按子题组织的选中项列表。
+    #[serde(default)]
+    pub answers: Vec<ElicitationQuestionAnswerWire>,
+    /// 可选卡片级用户自由文本补充说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_note: Option<String>,
+}
+
+impl fmt::Debug for ElicitationAnswerSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElicitationAnswerSnapshot")
+            .field("answers", &self.answers)
+            .field(
+                "custom_note",
+                &self.custom_note.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+/// 随时间线承载的多子题结构化提问卡载荷（自定义 `Debug` 隐匿题干、选项文本与自由文本回答）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationCardPayload {
+    /// 提问卡唯一标识。
+    pub elicitation_id: String,
+    /// 当前提问卡状态。
+    pub status: ElicitationCardStatus,
+    /// 1..N 个子问题列表。
+    pub questions: Vec<ElicitationQuestionWire>,
+    /// 卡片级受控自定义补充文本开关。
+    #[serde(default)]
+    pub allow_custom_input: bool,
+    /// 可选归属子 Agent 会话标识（根主会话发起时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_session_id: Option<String>,
+    /// 提交后冻结回显的回答快照（未提交或跳过时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_answer: Option<ElicitationAnswerSnapshot>,
+}
+
+impl fmt::Debug for ElicitationCardPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElicitationCardPayload")
+            .field("elicitation_id", &self.elicitation_id)
+            .field("status", &self.status)
+            .field("questions", &self.questions)
+            .field("allow_custom_input", &self.allow_custom_input)
+            .field("subagent_session_id", &self.subagent_session_id)
+            .field("submitted_answer", &self.submitted_answer)
+            .finish()
+    }
+}
+
+/// `elicitation_respond` 安全裁决输入（闭合安全枚举：无 `#[serde(other)]`，未知变体失败关闭；自定义 `Debug` 隐匿 `custom_note`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ElicitationDecisionInput {
+    /// 按子题提交选中项与可选卡片级补充说明。
+    Submit {
+        /// 各子题的选中选项集合。
+        #[serde(default)]
+        answers: Vec<ElicitationQuestionAnswerWire>,
+        /// 可选卡片级自由文本补充说明。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        custom_note: Option<String>,
+    },
+    /// 显式跳过该结构化提问卡。
+    Cancelled,
+}
+
+impl fmt::Debug for ElicitationDecisionInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Submit {
+                answers,
+                custom_note,
+            } => f
+                .debug_struct("Submit")
+                .field("answers", answers)
+                .field("custom_note", &custom_note.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+        }
+    }
+}
+
+/// `elicitation_respond` 指令参数（自定义 `Debug` 委托脱敏 `decision`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationRespondParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 待决结构化提问卡标识。
+    pub elicitation_id: String,
+    /// 提交的回答或跳过裁决。
+    pub decision: ElicitationDecisionInput,
+}
+
+impl fmt::Debug for ElicitationRespondParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ElicitationRespondParams")
+            .field("session_id", &self.session_id)
+            .field("elicitation_id", &self.elicitation_id)
+            .field("decision", &self.decision)
+            .finish()
+    }
+}
+
+/// `elicitation_respond` 成功响应载荷。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationRespondedResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 已裁决的结构化提问卡标识。
+    pub elicitation_id: String,
+    /// 裁决生效后的卡片状态（`Submitted` 或 `Cancelled`）。
+    pub status: ElicitationCardStatus,
+}
+
+/// 工作区文件变更状态分类（非安全敏感开放枚举，保留 `Unknown` 兜底）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceFileChangeKind {
+    /// 新增文件。
+    Added,
+    /// 已修改文件。
+    Modified,
+    /// 已删除文件。
+    Deleted,
+    /// 未知未来变更类型（前向兼容兜底）。
+    #[serde(other)]
+    Unknown,
+}
+
+/// `workspace_files_list` 只读工作区文件清单查询参数（自定义 `Debug` 隐匿 `path_prefix`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFilesListParams {
+    /// 目标会话标识（按会话归属工作区或 Worktree 查询）。
+    pub session_id: String,
+    /// 是否仅返回存在工作区变更的文件。
+    #[serde(default)]
+    pub changed_only: bool,
+    /// 可选工作区相对路径前缀过滤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_prefix: Option<String>,
+}
+
+impl fmt::Debug for WorkspaceFilesListParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceFilesListParams")
+            .field("session_id", &self.session_id)
+            .field("changed_only", &self.changed_only)
+            .field(
+                "path_prefix",
+                &self.path_prefix.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+/// 工作区文件清单单文件条目（自定义 `Debug` 隐匿相对路径 `path`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileEntryWire {
+    /// 工作区相对路径。
+    pub path: String,
+    /// 可选 Git 变更状态（未变更文件为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_kind: Option<WorkspaceFileChangeKind>,
+    /// 可选新增行数统计。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additions: Option<u32>,
+    /// 可选删除行数统计。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<u32>,
+}
+
+impl fmt::Debug for WorkspaceFileEntryWire {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceFileEntryWire")
+            .field("path", &"[REDACTED]")
+            .field("change_kind", &self.change_kind)
+            .field("additions", &self.additions)
+            .field("deletions", &self.deletions)
+            .finish()
+    }
+}
+
+/// `workspace_files_list` 只读响应载荷（受控帧预算防超 `256 KiB`；自定义 `Debug` 仅打印条目计数与截断标记）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFilesListResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 当前帧内返回的文件条目列表（服务端优先完整保留变更文件）。
+    pub files: Vec<WorkspaceFileEntryWire>,
+    /// 是否因单帧条目/字节预算限制而被截断。
+    pub truncated: bool,
+    /// 可选过滤后的总文件数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
+}
+
+impl fmt::Debug for WorkspaceFilesListResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceFilesListResult")
+            .field("session_id", &self.session_id)
+            .field("files_len", &self.files.len())
+            .field("truncated", &self.truncated)
+            .field("total_count", &self.total_count)
+            .finish()
+    }
+}
+
+/// `workspace_read_file` 只读源码读取参数（自定义 `Debug` 隐匿相对路径 `path`）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceReadFileParams {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 工作区相对路径。
+    pub path: String,
+    /// 是否同步返回 Git `HEAD` 基线内容以支撑 Split Diff 对比。
+    #[serde(default)]
+    pub include_base: bool,
+}
+
+impl fmt::Debug for WorkspaceReadFileParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceReadFileParams")
+            .field("session_id", &self.session_id)
+            .field("path", &"[REDACTED]")
+            .field("include_base", &self.include_base)
+            .finish()
+    }
+}
+
+/// `workspace_read_file` 「内联 + Blob 自适应旁路」混合响应载荷（自定义 `Debug` 隐匿路径与源码正文）。
+///
+/// 当 `content` 与可选 `base_content` 合计 UTF-8 字节 `<= WORKSPACE_READ_FILE_INLINE_MAX_BYTES`（`128 KiB`）时内联直返；
+/// 当单文件在 `<= WORKSPACE_READ_FILE_MAX_BYTES`（`512 KiB`）合法范围内但总载荷超出内联上限时，内联字符串置 `None`
+/// 并经 `content_blob_id` / `base_content_blob_id` 返回只读 Blob 标识，严守 `256 KiB` 控制帧硬上限。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceReadFileResult {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 工作区相对路径。
+    pub path: String,
+    /// 当前文件内容内联文本（总载荷 `<= 128 KiB` 时填充，走 Blob 旁路/二进制/超限时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// Git 基线文件内容内联文本（`include_base == true` 且总载荷 `<= 128 KiB` 时填充）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_content: Option<String>,
+    /// 当前文件内容只读 Blob 标识（总载荷 `> 128 KiB` 且 `<= 512 KiB` 时走旁路读取）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_blob_id: Option<String>,
+    /// Git 基线内容只读 Blob 标识（走旁路读取且存在基线时填充）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_content_blob_id: Option<String>,
+    /// 是否判定为二进制文件。
+    pub is_binary: bool,
+    /// 是否超出单文件 `WORKSPACE_READ_FILE_MAX_BYTES`（`512 KiB`）上限。
+    pub exceeds_size_limit: bool,
+    /// 当前文件字节长度。
+    pub byte_len: u64,
+    /// 可选 Git 基线文件字节长度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_byte_len: Option<u64>,
+}
+
+impl fmt::Debug for WorkspaceReadFileResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkspaceReadFileResult")
+            .field("session_id", &self.session_id)
+            .field("path", &"[REDACTED]")
+            .field("content", &self.content.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "base_content",
+                &self.base_content.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("content_blob_id", &self.content_blob_id)
+            .field("base_content_blob_id", &self.base_content_blob_id)
+            .field("is_binary", &self.is_binary)
+            .field("exceeds_size_limit", &self.exceeds_size_limit)
+            .field("byte_len", &self.byte_len)
+            .field("base_byte_len", &self.base_byte_len)
+            .finish()
+    }
+}
+
 /// 权限审批卡片时间线条目的生命周期状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1291,6 +1768,12 @@ pub struct TimelineHistoryItem {
     /// 可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略；未派发取消排队项为 `CancelledQueued`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_status: Option<UserPromptStatus>,
+    /// 可选单向只读任务规划清单载荷（仅 `PlanChecklist` 条目携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_checklist: Option<PlanChecklistPayload>,
+    /// 可选多子题结构化提问卡载荷（仅 `ElicitationCard` 条目携带）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elicitation_card: Option<ElicitationCardPayload>,
 }
 
 /// `session_history_page` 只读历史分页查询参数（零进程拉起）。
@@ -1717,8 +2200,14 @@ pub enum CommandPayload {
     SessionCancel(SessionCancelParams),
     /// 对待决权限审批提交唯一裁决。
     ApprovalDecide(ApprovalDecideParams),
+    /// 对待决多子题结构化提问卡提交回答或显式跳过。
+    ElicitationRespond(ElicitationRespondParams),
     /// 显式释放未转正的临时上传 `Blob` 租约。
     BlobLeaseRelease(BlobLeaseReleaseParams),
+    /// 只读查询会话关联工作区的文件树与 Git 变更统计列表（零进程拉起）。
+    WorkspaceFilesList(WorkspaceFilesListParams),
+    /// 只读读取会话关联工作区文件源码（`<= 128 KiB` 内联，`<= 512 KiB` 转只读 Blob 旁路，零进程拉起）。
+    WorkspaceReadFile(WorkspaceReadFileParams),
     /// 只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。
     SessionHistoryPage(SessionHistoryPageParams),
     /// 只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。
@@ -2424,8 +2913,14 @@ pub enum CommandResponse {
     SessionCancel(EmptyCommandAck),
     /// `approval_decide` 响应。
     ApprovalDecide(ApprovalDecidedResult),
+    /// `elicitation_respond` 响应。
+    ElicitationRespond(ElicitationRespondedResult),
     /// `blob_lease_release` 响应。
     BlobLeaseRelease(EmptyCommandAck),
+    /// `workspace_files_list` 只读工作区文件列表响应。
+    WorkspaceFilesList(WorkspaceFilesListResult),
+    /// `workspace_read_file` 只读工作区文件源码混合响应。
+    WorkspaceReadFile(WorkspaceReadFileResult),
     /// `session_history_page` 只读历史分页响应。
     SessionHistoryPage(SessionHistoryPageResult),
     /// `session_subagents_list` 只读子 Agent 侧表响应。
@@ -2687,6 +3182,10 @@ pub enum TimelineItemKind {
     FileDiff,
     /// 单轮与会话累计 Token / Prompt Cache 遥测条目。
     TurnUsage,
+    /// 单向只读任务规划清单条目。
+    PlanChecklist,
+    /// 多子题结构化提问卡条目。
+    ElicitationCard,
     /// 未知未来时间线条目类型（前向兼容兜底）。
     #[serde(other)]
     Unknown,
@@ -2857,6 +3356,12 @@ pub struct TimelineDelta {
     /// 可选用户提示词状态（常规已派发提示词与非 `UserPrompt` 条目省略序列化，兼容旧版缺失时默认为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_status: Option<UserPromptStatus>,
+    /// 可选单向只读任务规划清单载荷（非任务清单条目省略序列化，兼容旧版缺失时默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_checklist: Option<PlanChecklistPayload>,
+    /// 可选多子题结构化提问卡载荷（非提问卡条目省略序列化，兼容旧版缺失时默认为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elicitation_card: Option<ElicitationCardPayload>,
 }
 
 /// `CursorStream` 原语的线上有序增量帧。
@@ -3201,6 +3706,8 @@ mod tests {
                         file_diff: None,
                         turn_usage: None,
                         prompt_status: None,
+                        plan_checklist: None,
+                        elicitation_card: None,
                     },
                 },
             },
@@ -3472,6 +3979,8 @@ mod tests {
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         };
         let pending_json = serde_json::to_string(&pending_delta).unwrap_or_default();
         assert_eq!(
@@ -3499,6 +4008,8 @@ mod tests {
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         };
         let complete_json = serde_json::to_string(&complete_delta).unwrap_or_default();
         assert_eq!(
@@ -3606,6 +4117,8 @@ mod tests {
                     file_diff: None,
                     turn_usage: None,
                     prompt_status: None,
+                    plan_checklist: None,
+                    elicitation_card: None,
                 },
             },
         };
@@ -3636,6 +4149,8 @@ mod tests {
                     file_diff: None,
                     turn_usage: None,
                     prompt_status: None,
+                    plan_checklist: None,
+                    elicitation_card: None,
                 },
             },
         };
@@ -3680,6 +4195,8 @@ mod tests {
                     compacted_at_ms: None,
                     payload_raw_bytes: None,
                     prompt_status: None,
+                    plan_checklist: None,
+                    elicitation_card: None,
                 }],
                 next_cursor_turn: Some(1),
                 persisted_watermark_seq: 1,
@@ -5098,6 +5615,8 @@ mod tests {
             file_diff: None,
             turn_usage: None,
             prompt_status: Some(UserPromptStatus::CancelledQueued),
+            plan_checklist: None,
+            elicitation_card: None,
         };
         let delta_val = serde_json::to_value(&cancelled_delta).unwrap_or_default();
         assert_eq!(
@@ -5138,6 +5657,8 @@ mod tests {
             file_diff: None,
             turn_usage: None,
             prompt_status: Some(UserPromptStatus::CancelledQueued),
+            plan_checklist: None,
+            elicitation_card: None,
         };
         let hist_json = serde_json::to_string(&history_item).unwrap_or_default();
         assert!(hist_json.contains(r#""promptStatus":"cancelled_queued""#));
@@ -5409,6 +5930,8 @@ mod tests {
             file_diff: Some(diff_payload.clone()),
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         };
         let usage_delta = TimelineDelta {
             item_key: "t1:usage".to_owned(),
@@ -5422,6 +5945,8 @@ mod tests {
             file_diff: None,
             turn_usage: Some(usage_payload),
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         };
         let history_item = TimelineHistoryItem {
             stamp: stamp1(),
@@ -5439,6 +5964,8 @@ mod tests {
             compacted_at_ms: None,
             payload_raw_bytes: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         };
         assert_eq!(
             serde_json::from_str::<TimelineDelta>(
@@ -5477,6 +6004,8 @@ mod tests {
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         };
         let plain_json = serde_json::to_string(&plain_delta).unwrap_or_default();
         assert!(!plain_json.contains("fileDiff"));
@@ -5767,6 +6296,346 @@ mod tests {
         assert!(legacy_summary.capabilities.models.is_empty());
         assert!(legacy_summary.capabilities.permission_modes.is_empty());
     }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn prot_033_034_035_workbench_c02_contracts_compat_and_redaction() {
+        assert_eq!(WORKSPACE_READ_FILE_MAX_BYTES, 512 * 1024);
+        assert_eq!(WORKSPACE_READ_FILE_INLINE_MAX_BYTES, 128 * 1024);
+        const {
+            assert!(WORKSPACE_READ_FILE_INLINE_MAX_BYTES < MAX_CONTROL_FRAME_BYTES);
+        }
+
+        // 1. PlanChecklist 编解码、旧版兼容、Unknown 兜底与脱敏 Debug
+        let checklist = PlanChecklistPayload {
+            title: Some("计划标题_SENTINEL".to_owned()),
+            items: vec![
+                PlanChecklistItem {
+                    id: "step-1".to_owned(),
+                    text: "步骤秘文_SENTINEL_1".to_owned(),
+                    status: PlanChecklistItemStatus::Completed,
+                },
+                PlanChecklistItem {
+                    id: "step-2".to_owned(),
+                    text: "步骤秘文_SENTINEL_2".to_owned(),
+                    status: PlanChecklistItemStatus::InProgress,
+                },
+                PlanChecklistItem {
+                    id: "step-3".to_owned(),
+                    text: "步骤秘文_SENTINEL_3".to_owned(),
+                    status: PlanChecklistItemStatus::Pending,
+                },
+            ],
+        };
+        let checklist_delta = TimelineDelta {
+            item_key: "plan:t1".to_owned(),
+            kind: TimelineItemKind::PlanChecklist,
+            turn_index: 1,
+            is_complete: false,
+            text_delta: None,
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: Some(checklist.clone()),
+            elicitation_card: None,
+        };
+        let checklist_history = TimelineHistoryItem {
+            stamp: stamp1(),
+            turn_index: 1,
+            item_key: "plan:t1".to_owned(),
+            kind: TimelineItemKind::PlanChecklist,
+            merge_mode: DeltaMergeMode::Replace,
+            is_complete: true,
+            text: String::new(),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            compacted_at_ms: None,
+            payload_raw_bytes: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: Some(checklist.clone()),
+            elicitation_card: None,
+        };
+        let checklist_dbg = format!("{checklist_delta:?} {checklist_history:?}");
+        assert!(!checklist_dbg.contains("计划标题_SENTINEL"));
+        assert!(!checklist_dbg.contains("步骤秘文_SENTINEL"));
+        assert!(checklist_dbg.contains("[REDACTED]"));
+
+        let checklist_frame = ServerFrame::StreamDelta {
+            subscription_id: "sub-c02".to_owned(),
+            frame: CursorStreamFrame {
+                stream_id: "sess-c02".to_owned(),
+                stamp: stamp1(),
+                merge_mode: DeltaMergeMode::Replace,
+                coalesced: false,
+                delta: checklist_delta.clone(),
+            },
+        };
+        let raw_plan = crate::codec::encode_frame_bytes(&checklist_frame).unwrap_or_default();
+        let decoded_plan: ServerFrame =
+            crate::codec::read_frame(&mut std::io::Cursor::new(raw_plan))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(decoded_plan, checklist_frame);
+        assert_eq!(
+            serde_json::from_str::<TimelineHistoryItem>(
+                &serde_json::to_string(&checklist_history).unwrap_or_default()
+            )
+            .ok(),
+            Some(checklist_history)
+        );
+        let future_step_status: PlanChecklistItemStatus =
+            serde_json::from_str(r#""future_step_status""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_step_status, PlanChecklistItemStatus::Unknown);
+
+        // 2. ElicitationCard 与 elicitation_respond 编解码、闭合枚举失败关闭及脱敏
+        let pending_card = ElicitationCardPayload {
+            elicitation_id: "el-1".to_owned(),
+            status: ElicitationCardStatus::Pending,
+            questions: vec![ElicitationQuestionWire {
+                id: "q-1".to_owned(),
+                short_stem: Some("stem_SENTINEL".to_owned()),
+                prompt: "prompt_SENTINEL".to_owned(),
+                multi_select: true,
+                options: vec![ElicitationOptionWire {
+                    id: "opt-1".to_owned(),
+                    label: "label_SENTINEL".to_owned(),
+                    description: Some("desc_SENTINEL".to_owned()),
+                    recommended: true,
+                }],
+            }],
+            allow_custom_input: true,
+            subagent_session_id: Some("sub-c02".to_owned()),
+            submitted_answer: None,
+        };
+        let submitted_card = ElicitationCardPayload {
+            status: ElicitationCardStatus::Submitted,
+            submitted_answer: Some(ElicitationAnswerSnapshot {
+                answers: vec![ElicitationQuestionAnswerWire {
+                    question_id: "q-1".to_owned(),
+                    selected_option_ids: vec!["opt-1".to_owned()],
+                }],
+                custom_note: Some("note_SENTINEL".to_owned()),
+            }),
+            ..pending_card.clone()
+        };
+        let card_delta = TimelineDelta {
+            item_key: "elicit:el-1".to_owned(),
+            kind: TimelineItemKind::ElicitationCard,
+            turn_index: 2,
+            is_complete: true,
+            text_delta: None,
+            subagent_session_id: Some("sub-c02".to_owned()),
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: Some(submitted_card.clone()),
+        };
+        let card_history = TimelineHistoryItem {
+            stamp: stamp1(),
+            turn_index: 2,
+            item_key: "elicit:el-1".to_owned(),
+            kind: TimelineItemKind::ElicitationCard,
+            merge_mode: DeltaMergeMode::Replace,
+            is_complete: true,
+            text: String::new(),
+            subagent_session_id: Some("sub-c02".to_owned()),
+            delegation: None,
+            approval_card: None,
+            compacted_at_ms: None,
+            payload_raw_bytes: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: Some(submitted_card),
+        };
+        let card_dbg = format!("{pending_card:?} {card_delta:?} {card_history:?}");
+        for sentinel in [
+            "stem_SENTINEL",
+            "prompt_SENTINEL",
+            "label_SENTINEL",
+            "desc_SENTINEL",
+            "note_SENTINEL",
+        ] {
+            assert!(!card_dbg.contains(sentinel));
+        }
+        assert!(card_dbg.contains("[REDACTED]"));
+
+        assert_eq!(
+            serde_json::from_str::<TimelineDelta>(
+                &serde_json::to_string(&card_delta).unwrap_or_default()
+            )
+            .ok(),
+            Some(card_delta)
+        );
+        assert_eq!(
+            serde_json::from_str::<TimelineHistoryItem>(
+                &serde_json::to_string(&card_history).unwrap_or_default()
+            )
+            .ok(),
+            Some(card_history)
+        );
+        let future_card_status: ElicitationCardStatus =
+            serde_json::from_str(r#""future_card_status""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_card_status, ElicitationCardStatus::Unknown);
+        // 闭合裁决枚举未知变体必须失败关闭。
+        assert!(
+            serde_json::from_str::<ElicitationDecisionInput>(r#"{"kind":"future_decision"}"#)
+                .is_err()
+        );
+
+        // 旧版时间线样本省略 planChecklist / elicitationCard 时必须兼容解码为 None。
+        let legacy_delta: TimelineDelta = serde_json::from_str(
+            r#"{"itemKey":"a-1","kind":"assistant_message","turnIndex":0,"isComplete":true,"textDelta":"ok"}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_delta.plan_checklist, None);
+        assert_eq!(legacy_delta.elicitation_card, None);
+        let legacy_hist_json = format!(
+            r#"{{"stamp":{},"turnIndex":0,"itemKey":"a-1","kind":"assistant_message","mergeMode":"replace","isComplete":true,"text":"ok"}}"#,
+            serde_json::to_string(&stamp1()).unwrap_or_default()
+        );
+        let legacy_hist: TimelineHistoryItem =
+            serde_json::from_str(&legacy_hist_json).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(legacy_hist.plan_checklist, None);
+        assert_eq!(legacy_hist.elicitation_card, None);
+
+        // 3. 三条新增指令与响应往返及脱敏 Debug 校验
+        let cmd_submit = ElicitationRespondParams {
+            session_id: "sess-c02".to_owned(),
+            elicitation_id: "el-1".to_owned(),
+            decision: ElicitationDecisionInput::Submit {
+                answers: vec![ElicitationQuestionAnswerWire {
+                    question_id: "q-1".to_owned(),
+                    selected_option_ids: vec!["opt-1".to_owned()],
+                }],
+                custom_note: Some("note_SENTINEL".to_owned()),
+            },
+        };
+        let cmd_submit_dbg = format!("{cmd_submit:?}");
+        assert!(!cmd_submit_dbg.contains("note_SENTINEL"));
+        assert!(cmd_submit_dbg.contains("[REDACTED]"));
+
+        let cmd_files = WorkspaceFilesListParams {
+            session_id: "sess-c02".to_owned(),
+            changed_only: true,
+            path_prefix: Some("secret_prefix_SENTINEL".to_owned()),
+        };
+        let cmd_files_dbg = format!("{cmd_files:?}");
+        assert!(!cmd_files_dbg.contains("secret_prefix_SENTINEL"));
+        assert!(cmd_files_dbg.contains("[REDACTED]"));
+
+        let cmd_read = WorkspaceReadFileParams {
+            session_id: "sess-c02".to_owned(),
+            path: "secret_path_SENTINEL.rs".to_owned(),
+            include_base: true,
+        };
+        let cmd_read_dbg = format!("{cmd_read:?}");
+        assert!(!cmd_read_dbg.contains("secret_path_SENTINEL"));
+        assert!(cmd_read_dbg.contains("[REDACTED]"));
+
+        for cmd in [
+            CommandPayload::ElicitationRespond(cmd_submit),
+            CommandPayload::ElicitationRespond(ElicitationRespondParams {
+                session_id: "sess-c02".to_owned(),
+                elicitation_id: "el-2".to_owned(),
+                decision: ElicitationDecisionInput::Cancelled,
+            }),
+            CommandPayload::WorkspaceFilesList(cmd_files),
+            CommandPayload::WorkspaceReadFile(cmd_read),
+        ] {
+            let frame = ClientFrame::Command {
+                request_id: "req-c02".to_owned(),
+                command: cmd,
+            };
+            let bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let decoded: ClientFrame = crate::codec::read_frame(&mut std::io::Cursor::new(bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+
+        let files_res = WorkspaceFilesListResult {
+            session_id: "sess-c02".to_owned(),
+            files: vec![WorkspaceFileEntryWire {
+                path: "secret_path_SENTINEL.rs".to_owned(),
+                change_kind: Some(WorkspaceFileChangeKind::Modified),
+                additions: Some(12),
+                deletions: Some(3),
+            }],
+            truncated: true,
+            total_count: Some(256),
+        };
+        let files_res_dbg = format!("{files_res:?}");
+        assert!(!files_res_dbg.contains("secret_path_SENTINEL"));
+        assert!(files_res_dbg.contains("files_len: 1"));
+
+        let read_inline_res = WorkspaceReadFileResult {
+            session_id: "sess-c02".to_owned(),
+            path: "secret_path_SENTINEL.rs".to_owned(),
+            content: Some("secret_content_SENTINEL".to_owned()),
+            base_content: Some("secret_base_SENTINEL".to_owned()),
+            content_blob_id: None,
+            base_content_blob_id: None,
+            is_binary: false,
+            exceeds_size_limit: false,
+            byte_len: 23,
+            base_byte_len: Some(20),
+        };
+        let read_blob_res = WorkspaceReadFileResult {
+            session_id: "sess-c02".to_owned(),
+            path: "secret_large_SENTINEL.rs".to_owned(),
+            content: None,
+            base_content: None,
+            content_blob_id: Some("ws-blob-cur-01".to_owned()),
+            base_content_blob_id: Some("ws-blob-base-01".to_owned()),
+            is_binary: false,
+            exceeds_size_limit: false,
+            byte_len: 200 * 1024,
+            base_byte_len: Some(190 * 1024),
+        };
+        let read_dbg = format!("{read_inline_res:?} {read_blob_res:?}");
+        for sentinel in [
+            "secret_path_SENTINEL",
+            "secret_large_SENTINEL",
+            "secret_content_SENTINEL",
+            "secret_base_SENTINEL",
+        ] {
+            assert!(!read_dbg.contains(sentinel));
+        }
+        assert!(read_dbg.contains("[REDACTED]"));
+
+        for resp in [
+            CommandResponse::ElicitationRespond(ElicitationRespondedResult {
+                session_id: "sess-c02".to_owned(),
+                elicitation_id: "el-1".to_owned(),
+                status: ElicitationCardStatus::Submitted,
+            }),
+            CommandResponse::WorkspaceFilesList(files_res),
+            CommandResponse::WorkspaceReadFile(read_inline_res),
+            CommandResponse::WorkspaceReadFile(read_blob_res),
+        ] {
+            let frame = ServerFrame::CommandResult {
+                request_id: "req-c02-resp".to_owned(),
+                outcome: CommandOutcome::Ok { response: resp },
+            };
+            let bytes = crate::codec::encode_frame_bytes(&frame).unwrap_or_default();
+            let decoded: ServerFrame = crate::codec::read_frame(&mut std::io::Cursor::new(bytes))
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(decoded, frame);
+        }
+
+        let future_change: WorkspaceFileChangeKind =
+            serde_json::from_str(r#""future_change_kind""#).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(future_change, WorkspaceFileChangeKind::Unknown);
+    }
 }
 
 /// TypeScript 契约生成与漂移门禁。
@@ -5854,6 +6723,16 @@ mod ts_bindings {
             "/** 宿主级全局并发受管根会话进程数最大允许配置。 */\n\
              export const MAX_GLOBAL_MAX_CONCURRENT_PROCESSES = {MAX_GLOBAL_MAX_CONCURRENT_PROCESSES} as const;\n"
         );
+        let _ = writeln!(
+            out,
+            "/** 工作区源码只读查询允许的单个文件最大逻辑字节上限（512 KiB）。 */\n\
+             export const WORKSPACE_READ_FILE_MAX_BYTES = {WORKSPACE_READ_FILE_MAX_BYTES} as const;\n"
+        );
+        let _ = writeln!(
+            out,
+            "/** 工作区源码只读查询内联直返的总 UTF-8 字节阈值（128 KiB）。 */\n\
+             export const WORKSPACE_READ_FILE_INLINE_MAX_BYTES = {WORKSPACE_READ_FILE_INLINE_MAX_BYTES} as const;\n"
+        );
         out.push_str(
             "/**\n * 会话时间线代际（`generation`）的线上不透明令牌。\n \
              * 客户端续接时只判断是否与本地游标代际相等，不得解析、排序或比较大小。\n */\n\
@@ -5890,6 +6769,15 @@ mod ts_bindings {
         push_decl::<ApprovalCardStatus>(cfg, out);
         push_decl::<PermissionOptionWire>(cfg, out);
         push_decl::<ApprovalCardPayload>(cfg, out);
+        push_decl::<PlanChecklistItemStatus>(cfg, out);
+        push_decl::<PlanChecklistItem>(cfg, out);
+        push_decl::<PlanChecklistPayload>(cfg, out);
+        push_decl::<ElicitationCardStatus>(cfg, out);
+        push_decl::<ElicitationOptionWire>(cfg, out);
+        push_decl::<ElicitationQuestionWire>(cfg, out);
+        push_decl::<ElicitationQuestionAnswerWire>(cfg, out);
+        push_decl::<ElicitationAnswerSnapshot>(cfg, out);
+        push_decl::<ElicitationCardPayload>(cfg, out);
         push_decl::<FileDiffChangeKind>(cfg, out);
         push_decl::<FileDiffEntry>(cfg, out);
         push_decl::<FileDiffPayload>(cfg, out);
@@ -5922,7 +6810,12 @@ mod ts_bindings {
         push_decl::<SessionCancelParams>(cfg, out);
         push_decl::<PermissionDecisionInput>(cfg, out);
         push_decl::<ApprovalDecideParams>(cfg, out);
+        push_decl::<ElicitationDecisionInput>(cfg, out);
+        push_decl::<ElicitationRespondParams>(cfg, out);
         push_decl::<BlobLeaseReleaseParams>(cfg, out);
+        push_decl::<WorkspaceFileChangeKind>(cfg, out);
+        push_decl::<WorkspaceFilesListParams>(cfg, out);
+        push_decl::<WorkspaceReadFileParams>(cfg, out);
         push_decl::<SessionHistoryPageParams>(cfg, out);
         push_decl::<SessionSubagentsListParams>(cfg, out);
         push_decl::<SessionListParams>(cfg, out);
@@ -5972,6 +6865,10 @@ mod ts_bindings {
         push_decl::<SessionRevertedResult>(cfg, out);
         push_decl::<SessionReviewStartedResult>(cfg, out);
         push_decl::<ApprovalDecidedResult>(cfg, out);
+        push_decl::<ElicitationRespondedResult>(cfg, out);
+        push_decl::<WorkspaceFileEntryWire>(cfg, out);
+        push_decl::<WorkspaceFilesListResult>(cfg, out);
+        push_decl::<WorkspaceReadFileResult>(cfg, out);
         push_decl::<SessionHistoryPageResult>(cfg, out);
         push_decl::<SessionSubagentsListResult>(cfg, out);
         push_decl::<SessionSummary>(cfg, out);
@@ -6213,8 +7110,25 @@ mod json_schema {
             "subagent_delegation",
             "approval_card",
             "file_diff",
-            "turn_usage"
+            "turn_usage",
+            "plan_checklist",
+            "elicitation_card"
         ]
+    );
+    impl_open_enum_json_schema!(
+        PlanChecklistItemStatus,
+        "PlanChecklistItemStatus",
+        ["pending", "in_progress", "completed"]
+    );
+    impl_open_enum_json_schema!(
+        ElicitationCardStatus,
+        "ElicitationCardStatus",
+        ["pending", "submitted", "cancelled"]
+    );
+    impl_open_enum_json_schema!(
+        WorkspaceFileChangeKind,
+        "WorkspaceFileChangeKind",
+        ["added", "modified", "deleted"]
     );
     impl_open_enum_json_schema!(
         DriverTrackWire,
@@ -6565,8 +7479,21 @@ mod json_schema {
             .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
         assert_eq!(
             cmd_branches.len(),
-            41,
-            "CommandPayload 必须覆盖全部 41 个指令变体"
+            44,
+            "CommandPayload 必须覆盖全部 44 个指令变体"
+        );
+        let cmd_resp_schema = defs
+            .get("CommandResponse")
+            .expect("必须导出 CommandResponse schema");
+        let resp_branches = cmd_resp_schema
+            .get("oneOf")
+            .or_else(|| cmd_resp_schema.get("anyOf"))
+            .and_then(serde_json::Value::as_array)
+            .expect("CommandResponse 必须为 oneOf/anyOf 判别联合");
+        assert_eq!(
+            resp_branches.len(),
+            44,
+            "CommandResponse 必须覆盖全部 44 个响应变体"
         );
         for required_def in [
             "HelloFrame",
