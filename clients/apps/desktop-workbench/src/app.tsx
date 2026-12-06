@@ -18,17 +18,21 @@ import { render } from "solid-js/web";
 import { DesktopSmokeApp } from "./workbench/DesktopSmokeApp.js";
 import { DesktopWorkbenchApp } from "./workbench/DesktopWorkbenchApp.js";
 import { WorkbenchShellPreview } from "./workbench/layout/WorkbenchShellPreview.js";
+import { SettingsCenterPreview } from "./workbench/settings/SettingsCenterPreview.js";
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
   const params =
     typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const isSettingsPreview = params?.get("settings-preview") === "1";
   const isShellPreview = params?.get("shell-preview") === "1";
   const isSmokeMode = params?.get("smoke") === "1";
 
   render(
     () =>
-      isShellPreview ? (
+      isSettingsPreview ? (
+        <SettingsCenterPreview />
+      ) : isShellPreview ? (
         <WorkbenchShellPreview />
       ) : isSmokeMode ? (
         <DesktopSmokeApp />

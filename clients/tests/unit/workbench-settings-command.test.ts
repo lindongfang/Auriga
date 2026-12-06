@@ -1,0 +1,391 @@
+import { describe, expect, test } from "vitest";
+import type {
+  HarnessRuntimeConfigItem,
+  PairedDeviceSummary,
+} from "@auriga/contract-client";
+import {
+  DEFAULT_PERMISSION_PRESETS,
+  GLOBAL_CONCURRENCY_MAX,
+  GLOBAL_CONCURRENCY_MIN,
+  GLOBAL_CONCURRENCY_PRESETS,
+  SETTINGS_TABS,
+  clampGlobalConcurrencyLimit,
+  describeSettingsDeviceRevokePrompt,
+  formatDesensitizedPushBindingSummary,
+  getAllowedGrantRoles,
+  getOpenCircuitHarnesses,
+  hasPairingCodePrefix,
+  parseFailClosedPairingCode,
+  resolveOfficialHarnessInstallHint,
+  resolveSettingsCapabilities,
+  validateCustomProgramPath,
+  validateGlobalConcurrencyLimit,
+  validatePairingGrantRole,
+  validatePhysicalAbsoluteBackupPath,
+} from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
+import {
+  buildCommandCenterItems,
+  filterCommandCenterItems,
+  isBinaryWorkspaceFile,
+  stepCommandSelection,
+  type CommandCenterSessionEntry,
+  type CommandCenterWorkspaceFile,
+} from "../../apps/desktop-workbench/src/workbench/modals/command-center-model.js";
+
+function encodeBase64Url(json: unknown): string {
+  return Buffer.from(JSON.stringify(json), "utf8").toString("base64url");
+}
+
+function makePairingCode(overrides?: Partial<Record<string, unknown>>): string {
+  const payload = {
+    v: 1,
+    nodeId: "remote-gpu-01",
+    url: "https://10.0.0.18:48443",
+    spkiSha256: "A1B2c3d4".repeat(8),
+    pairingToken: "tok_secret_never_leak_in_dom",
+    expiresAtMs: Date.now() + 300_000,
+    ...overrides,
+  };
+  return `auriga-pair:v1:${encodeBase64Url(payload)}`;
+}
+
+describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-023)", () => {
+  test("设置中心严格遵循六标签顺序与全局并发池预设", () => {
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual([
+      "environments",
+      "harnesses",
+      "policy",
+      "appearance",
+      "shortcuts",
+      "diagnostics",
+    ]);
+    expect(GLOBAL_CONCURRENCY_PRESETS).toEqual([4, 8, 12, 16]);
+    expect(GLOBAL_CONCURRENCY_MIN).toBe(1);
+    expect(GLOBAL_CONCURRENCY_MAX).toBe(16);
+    expect(DEFAULT_PERMISSION_PRESETS.length).toBe(4);
+  });
+
+  test("parseFailClosedPairingCode: 合法 https/wss 校验通过且完全剔除 pairingToken，非法格式失败关闭", () => {
+    const validHttps = parseFailClosedPairingCode(makePairingCode());
+    expect(validHttps.ok).toBe(true);
+    if (validHttps.ok) {
+      expect(validHttps.preview.nodeId).toBe("remote-gpu-01");
+      expect(validHttps.preview.url).toBe("https://10.0.0.18:48443");
+      expect(validHttps.preview.spkiSha256).toBe("a1b2c3d4".repeat(8));
+      expect(validHttps.preview.spkiGroupedFingerprint).toContain(" ");
+      expect("pairingToken" in validHttps.preview).toBe(false);
+      expect(JSON.stringify(validHttps.preview)).not.toContain("tok_secret_never_leak_in_dom");
+    }
+
+    const validWss = parseFailClosedPairingCode(
+      makePairingCode({ url: "wss://edge.example.com:8443/ws" }),
+    );
+    expect(validWss.ok).toBe(true);
+
+    const invalidInputs = [
+      "",
+      "   ",
+      "invalid-prefix:123",
+      "auriga-pair:v1:!!!not-base64!!!",
+      makePairingCode({ url: "http://10.0.0.18:48443" }),
+      makePairingCode({ url: "ws://10.0.0.18:48443" }),
+      makePairingCode({ url: "https://10.0.0.18:48443?token=1" }),
+      makePairingCode({ url: "https://10.0.0.18:48443#frag" }),
+      makePairingCode({ nodeId: "   " }),
+      makePairingCode({ pairingToken: "" }),
+      makePairingCode({ spkiSha256: "abc123" }),
+      makePairingCode({ spkiSha256: "g".repeat(64) }),
+    ];
+    for (const raw of invalidInputs) {
+      const outcome = parseFailClosedPairingCode(raw);
+      expect(outcome.ok).toBe(false);
+    }
+
+    const prefixedInvalid = parseFailClosedPairingCode(
+      makePairingCode({ url: "http://insecure.local:8080" }),
+    );
+    expect(prefixedInvalid.ok).toBe(false);
+    if (!prefixedInvalid.ok) {
+      expect(prefixedInvalid.hasPairingPrefix).toBe(true);
+    }
+    expect(hasPairingCodePrefix("  auriga-pair:v1:abc ")).toBe(true);
+  });
+
+  test("validatePhysicalAbsoluteBackupPath: 拦截波浪号、相对路径、盘符相对路径与目录，放行合法物理绝对路径", () => {
+    const rejected = [
+      "",
+      "   ",
+      "~",
+      "~/backup.auribak",
+      "~\\backup.auribak",
+      "./backup.auribak",
+      "../backup.auribak",
+      "backups/node.auribak",
+      "node.auribak",
+      "C:relative.auribak",
+      "//server/share/bad.auribak",
+      "/var/backups/",
+      "D:\\Backups\\",
+      "/var/backups/bad\0.auribak",
+      "/var/backups/bad\n.auribak",
+    ];
+    for (const candidate of rejected) {
+      expect(validatePhysicalAbsoluteBackupPath(candidate).ok, candidate).toBe(false);
+    }
+
+    const accepted = [
+      "/var/backups/auriga-node.auribak",
+      "D:\\Auriga\\Backups\\node.auribak",
+      "C:/Auriga/Backups/node.auribak",
+      "\\\\fileserver\\share\\auriga-node.auribak",
+    ];
+    for (const candidate of accepted) {
+      const res = validatePhysicalAbsoluteBackupPath(candidate);
+      expect(res.ok, candidate).toBe(true);
+    }
+  });
+
+  test("validateCustomProgramPath: 拦截大小写与引号包裹的 Windows .cmd/.bat 与控制字符，放行空串与原生二进制", () => {
+    expect(validateCustomProgramPath("")).toEqual({ ok: true, customProgram: null });
+    expect(validateCustomProgramPath("   ")).toEqual({ ok: true, customProgram: null });
+    expect(validateCustomProgramPath("C:\\bin\\codex.exe").ok).toBe(true);
+    expect(validateCustomProgramPath("/usr/local/bin/agy").ok).toBe(true);
+
+    expect(validateCustomProgramPath("C:\\tools\\codex.cmd").ok).toBe(false);
+    expect(validateCustomProgramPath('"C:\\tools\\agy.BAT"').ok).toBe(false);
+    expect(validateCustomProgramPath("'pi.cmd'").ok).toBe(false);
+    expect(validateCustomProgramPath("codex.exe\n--evil").ok).toBe(false);
+    expect(validateCustomProgramPath("codex.exe\0").ok).toBe(false);
+  });
+
+  test("validateGlobalConcurrencyLimit 与 clampGlobalConcurrencyLimit 边界控制", () => {
+    expect(validateGlobalConcurrencyLimit(1).ok).toBe(true);
+    expect(validateGlobalConcurrencyLimit(8).ok).toBe(true);
+    expect(validateGlobalConcurrencyLimit(16).ok).toBe(true);
+    expect(validateGlobalConcurrencyLimit(0).ok).toBe(false);
+    expect(validateGlobalConcurrencyLimit(17).ok).toBe(false);
+    expect(validateGlobalConcurrencyLimit(3.5).ok).toBe(false);
+    expect(validateGlobalConcurrencyLimit(Number.NaN).ok).toBe(false);
+    expect(clampGlobalConcurrencyLimit(0)).toBe(1);
+    expect(clampGlobalConcurrencyLimit(99)).toBe(16);
+    expect(clampGlobalConcurrencyLimit(Number.NaN)).toBe(8);
+  });
+
+  test("validatePairingGrantRole: 允许 client 单向降级为 notifier，严禁 notifier 越权提级为 client", () => {
+    expect(getAllowedGrantRoles("client")).toEqual(["client", "notifier"]);
+    expect(getAllowedGrantRoles("notifier")).toEqual(["notifier"]);
+    expect(getAllowedGrantRoles("unknown")).toEqual([]);
+
+    expect(validatePairingGrantRole("client", "client")).toEqual({
+      ok: true,
+      grantedRole: "client",
+    });
+    expect(validatePairingGrantRole("client", "notifier")).toEqual({
+      ok: true,
+      grantedRole: "notifier",
+    });
+    expect(validatePairingGrantRole("notifier", "notifier")).toEqual({
+      ok: true,
+      grantedRole: "notifier",
+    });
+    expect(validatePairingGrantRole("notifier", "client").ok).toBe(false);
+    expect(validatePairingGrantRole("client", "unknown").ok).toBe(false);
+    expect(validatePairingGrantRole("unknown", "notifier").ok).toBe(false);
+  });
+
+  test("resolveSettingsCapabilities: 四级 AccessScope 严格裁剪", () => {
+    const owner = resolveSettingsCapabilities("local_owner");
+    expect(owner.canManageLocalHost).toBe(true);
+    expect(owner.canViewLocalGateway).toBe(true);
+    expect(owner.canManageHarnesses).toBe(true);
+    expect(owner.canRunHostDoctor).toBe(true);
+    expect(owner.canAccessStorage).toBe(true);
+    expect(owner.canViewStorageHostPath).toBe(true);
+    expect(owner.canCreateBackup).toBe(true);
+    expect(owner.canAccessSessions).toBe(true);
+    expect(owner.visibleTabs).toEqual([
+      "environments",
+      "harnesses",
+      "policy",
+      "appearance",
+      "shortcuts",
+      "diagnostics",
+    ]);
+
+    const admin = resolveSettingsCapabilities("local_admin");
+    expect(admin.canViewLocalGateway).toBe(true);
+    expect(admin.canViewStorageHostPath).toBe(true);
+
+    const remoteClient = resolveSettingsCapabilities("remote_client");
+    expect(remoteClient.canManageLocalHost).toBe(false);
+    expect(remoteClient.canViewLocalGateway).toBe(false);
+    expect(remoteClient.canManageHarnesses).toBe(false);
+    expect(remoteClient.canRunHostDoctor).toBe(false);
+    expect(remoteClient.canAccessStorage).toBe(true);
+    expect(remoteClient.canViewStorageHostPath).toBe(false);
+    expect(remoteClient.canCreateBackup).toBe(false);
+    expect(remoteClient.canAccessSessions).toBe(true);
+    expect(remoteClient.visibleTabs).toEqual([
+      "environments",
+      "policy",
+      "appearance",
+      "shortcuts",
+      "diagnostics",
+    ]);
+
+    const notifier = resolveSettingsCapabilities("remote_notifier");
+    expect(notifier.canManageLocalHost).toBe(false);
+    expect(notifier.canViewLocalGateway).toBe(false);
+    expect(notifier.canAccessStorage).toBe(false);
+    expect(notifier.canAccessSessions).toBe(false);
+    expect(notifier.visibleTabs).toEqual(["appearance", "shortcuts"]);
+  });
+
+  test("getOpenCircuitHarnesses / 官方只读安装指引 / 设备脱敏摘要与分级撤销提示", () => {
+    const harnesses: HarnessRuntimeConfigItem[] = [
+      {
+        harnessId: "codex",
+        enabled: true,
+        customProgram: null,
+        detectedProgram: "/usr/bin/codex",
+        maxConcurrentProcesses: 4,
+        minConcurrentProcesses: 1,
+        maxConcurrentProcessesLimit: 8,
+        circuitState: "open",
+        circuitReason: "quota_exhausted",
+        circuitOpenedAtMs: 1000,
+        circuitDetail: "额度受限",
+        deploymentAdvisory: "local_single_tenant",
+      },
+      {
+        harnessId: "pi",
+        enabled: false,
+        customProgram: null,
+        detectedProgram: null,
+        maxConcurrentProcesses: 2,
+        minConcurrentProcesses: 1,
+        maxConcurrentProcessesLimit: 8,
+        circuitState: "open",
+        circuitReason: "auth_required",
+        circuitOpenedAtMs: 1000,
+        circuitDetail: "未启用不应触发顶栏熔断横幅",
+        deploymentAdvisory: "local_single_tenant",
+      },
+    ];
+    expect(getOpenCircuitHarnesses(harnesses).map((h) => h.harnessId)).toEqual(["codex"]);
+    expect(resolveOfficialHarnessInstallHint("agy").command).toContain("agy");
+
+    const notifierDev: PairedDeviceSummary = {
+      deviceId: "dev-notify-1",
+      role: "notifier",
+      revoked: false,
+      authGeneration: 1,
+      publicKeyFingerprint: "abcd".repeat(16),
+      pushTargetConfigured: null,
+      pushBindingNotifierId: null,
+      boundPushTargetCount: 3,
+    };
+    const summary = formatDesensitizedPushBindingSummary(notifierDev);
+    expect(summary).toContain("3");
+    expect(summary).not.toContain("pt_");
+    const revokeText = describeSettingsDeviceRevokePrompt(notifierDev);
+    expect(revokeText.description).toContain("3");
+    expect(revokeText.description).toContain("RemoteNotifier");
+  });
+
+  test("CommandCenterModel: 跳过二进制、已删文件直达 Split、已归档自动切筛选与权限裁剪", () => {
+    const sessions: CommandCenterSessionEntry[] = [
+      {
+        nodeId: "local",
+        summary: {
+          sessionId: "sess-active",
+          harnessId: "codex",
+          workspacePath: "/repo/auriga",
+          title: "活跃排查会话",
+          archived: false,
+          isRunning: false,
+          pendingApprovals: 0,
+          updatedAtMs: 200,
+          isDirty: false,
+          activeSubagents: 0,
+        },
+      },
+      {
+        nodeId: "local",
+        summary: {
+          sessionId: "sess-archived",
+          harnessId: "agy",
+          workspacePath: "/repo/auriga",
+          title: "历史归档重构",
+          archived: true,
+          isRunning: false,
+          pendingApprovals: 0,
+          updatedAtMs: 100,
+          isDirty: false,
+          activeSubagents: 0,
+        },
+      },
+    ];
+    const files: CommandCenterWorkspaceFile[] = [
+      { path: "src/main.ts", changeKind: "modified", additions: 12, deletions: 4 },
+      { path: "src/legacy/Removed.tsx", changeKind: "deleted", additions: 0, deletions: 42 },
+      { path: "assets/logo.bin", changeKind: "added", additions: 0, deletions: 0, isBinary: true },
+      { path: "assets/banner.png", changeKind: "added", additions: 0, deletions: 0 },
+    ];
+
+    expect(isBinaryWorkspaceFile(files[2]!)).toBe(true);
+    expect(isBinaryWorkspaceFile(files[3]!)).toBe(true);
+    expect(isBinaryWorkspaceFile(files[0]!)).toBe(false);
+
+    const ownerItems = buildCommandCenterItems({
+      grantedScope: "local_owner",
+      sessions,
+      workspaceFiles: files,
+      nodeLabelsById: { local: "本机" },
+    });
+
+    // 二进制文件不得出现
+    expect(ownerItems.some((i) => i.id.includes("logo.bin") || i.id.includes("banner.png"))).toBe(
+      false,
+    );
+
+    const archivedItem = ownerItems.find((i) => i.id === "session:local:sess-archived");
+    expect(archivedItem?.action).toEqual({
+      kind: "jump_session",
+      nodeId: "local",
+      sessionId: "sess-archived",
+      archived: true,
+      autoSwitchToArchived: true,
+    });
+
+    const sourceItem = ownerItems.find((i) => i.id === "file:src/main.ts");
+    expect(sourceItem?.action).toEqual({
+      kind: "open_workspace_file",
+      path: "src/main.ts",
+      openMode: "source",
+    });
+
+    const deletedItem = ownerItems.find((i) => i.id === "file:src/legacy/Removed.tsx");
+    expect(deletedItem?.action).toEqual({
+      kind: "open_workspace_file",
+      path: "src/legacy/Removed.tsx",
+      openMode: "split",
+    });
+
+    expect(filterCommandCenterItems(ownerItems, "已归档").map((i) => i.id)).toEqual([
+      "session:local:sess-archived",
+    ]);
+    expect(stepCommandSelection(0, -1, 4)).toBe(3);
+    expect(stepCommandSelection(3, 1, 4)).toBe(0);
+
+    // remote_notifier 严禁暴露会话或源码条目
+    const notifierItems = buildCommandCenterItems({
+      grantedScope: "remote_notifier",
+      sessions,
+      workspaceFiles: files,
+    });
+    expect(notifierItems.some((i) => i.category === "session" || i.category === "workspace_file")).toBe(
+      false,
+    );
+  });
+});
