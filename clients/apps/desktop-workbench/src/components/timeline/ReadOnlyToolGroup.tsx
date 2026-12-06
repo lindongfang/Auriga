@@ -1,8 +1,8 @@
 /**
- * 连续只读探索工具自动折叠摘要组（默认折叠，点击展开逐条查看内部 `ToolCallCard`）。
+ * 连续只读探索工具自动折叠摘要组（默认折叠，支持受展示密度联动展开，点击展开逐条查看内部 `ToolCallCard`）。
  */
 
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { extractToolName, type ProjectedTimelineItem } from "@auriga/contract-client";
 import { ToolCallCard } from "./ToolCallCard.js";
 import type { BlobRangeLoader } from "./helpers.js";
@@ -11,10 +11,17 @@ export interface ReadOnlyToolGroupProps {
   readonly groupKey: string;
   readonly items: readonly ProjectedTimelineItem[];
   readonly loadBlobRange?: BlobRangeLoader | undefined;
+  readonly defaultExpanded?: boolean | undefined;
 }
 
 export function ReadOnlyToolGroup(props: ReadOnlyToolGroupProps) {
-  const [expanded, setExpanded] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(Boolean(props.defaultExpanded));
+
+  createEffect(() => {
+    if (props.defaultExpanded !== undefined) {
+      setExpanded(props.defaultExpanded);
+    }
+  });
 
   const summaryNames = () => {
     const names = props.items.map((item) => extractToolName(item.text));
@@ -45,7 +52,11 @@ export function ReadOnlyToolGroup(props: ReadOnlyToolGroupProps) {
         >
           <For each={props.items}>
             {(item) => (
-              <ToolCallCard item={item} loadBlobRange={props.loadBlobRange} />
+              <ToolCallCard
+                item={item}
+                loadBlobRange={props.loadBlobRange}
+                defaultExpanded={props.defaultExpanded}
+              />
             )}
           </For>
         </div>
