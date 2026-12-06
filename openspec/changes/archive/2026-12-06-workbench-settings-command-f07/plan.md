@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（6 份产物） | 独立 `reviewer`（不继承编码对话） | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：双栏与窄屏防溢出方案、LIFO `Escape` 分层、粘贴配对码立即清零、2A 降级禁提级、DOM 零敏感字段、物理绝对路径与 `.cmd/.bat` 拦截规则、Wave 2 并行零冲突文件边界及 `tests.md` 覆盖度 | `verify-suite.mjs --change workbench-settings-command-f07` 与 `npm run check:spec` 通过且达成 R1/R2 收敛判据 | passed | `R1 -> R2 (clean-pass)`：R1 (`8bf445d2`) 提出 `F07-PC-R1-01`–`04` 已全部修复并由原 R1 reviewer 核验关闭；R2 冷启动收敛审 (`b78e1644`) `0 findings / passed`（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承编码对话） | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：核查 `origin/main..<tested-sha>` 全量 diff、Wave 2 独占写范围边界（零 `crates/*`、零 `@auriga/contract-client`、零修改 `DesktopWorkbenchApp.tsx`、零删除旧面板）、密码框清零、DOM 脱敏与 E2E 真伪 | 全部有效高危问题达成两步收敛闭环 | pending | 待锁定集成 `commit SHA` 后检视 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承编码对话） | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Contract]`：核查 `origin/main..<tested-sha>` 全量 diff、Wave 2 独占写范围边界（零 `crates/*`、零 `@auriga/contract-client`、零修改 `DesktopWorkbenchApp.tsx`、零删除旧面板）、密码框清零、DOM 脱敏与 E2E 真伪 | 全部有效高危问题达成两步收敛闭环 | passed | `R1 (clean-pass) on 8307b1c3fe0ef458cef11d08ef57198c3b4c53c5`：独立 R1 integration reviewer (`035261b7`) 对 `origin/main..8307b1c3` 逐文件审阅 `0 findings / passed` |
 
 ## Main E2E
 
@@ -74,17 +74,24 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：pending
-- 执行者与环境：pending
-- 验证命令及退出码：pending
+- 受测版本：`8307b1c3fe0ef458cef11d08ef57198c3b4c53c5`（受跟踪文件工作区干净）
+- 执行者与环境：独立 `tester` (`cb8cd7d8`) 与独立 `reviewer` (`035261b7`)；Windows 11（Node v22+，Vitest v5.1.2，Playwright `chromium` + `webkit`，E2E 因同机并行 worktree 占用 `4173` 而使用隔离配置 `testing/runs/workbench-settings-command-f07/playwright.f07.config.mjs` 独立绑定 `127.0.0.1:4179` 跑通）
+- 验证命令及退出码：
+  - `npm --prefix clients run check:static` → exit `0`（`tsc --build` + 两项 `tsc --noEmit` + `eslint .` + `10/10` 边界与安全自检）
+  - CSS 零 `backdrop-filter: blur()` & 原生 `<select>` 扫描 → exit `0`（`7` 个 CSS 文件去注释后零模糊，`0` 原生 `<select>`）
+  - `npm --prefix clients run test:unit` → exit `0`（13 files / `72/72` passed，含 `WKBN-023` `9/9`）
+  - `npm --prefix clients run build` → exit `0`（`147` modules built）
+  - `npm --prefix clients run test:e2e -- --config ../testing/runs/workbench-settings-command-f07/playwright.f07.config.mjs --workers=4` → exit `0`（`46/46` passed，`chromium` 23 + `webkit` 23，含 `WKBN-024`–`WKBN-027` 8 项与既有回归 38 项，零 `console.error` / `pageerror`）
+  - `npm run check:spec` → exit `0`
+  - 原始运行日志留存于被忽略目录 `testing/runs/workbench-settings-command-f07/`（`tester-check-static.log`、`tester-css-scan.log`、`tester-unit-verbose.log`、`tester-build.log`、`tester-e2e.log`、`tester-check-spec.log`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| WKBN-023 | pending | pending | not-run | 待实现完成后实测 |
-| WKBN-024 | pending | pending | not-run | 待实现完成后实测 |
-| WKBN-025 | pending | pending | not-run | 待实现完成后实测 |
-| WKBN-026 | pending | pending | not-run | 待实现完成后实测 |
-| WKBN-027 | pending | pending | not-run | 待实现完成后实测 |
+| WKBN-023 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `workbench-settings-command.test.ts` `9/9` + `check:static` + CSS/Select 零违规全绿（全量单测 `72/72`） |
+| WKBN-024 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测 6 标签排序、双视口外框与 `.scroll-region` 防溢出、LIFO `Escape`、`remote_only`/停机/重连/移除及密码框擦除全绿 |
+| WKBN-025 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测网关热启、倒计时刷新、2A 降级/`notifier` 禁提级警示、分级撤销与全量 DOM 零泄露全绿 |
+| WKBN-026 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测全局进程池、只读指引、`.cmd/.bat` 拦截、熔断横幅闭环与诊断三卡片（含 `remote_client` 路径隐匿）全绿 |
+| WKBN-027 | tester (`cb8cd7d8`) | `8307b1c3` | passed | `chromium` + `webkit` 双内核实测 `⌘K` 导航、已归档切筛选、跳过二进制与已删直达 `Split`、四级 `AccessScope` 全矩阵与 `38/38` 既有 E2E 零退化 |
 
-- 未执行项与已知限制：待实现与集成门禁实测
-- 问题关闭依据：none
+- 未执行项与已知限制：Linux（`ubuntu-latest` + `xvfb-run`）与 macOS（`macos-latest`）桌面端运行及 Rust 后端工作区测试因当前仅执行 Windows 前端独立预览验证，如实记为 `not-run`（待 CI 矩阵执行）。
+- 问题关闭依据：编码前 R1 `F07-PC-R1-01`–`04` 已由原提出者核验关闭且经 R2 (`b78e1644`) `0 findings / passed` 收敛；集成交付 R1 (`035261b7`) `0 findings / passed`。

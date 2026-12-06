@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 WP3 固定本地分支干净集成 `commit SHA`，完成独立 `tester` 验收与独立 `reviewer` 交付检视；完成判据：`WKBN-023`–`WKBN-027` 及既有回归全量通过、阻断问题闭环且完整结果摘要写入 `plan.md`。
+- [x] 2.1 WP1 WP2 WP3 固定本地分支干净集成 `commit SHA`，完成独立 `tester` 验收与独立 `reviewer` 交付检视；完成判据：`WKBN-023`–`WKBN-027` 及既有回归全量通过、阻断问题闭环且完整结果摘要写入 `plan.md`。
 
 ## Workflow follow-up
 
