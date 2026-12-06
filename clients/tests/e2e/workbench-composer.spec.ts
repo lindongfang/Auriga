@@ -73,7 +73,7 @@ async function assertComposerZeroOverflow(page: Page) {
 }
 
 test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与排队/转向双内核验收", () => {
-  test("WKBN-028: 能力矩阵动态显隐、配置更新、任务进度条、预热防抖与归档/离线保护", async ({
+  test("WKBN-031: 能力矩阵动态显隐、配置更新、任务进度条、预热防抖与归档/离线保护", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -194,7 +194,7 @@ test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与�
     guards.assertZeroErrors();
   });
 
-  test("WKBN-029: @浮层过滤与手打提取、16 MiB 附件、纯载荷发送、排队转向与双视口三主题零溢出", async ({
+  test("WKBN-032: @浮层过滤与手打提取、16 MiB 附件、纯载荷发送、排队转向与双视口三主题零溢出", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);

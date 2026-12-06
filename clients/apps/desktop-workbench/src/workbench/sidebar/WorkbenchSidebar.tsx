@@ -1,0 +1,779 @@
+/**
+ * 左侧「环境节点 -> 项目目录 -> 会话列表」三级可折叠导航树（`WorkbenchSidebar`）。
+ *
+ * 严格遵守 Wave 2 目录边界与单向导入规范：
+ * - 零修改 `workbench-store.ts` 与 `DesktopWorkbenchApp.tsx`；
+ * - 会话行仅呈现状态圆点、标题、绑定分支与单色驱动图标（绝不渲染代码增删行数噪音）；
+ * - 外部会话按需单驱动懒加载，零自动扫描。
+ */
+
+import { For, Show, createMemo, createSignal } from "solid-js";
+import type {
+  ExternalNativeSessionSummary,
+  ExternalSessionsListResult,
+  SessionSummary,
+  SessionTimelineState,
+} from "@auriga/contract-client";
+import { DriverIcon, Icon } from "../../components/ui/Icon.js";
+import {
+  canWriteSessions,
+  type ExternalPreviewThreadState,
+  type SidebarNodeScope,
+  type SidebarStatusFilter,
+  type ThreadLifecycleStatus,
+  type WorkbenchNodeEntry,
+} from "../workbench-store.js";
+import { DirectoryExternalSessions } from "./DirectoryExternalSessions.js";
+import {
+  SessionContextMenu,
+  type SessionContextMenuTarget,
+} from "./SessionContextMenu.js";
+import { SidebarHeader } from "./SidebarHeader.js";
+import {
+  applyExternalQueryError,
+  applyExternalQuerySuccess,
+  buildSidebarTreeModel,
+  createClosedDirectoryExternalState,
+  formatCanonicalHarnessName,
+  makeDirectoryKey,
+  type DirectoryExternalBrowserState,
+} from "./sidebar-model.js";
+
+export interface WorkbenchSidebarProps {
+  readonly nodeOrder: readonly string[];
+  readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
+  readonly activeNodeId: string;
+  readonly selectedSessionId: string | null;
+  readonly externalPreviewThread: ExternalPreviewThreadState | null;
+  readonly timelinesByKey: Readonly<Record<string, SessionTimelineState>>;
+  readonly statusFilter: SidebarStatusFilter;
+  readonly nodeScope: SidebarNodeScope;
+  readonly probingNodeIds?: ReadonlySet<string> | undefined;
+  readonly enabledDriverCount?: number | undefined;
+  readonly adoptedNativeIds?: ReadonlySet<string> | undefined;
+  readonly onSelectNodeScope: (scope: SidebarNodeScope) => void;
+  readonly onSelectStatusFilter: (filter: SidebarStatusFilter) => void;
+  readonly onSelectSession: (nodeId: string, sessionId: string) => void;
+  readonly onProbeNode: (nodeId: string) => void | Promise<void>;
+  readonly onRequestNewSession: (presetNodeId?: string, presetDir?: string) => void;
+  readonly onRequestRenameSession: (nodeId: string, session: SessionSummary) => void;
+  readonly onRequestForkSession: (nodeId: string, session: SessionSummary) => void;
+  readonly onRequestArchiveSession: (nodeId: string, session: SessionSummary) => void;
+  readonly onRequestUnarchiveSession: (nodeId: string, session: SessionSummary) => void;
+  readonly onRequestDeleteHardSession: (nodeId: string, session: SessionSummary) => void;
+  readonly onListExternalSessions: (
+    nodeId: string,
+    workspacePath: string,
+    harnessId: string,
+    cursor: string | null,
+  ) => Promise<ExternalSessionsListResult>;
+  readonly onPreviewExternalSession: (
+    nodeId: string,
+    workspacePath: string,
+    item: ExternalNativeSessionSummary,
+  ) => void | Promise<void>;
+  readonly onOpenSettings: () => void;
+  readonly onOpenRemotePairing?: (() => void) | undefined;
+}
+
+function statusDotClass(status: ThreadLifecycleStatus): string {
+  switch (status) {
+    case "approval":
+      return "aw-status-dot is-approval is-pulsing";
+    case "question":
+      return "aw-status-dot is-question is-pulsing";
+    case "running":
+      return "aw-status-dot is-running is-pulsing";
+    case "idle":
+      return "aw-status-dot is-idle";
+    case "done":
+      return "aw-status-dot is-done";
+  }
+}
+
+export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
+  const [searchQuery, setSearchQuery] = createSignal("");
+  const [collapsedNodes, setCollapsedNodes] = createSignal<Record<string, boolean>>({});
+  const [collapsedDirs, setCollapsedDirs] = createSignal<Record<string, boolean>>({});
+  const [pinnedDirs, setPinnedDirs] = createSignal<Record<string, boolean>>({});
+  const [expandedDirMore, setExpandedDirMore] = createSignal<Record<string, boolean>>({});
+  const [externalBrowsers, setExternalBrowsers] = createSignal<
+    Record<string, DirectoryExternalBrowserState>
+  >({});
+  const externalTokenByDir = new Map<string, number>();
+  const [contextMenuTarget, setContextMenuTarget] =
+    createSignal<SessionContextMenuTarget | null>(null);
+
+  const isUnsupportedExternalError = (err: unknown): boolean => {
+    if (err && typeof err === "object" && "category" in err) {
+      if ((err as { category?: unknown }).category === "capability_unsupported") {
+        return true;
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return /capability_unsupported|不支持|session\/list/i.test(msg);
+  };
+
+  const handleQueryExternalHarness = async (
+    nodeId: string,
+    dirKey: string,
+    workspacePath: string,
+    harnessId: string,
+    cursor: string | null,
+    append: boolean,
+  ) => {
+    const nextToken = (externalTokenByDir.get(dirKey) ?? 0) + 1;
+    externalTokenByDir.set(dirKey, nextToken);
+
+    setExternalBrowsers((prev) => {
+      const current = prev[dirKey] ?? createClosedDirectoryExternalState(harnessId);
+      return {
+        ...prev,
+        [dirKey]: {
+          ...current,
+          open: true,
+          harnessId,
+          loading: !append,
+          loadingMore: append,
+          unsupportedMessage: null,
+          errorMessage: null,
+          ...(append ? {} : { items: [], nextCursor: null }),
+          requestToken: nextToken,
+        },
+      };
+    });
+
+    try {
+      const result = await props.onListExternalSessions(
+        nodeId,
+        workspacePath,
+        harnessId,
+        cursor,
+      );
+      if (externalTokenByDir.get(dirKey) !== nextToken) {
+        return;
+      }
+      setExternalBrowsers((prev) => {
+        const current = prev[dirKey] ?? createClosedDirectoryExternalState(harnessId);
+        return {
+          ...prev,
+          [dirKey]: applyExternalQuerySuccess(
+            current,
+            nextToken,
+            result.sessions,
+            result.nextCursor,
+            append,
+          ),
+        };
+      });
+    } catch (err) {
+      if (externalTokenByDir.get(dirKey) !== nextToken) {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      const unsupported = isUnsupportedExternalError(err);
+      setExternalBrowsers((prev) => {
+        const current = prev[dirKey] ?? createClosedDirectoryExternalState(harnessId);
+        return {
+          ...prev,
+          [dirKey]: applyExternalQueryError(
+            current,
+            nextToken,
+            harnessId,
+            unsupported,
+            msg,
+          ),
+        };
+      });
+    }
+  };
+
+  const handleCollapseExternalDir = (dirKey: string, defaultHarnessId: string) => {
+    const nextToken = (externalTokenByDir.get(dirKey) ?? 0) + 1;
+    externalTokenByDir.set(dirKey, nextToken);
+    setExternalBrowsers((prev) => {
+      const current = prev[dirKey] ?? createClosedDirectoryExternalState(defaultHarnessId);
+      return {
+        ...prev,
+        [dirKey]: {
+          ...current,
+          open: false,
+          loading: false,
+          loadingMore: false,
+          requestToken: nextToken,
+        },
+      };
+    });
+  };
+
+  const treeModel = createMemo(() =>
+    buildSidebarTreeModel({
+      nodeOrder: props.nodeOrder,
+      nodesById: props.nodesById,
+      timelinesByKey: props.timelinesByKey,
+      statusFilter: props.statusFilter,
+      nodeScope: props.nodeScope,
+      searchQuery: searchQuery(),
+      collapsedNodes: collapsedNodes(),
+      collapsedDirs: collapsedDirs(),
+      pinnedDirs: pinnedDirs(),
+      expandedDirMore: expandedDirMore(),
+    }),
+  );
+
+  const allDirectoriesCollapsed = createMemo(() => {
+    const dirs = treeModel().nodes.flatMap((n) => n.directories);
+    return dirs.length > 0 && dirs.every((d) => d.collapsed);
+  });
+
+  const canCreateAnySession = createMemo(() => {
+    if (props.nodeOrder.length === 0) {
+      return false;
+    }
+    const active = props.nodesById[props.activeNodeId];
+    if (active) {
+      return canWriteSessions(active.grantedScope);
+    }
+    return props.nodeOrder.some((nid) => {
+      const n = props.nodesById[nid];
+      return n ? canWriteSessions(n.grantedScope) : false;
+    });
+  });
+
+  const activeFooterNode = createMemo<WorkbenchNodeEntry | null>(() => {
+    const preferred =
+      props.nodesById[props.activeNodeId] ??
+      (props.nodeScope !== "all" ? props.nodesById[props.nodeScope] : undefined) ??
+      (props.nodeOrder[0] ? props.nodesById[props.nodeOrder[0]] : undefined);
+    return preferred ?? null;
+  });
+
+  const footerDriverSummary = createMemo(() => {
+    if (props.enabledDriverCount !== undefined) {
+      return `${props.enabledDriverCount} 驱动`;
+    }
+    const node = activeFooterNode();
+    if (!node) {
+      return "0 驱动";
+    }
+    const distinctHarnesses = new Set(node.sessions.map((s) => s.harnessId));
+    return `${Math.max(distinctHarnesses.size, node.connected ? 3 : 0)} 驱动`;
+  });
+
+  const contextMenuCanWrite = createMemo(() => {
+    const target = contextMenuTarget();
+    if (!target) {
+      return false;
+    }
+    const node = props.nodesById[target.nodeId];
+    return node ? canWriteSessions(node.grantedScope) : false;
+  });
+
+  const handleToggleCollapseAll = () => {
+    const dirs = treeModel().nodes.flatMap((n) => n.directories);
+    if (dirs.length === 0) {
+      return;
+    }
+    const shouldCollapse = !allDirectoriesCollapsed();
+    setCollapsedDirs((prev) => {
+      const next = { ...prev };
+      for (const dir of dirs) {
+        next[dir.dirKey] = shouldCollapse;
+      }
+      return next;
+    });
+    if (!shouldCollapse) {
+      setCollapsedNodes({});
+    }
+  };
+
+  return (
+    <div class="aw-sidebar-root" data-testid="workbench-sidebar">
+      <SidebarHeader
+        nodeOrder={props.nodeOrder}
+        nodesById={props.nodesById}
+        nodeScope={props.nodeScope}
+        statusFilter={props.statusFilter}
+        searchQuery={searchQuery()}
+        counts={treeModel().counts}
+        allDirectoriesCollapsed={allDirectoriesCollapsed()}
+        canCreateSession={canCreateAnySession()}
+        onSelectNodeScope={(scope) => props.onSelectNodeScope(scope)}
+        onSelectStatusFilter={(filter) => props.onSelectStatusFilter(filter)}
+        onSearchQueryChange={(q) => setSearchQuery(q)}
+        onToggleCollapseAllDirectories={handleToggleCollapseAll}
+        onRequestNewSession={() =>
+          props.onRequestNewSession(
+            props.nodeScope !== "all" ? props.nodeScope : props.activeNodeId || undefined,
+          )
+        }
+      />
+
+      <div
+        class="aw-sidebar-tree scroll-region"
+        data-testid="sidebar-tree-container"
+      >
+        <Show
+          when={props.nodeOrder.length > 0}
+          fallback={
+            <div class="aw-sidebar-empty" data-testid="sidebar-empty-no-nodes">
+              <div>尚未连接任何环境节点</div>
+              <Show when={props.onOpenRemotePairing}>
+                {(openPair) => (
+                  <button
+                    type="button"
+                    class="aw-modal-btn is-primary"
+                    data-testid="sidebar-empty-pair-btn"
+                    onClick={() => openPair()()}
+                  >
+                    <Icon name="link" size={13} />
+                    <span>粘贴配对码接入节点</span>
+                  </button>
+                )}
+              </Show>
+            </div>
+          }
+        >
+          <Show
+            when={treeModel().nodes.some((n) => n.directories.length > 0 || !n.connected)}
+            fallback={
+              <div class="aw-sidebar-empty" data-testid="sidebar-empty-filtered">
+                {props.statusFilter === "archived"
+                  ? "暂无已归档会话"
+                  : "当前筛选条件下暂无会话"}
+              </div>
+            }
+          >
+            <For each={treeModel().nodes}>
+              {(nodeGroup) => {
+                const isProbing = () =>
+                  props.probingNodeIds?.has(nodeGroup.nodeId) === true;
+                const canWriteNode = () => canWriteSessions(nodeGroup.grantedScope);
+                const visibleNodeWhenEmpty = () =>
+                  nodeGroup.directories.length > 0 || !nodeGroup.connected;
+
+                return (
+                  <Show when={visibleNodeWhenEmpty()}>
+                    <section
+                      class={
+                        nodeGroup.connected
+                          ? "aw-node-group"
+                          : "aw-node-group is-offline"
+                      }
+                      data-testid={`sidebar-node-${nodeGroup.nodeId}`}
+                    >
+                      <div class="aw-node-row">
+                        <button
+                          type="button"
+                          class="aw-node-toggle"
+                          data-testid={`sidebar-node-toggle-${nodeGroup.nodeId}`}
+                          aria-expanded={!nodeGroup.collapsed}
+                          onClick={() =>
+                            setCollapsedNodes((prev) => ({
+                              ...prev,
+                              [nodeGroup.nodeId]: !prev[nodeGroup.nodeId],
+                            }))
+                          }
+                        >
+                          <Icon
+                            name={nodeGroup.collapsed ? "chevron-right" : "chevron-down"}
+                            size={13}
+                          />
+                          <span
+                            class={
+                              !nodeGroup.connected
+                                ? "aw-status-dot is-offline is-pulsing"
+                                : nodeGroup.kind === "remote"
+                                  ? "aw-status-dot is-remote"
+                                  : "aw-status-dot is-online"
+                            }
+                          />
+                          <span class="aw-node-label">{nodeGroup.label}</span>
+                        </button>
+
+                        <div class="aw-node-actions">
+                          <Show
+                            when={nodeGroup.connected}
+                            fallback={
+                              <button
+                                type="button"
+                                class="aw-probe-btn"
+                                data-testid={`sidebar-probe-node-${nodeGroup.nodeId}`}
+                                disabled={isProbing()}
+                                title="发送重连探针"
+                                onClick={() => {
+                                  void props.onProbeNode(nodeGroup.nodeId);
+                                }}
+                              >
+                                <Icon name="refresh-cw" size={11} spin={isProbing()} />
+                                <span>{isProbing() ? "握手中" : "重连"}</span>
+                              </button>
+                            }
+                          >
+                            <Show when={canWriteNode()}>
+                              <button
+                                type="button"
+                                class="aw-row-action-btn"
+                                data-testid={`sidebar-node-new-${nodeGroup.nodeId}`}
+                                title="在此节点新建会话"
+                                aria-label={`在 ${nodeGroup.label} 新建会话`}
+                                onClick={() => props.onRequestNewSession(nodeGroup.nodeId)}
+                              >
+                                <Icon name="folder-plus" size={13} />
+                              </button>
+                            </Show>
+                            <span class="aw-node-scope-tag">
+                              {nodeGroup.kind === "remote" ? "远程" : "本机"}
+                            </span>
+                          </Show>
+                        </div>
+                      </div>
+
+                      <Show when={!nodeGroup.collapsed}>
+                        <div class="aw-node-children">
+                          <Show
+                            when={nodeGroup.directories.length > 0}
+                            fallback={
+                              <div
+                                class="aw-ext-status-box"
+                                data-testid={`sidebar-node-empty-${nodeGroup.nodeId}`}
+                              >
+                                <span>
+                                  {nodeGroup.connected
+                                    ? "该节点当前筛选下暂无会话"
+                                    : "节点离线中，可点击右侧重连恢复同步"}
+                                </span>
+                              </div>
+                            }
+                          >
+                            <For each={nodeGroup.directories}>
+                              {(dirGroup) => {
+                                const defaultExtHarness = () =>
+                                  dirGroup.allSessions[0]?.summary.harnessId ?? "codex";
+                                return (
+                                  <div
+                                    class="aw-dir-group"
+                                    data-testid={`sidebar-dir-${dirGroup.dirKey}`}
+                                  >
+                                    <div class="aw-dir-row">
+                                      <button
+                                        type="button"
+                                        class="aw-dir-toggle"
+                                        data-testid={`sidebar-dir-toggle-${dirGroup.dirKey}`}
+                                        title={dirGroup.workspacePath}
+                                        aria-expanded={!dirGroup.collapsed}
+                                        onClick={() =>
+                                          setCollapsedDirs((prev) => ({
+                                            ...prev,
+                                            [dirGroup.dirKey]: !prev[dirGroup.dirKey],
+                                          }))
+                                        }
+                                      >
+                                        <Icon
+                                          name={dirGroup.collapsed ? "folder" : "folder-open"}
+                                          size={13}
+                                          class={dirGroup.pinned ? "aw-dir-pin-icon" : undefined}
+                                        />
+                                        <span
+                                          class="aw-dir-label"
+                                          data-testid={`sidebar-dir-label-${dirGroup.dirKey}`}
+                                        >
+                                          {dirGroup.displayName}
+                                        </span>
+                                      </button>
+
+                                      <Show when={nodeGroup.connected && canWriteNode()}>
+                                        <button
+                                          type="button"
+                                          class="aw-row-action-btn"
+                                          data-testid={`sidebar-dir-new-${dirGroup.dirKey}`}
+                                          title="在此项目目录新建会话"
+                                          aria-label={`在 ${dirGroup.displayName} 新建会话`}
+                                          onClick={() =>
+                                            props.onRequestNewSession(
+                                              nodeGroup.nodeId,
+                                              dirGroup.workspacePath,
+                                            )
+                                          }
+                                        >
+                                          <Icon name="plus" size={12} />
+                                        </button>
+                                      </Show>
+
+                                      <button
+                                        type="button"
+                                        class={
+                                          dirGroup.pinned
+                                            ? "aw-row-action-btn is-pinned"
+                                            : "aw-row-action-btn"
+                                        }
+                                        data-testid={`sidebar-dir-pin-${dirGroup.dirKey}`}
+                                        title={dirGroup.pinned ? "取消置顶" : "置顶项目"}
+                                        aria-label={dirGroup.pinned ? "取消置顶" : "置顶项目"}
+                                        aria-pressed={dirGroup.pinned}
+                                        onClick={() =>
+                                          setPinnedDirs((prev) => ({
+                                            ...prev,
+                                            [makeDirectoryKey(
+                                              nodeGroup.nodeId,
+                                              dirGroup.workspacePath,
+                                            )]: !prev[dirGroup.dirKey],
+                                          }))
+                                        }
+                                      >
+                                        <Icon name="pin" size={12} />
+                                      </button>
+
+                                      <span class="aw-dir-count">{dirGroup.totalCount}</span>
+                                    </div>
+
+                                    <Show when={!dirGroup.collapsed}>
+                                      <div class="aw-dir-children">
+                                        <For each={dirGroup.visibleSessions}>
+                                          {(item) => {
+                                            const isActive = () =>
+                                              !props.externalPreviewThread &&
+                                              props.activeNodeId === item.nodeId &&
+                                              props.selectedSessionId === item.summary.sessionId;
+                                            return (
+                                              <div
+                                                class={
+                                                  isActive()
+                                                    ? "aw-thread-row is-active"
+                                                    : "aw-thread-row"
+                                                }
+                                                data-testid={`sidebar-session-${item.summary.sessionId}`}
+                                                onContextMenu={(e) => {
+                                                  e.preventDefault();
+                                                  setContextMenuTarget({
+                                                    nodeId: item.nodeId,
+                                                    session: item.summary,
+                                                    x: e.clientX,
+                                                    y: e.clientY,
+                                                  });
+                                                }}
+                                              >
+                                                <button
+                                                  type="button"
+                                                  class="aw-thread-select-btn"
+                                                  data-testid={`sidebar-session-select-${item.summary.sessionId}`}
+                                                  onClick={() =>
+                                                    props.onSelectSession(
+                                                      item.nodeId,
+                                                      item.summary.sessionId,
+                                                    )
+                                                  }
+                                                >
+                                                  <div class="aw-thread-main-line">
+                                                    <span
+                                                      class={statusDotClass(item.lifecycleStatus)}
+                                                      data-status={item.lifecycleStatus}
+                                                    />
+                                                    <span class="aw-thread-title">
+                                                      {item.displayTitle}
+                                                    </span>
+                                                  </div>
+                                                  <div class="aw-thread-meta-line">
+                                                    <span class="aw-thread-branch">
+                                                      <Icon name="git-branch" size={11} />
+                                                      <span class="aw-thread-branch-text">
+                                                        {item.displayBranch}
+                                                      </span>
+                                                    </span>
+                                                    <span class="aw-thread-driver">
+                                                      <DriverIcon
+                                                        providerId={item.summary.harnessId}
+                                                        size={11}
+                                                      />
+                                                      <span>
+                                                        {formatCanonicalHarnessName(
+                                                          item.summary.harnessId,
+                                                        )}
+                                                      </span>
+                                                    </span>
+                                                  </div>
+                                                </button>
+
+                                                <button
+                                                  type="button"
+                                                  class="aw-thread-menu-btn"
+                                                  data-testid={`sidebar-session-menu-${item.summary.sessionId}`}
+                                                  title="更多操作"
+                                                  aria-label={`打开 ${item.displayTitle} 操作菜单`}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    const rect =
+                                                      e.currentTarget.getBoundingClientRect();
+                                                    setContextMenuTarget({
+                                                      nodeId: item.nodeId,
+                                                      session: item.summary,
+                                                      x: rect.right - 160,
+                                                      y: rect.bottom + 4,
+                                                    });
+                                                  }}
+                                                >
+                                                  <Icon name="more-horizontal" size={13} />
+                                                </button>
+                                              </div>
+                                            );
+                                          }}
+                                        </For>
+
+                                        <Show when={dirGroup.hiddenCount > 0}>
+                                          <button
+                                            type="button"
+                                            class="aw-tree-more-btn"
+                                            data-testid={`sidebar-dir-expand-more-${dirGroup.dirKey}`}
+                                            onClick={() =>
+                                              setExpandedDirMore((prev) => ({
+                                                ...prev,
+                                                [dirGroup.dirKey]: true,
+                                              }))
+                                            }
+                                          >
+                                            <Icon name="more-horizontal" size={12} />
+                                            <span>
+                                              展开其余 {dirGroup.hiddenCount} 条历史会话
+                                            </span>
+                                          </button>
+                                        </Show>
+
+                                        <Show
+                                          when={
+                                            dirGroup.hiddenCount === 0 &&
+                                            dirGroup.totalCount > 3 &&
+                                            searchQuery().trim().length === 0
+                                          }
+                                        >
+                                          <button
+                                            type="button"
+                                            class="aw-tree-more-btn"
+                                            data-testid={`sidebar-dir-collapse-more-${dirGroup.dirKey}`}
+                                            onClick={() =>
+                                              setExpandedDirMore((prev) => ({
+                                                ...prev,
+                                                [dirGroup.dirKey]: false,
+                                              }))
+                                            }
+                                          >
+                                            <Icon name="chevron-up" size={12} />
+                                            <span>收起历史会话</span>
+                                          </button>
+                                        </Show>
+
+                                        <Show
+                                          when={
+                                            nodeGroup.connected &&
+                                            props.statusFilter !== "archived"
+                                          }
+                                        >
+                                          <DirectoryExternalSessions
+                                            nodeId={nodeGroup.nodeId}
+                                            dirKey={dirGroup.dirKey}
+                                            workspacePath={dirGroup.workspacePath}
+                                            defaultHarnessId={defaultExtHarness()}
+                                            browser={
+                                              externalBrowsers()[dirGroup.dirKey] ??
+                                              createClosedDirectoryExternalState(
+                                                defaultExtHarness(),
+                                              )
+                                            }
+                                            nodeSessions={
+                                              props.nodesById[nodeGroup.nodeId]?.sessions ?? []
+                                            }
+                                            activeExternalKey={
+                                              props.externalPreviewThread?.key ?? null
+                                            }
+                                            adoptedNativeIds={props.adoptedNativeIds}
+                                            onQueryHarness={(hid, cursor, append) => {
+                                              void handleQueryExternalHarness(
+                                                nodeGroup.nodeId,
+                                                dirGroup.dirKey,
+                                                dirGroup.workspacePath,
+                                                hid,
+                                                cursor,
+                                                append,
+                                              );
+                                            }}
+                                            onCollapse={() =>
+                                              handleCollapseExternalDir(
+                                                dirGroup.dirKey,
+                                                defaultExtHarness(),
+                                              )
+                                            }
+                                            onPreviewExternalSession={
+                                              props.onPreviewExternalSession
+                                            }
+                                          />
+                                        </Show>
+                                      </div>
+                                    </Show>
+                                  </div>
+                                );
+                              }}
+                            </For>
+                          </Show>
+                        </div>
+                      </Show>
+                    </section>
+                  </Show>
+                );
+              }}
+            </For>
+          </Show>
+        </Show>
+      </div>
+
+      <footer class="aw-sidebar-footer" data-testid="sidebar-footer">
+        <div class="aw-sidebar-footer-summary">
+          <span
+            class={
+              !activeFooterNode()
+                ? "aw-status-dot is-muted"
+                : !activeFooterNode()!.connected
+                  ? "aw-status-dot is-offline"
+                  : activeFooterNode()!.kind === "remote"
+                    ? "aw-status-dot is-remote"
+                    : "aw-status-dot is-online"
+            }
+          />
+          <span class="aw-sidebar-footer-node" data-testid="sidebar-footer-node">
+            {activeFooterNode()
+              ? activeFooterNode()!.connected
+                ? activeFooterNode()!.label
+                : `${activeFooterNode()!.label} (断连)`
+              : "0 节点已连接"}
+          </span>
+          <span
+            class="aw-sidebar-footer-drivers"
+            data-testid="sidebar-footer-drivers"
+          >
+            {footerDriverSummary()}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          class="aw-sidebar-settings-btn"
+          data-testid="sidebar-open-settings"
+          onClick={() => props.onOpenSettings()}
+        >
+          <Icon name="settings" size={13} />
+          <span>设置</span>
+        </button>
+      </footer>
+
+      <SessionContextMenu
+        target={contextMenuTarget()}
+        canWrite={contextMenuCanWrite()}
+        isExternalPreviewLocked={props.externalPreviewThread !== null}
+        onClose={() => setContextMenuTarget(null)}
+        onRename={(nid, sess) => props.onRequestRenameSession(nid, sess)}
+        onFork={(nid, sess) => props.onRequestForkSession(nid, sess)}
+        onArchive={(nid, sess) => props.onRequestArchiveSession(nid, sess)}
+        onUnarchive={(nid, sess) => props.onRequestUnarchiveSession(nid, sess)}
+        onDeleteHard={(nid, sess) => props.onRequestDeleteHardSession(nid, sess)}
+      />
+    </div>
+  );
+}
