@@ -44,7 +44,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（6 份产物方案与用例靶向审阅） | `independent-reviewer`（不继承规划/起草对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 核查 ACP `elicitation/create` 与 Codex `item/tool/requestUserInput` 线格式对齐、未归属请求不污染看门狗、`SessionWriteToken` 与并发单次裁决屏障、`AttentionTracker` 原子性、零表迁移落盘与全路径脱敏边界 | `verify-suite.mjs --change elicitation-barrier-b06` 与 `npm run check:spec` 通过且 R1/R2 达成零有效高危放行判据 | passed | R1（0 `blocker`、0 `major`，2 `minor` 实施提醒：覆盖无活跃回合断连 `fail_close_pending_elicitations`、空闲前置守卫及 `pending_reverse_kinds` `(corr_id, seq)` 清理） |
-| 集成交付门禁（绑定受测 `commit SHA`） | `independent-reviewer`（不继承 `coder` 对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 聚焦集成 `commit diff`、反向请求阻塞等待与停机清理竞态、并发抢答与 `response_committed` 两阶段一致性、日志/审计零泄漏与入库验收断言真伪 | 受测集成 `commit SHA` 工作区干净、`tester` 验收全部必需项通过且 R1/R2 零有效高危闭环 | pending | 待步骤 4 锁定受测 `commit SHA` 后执行 |
+| 集成交付门禁（绑定受测 `commit SHA`） | `independent-reviewer`（不继承 `coder` 对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]` 聚焦集成 `commit diff`、反向请求阻塞等待与停机清理竞态、并发抢答与 `response_committed` 两阶段一致性、日志/审计零泄漏与入库验收断言真伪 | 受测集成 `commit SHA` 工作区干净、`tester` 验收全部必需项通过且 R1/R2 零有效高危闭环 | passed | R1（集成 commit `bb628798`，`0 blocker`、`0 major`、`0 minor`：契约归一化、写令牌鉴权与 `Persistent` 单次屏障、`AttentionTracker` 零虚假 `Silent`、双驱动与四层单向依赖门禁及脱敏矩阵全部闭环通过） |
 
 ## Main E2E
 
@@ -72,17 +72,27 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待执行
-- 验证命令及退出码：待记录
+- 受测版本：`bb6287987497d7c76c0a122855d556e1ada8d548`（分支 `feat/b06-elicitation`，基线 `333fd782`；`git status --short` 干净；零 `clients/*` 与 `crates/contract/*` 改动）
+- 执行者与环境：不继承开发对话的独立 `independent-tester`（`5f7b235f-cbea-49a5-963f-0bca4dfd9148`）在 Windows 实机隔离 worktree `D:\Project\Auriga\.worktrees\b06-elicitation` 执行；完整原始日志保存于被忽略目录 `testing/runs/elicitation-barrier-b06/`（`01-auriga-contract.log` 至 `10-check-spec.log`）
+- 验证命令及退出码：
+  - `cargo test -p auriga-contract --all-targets --all-features --locked` → 退出码 `0`（33 passed）
+  - `cargo test -p auriga-harness-driver --locked` → 退出码 `0`（18 unit + 14 `acp_driver_integration` passed）
+  - `cargo test -p auriga-control-plane --locked` → 退出码 `0`（74 + 1 + 13 doc-tests passed）
+  - `cargo test -p auriga-control-plane control_plane_internal_directories_enforce_one_way_layering --locked` → 退出码 `0`（1 passed）
+  - `cargo test -p auriga-transcript --locked` → 退出码 `0`（33 passed）
+  - `cargo test -p auriga-host --test mock_acp_harness --test mock_codex_app_server --test elicitation_barrier_e2e --test workspace_dependency_rules --test m2_collab_approvals --test codex_app_server_interop --test headless_session_loop --locked` → 退出码 `0`（`elicitation_barrier_e2e` 4/4、`workspace_dependency_rules` 8/8、`m2_collab_approvals` 3/3、`codex_app_server_interop` 7 passed / 4 ignored、`headless_session_loop` 8 passed / 4 ignored）
+  - `cargo clippy --workspace --all-targets -- -D warnings` → 退出码 `0`
+  - `cargo fmt --all -- --check` → 退出码 `0`
+  - `npm run check:web` → 退出码 `0`（静态门禁 10/10、`vitest` 56/56、`vite build`、Playwright Chromium + WebKit 38/38 passed）
+  - `npm run check:spec` → 退出码 `0`（13 active/durable specs + 28 archived + 12 suites 236 cases, 188/188 scenarios mapped）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-044 | tester | - | not-run | 待集成门禁执行 |
-| ACP-045 | tester | - | not-run | 待集成门禁执行 |
-| SESS-027 | tester | - | not-run | 待集成门禁执行 |
-| SESS-028 | tester | - | not-run | 待集成门禁执行 |
-| PROT-034 | tester | - | not-run | 待集成门禁执行 |
+| ACP-044 | independent-tester | `bb628798` | passed | 原始日志 `testing/runs/elicitation-barrier-b06/02-auriga-harness-driver.log` 与 `06-auriga-host-integration.log`；`initialize` 仅配对表单能力、`requestedSchema` / `questions` 归一化、非表单 `url` 与空参拦截、子会话发布栅栏与全结构体脱敏 `Debug` 全部验证通过 |
+| ACP-045 | independent-tester | `bb628798` | passed | 原始日志 `testing/runs/elicitation-barrier-b06/02-auriga-harness-driver.log` 与 `06-auriga-host-integration.log`；缩时看门狗等待 `> 2 * turn_idle_timeout` 不误杀、`$/cancel_request` 与 `serverRequest/resolved` 自动取消、并发审批计数隔离与停机进程树归零全部验证通过 |
+| SESS-027 | independent-tester | `bb628798` | passed | 原始日志 `testing/runs/elicitation-barrier-b06/03-auriga-control-plane.log`、`05-auriga-transcript.log` 与 `06-auriga-host-integration.log`；写令牌鉴权、`16_384` 字节与单/多选校验、并发抢答唯一生效、持久幂等、`response_committed == false` 降级与 `transcript.db` Schema v5 无损还原验证通过 |
+| SESS-028 | independent-tester | `bb628798` | passed | 原始日志 `testing/runs/elicitation-barrier-b06/03-auriga-control-plane.log`、`04-control-plane-layering.log` 与 `06-auriga-host-integration.log`；全路径自动 `Cancelled` 失败关闭、`AttentionTracker` 零虚假 `Silent`、日志与 `control.db` 零哨兵泄漏、四层及工作区单向依赖门禁全绿 |
+| PROT-034 | independent-tester | `bb628798` | passed | 原始日志 `testing/runs/elicitation-barrier-b06/01-auriga-contract.log`、`03-auriga-control-plane.log` 与 `09-check-web.log`；强类型往返与闭合失败关闭、脱敏 `Debug`、`CommandDurability::Persistent`、写权拦截及真实 `SessionActor` 裁决与跨端零漂移全绿 |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：本机未设置 `AURIGA_CODEX_ACP_CMD` / `AURIGA_PI_ACP_CMD`，且真实外部模型是否主动触发反向结构化提问具备非确定性，对应真实外部模型探针路径记为 `not-run`；本轮实机测试环境为 Windows，Linux 与 macOS 跨平台构建运行在本地记为 `not-run`（交由 CI 三平台矩阵覆检）。
+- 问题关闭依据：编码前 R1 仅 2 项实施提示已全部落盘闭环；集成交付 R1 给出 `0 findings / passed`。
