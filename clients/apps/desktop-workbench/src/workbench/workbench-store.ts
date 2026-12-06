@@ -10,18 +10,25 @@ import {
   applyHistoryPage,
   applyStreamDelta,
   applySubagentsList,
+  collectSessionTreePendingGates,
   createEmptySessionTimeline,
   makeSessionKey,
   resetSessionGeneration,
   type AccessScope,
   type ApprovalCardPayload,
   type CursorStreamFrame,
+  type ElicitationCardPayload,
+  type ExternalPreviewItem,
+  type FileDiffPayload,
   type HostStatusSnapshot,
+  type PlanChecklistPayload,
+  type ProjectedTimelineItem,
   type RemoteDisconnectCategory,
   type SessionHistoryPageResult,
   type SessionSubagentsListResult,
   type SessionSummary,
   type SessionTimelineState,
+  type SessionTreePendingGates,
   type StorageStatsResult,
   type SubagentDelegationPayload,
   type SubagentIndexEntry,
@@ -29,7 +36,9 @@ import {
   type TimelineDelta,
   type TimelineGenerationToken,
   type TimelineItemKind,
+  type TurnUsagePayload,
   type UserPromptStatus,
+  type WorkspaceFileChangeKind,
 } from "@auriga/contract-client";
 import type { DesktopStartupMode, RemoteNodeSnapshot } from "./platform-port.js";
 
@@ -39,6 +48,68 @@ export interface PendingAttachmentChip {
   name: string;
   mediaType: string;
   byteLen: number;
+}
+
+/** 输入框内 `@` 工作区相对路径引用芯片状态。 */
+export interface WorkspaceMentionChip {
+  path: string;
+  label?: string | undefined;
+  changeKind?: WorkspaceFileChangeKind | null | undefined;
+}
+
+/** 按复合会话键隔离保存的输入框草稿、引用芯片与待发附件。 */
+export interface SessionComposerDraft {
+  text: string;
+  mentions: WorkspaceMentionChip[];
+  pendingAttachments: PendingAttachmentChip[];
+}
+
+/** 触发临时 `Blob` 租约释放的四类清理场景原因。 */
+export type BlobLeaseReleaseReason =
+  | "remove_attachment"
+  | "session_delete_hard"
+  | "remote_node_disconnect"
+  | "remote_node_remove"
+  | "leave_external_preview";
+
+/** 单次临时 `Blob` 租约释放记录（供审计与测试验证）。 */
+export interface ReleasedBlobLeaseRecord {
+  readonly nodeId: string;
+  readonly blobId: string;
+  readonly reason: BlobLeaseReleaseReason;
+  readonly releasedAtMs: number;
+}
+
+/** 创建工作台状态控制器时的可选宿主能力注入选项。 */
+export interface WorkbenchStoreOptions {
+  readonly releaseBlobLease?:
+    | ((
+        nodeId: string,
+        blobId: string,
+        reason: BlobLeaseReleaseReason,
+      ) => void | Promise<void>)
+    | undefined;
+}
+
+/** 会话生命周期聚合状态（严格优先级：`approval -> question -> running -> done -> idle`）。 */
+export type ThreadLifecycleStatus = "approval" | "question" | "running" | "done" | "idle";
+
+/** 侧栏会话状态筛选胶囊。 */
+export type SidebarStatusFilter = "all" | "blocked" | "running" | "done" | "archived";
+
+/** 侧栏节点范围筛选。 */
+export type SidebarNodeScope = "all" | (string & {});
+
+/** 零落库外部原生历史只读预览槽位模型（绝不写入 `sessions` 或 `timelinesByKey`）。 */
+export interface ExternalPreviewThreadState {
+  readonly key: string;
+  readonly nodeId: string;
+  readonly harnessId: string;
+  readonly nativeSessionId: string;
+  readonly workspacePath: string;
+  readonly title: string | null;
+  readonly items: readonly ExternalPreviewItem[];
+  readonly truncated: boolean;
 }
 
 /** 单个受管节点在工作台 Store 中的实时状态。 */
@@ -74,6 +145,12 @@ interface MutableTimelineItem {
   delegation: SubagentDelegationPayload | null;
   approvalCard: ApprovalCardPayload | null;
   promptStatus: UserPromptStatus | null;
+  fileDiff: FileDiffPayload | null;
+  turnUsage: TurnUsagePayload | null;
+  compactedAtMs: number | null;
+  payloadRawBytes: number | null;
+  planChecklist: PlanChecklistPayload | null;
+  elicitationCard: ElicitationCardPayload | null;
 }
 
 /** `createStore` 内部使用的可变会话时间线模型（与 `SessionTimelineState` 结构兼容）。 */
@@ -107,10 +184,231 @@ export interface WorkbenchStoreState {
   sessions: SessionSummary[];
   includeArchived: boolean;
   selectedSessionId: string | null;
+  sidebarStatusFilter: SidebarStatusFilter;
+  sidebarNodeScope: SidebarNodeScope;
+  pinnedSessionKey: string | null;
+  composerDraftsByKey: Record<string, SessionComposerDraft>;
+  externalPreviewThread: ExternalPreviewThreadState | null;
+  releasedBlobLeaseLog: ReleasedBlobLeaseRecord[];
   timelinesByKey: Record<string, MutableSessionTimeline>;
   loadingHistory: boolean;
   pendingAttachments: PendingAttachmentChip[];
   statusBanner: string | null;
+}
+
+/** 构造外部原生会话只读预览专用草稿作用域键：`ext::${nodeId}::${harnessId}::${nativeSessionId}`。 */
+export function makeExternalPreviewKey(
+  nodeId: string,
+  harnessId: string,
+  nativeSessionId: string,
+): string {
+  return `ext::${nodeId}::${harnessId}::${nativeSessionId}`;
+}
+
+function createEmptyComposerDraft(): SessionComposerDraft {
+  return {
+    text: "",
+    mentions: [],
+    pendingAttachments: [],
+  };
+}
+
+function cloneComposerDraft(draft: SessionComposerDraft): SessionComposerDraft {
+  return {
+    text: draft.text,
+    mentions: draft.mentions.map((m) => ({ ...m })),
+    pendingAttachments: draft.pendingAttachments.map((a) => ({ ...a })),
+  };
+}
+
+function isComposerDraftNonEmpty(draft: SessionComposerDraft | undefined | null): boolean {
+  if (!draft) {
+    return false;
+  }
+  return (
+    draft.text.length > 0 ||
+    draft.mentions.length > 0 ||
+    draft.pendingAttachments.length > 0
+  );
+}
+
+function extractNodeIdFromScopeKey(scopeKey: string, fallbackNodeId: string): string {
+  if (scopeKey.startsWith("ext::")) {
+    const rest = scopeKey.slice("ext::".length);
+    const sep = rest.indexOf("::");
+    return sep > 0 ? rest.slice(0, sep) : fallbackNodeId;
+  }
+  const sep = scopeKey.indexOf("::");
+  if (sep > 0) {
+    const candidate = scopeKey.slice(0, sep);
+    return candidate === "__default__" ? fallbackNodeId : candidate;
+  }
+  return fallbackNodeId;
+}
+
+function hasLoadedTimelineContent(
+  timeline: SessionTimelineState | null | undefined,
+): boolean {
+  if (!timeline) {
+    return false;
+  }
+  return (
+    timeline.mainItems.length > 0 || Object.keys(timeline.subagentTimelines).length > 0
+  );
+}
+
+function hasIncompleteStreamingWorkInItems(
+  items: readonly ProjectedTimelineItem[],
+): boolean {
+  for (const item of items) {
+    if (item.kind === "subagent_delegation" && item.delegation?.status === "running") {
+      return true;
+    }
+    if (
+      !item.isComplete &&
+      item.kind !== "approval_card" &&
+      item.kind !== "elicitation_card"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判定会话当前是否仍存在真实活跃运行中的工作（独立于阻塞式审批/提问门禁）。
+ *
+ * 一旦回合完结、不再存在未定稿的非门禁流式条目且子代理全部收敛，必须返回 `false`。
+ */
+export function hasLiveRunningWork(
+  summary: SessionSummary | null | undefined,
+  timeline: SessionTimelineState | null | undefined,
+): boolean {
+  if (summary?.isRunning === true) {
+    return true;
+  }
+  if (!timeline) {
+    return false;
+  }
+  if (timeline.subagentIndex.some((entry) => entry.status === "running")) {
+    return true;
+  }
+  if (hasIncompleteStreamingWorkInItems(timeline.mainItems)) {
+    return true;
+  }
+  for (const subTimeline of Object.values(timeline.subagentTimelines)) {
+    if (hasIncompleteStreamingWorkInItems(subTimeline.items)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判定会话当前是否因待决审批或待决结构化提问而阻塞等待用户介入。
+ *
+ * 时间线尚未载入时兜底参考 `summary.pendingApprovals`。
+ */
+export function isThreadBlockedOnUser(
+  summary: SessionSummary | null | undefined,
+  timeline: SessionTimelineState | null | undefined,
+): boolean {
+  if (timeline && hasLoadedTimelineContent(timeline)) {
+    const gates = collectSessionTreePendingGates(timeline);
+    return gates.pendingApprovals.length > 0 || gates.pendingElicitations.length > 0;
+  }
+  return (summary?.pendingApprovals ?? 0) > 0;
+}
+
+/** 判定会话当前是否处于活跃回合（运行中或等待用户裁决阻塞）。 */
+export function isThreadActiveTurn(
+  summary: SessionSummary | null | undefined,
+  timeline: SessionTimelineState | null | undefined,
+): boolean {
+  return hasLiveRunningWork(summary, timeline) || isThreadBlockedOnUser(summary, timeline);
+}
+
+/**
+ * 计算会话聚合生命周期状态。
+ *
+ * 严格优先级：`approval > question > running > done > idle`。
+ */
+export function computeThreadLifecycleStatus(
+  summary: SessionSummary | null | undefined,
+  timeline: SessionTimelineState | null | undefined,
+): ThreadLifecycleStatus {
+  const loaded = hasLoadedTimelineContent(timeline);
+  const gates = timeline ? collectSessionTreePendingGates(timeline) : null;
+
+  if (
+    (gates !== null && gates.pendingApprovals.length > 0) ||
+    (!loaded && (summary?.pendingApprovals ?? 0) > 0)
+  ) {
+    return "approval";
+  }
+  if (gates !== null && gates.pendingElicitations.length > 0) {
+    return "question";
+  }
+  if (hasLiveRunningWork(summary, timeline)) {
+    return "running";
+  }
+  if (timeline != null && timeline.mainItems.length > 0) {
+    return "done";
+  }
+  return "idle";
+}
+
+/** 按主动侧栏状态筛选胶囊与节点范围判定指定会话是否命中筛选列表。 */
+export function matchesSidebarFilter(
+  summary: SessionSummary,
+  timeline: SessionTimelineState | null | undefined,
+  sessionNodeId: string,
+  statusFilter: SidebarStatusFilter,
+  nodeScope: SidebarNodeScope,
+): boolean {
+  if (nodeScope !== "all" && sessionNodeId !== nodeScope) {
+    return false;
+  }
+  if (statusFilter === "archived") {
+    return Boolean(summary.archived);
+  }
+  if (summary.archived) {
+    return false;
+  }
+  if (statusFilter === "all") {
+    return true;
+  }
+  const status = computeThreadLifecycleStatus(summary, timeline);
+  if (statusFilter === "blocked") {
+    return status === "approval" || status === "question";
+  }
+  if (statusFilter === "done") {
+    return status === "done" || status === "idle";
+  }
+  return status === "running";
+}
+
+/**
+ * 防跳台守卫：在非用户主动换筛选操作期间，仅校对节点在线、节点范围与归档态一致性，
+ * 故意忽略 `blocked` / `running` / `done` 动态状态变迁，避免画布在操作卡片后突然跳台。
+ */
+export function canKeepActiveThreadPinned(
+  summary: SessionSummary | null | undefined,
+  sessionNodeId: string,
+  nodeConnected: boolean,
+  statusFilter: SidebarStatusFilter,
+  nodeScope: SidebarNodeScope,
+): boolean {
+  if (!summary || !nodeConnected) {
+    return false;
+  }
+  if (nodeScope !== "all" && sessionNodeId !== nodeScope) {
+    return false;
+  }
+  if (Boolean(summary.archived) !== (statusFilter === "archived")) {
+    return false;
+  }
+  return true;
 }
 
 function toMutableTimeline(src: SessionTimelineState): MutableSessionTimeline {
@@ -161,8 +459,15 @@ function normalizeScopeString(raw: string | null | undefined): AccessScope {
   }
 }
 
+const EMPTY_TREE_GATES: SessionTreePendingGates = {
+  pendingApprovals: [],
+  pendingElicitations: [],
+  pendingApprovalCountBySubagent: {},
+  pendingElicitationCountBySubagent: {},
+};
+
 /** 创建基于 SolidJS `createStore` 的路径级多节点工作台状态控制器。 */
-export function createWorkbenchStore() {
+export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   const [state, setState] = createStore<WorkbenchStoreState>({
     startupMode: "local_host",
     localNodeId: null,
@@ -180,11 +485,115 @@ export function createWorkbenchStore() {
     sessions: [],
     includeArchived: false,
     selectedSessionId: null,
+    sidebarStatusFilter: "all",
+    sidebarNodeScope: "all",
+    pinnedSessionKey: null,
+    composerDraftsByKey: {},
+    externalPreviewThread: null,
+    releasedBlobLeaseLog: [],
     timelinesByKey: {},
     loadingHistory: false,
     pendingAttachments: [],
     statusBanner: null,
   });
+
+  const resolveCurrentDraftScope = (): { readonly key: string; readonly nodeId: string } => {
+    if (state.externalPreviewThread) {
+      return {
+        key: state.externalPreviewThread.key,
+        nodeId: state.externalPreviewThread.nodeId,
+      };
+    }
+    const nid = state.activeNodeId || state.nodeId || state.localNodeId || "";
+    const sid =
+      state.selectedSessionId ??
+      (nid ? (state.nodesById[nid]?.selectedSessionId ?? null) : null);
+    if (nid && sid) {
+      return { key: makeSessionKey(nid, sid), nodeId: nid };
+    }
+    return {
+      key: nid ? `${nid}::__unselected__` : "__default__::__unselected__",
+      nodeId: nid,
+    };
+  };
+
+  const syncPendingAttachmentsMirror = () => {
+    const scope = resolveCurrentDraftScope();
+    const draft = state.composerDraftsByKey[scope.key];
+    const nextAttachments = draft ? draft.pendingAttachments.map((a) => ({ ...a })) : [];
+    setState("pendingAttachments", nextAttachments);
+  };
+
+  const releaseAttachmentsForNode = (
+    nodeId: string,
+    attachments: readonly PendingAttachmentChip[],
+    reason: BlobLeaseReleaseReason,
+  ) => {
+    if (attachments.length === 0) {
+      return;
+    }
+    const nowMs = Date.now();
+    const records: ReleasedBlobLeaseRecord[] = [];
+    for (const chip of attachments) {
+      if (!chip.blobId) {
+        continue;
+      }
+      records.push({
+        nodeId,
+        blobId: chip.blobId,
+        reason,
+        releasedAtMs: nowMs,
+      });
+      if (options?.releaseBlobLease) {
+        try {
+          const res = options.releaseBlobLease(nodeId, chip.blobId, reason);
+          if (
+            res !== null &&
+            typeof res === "object" &&
+            "then" in res &&
+            typeof res.then === "function"
+          ) {
+            void Promise.resolve(res).catch(() => {
+              // 孤立吸收异步租约释放失败，防止中断其余 blobId 释放与状态清理
+            });
+          }
+        } catch {
+          // 孤立吸收同步抛出异常，防止中断其余 blobId 释放与状态清理
+        }
+      }
+    }
+    if (records.length > 0) {
+      setState("releasedBlobLeaseLog", (prev) => [...prev, ...records]);
+    }
+  };
+
+  const releaseAllDraftsForNode = (nodeId: string, reason: BlobLeaseReleaseReason) => {
+    const regularPrefix = `${nodeId}::`;
+    const externalPrefix = `ext::${nodeId}::`;
+    const collectedAttachments: PendingAttachmentChip[] = [];
+
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        for (const key of Object.keys(drafts)) {
+          if (key.startsWith(regularPrefix) || key.startsWith(externalPrefix)) {
+            const entry = drafts[key];
+            if (entry && entry.pendingAttachments.length > 0) {
+              collectedAttachments.push(...entry.pendingAttachments.map((a) => ({ ...a })));
+            }
+            delete drafts[key];
+          }
+        }
+      }),
+    );
+
+    if (state.externalPreviewThread?.nodeId === nodeId) {
+      setState("externalPreviewThread", null);
+    }
+
+    syncPendingAttachmentsMirror();
+    releaseAttachmentsForNode(nodeId, collectedAttachments, reason);
+  };
 
   const projectNodeToRoot = (nodeId: string) => {
     const entry = state.nodesById[nodeId];
@@ -198,7 +607,9 @@ export function createWorkbenchStore() {
         hostStatus: null,
         sessions: [],
         selectedSessionId: null,
+        pinnedSessionKey: null,
       });
+      syncPendingAttachmentsMirror();
       return;
     }
     const visible = filterVisibleSessions(entry.sessions, state.includeArchived);
@@ -210,8 +621,12 @@ export function createWorkbenchStore() {
       grantedScope: entry.grantedScope,
       hostStatus: entry.hostStatus,
       selectedSessionId: entry.selectedSessionId,
+      pinnedSessionKey: entry.selectedSessionId
+        ? makeSessionKey(entry.nodeId, entry.selectedSessionId)
+        : null,
     });
     setState("sessions", reconcile(visible, { key: "sessionId" }));
+    syncPendingAttachmentsMirror();
   };
 
   const ensureNodeEntry = (
@@ -301,7 +716,25 @@ export function createWorkbenchStore() {
     }
   };
 
+  const disconnectRemoteNode = (nodeId: string, reason = "disconnected") => {
+    if (state.nodesById[nodeId]) {
+      setState("nodesById", nodeId, {
+        connected: false,
+        status: "disconnected",
+        disconnectReason: reason,
+      });
+      if (state.activeNodeId === nodeId || state.nodeId === nodeId) {
+        setState({
+          connected: false,
+          disconnectReason: reason,
+        });
+      }
+    }
+    releaseAllDraftsForNode(nodeId, "remote_node_disconnect");
+  };
+
   const removeRemoteNode = (nodeId: string) => {
+    releaseAllDraftsForNode(nodeId, "remote_node_remove");
     setState("nodeOrder", (prev) => prev.filter((id) => id !== nodeId));
     setState(
       "nodesById",
@@ -375,9 +808,105 @@ export function createWorkbenchStore() {
     });
   };
 
+  const clearExternalPreviewThread = (
+    reason: BlobLeaseReleaseReason = "leave_external_preview",
+  ) => {
+    const prev = state.externalPreviewThread;
+    if (!prev) {
+      return;
+    }
+    const prevDraft = state.composerDraftsByKey[prev.key];
+    const stagedAttachments = prevDraft
+      ? prevDraft.pendingAttachments.map((a) => ({ ...a }))
+      : [];
+    setState("externalPreviewThread", null);
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        delete drafts[prev.key];
+      }),
+    );
+    syncPendingAttachmentsMirror();
+    releaseAttachmentsForNode(prev.nodeId, stagedAttachments, reason);
+  };
+
+  const openExternalPreviewThread = (input: {
+    readonly nodeId: string;
+    readonly harnessId: string;
+    readonly nativeSessionId: string;
+    readonly workspacePath: string;
+    readonly title?: string | null | undefined;
+    readonly items: readonly ExternalPreviewItem[];
+    readonly truncated: boolean;
+  }): ExternalPreviewThreadState => {
+    const nextKey = makeExternalPreviewKey(
+      input.nodeId,
+      input.harnessId,
+      input.nativeSessionId,
+    );
+    if (state.externalPreviewThread && state.externalPreviewThread.key !== nextKey) {
+      clearExternalPreviewThread("leave_external_preview");
+    }
+    const nextPreview: ExternalPreviewThreadState = {
+      key: nextKey,
+      nodeId: input.nodeId,
+      harnessId: input.harnessId,
+      nativeSessionId: input.nativeSessionId,
+      workspacePath: input.workspacePath,
+      title: input.title ?? null,
+      items: input.items.map((it) => ({ ...it })),
+      truncated: input.truncated,
+    };
+    setState("externalPreviewThread", nextPreview);
+    syncPendingAttachmentsMirror();
+    return nextPreview;
+  };
+
+  const adoptExternalPreviewThread = (registeredSessionId: string) => {
+    const preview = state.externalPreviewThread;
+    if (!preview) {
+      selectSession(registeredSessionId);
+      return;
+    }
+    const targetNodeId = preview.nodeId;
+    const targetKey = makeSessionKey(targetNodeId, registeredSessionId);
+    const extDraft = state.composerDraftsByKey[preview.key];
+    const targetDraft = state.composerDraftsByKey[targetKey];
+
+    setState("externalPreviewThread", null);
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        if (
+          extDraft &&
+          isComposerDraftNonEmpty(extDraft) &&
+          !isComposerDraftNonEmpty(targetDraft)
+        ) {
+          drafts[targetKey] = cloneComposerDraft(extDraft);
+        }
+        delete drafts[preview.key];
+      }),
+    );
+
+    if (state.nodesById[targetNodeId]) {
+      setState("nodesById", targetNodeId, "selectedSessionId", registeredSessionId);
+      if (state.activeNodeId !== targetNodeId) {
+        projectNodeToRoot(targetNodeId);
+        return;
+      }
+    }
+    setState({
+      selectedSessionId: registeredSessionId,
+      pinnedSessionKey: targetKey,
+    });
+    syncPendingAttachmentsMirror();
+  };
+
   const switchActiveNode = (nodeId: string) => {
     if (!state.nodesById[nodeId]) return;
-    setState("pendingAttachments", []);
+    if (state.externalPreviewThread) {
+      clearExternalPreviewThread("leave_external_preview");
+    }
     projectNodeToRoot(nodeId);
   };
 
@@ -418,6 +947,9 @@ export function createWorkbenchStore() {
   };
 
   const selectSession = (sessionId: string | null, targetNodeId?: string) => {
+    if (state.externalPreviewThread) {
+      clearExternalPreviewThread("leave_external_preview");
+    }
     const nid = targetNodeId ?? (state.activeNodeId || state.nodeId);
     if (nid && state.nodesById[nid]) {
       setState("nodesById", nid, "selectedSessionId", sessionId);
@@ -426,16 +958,130 @@ export function createWorkbenchStore() {
         return;
       }
     }
-    setState("selectedSessionId", sessionId);
+    setState({
+      selectedSessionId: sessionId,
+      pinnedSessionKey: nid && sessionId ? makeSessionKey(nid, sessionId) : null,
+    });
+    syncPendingAttachmentsMirror();
   };
 
   const selectNodeAndSession = (nodeId: string, sessionId: string) => {
     if (!state.nodesById[nodeId]) return;
-    if (state.activeNodeId !== nodeId) {
-      setState("pendingAttachments", []);
+    if (state.externalPreviewThread) {
+      clearExternalPreviewThread("leave_external_preview");
     }
     setState("nodesById", nodeId, "selectedSessionId", sessionId);
     projectNodeToRoot(nodeId);
+  };
+
+  const applySidebarFilter = (
+    nextStatusFilter?: SidebarStatusFilter | null,
+    nextNodeScope?: SidebarNodeScope | null,
+  ) => {
+    const targetFilter = nextStatusFilter ?? state.sidebarStatusFilter;
+    const targetScope = nextNodeScope ?? state.sidebarNodeScope;
+    setState({
+      sidebarStatusFilter: targetFilter,
+      sidebarNodeScope: targetScope,
+    });
+
+    if (state.externalPreviewThread) {
+      const ext = state.externalPreviewThread;
+      const extNodeConnected = state.nodesById[ext.nodeId]?.connected ?? true;
+      const keepExt =
+        targetFilter === "all" &&
+        extNodeConnected &&
+        (targetScope === "all" || ext.nodeId === targetScope);
+      if (!keepExt) {
+        clearExternalPreviewThread("leave_external_preview");
+      } else {
+        return;
+      }
+    }
+
+    const curNodeId = state.activeNodeId || state.nodeId;
+    const curSessionId = state.selectedSessionId;
+    const curNode = curNodeId ? state.nodesById[curNodeId] : undefined;
+    const curSummary = curSessionId
+      ? (curNode?.sessions.find((s) => s.sessionId === curSessionId) ??
+        state.sessions.find((s) => s.sessionId === curSessionId))
+      : undefined;
+    const curTimeline =
+      curNodeId && curSessionId
+        ? state.timelinesByKey[makeSessionKey(curNodeId, curSessionId)]
+        : undefined;
+    const curNodeConnected = curNode ? curNode.connected : state.connected;
+
+    if (
+      curSummary &&
+      curNodeConnected &&
+      matchesSidebarFilter(curSummary, curTimeline, curNodeId, targetFilter, targetScope)
+    ) {
+      setState(
+        "pinnedSessionKey",
+        curNodeId && curSessionId ? makeSessionKey(curNodeId, curSessionId) : null,
+      );
+      return;
+    }
+
+    const candidateNodeIds =
+      targetScope !== "all"
+        ? [targetScope]
+        : state.nodeOrder.length > 0
+          ? state.nodeOrder
+          : curNodeId
+            ? [curNodeId]
+            : [];
+
+    for (const nid of candidateNodeIds) {
+      const nodeEntry = state.nodesById[nid];
+      if (!nodeEntry || !nodeEntry.connected) {
+        continue;
+      }
+      for (const summary of nodeEntry.sessions) {
+        const tl = state.timelinesByKey[makeSessionKey(nid, summary.sessionId)];
+        if (matchesSidebarFilter(summary, tl, nid, targetFilter, targetScope)) {
+          if (nid !== state.activeNodeId) {
+            setState("nodesById", nid, "selectedSessionId", summary.sessionId);
+            projectNodeToRoot(nid);
+          } else {
+            setState("nodesById", nid, "selectedSessionId", summary.sessionId);
+            setState({
+              selectedSessionId: summary.sessionId,
+              pinnedSessionKey: makeSessionKey(nid, summary.sessionId),
+            });
+            syncPendingAttachmentsMirror();
+          }
+          return;
+        }
+      }
+    }
+
+    // 回退处理仅调用 setSessions 未走 nodesById 的单节点兼容状态
+    if (!curNode && state.connected && (targetScope === "all" || curNodeId === targetScope)) {
+      for (const summary of state.sessions) {
+        const tl = state.timelinesByKey[makeSessionKey(curNodeId, summary.sessionId)];
+        if (matchesSidebarFilter(summary, tl, curNodeId, targetFilter, targetScope)) {
+          setState({
+            selectedSessionId: summary.sessionId,
+            pinnedSessionKey: curNodeId
+              ? makeSessionKey(curNodeId, summary.sessionId)
+              : null,
+          });
+          syncPendingAttachmentsMirror();
+          return;
+        }
+      }
+    }
+
+    if (curNodeId && state.nodesById[curNodeId]) {
+      setState("nodesById", curNodeId, "selectedSessionId", null);
+    }
+    setState({
+      selectedSessionId: null,
+      pinnedSessionKey: null,
+    });
+    syncPendingAttachmentsMirror();
   };
 
   const setLoadingHistory = (loading: boolean) => {
@@ -449,7 +1095,8 @@ export function createWorkbenchStore() {
   const ensureSessionKey = (nodeId: string, sessionId: string) => {
     const key = makeSessionKey(nodeId, sessionId);
     if (!state.timelinesByKey[key]) {
-      const summary = state.sessions.find((s) => s.sessionId === sessionId);
+      const nodeSessions = state.nodesById[nodeId]?.sessions ?? state.sessions;
+      const summary = nodeSessions.find((s) => s.sessionId === sessionId);
       setState(
         "timelinesByKey",
         key,
@@ -516,8 +1163,7 @@ export function createWorkbenchStore() {
 
   /**
    * 路径级应用实时流式增量：
-   * 若目标条目已存在于主列表且仅为 `text` / `isComplete` / `approvalCard` / `delegation` 更新，
-   * 直接按索引定点写字段，避免整体替换数组导致外层视图抖动或失焦。
+   * 若目标条目已存在于主列表，直接按索引定点写字段，避免整体替换数组导致外层视图抖动或失焦。
    */
   const mergeStreamDelta = (nodeId: string, frame: CursorStreamFrame<TimelineDelta>) => {
     const key = ensureSessionKey(nodeId, frame.streamId);
@@ -567,6 +1213,18 @@ export function createWorkbenchStore() {
             }
             if (frame.delta.approvalCard != null) {
               itemDraft.approvalCard = frame.delta.approvalCard;
+            }
+            if (frame.delta.fileDiff != null) {
+              itemDraft.fileDiff = frame.delta.fileDiff;
+            }
+            if (frame.delta.turnUsage != null) {
+              itemDraft.turnUsage = frame.delta.turnUsage;
+            }
+            if (frame.delta.planChecklist != null) {
+              itemDraft.planChecklist = frame.delta.planChecklist;
+            }
+            if (frame.delta.elicitationCard != null) {
+              itemDraft.elicitationCard = frame.delta.elicitationCard;
             }
             if (frame.mergeMode === "replace") {
               itemDraft.promptStatus = frame.delta.promptStatus ?? null;
@@ -627,7 +1285,8 @@ export function createWorkbenchStore() {
       const nextSessions = entry.sessions.filter((s) => s.sessionId !== sessionId);
       setState("nodesById", nodeId, "sessions", nextSessions);
       if (entry.selectedSessionId === sessionId) {
-        const nextSel = filterVisibleSessions(nextSessions, state.includeArchived)[0]?.sessionId ?? null;
+        const nextSel =
+          filterVisibleSessions(nextSessions, state.includeArchived)[0]?.sessionId ?? null;
         setState("nodesById", nodeId, "selectedSessionId", nextSel);
       }
     }
@@ -635,28 +1294,221 @@ export function createWorkbenchStore() {
       const filtered = state.sessions.filter((s) => s.sessionId !== sessionId);
       setState("sessions", filtered);
       if (state.selectedSessionId === sessionId) {
-        setState("selectedSessionId", filtered[0]?.sessionId ?? null);
+        const nextSel = filtered[0]?.sessionId ?? null;
+        setState({
+          selectedSessionId: nextSel,
+          pinnedSessionKey: nextSel ? makeSessionKey(nodeId, nextSel) : null,
+        });
       }
     }
     const key = makeSessionKey(nodeId, sessionId);
+    if (state.pinnedSessionKey === key) {
+      const activeSel = state.selectedSessionId;
+      setState(
+        "pinnedSessionKey",
+        activeSel && state.activeNodeId ? makeSessionKey(state.activeNodeId, activeSel) : null,
+      );
+    }
+    const existingDraft = state.composerDraftsByKey[key];
+    const stagedAttachments = existingDraft
+      ? existingDraft.pendingAttachments.map((a) => ({ ...a }))
+      : [];
+
     setState(
       "timelinesByKey",
       produce((map) => {
         delete map[key];
       }),
     );
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        delete drafts[key];
+      }),
+    );
+    syncPendingAttachmentsMirror();
+    releaseAttachmentsForNode(nodeId, stagedAttachments, "session_delete_hard");
   };
 
-  const addPendingAttachment = (chip: PendingAttachmentChip) => {
-    setState("pendingAttachments", (prev) => [...prev, chip]);
+  const getComposerDraft = (scopeKey?: string): SessionComposerDraft => {
+    const targetKey = scopeKey ?? resolveCurrentDraftScope().key;
+    const existing = state.composerDraftsByKey[targetKey];
+    return existing ? cloneComposerDraft(existing) : createEmptyComposerDraft();
   };
 
-  const removePendingAttachment = (blobId: string) => {
-    setState("pendingAttachments", (prev) => prev.filter((item) => item.blobId !== blobId));
+  const setDraftText = (text: string, scopeKey?: string) => {
+    const targetKey = scopeKey ?? resolveCurrentDraftScope().key;
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        const current = drafts[targetKey] ?? createEmptyComposerDraft();
+        drafts[targetKey] = {
+          ...current,
+          text,
+        };
+      }),
+    );
   };
 
-  const clearPendingAttachments = () => {
-    setState("pendingAttachments", []);
+  const addMentionChip = (chip: WorkspaceMentionChip, scopeKey?: string) => {
+    const targetKey = scopeKey ?? resolveCurrentDraftScope().key;
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        const current = drafts[targetKey] ?? createEmptyComposerDraft();
+        const withoutDup = current.mentions.filter((m) => m.path !== chip.path);
+        drafts[targetKey] = {
+          ...current,
+          mentions: [...withoutDup, { ...chip }],
+        };
+      }),
+    );
+  };
+
+  const removeMentionChip = (path: string, scopeKey?: string) => {
+    const targetKey = scopeKey ?? resolveCurrentDraftScope().key;
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        const current = drafts[targetKey];
+        if (!current) {
+          return;
+        }
+        drafts[targetKey] = {
+          ...current,
+          mentions: current.mentions.filter((m) => m.path !== path),
+        };
+      }),
+    );
+  };
+
+  const clearMentionChips = (scopeKey?: string) => {
+    const targetKey = scopeKey ?? resolveCurrentDraftScope().key;
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        const current = drafts[targetKey];
+        if (!current) {
+          return;
+        }
+        drafts[targetKey] = {
+          ...current,
+          mentions: [],
+        };
+      }),
+    );
+  };
+
+  const addPendingAttachment = (chip: PendingAttachmentChip, scopeKey?: string) => {
+    const currentScope = resolveCurrentDraftScope();
+    const targetKey = scopeKey ?? currentScope.key;
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        const current = drafts[targetKey] ?? createEmptyComposerDraft();
+        drafts[targetKey] = {
+          ...current,
+          pendingAttachments: [...current.pendingAttachments, { ...chip }],
+        };
+      }),
+    );
+    if (targetKey === currentScope.key) {
+      syncPendingAttachmentsMirror();
+    }
+  };
+
+  const removePendingAttachment = (blobId: string, scopeKey?: string) => {
+    const currentScope = resolveCurrentDraftScope();
+    const targetKey = scopeKey ?? currentScope.key;
+    const ownerNodeId = extractNodeIdFromScopeKey(targetKey, currentScope.nodeId);
+    const existing = state.composerDraftsByKey[targetKey];
+    const removedChips = existing
+      ? existing.pendingAttachments.filter((item) => item.blobId === blobId).map((a) => ({ ...a }))
+      : [];
+
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        const current = drafts[targetKey];
+        if (!current) {
+          return;
+        }
+        drafts[targetKey] = {
+          ...current,
+          pendingAttachments: current.pendingAttachments.filter(
+            (item) => item.blobId !== blobId,
+          ),
+        };
+      }),
+    );
+    if (targetKey === currentScope.key) {
+      syncPendingAttachmentsMirror();
+    }
+    releaseAttachmentsForNode(ownerNodeId, removedChips, "remove_attachment");
+  };
+
+  const clearPendingAttachments = (scopeKey?: string) => {
+    const currentScope = resolveCurrentDraftScope();
+    const targetKey = scopeKey ?? currentScope.key;
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        const current = drafts[targetKey];
+        if (!current) {
+          return;
+        }
+        drafts[targetKey] = {
+          ...current,
+          pendingAttachments: [],
+        };
+      }),
+    );
+    if (targetKey === currentScope.key) {
+      syncPendingAttachmentsMirror();
+    }
+  };
+
+  const consumeComposerDraft = (scopeKey?: string): SessionComposerDraft => {
+    const currentScope = resolveCurrentDraftScope();
+    const targetKey = scopeKey ?? currentScope.key;
+    const existing = state.composerDraftsByKey[targetKey];
+    const snapshot = existing ? cloneComposerDraft(existing) : createEmptyComposerDraft();
+    setState(
+      "composerDraftsByKey",
+      produce((drafts) => {
+        delete drafts[targetKey];
+      }),
+    );
+    if (targetKey === currentScope.key) {
+      syncPendingAttachmentsMirror();
+    }
+    return snapshot;
+  };
+
+  const getActiveThreadLifecycleStatus = (): ThreadLifecycleStatus => {
+    if (state.externalPreviewThread) {
+      return state.externalPreviewThread.items.length > 0 ? "done" : "idle";
+    }
+    const nid = state.activeNodeId || state.nodeId;
+    const sid = state.selectedSessionId;
+    if (!sid) {
+      return "idle";
+    }
+    const nodeSessions = nid ? (state.nodesById[nid]?.sessions ?? state.sessions) : state.sessions;
+    const summary = nodeSessions.find((s) => s.sessionId === sid);
+    const timeline = nid ? state.timelinesByKey[makeSessionKey(nid, sid)] : undefined;
+    return computeThreadLifecycleStatus(summary, timeline);
+  };
+
+  const getSessionPendingGates = (
+    nodeId: string,
+    sessionId: string,
+  ): SessionTreePendingGates => {
+    const timeline = state.timelinesByKey[makeSessionKey(nodeId, sessionId)];
+    if (!timeline) {
+      return EMPTY_TREE_GATES;
+    }
+    return collectSessionTreePendingGates(timeline);
   };
 
   /**
@@ -687,6 +1539,7 @@ export function createWorkbenchStore() {
     state,
     setStartupMeta,
     upsertRemoteNodeSnapshot,
+    disconnectRemoteNode,
     removeRemoteNode,
     switchActiveNode,
     selectNodeAndSession,
@@ -697,6 +1550,7 @@ export function createWorkbenchStore() {
     setSessions,
     setIncludeArchived,
     selectSession,
+    applySidebarFilter,
     setLoadingHistory,
     setStatusBanner,
     mergeHistoryPage,
@@ -704,9 +1558,20 @@ export function createWorkbenchStore() {
     mergeStreamDelta,
     resetGeneration,
     removeSessionLocally,
+    getComposerDraft,
+    setDraftText,
+    addMentionChip,
+    removeMentionChip,
+    clearMentionChips,
     addPendingAttachment,
     removePendingAttachment,
     clearPendingAttachments,
+    consumeComposerDraft,
+    getActiveThreadLifecycleStatus,
+    getSessionPendingGates,
+    openExternalPreviewThread,
+    clearExternalPreviewThread,
+    adoptExternalPreviewThread,
     resetForReconnect,
   };
 }
