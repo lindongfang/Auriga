@@ -44,7 +44,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（6 产物方案与用例靶向审阅） | 独立 `reviewer`（`b03-reviewer`，不继承编码对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]`：核对 Codex `turn/start` `sandboxPolicy`/`approvalPolicy` 实机线格式、ACP `extra` 无损保留、`-32601` 不静默降级、控制面 `SessionWriteToken` 鉴权与只读拦截、BYO-CLI 红线与零 `clients/*`/`crates/contract` 越界、测试防假阳性 | `verify-suite.mjs` 与 `npm run check:spec` 全绿，且独立审阅达到 R1/R2 收敛判据 | passed | `R1 -> R2 (clean-pass / R2-001 closed)`；`verify-suite.mjs` 与 `npm run check:spec` 全绿，`R1-001`–`R1-003` 与 `R2-001` 全部核验关闭 |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]`：核查最终 `git diff`（零 `clients/*`/`crates/contract` 改动）、`PermittedSessionHandle` 转发、冷重连状态同步、驱动失败无脏写、BYO-CLI 无密钥泄漏与真实测试断言 | 全部有效高危问题完成 R1/R2 闭环闭单且与独立 `tester` 共享同一干净 `commit SHA` | pending | 待集成交付后锁定 `commit SHA` 检视 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（`b03-reviewer`，不继承开发对话） | `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]`：核查最终 `git diff`（零 `clients/*`/`crates/contract` 改动）、`PermittedSessionHandle` 转发、冷重连状态同步、驱动失败无脏写、BYO-CLI 无密钥泄漏与真实测试断言 | 全部有效高危问题完成 R1/R2 闭环闭单且与独立 `tester` 共享同一干净 `commit SHA` | passed | `fbfe893295cc886260ace74cdc1f6ae42844d9e0`：`PASSED (0 blocking / 0 major)`；三大靶向视角直读核验全通过 |
 
 ## Main E2E
 
@@ -62,7 +62,7 @@ mode: required
 
 ## Handoff
 
-- 开发工作全部在隔离 worktree `d:\Project\Auriga\.worktrees\b03-model-permission-switch`（分支 `feat/b03-model-permission-switch`）完成；待 WP1–WP3 开发任务勾 `- [x]` 且工作区干净后，锁定唯一集成 `commit SHA` 交独立 `tester` 与 `reviewer` 并行验收与检视。
+- 归档同步：所有开发、测试与独立门禁均在隔离 worktree `d:\Project\Auriga\.worktrees\b03-model-permission-switch`（分支 `feat/b03-model-permission-switch`，集成基线 `fbfe893295cc886260ace74cdc1f6ae42844d9e0`）完成闭环，现按四步原子归档收尾（不推送远端）。
 
 ## Findings
 
@@ -75,18 +75,28 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待锁定集成 `commit SHA`
-- 执行者与环境：待执行（Windows PowerShell 5.1，`CARGO_TARGET_DIR = d:\Project\Auriga\.target-wt\b03`）
-- 验证命令及退出码：待执行
+- 受测版本：`fbfe893295cc886260ace74cdc1f6ae42844d9e0`
+- 执行者与环境：独立 `tester`（`b03-tester`）于 Windows PowerShell 5.1，`CARGO_TARGET_DIR = d:\Project\Auriga\.target-wt\b03`（原始日志：`testing/runs/driver-model-permission-switch/integration-run.md`）
+- 验证命令及退出码：
+  - `cargo test -p auriga-harness-driver --locked`：退出码 `0`（`29 passed; 0 failed; 0 ignored`）
+  - `cargo test -p auriga-control-plane --locked`：退出码 `0`（`67 unit + 14 doctests passed; 0 failed`）
+  - `cargo test -p auriga-contract --locked`：退出码 `0`（`32 passed; 0 failed; 0 ignored`）
+  - `cargo test -p auriga-host --test driver_model_permission_switch --locked`：退出码 `0`（`2 passed; 0 failed; 3 ignored`）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked`：退出码 `0`（`8 passed; 0 failed; 0 ignored`）
+  - `cargo test --workspace --locked`：退出码 `0`（`352 passed; 0 failed; 16 ignored`）
+  - `cargo clippy --workspace --all-targets --locked -- -D warnings`：退出码 `0`
+  - `cargo fmt --all -- --check`：退出码 `0`
+  - `npm run check:spec`：退出码 `0`
+  - L6 实机探针（`-- --ignored --nocapture`）：`codex` 退出码 `0`（`6.79s`）；`agy` 退出码 `0`（`0.18s`，仅握手与冷态能力）；`pi` `not-run`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| ACP-042 | pending | - | pending | 待独立门禁执行 |
-| ACP-043 | pending | - | pending | 待独立门禁执行 |
-| ACP-044 | pending | - | pending | 待独立门禁执行 |
-| SESS-029 | pending | - | pending | 待独立门禁执行 |
-| SESS-030 | pending | - | pending | 待独立门禁执行 |
-| PROT-036 | pending | - | pending | 待独立门禁执行 |
+| ACP-042 | independent `b03-tester` | `fbfe893295cc886260ace74cdc1f6ae42844d9e0` | passed | `auriga-harness-driver`(29)、`acp_042_...` 与 `workspace_dependency_rules`(8) 全绿，诱饵环境变量与 `extra` 保真核验通过 |
+| ACP-043 | independent `b03-tester` | `fbfe893295cc886260ace74cdc1f6ae42844d9e0` | passed | `acp_043_and_sess_026_...` 与驱动单测实测通过，涵盖 `session/set_mode`/`set_model`、`-32601` 及 Codex 三档 `turn/start` 线格式 |
+| ACP-044 | independent `b03-tester` | `fbfe893295cc886260ace74cdc1f6ae42844d9e0` | partial (`codex` passed; `agy` handshake passed; `pi` not-run) | `codex` 实测 `model/list` + 只读回合 + `capabilities` 全绿；`agy` 实测 stdio `initialize` + 冷态 `capabilities`（探针未覆 `session/new` 及回合）；`pi` 因本机仅支持 `--mode rpc` 缺 stdio ACP CLI 记为 `not-run` |
+| SESS-029 | independent `b03-tester` | `fbfe893295cc886260ace74cdc1f6ae42844d9e0` | passed | 分层门禁、RBAC 零驱动调用、语法/能力校验及 `Persistent` 幂等重放/冲突测试全绿（`SESS-025` 因 `main` 合入 `B-01` 与 `B-04` 顺延为 `SESS-029`） |
+| SESS-030 | independent `b03-tester` | `fbfe893295cc886260ace74cdc1f6ae42844d9e0` | passed | 失败零脏写、`WatchTopic::SessionsSummary` 广播、`idle_reclaim_override` 卸载保持、重连同步失败回收与未配置 ACP 防误发全部通过（顺延为 `SESS-030`） |
+| PROT-036 | independent `b03-tester` | `fbfe893295cc886260ace74cdc1f6ae42844d9e0` | passed | 契约回归、控制面双边界及 `git diff` 零 `clients/*` / `crates/contract` / SQLite Schema 变动核查全通过（`PROT-033` 因 `main` 合入 `C-02` 顺延为 `PROT-036`） |
 
-- 未执行项与已知限制：待实测记录
-- 问题关闭依据：none
+- 未执行项与已知限制：`ACP-044` 中 `pi` 侧因本机无 stdio ACP 适配器且 `AURIGA_PI_ACP_CMD` 未配置而如实记为 `not-run`；`acp_044_real_agy_acp_probe` 实机覆盖至 `initialize` 握手与冷态 `capabilities("agy")`，未测真实 `agy` `session/new` 及切换回合；独立 `reviewer` 工具集无命令执行权限，由独立 `tester` 实测输出补齐工作树干净度与编译/命令退出码证据。
+- 问题关闭依据：pre-code `R1-001`–`R1-003` 与 `R2-001` 已全部核验关闭；集成审查 `fbfe893295cc886260ace74cdc1f6ae42844d9e0` 零阻塞零重大问题。

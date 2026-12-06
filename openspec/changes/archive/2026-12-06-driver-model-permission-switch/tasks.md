@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP4 固定本地分支 `feat/b03-model-permission-switch` 干净集成 `commit SHA`，由独立 `tester` 与独立 `reviewer` 并行完成 `ACP-042`–`ACP-044`、`SESS-029`–`SESS-030`、`PROT-036` 验收及 `[Lens-Contract]`/`[Lens-Security]`/`[Lens-Platform]` 靶向检视；完成判据：全部阻断问题闭环、真实测试结果写入 `plan.md`、编码前与集成门禁均标 `passed`。
+- [x] 2.1 WP4 固定本地分支 `feat/b03-model-permission-switch` 干净集成 `commit SHA`，由独立 `tester` 与独立 `reviewer` 并行完成 `ACP-042`–`ACP-044`、`SESS-029`–`SESS-030`、`PROT-036` 验收及 `[Lens-Contract]`/`[Lens-Security]`/`[Lens-Platform]` 靶向检视；完成判据：全部阻断问题闭环、真实测试结果写入 `plan.md`、编码前与集成门禁均标 `passed`。
 
 ## Workflow follow-up
 
