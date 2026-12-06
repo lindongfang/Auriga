@@ -13,26 +13,28 @@ use auriga_contract::{
     AccessScope, ApprovalDecideParams, ApprovalDecidedResult, AttentionDigestEnvelope,
     AttentionUrgency, BlobLeaseReleaseParams, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceApproveParams, DeviceListResult, DeviceRevokeParams,
-    DeviceRevokeResult, EmptyCommandAck, ExternalNativeSessionSummary, ExternalPreviewItem,
-    ExternalSessionPreviewParams, ExternalSessionPreviewResult, ExternalSessionPromptParams,
-    ExternalSessionPromptResult, ExternalSessionsListParams, ExternalSessionsListResult,
-    HarnessCapabilities, HarnessCircuitResetParams, HarnessConfigListResult,
-    HarnessConfigUpdateParams, HarnessRuntimeConfigItem, HostBackupCreateParams,
-    HostBackupCreatedResult, HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult,
-    HostDoctorSummary, HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION,
-    PairedDeviceSummary, PairingRequestDecideParams, PairingRequestDecidedResult,
-    PairingRequestsListResult, PushTargetRegisterParams, PushTargetRegisteredResult,
-    PushTargetUnregisteredResult, RemoteEnableParams, RemoteGatewayStatusResult,
-    RemotePairingCodeParams, RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams,
-    SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams,
-    SessionCreatedResult, SessionDeleteHardParams, SessionDeletedResult, SessionForkParams,
-    SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams,
-    SessionListResult, SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult,
-    SessionPromptParams, SessionRenameParams, SessionRevertParams, SessionRevertedResult,
-    SessionReviewParams, SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
+    DeviceRevokeResult, ElicitationRespondParams, ElicitationRespondedResult, EmptyCommandAck,
+    ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
+    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
+    ExternalSessionsListParams, ExternalSessionsListResult, HarnessCapabilities,
+    HarnessCircuitResetParams, HarnessConfigListResult, HarnessConfigUpdateParams,
+    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult,
+    HostConcurrencyUpdateParams, HostConcurrencyUpdatedResult, HostDoctorSummary,
+    HostStatusSnapshot, KeyProtectionLevel, PRODUCT_VERSION, PROTOCOL_VERSION, PairedDeviceSummary,
+    PairingRequestDecideParams, PairingRequestDecidedResult, PairingRequestsListResult,
+    PushTargetRegisterParams, PushTargetRegisteredResult, PushTargetUnregisteredResult,
+    RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
+    RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
+    SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
+    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
+    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
+    SessionPrewarmParams, SessionPrewarmResult, SessionPromptAcceptedResult, SessionPromptParams,
+    SessionRenameParams, SessionRevertParams, SessionRevertedResult, SessionReviewParams,
+    SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
     SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
     StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
-    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic,
+    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
+    WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -42,10 +44,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::domain::attention::{AttentionSnapshot, AttentionTransition};
 use crate::domain::hpke_digest::seal_attention_digest_envelope_sec1;
-use crate::domain::ops::TwoTierIdempotencyService;
+use crate::domain::ops::{TwoTierIdempotencyService, normalize_session_title};
 use crate::domain::session_hub::{
-    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionResourcePolicy,
-    WorkspaceCanonicalizer, default_workspace_canonicalizer,
+    CursorSubscription, DEFAULT_REPLAY_RING_CAPACITY, SessionHub, SessionLiveSummary,
+    SessionResourcePolicy, WorkspaceCanonicalizer, default_workspace_canonicalizer,
 };
 use crate::domain::trust::{
     ClientReadToken, ConnectionGrant, DEFAULT_MIN_PAIRING_TTL_SECONDS, DEFAULT_PAIRING_TTL_SECONDS,
@@ -57,7 +59,7 @@ use crate::domain::trust::{
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::{
     ControlStore, ControlStoreError, HostBackupPort, NoopHostBackupPort, PairedDeviceWrite,
-    PushTargetRecord,
+    PushTargetRecord, SessionRecord,
 };
 use crate::ports::harness::{ExternalPreviewBudget, HarnessLaunchSpec, HarnessPort};
 use crate::ports::remote_gateway::{
@@ -312,6 +314,14 @@ impl ControlPlaneApp {
         self.session_hub.prewarm_actor_closed_retries()
     }
 
+    #[cfg(test)]
+    pub(crate) fn begin_deleting_session_for_test(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::domain::session_hub::DeletingSessionGuard, ContractErrorCategory> {
+        self.session_hub.begin_deleting_session(session_id)
+    }
+
     /// 克隆返回唯一信任闸门共享句柄（供连接注册表等后台任务订阅撤销事件）。
     #[must_use]
     pub fn trust_arc(&self) -> Arc<TrustGate> {
@@ -367,7 +377,9 @@ impl ControlPlaneApp {
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
             | CommandPayload::ExternalSessionsList(_)
-            | CommandPayload::ExternalSessionPreview(_) => {
+            | CommandPayload::ExternalSessionPreview(_)
+            | CommandPayload::WorkspaceFilesList(_)
+            | CommandPayload::WorkspaceReadFile(_) => {
                 self.dispatch_admin_or_read_command(grant, command).await
             }
             CommandPayload::DeviceList(_)
@@ -396,6 +408,7 @@ impl ControlPlaneApp {
             | CommandPayload::SessionRevert(_)
             | CommandPayload::SessionReview(_)
             | CommandPayload::ApprovalDecide(_)
+            | CommandPayload::ElicitationRespond(_)
             | CommandPayload::BlobLeaseRelease(_) => {
                 self.dispatch_session_write_command(grant, command).await
             }
@@ -429,6 +442,7 @@ impl ControlPlaneApp {
             let msg = match command {
                 CommandPayload::SessionPrewarm(_) => "当前连接范围无会话预热权限",
                 CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
+                CommandPayload::ElicitationRespond(_) => "当前连接范围无结构化提问回答权限",
                 CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
                 _ => "当前连接范围无会话写入权限",
             };
@@ -489,6 +503,11 @@ impl ControlPlaneApp {
                 self.approval_decide(grant, write, params).await,
                 CommandResponse::ApprovalDecide,
                 "权限审批裁决被拒绝",
+            ),
+            CommandPayload::ElicitationRespond(params) => map_outcome(
+                self.elicitation_respond(write, params).await,
+                CommandResponse::ElicitationRespond,
+                "提交结构化提问裁决失败",
             ),
             CommandPayload::BlobLeaseRelease(params) => map_outcome(
                 self.release_ephemeral_blob(grant, write, params).await,
@@ -615,60 +634,79 @@ impl ControlPlaneApp {
                     "创建宿主一致性备份失败",
                 )
             }
-            CommandPayload::SessionHistoryPage(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无会话历史只读权限");
-                };
-                map_outcome(
-                    self.session_history_page(read, params).await,
-                    CommandResponse::SessionHistoryPage,
-                    "查询会话历史分页失败",
-                )
-            }
-            CommandPayload::SessionSubagentsList(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无子 Agent 侧表只读权限");
-                };
-                map_outcome(
-                    self.session_subagents_list(read, params).await,
-                    CommandResponse::SessionSubagentsList,
-                    "查询子 Agent 侧表失败",
-                )
-            }
-            CommandPayload::SessionList(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无会话列表只读权限");
-                };
-                map_outcome(
-                    self.session_list(read, params).await,
-                    CommandResponse::SessionList,
-                    "查询会话列表失败",
-                )
-            }
-            CommandPayload::ExternalSessionsList(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无外部原生会话列表只读权限");
-                };
-                map_outcome(
-                    self.external_sessions_list(read, params).await,
-                    CommandResponse::ExternalSessionsList,
-                    "列举外部原生会话失败",
-                )
-            }
-            CommandPayload::ExternalSessionPreview(params) => {
-                let Some(read) = grant.read_token() else {
-                    return unauthorized_outcome("当前连接范围无外部原生会话只读预览权限");
-                };
-                map_outcome(
-                    self.external_session_preview(read, params).await,
-                    CommandResponse::ExternalSessionPreview,
-                    "预览外部原生会话失败",
-                )
+            CommandPayload::SessionHistoryPage(_)
+            | CommandPayload::SessionSubagentsList(_)
+            | CommandPayload::SessionList(_)
+            | CommandPayload::ExternalSessionsList(_)
+            | CommandPayload::ExternalSessionPreview(_)
+            | CommandPayload::WorkspaceFilesList(_)
+            | CommandPayload::WorkspaceReadFile(_) => {
+                self.dispatch_read_command(grant, command).await
             }
             _ => err_outcome(
                 ContractErrorCategory::InvalidRequest,
                 "未受支持的只读或管理命令",
             ),
+        }
+    }
+
+    async fn dispatch_read_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(read) = grant.read_token() else {
+            let msg = match command {
+                CommandPayload::SessionHistoryPage(_) => "当前连接范围无会话历史只读权限",
+                CommandPayload::SessionSubagentsList(_) => "当前连接范围无子 Agent 侧表只读权限",
+                CommandPayload::SessionList(_) => "当前连接范围无会话列表只读权限",
+                CommandPayload::ExternalSessionsList(_) => "当前连接范围无外部原生会话列表只读权限",
+                CommandPayload::ExternalSessionPreview(_) => {
+                    "当前连接范围无外部原生会话只读预览权限"
+                }
+                CommandPayload::WorkspaceFilesList(_) => "当前连接范围无工作区文件列表只读权限",
+                CommandPayload::WorkspaceReadFile(_) => "当前连接范围无工作区文件只读读取权限",
+                _ => "当前连接范围无只读查询权限",
+            };
+            return unauthorized_outcome(msg);
+        };
+        match command {
+            CommandPayload::SessionHistoryPage(params) => map_outcome(
+                self.session_history_page(read, params).await,
+                CommandResponse::SessionHistoryPage,
+                "查询会话历史分页失败",
+            ),
+            CommandPayload::SessionSubagentsList(params) => map_outcome(
+                self.session_subagents_list(read, params).await,
+                CommandResponse::SessionSubagentsList,
+                "查询子 Agent 侧表失败",
+            ),
+            CommandPayload::SessionList(params) => map_outcome(
+                self.session_list(read, params).await,
+                CommandResponse::SessionList,
+                "查询会话列表失败",
+            ),
+            CommandPayload::ExternalSessionsList(params) => map_outcome(
+                self.external_sessions_list(read, params).await,
+                CommandResponse::ExternalSessionsList,
+                "列举外部原生会话失败",
+            ),
+            CommandPayload::ExternalSessionPreview(params) => map_outcome(
+                self.external_session_preview(read, params).await,
+                CommandResponse::ExternalSessionPreview,
+                "预览外部原生会话失败",
+            ),
+            CommandPayload::WorkspaceFilesList(params) => map_outcome(
+                self.workspace_files_list(read, params).await,
+                CommandResponse::WorkspaceFilesList,
+                "查询工作区文件列表失败",
+            ),
+            CommandPayload::WorkspaceReadFile(params) => map_outcome(
+                self.workspace_read_file(read, params).await,
+                CommandResponse::WorkspaceReadFile,
+                "读取工作区文件失败",
+            ),
+            _ => unreachable!("仅只读查询指令应分发到此路由"),
         }
     }
 
@@ -1398,18 +1436,47 @@ impl ControlPlaneApp {
             .await
     }
 
-    /// 重命名指定会话展示标题占位入口（需持 [`SessionWriteToken`]，后续后端任务接入持久化与广播）。
+    /// 重命名指定会话展示标题（需持 [`SessionWriteToken`]，持久化更新并触发摘要广播）。
     ///
     /// # Errors
     ///
-    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    /// 会话标识空白/不存在/正在硬删除、标题含控制字符或超长返回 [`ContractErrorCategory::InvalidRequest`]；
+    /// 存储不可用或超时返回 [`ContractErrorCategory::InternalUnavailable`]。
     pub async fn session_rename(
         &self,
         _write: &SessionWriteToken,
-        _params: SessionRenameParams,
+        params: SessionRenameParams,
     ) -> Result<SessionSummary, ContractErrorCategory> {
-        Err(ContractErrorCategory::CapabilityUnsupported)
+        if params.session_id.trim().is_empty()
+            || self.session_hub.is_deleting_session(&params.session_id)?
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        let normalized_title = normalize_session_title(params.title)?;
+        let sid = params.session_id;
+        let store = Arc::clone(&self.control_store);
+        let now_ms = current_unix_ms();
+        let bridge = spawn_blocking(move || {
+            let updated = store.update_session_title(&sid, normalized_title, now_ms)?;
+            let ws_path = store
+                .get_workspace(&updated.workspace_id)?
+                .map_or_else(String::new, |w| w.canonical_path);
+            Ok::<_, ControlStoreError>((updated, ws_path))
+        });
+        let (updated, ws_path) = tokio::time::timeout(Duration::from_secs(5), bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+
+        self.session_hub.notify_watch_updated();
+        let live = self
+            .session_hub
+            .live_summaries()
+            .get(&updated.session_id)
+            .copied();
+        let capabilities = self.harness_port.capabilities(&updated.harness_id).await;
+        Ok(self.build_session_summary(updated, ws_path, live, capabilities))
     }
 
     /// 运行期更新会话模型或权限模式占位入口（需持 [`SessionWriteToken`]，后续后端任务接入驱动切换）。
@@ -1591,6 +1658,48 @@ impl ControlPlaneApp {
                 source_actor,
             )
             .await
+    }
+
+    /// 结构化提问卡裁决占位入口（需持 [`SessionWriteToken`]，待后续 `#306` 接入挂起状态机）。
+    ///
+    /// # Errors
+    ///
+    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    pub async fn elicitation_respond(
+        &self,
+        _write: &SessionWriteToken,
+        _params: ElicitationRespondParams,
+    ) -> Result<ElicitationRespondedResult, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    /// 只读查询工作区文件树占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入真实文件枚举）。
+    ///
+    /// # Errors
+    ///
+    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    pub async fn workspace_files_list(
+        &self,
+        _read: &ClientReadToken,
+        _params: WorkspaceFilesListParams,
+    ) -> Result<WorkspaceFilesListResult, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
+    }
+
+    /// 只读读取工作区文件源码（内联/Blob 混合）占位入口（需持 [`ClientReadToken`]，待后续 `#307` 接入）。
+    ///
+    /// # Errors
+    ///
+    /// 在后端实现就绪前固定返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    pub async fn workspace_read_file(
+        &self,
+        _read: &ClientReadToken,
+        _params: WorkspaceReadFileParams,
+    ) -> Result<WorkspaceReadFileResult, ContractErrorCategory> {
+        Err(ContractErrorCategory::CapabilityUnsupported)
     }
 
     /// 由受控旁路入口为已授权连接暂存临时上行 `Blob`（归属严格取自 [`ConnectionGrant::client_id`]）。
@@ -2223,6 +2332,34 @@ impl ControlPlaneApp {
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 
+    fn build_session_summary(
+        &self,
+        record: SessionRecord,
+        workspace_path: String,
+        live: Option<SessionLiveSummary>,
+        capabilities: HarnessCapabilities,
+    ) -> SessionSummary {
+        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
+        SessionSummary {
+            session_id: record.session_id,
+            workspace_path,
+            harness_id: record.harness_id,
+            title: record.title,
+            archived: record.archived,
+            generation: live.map_or(fallback_gen, |l| l.generation),
+            is_running: live.is_some_and(|l| l.is_running),
+            pending_approvals: live.map_or(0, |l| l.pending_approvals),
+            queued_inputs: live.map_or(0, |l| l.queued_inputs),
+            capabilities,
+            model: None,
+            permission_mode: None,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
+        }
+    }
+
     async fn load_session_summaries(
         &self,
         include_archived: bool,
@@ -2237,7 +2374,6 @@ impl ControlPlaneApp {
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))?;
-        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
         let live_map = self.session_hub.live_summaries();
         let mut cap_cache: HashMap<String, HarnessCapabilities> = HashMap::new();
         for s in &sessions {
@@ -2255,24 +2391,7 @@ impl ControlPlaneApp {
                     .map_or_else(String::new, |w| w.canonical_path.clone());
                 let live = live_map.get(&s.session_id).copied();
                 let capabilities = cap_cache.get(&s.harness_id).cloned().unwrap_or_default();
-                SessionSummary {
-                    session_id: s.session_id,
-                    workspace_path: ws_path,
-                    harness_id: s.harness_id,
-                    title: s.title,
-                    archived: s.archived,
-                    generation: live.map_or(fallback_gen, |l| l.generation),
-                    is_running: live.is_some_and(|l| l.is_running),
-                    pending_approvals: live.map_or(0, |l| l.pending_approvals),
-                    queued_inputs: live.map_or(0, |l| l.queued_inputs),
-                    capabilities,
-                    model: None,
-                    permission_mode: None,
-                    git_branch: None,
-                    is_worktree: false,
-                    worktree_path: None,
-                    worktree_cleaned: false,
-                }
+                self.build_session_summary(s, ws_path, live, capabilities)
             })
             .collect();
         Ok(summaries)

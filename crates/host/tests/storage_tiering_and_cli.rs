@@ -92,6 +92,8 @@ fn write_heavy_tool_call(
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append tool_call");
@@ -625,6 +627,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append user");
@@ -645,6 +649,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append assistant");
@@ -679,6 +685,8 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 file_diff: None,
                 turn_usage: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             },
         })
         .expect("append delegation");

@@ -604,6 +604,65 @@
           "grantedRole": "notifier"
         }
       }
+    },
+    {
+      "type": "command",
+      "requestId": "req-elicit-submit",
+      "command": {
+        "action": "elicitation_respond",
+        "payload": {
+          "sessionId": "sess-01",
+          "elicitationId": "el-01",
+          "decision": {
+            "kind": "submit",
+            "answers": [
+              {
+                "questionId": "q-1",
+                "selectedOptionIds": ["opt-1"]
+              }
+            ],
+            "customNote": "请优先保留默认安全策略"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-elicit-cancel",
+      "command": {
+        "action": "elicitation_respond",
+        "payload": {
+          "sessionId": "sess-01",
+          "elicitationId": "el-02",
+          "decision": {
+            "kind": "cancelled"
+          }
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ws-files-list",
+      "command": {
+        "action": "workspace_files_list",
+        "payload": {
+          "sessionId": "sess-01",
+          "changedOnly": true,
+          "pathPrefix": "crates/contract"
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-ws-read-file",
+      "command": {
+        "action": "workspace_read_file",
+        "payload": {
+          "sessionId": "sess-01",
+          "path": "crates/contract/src/lib.rs",
+          "includeBase": true
+        }
+      }
     }
   ],
   "serverFrames": [
@@ -1837,6 +1896,171 @@
             "harnesses": [],
             "globalMaxConcurrentProcesses": 8,
             "activeRootProcesses": 1
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-c02",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 201,
+          "anchorSeq": 201
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "plan:t1",
+          "kind": "plan_checklist",
+          "turnIndex": 1,
+          "isComplete": false,
+          "textDelta": null,
+          "planChecklist": {
+            "title": "本轮任务规划清单",
+            "items": [
+              {
+                "id": "step-1",
+                "text": "冻结契约",
+                "status": "completed"
+              },
+              {
+                "id": "step-2",
+                "text": "控制面路由占位",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "stream_delta",
+      "subscriptionId": "sub-c02",
+      "frame": {
+        "streamId": "sess-01",
+        "stamp": {
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "eventSeq": 202,
+          "anchorSeq": 202
+        },
+        "mergeMode": "replace",
+        "coalesced": false,
+        "delta": {
+          "itemKey": "elicit:el-01",
+          "kind": "elicitation_card",
+          "turnIndex": 1,
+          "isComplete": true,
+          "textDelta": null,
+          "elicitationCard": {
+            "elicitationId": "el-01",
+            "status": "submitted",
+            "questions": [
+              {
+                "id": "q-1",
+                "shortStem": "重连策略",
+                "prompt": "断线重连后挂起回合如何处理？",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "id": "opt-1",
+                    "label": "保持挂起等待确认",
+                    "description": "不自动重放副作用",
+                    "recommended": true
+                  }
+                ]
+              }
+            ],
+            "allowCustomInput": true,
+            "submittedAnswer": {
+              "answers": [
+                {
+                  "questionId": "q-1",
+                  "selectedOptionIds": ["opt-1"]
+                }
+              ],
+              "customNote": "请优先保留默认安全策略"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-elicit-submit",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "elicitation_respond",
+          "data": {
+            "sessionId": "sess-01",
+            "elicitationId": "el-01",
+            "status": "submitted"
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ws-files-list",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "workspace_files_list",
+          "data": {
+            "sessionId": "sess-01",
+            "files": [
+              {
+                "path": "crates/contract/src/lib.rs",
+                "changeKind": "modified",
+                "additions": 120,
+                "deletions": 4
+              }
+            ],
+            "truncated": true,
+            "totalCount": 128
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ws-read-inline",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "workspace_read_file",
+          "data": {
+            "sessionId": "sess-01",
+            "path": "crates/contract/Cargo.toml",
+            "content": "[package]\nname = \"auriga-contract\"",
+            "baseContent": "[package]\nname = \"auriga-contract\"",
+            "isBinary": false,
+            "exceedsSizeLimit": false,
+            "byteLen": 32,
+            "baseByteLen": 32
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-ws-read-blob",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "workspace_read_file",
+          "data": {
+            "sessionId": "sess-01",
+            "path": "crates/contract/src/lib.rs",
+            "contentBlobId": "ws-blob-cur-01",
+            "baseContentBlobId": "ws-blob-base-01",
+            "isBinary": false,
+            "exceedsSizeLimit": false,
+            "byteLen": 204800,
+            "baseByteLen": 196608
           }
         }
       }

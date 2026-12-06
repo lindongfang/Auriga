@@ -2228,8 +2228,24 @@ export function createMockWorkbenchTransport(
       }
 
       case "session_rename":
-      case "session_config_update": {
+      case "session_config_update":
+      case "elicitation_respond": {
         if (!requireWrite()) return;
+        emitFrame({
+          type: "command_result",
+          requestId,
+          outcome: {
+            status: "err",
+            category: "capability_unsupported",
+            message: `指令 ${command.action} 暂未启用`,
+          },
+        });
+        return;
+      }
+
+      case "workspace_files_list":
+      case "workspace_read_file": {
+        if (!requireRead()) return;
         emitFrame({
           type: "command_result",
           requestId,
@@ -3138,6 +3154,57 @@ export function createMockWorkbenchTransport(
                   action: "storage_compact_cold",
                   data: compacted.report,
                 },
+              },
+            });
+            return;
+          }
+
+          case "elicitation_respond": {
+            if (!canWriteRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: {
+                  status: "err",
+                  category: "unauthorized",
+                  message: "remote_notifier 无权响应结构化提问",
+                },
+              });
+              return;
+            }
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "capability_unsupported",
+                message: `远程节点暂未启用指令：${command.action}`,
+              },
+            });
+            return;
+          }
+
+          case "workspace_files_list":
+          case "workspace_read_file": {
+            if (!canReadRemote) {
+              emitRemoteFrame(targetNodeId, {
+                type: "command_result",
+                requestId,
+                outcome: {
+                  status: "err",
+                  category: "unauthorized",
+                  message: "remote_notifier 无权读取工作区文件",
+                },
+              });
+              return;
+            }
+            emitRemoteFrame(targetNodeId, {
+              type: "command_result",
+              requestId,
+              outcome: {
+                status: "err",
+                category: "capability_unsupported",
+                message: `远程节点暂未启用指令：${command.action}`,
               },
             });
             return;

@@ -1432,6 +1432,8 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                     file_diff: None,
                     turn_usage: None,
                     prompt_status: None,
+                    plan_checklist: None,
+                    elicitation_card: None,
                 },
             },
         },
