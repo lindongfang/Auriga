@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal`/`specs`/`design`/`tests`/`plan`/`tasks`） | 独立 `reviewer`（不继承起草或开发对话） | `[Lens-Security]` `[Lens-Contract]`：单向降级/越权提级闭环、入口前置失败关闭、轮询缓存一致性、`TrustGate` 边界、CLI 防绕过、与 `PROT-032` 冲突消解及零 `clients/*` 改动边界 | `verify-suite.mjs` 与 `npm run check:spec` 通过，且 R1/R2 收敛达成 0 有效 `blocker`/`major` | passed | R1 passed（0 `blocker` / 0 `major`；3 项非阻断 `minor` `R1-M1`..`R1-M3` 已纳入编码指令；`verify-suite.mjs`、`openspec validate --strict` 与长期规格/归档校验退出码 `0`） |
-| 集成交付门禁（锁定本地分支干净 Git `commit SHA`） | 独立 `reviewer`（与集成 `tester` 并行且不继承 `coder` 对话） | `[Lens-Security]` `[Lens-Contract]`：实际 `git diff`（确认零 `clients/*`/依赖改动）、`trust_write_lock` 锁顺序与不变量、CLI 交互与脱敏、Red Check 证据、集成测试防假阳性及 `Verification Results` 真实性 | 绑定同一 `commit SHA` 达成 0 有效 `blocker`/`major`（经 R1/R2 收敛闭环） | pending | 待锁定集成 `commit SHA` 后执行 |
+| 集成交付门禁（锁定本地分支干净 Git `commit SHA`） | 独立 `reviewer`（与集成 `tester` 并行且不继承 `coder` 对话） | `[Lens-Security]` `[Lens-Contract]`：实际 `git diff`（确认零 `clients/*`/依赖改动）、`trust_write_lock` 锁顺序与不变量、CLI 交互与脱敏、Red Check 证据、集成测试防假阳性及 `Verification Results` 真实性 | 绑定同一 `commit SHA` 达成 0 有效 `blocker`/`major` | passed | R1 passed（0 `blocker` / 0 `major` / 0 `minor`；绑定受测 `commit SHA` `ebc8ebfc65e6bb7a37d2ab07804d69f0149b6726`，独立 `tester` 实测全绿收敛） |
 
 ## Main E2E
 
@@ -67,14 +67,27 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待锁定集成 `commit SHA`
-- 执行者与环境：待独立 `tester` 执行
-- 验证命令及退出码：待记录
+- 受测版本：`ebc8ebfc65e6bb7a37d2ab07804d69f0149b6726`（分支 `feat/pairing-role-downgrade-b08`）
+- 执行者与环境：独立 `tester` 与独立 `reviewer`（Windows 11 本地隔离工作树 `D:\Project\Auriga\.worktrees\pairing-role-downgrade-b08`）
+- 验证命令及退出码：
+  - `node testing/suites/verify-suite.mjs --change pairing-role-downgrade-b08` → 退出码 `0`（`implementation-ready, 2 cases`）
+  - `npm run check:spec` → 退出码 `0`（13 active + 25 archived + 12 suites / 229 cases / 181/181 scenarios mapped）
+  - `cargo test -p auriga-contract --all-targets --all-features --locked` → 退出码 `0`（32 passed, 0 failed；未设置 `AURIGA_UPDATE_*`）
+  - `cargo test -p auriga-control-plane --all-targets --all-features --locked` → 退出码 `0`（65 passed, 0 failed）
+  - `cargo test -p auriga-control-plane --doc --locked` → 退出码 `0`（1+13 passed, 0 failed）
+  - `cargo test -p auriga-host --test m4_remote_gateway_and_tls --locked` → 退出码 `0`（8 passed, 0 failed）
+  - `cargo test -p auriga-host --bin auri --locked` → 退出码 `0`（5 passed, 0 failed）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked` → 退出码 `0`（8 passed, 0 failed）
+  - `npm run check:rust` → 退出码 `0`（`build:web` + `cargo fmt --check` + `clippy -D warnings` + workspace 全量 349 标准用例 + 14 集成用例 + doc tests 全绿，16 项既有外部硬件/真机探针 `ignored`）
+  - `npm run check:web` → 退出码 `0`（`check:static` 10 passed、`vitest` 11 files / 47 passed、`vite build`、Playwright 32 passed）
+  - 原始执行日志：`testing/runs/pairing-role-downgrade-b08/`（`00-verify-suite.log` 至 `09-check-web.log`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| TRST-009 | 待执行 | — | pending | — |
-| PROT-032 | 待执行 | — | pending | — |
+| TRST-009 | 独立 `tester` (Windows) | `ebc8ebfc65e6bb7a37d2ab07804d69f0149b6726` | passed | `trst_009_pairing_role_downgrade_matrix_and_escalation_guard` 与 `trst_009_host_e2e_pairing_role_downgrade_cli_and_welcome_scope_lock`（含真实 `HeadlessHost` + Direct TLS 1.3 WSS 握手 `WelcomeFrame.grantedScope == RemoteNotifier` 与会话读写拦截、CLI 交互与防绕过、日志脱敏）全绿通过 |
+| PROT-032 | 独立 `tester` (Windows) | `ebc8ebfc65e6bb7a37d2ab07804d69f0149b6726` | passed | `auriga-contract` 32/32、`prot_030_031_032_c01_control_plane_stubs_durability_and_guards` 入口前置失败关闭与 Worktree 保护、`workspace_dependency_rules` 8/8 及 `npm run check:web` 全部通过 |
+| TRST-006（回归） | 独立 `tester` (Windows) | `ebc8ebfc65e6bb7a37d2ab07804d69f0149b6726` | passed | `trst_006_*` 与 `rmtg_004_*` 回归全部通过 |
+| Linux / macOS 跨平台验证 | — | `ebc8ebfc65e6bb7a37d2ab07804d69f0149b6726` | not-run | 当前本地物理环境为 Windows，Linux/macOS 实机构建与测试未执行（由 CI 覆盖） |
 
-- 未执行项与已知限制：待记录
-- 问题关闭依据：none
+- 未执行项与已知限制：Linux 与 macOS 实机构建与测试在本地为 `not-run`；`npm run check:rust` 中 16 项既有的外部真实 Harness / Release 性能 / 物理 TPM 2.0 `#[ignore]` 探针保持跳过；工作区零 `clients/*`、`crates/contract/*`、`schemas/protocol/v1/*`、`crates/remote-gateway/*` 与 `Cargo.*` 改动。
+- 问题关闭依据：none（集成交付门禁 `reviewer` R1 为 0 `blocker` / 0 `major` / 0 `minor`）

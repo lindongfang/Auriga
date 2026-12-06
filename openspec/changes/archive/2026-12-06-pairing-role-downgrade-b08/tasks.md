@@ -7,7 +7,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 锁定本地功能分支 `feat/pairing-role-downgrade-b08` 干净集成 `commit SHA`（保持本条为 `- [ ]` 交接），由独立 `tester` 与独立 `reviewer` 针对同一 `commit SHA` 并行验收与检视；完成判据：`TRST-009` 与 `PROT-032`（及 `TRST-006` 回归）通过、零未闭环阻断问题，且完整摘要写入 `plan.md`。
+- [x] 2.1 WP1 WP2 锁定本地功能分支 `feat/pairing-role-downgrade-b08` 干净集成 `commit SHA`（保持本条为 `- [ ]` 交接），由独立 `tester` 与独立 `reviewer` 针对同一 `commit SHA` 并行验收与检视；完成判据：`TRST-009` 与 `PROT-032`（及 `TRST-006` 回归）通过、零未闭环阻断问题，且完整摘要写入 `plan.md`。
 
 ## Workflow follow-up
 
