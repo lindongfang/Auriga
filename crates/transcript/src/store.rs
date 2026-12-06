@@ -2873,6 +2873,8 @@ fn upsert_single_anchor_event(
         file_diff: final_file_diff,
         turn_usage: final_turn_usage,
         prompt_status: final_prompt_status,
+        plan_checklist: None,
+        elicitation_card: None,
     };
     let payload_json =
         serde_json::to_string(&delta_payload).map_err(|_| TranscriptError::InvalidArgument {
@@ -4909,6 +4911,8 @@ mod tests {
                     file_diff: None,
                     turn_usage: None,
                     prompt_status: None,
+                    plan_checklist: None,
+                    elicitation_card: None,
                 },
             })
             .expect("append active prompt");
@@ -4929,6 +4933,8 @@ mod tests {
                     file_diff: None,
                     turn_usage: None,
                     prompt_status: Some(UserPromptStatus::CancelledQueued),
+                    plan_checklist: None,
+                    elicitation_card: None,
                 },
             })
             .expect("append cancelled prompt");

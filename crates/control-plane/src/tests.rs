@@ -6373,4 +6373,156 @@ mod c01_contract_stubs_tests {
 
         app.shutdown_sessions().await;
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn prot_034_035_c02_control_plane_stubs_durability_and_auth() {
+        use auriga_contract::{
+            ElicitationDecisionInput, ElicitationQuestionAnswerWire, ElicitationRespondParams,
+            WorkspaceFilesListParams, WorkspaceReadFileParams,
+        };
+
+        let cmd_elicit = CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: "sess-c02".to_owned(),
+            elicitation_id: "el-1".to_owned(),
+            decision: ElicitationDecisionInput::Submit {
+                answers: vec![ElicitationQuestionAnswerWire {
+                    question_id: "q-1".to_owned(),
+                    selected_option_ids: vec!["opt-1".to_owned()],
+                }],
+                custom_note: Some("补充说明".to_owned()),
+            },
+        });
+        let cmd_files = CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+            session_id: "sess-c02".to_owned(),
+            changed_only: true,
+            path_prefix: Some("crates/".to_owned()),
+        });
+        let cmd_read = CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: "sess-c02".to_owned(),
+            path: "crates/contract/src/lib.rs".to_owned(),
+            include_base: true,
+        });
+        assert_eq!(
+            command_durability(&cmd_elicit),
+            CommandDurability::Persistent
+        );
+        assert_eq!(command_durability(&cmd_files), CommandDurability::Ephemeral);
+        assert_eq!(command_durability(&cmd_read), CommandDurability::Ephemeral);
+
+        let store = Arc::new(InMemoryControlStore::default());
+        let trust = Arc::new(TrustGate::new(
+            0xC2,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let app = Arc::new(ControlPlaneApp::new(
+            AppConfig::new("cp-c02-stubs"),
+            Arc::clone(&trust),
+            Arc::clone(&store) as Arc<dyn crate::ports::control_store::ControlStore>,
+            Arc::new(StubRecovery(super::fresh_session())),
+            Arc::new(StubSnapshotSink),
+            Arc::new(DefaultStubHarnessPort),
+        ));
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let owner_admin_tok = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                owner_admin_tok,
+                PairedDevice {
+                    device_id: "dev-client-c02".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                owner_admin_tok,
+                PairedDevice {
+                    device_id: "dev-notifier-c02".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 2,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_client_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("dev-client-c02", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("dev-notifier-c02", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        for (tag, grant) in [
+            ("owner", &owner_grant),
+            ("remote-client", &remote_client_grant),
+        ] {
+            for (name, cmd) in [
+                ("elicit", cmd_elicit.clone()),
+                ("files", cmd_files.clone()),
+                ("read", cmd_read.clone()),
+            ] {
+                let outcome = app
+                    .execute_idempotent_command(grant, &format!("req-{tag}-{name}"), cmd)
+                    .await;
+                assert!(
+                    matches!(
+                        outcome,
+                        CommandOutcome::Err {
+                            category: ContractErrorCategory::CapabilityUnsupported,
+                            ..
+                        }
+                    ),
+                    "{tag} 调用 {name} 占位必须返回 CapabilityUnsupported，实际：{outcome:?}"
+                );
+            }
+        }
+
+        for (tag, grant) in [
+            ("admin", &admin_grant),
+            ("remote-notifier", &remote_notifier_grant),
+        ] {
+            for (name, cmd) in [
+                ("elicit", cmd_elicit.clone()),
+                ("files", cmd_files.clone()),
+                ("read", cmd_read.clone()),
+            ] {
+                let outcome = app
+                    .execute_idempotent_command(grant, &format!("req-{tag}-{name}"), cmd)
+                    .await;
+                assert!(
+                    matches!(
+                        outcome,
+                        CommandOutcome::Err {
+                            category: ContractErrorCategory::Unauthorized,
+                            ..
+                        }
+                    ),
+                    "{tag} 调用 {name} 必须返回 Unauthorized，实际：{outcome:?}"
+                );
+            }
+        }
+
+        app.shutdown_sessions().await;
+    }
 }

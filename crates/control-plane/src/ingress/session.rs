@@ -1123,6 +1123,8 @@ struct AnchorMeta {
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
     prompt_status: Option<auriga_contract::UserPromptStatus>,
+    plan_checklist: Option<auriga_contract::PlanChecklistPayload>,
+    elicitation_card: Option<auriga_contract::ElicitationCardPayload>,
 }
 
 fn pop_and_build_stream_delta_frame(
@@ -1147,6 +1149,8 @@ fn pop_and_build_stream_delta_frame(
             file_diff: None,
             turn_usage: None,
             prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
         });
     if meta.is_complete {
         meta_by_anchor.remove(&anchor);
@@ -1170,6 +1174,8 @@ fn pop_and_build_stream_delta_frame(
                 file_diff: meta.file_diff,
                 turn_usage: meta.turn_usage,
                 prompt_status: meta.prompt_status,
+                plan_checklist: meta.plan_checklist,
+                elicitation_card: meta.elicitation_card,
             },
         },
     })
@@ -1192,6 +1198,8 @@ async fn handle_cursor_stream_delta(
     let delta_diff = frame.delta.file_diff;
     let delta_usage = frame.delta.turn_usage;
     let delta_prompt_status = frame.delta.prompt_status;
+    let delta_plan_checklist = frame.delta.plan_checklist;
+    let delta_elicitation_card = frame.delta.elicitation_card;
     let payload = frame.delta.text_delta.unwrap_or_default();
     let generation = frame.stamp.generation();
     let outcome = coalescer.push(frame.stamp, frame.merge_mode, payload);
@@ -1205,11 +1213,24 @@ async fn handle_cursor_stream_delta(
     let prev_card = prev.as_ref().and_then(|m| m.approval_card.clone());
     let prev_diff = prev.as_ref().and_then(|m| m.file_diff.clone());
     let prev_usage = prev.as_ref().and_then(|m| m.turn_usage);
-    let prev_prompt_status = prev.and_then(|m| m.prompt_status);
-    let next_prompt_status = if frame.merge_mode == auriga_contract::DeltaMergeMode::Replace {
+    let prev_prompt_status = prev.as_ref().and_then(|m| m.prompt_status);
+    let prev_plan_checklist = prev.as_ref().and_then(|m| m.plan_checklist.clone());
+    let prev_elicitation_card = prev.and_then(|m| m.elicitation_card);
+    let is_replace = frame.merge_mode == auriga_contract::DeltaMergeMode::Replace;
+    let next_prompt_status = if is_replace {
         delta_prompt_status
     } else {
         delta_prompt_status.or(prev_prompt_status)
+    };
+    let next_plan_checklist = if is_replace {
+        delta_plan_checklist
+    } else {
+        delta_plan_checklist.or(prev_plan_checklist)
+    };
+    let next_elicitation_card = if is_replace {
+        delta_elicitation_card
+    } else {
+        delta_elicitation_card.or(prev_elicitation_card)
     };
     meta_by_anchor.insert(
         anchor,
@@ -1224,6 +1245,8 @@ async fn handle_cursor_stream_delta(
             file_diff: delta_diff.or(prev_diff),
             turn_usage: delta_usage.or(prev_usage),
             prompt_status: next_prompt_status,
+            plan_checklist: next_plan_checklist,
+            elicitation_card: next_elicitation_card,
         },
     );
 
@@ -1366,4 +1389,274 @@ async fn run_cursor_subscription_task(
         }
     }
     let _ = sub_done_tx.try_send(subscription_id);
+}
+
+#[cfg(test)]
+mod c02_stream_tests {
+    use std::collections::HashMap;
+    use std::num::NonZeroU64;
+
+    use auriga_contract::{
+        CursorStreamFrame, DeltaMergeMode, ElicitationCardPayload, ElicitationCardStatus,
+        ElicitationOptionWire, ElicitationQuestionWire, PlanChecklistItem, PlanChecklistItemStatus,
+        PlanChecklistPayload, ServerFrame, TimelineDelta, TimelineGeneration, TimelineItemKind,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn prot_033_034_coalesced_stream_preserves_and_replaces_checklist_and_elicitation() {
+        let generation = TimelineGeneration::new(1, 1);
+        let plan_anchor = NonZeroU64::new(10).expect("non-zero");
+        let card_anchor = NonZeroU64::new(11).expect("non-zero");
+        let e1 = NonZeroU64::new(10).expect("non-zero");
+        let e2 = NonZeroU64::new(11).expect("non-zero");
+        let e3 = NonZeroU64::new(12).expect("non-zero");
+        let e4 = NonZeroU64::new(13).expect("non-zero");
+        let e5 = NonZeroU64::new(14).expect("non-zero");
+
+        let plan_v1 = PlanChecklistPayload {
+            title: Some("阶段 1".to_owned()),
+            items: vec![PlanChecklistItem {
+                id: "p1".to_owned(),
+                text: "步骤 1".to_owned(),
+                status: PlanChecklistItemStatus::InProgress,
+            }],
+        };
+        let plan_v2 = PlanChecklistPayload {
+            title: Some("阶段 2".to_owned()),
+            items: vec![PlanChecklistItem {
+                id: "p1".to_owned(),
+                text: "步骤 1".to_owned(),
+                status: PlanChecklistItemStatus::Completed,
+            }],
+        };
+
+        let mut coalescer = IndexedStreamCoalescer::with_max_bytes(64 * 1024);
+        let mut meta = HashMap::new();
+        let (tx, _rx) = mpsc::channel(8);
+
+        assert!(
+            handle_cursor_stream_delta(
+                CursorStreamFrame {
+                    stream_id: "sess-c02".to_owned(),
+                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                        generation,
+                        e1,
+                        plan_anchor
+                    )
+                    .expect("stamp"),
+                    merge_mode: DeltaMergeMode::Replace,
+                    coalesced: false,
+                    delta: TimelineDelta {
+                        item_key: "plan:1".to_owned(),
+                        kind: TimelineItemKind::PlanChecklist,
+                        turn_index: 1,
+                        is_complete: false,
+                        text_delta: None,
+                        subagent_session_id: None,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: Some(plan_v1.clone()),
+                        elicitation_card: None,
+                    },
+                },
+                &mut coalescer,
+                &mut meta,
+                &tx,
+                "sub-1",
+            )
+            .await
+        );
+        // Append 增量缺少 plan_checklist 时必须保留前序 plan_v1
+        assert!(
+            handle_cursor_stream_delta(
+                CursorStreamFrame {
+                    stream_id: "sess-c02".to_owned(),
+                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                        generation,
+                        e2,
+                        plan_anchor
+                    )
+                    .expect("stamp"),
+                    merge_mode: DeltaMergeMode::Append,
+                    coalesced: false,
+                    delta: TimelineDelta {
+                        item_key: "plan:1".to_owned(),
+                        kind: TimelineItemKind::PlanChecklist,
+                        turn_index: 1,
+                        is_complete: false,
+                        text_delta: Some("...".to_owned()),
+                        subagent_session_id: None,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: None,
+                        elicitation_card: None,
+                    },
+                },
+                &mut coalescer,
+                &mut meta,
+                &tx,
+                "sub-1",
+            )
+            .await
+        );
+        assert_eq!(
+            meta.get(&plan_anchor.get())
+                .and_then(|m| m.plan_checklist.as_ref()),
+            Some(&plan_v1)
+        );
+        // Replace 覆盖更新为 plan_v2
+        assert!(
+            handle_cursor_stream_delta(
+                CursorStreamFrame {
+                    stream_id: "sess-c02".to_owned(),
+                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                        generation,
+                        e3,
+                        plan_anchor
+                    )
+                    .expect("stamp"),
+                    merge_mode: DeltaMergeMode::Replace,
+                    coalesced: false,
+                    delta: TimelineDelta {
+                        item_key: "plan:1".to_owned(),
+                        kind: TimelineItemKind::PlanChecklist,
+                        turn_index: 1,
+                        is_complete: true,
+                        text_delta: None,
+                        subagent_session_id: None,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: Some(plan_v2.clone()),
+                        elicitation_card: None,
+                    },
+                },
+                &mut coalescer,
+                &mut meta,
+                &tx,
+                "sub-1",
+            )
+            .await
+        );
+
+        let card_payload = ElicitationCardPayload {
+            elicitation_id: "el-1".to_owned(),
+            status: ElicitationCardStatus::Pending,
+            questions: vec![ElicitationQuestionWire {
+                id: "q-1".to_owned(),
+                short_stem: Some("stem".to_owned()),
+                prompt: "prompt".to_owned(),
+                multi_select: false,
+                options: vec![ElicitationOptionWire {
+                    id: "opt-1".to_owned(),
+                    label: "opt".to_owned(),
+                    description: None,
+                    recommended: true,
+                }],
+            }],
+            allow_custom_input: false,
+            subagent_session_id: None,
+            submitted_answer: None,
+        };
+        assert!(
+            handle_cursor_stream_delta(
+                CursorStreamFrame {
+                    stream_id: "sess-c02".to_owned(),
+                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                        generation,
+                        e4,
+                        card_anchor
+                    )
+                    .expect("stamp"),
+                    merge_mode: DeltaMergeMode::Replace,
+                    coalesced: false,
+                    delta: TimelineDelta {
+                        item_key: "elicit:el-1".to_owned(),
+                        kind: TimelineItemKind::ElicitationCard,
+                        turn_index: 1,
+                        is_complete: false,
+                        text_delta: None,
+                        subagent_session_id: None,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: None,
+                        elicitation_card: Some(card_payload.clone()),
+                    },
+                },
+                &mut coalescer,
+                &mut meta,
+                &tx,
+                "sub-1",
+            )
+            .await
+        );
+        assert!(
+            handle_cursor_stream_delta(
+                CursorStreamFrame {
+                    stream_id: "sess-c02".to_owned(),
+                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                        generation,
+                        e5,
+                        card_anchor
+                    )
+                    .expect("stamp"),
+                    merge_mode: DeltaMergeMode::Append,
+                    coalesced: false,
+                    delta: TimelineDelta {
+                        item_key: "elicit:el-1".to_owned(),
+                        kind: TimelineItemKind::ElicitationCard,
+                        turn_index: 1,
+                        is_complete: true,
+                        text_delta: None,
+                        subagent_session_id: None,
+                        delegation: None,
+                        approval_card: None,
+                        file_diff: None,
+                        turn_usage: None,
+                        prompt_status: None,
+                        plan_checklist: None,
+                        elicitation_card: None,
+                    },
+                },
+                &mut coalescer,
+                &mut meta,
+                &tx,
+                "sub-1",
+            )
+            .await
+        );
+
+        let popped_plan =
+            pop_and_build_stream_delta_frame(&mut coalescer, &mut meta, "sub-1", "sess-c02")
+                .expect("pop plan frame");
+        let popped_card =
+            pop_and_build_stream_delta_frame(&mut coalescer, &mut meta, "sub-1", "sess-c02")
+                .expect("pop card frame");
+        match popped_plan {
+            ServerFrame::StreamDelta { frame, .. } => {
+                assert_eq!(frame.delta.plan_checklist, Some(plan_v2));
+            }
+            other => panic!("期望 StreamDelta，实际：{other:?}"),
+        }
+        match popped_card {
+            ServerFrame::StreamDelta { frame, .. } => {
+                assert_eq!(frame.delta.elicitation_card, Some(card_payload));
+            }
+            other => panic!("期望 StreamDelta，实际：{other:?}"),
+        }
+    }
 }

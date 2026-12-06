@@ -2400,6 +2400,8 @@ impl SnapshotReadSource for StubSnapshotReadSource {
                 compacted_at_ms: None,
                 payload_raw_bytes: None,
                 prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
             }],
             next_cursor_turn: None,
             persisted_watermark_seq: 42,

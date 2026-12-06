@@ -10,6 +10,8 @@ import {
   FEATURE_PUSH_TARGET_BINDING_V1,
   MAX_GLOBAL_MAX_CONCURRENT_PROCESSES,
   MIN_GLOBAL_MAX_CONCURRENT_PROCESSES,
+  WORKSPACE_READ_FILE_INLINE_MAX_BYTES,
+  WORKSPACE_READ_FILE_MAX_BYTES,
   type ApprovalCardPayload,
   type ApprovalDecidedResult,
   type AttentionDigestEnvelope,
@@ -18,6 +20,14 @@ import {
   type DeviceListResult,
   type DeviceRevokeResult,
   type DriverTrackWire,
+  type ElicitationAnswerSnapshot,
+  type ElicitationCardPayload,
+  type ElicitationCardStatus,
+  type ElicitationDecisionInput,
+  type ElicitationOptionWire,
+  type ElicitationQuestionAnswerWire,
+  type ElicitationQuestionWire,
+  type ElicitationRespondedResult,
   type EmptyCommandAck,
   type ExternalSessionPreviewResult,
   type ExternalSessionPromptResult,
@@ -45,6 +55,9 @@ import {
   type PairingRequestStatusWire,
   type PendingPairingRequestSummary,
   type PermissionOptionWire,
+  type PlanChecklistItem,
+  type PlanChecklistItemStatus,
+  type PlanChecklistPayload,
   type PushTargetRegisteredResult,
   type PushTargetUnregisteredResult,
   type RemoteGatewayStatusResult,
@@ -77,6 +90,10 @@ import {
   type TurnPageDirectionWire,
   type TurnUsagePayload,
   type UserPromptStatus,
+  type WorkspaceFileChangeKind,
+  type WorkspaceFileEntryWire,
+  type WorkspaceFilesListResult,
+  type WorkspaceReadFileResult,
 } from "@auriga/contract-client";
 
 export async function verifyStrongCommandAndWatchTypes(
@@ -881,4 +898,156 @@ export async function verifyStrongCommandAndWatchTypes(
     // @ts-expect-error PROT-032：grantedRole 必须属于 RemotePeerRole，不能传任意字面量
     grantedRole: "super_admin",
   });
+
+  // PROT-035：C-02 新增常量、任务规划清单、多题提问卡与工作区只读文件树/内联+Blob读取正负向类型断言
+  const maxFileBytes: 524288 = WORKSPACE_READ_FILE_MAX_BYTES;
+  const inlineFileBytes: 131072 = WORKSPACE_READ_FILE_INLINE_MAX_BYTES;
+  void maxFileBytes;
+  void inlineFileBytes;
+
+  const checklistStatus: PlanChecklistItemStatus = "in_progress";
+  const checklistItem: PlanChecklistItem = {
+    id: "step-1",
+    text: "冻结 C-02 契约",
+    status: checklistStatus,
+  };
+  const checklistPayload: PlanChecklistPayload = {
+    title: "本轮任务清单",
+    items: [checklistItem],
+  };
+
+  const elicitOption: ElicitationOptionWire = {
+    id: "opt-1",
+    label: "保持挂起",
+    description: "不自动重放副作用",
+    recommended: true,
+  };
+  const elicitQuestion: ElicitationQuestionWire = {
+    id: "q-1",
+    shortStem: "重连策略",
+    prompt: "断线重连后挂起回合如何处理？",
+    multiSelect: false,
+    options: [elicitOption],
+  };
+  const elicitAnswer: ElicitationQuestionAnswerWire = {
+    questionId: "q-1",
+    selectedOptionIds: ["opt-1"],
+  };
+  const elicitSnapshot: ElicitationAnswerSnapshot = {
+    answers: [elicitAnswer],
+    customNote: "优先默认安全策略",
+  };
+  const elicitCard: ElicitationCardPayload = {
+    elicitationId: "el-1",
+    status: "submitted",
+    questions: [elicitQuestion],
+    allowCustomInput: true,
+    subagentSessionId: null,
+    submittedAnswer: elicitSnapshot,
+  };
+
+  const checklistDelta: TimelineDelta = {
+    itemKey: "plan:t1",
+    kind: "plan_checklist",
+    turnIndex: 1,
+    isComplete: true,
+    textDelta: null,
+    planChecklist: checklistPayload,
+  };
+  const elicitHistory: TimelineHistoryItem = {
+    stamp: {
+      generation: created.generation,
+      eventSeq: 10,
+      anchorSeq: 10,
+    },
+    turnIndex: 1,
+    itemKey: "elicit:el-1",
+    kind: "elicitation_card",
+    mergeMode: "replace",
+    isComplete: true,
+    text: "",
+    elicitationCard: elicitCard,
+  };
+  void checklistDelta;
+  void elicitHistory;
+
+  const submitDecision: ElicitationDecisionInput = {
+    kind: "submit",
+    answers: [elicitAnswer],
+    customNote: "补充说明",
+  };
+  const elicitRes: ElicitationRespondedResult = await port.sendCommand(
+    "req-c02-elicit-submit",
+    "elicitation_respond",
+    {
+      sessionId: created.sessionId,
+      elicitationId: "el-1",
+      decision: submitDecision,
+    },
+  );
+  const elicitCancelStatus: ElicitationCardStatus = (
+    await port.sendCommand("req-c02-elicit-cancel", "elicitation_respond", {
+      sessionId: created.sessionId,
+      elicitationId: "el-2",
+      decision: { kind: "cancelled" },
+    })
+  ).status;
+  void elicitRes;
+  void elicitCancelStatus;
+
+  const changeKind: WorkspaceFileChangeKind = "modified";
+  const fileEntry: WorkspaceFileEntryWire = {
+    path: "crates/contract/src/lib.rs",
+    changeKind,
+    additions: 120,
+    deletions: 4,
+  };
+  const filesListRes: WorkspaceFilesListResult = await port.sendCommand(
+    "req-c02-ws-list",
+    "workspace_files_list",
+    {
+      sessionId: created.sessionId,
+      changedOnly: true,
+      pathPrefix: "crates/",
+    },
+  );
+  const readInlineRes: WorkspaceReadFileResult = await port.sendCommand(
+    "req-c02-ws-read-inline",
+    "workspace_read_file",
+    {
+      sessionId: created.sessionId,
+      path: fileEntry.path,
+      includeBase: true,
+    },
+  );
+  const inlineContent: string | null | undefined = readInlineRes.content;
+  const blobIdRef: string | null | undefined = readInlineRes.contentBlobId;
+  void filesListRes;
+  void inlineContent;
+  void blobIdRef;
+
+  await port.sendCommand("req-bad-elicit-kind", "elicitation_respond", {
+    sessionId: created.sessionId,
+    elicitationId: "el-1",
+    // @ts-expect-error PROT-035：ElicitationDecisionInput 为闭合枚举，禁止传入未知 kind
+    decision: { kind: "future_decision" },
+  });
+
+  // @ts-expect-error PROT-035：workspace_read_file 必须提供 path
+  await port.sendCommand("req-bad-read-missing-path", "workspace_read_file", {
+    sessionId: created.sessionId,
+    includeBase: false,
+  });
+
+  // @ts-expect-error PROT-035：workspace_read_file 响应为 WorkspaceReadFileResult，不能赋值给 WorkspaceFilesListResult
+  const wrongReadRes: WorkspaceFilesListResult = await port.sendCommand(
+    "req-bad-read-res",
+    "workspace_read_file",
+    {
+      sessionId: created.sessionId,
+      path: "README.md",
+      includeBase: false,
+    },
+  );
+  void wrongReadRes;
 }
