@@ -24,6 +24,7 @@ use auriga_control_plane::ports::workspace::{
 };
 use auriga_host::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
 use auriga_host::logging::{RotatingLogConfig, init_host_logging};
+use auriga_host::probe_harness::ProbeHarnessPort;
 use auriga_host::{HeadlessHost, HeadlessHostConfig, HostWorkspaceFsAdapter};
 use auriga_platform::HostPaths;
 use auriga_platform::ipc::LocalOwnerStream;
@@ -280,6 +281,7 @@ async fn daem_030_sandbox_traversal_junction_binary_size_and_rbac() {
     let mut cfg = HeadlessHostConfig::for_paths(paths);
     cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(Vec::new());
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start host");
 
@@ -1055,6 +1057,7 @@ async fn daem_032_adaptive_inline_vs_ws_blob_shared_read_isolation_gc_and_zero_l
     cfg.keyvault_prefer_hardware = false;
     cfg.trusted_desktop_executables = Some(Vec::new());
     cfg.ephemeral_blob_purge_interval = Duration::from_millis(25);
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
 
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start host");
@@ -1267,19 +1270,19 @@ async fn daem_032_adaptive_inline_vs_ws_blob_shared_read_isolation_gc_and_zero_l
             effort: None,
         }))
         .await;
-    assert!(matches!(
-        claim_err,
-        Err((ContractErrorCategory::InvalidRequest, _))
-    ));
+    assert!(
+        matches!(claim_err, Err((ContractErrorCategory::InvalidRequest, _))),
+        "客户端越权认领 ws-* 必须返回 InvalidRequest，实际：{claim_err:?}"
+    );
     let rel_err = client
         .send_command(CommandPayload::BlobLeaseRelease(BlobLeaseReleaseParams {
             blob_id: curr_blob_id.clone(),
         }))
         .await;
-    assert!(matches!(
-        rel_err,
-        Err((ContractErrorCategory::InvalidRequest, _))
-    ));
+    assert!(
+        matches!(rel_err, Err((ContractErrorCategory::InvalidRequest, _))),
+        "客户端越权释放 ws-* 必须返回 InvalidRequest，实际：{rel_err:?}"
+    );
 
     // 同时捕获一个越界错误响应验证公开错误消息本身零泄漏路径金丝雀。
     let traversal_err = client
