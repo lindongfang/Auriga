@@ -395,7 +395,47 @@ struct ProbeReadyOutput {
     data_dir: String,
     log_dir: String,
     workspace_dir: String,
-    scenarios: [&'static str; 5],
+    scenarios: [&'static str; 8],
+}
+
+fn seed_probe_sample_workspace(workspace_dir: &std::path::Path) -> Result<(), String> {
+    use std::fmt::Write as _;
+    let readme_path = workspace_dir.join("README.md");
+    std::fs::write(
+        &readme_path,
+        "# Auriga Probe Sample Workspace\n\n本目录由 `auri probe` 在隔离临时工作区自动生成，用于联调验证文件检索、内联读取与大载荷分片。\n",
+    )
+    .map_err(|err| format!("写入探针样本文件 `{}` 失败：{err}", readme_path.display()))?;
+
+    let src_dir = workspace_dir.join("src");
+    std::fs::create_dir_all(&src_dir)
+        .map_err(|err| format!("创建探针样本目录 `{}` 失败：{err}", src_dir.display()))?;
+    let sample_rs_path = src_dir.join("probe_sample.rs");
+    std::fs::write(
+        &sample_rs_path,
+        "pub fn probe_greeting(target: &str) -> String {\n    format!(\"Hello, {target} from Auriga probe workspace!\")\n}\n",
+    )
+    .map_err(|err| {
+        format!(
+            "写入探针样本文件 `{}` 失败：{err}",
+            sample_rs_path.display()
+        )
+    })?;
+
+    let docs_dir = workspace_dir.join("docs");
+    std::fs::create_dir_all(&docs_dir)
+        .map_err(|err| format!("创建探针样本目录 `{}` 失败：{err}", docs_dir.display()))?;
+    let large_path = docs_dir.join("probe_large.txt");
+    // 构造严格超过 128 KiB 的多字节 UTF-8 确定性大文本，确保触发 contentBlobId 旁路与分片边界解码验证。
+    let line =
+        "Auriga 探针大文件样本行：验证工作区超过 128 KiB 走 Blob 分片且 UTF-8 边界无损拼接。\n";
+    let mut large_buf = String::with_capacity(164 * 1024);
+    for idx in 0..1900_u32 {
+        let _ = write!(large_buf, "[{idx:04}] {line}");
+    }
+    std::fs::write(&large_path, large_buf)
+        .map_err(|err| format!("写入探针大样本文件 `{}` 失败：{err}", large_path.display()))?;
+    Ok(())
 }
 
 struct ProbeTempDirGuard {
@@ -438,6 +478,9 @@ impl ProbeTempDirGuard {
 
         std::fs::create_dir_all(&workspace_dir)
             .map_err(|err| format!("创建隔离探针临时工作区失败：{err}"))?;
+        if opts.workspace_dir.is_none() {
+            seed_probe_sample_workspace(&workspace_dir)?;
+        }
         let paths = HostPaths::from_data_dir(&data_dir, &log_dir)
             .map_err(|err| format!("解析隔离探针宿主目录失败：{err}"))?;
         Ok(Self {
@@ -686,6 +729,9 @@ fn run_probe_runtime(
                 "fail",
                 "lag",
                 "external_sessions",
+                "plan_checklist",
+                "elicitation",
+                "workspace_fs",
             ],
         };
         let ready_line = serde_json::to_string(&ready)
