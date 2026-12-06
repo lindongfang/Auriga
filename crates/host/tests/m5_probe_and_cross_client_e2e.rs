@@ -16,21 +16,25 @@ use auriga_contract::{
     AccessScope, ApprovalCardStatus, ApprovalDecideParams, AttentionDigestEnvelope,
     AttentionUrgency, ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
     ContractErrorCategory, DeviceApproveParams, DeviceAssertion, DeviceRevokeParams,
-    DisconnectReason, ExternalSessionPreviewParams, ExternalSessionPromptParams,
-    ExternalSessionsListParams, FEATURE_ATTENTION_DIGEST_HPKE_V1, FEATURE_PUSH_TARGET_BINDING_V1,
-    HelloFrame, PairingRequestDecideParams, PermissionDecisionInput, PushTargetRegisterParams,
-    RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCancelParams, SessionCreateParams,
-    SessionHistoryPageParams, SessionListParams, SessionPromptParams, StreamResumeCursor,
-    SubscriptionCloseReason, SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire,
-    WatchState, WatchTopic,
+    DisconnectReason, DriverTrackWire, ElicitationCardStatus, ElicitationDecisionInput,
+    ElicitationQuestionAnswerWire, ElicitationRespondParams, EmptyCommandParams,
+    ExternalSessionPreviewParams, ExternalSessionPromptParams, ExternalSessionsListParams,
+    FEATURE_ATTENTION_DIGEST_HPKE_V1, FEATURE_PUSH_TARGET_BINDING_V1, HelloFrame,
+    PairingRequestDecideParams, PermissionDecisionInput, PushTargetRegisterParams,
+    RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCancelParams,
+    SessionConfigUpdateParams, SessionCreateParams, SessionHistoryPageParams, SessionListParams,
+    SessionPromptParams, SessionSteerParams, StreamResumeCursor, SubscriptionCloseReason,
+    SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
+    WorkspaceFilesListParams, WorkspaceReadFileParams,
 };
 use auriga_control_plane::domain::hpke_digest::{
     ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
 };
 use auriga_host::logging::{RotatingLogConfig, init_host_logging};
 use auriga_host::probe_harness::{
-    PROBE_TRIGGER_FAIL, PROBE_TRIGGER_LAG, PROBE_TRIGGER_SUBAGENT_APPROVAL,
-    PROBE_UNSUPPORTED_HARNESS_ID, ProbeHarnessPort,
+    PROBE_TRIGGER_ELICITATION, PROBE_TRIGGER_FAIL, PROBE_TRIGGER_LAG, PROBE_TRIGGER_PLAN_CHECKLIST,
+    PROBE_TRIGGER_STEER, PROBE_TRIGGER_SUBAGENT_APPROVAL, PROBE_UNSUPPORTED_HARNESS_ID,
+    ProbeHarnessPort,
 };
 use auriga_host::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::HostPaths;
@@ -251,6 +255,41 @@ async fn http_post_json(
         .expect("collect body")
         .to_bytes();
     (status, String::from_utf8_lossy(&body_bytes).into_owned())
+}
+
+async fn http_get_blob_with_auth(
+    addr: SocketAddr,
+    expected_spki_hex: &str,
+    path: &str,
+    device_id: &str,
+    bearer_jws: &str,
+) -> (u16, Vec<u8>) {
+    let tls = connect_tls13_pinned(addr, expected_spki_hex)
+        .await
+        .expect("tls for http get blob");
+    let (mut sender, conn) = http1::handshake(TokioIo::new(tls))
+        .await
+        .expect("http1 handshake");
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(http::header::HOST, "localhost")
+        .header(http::header::AUTHORIZATION, format!("Bearer {bearer_jws}"))
+        .header("x-auriga-device-id", device_id)
+        .body(Full::new(Bytes::new()))
+        .expect("build http get blob");
+    let resp = sender.send_request(req).await.expect("send http get blob");
+    let status = resp.status().as_u16();
+    let body_bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect blob body")
+        .to_bytes();
+    (status, body_bytes.to_vec())
 }
 
 async fn ws_send_frame(ws: &mut WebSocketStream<TlsStream<TcpStream>>, frame: &ClientFrame) {
@@ -560,7 +599,7 @@ async fn wait_ws_turn_complete_and_collect_items(
 
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
-async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cleanup() {
+async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_cleanup() {
     // 1. 未显式允许 --allow-non-loopback 绑定 0.0.0.0:0 时必须启动即拒斥。
     let (bad_code, _bad_out, bad_err) = run_auri_cli(&["probe", "--listen", "0.0.0.0:0"]);
     assert_ne!(
@@ -572,7 +611,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
         "stderr 应清晰说明回环安全限制：{bad_err}"
     );
 
-    // 2. 启动隔离 auri probe，验证单行脱敏就绪 JSON。
+    // 2. 启动隔离 auri probe，验证单行脱敏就绪 JSON（含 8 大剧本及确定性样本工作区）。
     let (mut probe_guard, ready, raw_ready_line) = spawn_isolated_probe(&[]);
     let auto_root = Path::new(&ready.data_dir)
         .parent()
@@ -591,7 +630,30 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
     assert!(Path::new(&ready.data_dir).exists());
     assert!(Path::new(&ready.log_dir).exists());
     assert!(Path::new(&ready.workspace_dir).exists());
-    assert_eq!(ready.scenarios.len(), 5);
+    assert_eq!(
+        ready.scenarios,
+        vec![
+            "standard",
+            "subagent_approval",
+            "fail",
+            "lag",
+            "external_sessions",
+            "plan_checklist",
+            "elicitation",
+            "workspace_fs",
+        ]
+    );
+    assert!(Path::new(&ready.workspace_dir).join("README.md").is_file());
+    assert!(
+        Path::new(&ready.workspace_dir)
+            .join("src/probe_sample.rs")
+            .is_file()
+    );
+    assert!(
+        Path::new(&ready.workspace_dir)
+            .join("docs/probe_large.txt")
+            .is_file()
+    );
     assert!(!raw_ready_line.contains("PRIVATE KEY"));
 
     // 3. 用就绪 JSON 中的配对码完成真实 2A 在线配对与批准。
@@ -635,6 +697,45 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
         decide_res,
         CommandResponse::PairingRequestDecide(_)
     ));
+
+    // 通过本机管理 RPC 查询 HarnessConfigList，校验 codex (Native) 与 pi (StandardAcp) 能力矩阵。
+    let cfg_dir = PathBuf::from(&ready.data_dir);
+    let CommandResponse::HarnessConfigList(probe_cfgs) = tokio::task::spawn_blocking(move || {
+        let ep = LocalOwnerEndpoint::for_data_dir(&cfg_dir).expect("local owner endpoint");
+        execute_local_admin_rpc(
+            &ep,
+            CommandPayload::HarnessConfigList(EmptyCommandParams {}),
+            Duration::from_secs(3),
+        )
+    })
+    .await
+    .expect("harness_config_list join")
+    .expect("harness_config_list rpc") else {
+        panic!("expected HarnessConfigList");
+    };
+    let codex_cfg = probe_cfgs
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "codex")
+        .expect("codex runtime config");
+    assert_eq!(codex_cfg.capabilities.driver_track, DriverTrackWire::Native);
+    assert!(codex_cfg.capabilities.supports_steer);
+    assert!(codex_cfg.capabilities.supports_effort);
+    assert_eq!(
+        codex_cfg.capabilities.models,
+        vec!["gpt-5.3-codex".to_owned(), "gpt-5.4-codex".to_owned()]
+    );
+    let pi_cfg = probe_cfgs
+        .harnesses
+        .iter()
+        .find(|h| h.harness_id == "pi")
+        .expect("pi runtime config");
+    assert_eq!(
+        pi_cfg.capabilities.driver_track,
+        DriverTrackWire::StandardAcp
+    );
+    assert!(!pi_cfg.capabilities.supports_steer);
+    assert!(!pi_cfg.capabilities.supports_effort);
 
     // 4. 经真实 Direct TLS 1.3 + ES256 JWS 连接探针节点，演练全五类剧本。
     let endpoint = WsEndpoint {
@@ -1097,6 +1198,525 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
         ContractErrorCategory::CapabilityUnsupported
     );
 
+    // 样本工作区文件枚举 + 内联读取 + 大载荷 Blob 分片标记验证。
+    let CommandResponse::WorkspaceFilesList(ws_files) = ws_send_command(
+        &mut ws,
+        "daem028-ws-files",
+        CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+            session_id: created.session_id.clone(),
+            changed_only: false,
+            path_prefix: None,
+        }),
+    )
+    .await
+    .expect("workspace_files_list") else {
+        panic!("expected WorkspaceFilesList");
+    };
+    assert!(
+        ws_files
+            .files
+            .iter()
+            .any(|f| f.path == "src/probe_sample.rs")
+    );
+    assert!(
+        ws_files
+            .files
+            .iter()
+            .any(|f| f.path == "docs/probe_large.txt")
+    );
+
+    let CommandResponse::WorkspaceReadFile(inline_file) = ws_send_command(
+        &mut ws,
+        "daem028-read-inline",
+        CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: created.session_id.clone(),
+            path: "src/probe_sample.rs".to_owned(),
+            include_base: false,
+        }),
+    )
+    .await
+    .expect("read small inline sample") else {
+        panic!("expected WorkspaceReadFile inline");
+    };
+    assert!(
+        inline_file
+            .content
+            .as_deref()
+            .is_some_and(|c| c.contains("probe_greeting"))
+    );
+    assert!(inline_file.content_blob_id.is_none());
+
+    let CommandResponse::WorkspaceReadFile(large_file) = ws_send_command(
+        &mut ws,
+        "daem028-read-large",
+        CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: created.session_id.clone(),
+            path: "docs/probe_large.txt".to_owned(),
+            include_base: false,
+        }),
+    )
+    .await
+    .expect("read large sample") else {
+        panic!("expected WorkspaceReadFile blob");
+    };
+    let large_blob_id = large_file
+        .content_blob_id
+        .expect("expected content_blob_id");
+    let now_blob = current_unix_secs();
+    let blob_jws = sign_device_es256_jws(
+        &client_key,
+        "probe-mobile-1",
+        &ready.node_id,
+        &ready.tls_spki_fingerprint,
+        now_blob,
+        now_blob + 60,
+        "jti-daem028-blob-read-1",
+        "blob",
+    );
+    let (blob_status, blob_bytes) = http_get_blob_with_auth(
+        listen_addr,
+        &ready.tls_spki_fingerprint,
+        &format!("/api/access/v1/blobs/{large_blob_id}"),
+        "probe-mobile-1",
+        &blob_jws,
+    )
+    .await;
+    assert_eq!(blob_status, 200);
+    let disk_large_bytes = fs::read(Path::new(&ready.workspace_dir).join("docs/probe_large.txt"))
+        .expect("read probe_large.txt");
+    assert_eq!(
+        blob_bytes, disk_large_bytes,
+        "/api/access/v1/blobs 读取字节必须与工作区大文件完全一致"
+    );
+
+    // 运行期模型与权限模式切换（正向切换 + 非法模型/权限负向拦截 + pi 能力裁剪校验）。
+    let CommandResponse::SessionConfigUpdate(cfg_updated) = ws_send_command(
+        &mut ws,
+        "daem028-config-update",
+        CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+            session_id: created.session_id.clone(),
+            model: Some("gpt-5.4-codex".to_owned()),
+            permission_mode: Some("danger-full-access".to_owned()),
+        }),
+    )
+    .await
+    .expect("session_config_update") else {
+        panic!("expected SessionConfigUpdate");
+    };
+    assert_eq!(cfg_updated.model.as_deref(), Some("gpt-5.4-codex"));
+    assert_eq!(
+        cfg_updated.permission_mode.as_deref(),
+        Some("danger-full-access")
+    );
+
+    let bad_cfg_err = ws_send_command(
+        &mut ws,
+        "daem028-config-invalid",
+        CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+            session_id: created.session_id.clone(),
+            model: Some("nonexistent-model".to_owned()),
+            permission_mode: None,
+        }),
+    )
+    .await
+    .expect_err("invalid model must fail");
+    assert_eq!(bad_cfg_err.0, ContractErrorCategory::InvalidRequest);
+
+    let CommandResponse::SessionCreate(pi_created) = ws_send_command(
+        &mut ws,
+        "daem028-create-pi",
+        CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ready.workspace_dir.clone(),
+            harness_id: "pi".to_owned(),
+            title: Some("Probe Pi".to_owned()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }),
+    )
+    .await
+    .expect("create pi session") else {
+        panic!("expected pi SessionCreate");
+    };
+    let pi_effort_err = ws_send_command(
+        &mut ws,
+        "daem028-pi-effort-unsupported",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: pi_created.session_id.clone(),
+            text: "pi with effort".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("high".to_owned()),
+        }),
+    )
+    .await
+    .expect_err("pi effort must fail CapabilityUnsupported");
+    assert_eq!(
+        pi_effort_err.0,
+        ContractErrorCategory::CapabilityUnsupported
+    );
+
+    let pi_steer_err = ws_send_command(
+        &mut ws,
+        "daem028-pi-steer-unsupported",
+        CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: pi_created.session_id.clone(),
+            text: "pi steer check".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+    )
+    .await
+    .expect_err("pi steer must fail CapabilityUnsupported");
+    assert_eq!(pi_steer_err.0, ContractErrorCategory::CapabilityUnsupported);
+
+    // 剧本 (f): [PROBE_PLAN_CHECKLIST] 只读计划清单流式推进与回放一致验证
+    let mut plan_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-plan-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("run {PROBE_TRIGGER_PLAN_CHECKLIST}"),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }),
+        &mut plan_buf,
+    )
+    .await
+    .expect("plan prompt");
+    let mut live_plan = None;
+    let mut saw_plan_complete = false;
+    let mut plan_queue: std::collections::VecDeque<ServerFrame> = plan_buf.into();
+    let plan_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while tokio::time::Instant::now() < plan_deadline {
+        let next = if let Some(f) = plan_queue.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(250)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next {
+            if let Some(plan) = frame.delta.plan_checklist
+                && !plan.items.is_empty()
+            {
+                live_plan = Some(plan);
+            }
+            if frame
+                .delta
+                .text_delta
+                .as_deref()
+                .is_some_and(|t| t.contains("[probe-plan-complete:"))
+            {
+                saw_plan_complete = true;
+                break;
+            }
+        }
+    }
+    let live_plan = live_plan.expect("must emit PlanChecklist");
+    assert!(
+        saw_plan_complete,
+        "[PROBE_PLAN_CHECKLIST] 必须下发 PlanChecklist 并完成收口"
+    );
+    let CommandResponse::SessionHistoryPage(plan_hist) = ws_send_command(
+        &mut ws,
+        "daem028-plan-hist",
+        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            session_id: created.session_id.clone(),
+            generation: None,
+            cursor_turn: None,
+            turns_per_page: Some(2),
+            subagent_session_id: None,
+            direction: Some(TurnPageDirectionWire::BackwardFromLatest),
+        }),
+    )
+    .await
+    .expect("plan history") else {
+        panic!("expected SessionHistoryPage");
+    };
+    let replayed_plan = plan_hist
+        .items
+        .iter()
+        .find_map(|it| it.plan_checklist.clone())
+        .expect("replayed PlanChecklist");
+    assert_eq!(replayed_plan, live_plan);
+
+    // 剧本 (g): [PROBE_ELICITATION] 多子题提问阻塞与回答提交闭环验证
+    let mut elicit_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-elicit-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("run {PROBE_TRIGGER_ELICITATION}"),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }),
+        &mut elicit_buf,
+    )
+    .await
+    .expect("elicit prompt");
+    let mut elicit_queue: std::collections::VecDeque<ServerFrame> = elicit_buf.into();
+    let mut pending_elicit_id = None;
+    let elicit_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while tokio::time::Instant::now() < elicit_deadline {
+        let next = if let Some(f) = elicit_queue.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(250)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && let Some(card) = frame.delta.elicitation_card
+            && card.status == ElicitationCardStatus::Pending
+        {
+            assert_eq!(card.questions.len(), 2);
+            pending_elicit_id = Some(card.elicitation_id);
+            break;
+        }
+    }
+    let elicit_id = pending_elicit_id.expect("expected pending elicitation card");
+    let mut elicit_reply_buf = Vec::new();
+    let CommandResponse::ElicitationRespond(elicit_res) = ws_send_command_collecting(
+        &mut ws,
+        "daem028-elicit-respond",
+        CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: created.session_id.clone(),
+            elicitation_id: elicit_id.clone(),
+            decision: ElicitationDecisionInput::Submit {
+                answers: vec![
+                    ElicitationQuestionAnswerWire {
+                        question_id: "q1".to_owned(),
+                        selected_option_ids: vec!["opt_local".to_owned()],
+                    },
+                    ElicitationQuestionAnswerWire {
+                        question_id: "q2".to_owned(),
+                        selected_option_ids: vec!["opt_diff".to_owned(), "opt_blob".to_owned()],
+                    },
+                ],
+                custom_note: Some("daem028-custom-note".to_owned()),
+            },
+        }),
+        &mut elicit_reply_buf,
+    )
+    .await
+    .expect("elicitation respond") else {
+        panic!("expected ElicitationRespond");
+    };
+    assert_eq!(elicit_res.status, ElicitationCardStatus::Submitted);
+
+    // 同一 elicitation_id 重复提交必须被单次裁决互斥拦截并返回 InvalidRequest。
+    let elicit_dup_err = ws_send_command(
+        &mut ws,
+        "daem028-elicit-dup",
+        CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: created.session_id.clone(),
+            elicitation_id: elicit_id,
+            decision: ElicitationDecisionInput::Cancelled,
+        }),
+    )
+    .await
+    .expect_err("duplicate elicitation respond must fail");
+    assert_eq!(elicit_dup_err.0, ContractErrorCategory::InvalidRequest);
+
+    let mut saw_elicit_echo = false;
+    let mut elicit_reply_q: std::collections::VecDeque<ServerFrame> = elicit_reply_buf.into();
+    while tokio::time::Instant::now() < elicit_deadline {
+        let next = if let Some(f) = elicit_reply_q.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(250)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && frame
+                .delta
+                .text_delta
+                .as_deref()
+                .is_some_and(|t| t.contains("daem028-custom-note"))
+        {
+            saw_elicit_echo = true;
+            break;
+        }
+    }
+    assert!(
+        saw_elicit_echo,
+        "[PROBE_ELICITATION] 回答提交后应回显确认内容"
+    );
+
+    // 验证 [PROBE_ELICITATION] 取消裁决（Cancelled）与挂起期间 SessionCancel 收口。
+    let mut elicit_cancel_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-elicit-cancel-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("cancel {PROBE_TRIGGER_ELICITATION}"),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }),
+        &mut elicit_cancel_buf,
+    )
+    .await
+    .expect("elicit cancel prompt");
+    let mut elicit_c_q: std::collections::VecDeque<ServerFrame> = elicit_cancel_buf.into();
+    let mut cancel_elicit_id = None;
+    let c_dl = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < c_dl {
+        let next = if let Some(f) = elicit_c_q.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(200)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && let Some(card) = frame.delta.elicitation_card
+            && card.status == ElicitationCardStatus::Pending
+        {
+            cancel_elicit_id = Some(card.elicitation_id);
+            break;
+        }
+    }
+    let cancel_elicit_id = cancel_elicit_id.expect("pending elicit for cancel");
+    let CommandResponse::ElicitationRespond(elicit_cancelled) = ws_send_command(
+        &mut ws,
+        "daem028-elicit-cancel-decide",
+        CommandPayload::ElicitationRespond(ElicitationRespondParams {
+            session_id: created.session_id.clone(),
+            elicitation_id: cancel_elicit_id,
+            decision: ElicitationDecisionInput::Cancelled,
+        }),
+    )
+    .await
+    .expect("elicitation cancel decide") else {
+        panic!("expected ElicitationRespond cancelled");
+    };
+    assert_eq!(elicit_cancelled.status, ElicitationCardStatus::Cancelled);
+
+    // 挂起期间直接触发 SessionCancel，验证正常退出运行态不出现双终态。
+    let mut elicit_abort_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-elicit-abort-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("abort {PROBE_TRIGGER_ELICITATION}"),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+        }),
+        &mut elicit_abort_buf,
+    )
+    .await
+    .expect("elicit abort prompt");
+    let mut abort_q: std::collections::VecDeque<ServerFrame> = elicit_abort_buf.into();
+    let abort_dl = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < abort_dl {
+        let next = if let Some(f) = abort_q.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(200)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && frame.delta.elicitation_card.is_some()
+        {
+            break;
+        }
+    }
+    let _ = ws_send_command(
+        &mut ws,
+        "daem028-elicit-session-cancel",
+        CommandPayload::SessionCancel(SessionCancelParams {
+            session_id: created.session_id.clone(),
+        }),
+    )
+    .await
+    .expect("session_cancel during elicitation");
+    let idle_dl = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(tokio::time::Instant::now() < idle_dl);
+        let CommandResponse::SessionList(s_list) = ws_send_command(
+            &mut ws,
+            "daem028-elicit-idle-check",
+            CommandPayload::SessionList(SessionListParams::default()),
+        )
+        .await
+        .expect("list sessions") else {
+            panic!("SessionList");
+        };
+        if s_list
+            .sessions
+            .iter()
+            .find(|s| s.session_id == created.session_id)
+            .is_some_and(|s| !s.is_running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 剧本 (h): [PROBE_STEER] 带 effort 发起回合后在活跃期内插话改向
+    let mut steer_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-steer-prompt",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: created.session_id.clone(),
+            text: format!("run {PROBE_TRIGGER_STEER}"),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("high".to_owned()),
+        }),
+        &mut steer_buf,
+    )
+    .await
+    .expect("steer prompt");
+    let mut steer_q: std::collections::VecDeque<ServerFrame> = steer_buf.into();
+    let steer_wait_deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < steer_wait_deadline {
+        let next = if let Some(f) = steer_q.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(200)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && frame.delta.kind == TimelineItemKind::ReasoningBlock
+        {
+            break;
+        }
+    }
+    let mut post_steer_buf = Vec::new();
+    let _ = ws_send_command_collecting(
+        &mut ws,
+        "daem028-steer-send",
+        CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: created.session_id.clone(),
+            text: "daem028-steer-target".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+        &mut post_steer_buf,
+    )
+    .await
+    .expect("session_steer");
+    let mut saw_steered_reply = false;
+    let mut post_steer_q: std::collections::VecDeque<ServerFrame> = post_steer_buf.into();
+    let post_steer_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < post_steer_deadline {
+        let next = if let Some(f) = post_steer_q.pop_front() {
+            Some(f)
+        } else {
+            ws_recv_server_frame(&mut ws, Duration::from_millis(250)).await
+        };
+        if let Some(ServerFrame::StreamDelta { frame, .. }) = next
+            && frame
+                .delta
+                .text_delta
+                .as_deref()
+                .is_some_and(|t| t.contains("daem028-steer-target"))
+        {
+            saw_steered_reply = true;
+            break;
+        }
+    }
+    assert!(
+        saw_steered_reply,
+        "[PROBE_STEER] 插话后必须收到改向回显输出"
+    );
+
     drop(ws);
 
     // 5. 优雅停机（auri stop）后校验进程正常退出且自动临时目录完全清除。
@@ -1121,6 +1741,32 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_five_scenarios_and_cl
         "auri probe 正常退出后隔离临时目录必须彻底清除：{}",
         auto_root.display()
     );
+
+    // 6. 验证显式传入 --workspace-dir 时不污染或覆写用户工作区。
+    let custom_ws = TempTestDir::new("daem028-custom-ws");
+    let custom_ws_arg = custom_ws.path.to_string_lossy().into_owned();
+    let (mut custom_guard, custom_ready, _) =
+        spawn_isolated_probe(&["--workspace-dir", &custom_ws_arg]);
+    let custom_auto_root = Path::new(&custom_ready.data_dir)
+        .parent()
+        .expect("custom auto root")
+        .to_path_buf();
+    custom_guard.track_dir(custom_auto_root);
+    assert!(
+        !custom_ws.path.join("README.md").exists()
+            && !custom_ws.path.join("src").exists()
+            && !custom_ws.path.join("docs").exists(),
+        "显式传入 --workspace-dir 时绝不能向用户目录写入探针样本文件"
+    );
+    let cd = custom_ready.data_dir.clone();
+    let cl = custom_ready.log_dir.clone();
+    let (c_stop_code, _, c_stop_err) = tokio::task::spawn_blocking(move || {
+        run_auri_cli(&["stop", "--data-dir", &cd, "--log-dir", &cl])
+    })
+    .await
+    .expect("custom stop join");
+    assert_eq!(c_stop_code, 0, "custom probe stop failed: {c_stop_err}");
+    let _ = tokio::task::spawn_blocking(move || custom_guard.wait_exit()).await;
 }
 
 async fn setup_daem029_host(

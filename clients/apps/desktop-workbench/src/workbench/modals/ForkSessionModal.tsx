@@ -47,6 +47,7 @@ export interface ForkSessionModalProps {
   readonly open: boolean;
   readonly nodeId: string | null;
   readonly sourceSession: SessionSummary | null;
+  readonly initialHarnessId?: string | null | undefined;
   readonly nodesById: Readonly<Record<string, WorkbenchNodeEntry>>;
   readonly isExternalPreviewLocked: boolean;
   readonly busy?: boolean | undefined;
@@ -97,8 +98,14 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
 
   createEffect(
     on(
-      () => [props.open, props.nodeId, props.sourceSession?.sessionId] as const,
-      ([open, , sessionId]) => {
+      () =>
+        [
+          props.open,
+          props.nodeId,
+          props.sourceSession?.sessionId,
+          props.initialHarnessId ?? null,
+        ] as const,
+      ([open, , sessionId, preferredHarness]) => {
         if (!open || !sessionId) {
           return;
         }
@@ -107,7 +114,7 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
           if (!src) {
             return;
           }
-          const initialHarness = src.harnessId || "codex";
+          const initialHarness = preferredHarness?.trim() || src.harnessId || "codex";
           setTargetHarnessId(initialHarness);
           setBranchCustomized(false);
           const suggestion = suggestForkBranchName(

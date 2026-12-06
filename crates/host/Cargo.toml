@@ -55,6 +55,11 @@ required-features = ["desktop-shell"]
 name = "m5_remote_notifier_and_hpke"
 path = "tests/m5_remote_notifier_and_hpke.rs"
 
+[[test]]
+name = "i01_workbench_full_stack_e2e"
+path = "tests/i01_workbench_full_stack_e2e.rs"
+required-features = ["desktop-shell"]
+
 [features]
 desktop-shell = [
     "dep:tauri",

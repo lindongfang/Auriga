@@ -11,18 +11,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use auriga_contract::{
-    ContractErrorCategory, DeltaMergeMode, HarnessCapabilities, HarnessCircuitReasonWire,
+    ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationOptionWire,
+    ElicitationQuestionWire, HarnessCapabilities, HarnessCircuitReasonWire,
     HarnessCircuitStateWire, HarnessConfigUpdateParams, HarnessDeploymentAdvisoryWire,
-    HarnessRuntimeConfigItem, SubagentStatus, TimelineItemKind,
+    HarnessPermissionModeWire, HarnessRuntimeConfigItem, PlanChecklistItem,
+    PlanChecklistItemStatus, PlanChecklistPayload, ReviewTargetWire, SubagentStatus,
+    TimelineItemKind,
 };
 use auriga_control_plane::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
-    ExternalSessionPage, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPermissionDecision,
+    ExternalSessionPage, HarnessConnectionHealth, HarnessElicitationDecision,
+    HarnessElicitationRequest, HarnessLaunchSpec, HarnessPermissionDecision,
     HarnessPermissionOption, HarnessPermissionRequest, HarnessPort, HarnessSessionHandle,
     HarnessStreamEvent, OpenedHarnessSession,
 };
-use tokio::sync::mpsc;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, mpsc, oneshot};
 
 /// 探针驱动下强制触发 `CapabilityUnsupported` 的预留 Harness 标识（`DAEM-028` 负向验证专用）。
 pub const PROBE_UNSUPPORTED_HARNESS_ID: &str = "unsupported-harness";
@@ -35,6 +38,15 @@ pub const PROBE_TRIGGER_FAIL: &str = "[PROBE_FAIL]";
 
 /// 触发“`560` 帧独立 Delta 驱逐重放环 -> `StreamLagged`”剧本的提示词关键字。
 pub const PROBE_TRIGGER_LAG: &str = "[PROBE_LAG]";
+
+/// 触发“单向只读任务规划清单（`PlanChecklist`）动态推进”剧本的提示词关键字。
+pub const PROBE_TRIGGER_PLAN_CHECKLIST: &str = "[PROBE_PLAN_CHECKLIST]";
+
+/// 触发“多子题结构化提问（`Elicitation`）阻塞、提交与取消”剧本的提示词关键字。
+pub const PROBE_TRIGGER_ELICITATION: &str = "[PROBE_ELICITATION]";
+
+/// 触发“活跃回合中段 `session_steer` 插话改向”剧本的提示词关键字。
+pub const PROBE_TRIGGER_STEER: &str = "[PROBE_STEER]";
 
 /// `[PROBE_LAG]` 剧本发出的独立 `item_key` 帧数量（严格大于默认 `512` 帧重放环容量）。
 pub const PROBE_LAG_DELTA_COUNT: usize = 560;
@@ -64,6 +76,59 @@ impl ProbeHarnessPort {
         }
     }
 
+    /// 构造指定探针驱动对应的真实支持能力声明（能力声明与实现方法严格一致）。
+    #[must_use]
+    pub fn probe_capabilities(harness_id: &str) -> HarnessCapabilities {
+        if harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
+            return HarnessCapabilities::default();
+        }
+        if harness_id == "pi" {
+            return HarnessCapabilities {
+                driver_track: DriverTrackWire::StandardAcp,
+                supports_effort: false,
+                supported_efforts: Vec::new(),
+                supports_steer: false,
+                supports_fork: false,
+                supports_revert: false,
+                supports_review: false,
+                supports_structured_diff: false,
+                supports_usage_telemetry: false,
+                models: vec!["pi-default".to_owned()],
+                default_model: Some("pi-default".to_owned()),
+                permission_modes: Vec::new(),
+                default_permission_mode: None,
+            };
+        }
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            supports_effort: true,
+            supported_efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            supports_steer: true,
+            supports_fork: true,
+            supports_revert: true,
+            supports_review: true,
+            supports_structured_diff: true,
+            supports_usage_telemetry: true,
+            models: vec!["gpt-5.3-codex".to_owned(), "gpt-5.4-codex".to_owned()],
+            default_model: Some("gpt-5.3-codex".to_owned()),
+            permission_modes: vec![
+                HarnessPermissionModeWire {
+                    id: "workspace-write".to_owned(),
+                    label: "工作区写入".to_owned(),
+                    description: Some("标准开发读写与命令审批".to_owned()),
+                    dangerous: false,
+                },
+                HarnessPermissionModeWire {
+                    id: "danger-full-access".to_owned(),
+                    label: "高危全放行".to_owned(),
+                    description: Some("跳过破坏性操作拦截提示".to_owned()),
+                    dangerous: true,
+                },
+            ],
+            default_permission_mode: Some("workspace-write".to_owned()),
+        }
+    }
+
     fn build_runtime_configs(&self) -> Vec<HarnessRuntimeConfigItem> {
         let max_conc = self.codex_max_concurrent.lock().map_or(2, |guard| *guard);
         vec![
@@ -81,7 +146,7 @@ impl ProbeHarnessPort {
                 circuit_opened_at_ms: None,
                 circuit_detail: None,
                 deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
-                capabilities: HarnessCapabilities::default(),
+                capabilities: Self::probe_capabilities("codex"),
             },
             HarnessRuntimeConfigItem {
                 harness_id: "pi".to_owned(),
@@ -97,7 +162,7 @@ impl ProbeHarnessPort {
                 circuit_opened_at_ms: None,
                 circuit_detail: None,
                 deployment_advisory: HarnessDeploymentAdvisoryWire::LocalSingleTenant,
-                capabilities: HarnessCapabilities::default(),
+                capabilities: Self::probe_capabilities("pi"),
             },
         ]
     }
@@ -111,6 +176,37 @@ impl HarnessPort for ProbeHarnessPort {
         Ok(HarnessConnectionHealth::Ready)
     }
 
+    fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+        let caps = Self::probe_capabilities(harness_id);
+        Box::pin(async move { caps })
+    }
+
+    fn fork_thread(
+        &self,
+        spec: HarnessLaunchSpec,
+        source_native_session_id: String,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        let caps = Self::probe_capabilities(&spec.harness_id);
+        if !caps.supports_fork || spec.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        let seq = self.session_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        Box::pin(async move { Ok(format!("{source_native_session_id}-fork-{seq}")) })
+    }
+
+    fn revert_thread(
+        &self,
+        spec: HarnessLaunchSpec,
+        _native_session_id: String,
+        _before_native_turn_id: String,
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        let caps = Self::probe_capabilities(&spec.harness_id);
+        if !caps.supports_revert || spec.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        Box::pin(async { Ok(()) })
+    }
+
     fn start_session(
         &self,
         spec: HarnessLaunchSpec,
@@ -119,9 +215,15 @@ impl HarnessPort for ProbeHarnessPort {
             return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
         }
         let seq = self.session_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let caps = Self::probe_capabilities(&spec.harness_id);
         Box::pin(async move {
             let (tx, rx) = mpsc::channel(PROBE_EVENT_CHANNEL_CAPACITY);
+            let initial_model = caps.default_model.clone();
+            let initial_permission_mode = caps.default_permission_mode.clone();
             let handle: Arc<dyn HarnessSessionHandle> = Arc::new(ProbeHarnessSession {
+                capabilities: caps.clone(),
+                model: Mutex::new(initial_model.clone()),
+                permission_mode: Mutex::new(initial_permission_mode.clone()),
                 turn_counter: AtomicU64::new(0),
                 active_turn: Mutex::new(None),
                 shutdown: Arc::new(AtomicBool::new(false)),
@@ -131,9 +233,9 @@ impl HarnessPort for ProbeHarnessPort {
                 native_session_id: Some(format!("probe-native-{seq}")),
                 handle,
                 events: rx,
-                session_capabilities: None,
-                initial_model: None,
-                initial_permission_mode: None,
+                session_capabilities: Some(caps),
+                initial_model,
+                initial_permission_mode,
             })
         })
     }
@@ -146,9 +248,15 @@ impl HarnessPort for ProbeHarnessPort {
         if spec.harness_id == PROBE_UNSUPPORTED_HARNESS_ID {
             return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
         }
+        let caps = Self::probe_capabilities(&spec.harness_id);
         Box::pin(async move {
             let (tx, rx) = mpsc::channel(PROBE_EVENT_CHANNEL_CAPACITY);
+            let initial_model = caps.default_model.clone();
+            let initial_permission_mode = caps.default_permission_mode.clone();
             let handle: Arc<dyn HarnessSessionHandle> = Arc::new(ProbeHarnessSession {
+                capabilities: caps.clone(),
+                model: Mutex::new(initial_model.clone()),
+                permission_mode: Mutex::new(initial_permission_mode.clone()),
                 turn_counter: AtomicU64::new(0),
                 active_turn: Mutex::new(None),
                 shutdown: Arc::new(AtomicBool::new(false)),
@@ -158,9 +266,9 @@ impl HarnessPort for ProbeHarnessPort {
                 native_session_id: Some(native_session_id),
                 handle,
                 events: rx,
-                session_capabilities: None,
-                initial_model: None,
-                initial_permission_mode: None,
+                session_capabilities: Some(caps),
+                initial_model,
+                initial_permission_mode,
             })
         })
     }
@@ -286,20 +394,40 @@ impl HarnessPort for ProbeHarnessPort {
 }
 
 struct ActiveTurnState {
+    native_turn_id: String,
     cancelled: AtomicBool,
     finished_emitted: AtomicBool,
+    steer_notify: Notify,
+    steer_text: Mutex<Option<String>>,
 }
 
 impl ActiveTurnState {
-    fn new() -> Self {
+    fn new(native_turn_id: String) -> Self {
         Self {
+            native_turn_id,
             cancelled: AtomicBool::new(false),
             finished_emitted: AtomicBool::new(false),
+            steer_notify: Notify::new(),
+            steer_text: Mutex::new(None),
         }
     }
 
     fn is_cancelled(&self, shutdown: &AtomicBool) -> bool {
         self.cancelled.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire)
+    }
+
+    fn record_steer(&self, text: &str) {
+        if let Ok(mut guard) = self.steer_text.lock() {
+            *guard = Some(text.to_owned());
+        }
+        self.steer_notify.notify_one();
+    }
+
+    fn take_steer_text(&self) -> Option<String> {
+        self.steer_text
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
     }
 
     async fn emit_turn_finished_once(
@@ -318,6 +446,9 @@ impl ActiveTurnState {
 }
 
 struct ProbeHarnessSession {
+    capabilities: HarnessCapabilities,
+    model: Mutex<Option<String>>,
+    permission_mode: Mutex<Option<String>>,
     turn_counter: AtomicU64,
     active_turn: Mutex<Option<Arc<ActiveTurnState>>>,
     shutdown: Arc<AtomicBool>,
@@ -592,28 +723,300 @@ impl ProbeHarnessSession {
         }
         turn_state.emit_turn_finished_once(&tx, "end_turn").await;
     }
+
+    async fn run_plan_checklist_turn(
+        tx: mpsc::Sender<HarnessStreamEvent>,
+        turn_state: Arc<ActiveTurnState>,
+        shutdown: Arc<AtomicBool>,
+        turn: u64,
+    ) {
+        if turn_state.is_cancelled(&shutdown) {
+            turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            return;
+        }
+        let _ = tx
+            .send(HarnessStreamEvent::PlanChecklist {
+                subagent_session_id: None,
+                payload: PlanChecklistPayload {
+                    title: Some(format!("Probe 执行计划 ({turn})")),
+                    items: vec![
+                        PlanChecklistItem {
+                            id: "step-1".to_owned(),
+                            text: "收集工作区上下文".to_owned(),
+                            status: PlanChecklistItemStatus::Completed,
+                        },
+                        PlanChecklistItem {
+                            id: "step-2".to_owned(),
+                            text: "验证探针增量推进".to_owned(),
+                            status: PlanChecklistItemStatus::InProgress,
+                        },
+                        PlanChecklistItem {
+                            id: "step-3".to_owned(),
+                            text: "输出总结收口".to_owned(),
+                            status: PlanChecklistItemStatus::Pending,
+                        },
+                    ],
+                },
+            })
+            .await;
+
+        let _ = tx
+            .send(HarnessStreamEvent::Delta {
+                item_key: format!("t{turn}:plan-msg"),
+                subagent_session_id: None,
+                kind: TimelineItemKind::AssistantMessage,
+                is_complete: false,
+                merge_mode: DeltaMergeMode::Append,
+                text_delta: Some("Executing probe plan steps...\n".to_owned()),
+            })
+            .await;
+
+        if turn_state.is_cancelled(&shutdown) {
+            turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            return;
+        }
+
+        let _ = tx
+            .send(HarnessStreamEvent::PlanChecklist {
+                subagent_session_id: None,
+                payload: PlanChecklistPayload {
+                    title: Some(format!("Probe 执行计划 ({turn})")),
+                    items: vec![
+                        PlanChecklistItem {
+                            id: "step-1".to_owned(),
+                            text: "收集工作区上下文".to_owned(),
+                            status: PlanChecklistItemStatus::Completed,
+                        },
+                        PlanChecklistItem {
+                            id: "step-2".to_owned(),
+                            text: "验证探针增量推进".to_owned(),
+                            status: PlanChecklistItemStatus::Completed,
+                        },
+                        PlanChecklistItem {
+                            id: "step-3".to_owned(),
+                            text: "输出总结收口".to_owned(),
+                            status: PlanChecklistItemStatus::Completed,
+                        },
+                    ],
+                },
+            })
+            .await;
+
+        let _ = tx
+            .send(HarnessStreamEvent::Delta {
+                item_key: format!("t{turn}:plan-msg"),
+                subagent_session_id: None,
+                kind: TimelineItemKind::AssistantMessage,
+                is_complete: true,
+                merge_mode: DeltaMergeMode::Append,
+                text_delta: Some(format!("[probe-plan-complete:{turn}] 所有计划步骤已完成。")),
+            })
+            .await;
+        turn_state.emit_turn_finished_once(&tx, "end_turn").await;
+    }
+
+    fn build_elicitation_questions() -> Vec<ElicitationQuestionWire> {
+        vec![
+            ElicitationQuestionWire {
+                id: "q1".to_owned(),
+                short_stem: Some("目标环境".to_owned()),
+                prompt: "请选择探针集成验证的目标运行环境".to_owned(),
+                multi_select: false,
+                options: vec![
+                    ElicitationOptionWire {
+                        id: "opt_local".to_owned(),
+                        label: "本机守护进程".to_owned(),
+                        description: Some("直接验证本地 Owner 通道".to_owned()),
+                        recommended: true,
+                    },
+                    ElicitationOptionWire {
+                        id: "opt_remote".to_owned(),
+                        label: "远程 TLS 网关".to_owned(),
+                        description: Some("经 Direct TLS 与 ES256 接入".to_owned()),
+                        recommended: false,
+                    },
+                ],
+            },
+            ElicitationQuestionWire {
+                id: "q2".to_owned(),
+                short_stem: Some("回归项".to_owned()),
+                prompt: "勾选需要执行的检查条目".to_owned(),
+                multi_select: true,
+                options: vec![
+                    ElicitationOptionWire {
+                        id: "opt_diff".to_owned(),
+                        label: "工作区差异".to_owned(),
+                        description: None,
+                        recommended: true,
+                    },
+                    ElicitationOptionWire {
+                        id: "opt_blob".to_owned(),
+                        label: "大文件分片".to_owned(),
+                        description: None,
+                        recommended: false,
+                    },
+                ],
+            },
+        ]
+    }
+
+    async fn run_elicitation_turn(
+        tx: mpsc::Sender<HarnessStreamEvent>,
+        turn_state: Arc<ActiveTurnState>,
+        shutdown: Arc<AtomicBool>,
+        turn: u64,
+    ) {
+        let elicitation_id = format!("probe-elicit-{turn}");
+        let (resp_tx, resp_rx) = oneshot::channel();
+        let (commit_tx, commit_rx) = oneshot::channel();
+
+        if tx
+            .send(HarnessStreamEvent::ElicitationRequested(
+                HarnessElicitationRequest {
+                    elicitation_id: elicitation_id.clone(),
+                    subagent_session_id: None,
+                    questions: Self::build_elicitation_questions(),
+                    allow_custom_input: true,
+                    responder: resp_tx,
+                    response_committed: commit_rx,
+                },
+            ))
+            .await
+            .is_err()
+        {
+            return;
+        }
+
+        match resp_rx.await {
+            Ok(HarnessElicitationDecision::Submit {
+                answers,
+                custom_note,
+            }) => {
+                let aborted = turn_state.is_cancelled(&shutdown);
+                let _ = commit_tx.send(!aborted);
+                if aborted {
+                    turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+                    return;
+                }
+                let answer_summary = answers
+                    .iter()
+                    .map(|ans| format!("{}={}", ans.question_id, ans.selected_option_ids.join("+")))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let note_suffix = custom_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(String::new, |note| format!("; note={note}"));
+                let _ = tx
+                    .send(HarnessStreamEvent::Delta {
+                        item_key: format!("t{turn}:elicit-msg"),
+                        subagent_session_id: None,
+                        kind: TimelineItemKind::AssistantMessage,
+                        is_complete: true,
+                        merge_mode: DeltaMergeMode::Append,
+                        text_delta: Some(format!(
+                            "[probe-elicitation-submitted:{turn}] {answer_summary}{note_suffix}"
+                        )),
+                    })
+                    .await;
+                turn_state.emit_turn_finished_once(&tx, "end_turn").await;
+            }
+            Ok(HarnessElicitationDecision::Cancelled) => {
+                let aborted = turn_state.is_cancelled(&shutdown);
+                let _ = commit_tx.send(!aborted);
+                turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            }
+            Err(_) => {
+                let _ = commit_tx.send(false);
+                let _ = tx
+                    .send(HarnessStreamEvent::ElicitationCancelled { elicitation_id })
+                    .await;
+                turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            }
+        }
+    }
+
+    async fn run_steer_turn(
+        tx: mpsc::Sender<HarnessStreamEvent>,
+        turn_state: Arc<ActiveTurnState>,
+        shutdown: Arc<AtomicBool>,
+        turn: u64,
+    ) {
+        let _ = tx
+            .send(HarnessStreamEvent::Delta {
+                item_key: format!("t{turn}:steer-wait"),
+                subagent_session_id: None,
+                kind: TimelineItemKind::ReasoningBlock,
+                is_complete: true,
+                merge_mode: DeltaMergeMode::Append,
+                text_delta: Some(format!(
+                    "Probe waiting for optional steer on {}.",
+                    turn_state.native_turn_id
+                )),
+            })
+            .await;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(2500);
+        let steered = loop {
+            if turn_state.is_cancelled(&shutdown) {
+                turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+                return;
+            }
+            if let Some(steer_msg) = turn_state.take_steer_text() {
+                break Some(steer_msg);
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break None;
+            }
+            let step = remaining.min(std::time::Duration::from_millis(25));
+            tokio::select! {
+                () = turn_state.steer_notify.notified() => {}
+                () = tokio::time::sleep(step) => {}
+            }
+        };
+
+        if turn_state.is_cancelled(&shutdown) {
+            turn_state.emit_turn_finished_once(&tx, "cancelled").await;
+            return;
+        }
+        let reply = match steered {
+            Some(msg) => format!("[probe-steered:{turn}] redirected -> {msg}"),
+            None => format!("[probe-steer-timeout:{turn}] completed without steer"),
+        };
+        let _ = tx
+            .send(HarnessStreamEvent::Delta {
+                item_key: format!("t{turn}:steer-msg"),
+                subagent_session_id: None,
+                kind: TimelineItemKind::AssistantMessage,
+                is_complete: true,
+                merge_mode: DeltaMergeMode::Append,
+                text_delta: Some(reply),
+            })
+            .await;
+        turn_state.emit_turn_finished_once(&tx, "end_turn").await;
+    }
 }
 
-impl HarnessSessionHandle for ProbeHarnessSession {
-    fn prompt(
-        &self,
-        text: &str,
-        attachment_blob_ids: &[String],
-    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-        if self.shutdown.load(Ordering::Acquire) {
-            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
-        }
-        let turn_state = Arc::new(ActiveTurnState::new());
+impl ProbeHarnessSession {
+    fn spawn_prompt_turn(&self, text: &str, attachment_blob_ids: &[String], effort: Option<&str>) {
+        let turn = self.turn_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let native_turn_id = format!("probe-turn-{turn}");
+        let turn_state = Arc::new(ActiveTurnState::new(native_turn_id.clone()));
         if let Ok(mut guard) = self.active_turn.lock() {
             *guard = Some(Arc::clone(&turn_state));
         }
-        let turn = self.turn_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let tx = self.events_tx.clone();
         let shutdown = Arc::clone(&self.shutdown);
         let prompt_owned = text.to_owned();
         let attachment_count = attachment_blob_ids.len();
+        let effort_suffix = effort.map_or_else(String::new, |e| format!(" [effort={e}]"));
 
         tokio::spawn(async move {
+            let _ = tx
+                .send(HarnessStreamEvent::TurnStarted { native_turn_id })
+                .await;
             if prompt_owned.contains(PROBE_TRIGGER_SUBAGENT_APPROVAL) {
                 Self::run_subagent_approval_turn(tx, turn_state, shutdown, turn, attachment_count)
                     .await;
@@ -636,12 +1039,168 @@ impl HarnessSessionHandle for ProbeHarnessSession {
                     .await;
             } else if prompt_owned.contains(PROBE_TRIGGER_LAG) {
                 Self::run_lag_turn(tx, turn_state, shutdown, turn).await;
+            } else if prompt_owned.contains(PROBE_TRIGGER_PLAN_CHECKLIST) {
+                Self::run_plan_checklist_turn(tx, turn_state, shutdown, turn).await;
+            } else if prompt_owned.contains(PROBE_TRIGGER_ELICITATION) {
+                Self::run_elicitation_turn(tx, turn_state, shutdown, turn).await;
+            } else if prompt_owned.contains(PROBE_TRIGGER_STEER) {
+                Self::run_steer_turn(tx, turn_state, shutdown, turn).await;
             } else {
                 let summary: String = prompt_owned.chars().take(64).collect();
-                Self::run_standard_turn(tx, turn_state, shutdown, turn, summary, attachment_count)
-                    .await;
+                let combined_summary = format!("{summary}{effort_suffix}");
+                Self::run_standard_turn(
+                    tx,
+                    turn_state,
+                    shutdown,
+                    turn,
+                    combined_summary,
+                    attachment_count,
+                )
+                .await;
             }
         });
+    }
+}
+
+impl HarnessSessionHandle for ProbeHarnessSession {
+    fn prompt(
+        &self,
+        text: &str,
+        attachment_blob_ids: &[String],
+    ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+        if self.shutdown.load(Ordering::Acquire) {
+            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
+        }
+        self.spawn_prompt_turn(text, attachment_blob_ids, None);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn prompt_with_effort<'a>(
+        &'a self,
+        text: &'a str,
+        attachment_blob_ids: &'a [String],
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        if self.shutdown.load(Ordering::Acquire) {
+            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
+        }
+        if let Some(val) = effort
+            && (!self.capabilities.supports_effort
+                || (!self.capabilities.supported_efforts.is_empty()
+                    && !self
+                        .capabilities
+                        .supported_efforts
+                        .iter()
+                        .any(|item| item == val)))
+        {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        self.spawn_prompt_turn(text, attachment_blob_ids, effort);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn steer<'a>(
+        &'a self,
+        text: &'a str,
+        _attachment_blob_ids: &'a [String],
+        expected_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        if self.shutdown.load(Ordering::Acquire) {
+            return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
+        }
+        if !self.capabilities.supports_steer {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        let active = self.active_turn.lock().ok().and_then(|guard| guard.clone());
+        let Some(turn_state) = active else {
+            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        };
+        if turn_state.native_turn_id != expected_native_turn_id
+            || turn_state.is_cancelled(&self.shutdown)
+            || turn_state.finished_emitted.load(Ordering::Acquire)
+        {
+            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        }
+        turn_state.record_steer(text);
+        let accepted = expected_native_turn_id.to_owned();
+        Box::pin(async move { Ok(accepted) })
+    }
+
+    fn revert_thread<'a>(
+        &'a self,
+        _before_native_turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        if !self.capabilities.supports_revert {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn start_review(
+        &self,
+        _target: ReviewTargetWire,
+    ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+        if !self.capabilities.supports_review {
+            return Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) });
+        }
+        let turn = self.turn_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let native_turn_id = format!("probe-review-turn-{turn}");
+        let turn_state = Arc::new(ActiveTurnState::new(native_turn_id.clone()));
+        if let Ok(mut guard) = self.active_turn.lock() {
+            *guard = Some(Arc::clone(&turn_state));
+        }
+        let tx = self.events_tx.clone();
+        let turn_id_for_spawn = native_turn_id.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(HarnessStreamEvent::TurnStarted {
+                    native_turn_id: turn_id_for_spawn,
+                })
+                .await;
+            let _ = tx
+                .send(HarnessStreamEvent::Delta {
+                    item_key: format!("t{turn}:review-msg"),
+                    subagent_session_id: None,
+                    kind: TimelineItemKind::AssistantMessage,
+                    is_complete: true,
+                    merge_mode: DeltaMergeMode::Append,
+                    text_delta: Some(format!("[probe-review:{turn}] 未发现高危变更问题。")),
+                })
+                .await;
+            turn_state.emit_turn_finished_once(&tx, "end_turn").await;
+        });
+        Box::pin(async move { Ok(native_turn_id) })
+    }
+
+    fn set_session_config<'a>(
+        &'a self,
+        model: Option<&'a str>,
+        permission_mode: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+        if let Some(m) = model
+            && !self.capabilities.models.iter().any(|allowed| allowed == m)
+        {
+            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        }
+        if let Some(pm) = permission_mode
+            && !self
+                .capabilities
+                .permission_modes
+                .iter()
+                .any(|allowed| allowed.id == pm)
+        {
+            return Box::pin(async { Err(ContractErrorCategory::InvalidRequest) });
+        }
+        if let Some(m) = model
+            && let Ok(mut guard) = self.model.lock()
+        {
+            *guard = Some(m.to_owned());
+        }
+        if let Some(pm) = permission_mode
+            && let Ok(mut guard) = self.permission_mode.lock()
+        {
+            *guard = Some(pm.to_owned());
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -754,5 +1313,292 @@ mod tests {
             }
         }
         assert_eq!(finished2, 1, "cancel() 竞态下只允许发射 1 份 TurnFinished");
+    }
+
+    #[tokio::test]
+    async fn probe_capabilities_and_config_validation() {
+        let port = ProbeHarnessPort::new();
+        let codex_caps = port.capabilities("codex").await;
+        assert!(codex_caps.supports_steer);
+        assert!(codex_caps.supports_fork);
+        assert!(codex_caps.supports_revert);
+        assert!(codex_caps.supports_review);
+        assert!(codex_caps.supports_effort);
+
+        let pi_caps = port.capabilities("pi").await;
+        assert!(!pi_caps.supports_steer);
+        assert!(!pi_caps.supports_fork);
+        assert_eq!(
+            port.fork_thread(
+                HarnessLaunchSpec {
+                    harness_id: "pi".to_owned(),
+                    workspace_path: ".".to_owned(),
+                    root_session_id: None,
+                },
+                "native-pi-1".to_owned(),
+            )
+            .await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        let opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        assert!(opened.session_capabilities.is_some());
+        assert_eq!(opened.initial_model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(
+            opened.initial_permission_mode.as_deref(),
+            Some("workspace-write")
+        );
+
+        assert_eq!(
+            opened
+                .handle
+                .set_session_config(Some("invalid-model-xyz"), None)
+                .await,
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            opened
+                .handle
+                .set_session_config(None, Some("invalid-perm-xyz"))
+                .await,
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+
+        opened
+            .handle
+            .set_session_config(Some("gpt-5.4-codex"), Some("danger-full-access"))
+            .await
+            .expect("set_session_config");
+
+        let pi_opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "pi".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open pi probe session");
+        assert_eq!(
+            pi_opened
+                .handle
+                .prompt_with_effort("hello", &[], Some("high"))
+                .await,
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_plan_and_elicitation_scenarios() {
+        let port = ProbeHarnessPort::new();
+        let mut opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+
+        // 1. PlanChecklist 剧本
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_PLAN_CHECKLIST, &[])
+            .await
+            .expect("plan prompt");
+        let mut plan_updates = 0usize;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+            .await
+            .expect("recv plan event")
+        {
+            match ev {
+                HarnessStreamEvent::PlanChecklist { .. } => plan_updates += 1,
+                HarnessStreamEvent::TurnFinished { stop_reason } => {
+                    assert_eq!(stop_reason, "end_turn");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(plan_updates, 2);
+
+        // 2. Elicitation 剧本
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_ELICITATION, &[])
+            .await
+            .expect("elicit prompt");
+        let mut saw_elicit_reply = false;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+            .await
+            .expect("recv elicit event")
+        {
+            match ev {
+                HarnessStreamEvent::ElicitationRequested(req) => {
+                    assert_eq!(req.questions.len(), 2);
+                    req.responder
+                        .send(HarnessElicitationDecision::Submit {
+                            answers: vec![auriga_contract::ElicitationQuestionAnswerWire {
+                                question_id: "q1".to_owned(),
+                                selected_option_ids: vec!["opt_local".to_owned()],
+                            }],
+                            custom_note: Some("probe-note".to_owned()),
+                        })
+                        .expect("send elicit decision");
+                    assert!(req.response_committed.await.expect("committed"));
+                }
+                HarnessStreamEvent::Delta { text_delta, .. } => {
+                    if text_delta
+                        .as_deref()
+                        .is_some_and(|t| t.contains("probe-note"))
+                    {
+                        saw_elicit_reply = true;
+                    }
+                }
+                HarnessStreamEvent::TurnFinished { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(saw_elicit_reply);
+    }
+
+    #[tokio::test]
+    async fn probe_steer_scenario() {
+        let port = ProbeHarnessPort::new();
+        let mut opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        // Steer 剧本（TurnStarted -> steer -> 回显）
+        opened
+            .handle
+            .prompt_with_effort(PROBE_TRIGGER_STEER, &[], Some("high"))
+            .await
+            .expect("steer prompt");
+        let mut steer_turn_id = None;
+        let mut saw_steered = false;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(3), opened.events.recv())
+            .await
+            .expect("recv steer event")
+        {
+            match ev {
+                HarnessStreamEvent::TurnStarted { native_turn_id } => {
+                    steer_turn_id = Some(native_turn_id.clone());
+                    let accepted = opened
+                        .handle
+                        .steer("改用分片流读取", &[], &native_turn_id)
+                        .await
+                        .expect("steer ok");
+                    assert_eq!(accepted, native_turn_id);
+                }
+                HarnessStreamEvent::Delta { text_delta, .. } => {
+                    if text_delta
+                        .as_deref()
+                        .is_some_and(|t| t.contains("改用分片流读取"))
+                    {
+                        saw_steered = true;
+                    }
+                }
+                HarnessStreamEvent::TurnFinished { stop_reason } => {
+                    assert_eq!(stop_reason, "end_turn");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(steer_turn_id.is_some());
+        assert!(saw_steered);
+    }
+
+    #[tokio::test]
+    async fn probe_elicitation_cancelled_decision() {
+        let port = ProbeHarnessPort::new();
+        let mut opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_ELICITATION, &[])
+            .await
+            .expect("elicit prompt");
+
+        let mut finished_reasons = Vec::new();
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
+            .await
+            .expect("recv elicit cancel event")
+        {
+            match ev {
+                HarnessStreamEvent::ElicitationRequested(req) => {
+                    req.responder
+                        .send(HarnessElicitationDecision::Cancelled)
+                        .expect("send cancelled");
+                    assert!(req.response_committed.await.expect("committed"));
+                }
+                HarnessStreamEvent::TurnFinished { stop_reason } => {
+                    finished_reasons.push(stop_reason);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(finished_reasons, vec!["cancelled".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn probe_elicitation_cancel_race_emits_single_turn_finished() {
+        let port = ProbeHarnessPort::new();
+        let mut opened = port
+            .start_session(HarnessLaunchSpec {
+                harness_id: "codex".to_owned(),
+                workspace_path: ".".to_owned(),
+                root_session_id: None,
+            })
+            .await
+            .expect("open codex probe session");
+        opened
+            .handle
+            .prompt(PROBE_TRIGGER_ELICITATION, &[])
+            .await
+            .expect("elicit prompt");
+
+        let mut finished_count = 0usize;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(120), opened.events.recv()).await {
+                Ok(Some(HarnessStreamEvent::ElicitationRequested(req))) => {
+                    opened.handle.cancel().await.expect("cancel probe session");
+                    let _ = req.responder.send(HarnessElicitationDecision::Cancelled);
+                    let _ = req.response_committed.await;
+                }
+                Ok(Some(HarnessStreamEvent::TurnFinished { .. })) => {
+                    finished_count += 1;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => {
+                    if finished_count > 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            finished_count, 1,
+            "Elicitation 与 cancel() 并发竞态下严格只允许发射 1 次 TurnFinished"
+        );
     }
 }

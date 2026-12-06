@@ -1,17 +1,17 @@
 /**
- * Auriga 核心多栏会话桌面工作台（M3-2）。
+ * Auriga 跨平台多节点桌面工作台正式根入口（Wave 4 全栈总装配）。
  *
  * 严格遵循：
+ * - SolidJS + 严格模式 TypeScript + `@kobalte/core` 无头原语；
+ * - 参照 `docs/prototypes/auriga_agent.html` 三栏 IDE 架构总装配 `F-01..F-07`；
  * - 单向分层：`styles -> components -> workbench`；
- * - 全量受控渲染（零 `innerHTML`、零原生 `<select>`）；
- * - `createStore` 路径级细粒度更新，确保高频流式输出下输入框焦点零丢失；
- * - 按 `WelcomeFrame.grantedScope` 精准裁剪写入口与审批按钮。
+ * - 全量受控渲染（零 `innerHTML`、零原生 `<select>`、零大面积 `backdrop-filter: blur()`）；
+ * - 路径级 `createStore` 响应式更新，确保高频流式输出下输入框焦点零丢失；
+ * - 100% 贯通 `StartupModeDialog`、`CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
  */
 
 import {
-  For,
   Show,
-  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -23,53 +23,102 @@ import {
   createStreamWithRecovery,
   makeSessionKey,
   type AccessScope,
+  type ElicitationDecisionInput,
+  type ExternalNativeSessionSummary,
+  type ExternalSessionsListResult,
+  type FileDiffEntry,
+  type FileDiffPayload,
+  type HarnessCapabilities,
   type HarnessRuntimeConfigItem,
+  type HostBackupCreatedResult,
+  type HostDoctorSummary,
   type ManagedStreamSubscription,
+  type PairedDeviceSummary,
+  type PendingPairingRequestSummary,
   type PermissionDecisionInput,
   type ProjectedTimelineItem,
+  type RemoteGatewayStatusResult,
+  type RemotePairingCodeResult,
+  type RemotePeerRole,
+  type SessionSummary,
   type SessionTransportPort,
+  type StorageCompactColdResult,
   type TimelineGenerationToken,
+  type WorkspaceFileChangeKind,
+  type WorkspaceFileEntryWire,
 } from "@auriga/contract-client";
-import { ConfirmDialog } from "../components/ConfirmDialog.js";
-import { PlatformSelect } from "../components/PlatformSelect.js";
-import { RawInspectorDrawer } from "../components/RawInspectorDrawer.js";
-import { SelectField, type SelectFieldOption } from "../components/SelectField.js";
-import { TimelineView } from "../components/timeline/TimelineView.js";
+import { ExternalPreviewList } from "../components/ExternalPreviewList.js";
+import type { ChatDisplayMode } from "../components/timeline/density.js";
+import type { BlobRangeLoader } from "../components/timeline/helpers.js";
+import { Icon } from "../components/ui/Icon.js";
 import {
-  applyDesktopThemeAttributes,
+  normalizeThemeScheme,
+  type CanonicalThemeScheme,
   type DesktopPlatformTag,
-  type ThemeScheme,
 } from "../styles/theme.js";
-import { ExternalSessionsPanel } from "./ExternalSessionsPanel.js";
-import { HostOpsPanel } from "./HostOpsPanel.js";
-import { NodeStoragePanel } from "./NodeStoragePanel.js";
-import { RemotePairingModal } from "./RemotePairingModal.js";
-import { StartupModeDialog } from "./StartupModeDialog.js";
-import { formatDisconnectCategoryLabel } from "./pairing-helpers.js";
-import { canAccessNodeStorage, summarizeSoftWarnings } from "./storage-helpers.js";
+import { createWorkbenchBlobTextLoader } from "./blob-text-loader.js";
 import {
-  DEFAULT_PREWARM_COOLDOWN_MS,
-  buildPrewarmScopeKey,
-  loadWorkspacePresets,
-  saveWorkspacePresets,
-  shouldTriggerSessionPrewarm,
-  type SessionPrewarmTrigger,
-  type WorkspacePreset,
-} from "./ops-helpers.js";
+  ComposerDock,
+  extractLatestPlanChecklist,
+  type EnabledHarnessOption,
+  type OutboundComposerPrompt,
+  type WorkspaceFileCandidate,
+} from "./composer/index.js";
+import { ConversationCanvas } from "./conversation/index.js";
 import {
-  MAX_EPHEMERAL_BLOB_BYTES,
-  createDesktopBridgePort,
-  detectBrowserDefaultPlatform,
-  isDesktopTauriRuntime,
-  type CloseGuardSummary,
-  type DesktopBootstrapState,
-  type RemoteNodeSnapshot,
-} from "./platform-port.js";
+  CodeReviewModal,
+  InspectorPanel,
+  SubagentWorkbenchModal,
+  deriveSubagentInspectorEntries,
+  loadSnapshotFileDiff,
+  type CodeReviewSnapshotBundle,
+  type CodeReviewViewMode,
+  type CodeSelectionAskPayload,
+  type InspectorFileFilterMode,
+  type InspectorTab,
+} from "./inspector/index.js";
+import { WorkbenchShell, createEscapeStack } from "./layout/index.js";
 import {
   createMockWorkbenchTransport,
   parseMockBootOptionsFromSearch,
   parseMockScopeFromSearch,
 } from "./mock-transport.js";
+import { CommandCenterModal } from "./modals/CommandCenterModal.js";
+import {
+  isBinaryWorkspaceFile,
+  type CommandCenterSessionEntry,
+  type CommandCenterWorkspaceFile,
+} from "./modals/command-center-model.js";
+import {
+  ArchiveDeleteSessionModal,
+  ForkSessionModal,
+  NewSessionModal,
+  RenameSessionModal,
+  type ArchiveDeleteModalMode,
+  type ForkSessionSubmitPayload,
+  type NewSessionSubmitParams,
+} from "./modals/index.js";
+import { loadWorkspacePresets, type WorkspacePreset } from "./ops-helpers.js";
+import { formatDisconnectCategoryLabel, formatSpkiGrouped } from "./pairing-helpers.js";
+import {
+  MAX_EPHEMERAL_BLOB_BYTES,
+  createDesktopBridgePort,
+  detectBrowserDefaultPlatform,
+  type CloseGuardSummary,
+  type DesktopBootstrapState,
+  type RemoteNodeSnapshot,
+} from "./platform-port.js";
+import {
+  CircuitBreakerBanner,
+  GLOBAL_CONCURRENCY_DEFAULT,
+  SettingsModal,
+  resolveSettingsCapabilities,
+  type ChatDisplayDensity,
+  type DefaultPermissionPreset,
+  type SettingsEnvironmentNode,
+  type SettingsTabId,
+} from "./settings/index.js";
+import { WorkbenchSidebar } from "./sidebar/index.js";
 import {
   bootstrapStateToWelcome,
   createTauriFrameTransport,
@@ -80,16 +129,8 @@ import {
   canReadSessions,
   canWriteSessions,
   createWorkbenchStore,
+  type PendingAttachmentChip,
 } from "./workbench-store.js";
-
-type WorkbenchView = "chat" | "external" | "ops" | "storage";
-
-const PRESET_HARNESS_OPTIONS: readonly SelectFieldOption[] = [
-  { value: "codex", label: "Codex (内置预设)" },
-  { value: "pi", label: "Pi (内置预设)" },
-  { value: "agy", label: "Antigravity (agy)" },
-  { value: "__custom__", label: "自定义 Harness ID…" },
-];
 
 function makeSafeBlobId(seq: number): string {
   const stamp = Date.now().toString(36);
@@ -97,65 +138,169 @@ function makeSafeBlobId(seq: number): string {
   return `up-${stamp}-${tail}`.toLowerCase().replace(/[^a-z0-9-]/g, "0");
 }
 
+function displayModeToDensity(mode: ChatDisplayMode): ChatDisplayDensity {
+  switch (mode) {
+    case "expanded":
+      return "detailed";
+    case "compact":
+    case "zen":
+      return "compact";
+    case "all":
+    default:
+      return "standard";
+  }
+}
+
+function densityToDisplayMode(density: ChatDisplayDensity): ChatDisplayMode {
+  switch (density) {
+    case "detailed":
+      return "expanded";
+    case "compact":
+      return "compact";
+    case "standard":
+    default:
+      return "all";
+  }
+}
+
+function copyTextToClipboard(text: string): void {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => {});
+  }
+}
+
+const FALLBACK_HARNESS_CAPABILITIES: HarnessCapabilities = {
+  driverTrack: "standard_acp",
+  supportsEffort: false,
+  supportedEfforts: [],
+  supportsSteer: false,
+  supportsFork: false,
+  supportsRevert: false,
+  supportsReview: false,
+  supportsStructuredDiff: false,
+  supportsUsageTelemetry: false,
+  models: [],
+  defaultModel: null,
+  permissionModes: [],
+  defaultPermissionMode: null,
+};
+
 export function DesktopWorkbenchApp() {
   const [platform, setPlatform] = createSignal<DesktopPlatformTag>(detectBrowserDefaultPlatform());
-  const [theme, setTheme] = createSignal<ThemeScheme>("light");
-  const [draftText, setDraftText] = createSignal("");
-  const [newWorkspacePath, setNewWorkspacePath] = createSignal("D:/Workspace/Project");
-  const [newHarnessSelect, setNewHarnessSelect] = createSignal("codex");
-  const [customHarnessId, setCustomHarnessId] = createSignal("");
-  const [newSessionTitle, setNewSessionTitle] = createSignal("");
-  const [showCreateForm, setShowCreateForm] = createSignal(false);
-  const [creatingSession, setCreatingSession] = createSignal(false);
-  const [deleteTargetId, setDeleteTargetId] = createSignal<string | null>(null);
-  const [deletingSession, setDeletingSession] = createSignal(false);
-  const [loadingOlder, setLoadingOlder] = createSignal(false);
-  const [activeView, setActiveView] = createSignal<WorkbenchView>("chat");
-  const [viewTouchedByUser, setViewTouchedByUser] = createSignal(false);
+  const [theme, setTheme] = createSignal<CanonicalThemeScheme>("obsidian");
+  const [displayMode, setDisplayMode] = createSignal<ChatDisplayMode>("all");
+  const [defaultPermission, setDefaultPermission] =
+    createSignal<DefaultPermissionPreset>("supervised");
+  const [defaultWorktree, setDefaultWorktree] = createSignal(true);
+
   const [inspectedItem, setInspectedItem] = createSignal<ProjectedTimelineItem | null>(null);
   const [closeGuardSummary, setCloseGuardSummary] = createSignal<CloseGuardSummary | null>(null);
   const [confirmingClose, setConfirmingClose] = createSignal(false);
-  const [reconnecting, setReconnecting] = createSignal(false);
-  const [externalWorkspacePath, setExternalWorkspacePath] = createSignal("D:/Workspace/Auriga");
-  const [externalHarnessId, setExternalHarnessId] = createSignal("codex");
-
   const [startupBusy, setStartupBusy] = createSignal(false);
   const [startupErr, setStartupErr] = createSignal<string | null>(null);
-  const [pairingModalOpen, setPairingModalOpen] = createSignal(false);
-  const [remoteActionBusyNode, setRemoteActionBusyNode] = createSignal<string | null>(null);
+  const [reconnecting, setReconnecting] = createSignal(false);
+  const [loadingOlder, setLoadingOlder] = createSignal(false);
+  const [probingNodeIds, setProbingNodeIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [adoptedNativeIds, setAdoptedNativeIds] = createSignal<ReadonlySet<string>>(new Set());
+
+  // 弹窗受控状态（F-03 / F-06 / F-07）
+  const [newModalState, setNewModalState] = createSignal<{
+    readonly open: boolean;
+    readonly initialNodeId: string | null;
+    readonly initialDir: string | null;
+  }>({ open: false, initialNodeId: null, initialDir: null });
+  const [renameTarget, setRenameTarget] = createSignal<{
+    readonly nodeId: string;
+    readonly session: SessionSummary;
+  } | null>(null);
+  const [forkTarget, setForkTarget] = createSignal<{
+    readonly nodeId: string;
+    readonly session: SessionSummary;
+    readonly initialHarnessId?: string | undefined;
+  } | null>(null);
+  const [archiveTarget, setArchiveTarget] = createSignal<{
+    readonly mode: ArchiveDeleteModalMode;
+    readonly nodeId: string;
+    readonly session: SessionSummary;
+  } | null>(null);
+  const [sessionModalBusy, setSessionModalBusy] = createSignal(false);
+
+  const [inspectorTab, setInspectorTab] = createSignal<InspectorTab>("files");
+  const [inspectorFileMode, setInspectorFileMode] =
+    createSignal<InspectorFileFilterMode>("changed");
+  const [workspaceFiles, setWorkspaceFiles] = createSignal<readonly WorkspaceFileEntryWire[]>([]);
+  const [workspaceFilesTruncated, setWorkspaceFilesTruncated] = createSignal(false);
+  const [workspaceFilesTotalCount, setWorkspaceFilesTotalCount] = createSignal<number | null>(null);
+  const [loadingWorkspaceFiles, setLoadingWorkspaceFiles] = createSignal(false);
+  const [workspaceFilesError, setWorkspaceFilesError] = createSignal<string | null>(null);
+
+  const [codeModalOpen, setCodeModalOpen] = createSignal(false);
+  const [codeModalPath, setCodeModalPath] = createSignal<string | null>(null);
+  const [codeModalViewMode, setCodeModalViewMode] = createSignal<CodeReviewViewMode>("source");
+  const [codeModalSnapshot, setCodeModalSnapshot] =
+    createSignal<CodeReviewSnapshotBundle | null>(null);
+  const [subagentModalOpen, setSubagentModalOpen] = createSignal(false);
+  const [activeSubagentId, setActiveSubagentId] = createSignal<string | null>(null);
+  const [returnToSubagentId, setReturnToSubagentId] = createSignal<string | null>(null);
+
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsTab, setSettingsTab] = createSignal<SettingsTabId>("environments");
+  const [focusHarnessId, setFocusHarnessId] = createSignal<string | null>(null);
+  const [commandOpen, setCommandOpen] = createSignal(false);
+
+  // 设置中心异步数据与状态
+  const [envBusy, setEnvBusy] = createSignal(false);
+  const [pairingBusy, setPairingBusy] = createSignal(false);
+  const [pairingError, setPairingError] = createSignal<string | null>(null);
+  const [gatewayStatus, setGatewayStatus] = createSignal<RemoteGatewayStatusResult | null>(null);
+  const [gatewayBusy, setGatewayBusy] = createSignal(false);
+  const [gatewayError, setGatewayError] = createSignal<string | null>(null);
+  const [pendingPairingRequests, setPendingPairingRequests] = createSignal<
+    readonly PendingPairingRequestSummary[]
+  >([]);
+  const [pairedDevices, setPairedDevices] = createSignal<readonly PairedDeviceSummary[]>([]);
+  const [harnessConfigs, setHarnessConfigs] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
+  const [globalMaxConcurrent, setGlobalMaxConcurrent] = createSignal(GLOBAL_CONCURRENCY_DEFAULT);
+  const [activeRootProcesses, setActiveRootProcesses] = createSignal(0);
+  const [harnessBusy, setHarnessBusy] = createSignal(false);
+  const [resettingHarnessId, setResettingHarnessId] = createSignal<string | null>(null);
+  const [activeStorageNodeId, setActiveStorageNodeId] = createSignal("");
+  const [doctorReport, setDoctorReport] = createSignal<HostDoctorSummary | null>(null);
+  const [doctorBusy, setDoctorBusy] = createSignal(false);
+  const [storageBusy, setStorageBusy] = createSignal(false);
+  const [compactResult, setCompactResult] = createSignal<StorageCompactColdResult | null>(null);
+  const [backupBusy, setBackupBusy] = createSignal(false);
+  const [backupResult, setBackupResult] = createSignal<HostBackupCreatedResult | null>(null);
+  const [backupError, setBackupError] = createSignal<string | null>(null);
 
   const storagePort = typeof window !== "undefined" ? window.localStorage : null;
-  const [presets, setPresets] = createSignal<readonly WorkspacePreset[]>(
-    loadWorkspacePresets(storagePort),
-  );
+  const [presets] = createSignal<readonly WorkspacePreset[]>(loadWorkspacePresets(storagePort));
 
-  const store = createWorkbenchStore();
-  const tauriEnv = isDesktopTauriRuntime();
   const mockScope =
-    !tauriEnv && typeof window !== "undefined"
+    typeof window !== "undefined"
       ? parseMockScopeFromSearch(window.location.search)
       : "local_owner";
   const mockBootOpts =
-    !tauriEnv && typeof window !== "undefined"
+    typeof window !== "undefined"
       ? parseMockBootOptionsFromSearch(window.location.search)
       : {};
-  const mockSession = !tauriEnv ? createMockWorkbenchTransport(mockScope, mockBootOpts) : null;
-  const bridge = createDesktopBridgePort(
-    platform,
-    mockSession ? mockSession.host.createBridgeTestControl() : undefined,
-  );
 
   let reqCounter = 0;
   let blobCounter = 0;
   let sessionLoadSeq = 0;
+  let filesLoadSeq = 0;
+  let snapshotLoadSeq = 0;
+  let externalPreviewSeq = 0;
   let mounted = true;
-  let fileInputRef: HTMLInputElement | undefined;
   let lastProbeTriggerMs = 0;
-  const prewarmInFlightKeys = new Set<string>();
-  const prewarmedAtByKey = new Map<string, number>();
-  let suppressFocusPrewarmUntilMs = 0;
-  let lastComposerPointerGestureMs = 0;
-  let lastGlobalTabGestureMs = 0;
+  let composerFocusHandle: { focusProgrammatically: () => void; focusUser: () => void } | null = null;
+  let snapshotLoadController: AbortController | null = null;
+
+  const nextRequestId = () => {
+    reqCounter += 1;
+    return `wb-${reqCounter}`;
+  };
+
   const [localTransport, setLocalTransport] = createSignal<SessionTransportPort | null>(null);
   const [remoteTransportVersion, setRemoteTransportVersion] = createSignal(0);
 
@@ -167,6 +312,51 @@ export function DesktopWorkbenchApp() {
   }
   const remoteRuntimes = new Map<string, RemoteRuntimeHandle>();
 
+  const getTransportForNode = (nodeId: string | null | undefined): SessionTransportPort | null => {
+    remoteTransportVersion();
+    const nid = nodeId?.trim();
+    if (!nid) {
+      return localTransport();
+    }
+    if (store.state.localNodeId && nid === store.state.localNodeId) {
+      return localTransport();
+    }
+    return remoteRuntimes.get(nid)?.transport ?? null;
+  };
+
+  const store = createWorkbenchStore({
+    releaseBlobLease: (nodeId, blobId) => {
+      const targetTransport = getTransportForNode(nodeId);
+      if (!targetTransport) return;
+      const nodeEntry = store.state.nodesById[nodeId];
+      if (!nodeEntry || !nodeEntry.connected || !canWriteSessions(nodeEntry.grantedScope)) {
+        return;
+      }
+      void targetTransport
+        .sendCommand(nextRequestId(), "blob_lease_release", { blobId })
+        .catch(() => {});
+    },
+  });
+
+  const escapeStack = createEscapeStack();
+  const dummyPlatformTag = () => platform();
+  const isTauriEnv =
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in (window as unknown as Record<string, unknown>);
+  const mockSession = !isTauriEnv ? createMockWorkbenchTransport(mockScope, mockBootOpts) : null;
+  const bridge = createDesktopBridgePort(
+    dummyPlatformTag,
+    mockSession ? mockSession.host.createBridgeTestControl() : undefined,
+  );
+
+  const loadBlobText = createWorkbenchBlobTextLoader({
+    isTauriRuntime: bridge.isTauriRuntime,
+    resolveBlobUrl: (nodeId, blobId) => bridge.resolveBlobUrl(nodeId, blobId),
+  });
+
+  const loadBlobRange: BlobRangeLoader = async (blobId, start, endInclusive) =>
+    bridge.loadBlobRange(store.state.nodeId, blobId, start, endInclusive);
+
   const activeTransport = createMemo<SessionTransportPort | null>(() => {
     remoteTransportVersion();
     const activeId = store.state.activeNodeId;
@@ -177,11 +367,195 @@ export function DesktopWorkbenchApp() {
     return remoteRuntimes.get(activeId)?.transport ?? null;
   });
 
-  // 兼容旧代码局部引用名
-  const transport = activeTransport;
+  const activeNodeEntry = createMemo(() =>
+    store.state.activeNodeId ? (store.state.nodesById[store.state.activeNodeId] ?? null) : null,
+  );
+  const localHostEntry = createMemo(() =>
+    store.state.localNodeId ? (store.state.nodesById[store.state.localNodeId] ?? null) : null,
+  );
+
+  const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
+  const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
+  const canManage = createMemo(
+    () => store.state.startupMode !== "remote_only" && canManageHost(store.state.grantedScope),
+  );
+  const settingsCaps = createMemo(() => resolveSettingsCapabilities(store.state.grantedScope));
+
+  const selectedSummary = createMemo(
+    () => store.state.sessions.find((s) => s.sessionId === store.state.selectedSessionId) ?? null,
+  );
+  const activeTimeline = createMemo(() => {
+    const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
+    if (!sid || !nid) return null;
+    return store.state.timelinesByKey[makeSessionKey(nid, sid)] ?? null;
+  });
+  const pendingGates = createMemo(() => {
+    const tl = activeTimeline();
+    const nid = store.state.nodeId;
+    if (!tl || !nid) return null;
+    return store.getSessionPendingGates(nid, tl.sessionId);
+  });
+  const subagentEntries = createMemo(() =>
+    deriveSubagentInspectorEntries(activeTimeline(), selectedSummary()),
+  );
+
+  const enabledHarnesses = createMemo<readonly EnabledHarnessOption[]>(() => {
+    const list = harnessConfigs();
+    if (list.length > 0) {
+      return list
+        .filter((h) => h.enabled)
+        .map((h) => ({
+          harnessId: h.harnessId,
+          supportsFork: h.capabilities.supportsFork,
+        }));
+    }
+    return [
+      { harnessId: "codex", supportsFork: true },
+      { harnessId: "agy", supportsFork: false },
+      { harnessId: "pi", supportsFork: false },
+    ];
+  });
+
+  const activeCapabilities = createMemo<HarnessCapabilities>(() => {
+    const ext = store.state.externalPreviewThread;
+    if (ext) {
+      if (!ext.nodeId || ext.nodeId === store.state.localNodeId) {
+        const cfg = harnessConfigs().find((h) => h.harnessId === ext.harnessId);
+        if (cfg) {
+          return cfg.capabilities;
+        }
+      }
+      const fallbackSess = store.state.nodesById[ext.nodeId]?.sessions.find(
+        (s) => s.harnessId === ext.harnessId && s.capabilities,
+      );
+      if (fallbackSess?.capabilities) {
+        return fallbackSess.capabilities;
+      }
+      return FALLBACK_HARNESS_CAPABILITIES;
+    }
+    const sess = selectedSummary();
+    if (sess?.capabilities) {
+      return sess.capabilities;
+    }
+    const hid = sess?.harnessId;
+    if (hid) {
+      const cfg = harnessConfigs().find((h) => h.harnessId === hid);
+      if (cfg) {
+        return cfg.capabilities;
+      }
+    }
+    return FALLBACK_HARNESS_CAPABILITIES;
+  });
+
+  const hasRightPanel = createMemo(
+    () =>
+      canRead() &&
+      store.state.externalPreviewThread === null &&
+      selectedSummary() !== null &&
+      (store.state.startupMode !== "remote_only" || Boolean(store.state.activeNodeId)),
+  );
+
+  const configuredPresetsByNode = createMemo<Readonly<Record<string, readonly string[]>>>(() => {
+    const list = presets().map((p) => p.workspacePath);
+    const result: Record<string, readonly string[]> = {};
+    for (const nid of store.state.nodeOrder) {
+      result[nid] = list;
+    }
+    return result;
+  });
+
+  const activeComposerScopeKey = createMemo(() => {
+    const ext = store.state.externalPreviewThread;
+    if (ext) return ext.key;
+    const nid = store.state.nodeId;
+    const sid = store.state.selectedSessionId;
+    if (nid && sid) return makeSessionKey(nid, sid);
+    return "__empty__";
+  });
+
+  const currentComposerDraft = createMemo(() =>
+    store.getComposerDraft(activeComposerScopeKey()),
+  );
+
+  const activePlanChecklist = createMemo(() =>
+    extractLatestPlanChecklist(activeTimeline()),
+  );
+
+  const composerWorkspaceFiles = createMemo<readonly WorkspaceFileCandidate[]>(() =>
+    workspaceFiles().map((f) => ({
+      path: f.path,
+      changeKind: f.changeKind ?? null,
+      additions: f.additions ?? null,
+      deletions: f.deletions ?? null,
+      isBinary: isBinaryWorkspaceFile({ path: f.path }),
+    })),
+  );
+
+  const commandCenterSessions = createMemo<readonly CommandCenterSessionEntry[]>(() => {
+    const items: CommandCenterSessionEntry[] = [];
+    for (const nid of store.state.nodeOrder) {
+      const entry = store.state.nodesById[nid];
+      if (!entry || !canReadSessions(entry.grantedScope)) continue;
+      for (const s of entry.sessions) {
+        items.push({
+          nodeId: nid,
+          nodeLabel: entry.label,
+          summary: s,
+        });
+      }
+    }
+    return items;
+  });
+
+  const commandCenterFiles = createMemo<readonly CommandCenterWorkspaceFile[]>(() =>
+    workspaceFiles().map((f) => ({
+      path: f.path,
+      changeKind: f.changeKind ?? null,
+      additions: f.additions ?? undefined,
+      deletions: f.deletions ?? undefined,
+    })),
+  );
+
+  const nodeLabelsById = createMemo<Readonly<Record<string, string>>>(() => {
+    const map: Record<string, string> = {};
+    for (const nid of store.state.nodeOrder) {
+      const entry = store.state.nodesById[nid];
+      if (entry) {
+        map[nid] = entry.label;
+      }
+    }
+    return map;
+  });
+
+  const settingsEnvironmentNodes = createMemo<readonly SettingsEnvironmentNode[]>(() =>
+    store.state.nodeOrder
+      .map((nid) => store.state.nodesById[nid])
+      .filter((e): e is NonNullable<typeof e> => Boolean(e))
+      .map((e) => ({
+        nodeId: e.nodeId,
+        label: e.label,
+        kind: e.kind,
+        url: e.url || (e.kind === "local" ? "local://attached-owner-pipe" : ""),
+        spkiGroupedFingerprint:
+          e.spkiGroupedFingerprint ||
+          formatSpkiGrouped(
+            e.hostStatus?.identityFingerprint ?? "0".repeat(64),
+          ),
+        connected: e.connected,
+        serverVersion: e.hostStatus?.productVersion,
+        errorMessage: e.disconnectReason,
+      })),
+  );
+
+  const activeStorageStats = createMemo(() => {
+    const targetId = activeStorageNodeId() || store.state.activeNodeId || store.state.nodeId;
+    return targetId ? (store.state.nodesById[targetId]?.storageStats ?? null) : null;
+  });
 
   let unsubSessionsWatch: (() => void) | null = null;
   let unsubHostWatch: (() => void) | null = null;
+  let unsubPairedDevicesWatch: (() => void) | null = null;
   let unsubCloseGuard: (() => void) | null = null;
   let unsubRemoteNodeState: (() => void) | null = null;
   let activeStream: ManagedStreamSubscription | null = null;
@@ -194,235 +568,96 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const clearSessionPrewarmState = (
-    nodeId: string | null | undefined,
-    sessionId: string | null | undefined,
-  ) => {
-    const key = buildPrewarmScopeKey(nodeId, sessionId);
-    if (!key) return;
-    prewarmInFlightKeys.delete(key);
-    prewarmedAtByKey.delete(key);
+  const clearInspectorAndModalsOnSessionSwitch = () => {
+    snapshotLoadController?.abort();
+    snapshotLoadController = null;
+    setCodeModalOpen(false);
+    setCodeModalPath(null);
+    setCodeModalSnapshot(null);
+    setSubagentModalOpen(false);
+    setActiveSubagentId(null);
+    setReturnToSubagentId(null);
   };
 
-  const clearNodePrewarmState = (nodeId: string | null | undefined) => {
-    const nid = nodeId?.trim();
-    if (!nid) return;
-    const prefix = `${nid}\u0000`;
-    for (const k of [...prewarmInFlightKeys]) {
-      if (k.startsWith(prefix)) prewarmInFlightKeys.delete(k);
-    }
-    for (const k of [...prewarmedAtByKey.keys()]) {
-      if (k.startsWith(prefix)) prewarmedAtByKey.delete(k);
-    }
-  };
-
-  const triggerSessionPrewarm = (
-    trigger: SessionPrewarmTrigger,
-    opts?: {
-      readonly nodeId?: string | null | undefined;
-      readonly sessionId?: string | null | undefined;
-      readonly isUserInitiatedFocus?: boolean | undefined;
-      readonly suppressFocusPrewarm?: boolean | undefined;
-      readonly prevDraftText?: string | undefined;
-      readonly nextDraftText?: string | undefined;
-    },
-  ) => {
-    const nid = opts?.nodeId ?? store.state.nodeId;
-    const sid = opts?.sessionId ?? store.state.selectedSessionId;
-    const nodeEntry = nid ? (store.state.nodesById[nid] ?? null) : null;
-    const t =
-      nid && store.state.localNodeId && nid === store.state.localNodeId
-        ? localTransport()
-        : nid
-          ? (remoteRuntimes.get(nid)?.transport ?? activeTransport())
-          : activeTransport();
-    if (!t || !nid || !sid || !nodeEntry) {
+  const loadWorkspaceFiles = async (nodeId: string, sessionId: string) => {
+    const t = getTransportForNode(nodeId);
+    const entry = store.state.nodesById[nodeId];
+    if (!t || !entry || !canReadSessions(entry.grantedScope)) {
+      setWorkspaceFiles([]);
+      setWorkspaceFilesTruncated(false);
+      setWorkspaceFilesTotalCount(null);
+      setWorkspaceFilesError(null);
       return;
     }
-    const sess = nodeEntry.sessions.find((s) => s.sessionId === sid) ?? null;
-    const shouldPrewarm = shouldTriggerSessionPrewarm({
-      nodeId: nid,
-      sessionId: sid,
-      connected: nodeEntry.connected,
-      canWrite: canWriteSessions(nodeEntry.grantedScope),
-      isRunning: sess?.isRunning ?? false,
-      trigger,
-      isUserInitiatedFocus: opts?.isUserInitiatedFocus ?? false,
-      suppressFocusPrewarm: opts?.suppressFocusPrewarm ?? false,
-      prevDraftText: opts?.prevDraftText ?? "",
-      nextDraftText: opts?.nextDraftText ?? "",
-      inFlightKeys: prewarmInFlightKeys,
-      warmedAtByKey: prewarmedAtByKey,
-      nowMs: Date.now(),
-      cooldownMs: DEFAULT_PREWARM_COOLDOWN_MS,
-    });
-    if (!shouldPrewarm) {
-      return;
-    }
-    const key = buildPrewarmScopeKey(nid, sid);
-    if (!key) {
-      return;
-    }
-    prewarmInFlightKeys.add(key);
-    void t
-      .sendCommand(nextRequestId(), "session_prewarm", { sessionId: sid })
-      .then(() => {
-        prewarmInFlightKeys.delete(key);
-        if (!mounted) return;
-        const latestNode = store.state.nodesById[nid];
-        const stillExists = Boolean(
-          latestNode &&
-            latestNode.connected &&
-            latestNode.sessions.some((s) => s.sessionId === sid),
-        );
-        if (stillExists) {
-          prewarmedAtByKey.set(key, Date.now());
-        } else {
-          prewarmedAtByKey.delete(key);
-        }
-      })
-      .catch(() => {
-        // 预热失败静默降级：清理在途与冷却标记允许后续重试，严禁弹出 statusBanner 或阻塞发送。
-        prewarmInFlightKeys.delete(key);
-        prewarmedAtByKey.delete(key);
+    const seq = ++filesLoadSeq;
+    setLoadingWorkspaceFiles(true);
+    setWorkspaceFilesError(null);
+    try {
+      const res = await t.sendCommand(nextRequestId(), "workspace_files_list", {
+        sessionId,
+        changedOnly: false,
+        pathPrefix: null,
       });
-  };
-
-  const nextRequestId = () => {
-    reqCounter += 1;
-    return `wb-${reqCounter}`;
-  };
-
-  createEffect(() => {
-    if (typeof document !== "undefined") {
-      applyDesktopThemeAttributes(document.documentElement, platform(), theme());
-    }
-  });
-
-  const activeNodeEntry = createMemo(() =>
-    store.state.activeNodeId ? (store.state.nodesById[store.state.activeNodeId] ?? null) : null,
-  );
-
-  const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
-  const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
-  const canManage = createMemo(
-    () => store.state.startupMode !== "remote_only" && canManageHost(store.state.grantedScope),
-  );
-  const canViewRemoteStorage = createMemo(() => {
-    const entry = activeNodeEntry();
-    return entry?.kind === "remote" && entry.grantedScope === "remote_client";
-  });
-  const activeStorageWarningSummary = createMemo(() => {
-    const entry = activeNodeEntry();
-    if (!entry || !canAccessNodeStorage(entry.grantedScope) || !entry.storageStats) {
-      return null;
-    }
-    // 仅对本机管理员入口或远程 remote_client 节点展示软水位徽标，杜绝无入口节点误显。
-    const hasEntry =
-      (entry.kind === "local" && canManage()) ||
-      (entry.kind === "remote" && entry.grantedScope === "remote_client");
-    if (!hasEntry) {
-      return null;
-    }
-    const summary = summarizeSoftWarnings(entry.storageStats);
-    return summary.hasWarnings ? summary : null;
-  });
-  const hasSelectedSession = createMemo(() => store.state.selectedSessionId !== null);
-
-  const reconcileActiveViewForCurrentNode = () => {
-    const view = activeView();
-    if (view === "ops" && !canManage()) {
-      setActiveView("chat");
-    } else if (view === "storage" && !canViewRemoteStorage()) {
-      setActiveView("chat");
-    } else if (view === "external" && !canRead()) {
-      setActiveView("chat");
+      if (!mounted || seq !== filesLoadSeq) return;
+      if (store.state.nodeId !== nodeId || store.state.selectedSessionId !== sessionId) return;
+      setWorkspaceFiles(res.files);
+      setWorkspaceFilesTruncated(res.truncated);
+      setWorkspaceFilesTotalCount(res.totalCount ?? null);
+    } catch (err) {
+      if (!mounted || seq !== filesLoadSeq) return;
+      setWorkspaceFiles([]);
+      setWorkspaceFilesTruncated(false);
+      setWorkspaceFilesTotalCount(null);
+      setWorkspaceFilesError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mounted && seq === filesLoadSeq) {
+        setLoadingWorkspaceFiles(false);
+      }
     }
   };
 
-  createEffect(() => {
-    reconcileActiveViewForCurrentNode();
-  });
-
-  const localHostTransport = createMemo(() => localTransport());
-  const localHostEntry = createMemo(() =>
-    store.state.localNodeId ? (store.state.nodesById[store.state.localNodeId] ?? null) : null,
-  );
-  const [harnessConfigs, setHarnessConfigs] = createSignal<readonly HarnessRuntimeConfigItem[]>([]);
-  const [resettingHarnessId, setResettingHarnessId] = createSignal<string | null>(null);
-  const openCircuitHarnesses = createMemo(() =>
-    canManage() && localHostTransport() !== null
-      ? harnessConfigs().filter((item) => item.circuitState === "open")
-      : [],
-  );
-
-  const refreshHarnessConfigs = async () => {
-    const t = localHostTransport();
+  const refreshLocalAdminState = async () => {
+    const t = localTransport();
     if (!t || !canManage()) {
-      setHarnessConfigs([]);
       return;
     }
     try {
-      const res = await t.sendCommand(nextRequestId(), "harness_config_list", {});
-      if (mounted) {
-        setHarnessConfigs(res.harnesses);
+      const [statusSnap, harnessList, gwStatus, pendingRes, devicesRes] = await Promise.all([
+        t.sendCommand(nextRequestId(), "host_status", {}).catch(() => null),
+        t.sendCommand(nextRequestId(), "harness_config_list", {}).catch(() => null),
+        t.sendCommand(nextRequestId(), "remote_status", {}).catch(() => null),
+        t.sendCommand(nextRequestId(), "pairing_requests_list", {}).catch(() => null),
+        t.sendCommand(nextRequestId(), "device_list", {}).catch(() => null),
+      ]);
+      if (!mounted) return;
+      if (statusSnap && store.state.localNodeId) {
+        store.setHostStatus(statusSnap, store.state.localNodeId);
+      }
+      if (harnessList) {
+        setHarnessConfigs(harnessList.harnesses);
+        setGlobalMaxConcurrent(harnessList.globalMaxConcurrentProcesses);
+        setActiveRootProcesses(harnessList.activeRootProcesses);
+      }
+      if (gwStatus) {
+        setGatewayStatus(gwStatus);
+      }
+      if (pendingRes) {
+        setPendingPairingRequests(pendingRes.requests);
+      }
+      if (devicesRes) {
+        setPairedDevices(devicesRes.devices);
       }
     } catch {
-      // 鉴权尚未就绪或通道断开时不阻塞主工作台。
+      // 管理面板辅助刷新失败时不阻塞主工作台。
     }
   };
-
-  const handleResetHarnessCircuit = async (harnessId: string) => {
-    const t = localHostTransport();
-    if (!t || !canManage() || resettingHarnessId()) return;
-    setResettingHarnessId(harnessId);
-    try {
-      const updated = await t.sendCommand(nextRequestId(), "harness_circuit_reset", {
-        harnessId,
-      });
-      if (mounted) {
-        setHarnessConfigs((prev) =>
-          prev.some((h) => h.harnessId === updated.harnessId)
-            ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
-            : [...prev, updated],
-        );
-      }
-    } catch (err) {
-      if (mounted) {
-        store.setStatusBanner(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (mounted) {
-        setResettingHarnessId(null);
-      }
-    }
-  };
-
-  const selectedSummary = createMemo(
-    () =>
-      store.state.sessions.find((s) => s.sessionId === store.state.selectedSessionId) ?? null,
-  );
-
-  const activeTimeline = createMemo(() => {
-    const sid = store.state.selectedSessionId;
-    const nid = store.state.nodeId;
-    if (!sid || !nid) {
-      return null;
-    }
-    return store.state.timelinesByKey[makeSessionKey(nid, sid)] ?? null;
-  });
 
   const loadSessionFirstScreenAndSubscribe = async (
     sessionId: string,
     targetNodeIdOverride?: string,
   ) => {
     const nid = targetNodeIdOverride ?? store.state.nodeId;
-    const t =
-      nid && store.state.localNodeId && nid === store.state.localNodeId
-        ? localTransport()
-        : nid
-          ? (remoteRuntimes.get(nid)?.transport ?? activeTransport())
-          : activeTransport();
+    const t = getTransportForNode(nid);
     if (!t || !nid || !mounted) {
       return;
     }
@@ -455,6 +690,7 @@ export function DesktopWorkbenchApp() {
       }
       store.mergeHistoryPage(nid, firstPage);
       store.mergeSubagentsList(nid, subagents);
+      void loadWorkspaceFiles(nid, sessionId);
 
       const timeline = store.state.timelinesByKey[makeSessionKey(nid, sessionId)];
       const initialCursor =
@@ -477,6 +713,9 @@ export function DesktopWorkbenchApp() {
         },
         onDelta: (frame) => {
           store.mergeStreamDelta(nid, frame);
+          if (frame.delta.kind === "file_diff" && frame.delta.isComplete) {
+            void loadWorkspaceFiles(nid, sessionId);
+          }
         },
         onReset: async (newGeneration: TimelineGenerationToken) => {
           if (!mounted) return;
@@ -520,39 +759,27 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleSelectSession = (sessionId: string, nodeIdOverride?: string) => {
-    const targetNodeId = nodeIdOverride ?? store.state.nodeId;
-    const isSameNode = !targetNodeId || targetNodeId === store.state.nodeId;
-    if (isSameNode && store.state.selectedSessionId === sessionId) {
+  const handleSelectSession = (nodeId: string, sessionId: string) => {
+    const isSameNode = !nodeId || nodeId === store.state.nodeId;
+    if (
+      isSameNode &&
+      store.state.selectedSessionId === sessionId &&
+      store.state.externalPreviewThread === null
+    ) {
       return;
     }
-    suppressFocusPrewarmUntilMs = Date.now() + 250;
-    if (targetNodeId && targetNodeId !== store.state.nodeId) {
-      store.selectNodeAndSession(targetNodeId, sessionId);
-      reconcileActiveViewForCurrentNode();
-      void loadSessionFirstScreenAndSubscribe(sessionId, targetNodeId);
+    externalPreviewSeq += 1;
+    clearInspectorAndModalsOnSessionSwitch();
+    if (nodeId && nodeId !== store.state.nodeId) {
+      store.selectNodeAndSession(nodeId, sessionId);
+      void loadSessionFirstScreenAndSubscribe(sessionId, nodeId);
       return;
     }
-    store.selectSession(sessionId, targetNodeId);
-    void loadSessionFirstScreenAndSubscribe(sessionId, targetNodeId);
-  };
-
-  const handleSwitchActiveNode = (targetNodeId: string) => {
-    if (store.state.activeNodeId === targetNodeId) {
-      return;
-    }
-    suppressFocusPrewarmUntilMs = Date.now() + 250;
-    stopActiveStream();
-    store.switchActiveNode(targetNodeId);
-    reconcileActiveViewForCurrentNode();
-    const sid = store.state.selectedSessionId;
-    if (sid && store.state.connected) {
-      void loadSessionFirstScreenAndSubscribe(sid, targetNodeId);
-    }
+    store.selectSession(sessionId, nodeId);
+    void loadSessionFirstScreenAndSubscribe(sessionId, nodeId);
   };
 
   const teardownRemoteRuntime = (targetNodeId: string) => {
-    clearNodePrewarmState(targetNodeId);
     const existing = remoteRuntimes.get(targetNodeId);
     if (!existing) return;
     existing.unsubSessions?.();
@@ -570,7 +797,6 @@ export function DesktopWorkbenchApp() {
       teardownRemoteRuntime(snap.nodeId);
       return;
     }
-
     if (remoteRuntimes.has(snap.nodeId)) {
       return;
     }
@@ -634,7 +860,6 @@ export function DesktopWorkbenchApp() {
           }
         }
       }
-      // 仅对 remote_client 预探一次脱敏存储账单以驱动顶栏软水位提示；remote_notifier 严禁发出存储指令。
       if (remoteScope === "remote_client") {
         void rTransport
           .sendCommand(nextRequestId(), "storage_stats", {})
@@ -656,10 +881,7 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const connectAndBootstrap = async (
-    activeLocalTransport: SessionTransportPort,
-    isReconnect: boolean,
-  ) => {
+  const connectAndBootstrap = async (activeLocalTransport: SessionTransportPort) => {
     setLocalTransport(activeLocalTransport);
     const welcome = await activeLocalTransport.handshake({
       protocolVersion: 1,
@@ -670,11 +892,10 @@ export function DesktopWorkbenchApp() {
     if (!mounted) return;
 
     store.setConnected(welcome.nodeId, welcome.grantedScope);
-    const scope = welcome.grantedScope;
-
-    if (!isReconnect && scope === "local_admin" && !viewTouchedByUser()) {
-      setActiveView("ops");
+    if (!activeStorageNodeId()) {
+      setActiveStorageNodeId(welcome.nodeId);
     }
+    const scope = welcome.grantedScope;
 
     if (canReadSessions(scope) || canManageHost(scope)) {
       unsubHostWatch = activeLocalTransport.subscribeWatch("host_status", (frame) => {
@@ -682,24 +903,12 @@ export function DesktopWorkbenchApp() {
       });
     }
     if (canManageHost(scope)) {
-      try {
-        const [snap, harnessList] = await Promise.all([
-          activeLocalTransport.sendCommand(nextRequestId(), "host_status", {}),
-          activeLocalTransport
-            .sendCommand(nextRequestId(), "harness_config_list", {})
-            .catch(() => null),
-        ]);
+      unsubPairedDevicesWatch = activeLocalTransport.subscribeWatch("paired_devices", (frame) => {
         if (mounted) {
-          store.setHostStatus(snap, welcome.nodeId);
-          if (harnessList) {
-            setHarnessConfigs(harnessList.harnesses);
-          }
+          setPairedDevices(frame.state);
         }
-      } catch (err) {
-        if (mounted) {
-          store.setStatusBanner(err instanceof Error ? err.message : String(err));
-        }
-      }
+      });
+      await refreshLocalAdminState();
       void activeLocalTransport
         .sendCommand(nextRequestId(), "storage_stats", {})
         .then((stats) => {
@@ -739,7 +948,6 @@ export function DesktopWorkbenchApp() {
       const handle = createTauriFrameTransport(bridge);
       disposeTransportHandle = () => handle.dispose();
       handle.transport.onDisconnected((reason) => {
-        clearNodePrewarmState(store.state.localNodeId);
         store.setDisconnected(reason, store.state.localNodeId ?? undefined);
       });
       return handle.transport;
@@ -749,13 +957,15 @@ export function DesktopWorkbenchApp() {
       : createMockWorkbenchTransport(mockScope, mockBootOpts).transport;
     disposeTransportHandle = () => rebuilt.dispose();
     rebuilt.onDisconnected((reason) => {
-      clearNodePrewarmState(store.state.localNodeId);
       store.setDisconnected(reason, store.state.localNodeId ?? undefined);
     });
     return rebuilt;
   };
 
-  const applyBootstrapResult = async (boot: DesktopBootstrapState, isReconnect: boolean) => {
+  const applyBootstrapResult = async (boot: DesktopBootstrapState) => {
+    if (boot.platform) {
+      setPlatform(boot.platform);
+    }
     const mode = boot.mode ?? "local_host";
     store.setStartupMeta({
       startupMode: mode,
@@ -778,11 +988,12 @@ export function DesktopWorkbenchApp() {
 
     if (mode === "local_host") {
       const activeLocal = buildTransportFromRuntime();
-      await connectAndBootstrap(activeLocal, isReconnect);
+      await connectAndBootstrap(activeLocal);
     } else if (remoteList.length > 0 && !store.state.activeNodeId) {
       const firstReady = remoteList.find((r) => r.status === "connected") ?? remoteList[0];
       if (firstReady) {
         store.switchActiveNode(firstReady.nodeId);
+        setActiveStorageNodeId(firstReady.nodeId);
       }
     }
   };
@@ -790,9 +1001,7 @@ export function DesktopWorkbenchApp() {
   const triggerThrottledRemoteProbe = () => {
     if (store.state.startupMode === "pending_mode_choice") return;
     const now = Date.now();
-    if (now - lastProbeTriggerMs < 1000) {
-      return;
-    }
+    if (now - lastProbeTriggerMs < 1000) return;
     lastProbeTriggerMs = now;
     void bridge.probeRemoteConnections().catch(() => {});
   };
@@ -801,11 +1010,6 @@ export function DesktopWorkbenchApp() {
     let alive = true;
     const onWindowOnline = () => triggerThrottledRemoteProbe();
     const onWindowFocus = () => triggerThrottledRemoteProbe();
-    const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab") {
-        lastGlobalTabGestureMs = Date.now();
-      }
-    };
     const onVisibilityChange = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         triggerThrottledRemoteProbe();
@@ -815,7 +1019,6 @@ export function DesktopWorkbenchApp() {
     if (typeof window !== "undefined") {
       window.addEventListener("online", onWindowOnline);
       window.addEventListener("focus", onWindowFocus);
-      window.addEventListener("keydown", onWindowKeyDown, true);
     }
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
@@ -844,7 +1047,7 @@ export function DesktopWorkbenchApp() {
         }
         const boot = await bridge.bootstrap();
         if (!alive) return;
-        await applyBootstrapResult(boot, false);
+        await applyBootstrapResult(boot);
       } catch (err) {
         if (!alive) return;
         store.setDisconnected(err instanceof Error ? err.message : String(err));
@@ -855,10 +1058,10 @@ export function DesktopWorkbenchApp() {
     onCleanup(() => {
       alive = false;
       mounted = false;
+      snapshotLoadController?.abort();
       if (typeof window !== "undefined") {
         window.removeEventListener("online", onWindowOnline);
         window.removeEventListener("focus", onWindowFocus);
-        window.removeEventListener("keydown", onWindowKeyDown, true);
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -867,6 +1070,7 @@ export function DesktopWorkbenchApp() {
       activeStream = null;
       unsubSessionsWatch?.();
       unsubHostWatch?.();
+      unsubPairedDevicesWatch?.();
       unsubCloseGuard?.();
       unsubRemoteNodeState?.();
       disposeTransportHandle?.();
@@ -876,13 +1080,16 @@ export function DesktopWorkbenchApp() {
     });
   });
 
+  // -------------------------------------------------------------------------
+  // 生命周期：启动模式 / 关窗确认 / 重连本机 & 远程节点
+  // -------------------------------------------------------------------------
   const handleSelectStartupMode = async (mode: "local_host" | "remote_only") => {
     if (startupBusy()) return;
     setStartupBusy(true);
     setStartupErr(null);
     try {
       const boot = await bridge.selectStartupMode(mode);
-      await applyBootstrapResult(boot, false);
+      await applyBootstrapResult(boot);
     } catch (err) {
       setStartupErr(err instanceof Error ? err.message : String(err));
     } finally {
@@ -893,32 +1100,36 @@ export function DesktopWorkbenchApp() {
   const handleEnableLocalHost = async () => {
     if (startupBusy()) return;
     setStartupBusy(true);
+    setEnvBusy(true);
     store.setStatusBanner(null);
     try {
       const boot = await bridge.enableLocalHost();
-      await applyBootstrapResult(boot, false);
+      await applyBootstrapResult(boot);
     } catch (err) {
       store.setStatusBanner(
         `开启本机宿主失败：${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
       setStartupBusy(false);
+      setEnvBusy(false);
     }
   };
 
   const handleReconnectHost = async () => {
     if (reconnecting()) return;
     setReconnecting(true);
+    setEnvBusy(true);
     try {
       stopActiveStream();
       unsubSessionsWatch?.();
       unsubSessionsWatch = null;
       unsubHostWatch?.();
       unsubHostWatch = null;
+      unsubPairedDevicesWatch?.();
+      unsubPairedDevicesWatch = null;
       disposeTransportHandle?.();
       disposeTransportHandle = null;
       setLocalTransport(null);
-      clearNodePrewarmState(store.state.localNodeId);
       store.resetForReconnect();
 
       const boot = await bridge.reconnectHost();
@@ -926,19 +1137,19 @@ export function DesktopWorkbenchApp() {
         throw new Error("重连后宿主仍处于未就绪状态");
       }
       const rebuilt = buildTransportFromRuntime();
-      await connectAndBootstrap(rebuilt, true);
+      await connectAndBootstrap(rebuilt);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       store.setDisconnected(msg, store.state.localNodeId ?? undefined);
       store.setStatusBanner(`宿主重连失败：${msg}`);
     } finally {
       setReconnecting(false);
+      setEnvBusy(false);
     }
   };
 
   const handleReconnectRemoteNode = async (targetNodeId: string) => {
-    if (remoteActionBusyNode()) return;
-    setRemoteActionBusyNode(targetNodeId);
+    setEnvBusy(true);
     try {
       const snap = await bridge.connectRemoteNode(targetNodeId);
       await syncRemoteNodeConnection(snap);
@@ -954,40 +1165,28 @@ export function DesktopWorkbenchApp() {
         // ignore list refresh failure
       }
     } finally {
-      setRemoteActionBusyNode(null);
+      setEnvBusy(false);
     }
   };
 
-  const handleDisconnectRemoteNode = async (targetNodeId: string) => {
-    if (remoteActionBusyNode()) return;
-    setRemoteActionBusyNode(targetNodeId);
+  const handleProbeNode = async (nodeId: string) => {
+    setProbingNodeIds((prev) => {
+      const next = new Set(prev);
+      next.add(nodeId);
+      return next;
+    });
     try {
-      await bridge.disconnectRemoteNode(targetNodeId);
-      teardownRemoteRuntime(targetNodeId);
-      const list = await bridge.listRemoteNodes();
-      for (const item of list) {
-        if (item.nodeId === targetNodeId) {
-          store.upsertRemoteNodeSnapshot(item);
-        }
+      if (store.state.localNodeId && nodeId === store.state.localNodeId) {
+        await handleReconnectHost();
+      } else {
+        await handleReconnectRemoteNode(nodeId);
       }
-    } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
     } finally {
-      setRemoteActionBusyNode(null);
-    }
-  };
-
-  const handleRemoveRemoteNode = async (targetNodeId: string) => {
-    if (remoteActionBusyNode()) return;
-    setRemoteActionBusyNode(targetNodeId);
-    try {
-      await bridge.removeRemoteNode(targetNodeId);
-      teardownRemoteRuntime(targetNodeId);
-      store.removeRemoteNode(targetNodeId);
-    } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRemoteActionBusyNode(null);
+      setProbingNodeIds((prev) => {
+        const next = new Set(prev);
+        next.delete(nodeId);
+        return next;
+      });
     }
   };
 
@@ -1004,134 +1203,310 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  const handleUpdatePresets = (next: readonly WorkspacePreset[]) => {
-    setPresets(next);
-    saveWorkspacePresets(storagePort, next);
-  };
-
-  const handleApplyPreset = (preset: WorkspacePreset) => {
-    setNewWorkspacePath(preset.workspacePath);
-    setExternalWorkspacePath(preset.workspacePath);
-    if (preset.harnessId === "codex" || preset.harnessId === "pi" || preset.harnessId === "agy") {
-      setNewHarnessSelect(preset.harnessId);
-    } else {
-      setNewHarnessSelect("__custom__");
-      setCustomHarnessId(preset.harnessId);
-    }
-    setExternalHarnessId(preset.harnessId);
-  };
-
-  const handleRegisteredExternalOpen = async (sessionId: string) => {
-    const t = transport();
-    if (!t) return;
-    const list = await t.sendCommand(nextRequestId(), "session_list", {
-      includeArchived: store.state.includeArchived,
-    });
-    store.setSessions(list.sessions);
-    store.selectSession(sessionId);
-    setViewTouchedByUser(true);
-    setActiveView("chat");
-    await loadSessionFirstScreenAndSubscribe(sessionId);
-  };
-
-  const handleToggleArchivedFilter = async () => {
-    const t = transport();
-    if (!t) return;
-    const next = !store.state.includeArchived;
-    store.setIncludeArchived(next);
-    try {
-      const list = await t.sendCommand(nextRequestId(), "session_list", {
-        includeArchived: next,
-      });
-      store.setSessions(list.sessions);
-    } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleCreateSession = async () => {
-    const t = transport();
-    if (!t || !canWrite() || creatingSession()) return;
-    const workspacePath = newWorkspacePath().trim();
-    const chosenHarness =
-      newHarnessSelect() === "__custom__"
-        ? customHarnessId().trim()
-        : newHarnessSelect().trim();
-    if (!workspacePath || !chosenHarness) {
-      store.setStatusBanner("请填写工作区路径与有效 Harness 标识");
+  // -------------------------------------------------------------------------
+  // 侧栏与会话生命周期操作（F-03）
+  // -------------------------------------------------------------------------
+  const refreshSessionsForNode = async (nodeId: string, includeArchived: boolean) => {
+    const t = getTransportForNode(nodeId);
+    const entry = store.state.nodesById[nodeId];
+    if (!t || !entry || !entry.connected || !canReadSessions(entry.grantedScope)) {
       return;
     }
-    setCreatingSession(true);
-    store.setStatusBanner(null);
+    const list = await t.sendCommand(nextRequestId(), "session_list", {
+      includeArchived,
+    });
+    if (mounted) {
+      store.setSessions(list.sessions, nodeId);
+    }
+  };
+
+  const handleSelectStatusFilter = (filter: typeof store.state.sidebarStatusFilter) => {
+    const prevArchived = store.state.includeArchived;
+    store.applySidebarFilter(filter, store.state.sidebarNodeScope);
+    if (filter === "archived" && !prevArchived) {
+      store.setIncludeArchived(true);
+      for (const nid of store.state.nodeOrder) {
+        void refreshSessionsForNode(nid, true).catch(() => {});
+      }
+    }
+  };
+
+  const handleListExternalSessions = async (
+    nodeId: string,
+    workspacePath: string,
+    harnessId: string,
+    cursor: string | null,
+  ): Promise<ExternalSessionsListResult> => {
+    const t = getTransportForNode(nodeId);
+    if (!t) {
+      throw new Error(`节点 ${nodeId} 尚未建立通信通道`);
+    }
+    return t.sendCommand(nextRequestId(), "external_sessions_list", {
+      workspacePath,
+      harnessId,
+      cursor,
+    });
+  };
+
+  const handlePreviewExternalSession = async (
+    nodeId: string,
+    workspacePath: string,
+    item: ExternalNativeSessionSummary,
+  ) => {
+    const t = getTransportForNode(nodeId);
+    if (!t) return;
+    const seq = ++externalPreviewSeq;
     try {
-      const title = newSessionTitle().trim();
-      const created = await t.sendCommand(nextRequestId(), "session_create", {
+      const res = await t.sendCommand(nextRequestId(), "external_session_preview", {
         workspacePath,
-        harnessId: chosenHarness,
-        title: title.length > 0 ? title : null,
+        harnessId: item.harnessId,
+        nativeSessionId: item.nativeSessionId,
       });
-      const list = await t.sendCommand(nextRequestId(), "session_list", {
-        includeArchived: store.state.includeArchived,
-      });
-      store.setSessions(list.sessions);
-      store.selectSession(created.sessionId);
-      setShowCreateForm(false);
-      setNewSessionTitle("");
-      await loadSessionFirstScreenAndSubscribe(created.sessionId);
-      triggerSessionPrewarm("post_create", {
-        nodeId: store.state.nodeId,
-        sessionId: created.sessionId,
-      });
-    } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCreatingSession(false);
-    }
-  };
-
-  const handleToggleArchiveSession = async (sessionId: string, archived: boolean) => {
-    const t = transport();
-    if (!t || !canWrite()) return;
-    try {
-      await t.sendCommand(nextRequestId(), "session_archive", { sessionId, archived });
-      const list = await t.sendCommand(nextRequestId(), "session_list", {
-        includeArchived: store.state.includeArchived,
-      });
-      store.setSessions(list.sessions);
-    } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleConfirmHardDelete = async () => {
-    const t = transport();
-    const targetId = deleteTargetId();
-    if (!t || !targetId || !canWrite() || deletingSession()) return;
-    setDeletingSession(true);
-    try {
-      await t.sendCommand(nextRequestId(), "session_delete_hard", { sessionId: targetId });
-      if (store.state.selectedSessionId === targetId) {
-        activeStream?.stop();
-        activeStream = null;
+      if (!mounted || seq !== externalPreviewSeq) {
+        return;
       }
-      clearSessionPrewarmState(store.state.nodeId, targetId);
-      store.removeSessionLocally(store.state.nodeId, targetId);
-      setDeleteTargetId(null);
-      if (store.state.selectedSessionId) {
-        await loadSessionFirstScreenAndSubscribe(store.state.selectedSessionId);
-      }
+      clearInspectorAndModalsOnSessionSwitch();
+      store.openExternalPreviewThread({
+        nodeId,
+        harnessId: item.harnessId,
+        nativeSessionId: item.nativeSessionId,
+        workspacePath,
+        title: item.title ?? item.nativeSessionId,
+        items: res.items,
+        truncated: res.truncated,
+      });
     } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDeletingSession(false);
+      if (mounted && seq === externalPreviewSeq) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
-  const handleLoadOlderTurns = async () => {
-    const t = transport();
+  const handlePrewarmSession = async (nid: string, sid: string): Promise<void> => {
+    const t = getTransportForNode(nid);
+    if (!t) return;
+    await t.sendCommand(nextRequestId(), "session_prewarm", { sessionId: sid });
+  };
+
+  const handleChangeModel = async (nextModel: string): Promise<void> => {
+    await handleUpdateSessionConfig({ model: nextModel });
+  };
+
+  const handleChangePermissionMode = async (nextMode: string): Promise<void> => {
+    await handleUpdateSessionConfig({ permissionMode: nextMode });
+  };
+
+  const handleUnarchiveSelectedSession = async (): Promise<void> => {
     const sid = store.state.selectedSessionId;
+    if (sid) {
+      await handleUnarchiveSession(store.state.nodeId, sid);
+    }
+  };
+
+  const handleRegisterExternalPreview = async (): Promise<void> => {
+    await handleAdoptExternalPreview({
+      text: null,
+      attachmentBlobIds: [],
+      effort: null,
+    });
+  };
+
+  const handleSendExternalPreview = async (payload: {
+    readonly text: string;
+    readonly attachmentBlobIds: readonly string[];
+    readonly effort: string | null;
+  }): Promise<void> => {
+    await handleAdoptExternalPreview({
+      text: payload.text,
+      attachmentBlobIds: payload.attachmentBlobIds,
+      effort: payload.effort,
+    });
+  };
+
+  const handleAdoptExternalPreview = async (payload: {
+    readonly text: string | null;
+    readonly attachmentBlobIds: readonly string[];
+    readonly effort: string | null;
+  }) => {
+    const ext = store.state.externalPreviewThread;
+    if (!ext) return;
+    const targetNode = store.state.nodesById[ext.nodeId];
+    if (!targetNode || !canWriteSessions(targetNode.grantedScope)) return;
+    const t = getTransportForNode(ext.nodeId);
+    if (!t) return;
+    try {
+      const res = await t.sendCommand(nextRequestId(), "external_session_prompt", {
+        workspacePath: ext.workspacePath,
+        harnessId: ext.harnessId,
+        nativeSessionId: ext.nativeSessionId,
+        title: ext.title,
+        text: payload.text,
+        attachmentBlobIds: [...payload.attachmentBlobIds],
+        effort: payload.effort,
+      });
+      setAdoptedNativeIds((prev) => {
+        const next = new Set(prev);
+        next.add(ext.nativeSessionId);
+        return next;
+      });
+      await refreshSessionsForNode(ext.nodeId, store.state.includeArchived);
+      store.adoptExternalPreviewThread(res.sessionId);
+      await loadSessionFirstScreenAndSubscribe(res.sessionId, ext.nodeId);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleNewSessionSubmit = async (params: NewSessionSubmitParams) => {
+    const t = getTransportForNode(params.nodeId);
+    if (!t) return;
+    setSessionModalBusy(true);
+    try {
+      const created = await t.sendCommand(nextRequestId(), "session_create", {
+        workspacePath: params.workspacePath,
+        harnessId: params.harnessId,
+        title: params.title,
+        useWorktree: params.useWorktree,
+        baseBranch: params.baseBranch,
+        newBranch: params.newBranch,
+      });
+      await refreshSessionsForNode(params.nodeId, store.state.includeArchived);
+      setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+      clearInspectorAndModalsOnSessionSwitch();
+      store.selectNodeAndSession(params.nodeId, created.sessionId);
+      await loadSessionFirstScreenAndSubscribe(created.sessionId, params.nodeId);
+      const entry = store.state.nodesById[params.nodeId];
+      if (entry && entry.connected && canWriteSessions(entry.grantedScope)) {
+        void t
+          .sendCommand(nextRequestId(), "session_prewarm", { sessionId: created.sessionId })
+          .catch(() => {});
+      }
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSessionModalBusy(false);
+    }
+  };
+
+  const handleRenameConfirm = async (
+    nodeId: string,
+    sessionId: string,
+    title: string | null,
+  ) => {
+    const t = getTransportForNode(nodeId);
+    if (!t) return;
+    setSessionModalBusy(true);
+    try {
+      await t.sendCommand(nextRequestId(), "session_rename", { sessionId, title });
+      await refreshSessionsForNode(nodeId, store.state.includeArchived);
+      setRenameTarget(null);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSessionModalBusy(false);
+    }
+  };
+
+  const handleForkSubmit = async (payload: ForkSessionSubmitPayload) => {
+    const t = getTransportForNode(payload.nodeId);
+    if (!t) return;
+    setSessionModalBusy(true);
+    try {
+      let nextSid: string;
+      if (payload.kind === "native_fork") {
+        const forked = await t.sendCommand(nextRequestId(), "session_fork", {
+          sessionId: payload.sourceSessionId,
+          useWorktree: true,
+          baseBranch: payload.baseBranch,
+          newBranch: payload.newBranch,
+        });
+        nextSid = forked.forkedSessionId;
+      } else {
+        const created = await t.sendCommand(nextRequestId(), "session_create", {
+          workspacePath: payload.workspacePath,
+          harnessId: payload.harnessId,
+          title: payload.title,
+          useWorktree: true,
+          baseBranch: payload.baseBranch,
+          newBranch: payload.newBranch,
+        });
+        nextSid = created.sessionId;
+      }
+      await refreshSessionsForNode(payload.nodeId, store.state.includeArchived);
+      setForkTarget(null);
+      clearInspectorAndModalsOnSessionSwitch();
+      store.selectNodeAndSession(payload.nodeId, nextSid);
+      await loadSessionFirstScreenAndSubscribe(nextSid, payload.nodeId);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSessionModalBusy(false);
+    }
+  };
+
+  const handleUnarchiveSession = async (nodeId: string, sessionId: string) => {
+    const t = getTransportForNode(nodeId);
+    if (!t) return;
+    try {
+      await t.sendCommand(nextRequestId(), "session_archive", {
+        sessionId,
+        archived: false,
+        cleanupWorktree: false,
+      });
+      await refreshSessionsForNode(nodeId, store.state.includeArchived);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleArchiveDeleteConfirm = async (params: {
+    readonly mode: ArchiveDeleteModalMode;
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly cleanupWorktree: boolean;
+  }) => {
+    const t = getTransportForNode(params.nodeId);
+    if (!t) return;
+    setSessionModalBusy(true);
+    try {
+      if (params.mode === "archive") {
+        await t.sendCommand(nextRequestId(), "session_archive", {
+          sessionId: params.sessionId,
+          archived: true,
+          cleanupWorktree: params.cleanupWorktree,
+        });
+        await refreshSessionsForNode(params.nodeId, store.state.includeArchived);
+      } else {
+        await t.sendCommand(nextRequestId(), "session_delete_hard", {
+          sessionId: params.sessionId,
+          cleanupWorktree: params.cleanupWorktree,
+        });
+        if (store.state.selectedSessionId === params.sessionId && store.state.nodeId === params.nodeId) {
+          stopActiveStream();
+          clearInspectorAndModalsOnSessionSwitch();
+        }
+        store.removeSessionLocally(params.nodeId, params.sessionId);
+        if (store.state.selectedSessionId && store.state.nodeId === params.nodeId) {
+          await loadSessionFirstScreenAndSubscribe(store.state.selectedSessionId, params.nodeId);
+        }
+      }
+      setArchiveTarget(null);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSessionModalBusy(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 对话时间线与输入坞交互（F-04 / F-05）
+  // -------------------------------------------------------------------------
+  const handleLoadOlderTurns = async () => {
+    const t = activeTransport();
+    const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
     const timeline = activeTimeline();
-    if (!t || !sid || !timeline || timeline.mainNextCursorTurn === null || loadingOlder()) {
+    if (!t || !sid || !nid || !timeline || timeline.mainNextCursorTurn === null || loadingOlder()) {
       return;
     }
     setLoadingOlder(true);
@@ -1144,19 +1519,23 @@ export function DesktopWorkbenchApp() {
         cursorTurn: timeline.mainNextCursorTurn,
         turnsPerPage: 10,
       });
-      store.mergeHistoryPage(store.state.nodeId, page);
+      if (!mounted) return;
+      store.mergeHistoryPage(nid, page);
     } catch (err) {
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      if (mounted) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setLoadingOlder(false);
     }
   };
 
   const handleExpandSubagent = async (subagentSessionId: string) => {
-    const t = transport();
+    const t = activeTransport();
     const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
     const timeline = activeTimeline();
-    if (!t || !sid || !timeline) return;
+    if (!t || !sid || !nid || !timeline) return;
     const page = await t.sendCommand(nextRequestId(), "session_history_page", {
       sessionId: sid,
       generation: timeline.generation,
@@ -1165,15 +1544,17 @@ export function DesktopWorkbenchApp() {
       cursorTurn: 0,
       turnsPerPage: 10,
     });
-    store.mergeHistoryPage(store.state.nodeId, page);
+    if (!mounted) return;
+    store.mergeHistoryPage(nid, page);
   };
 
   const handleLoadMoreSubagent = async (subagentSessionId: string) => {
-    const t = transport();
+    const t = activeTransport();
     const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
     const timeline = activeTimeline();
     const sub = timeline?.subagentTimelines[subagentSessionId];
-    if (!t || !sid || !timeline || !sub || sub.nextCursorTurn === null) return;
+    if (!t || !sid || !nid || !timeline || !sub || sub.nextCursorTurn === null) return;
     const page = await t.sendCommand(nextRequestId(), "session_history_page", {
       sessionId: sid,
       generation: timeline.generation,
@@ -1182,14 +1563,15 @@ export function DesktopWorkbenchApp() {
       cursorTurn: sub.nextCursorTurn,
       turnsPerPage: 10,
     });
-    store.mergeHistoryPage(store.state.nodeId, page);
+    if (!mounted) return;
+    store.mergeHistoryPage(nid, page);
   };
 
   const handleDecideApproval = async (
     approvalId: string,
     decision: PermissionDecisionInput,
   ) => {
-    const t = transport();
+    const t = activeTransport();
     const sid = store.state.selectedSessionId;
     if (!t || !sid || !canWrite()) return;
     await t.sendCommand(nextRequestId(), "approval_decide", {
@@ -1199,68 +1581,90 @@ export function DesktopWorkbenchApp() {
     });
   };
 
-  const handleFilesSelected = async (files: FileList | null) => {
-    if (!files || !canWrite()) return;
-    try {
-      for (const file of Array.from(files)) {
-        if (file.size > MAX_EPHEMERAL_BLOB_BYTES) {
-          store.setStatusBanner(`附件 ${file.name} 超过 16 MiB 硬上限，已拦截上传`);
-          continue;
-        }
-        blobCounter += 1;
-        const blobId = makeSafeBlobId(blobCounter);
-        const buf = new Uint8Array(await file.arrayBuffer());
-        const staged = await bridge.stageEphemeralBlob({
-          blobId,
-          mediaType: file.type || "application/octet-stream",
-          bytes: buf,
-          ttlSeconds: 600,
-          nodeId: store.state.nodeId || undefined,
-        });
-        store.addPendingAttachment({
-          blobId: staged.blobId,
-          name: file.name,
-          mediaType: staged.mediaType,
-          byteLen: staged.byteLen,
-        });
-      }
-    } catch (err) {
-      store.setStatusBanner(
-        `附件暂存失败：${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      if (fileInputRef) {
-        fileInputRef.value = "";
-      }
-    }
+  const handleRespondElicitation = async (
+    elicitationId: string,
+    decision: ElicitationDecisionInput,
+  ) => {
+    const t = activeTransport();
+    const sid = store.state.selectedSessionId;
+    if (!t || !sid || !canWrite()) return;
+    await t.sendCommand(nextRequestId(), "elicitation_respond", {
+      sessionId: sid,
+      elicitationId,
+      decision,
+    });
   };
 
-  const handleRemoveAttachment = async (blobId: string) => {
-    const t = transport();
-    store.removePendingAttachment(blobId);
-    if (!t || !canWrite()) return;
+  const handleRevertMessage = async (item: ProjectedTimelineItem, nextText: string) => {
+    const t = activeTransport();
+    const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
+    if (!t || !sid || !nid || !canWrite()) return;
+    await t.sendCommand(nextRequestId(), "session_revert", {
+      sessionId: sid,
+      beforeTurnIndex: item.turnIndex,
+    });
+    store.setDraftText(nextText, makeSessionKey(nid, sid));
+    await loadSessionFirstScreenAndSubscribe(sid, nid);
+    composerFocusHandle?.focusUser();
+  };
+
+  const handleUploadAttachment = async (file: File): Promise<PendingAttachmentChip> => {
+    if (file.size > MAX_EPHEMERAL_BLOB_BYTES) {
+      throw new Error(`附件 ${file.name} 超过 16 MiB 硬上限，已拦截上传`);
+    }
+    blobCounter += 1;
+    const blobId = makeSafeBlobId(blobCounter);
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const staged = await bridge.stageEphemeralBlob({
+      blobId,
+      mediaType: file.type || "application/octet-stream",
+      bytes: buf,
+      ttlSeconds: 600,
+      nodeId: activeScopeForComposer().nodeId || undefined,
+    });
+    const chip: PendingAttachmentChip = {
+      blobId: staged.blobId,
+      name: file.name,
+      mediaType: staged.mediaType,
+      byteLen: staged.byteLen,
+    };
+    store.addPendingAttachment(chip, activeComposerScopeKey());
+    return chip;
+  };
+
+  const handleSendPrompt = async (payload: OutboundComposerPrompt) => {
+    const t = activeTransport();
+    const sid = store.state.selectedSessionId;
+    const scopeKey = activeComposerScopeKey();
+    if (!t || !sid || !canWrite()) return;
+    store.consumeComposerDraft(scopeKey);
     try {
-      await t.sendCommand(nextRequestId(), "blob_lease_release", { blobId });
+      await t.sendCommand(nextRequestId(), "session_prompt", {
+        sessionId: sid,
+        text: payload.text,
+        attachmentBlobIds: [...payload.attachmentBlobIds],
+        effort: payload.effort,
+      });
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleSendPrompt = async () => {
-    const t = transport();
+  const handleSteerPrompt = async (payload: {
+    readonly text: string;
+    readonly attachmentBlobIds: readonly string[];
+  }) => {
+    const t = activeTransport();
     const sid = store.state.selectedSessionId;
-    const text = draftText().trim();
-    if (!t || !sid || !canWrite() || (!text && store.state.pendingAttachments.length === 0)) {
-      return;
-    }
-    const attachmentBlobIds = store.state.pendingAttachments.map((a) => a.blobId);
-    setDraftText("");
-    store.clearPendingAttachments();
+    const scopeKey = activeComposerScopeKey();
+    if (!t || !sid || !canWrite()) return;
+    store.consumeComposerDraft(scopeKey);
     try {
-      await t.sendCommand(nextRequestId(), "session_prompt", {
+      await t.sendCommand(nextRequestId(), "session_steer", {
         sessionId: sid,
-        text: text || "[附件]",
-        attachmentBlobIds,
+        text: payload.text,
+        attachmentBlobIds: [...payload.attachmentBlobIds],
       });
     } catch (err) {
       store.setStatusBanner(err instanceof Error ? err.message : String(err));
@@ -1268,7 +1672,7 @@ export function DesktopWorkbenchApp() {
   };
 
   const handleCancelRun = async () => {
-    const t = transport();
+    const t = activeTransport();
     const sid = store.state.selectedSessionId;
     if (!t || !sid || !canWrite()) return;
     try {
@@ -1278,152 +1682,467 @@ export function DesktopWorkbenchApp() {
     }
   };
 
-  return (
-    <div class="desktop-shell" data-testid="desktop-shell">
-      <header class="desktop-topbar" data-testid="topbar">
-        <div class="wb-topbar-left">
-          <span class="desktop-brand">Auriga Workbench</span>
-          <span
-            class="desktop-status-badge"
-            data-testid="host-status-badge"
-            data-state={
-              store.state.startupMode === "pending_mode_choice"
-                ? "pending"
-                : store.state.connected
-                  ? "connected"
-                  : "disconnected"
-            }
-          >
-            {store.state.startupMode === "pending_mode_choice"
-              ? "等待选择启动模式"
-              : store.state.startupMode === "remote_only" && !store.state.activeNodeId
-                ? "纯远程模式（未接入节点）"
-                : store.state.connected
-                  ? `Connected (${store.state.grantedScope})`
-                  : `Disconnected: ${store.state.disconnectReason ?? "pending"}`}
-          </span>
-          <Show when={activeStorageWarningSummary()}>
-            {(summary) => (
-              <button
-                type="button"
-                class="wb-storage-warn-pill"
-                data-testid="node-storage-warning-pill"
-                onClick={() => {
-                  setViewTouchedByUser(true);
-                  if (canManage()) {
-                    setActiveView("ops");
-                  } else if (canViewRemoteStorage()) {
-                    setActiveView("storage");
-                  }
-                }}
-              >
-                {summary().pillLabel}
-              </button>
-            )}
-          </Show>
-        </div>
-        <div class="desktop-toolbar">
-          <Show when={store.state.startupMode !== "pending_mode_choice"}>
-            <button
-              type="button"
-              class="desktop-button tl-btn-compact"
-              data-testid="open-add-remote-node-btn"
-              onClick={() => setPairingModalOpen(true)}
-            >
-              + 添加远程节点
-            </button>
-          </Show>
-          <Show when={store.state.startupMode === "remote_only"}>
-            <button
-              type="button"
-              class="desktop-button desktop-button-primary tl-btn-compact"
-              data-testid="enable-local-host-btn"
-              disabled={startupBusy()}
-              onClick={() => void handleEnableLocalHost()}
-            >
-              {startupBusy() ? "启动本机中…" : "开启本机宿主"}
-            </button>
-          </Show>
-          <nav class="wb-nav-tabs" aria-label="工作台视图切换" data-testid="workbench-nav">
-            <button
-              type="button"
-              class={
-                activeView() === "chat"
-                  ? "desktop-button desktop-button-primary tl-btn-compact"
-                  : "desktop-button tl-btn-compact"
-              }
-              data-testid="nav-tab-chat"
-              onClick={() => {
-                setViewTouchedByUser(true);
-                setActiveView("chat");
-              }}
-            >
-              对话工作台
-            </button>
-            <Show when={canRead()}>
-              <button
-                type="button"
-                class={
-                  activeView() === "external"
-                    ? "desktop-button desktop-button-primary tl-btn-compact"
-                    : "desktop-button tl-btn-compact"
-                }
-                data-testid="nav-tab-external"
-                onClick={() => {
-                  setViewTouchedByUser(true);
-                  setActiveView("external");
-                }}
-              >
-                外部原生会话
-              </button>
-            </Show>
-            <Show when={canManage()}>
-              <button
-                type="button"
-                class={
-                  activeView() === "ops"
-                    ? "desktop-button desktop-button-primary tl-btn-compact"
-                    : "desktop-button tl-btn-compact"
-                }
-                data-testid="nav-tab-ops"
-                onClick={() => {
-                  setViewTouchedByUser(true);
-                  setActiveView("ops");
-                }}
-              >
-                宿主运维
-              </button>
-            </Show>
-            <Show when={canViewRemoteStorage()}>
-              <button
-                type="button"
-                class={
-                  activeView() === "storage"
-                    ? "desktop-button desktop-button-primary tl-btn-compact"
-                    : "desktop-button tl-btn-compact"
-                }
-                data-testid="nav-tab-storage"
-                onClick={() => {
-                  setViewTouchedByUser(true);
-                  setActiveView("storage");
-                }}
-              >
-                节点存储
-              </button>
-            </Show>
-          </nav>
-          <PlatformSelect value={platform()} onChange={setPlatform} />
-          <button
-            type="button"
-            class="desktop-button"
-            data-testid="toggle-theme-btn"
-            onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
-          >
-            Theme: {theme()}
-          </button>
-        </div>
-      </header>
+  const handleUpdateSessionConfig = async (patch: {
+    readonly model?: string | null;
+    readonly permissionMode?: string | null;
+  }) => {
+    const t = activeTransport();
+    const sid = store.state.selectedSessionId;
+    const nid = store.state.nodeId;
+    if (!t || !sid || !nid || !canWrite()) return;
+    try {
+      const updated = await t.sendCommand(nextRequestId(), "session_config_update", {
+        sessionId: sid,
+        model: patch.model ?? null,
+        permissionMode: patch.permissionMode ?? null,
+      });
+      if (!mounted) return;
+      await refreshSessionsForNode(nid, store.state.includeArchived);
+      if (updated.sessionId === sid) {
+        // Summary watch will reconcile; explicit list refresh ensures immediate sync.
+      }
+    } catch (err) {
+      if (mounted) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
 
+  // -------------------------------------------------------------------------
+  // 右栏检视与代码审阅 / 子 Agent 协同往返（F-06）
+  // -------------------------------------------------------------------------
+  const openLiveCodeModal = (
+    path: string,
+    preferView: CodeReviewViewMode = "source",
+    fromSubagentId: string | null = null,
+  ) => {
+    snapshotLoadController?.abort();
+    snapshotLoadController = null;
+    if (fromSubagentId) {
+      setSubagentModalOpen(false);
+      setReturnToSubagentId(fromSubagentId);
+    } else {
+      setReturnToSubagentId(null);
+    }
+    setCodeModalSnapshot(null);
+    setCodeModalPath(path);
+    setCodeModalViewMode(preferView);
+    setCodeModalOpen(true);
+  };
+
+  const openSnapshotCodeModal = async (
+    entry: FileDiffEntry,
+    payload: FileDiffPayload,
+    fromSubagentId: string | null = null,
+  ) => {
+    const nid = store.state.nodeId;
+    const sid = store.state.selectedSessionId;
+    if (!nid || !sid) return;
+    snapshotLoadController?.abort();
+    const controller = new AbortController();
+    snapshotLoadController = controller;
+    const seq = ++snapshotLoadSeq;
+    try {
+      const bundle = await loadSnapshotFileDiff({
+        turnEventId: payload.itemId,
+        payload,
+        nodeId: nid,
+        loadBlobText,
+        signal: controller.signal,
+      });
+      if (
+        !mounted ||
+        seq !== snapshotLoadSeq ||
+        controller.signal.aborted ||
+        store.state.nodeId !== nid ||
+        store.state.selectedSessionId !== sid
+      ) {
+        return;
+      }
+      if (fromSubagentId) {
+        setSubagentModalOpen(false);
+        setReturnToSubagentId(fromSubagentId);
+      } else {
+        setReturnToSubagentId(null);
+      }
+      setCodeModalSnapshot(bundle);
+      setCodeModalPath(entry.path || bundle.files[0]?.path || null);
+      setCodeModalViewMode("split");
+      setCodeModalOpen(true);
+    } catch (err) {
+      if (!controller.signal.aborted && mounted) {
+        store.setStatusBanner(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const handleOpenSubagentModal = (subagentSessionId: string) => {
+    setCodeModalOpen(false);
+    setReturnToSubagentId(null);
+    setActiveSubagentId(subagentSessionId);
+    setSubagentModalOpen(true);
+  };
+
+  const handleAttachCodeReference = (
+    refSpec: string,
+    _path: string,
+    changeKind: WorkspaceFileChangeKind | null,
+  ) => {
+    const cleanRef = refSpec.replace(/^@/, "");
+    store.addMentionChip(
+      {
+        path: cleanRef,
+        label: cleanRef,
+        changeKind,
+      },
+      activeComposerScopeKey(),
+    );
+  };
+
+  const handleAskCodeSelection = async (payload: CodeSelectionAskPayload) => {
+    const scopeKey = activeComposerScopeKey();
+    const cleanRef = payload.refSpec.replace(/^@/, "");
+    store.addMentionChip(
+      {
+        path: cleanRef,
+        label: cleanRef,
+        changeKind: null,
+      },
+      scopeKey,
+    );
+    const questionText = payload.question.trim()
+      ? `${payload.question.trim()}\n\n\`\`\`\n${payload.snippet}\n\`\`\``
+      : `请分析 ${payload.refSpec}：\n\`\`\`\n${payload.snippet}\n\`\`\``;
+    setCodeModalOpen(false);
+    setReturnToSubagentId(null);
+    await handleSendPrompt({
+      text: questionText,
+      attachmentBlobIds: store
+        .getComposerDraft(scopeKey)
+        .pendingAttachments.map((a) => a.blobId),
+      effort: null,
+    });
+  };
+
+  // -------------------------------------------------------------------------
+  // 设置中心与 ⌘K 命令中心回调（F-07）
+  // -------------------------------------------------------------------------
+  const openSettingsAt = (tab: SettingsTabId, harnessFocus?: string | null) => {
+    setFocusHarnessId(harnessFocus ?? null);
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+    if (canManage()) {
+      void refreshLocalAdminState();
+    }
+  };
+
+  const handleSubmitPairing = async (rawCode: string, label: string | null) => {
+    setPairingBusy(true);
+    setPairingError(null);
+    try {
+      const submitted = await bridge.submitPairing(rawCode, label);
+      const deadline = Date.now() + 90_000;
+      while (mounted && Date.now() < deadline) {
+        const poll = await bridge.pollPairing(submitted.pairingSessionId);
+        if (poll.status === "approved") {
+          if (poll.node) {
+            await syncRemoteNodeConnection(poll.node);
+            store.switchActiveNode(poll.node.nodeId);
+          }
+          return;
+        }
+        if (poll.status === "rejected") {
+          throw new Error("远端宿主机拒绝了本次配对申请，请核对设备指纹后重试。");
+        }
+        if (poll.status === "expired") {
+          throw new Error("配对审批窗口已过期，请重新签发短期配对码。");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    } catch (err) {
+      setPairingError(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
+      if (mounted) {
+        setPairingBusy(false);
+      }
+    }
+  };
+
+  const handleShutdownLocalHost = async () => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setEnvBusy(true);
+    try {
+      await t.sendCommand(nextRequestId(), "host_shutdown", {});
+      if (store.state.localNodeId) {
+        store.setDisconnected("本机后台守护已停机", store.state.localNodeId);
+      }
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEnvBusy(false);
+    }
+  };
+
+  const handleRemoveRemoteNode = async (nodeId: string) => {
+    setEnvBusy(true);
+    try {
+      await bridge.removeRemoteNode(nodeId);
+      teardownRemoteRuntime(nodeId);
+      store.removeRemoteNode(nodeId);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEnvBusy(false);
+    }
+  };
+
+  const handleEnableGateway = async (listenAddr: string) => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setGatewayBusy(true);
+    setGatewayError(null);
+    try {
+      const res = await t.sendCommand(nextRequestId(), "remote_enable", {
+        listenAddr: listenAddr.trim() || "127.0.0.1:0",
+        tlsCertPemPath: null,
+        tlsKeyPemPath: null,
+      });
+      setGatewayStatus(res);
+    } catch (err) {
+      setGatewayError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGatewayBusy(false);
+    }
+  };
+
+  const handleDisableGateway = async () => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setGatewayBusy(true);
+    setGatewayError(null);
+    try {
+      const res = await t.sendCommand(nextRequestId(), "remote_disable", {});
+      setGatewayStatus(res);
+    } catch (err) {
+      setGatewayError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGatewayBusy(false);
+    }
+  };
+
+  const handleIssuePairingCode = async (): Promise<RemotePairingCodeResult | null> => {
+    const t = localTransport();
+    if (!t || !canManage()) return null;
+    setGatewayBusy(true);
+    setGatewayError(null);
+    try {
+      return await t.sendCommand(nextRequestId(), "remote_pairing_code", {
+        advertiseUrl: null,
+        ttlSeconds: 300,
+      });
+    } catch (err) {
+      setGatewayError(err instanceof Error ? err.message : String(err));
+      return null;
+    } finally {
+      setGatewayBusy(false);
+    }
+  };
+
+  const handleDecidePairingRequest = async (
+    requestId: string,
+    approve: boolean,
+    grantedRole: RemotePeerRole,
+  ) => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setGatewayBusy(true);
+    setGatewayError(null);
+    try {
+      await t.sendCommand(nextRequestId(), "pairing_request_decide", {
+        requestId,
+        approve,
+        grantedRole,
+      });
+      await refreshLocalAdminState();
+    } catch (err) {
+      setGatewayError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGatewayBusy(false);
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setGatewayBusy(true);
+    setGatewayError(null);
+    try {
+      await t.sendCommand(nextRequestId(), "device_revoke", { deviceId });
+      await refreshLocalAdminState();
+    } catch (err) {
+      setGatewayError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGatewayBusy(false);
+    }
+  };
+
+  const handleSaveGlobalConcurrency = async (nextLimit: number) => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setHarnessBusy(true);
+    try {
+      const res = await t.sendCommand(nextRequestId(), "host_concurrency_update", {
+        globalMaxConcurrentProcesses: nextLimit,
+      });
+      setGlobalMaxConcurrent(res.globalMaxConcurrentProcesses);
+      setActiveRootProcesses(res.activeRootProcesses);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHarnessBusy(false);
+    }
+  };
+
+  const handleUpdateHarnessConfig = async (input: {
+    readonly harnessId: string;
+    readonly enabled: boolean;
+    readonly customProgram: string | null;
+  }) => {
+    const t = localTransport();
+    if (!t || !canManage()) return;
+    setHarnessBusy(true);
+    try {
+      const updated = await t.sendCommand(nextRequestId(), "harness_config_update", {
+        harnessId: input.harnessId,
+        enabled: input.enabled,
+        customProgram: input.customProgram,
+        maxConcurrentProcesses: null,
+      });
+      setHarnessConfigs((prev) =>
+        prev.some((h) => h.harnessId === updated.harnessId)
+          ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
+          : [...prev, updated],
+      );
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHarnessBusy(false);
+    }
+  };
+
+  const handleResetHarnessCircuit = async (harnessId: string) => {
+    const t = localTransport();
+    if (!t || !canManage() || resettingHarnessId()) return;
+    setResettingHarnessId(harnessId);
+    try {
+      const updated = await t.sendCommand(nextRequestId(), "harness_circuit_reset", {
+        harnessId,
+      });
+      setHarnessConfigs((prev) =>
+        prev.some((h) => h.harnessId === updated.harnessId)
+          ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
+          : [...prev, updated],
+      );
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResettingHarnessId(null);
+    }
+  };
+
+  const handleRunDoctor = async () => {
+    const t = localTransport();
+    if (!t || !canManage() || doctorBusy()) return;
+    setDoctorBusy(true);
+    try {
+      const report = await t.sendCommand(nextRequestId(), "host_doctor", {});
+      setDoctorReport(report);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDoctorBusy(false);
+    }
+  };
+
+  const handleRefreshStorage = async (nodeId: string) => {
+    const t = getTransportForNode(nodeId);
+    if (!t || storageBusy()) return;
+    setStorageBusy(true);
+    setCompactResult(null);
+    try {
+      const stats = await t.sendCommand(nextRequestId(), "storage_stats", {});
+      store.setNodeStorageStats(nodeId, stats);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const handleCompactStorage = async (nodeId: string) => {
+    const t = getTransportForNode(nodeId);
+    if (!t || storageBusy()) return;
+    setStorageBusy(true);
+    try {
+      const result = await t.sendCommand(nextRequestId(), "storage_compact_cold", {});
+      setCompactResult(result);
+      const refreshed = await t.sendCommand(nextRequestId(), "storage_stats", {});
+      store.setNodeStorageStats(nodeId, refreshed);
+    } catch (err) {
+      store.setStatusBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStorageBusy(false);
+    }
+  };
+
+  const handleCreateBackup = async (physicalAbsPath: string) => {
+    const t = localTransport();
+    if (!t || !canManage() || backupBusy()) return;
+    setBackupBusy(true);
+    setBackupError(null);
+    try {
+      const created = await t.sendCommand(nextRequestId(), "host_backup_create", {
+        outputPath: physicalAbsPath,
+      });
+      setBackupResult(created);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 主画布与外围槽位组合渲染
+  // -------------------------------------------------------------------------
+  const activeScopeForComposer = createMemo(() => {
+    const ext = store.state.externalPreviewThread;
+    if (ext) {
+      const entry = store.state.nodesById[ext.nodeId];
+      return {
+        nodeId: ext.nodeId,
+        nodeLabel: entry?.label ?? ext.nodeId,
+        nodeConnected: entry?.connected ?? false,
+        isRemoteNode: entry?.kind === "remote",
+        disconnectCategory: entry?.disconnectCategory ?? null,
+        canWrite: Boolean(entry && canWriteSessions(entry.grantedScope)),
+      };
+    }
+    const entry = activeNodeEntry();
+    return {
+      nodeId: store.state.nodeId,
+      nodeLabel: entry?.label ?? store.state.nodeId,
+      nodeConnected: entry?.connected ?? store.state.connected,
+      isRemoteNode: entry?.kind === "remote",
+      disconnectCategory: entry?.disconnectCategory ?? null,
+      canWrite: canWrite(),
+    };
+  });
+
+  const renderTopBanners = () => (
+    <div style={{ display: "flex", "flex-direction": "column" }}>
       <Show
         when={
           store.state.startupMode === "local_host" &&
@@ -1432,19 +2151,22 @@ export function DesktopWorkbenchApp() {
           localHostEntry()!.disconnectReason !== null
         }
       >
-        <div class="wb-error-banner wb-disconnect-banner" data-testid="host-disconnect-banner">
-          <span>
-            后台宿主连接已断开：{localHostEntry()?.disconnectReason}
-          </span>
-          <button
-            type="button"
-            class="desktop-button desktop-button-primary tl-btn-compact"
-            data-testid="reconnect-host-btn"
-            disabled={reconnecting()}
-            onClick={() => void handleReconnectHost()}
-          >
-            {reconnecting() ? "正在重新连接…" : "重新连接宿主"}
-          </button>
+        <div class="aw-circuit-banner" data-testid="host-disconnect-banner">
+          <div class="aw-circuit-banner-text">
+            <Icon name="alert-triangle" size={14} />
+            <span>后台宿主连接已断开：{localHostEntry()?.disconnectReason}</span>
+          </div>
+          <div class="aw-circuit-banner-actions">
+            <button
+              type="button"
+              class="aw-settings-btn aw-settings-btn-primary"
+              data-testid="reconnect-host-btn"
+              disabled={reconnecting()}
+              onClick={() => void handleReconnectHost()}
+            >
+              {reconnecting() ? "正在重新连接…" : "重新连接宿主"}
+            </button>
+          </div>
         </div>
       </Show>
 
@@ -1454,639 +2176,707 @@ export function DesktopWorkbenchApp() {
           activeNodeEntry()?.status === "disconnected"
         }
       >
-        <div class="wb-error-banner wb-disconnect-banner" data-testid="remote-disconnect-banner">
+        <div class="aw-circuit-banner" data-testid="remote-disconnect-banner">
+          <div class="aw-circuit-banner-text">
+            <Icon name="wifi-off" size={14} />
+            <span>{formatDisconnectCategoryLabel(activeNodeEntry()?.disconnectCategory)}</span>
+          </div>
+          <div class="aw-circuit-banner-actions">
+            <button
+              type="button"
+              class="aw-settings-btn aw-settings-btn-primary"
+              data-testid="reconnect-active-remote-btn"
+              disabled={envBusy()}
+              onClick={() =>
+                activeNodeEntry() && void handleReconnectRemoteNode(activeNodeEntry()!.nodeId)
+              }
+            >
+              重新连接远程节点
+            </button>
+          </div>
+        </div>
+      </Show>
+
+      <CircuitBreakerBanner
+        harnesses={harnessConfigs()}
+        canManage={canManage()}
+        resettingHarnessId={resettingHarnessId()}
+        onOpenHarnessSettings={(hid) => openSettingsAt("harnesses", hid)}
+        onResetCircuit={(hid) => void handleResetHarnessCircuit(hid)}
+      />
+
+      <Show
+        when={
+          store.state.startupMode !== "pending_mode_choice" &&
+          store.state.activeNodeId &&
+          !canWrite()
+        }
+      >
+        <div class="aw-settings-card-sub" data-testid="readonly-scope-notice">
           <span>
-            {formatDisconnectCategoryLabel(activeNodeEntry()?.disconnectCategory)}
+            当前授权范围（{store.state.grantedScope}）已禁用会话写入与审批交互
+            {canManage() ? "（仅开放宿主设置运维与诊断）" : "（只读/受限模式）"}。
           </span>
-          <button
-            type="button"
-            class="desktop-button desktop-button-primary tl-btn-compact"
-            data-testid="reconnect-active-remote-btn"
-            disabled={remoteActionBusyNode() === activeNodeEntry()?.nodeId}
-            onClick={() =>
-              activeNodeEntry() && void handleReconnectRemoteNode(activeNodeEntry()!.nodeId)
-            }
-          >
-            重新连接远程节点
-          </button>
-        </div>
-      </Show>
-
-      <Show when={store.state.startupMode !== "pending_mode_choice" && store.state.activeNodeId && !canWrite()}>
-        <div class="wb-readonly-banner wb-global-readonly" data-testid="readonly-scope-notice">
-          当前授权范围（{store.state.grantedScope}）已禁用会话写入与审批交互
-          {canManage() ? "（仅开放宿主运维管理）" : "（只读/受限模式）"}。
-        </div>
-      </Show>
-
-      <Show when={openCircuitHarnesses().length > 0}>
-        <div
-          class="wb-error-banner wb-global-readonly"
-          data-testid="topbar-harness-circuit-banner"
-        >
-          <For each={openCircuitHarnesses()}>
-            {(item) => (
-              <div class="ops-inline-row">
-                <span class="ext-path-text">
-                  {item.harnessId} 风控熔断开启 ({item.circuitReason})：
-                  {item.circuitDetail ?? "已保护性阻断新启动，请排查后手动重置。"}
-                </span>
-                <button
-                  type="button"
-                  class="desktop-button desktop-button-primary tl-btn-compact"
-                  data-testid={`topbar-reset-circuit-${item.harnessId}`}
-                  disabled={resettingHarnessId() === item.harnessId}
-                  onClick={() => void handleResetHarnessCircuit(item.harnessId)}
-                >
-                  {resettingHarnessId() === item.harnessId ? "重置中…" : "手动重置熔断"}
-                </button>
-              </div>
-            )}
-          </For>
         </div>
       </Show>
 
       <Show when={store.state.statusBanner}>
         {(banner) => (
-          <div class="wb-error-banner wb-global-readonly" data-testid="workbench-banner">
-            <span>{banner()}</span>
-            <button
-              type="button"
-              class="desktop-button tl-btn-compact"
-              onClick={() => store.setStatusBanner(null)}
-            >
-              关闭
-            </button>
-          </div>
-        )}
-      </Show>
-
-      <Show when={activeView() === "external" && canRead()}>
-        <ExternalSessionsPanel
-          transport={transport()}
-          canWrite={canWrite()}
-          presets={presets()}
-          workspacePath={externalWorkspacePath()}
-          harnessId={externalHarnessId()}
-          nextRequestId={nextRequestId}
-          onWorkspacePathChange={setExternalWorkspacePath}
-          onHarnessIdChange={setExternalHarnessId}
-          onRegisteredOpen={handleRegisteredExternalOpen}
-          onReportBanner={(msg) => store.setStatusBanner(msg)}
-        />
-      </Show>
-
-      <Show when={activeView() === "ops" && canManage()}>
-        <HostOpsPanel
-          nodeId={localHostEntry()?.nodeId ?? store.state.localNodeId ?? store.state.nodeId}
-          grantedScope={localHostEntry()?.grantedScope ?? store.state.grantedScope}
-          transport={localHostTransport()}
-          hostStatus={localHostEntry()?.hostStatus ?? store.state.hostStatus}
-          presets={presets()}
-          harnessConfigs={harnessConfigs()}
-          resettingHarnessId={resettingHarnessId()}
-          nextRequestId={nextRequestId}
-          queryCloseGuard={() => bridge.queryCloseGuard()}
-          inspectTlsCert={(cert, key) => bridge.inspectTlsCert(cert, key)}
-          onUpdatePresets={handleUpdatePresets}
-          onApplyPreset={handleApplyPreset}
-          onHostStatusUpdated={(snap) => store.setHostStatus(snap, store.state.localNodeId ?? undefined)}
-          onRefreshHarnessConfigs={refreshHarnessConfigs}
-          onHarnessConfigUpdated={(updated) =>
-            setHarnessConfigs((prev) =>
-              prev.some((h) => h.harnessId === updated.harnessId)
-                ? prev.map((h) => (h.harnessId === updated.harnessId ? updated : h))
-                : [...prev, updated],
-            )
-          }
-          onResetHarnessCircuit={handleResetHarnessCircuit}
-          onStorageStatsLoaded={(nid, stats) => store.setNodeStorageStats(nid, stats)}
-          onReportBanner={(msg) => store.setStatusBanner(msg)}
-        />
-      </Show>
-
-      <Show when={activeView() === "storage" && canViewRemoteStorage() && activeNodeEntry()}>
-        {(entry) => (
-          <div class="storage-view-panel scroll-region" data-testid="remote-storage-view">
-            <NodeStoragePanel
-              nodeId={entry().nodeId}
-              nodeKind="remote"
-              grantedScope={entry().grantedScope}
-              transport={transport()}
-              nextRequestId={nextRequestId}
-              onStatsLoaded={(nid, stats) => store.setNodeStorageStats(nid, stats)}
-              onReportBanner={(msg) => store.setStatusBanner(msg)}
-            />
-          </div>
-        )}
-      </Show>
-
-      <Show when={activeView() === "chat"}>
-        <div class="wb-workspace">
-          <aside class="wb-sidebar" data-testid="session-sidebar">
-            <div class="wb-sidebar-header">
-              <span class="wb-sidebar-title">会话列表</span>
-              <div class="wb-sidebar-actions">
-                <Show when={canRead()}>
-                  <button
-                    type="button"
-                    class="desktop-button tl-btn-compact"
-                    data-testid="toggle-archived-filter-btn"
-                    onClick={() => void handleToggleArchivedFilter()}
-                  >
-                    {store.state.includeArchived ? "隐藏已归档" : "显示已归档"}
-                  </button>
-                </Show>
-                <Show when={canWrite()}>
-                  <button
-                    type="button"
-                    class="desktop-button desktop-button-primary tl-btn-compact"
-                    data-testid="open-create-session-btn"
-                    onClick={() => setShowCreateForm((v) => !v)}
-                  >
-                    {showCreateForm() ? "收起" : "+ 新建会话"}
-                  </button>
-                </Show>
-              </div>
+          <div class="aw-circuit-banner" data-testid="workbench-banner">
+            <div class="aw-circuit-banner-text">
+              <Icon name="info" size={14} />
+              <span>{banner()}</span>
             </div>
-
-          <Show when={canWrite() && showCreateForm()}>
-            <div class="wb-create-form" data-testid="create-session-form">
-              <input
-                type="text"
-                class="desktop-input"
-                data-testid="create-workspace-input"
-                placeholder="工作区目录路径"
-                value={newWorkspacePath()}
-                onInput={(e) => setNewWorkspacePath(e.currentTarget.value)}
-              />
-              <SelectField
-                testId="create-harness-select"
-                ariaLabel="选择 Harness"
-                options={PRESET_HARNESS_OPTIONS}
-                value={newHarnessSelect()}
-                onChange={setNewHarnessSelect}
-              />
-              <Show when={newHarnessSelect() === "__custom__"}>
-                <input
-                  type="text"
-                  class="desktop-input"
-                  data-testid="create-custom-harness-input"
-                  placeholder="输入自定义 Harness ID"
-                  value={customHarnessId()}
-                  onInput={(e) => setCustomHarnessId(e.currentTarget.value)}
-                />
-              </Show>
-              <input
-                type="text"
-                class="desktop-input"
-                data-testid="create-title-input"
-                placeholder="可选会话标题"
-                value={newSessionTitle()}
-                onInput={(e) => setNewSessionTitle(e.currentTarget.value)}
-              />
+            <div class="aw-circuit-banner-actions">
               <button
                 type="button"
-                class="desktop-button desktop-button-primary"
-                data-testid="submit-create-session-btn"
-                disabled={creatingSession()}
-                onClick={() => void handleCreateSession()}
+                class="aw-settings-btn"
+                data-testid="dismiss-workbench-banner-btn"
+                onClick={() => store.setStatusBanner(null)}
               >
-                {creatingSession() ? "创建中…" : "确认创建"}
+                关闭
               </button>
             </div>
-          </Show>
-
-          <div class="wb-session-list scroll-region" data-testid="session-list">
-            <Show
-              when={store.state.nodeOrder.length > 0}
-              fallback={
-                <div class="tl-meta-muted" data-testid="sidebar-no-nodes-hint">
-                  当前尚未连接任何节点，可点击顶栏「+ 添加远程节点」或开启本机宿主。
-                </div>
-              }
-            >
-              <For each={store.state.nodeOrder}>
-                {(nid) => {
-                  const nodeEntry = () => store.state.nodesById[nid];
-                  const nodeVisibleSessions = () => {
-                    const entry = nodeEntry();
-                    if (!entry) return [];
-                    return store.state.includeArchived
-                      ? entry.sessions
-                      : entry.sessions.filter((s) => !s.archived);
-                  };
-                  const isActiveNode = () => store.state.activeNodeId === nid;
-                  const nodeReadable = () =>
-                    canReadSessions(nodeEntry()?.grantedScope ?? "unknown");
-                  const nodeWritable = () =>
-                    canWriteSessions(nodeEntry()?.grantedScope ?? "unknown");
-                  return (
-                    <div
-                      class={
-                        isActiveNode()
-                          ? "wb-node-group wb-node-group-active"
-                          : "wb-node-group"
-                      }
-                      data-testid={`node-group-${nid}`}
-                    >
-                      <div class="wb-node-group-header">
-                        <button
-                          type="button"
-                          class="wb-node-select-btn"
-                          data-testid={`node-select-${nid}`}
-                          onClick={() => handleSwitchActiveNode(nid)}
-                        >
-                          <strong class="wb-node-label">
-                            {nodeEntry()?.kind === "local" ? "本机" : "远程"} ·{" "}
-                            {nodeEntry()?.label ?? nid}
-                          </strong>
-                          <span class="wb-node-submeta">
-                            <span class="wb-pill">{nodeEntry()?.status ?? "disconnected"}</span>
-                            <span class="wb-pill">{nodeEntry()?.grantedScope ?? "unknown"}</span>
-                          </span>
-                        </button>
-                        <Show when={nodeEntry()?.kind === "remote"}>
-                          <div class="wb-node-actions">
-                            <Show
-                              when={nodeEntry()?.status === "connected"}
-                              fallback={
-                                <button
-                                  type="button"
-                                  class="desktop-button tl-btn-compact"
-                                  data-testid={`node-reconnect-${nid}`}
-                                  disabled={remoteActionBusyNode() === nid}
-                                  onClick={() => void handleReconnectRemoteNode(nid)}
-                                >
-                                  重连
-                                </button>
-                              }
-                            >
-                              <button
-                                type="button"
-                                class="desktop-button tl-btn-compact"
-                                data-testid={`node-disconnect-${nid}`}
-                                disabled={remoteActionBusyNode() === nid}
-                                onClick={() => void handleDisconnectRemoteNode(nid)}
-                              >
-                                断开
-                              </button>
-                            </Show>
-                            <button
-                              type="button"
-                              class="desktop-button desktop-button-danger tl-btn-compact"
-                              data-testid={`node-remove-${nid}`}
-                              disabled={remoteActionBusyNode() === nid}
-                              onClick={() => void handleRemoveRemoteNode(nid)}
-                            >
-                              移除
-                            </button>
-                          </div>
-                        </Show>
-                      </div>
-
-                      <Show
-                        when={
-                          nodeEntry()?.status === "disconnected" &&
-                          Boolean(nodeEntry()?.disconnectCategory)
-                        }
-                      >
-                        <div
-                          class="tl-error-note"
-                          data-testid={`node-disconnect-category-${nid}`}
-                        >
-                          {formatDisconnectCategoryLabel(nodeEntry()?.disconnectCategory)}
-                        </div>
-                      </Show>
-
-                      <Show
-                        when={nodeReadable()}
-                        fallback={
-                          <div class="tl-meta-muted">
-                            {nodeEntry()?.grantedScope === "remote_notifier"
-                              ? "通知端授权（remote_notifier），不开放会话读取"
-                              : `当前节点状态：${nodeEntry()?.status ?? "disconnected"}`}
-                          </div>
-                        }
-                      >
-                        <For each={nodeVisibleSessions()}>
-                          {(sess) => (
-                            <div
-                              class={
-                                isActiveNode() &&
-                                sess.sessionId === store.state.selectedSessionId
-                                  ? "wb-session-item wb-session-item-active"
-                                  : "wb-session-item"
-                              }
-                              data-testid={`session-item-${sess.sessionId}`}
-                            >
-                              <button
-                                type="button"
-                                class="wb-session-select-btn"
-                                data-testid={`session-select-${sess.sessionId}`}
-                                onClick={() => handleSelectSession(sess.sessionId, nid)}
-                              >
-                                <div class="wb-session-title">
-                                  {sess.title ?? sess.sessionId}
-                                </div>
-                                <div class="wb-session-meta">
-                                  <span>{sess.harnessId}</span>
-                                  <Show when={sess.isRunning}>
-                                    <span class="wb-pill wb-pill-run">运行中</span>
-                                  </Show>
-                                  <Show when={sess.queuedInputs > 0}>
-                                    <span
-                                      class="wb-pill wb-pill-queue"
-                                      data-testid={`session-queue-badge-${sess.sessionId}`}
-                                    >
-                                      排队 {sess.queuedInputs}
-                                    </span>
-                                  </Show>
-                                  <Show when={sess.pendingApprovals > 0}>
-                                    <span class="wb-pill wb-pill-warn">
-                                      审批 {sess.pendingApprovals}
-                                    </span>
-                                  </Show>
-                                  <Show when={sess.archived}>
-                                    <span class="wb-pill">已归档</span>
-                                  </Show>
-                                </div>
-                              </button>
-
-                              <Show when={nodeWritable() && isActiveNode()}>
-                                <div class="wb-session-item-actions">
-                                  <button
-                                    type="button"
-                                    class="desktop-button tl-btn-compact"
-                                    data-testid={`session-archive-btn-${sess.sessionId}`}
-                                    onClick={() =>
-                                      void handleToggleArchiveSession(sess.sessionId, !sess.archived)
-                                    }
-                                  >
-                                    {sess.archived ? "取消归档" : "归档"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="desktop-button desktop-button-danger tl-btn-compact"
-                                    data-testid={`session-delete-btn-${sess.sessionId}`}
-                                    onClick={() => setDeleteTargetId(sess.sessionId)}
-                                  >
-                                    彻底删除
-                                  </button>
-                                </div>
-                              </Show>
-                            </div>
-                          )}
-                        </For>
-                      </Show>
-                    </div>
-                  );
-                }}
-              </For>
-            </Show>
           </div>
-        </aside>
+        )}
+      </Show>
+    </div>
+  );
 
-        <main class="wb-main">
-          <Show when={store.state.startupMode === "remote_only" && !store.state.activeNodeId}>
-            <section class="wb-remote-empty-view" data-testid="remote-only-empty-view">
-              <h3>纯远程客户端工作模式</h3>
-              <p class="tl-meta-muted">
-                当前未创建或启动任何本机数据库（control.db / transcript.db）、本机文件锁或后台守护进程。请添加远程宿主或按需在顶栏开启本机宿主。
-              </p>
+  const renderMainContent = () => (
+    <Show
+      when={store.state.startupMode !== "remote_only" || Boolean(store.state.activeNodeId)}
+      fallback={
+        <div class="aw-restricted-view" data-testid="remote-only-empty-view">
+          <div class="aw-restricted-card">
+            <div class="aw-restricted-header">
+              <Icon name="server" size={16} />
+              <span>纯远程客户端工作模式</span>
+            </div>
+            <p class="aw-restricted-desc">
+              当前未创建或启动任何本机数据库（control.db / transcript.db）、本机文件锁或后台守护进程。请添加远程宿主或按需开启本机宿主。
+            </p>
+            <div class="aw-settings-actions">
               <button
                 type="button"
-                class="desktop-button desktop-button-primary"
+                class="aw-settings-btn aw-settings-btn-primary"
                 data-testid="empty-open-pairing-btn"
-                onClick={() => setPairingModalOpen(true)}
+                onClick={() => openSettingsAt("environments")}
               >
                 配对并接入第一台远程节点
               </button>
-            </section>
-          </Show>
-
-          <Show when={store.state.startupMode !== "remote_only" || store.state.activeNodeId}>
-          <div class="wb-session-header" data-testid="active-session-header">
-            <div class="wb-session-header-title">
-              <strong>
-                {selectedSummary()?.title ?? store.state.selectedSessionId ?? "未选择会话"}
-              </strong>
-              <span class="tl-meta-muted">
-                {selectedSummary()
-                  ? `${selectedSummary()?.workspacePath} · ${selectedSummary()?.harnessId}`
-                  : ""}
-              </span>
+              <button
+                type="button"
+                class="aw-settings-btn"
+                data-testid="enable-local-host-btn"
+                disabled={startupBusy()}
+                onClick={() => void handleEnableLocalHost()}
+              >
+                {startupBusy() ? "启动本机中…" : "开启本机宿主"}
+              </button>
             </div>
-            <Show when={selectedSummary()?.isRunning}>
-              <span class="wb-pill wb-pill-run" data-testid="active-running-indicator">
-                运行中 · 排队 {selectedSummary()?.queuedInputs ?? 0}
-              </span>
-            </Show>
           </div>
-
-          <section
-            class="wb-timeline-region scroll-region"
-            data-testid="timeline-scroll-region"
-          >
-            <Show
-              when={
-                activeTimeline()?.mainNextCursorTurn !== null &&
-                activeTimeline()?.mainNextCursorTurn !== undefined
-              }
-            >
-              <div class="wb-load-older-row">
+        </div>
+      }
+    >
+      <Show
+        when={canRead() || store.state.externalPreviewThread !== null}
+        fallback={
+          <div class="aw-restricted-view" data-testid="local-admin-landing-view">
+            <div class="aw-restricted-card">
+              <div class="aw-restricted-header">
+                <Icon name="shield-check" size={16} />
+                <span>本机运维管理模式（{store.state.grantedScope}）</span>
+              </div>
+              <p class="aw-restricted-desc">
+                当前通道按最小权限原则仅开放本机宿主运维、远程网关与 2A 设备审批、Harness 并发池及健康诊断与备份，不读取用户会话正文。
+              </p>
+              <div class="aw-settings-actions">
                 <button
                   type="button"
-                  class="desktop-button tl-btn-compact"
-                  data-testid="load-older-turns-btn"
-                  disabled={loadingOlder()}
-                  onClick={() => void handleLoadOlderTurns()}
+                  class="aw-settings-btn aw-settings-btn-primary"
+                  data-testid="admin-open-settings-env-btn"
+                  onClick={() => openSettingsAt("environments")}
                 >
-                  {loadingOlder() ? "加载更早轮次中…" : "加载更早轮次"}
+                  打开环境与网关管理
+                </button>
+                <button
+                  type="button"
+                  class="aw-settings-btn"
+                  data-testid="admin-open-settings-diag-btn"
+                  onClick={() => openSettingsAt("diagnostics")}
+                >
+                  运行诊断与存储备份
                 </button>
               </div>
-            </Show>
-
-            <Show when={store.state.loadingHistory && (activeTimeline()?.mainItems.length ?? 0) === 0}>
-              <div class="tl-meta-muted">正在加载会话历史快照…</div>
-            </Show>
-
-            <Show when={activeTimeline()}>
-              {(tl) => (
-                <TimelineView
-                  items={tl().mainItems}
-                  subagentTimelines={tl().subagentTimelines}
-                  canInteract={canWrite()}
-                  loadBlobRange={(blobId, start, endInclusive) =>
-                    bridge.loadBlobRange(store.state.nodeId, blobId, start, endInclusive)
+            </div>
+          </div>
+        }
+      >
+        <div
+          style={{
+            position: "relative",
+            display: "flex",
+            "flex-direction": "column",
+            flex: "1 1 auto",
+            "min-width": "0",
+            "min-height": "0",
+          }}
+        >
+          <Show
+            when={store.state.externalPreviewThread}
+            fallback={
+              <ConversationCanvas
+                nodeLabel={activeNodeEntry()?.label ?? store.state.nodeId}
+                nodeKind={activeNodeEntry()?.kind ?? "local"}
+                nodeConnected={activeNodeEntry()?.connected ?? store.state.connected}
+                session={selectedSummary()}
+                timeline={activeTimeline()}
+                subagentIndex={activeTimeline()?.subagentIndex}
+                canInteract={canWrite()}
+                displayMode={displayMode()}
+                loadingOlder={loadingOlder()}
+                supportsFork={activeCapabilities().supportsFork}
+                supportsRevert={activeCapabilities().supportsRevert}
+                onChangeDisplayMode={(mode) => setDisplayMode(mode)}
+                onLoadOlderHistory={handleLoadOlderTurns}
+                onExpandSubagent={handleExpandSubagent}
+                onLoadMoreSubagent={handleLoadMoreSubagent}
+                onDecideApproval={handleDecideApproval}
+                onRespondElicitation={handleRespondElicitation}
+                loadBlobRange={loadBlobRange}
+                onInspectRaw={(item) => setInspectedItem(item)}
+                onOpenFileDiff={(entry, payload) => void openSnapshotCodeModal(entry, payload, null)}
+                onForkWorktree={() => {
+                  const sess = selectedSummary();
+                  if (sess) {
+                    setForkTarget({ nodeId: store.state.nodeId, session: sess });
                   }
-                  onDecideApproval={handleDecideApproval}
-                  onExpandSubagent={handleExpandSubagent}
-                  onLoadMoreSubagent={handleLoadMoreSubagent}
-                  onInspectRaw={(item) => setInspectedItem(item)}
-                />
-              )}
-            </Show>
-          </section>
-
-          <Show when={canWrite() && hasSelectedSession()}>
-            <footer class="wb-composer" data-testid="workbench-composer">
-              <Show when={store.state.pendingAttachments.length > 0}>
-                <div class="wb-attachment-row" data-testid="attachment-chips">
-                  <For each={store.state.pendingAttachments}>
-                    {(chip) => (
-                      <span
-                        class="wb-attachment-chip"
-                        data-testid={`attachment-chip-${chip.blobId}`}
-                      >
-                        <span>
-                          {chip.name} ({chip.byteLen} B)
-                        </span>
-                        <button
-                          type="button"
-                          class="wb-chip-remove"
-                          data-testid={`attachment-remove-${chip.blobId}`}
-                          aria-label={`移除附件 ${chip.name}`}
-                          onClick={() => void handleRemoveAttachment(chip.blobId)}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                  </For>
-                </div>
-              </Show>
-
-              <div class="wb-composer-row">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  class="wb-file-input-hidden"
-                  data-testid="workbench-file-input"
-                  onChange={(e) => void handleFilesSelected(e.currentTarget.files)}
-                />
-                <button
-                  type="button"
-                  class="desktop-button"
-                  data-testid="attach-file-btn"
-                  onClick={() => fileInputRef?.click()}
-                >
-                  附加文件
-                </button>
-                <input
-                  type="text"
-                  class="desktop-input"
-                  data-testid="workbench-prompt-input"
-                  placeholder="输入提示词（运行中自动入队，绝不顶号）…"
-                  value={draftText()}
-                  onPointerDown={() => {
-                    lastComposerPointerGestureMs = Date.now();
-                  }}
-                  onMouseDown={() => {
-                    lastComposerPointerGestureMs = Date.now();
-                  }}
-                  onFocus={() => {
-                    const now = Date.now();
-                    const isUserInitiatedFocus =
-                      now - lastComposerPointerGestureMs <= 250 ||
-                      now - lastGlobalTabGestureMs <= 250;
-                    const suppressFocusPrewarm = now < suppressFocusPrewarmUntilMs;
-                    triggerSessionPrewarm("composer_focus", {
-                      isUserInitiatedFocus,
-                      suppressFocusPrewarm,
-                    });
-                  }}
-                  onInput={(e) => {
-                    const prev = draftText();
-                    const next = e.currentTarget.value;
-                    setDraftText(next);
-                    triggerSessionPrewarm("composer_first_input", {
-                      prevDraftText: prev,
-                      nextDraftText: next,
-                    });
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSendPrompt();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  class="desktop-button desktop-button-primary"
-                  data-testid="workbench-send-btn"
-                  onClick={() => void handleSendPrompt()}
-                >
-                  {selectedSummary()?.isRunning ? "入队发送" : "发送"}
-                </button>
-                <Show when={selectedSummary()?.isRunning}>
+                }}
+                onForkFromItem={() => {
+                  const sess = selectedSummary();
+                  if (sess) {
+                    setForkTarget({ nodeId: store.state.nodeId, session: sess });
+                  }
+                }}
+                onRevertMessage={handleRevertMessage}
+                onCopyCode={(code) => copyTextToClipboard(code)}
+                onCopyMessage={(item) => copyTextToClipboard(item.text)}
+              />
+            }
+          >
+            {(ext) => (
+              <div
+                style={{
+                  display: "flex",
+                  "flex-direction": "column",
+                  flex: "1 1 auto",
+                  "min-width": "0",
+                  "min-height": "0",
+                  padding: "16px 16px 190px",
+                  gap: "12px",
+                }}
+                data-testid="external-preview-canvas"
+              >
+                <div class="aw-settings-row">
+                  <div style={{ "min-width": "0" }}>
+                    <strong>{ext().title ?? ext().nativeSessionId}</strong>
+                    <div class="aw-settings-desc aw-mono-code">
+                      只读外部原生历史预览 · {ext().harnessId} · {ext().workspacePath}
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    class="desktop-button desktop-button-danger"
-                    data-testid="workbench-cancel-run-btn"
-                    onClick={() => void handleCancelRun()}
+                    class="aw-settings-btn"
+                    data-testid="leave-external-preview-btn"
+                    onClick={() => store.clearExternalPreviewThread()}
                   >
-                    取消运行
+                    返回常规会话
                   </button>
+                </div>
+                <Show when={ext().truncated}>
+                  <div class="aw-settings-card-sub" data-testid="external-preview-truncated-notice">
+                    部分超长历史或正文已按体积预算截断；登记或接管后可继续完整会话。
+                  </div>
                 </Show>
+                <ExternalPreviewList
+                  nativeSessionId={ext().nativeSessionId}
+                  items={ext().items}
+                  loading={false}
+                />
               </div>
-            </footer>
+            )}
           </Show>
+
+          <Show
+            when={
+              selectedSummary() !== null || store.state.externalPreviewThread !== null
+            }
+          >
+            <ComposerDock
+              scopeKey={activeComposerScopeKey()}
+              nodeId={activeScopeForComposer().nodeId}
+              sessionId={
+                store.state.externalPreviewThread
+                  ? store.state.externalPreviewThread.nativeSessionId
+                  : store.state.selectedSessionId
+              }
+              platform={platform()}
+              nodeLabel={activeScopeForComposer().nodeLabel}
+              nodeConnected={activeScopeForComposer().nodeConnected}
+              isRemoteNode={activeScopeForComposer().isRemoteNode}
+              disconnectCategory={activeScopeForComposer().disconnectCategory}
+              reconnecting={reconnecting() || envBusy()}
+              canWrite={activeScopeForComposer().canWrite}
+              archived={
+                store.state.externalPreviewThread === null &&
+                (selectedSummary()?.archived ?? false)
+              }
+              isRunning={
+                store.state.externalPreviewThread === null &&
+                (selectedSummary()?.isRunning ?? false)
+              }
+              activeTurn={
+                store.state.externalPreviewThread === null &&
+                (selectedSummary()?.isRunning === true ||
+                  (selectedSummary()?.pendingApprovals ?? 0) > 0 ||
+                  (pendingGates()?.pendingElicitations.length ?? 0) > 0)
+              }
+              blockedOnUser={
+                store.state.externalPreviewThread === null &&
+                ((selectedSummary()?.pendingApprovals ?? 0) > 0 ||
+                  (pendingGates()?.pendingElicitations.length ?? 0) > 0)
+              }
+              isExternalPreview={store.state.externalPreviewThread !== null}
+              harnessId={
+                store.state.externalPreviewThread?.harnessId ??
+                selectedSummary()?.harnessId ??
+                "codex"
+              }
+              capabilities={activeCapabilities()}
+              enabledHarnesses={enabledHarnesses()}
+              currentModel={
+                store.state.externalPreviewThread === null
+                  ? (selectedSummary()?.model ?? null)
+                  : null
+              }
+              currentPermissionModeId={
+                store.state.externalPreviewThread === null
+                  ? (selectedSummary()?.permissionMode ?? null)
+                  : null
+              }
+              planChecklist={
+                store.state.externalPreviewThread === null ? activePlanChecklist() : null
+              }
+              queuedCount={
+                store.state.externalPreviewThread === null
+                  ? (selectedSummary()?.queuedInputs ?? 0)
+                  : 0
+              }
+              draftText={currentComposerDraft().text}
+              mentions={currentComposerDraft().mentions}
+              attachments={currentComposerDraft().pendingAttachments}
+              workspaceFiles={composerWorkspaceFiles()}
+              onEnsureWorkspaceFiles={() => {
+                const sid = store.state.selectedSessionId;
+                const nid = store.state.nodeId;
+                if (sid && nid && workspaceFiles().length === 0) {
+                  void loadWorkspaceFiles(nid, sid);
+                }
+              }}
+              onOpenFileRef={(refPath) =>
+                openLiveCodeModal(refPath.replace(/:L\d+(?:-L?\d+)?$/i, ""), "source", null)
+              }
+              onDraftTextChange={(nextText) =>
+                store.setDraftText(nextText, activeComposerScopeKey())
+              }
+              onAddMention={(chip) =>
+                store.addMentionChip(chip, activeComposerScopeKey())
+              }
+              onRemoveMention={(path) =>
+                store.removeMentionChip(path, activeComposerScopeKey())
+              }
+              onUploadAttachment={handleUploadAttachment}
+              onRemoveAttachment={(blobId) =>
+                store.removePendingAttachment(blobId, activeComposerScopeKey())
+              }
+              onPrewarm={handlePrewarmSession}
+              onChangeModel={handleChangeModel}
+              onChangePermissionMode={handleChangePermissionMode}
+              onSendPrompt={handleSendPrompt}
+              onSteerPrompt={handleSteerPrompt}
+              onCancelRun={handleCancelRun}
+              onUnarchive={handleUnarchiveSelectedSession}
+              onRegisterExternal={handleRegisterExternalPreview}
+              onSendExternal={handleSendExternalPreview}
+              onReconnectNode={() => {
+                const nid = activeScopeForComposer().nodeId;
+                if (nid) {
+                  void handleProbeNode(nid);
+                }
+              }}
+              onForkSameDriver={() => {
+                const sess = selectedSummary();
+                if (sess) {
+                  setForkTarget({ nodeId: store.state.nodeId, session: sess });
+                }
+              }}
+              onLaunchCrossDriverWorktree={(targetHarnessId) => {
+                const sess = selectedSummary();
+                if (sess) {
+                  setForkTarget({
+                    nodeId: store.state.nodeId,
+                    session: sess,
+                    initialHarnessId: targetHarnessId,
+                  });
+                }
+              }}
+              onOpenHarnessSettings={() => openSettingsAt("harnesses")}
+              onRegisterFocusHandle={(handle) => {
+                composerFocusHandle = handle;
+              }}
+            />
           </Show>
-        </main>
-      </div>
+        </div>
       </Show>
+    </Show>
+  );
 
-      <ConfirmDialog
-        open={deleteTargetId() !== null}
-        testId="hard-delete-confirm-dialog"
-        title="彻底硬删除会话"
-        description={`确定彻底删除会话 ${deleteTargetId() ?? ""}？此操作将级联清理本地历史快照与临时附件且不可恢复。`}
-        confirmLabel={deletingSession() ? "删除中…" : "确认彻底删除"}
-        cancelLabel="取消"
-        danger={true}
-        busy={deletingSession()}
-        onCancel={() => setDeleteTargetId(null)}
-        onConfirm={() => void handleConfirmHardDelete()}
-      />
+  return (
+    <WorkbenchShell
+      platform={platform()}
+      theme={theme()}
+      grantedScope={store.state.grantedScope}
+      escapeStack={escapeStack}
+      onOpenCommandPalette={() => {
+        if (store.state.grantedScope !== "remote_notifier") {
+          setCommandOpen(true);
+          // 按需补拉全部已归档会话，使全局命令中心可跨筛选直接检索并跳转归档历史
+          if (!store.state.includeArchived) {
+            store.setIncludeArchived(true);
+            for (const nid of store.state.nodeOrder) {
+              void refreshSessionsForNode(nid, true).catch(() => {});
+            }
+          }
+        }
+      }}
+      topBanner={renderTopBanners()}
+      startupModeDialog={{
+        open: store.state.startupMode === "pending_mode_choice",
+        busy: startupBusy(),
+        errorMessage: startupErr(),
+        onSelectMode: (mode) => void handleSelectStartupMode(mode),
+      }}
+      closeGuard={{
+        summary: closeGuardSummary(),
+        busy: confirmingClose(),
+        onConfirm: () => void handleConfirmCloseWindow(),
+        onCancel: () => setCloseGuardSummary(null),
+      }}
+      rawInspector={{
+        open: inspectedItem() !== null,
+        item: inspectedItem(),
+        onClose: () => setInspectedItem(null),
+      }}
+      restrictedView={
+        <div class="aw-restricted-view" data-testid="restricted-notifier-view">
+          <div class="aw-restricted-card">
+            <div class="aw-restricted-header">
+              <Icon name="radio" size={16} />
+              <span>RemoteNotifier 受限只读中继视图</span>
+            </div>
+            <p class="aw-restricted-desc">
+              当前连接以 remote_notifier 权限接入，仅允许中继通知摘要；会话目录、时间线正文与宿主管控面板已按安全边界隐藏。
+            </p>
+            <div class="aw-settings-actions">
+              <button
+                type="button"
+                class="aw-settings-btn"
+                data-testid="restricted-open-settings-btn"
+                onClick={() => openSettingsAt("appearance")}
+              >
+                打开外观与快捷键偏好
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+      sidebar={
+        <WorkbenchSidebar
+          nodeOrder={store.state.nodeOrder}
+          nodesById={store.state.nodesById}
+          activeNodeId={store.state.activeNodeId}
+          selectedSessionId={store.state.selectedSessionId}
+          externalPreviewThread={store.state.externalPreviewThread}
+          timelinesByKey={store.state.timelinesByKey}
+          statusFilter={store.state.sidebarStatusFilter}
+          nodeScope={store.state.sidebarNodeScope}
+          probingNodeIds={probingNodeIds()}
+          enabledDriverCount={enabledHarnesses().length}
+          adoptedNativeIds={adoptedNativeIds()}
+          onSelectNodeScope={(scope) =>
+            store.applySidebarFilter(store.state.sidebarStatusFilter, scope)
+          }
+          onSelectStatusFilter={handleSelectStatusFilter}
+          onSelectSession={handleSelectSession}
+          onProbeNode={(nid) => void handleProbeNode(nid)}
+          onRequestNewSession={(presetNodeId, presetDir) =>
+            setNewModalState({
+              open: true,
+              initialNodeId: presetNodeId ?? (store.state.activeNodeId || null),
+              initialDir: presetDir ?? null,
+            })
+          }
+          onRequestRenameSession={(nid, session) => setRenameTarget({ nodeId: nid, session })}
+          onRequestForkSession={(nid, session) => setForkTarget({ nodeId: nid, session })}
+          onRequestArchiveSession={(nid, session) =>
+            setArchiveTarget({ mode: "archive", nodeId: nid, session })
+          }
+          onRequestUnarchiveSession={(nid, session) =>
+            void handleUnarchiveSession(nid, session.sessionId)
+          }
+          onRequestDeleteHardSession={(nid, session) =>
+            setArchiveTarget({ mode: "delete_hard", nodeId: nid, session })
+          }
+          onListExternalSessions={handleListExternalSessions}
+          onPreviewExternalSession={(nid, wsPath, item) =>
+            void handlePreviewExternalSession(nid, wsPath, item)
+          }
+          onOpenSettings={() => openSettingsAt("environments")}
+          onOpenRemotePairing={() => openSettingsAt("environments")}
+        />
+      }
+      main={renderMainContent()}
+      hasRightPanel={hasRightPanel()}
+      rightPanel={
+        <InspectorPanel
+          sessionId={store.state.selectedSessionId}
+          files={workspaceFiles()}
+          filesTruncated={workspaceFilesTruncated()}
+          totalFileCount={workspaceFilesTotalCount()}
+          loadingFiles={loadingWorkspaceFiles()}
+          filesError={workspaceFilesError()}
+          selectedFilePath={codeModalOpen() ? codeModalPath() : null}
+          subagents={subagentEntries()}
+          activeTab={inspectorTab()}
+          fileFilterMode={inspectorFileMode()}
+          onChangeTab={setInspectorTab}
+          onChangeFileFilterMode={setInspectorFileMode}
+          onRefreshFiles={() => {
+            const sid = store.state.selectedSessionId;
+            if (sid && store.state.nodeId) {
+              void loadWorkspaceFiles(store.state.nodeId, sid);
+            }
+          }}
+          onOpenFile={(path) => openLiveCodeModal(path, "source", null)}
+          onAttachFileMention={(path, kind) => {
+            store.addMentionChip({ path, label: path, changeKind: kind }, activeComposerScopeKey());
+          }}
+          onOpenSubagent={handleOpenSubagentModal}
+        />
+      }
+      modals={
+        <>
+          <NewSessionModal
+            open={newModalState().open}
+            nodeOrder={store.state.nodeOrder}
+            nodesById={store.state.nodesById}
+            initialNodeId={newModalState().initialNodeId}
+            initialWorkspacePath={newModalState().initialDir}
+            configuredPresetsByNode={configuredPresetsByNode()}
+            busy={sessionModalBusy()}
+            onClose={() =>
+              setNewModalState({ open: false, initialNodeId: null, initialDir: null })
+            }
+            onOpenEnvironmentSettings={() => {
+              setNewModalState({ open: false, initialNodeId: null, initialDir: null });
+              openSettingsAt("environments");
+            }}
+            onSubmit={handleNewSessionSubmit}
+          />
 
-      <ConfirmDialog
-        open={closeGuardSummary() !== null}
-        testId="close-guard-confirm-dialog"
-        title="后台仍有活跃任务或待决审批"
-        description={`当前存在 ${closeGuardSummary()?.activeRuns ?? 0} 个运行中任务、${closeGuardSummary()?.pendingApprovals ?? 0} 项待决审批。确认关闭窗口后，后台宿主与活跃任务将继续在后台运行。`}
-        confirmLabel={confirmingClose() ? "正在关闭…" : "仍要关闭窗口"}
-        cancelLabel="取消"
-        danger={false}
-        busy={confirmingClose()}
-        onCancel={() => setCloseGuardSummary(null)}
-        onConfirm={() => void handleConfirmCloseWindow()}
-      />
+          <RenameSessionModal
+            open={renameTarget() !== null}
+            nodeId={renameTarget()?.nodeId ?? null}
+            session={renameTarget()?.session ?? null}
+            busy={sessionModalBusy()}
+            onClose={() => setRenameTarget(null)}
+            onConfirm={handleRenameConfirm}
+          />
 
-      <RawInspectorDrawer
-        open={inspectedItem() !== null}
-        item={inspectedItem()}
-        onClose={() => setInspectedItem(null)}
-      />
+          <ForkSessionModal
+            open={forkTarget() !== null}
+            nodeId={forkTarget()?.nodeId ?? null}
+            sourceSession={forkTarget()?.session ?? null}
+            initialHarnessId={forkTarget()?.initialHarnessId}
+            nodesById={store.state.nodesById}
+            isExternalPreviewLocked={store.state.externalPreviewThread !== null}
+            busy={sessionModalBusy()}
+            onClose={() => setForkTarget(null)}
+            onProbeNode={handleProbeNode}
+            onSubmit={handleForkSubmit}
+          />
 
-      <StartupModeDialog
-        open={store.state.startupMode === "pending_mode_choice"}
-        busy={startupBusy()}
-        errorMessage={startupErr()}
-        onSelectMode={(mode) => void handleSelectStartupMode(mode)}
-      />
+          <ArchiveDeleteSessionModal
+            open={archiveTarget() !== null}
+            mode={archiveTarget()?.mode ?? "archive"}
+            nodeId={archiveTarget()?.nodeId ?? null}
+            session={archiveTarget()?.session ?? null}
+            nodesById={store.state.nodesById}
+            busy={sessionModalBusy()}
+            onClose={() => setArchiveTarget(null)}
+            onConfirm={handleArchiveDeleteConfirm}
+          />
 
-      <RemotePairingModal
-        open={pairingModalOpen()}
-        onClose={() => setPairingModalOpen(false)}
-        onSubmitPairing={(rawCode, label) => bridge.submitPairing(rawCode, label)}
-        onPollPairing={(pairingSessionId) => bridge.pollPairing(pairingSessionId)}
-        onPairingApproved={(node) => {
-          void syncRemoteNodeConnection(node);
-          store.switchActiveNode(node.nodeId);
-        }}
-      />
-    </div>
+          <CodeReviewModal
+            open={codeModalOpen()}
+            nodeId={store.state.nodeId}
+            sessionId={store.state.selectedSessionId}
+            transport={activeTransport()}
+            loadBlobText={loadBlobText}
+            files={workspaceFiles()}
+            initialPath={codeModalPath()}
+            initialViewMode={codeModalViewMode()}
+            snapshotBundle={codeModalSnapshot()}
+            returnToSubagentId={returnToSubagentId()}
+            onClose={() => {
+              setCodeModalOpen(false);
+              setReturnToSubagentId(null);
+            }}
+            onBackToSubagent={(subId) => {
+              setCodeModalOpen(false);
+              setReturnToSubagentId(null);
+              setActiveSubagentId(subId);
+              setSubagentModalOpen(true);
+            }}
+            onCopyText={(text) => copyTextToClipboard(text)}
+            onAttachReference={handleAttachCodeReference}
+            onAskSelection={(payload) => void handleAskCodeSelection(payload)}
+          />
+
+          <SubagentWorkbenchModal
+            open={subagentModalOpen()}
+            subagents={subagentEntries()}
+            activeSubagentId={activeSubagentId()}
+            subagentTimelines={activeTimeline()?.subagentTimelines ?? {}}
+            pendingGates={pendingGates()}
+            canInteract={canWrite()}
+            displayMode={displayMode()}
+            loadBlobRange={loadBlobRange}
+            onSelectSubagent={setActiveSubagentId}
+            onClose={() => setSubagentModalOpen(false)}
+            onChangeDisplayMode={setDisplayMode}
+            onDecideApproval={handleDecideApproval}
+            onRespondElicitation={handleRespondElicitation}
+            onExpandSubagent={handleExpandSubagent}
+            onLoadMoreSubagent={handleLoadMoreSubagent}
+            onInspectRaw={(item) => setInspectedItem(item)}
+            onOpenLinkedFile={(path, fromSubId) => openLiveCodeModal(path, "source", fromSubId)}
+            onOpenLinkedSnapshot={(entry, payload, fromSubId) =>
+              void openSnapshotCodeModal(entry, payload, fromSubId)
+            }
+            onCopyText={(text) => copyTextToClipboard(text)}
+          />
+
+          <SettingsModal
+            open={settingsOpen()}
+            activeTab={settingsTab()}
+            onChangeTab={setSettingsTab}
+            onClose={() => setSettingsOpen(false)}
+            grantedScope={store.state.grantedScope}
+            platform={platform()}
+            startupMode={store.state.startupMode}
+            nodes={settingsEnvironmentNodes()}
+            envBusy={envBusy()}
+            pairingBusy={pairingBusy()}
+            pairingError={pairingError()}
+            hostIdentityFingerprint={
+              localHostEntry()?.hostStatus?.identityFingerprint ??
+              store.state.hostStatus?.identityFingerprint ??
+              ""
+            }
+            gatewayStatus={gatewayStatus()}
+            gatewayBusy={gatewayBusy()}
+            gatewayError={gatewayError()}
+            pendingPairingRequests={pendingPairingRequests()}
+            pairedDevices={pairedDevices()}
+            harnesses={harnessConfigs()}
+            globalMaxConcurrentProcesses={globalMaxConcurrent()}
+            activeRootProcesses={activeRootProcesses()}
+            harnessBusy={harnessBusy()}
+            resettingHarnessId={resettingHarnessId()}
+            focusHarnessId={focusHarnessId()}
+            defaultPermission={defaultPermission()}
+            defaultWorktree={defaultWorktree()}
+            theme={theme()}
+            density={displayModeToDensity(displayMode())}
+            activeStorageNodeId={
+              activeStorageNodeId() || store.state.activeNodeId || store.state.nodeId
+            }
+            doctorReport={doctorReport()}
+            doctorBusy={doctorBusy()}
+            storageStats={activeStorageStats()}
+            storageBusy={storageBusy()}
+            compactResult={compactResult()}
+            backupBusy={backupBusy()}
+            backupResult={backupResult()}
+            backupError={backupError()}
+            onEnableLocalHost={handleEnableLocalHost}
+            onReconnectLocalHost={handleReconnectHost}
+            onShutdownLocalHost={handleShutdownLocalHost}
+            onRemoveRemoteNode={handleRemoveRemoteNode}
+            onReconnectRemoteNode={handleReconnectRemoteNode}
+            onSubmitPairing={handleSubmitPairing}
+            onEnableGateway={handleEnableGateway}
+            onDisableGateway={handleDisableGateway}
+            onIssuePairingCode={handleIssuePairingCode}
+            onDecidePairingRequest={handleDecidePairingRequest}
+            onRevokeDevice={handleRevokeDevice}
+            onSaveGlobalConcurrency={handleSaveGlobalConcurrency}
+            onUpdateHarnessConfig={handleUpdateHarnessConfig}
+            onResetCircuit={handleResetHarnessCircuit}
+            onChangeDefaultPermission={setDefaultPermission}
+            onToggleDefaultWorktree={setDefaultWorktree}
+            onChangeTheme={(next) => setTheme(normalizeThemeScheme(next))}
+            onChangeDensity={(next) => setDisplayMode(densityToDisplayMode(next))}
+            onSelectStorageNode={(nid) => {
+              setActiveStorageNodeId(nid);
+              void handleRefreshStorage(nid);
+            }}
+            onRunDoctor={handleRunDoctor}
+            onRefreshStorage={handleRefreshStorage}
+            onCompactStorage={handleCompactStorage}
+            onCreateBackup={handleCreateBackup}
+          />
+
+          <CommandCenterModal
+            open={commandOpen()}
+            grantedScope={store.state.grantedScope}
+            sessions={commandCenterSessions()}
+            workspaceFiles={commandCenterFiles()}
+            nodeLabelsById={nodeLabelsById()}
+            onClose={() => setCommandOpen(false)}
+            onJumpSession={(input) => {
+              if (input.autoSwitchToArchived) {
+                store.applySidebarFilter("archived", store.state.sidebarNodeScope);
+                if (!store.state.includeArchived) {
+                  store.setIncludeArchived(true);
+                  void refreshSessionsForNode(input.nodeId, true);
+                }
+              }
+              handleSelectSession(input.nodeId, input.sessionId);
+            }}
+            onOpenWorkspaceFile={(path, openMode) => openLiveCodeModal(path, openMode, null)}
+            onSetTheme={(next) => setTheme(normalizeThemeScheme(next))}
+            onSetDensity={(next) => setDisplayMode(densityToDisplayMode(next))}
+            onOpenSettings={(tab) => {
+              if (settingsCaps().visibleTabs.includes(tab)) {
+                openSettingsAt(tab);
+              }
+            }}
+          />
+        </>
+      }
+    />
   );
 }

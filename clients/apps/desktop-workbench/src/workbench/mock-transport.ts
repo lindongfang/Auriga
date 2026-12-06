@@ -1270,11 +1270,22 @@ export function createMockWorkbenchTransport(
         2,
       ),
     },
+    {
+      stamp: { generation: GEN_ALPHA, eventSeq: 33, anchorSeq: 4 },
+      turnIndex: 0,
+      itemKey: "sub1-file-diff-1",
+      kind: "file_diff",
+      mergeMode: "replace",
+      isComplete: true,
+      text: "子会话关联变更：src/app.ts",
+      subagentSessionId: "sub-sec-1",
+      fileDiff: sampleFileDiffFixture,
+    },
   ];
 
   const sub1Page1: TimelineHistoryItem[] = [
     {
-      stamp: { generation: GEN_ALPHA, eventSeq: 33, anchorSeq: 4 },
+      stamp: { generation: GEN_ALPHA, eventSeq: 34, anchorSeq: 5 },
       turnIndex: 1,
       itemKey: "sub1-step-2",
       kind: "assistant_message",
