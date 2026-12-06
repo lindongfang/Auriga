@@ -44,7 +44,7 @@ async function assertZeroOverflow(page: Page) {
 }
 
 test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与四类受控弹窗双内核验收", () => {
-  test("WKBN-025: 三级树折叠、同名目录消歧、置顶、超 3 条折叠、状态筛选、断连探针与底部设置入口", async ({
+  test("WKBN-028: 三级树折叠、同名目录消歧、置顶、超 3 条折叠、状态筛选、断连探针与底部设置入口", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -124,7 +124,7 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     guards.assertZeroErrors();
   });
 
-  test("WKBN-026: 零自动扫描、单驱动懒加载与乱序防护、Pi 降级、零落库预览与双路径接管", async ({
+  test("WKBN-029: 零自动扫描、单驱动懒加载与乱序防护、Pi 降级、零落库预览与双路径接管", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
@@ -233,7 +233,7 @@ test.describe("F-03: 左侧三级导航树、单驱动外部会话懒加载与�
     guards.assertZeroErrors();
   });
 
-  test("WKBN-027: 上下文菜单、四类受控弹窗、Fork 降级护栏、默认不清理 Worktree 与 390×600 零溢出", async ({
+  test("WKBN-030: 上下文菜单、四类受控弹窗、Fork 降级护栏、默认不清理 Worktree 与 390×600 零溢出", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);

@@ -8,7 +8,7 @@
 
 ## 2. 集成交付门禁
 
-- [x] 2.1 WP1 WP2 WP3 提交本地分支干净受测集成 `commit SHA` 后，交由独立 `openspec-tester` 完成 `WKBN-025`、`WKBN-026`、`WKBN-027` 与全量回归验收，并由独立 `openspec-reviewer` 按 `[Lens-Frontend]` `[Lens-Security]` 完成集成交付检视且达到 `passed`。
+- [x] 2.1 WP1 WP2 WP3 提交本地分支干净受测集成 `commit SHA` 后，交由独立 `openspec-tester` 完成 `WKBN-028`、`WKBN-029`、`WKBN-030` 与全量回归验收，并由独立 `openspec-reviewer` 按 `[Lens-Frontend]` `[Lens-Security]` 完成集成交付检视且达到 `passed`。
 
 ## Workflow follow-up
 
