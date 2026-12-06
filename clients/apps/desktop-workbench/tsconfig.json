@@ -10,7 +10,10 @@
   "include": [
     "src/main.ts",
     "src/styles/**/*.ts",
-    "src/components/**/*.ts",
-    "src/workbench/shell.ts"
+    "src/components/timeline/*.ts",
+    "src/components/ui/icon-paths.ts",
+    "src/workbench/shell.ts",
+    "src/workbench/layout/escape-stack.ts",
+    "src/workbench/layout/layout-model.ts"
   ]
 }

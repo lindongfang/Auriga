@@ -1,0 +1,31 @@
+# Tests
+
+## 共用执行条件与真实边界
+
+- **前端单测、静态文件扫描与双内核 E2E 边界**：
+  - `@auriga/desktop-workbench` 纯逻辑模型（`theme.ts`、`icon-paths.ts`、`escape-stack.ts`、`layout-model.ts`）与静态源码/样式文件断言（读取 `src/styles/*.css`、`src/app.tsx`、`src/components/ui/*`、`tsconfig.json`）在 Vitest `environment: "node"` 下通过 `npm --prefix clients run test:unit` 执行；
+  - 全部 `.ts`/`.tsx` 类型边界（`tsc`、`eslint-plugin-solid`）、工作区两包约束与脚本安全扫描（零 `innerHTML`、零原生 `<select>`、`styles -> components -> workbench` 单向导入）通过 `npm --prefix clients run check:static` 执行；
+  - 新壳层完整 DOM 交互与跨内核样式回归通过独立预览路由 `/?shell-preview=1`（含 `?shell-preview=1&scope=remote_notifier`）在 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核下执行 `npm --prefix clients run test:e2e`，同时复跑面向 `/?smoke=1` 的 `desktop-smoke.spec.ts` 与面向 `/` 的既有 `desktop-workbench.spec.ts` 以验证零退化。
+- **物理设备与平台边界**：Windows 本地执行完整 `npm run check:spec` 与 `npm run check:web`（`check:static`、`test:unit`、`vite build` 与 Playwright `chromium` + `webkit` 全量 E2E）；Linux（`WebKitGTK`）与 macOS（`WKWebView`）真实宿主机外观及 GitHub Actions 三平台矩阵在本地缺乏对应物理机时如实记为 `not-run`（交由 CI 执行），严禁降级为 `LX` 或凭推断代签。
+- **运行日志边界**：详细执行日志与命令输出保存在被 `.gitignore` 忽略的 `testing/runs/workbench-shell-f01/` 目录（本文档仅以行内反引号文本提及）。
+
+## 需求关联
+
+| 当前增量路径 | Requirement | Scenario | 用例 |
+| --- | --- | --- | --- |
+| specs/desktop-workbench/spec.md | 三主题语义设计令牌、分模块样式隔离与受控单色矢量图标体系 | 三套主题切换、旧别名兼容映射、三平台安全区与受控单色图标零模糊渲染 | WKBN-019 |
+| specs/desktop-workbench/spec.md | 平台中立可拖拽三栏插槽壳层、窄视口抽屉自适应与全局 LIFO Escape 焦点栈 | 三栏拖拽钳位与双击复位、断点收起抽屉零溢出、LIFO 逐层剥离与外围守护挂接 | WKBN-020 |
+
+## Cases
+
+### WKBN-019 三主题设计令牌、分模块样式隔离、三平台安全区与受控单色矢量图标体系校验
+
+- 用例级别：L1/L2/L3/L5（Windows 本地静态扫描 + Node 单测 + Playwright 双内核）
+- 操作步骤：在仓库根目录与 `clients/` 下依次执行：① **静态类型安全边界与文件扫描断言**（`npm --prefix clients run check:static && npm --prefix clients run test:unit`）：`check:static` 验证 TS 严格编译、`eslint-plugin-solid`、工作区边界及 `security-boundaries.test.mjs`（零 `innerHTML`、零原生 `<select>`、`styles -> components -> workbench` 单向导入）；`workbench-shell-foundation.test.ts` 通过 `node:fs` 读取 `src/styles/*.css`、`src/app.tsx`、`src/components/ui/*`、`src/workbench/layout/*` 与 `tsconfig.json`，直接扫描并断言 `src/styles/` 包含全部 7 个分模块 CSS 且于 `src/app.tsx` 顺序导入、全量 CSS 去掉注释后零 `backdrop-filter`、`components/ui/` 零外部 `http://` / `https://` CDN 引用、`tsconfig.json` 不含 `.tsx` 编译污染、F-01 新增源码零 `<select` 与 `innerHTML`；② **主题映射与图标定义纯模型单测**（`npm --prefix clients run test:unit`）：验证 `normalizeThemeScheme` 对 `"obsidian"`/`"slate"`/`"daylight"`、旧版 `"dark" -> "obsidian"`、`"light" -> "daylight"` 及非法空值的归一化结果；校验 `ICON_NAMES.length >= 35`（含 `auriga-brand`、`driver-codex`、`driver-agy`、`driver-pi` 且所有图元非空）与 `resolveDriverIconName` 解析逻辑；③ **双内核主题、三平台安全区、受控图标与无模糊遮罩 DOM 验证**（`npm --prefix clients run test:e2e`）：在 Playwright `chromium` 与 `webkit` 访问 `/?shell-preview=1`，依次切换 `obsidian`、`slate`、`daylight` 核对 `<html data-theme>` 及 `--bg-canvas` / `--accent` 计算值；通过 `PlatformSelect` 依次切换 `macOS`（`tauri-macos`）、`Windows`（`tauri-windows`）与 `Linux`（`tauri-linux`），读取 `getComputedStyle(document.documentElement)` 的 `--safe-top` / `--safe-left` / `--safe-right`（`28px/72px/0px` vs `0px/0px/138px` vs `0px/0px/0px`）、顶栏 `.aw-topbar` 计算 `padding` 及快捷键文本（`⌘K`/`⌘J` vs `Ctrl+K`/`Ctrl+J`）；核查无边框拖拽属性 `data-tauri-drag-region`、驱动图标及默认装饰图标属性 `aria-hidden="true"`（无 `role="img"`），以及显式传入 `label` 的 `<Icon>` 切换为 `role="img"` + `aria-label` 且无 `aria-hidden`；打开模态层读取遮罩计算样式验证 `backdropFilter === "none"` 且背景实色半透明非空。
+- 预期结果：① `check:static` 与文件扫描单测 100% 通过，零 `innerHTML`、零原生 `<select>`、零 `backdrop-filter`、零外部图标 CDN、单向导入与 7 个样式文件拆分严格成立；② `normalizeThemeScheme`、`isDarkThemeScheme`、`formatShortcutHint` 与全部图标定义断言全绿；③ `chromium` 与 `webkit` 双内核下三套主题色阶切换准确，Windows / macOS / Linux 三平台安全区计算样式、顶栏 `padding` 与快捷键提示一致生效，受控 SVG 图标默认 `aria-hidden="true"` 且带 `label` 时准确暴露无障碍角色与标签，模态遮罩 `backdropFilter === "none"` 且全程零 `console.error` 与 `pageerror`。
+
+### WKBN-020 三栏可拖拽插槽壳层、窄视口抽屉零溢出、全局 LIFO Escape 焦点栈与外围守护挂接
+
+- 用例级别：L2/L3/L5（Windows 本地 Node 单测 + Playwright 双内核及全回归）
+- 操作步骤：在仓库根目录与 `clients/` 下依次执行：① **纯逻辑模型单测与事件传播 Spy 校验**（`npm --prefix clients run test:unit`）：验证 `clampLeftSidebarWidth`（默认 `276`、钳位 `240..=360`、非有限数回退）、`clampRightPanelWidth`（默认 `288`、钳位 `240..=640`）、`computeDragWidth` 方向增量、`classifyViewportMode` 与 `reconcilePaneVisibilityOnResize`（`<1140` 收起右栏、`<768` 左栏收起抽屉）；驱动 `createEscapeStack` 按倒序压入 `inline_edit` / `modal` / `modal_substate` / `floating_menu` 后连续 `dispatch()`，测试同层 LIFO、同 `id` 置顶刷新、`ESCAPE_PASS_THROUGH` 显式透传与返回 `false` 的 setter 简写不误透传；使用 Spy 验证 `handleKeyDown` 命中栈项时精确调用 `preventDefault()`、`stopPropagation()` 与 `stopImmediatePropagation()`（各 `1` 次），在 IME 组词期均调用 `0` 次，在栈空且焦点位于 `TEXTAREA` 时仅调用 `blur()` 而不触发栈外冒泡层的后台取消回调；② **1280×800 拖拽调宽、双击复位与双视口零溢出**（`npm --prefix clients run test:e2e`）：在 `chromium` 与 `webkit` 下验证左栏初始 `276px`、右栏初始 `288px`；拖拽左分隔条至超上限与超下限确认分别钳位在 `360px` / `240px` 并双击复位至 `276px`；拖拽右分隔条左移加宽并双击复位至 `288px`；切至 `1000×800` 验证右栏自动收起，切至 `390×600` 验证左栏转为默认收起浮层抽屉、顶栏右栏开关隐藏，点击展开抽屉确认遮罩 `backdropFilter === "none"` 后按 `Escape` 收起抽屉；在 `1280×800` 与 `390×600` 注入超宽不可换行文本后断言 `documentElement` 与 `[data-testid="workbench-shell"]` 满足 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`；③ **四级 LIFO `Escape`、Kobalte 下拉不截胡与捕获阶段防抢跑叠加态实测**（`npm --prefix clients run test:e2e`）：在运行态徽标激活时同时打开 4 层叠加态并聚焦输入框，连续按 `Escape` 观测 `floating_menu -> modal_substate -> modal -> inline_edit -> input blur` 顺序且后台运行态徽标保持活跃；打开 `RawInspectorDrawer` 的同时叠加 `floating_menu` 浮层，首次按 `Escape` 验证仅关闭浮层而 `raw-inspector-drawer` 保持可见，再次 `Escape` 才关闭 `RawInspectorDrawer`；在打开模态框或窄视口左栏抽屉的同时点击展开 `@kobalte/core` `PlatformSelect` 下拉，按 1 次 `Escape` 验证仅关闭下拉弹出层而底层模态/抽屉仍保持可见；④ **外围守护挂接、`RemoteNotifier` 分流与全套回归**（`npm run check:spec && npm run check:web`）：触发 `CloseGuard`（验证按钮取消与确认回调及 `busy: true` 时 `Escape` 不可关闭）、`StartupModeDialog`（验证不可按 `Escape` 跳过）、切换 `remote_notifier` 受限视图验证三栏、`rawInspector` 与顶栏左/右开关均隐藏且零溢出，并复跑既有 `/?smoke=1` 与 `/` 全套回归。
+- 预期结果：① 纯逻辑宽度钳位、断点转换、四级 LIFO（含 `ESCAPE_PASS_THROUGH` 防误透传）、事件传播阻断 Spy 与防误杀测试 100% 通过；② `chromium` 与 `webkit` 双内核下左右分隔条拖拽钳位、双击复位、`<1140` / `<768` 断点响应式与双视口超宽注入零溢出全部成立；③ 四级 `Escape` 严格单步逐层剥离且栈空仅失焦不误停运行回合，叠加 `RawInspectorDrawer + floating_menu` 时捕获阶段阻断冒泡抢跑有效，打开 `@kobalte/core` 下拉框按 `Escape` 优先关闭下拉而不误关底层模态/抽屉；④ `CloseGuard`（含 `busy` 保护）、`StartupModeDialog`、`RemoteNotifier`（屏蔽三栏与 `rawInspector`）及既有 `/?smoke=1` 和 `/` 全量回归保持全绿，全程零原生 `<select>`、零 `innerHTML`、零 `console.error` 与 `pageerror`。
