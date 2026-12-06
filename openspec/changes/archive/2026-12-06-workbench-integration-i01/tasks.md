@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 WP3 锁定本地分支 `feat/i01-workbench-integration` 受测集成 `commit SHA`，由不继承开发对话的独立 `tester`（对照 `tests.md` `WKBN-038`、`WKBN-039`、`DAEM-028`、`DAEM-033` 执行并保存原始日志至 `testing/runs/workbench-integration-i01/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛审阅）并行完成集成交付门禁；完成判据：全部适用用例通过或按规范如实记 `not-run`、全部有效高危问题闭环且 `plan.md` `Verification Results` 与 `Code Review` 收敛结论更新完毕。
+- [x] 2.1 WP1 WP2 WP3 锁定本地分支 `feat/i01-workbench-integration` 受测集成 `commit SHA`，由不继承开发对话的独立 `tester`（对照 `tests.md` `WKBN-038`、`WKBN-039`、`DAEM-028`、`DAEM-033` 执行并保存原始日志至 `testing/runs/workbench-integration-i01/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛审阅）并行完成集成交付门禁；完成判据：全部适用用例通过或按规范如实记 `not-run`、全部有效高危问题闭环且 `plan.md` `Verification Results` 与 `Code Review` 收敛结论更新完毕。
 
 ## Workflow follow-up
 

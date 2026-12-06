@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（6 份产物） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]`：核对 `auriga_agent.html` 原型与 SolidJS 全模块（`F-01..F-07`）总装配接口一致性、三旧面板物理清退与 `tokens.css`/7 预览路由保留边界、`ProbeHarnessPort` 能力/剧本（`PlanChecklist`/`Elicitation`/`set_session_config`/`ws-*` 沙箱）与单向依赖边界、双内核与 `AttachedOwnerPipe` 验收真实性 | `verify-suite.mjs --change workbench-integration-i01` 与 `npm run check:spec` 通过且达成 R1/R2 收敛判据 | passed | `R1 -> R2 (clean-pass)`：R1 双视角（Tech/Sec `00312daf` & Spec/QA `9de97ee3`）提出 `I01-PC-R1-T01..T06` 与 `I01-PC-R1-S01..S05` 已全部修复并由原 R1 审阅者核验关闭；R2 冷启动收敛审（`ddc1b3f8`）`0 findings / passed`（`verify-suite.mjs` 与 `npm run check:spec` 全绿） |
-| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]`：审查完整 `git diff`、三旧面板物理删除无残留、跨模块状态与 LIFO `Escape` / 权限裁剪不变量、`ProbeHarnessPort` 竞态与 `cancel()` 单次 `TurnFinished`、`AttachedOwnerPipe` + 多节点联合测试防假阳性、日志零泄密与 `Verification Results` 真实性 | 全部有效高危问题达成两步收敛闭环 | pending | 待锁定受测集成 `commit SHA` 后执行 |
+| 集成交付门禁（受测集成 `commit SHA`） | 独立 `reviewer`（不继承开发对话） | `[Lens-Frontend]` `[Lens-Contract]` `[Lens-Security]` `[Lens-Platform]`：审查完整 `git diff`、三旧面板物理删除无残留、跨模块状态与 LIFO `Escape` / 权限裁剪不变量、`ProbeHarnessPort` 竞态与 `cancel()` 单次 `TurnFinished`、`AttachedOwnerPipe` + 多节点联合测试防假阳性、日志零泄密与 `Verification Results` 真实性 | 全部有效高危问题达成两步收敛闭环 | passed | `R1 -> R2 (clean-pass)`：基线 `9e5ebcee` 上 R1 双视角（Tech/Sec `99dce8cf` & Spec/QA `0d409b3c`）及独立 `tester`（`d36c9aea`）检出 `I01-INT-R1-T01..T05`、`I01-INT-R1-S01..S05` 与 `I01-INT-T01..T02`；全部修复并提交至 `6f3e4a6b` 后均由原提出者核验关闭；全新冷启动 R2（`430ea762`）`0 findings / passed` |
 
 ## Main E2E
 
@@ -82,19 +82,37 @@ mode: required
 | I01-PC-R1-S03 | R1 pre-code reviewer Spec/QA (`9de97ee3`) | major | working-tree | `design.md` D1 与 `tests.md` `loadBlobText` 字节拼接设计需对齐真实 `fetch` + `arrayBuffer()` 或扩展端口 | working-tree (pre-code) | closed | 已统一采用原生 `fetch` + `arrayBuffer()` + `AbortSignal` 方案，原 R1 Spec/QA (`9de97ee3`) 核验关闭 |
 | I01-PC-R1-S04 | R1 pre-code reviewer Spec/QA (`9de97ee3`) | major | working-tree | `design.md` D3 遗漏覆写 `HarnessPort::capabilities` 及回填 `OpenedHarnessSession` 能力 | working-tree (pre-code) | closed | 已补齐 `capabilities()` 覆写与会话能力回填，原 R1 Spec/QA (`9de97ee3`) 核验关闭 |
 | I01-PC-R1-S05 | R1 pre-code reviewer Spec/QA (`9de97ee3`) | minor | working-tree | `DriverTrackWire` 枚举笔误修正与 `tests.md` `DAEM-033` 并发池显式指定真实 `HostHarnessAdapter` | working-tree (pre-code) | closed | 已修正枚举名并明确 `DAEM-033` 装配真实 `HostHarnessAdapter`，原 R1 Spec/QA (`9de97ee3`) 核验关闭 |
+| I01-INT-R1-T01 | R1 integration reviewer Tech/Sec (`99dce8cf`) | major | 9e5ebcee | 外部原生会话预览态未彻底隔离常规会话 `activeCapabilities` 与 `<ComposerDock>` 的归档/运行中/模型/权限/清单/排队状态 | 6f3e4a6b | closed | `DesktopWorkbenchApp.tsx` 按 `externalPreviewThread !== null` 严格隔离，原 R1 Tech/Sec (`99dce8cf`) 核验关闭 |
+| I01-INT-R1-T02 | R1 integration reviewer Tech/Sec (`99dce8cf`) | major | 9e5ebcee | 外部预览接管未按目标 `ext.nodeId` 校验写权限，且附件上传未绑定 `activeScopeForComposer().nodeId` | 6f3e4a6b | closed | 已校验目标节点写权限并统一传 `activeScopeForComposer().nodeId`，原 R1 Tech/Sec (`99dce8cf`) 核验关闭 |
+| I01-INT-R1-T03 | R1 integration reviewer Tech/Sec (`99dce8cf`) | major | 9e5ebcee | 外部预览切换、旧轮次分页、子 Agent 展开与配置更新异步回调缺少并发序号与 `nid`/`mounted` 守护 | 6f3e4a6b | closed | 已引入 `externalPreviewSeq` 并于 `await` 前捕获 `nid` 与校验 `mounted`，原 R1 Tech/Sec (`99dce8cf`) 核验关闭 |
+| I01-INT-R1-T04 | R1 integration reviewer Tech/Sec (`99dce8cf`) | minor | 9e5ebcee | `blob-text-loader.ts` 在 `Content-Range` 总长未知且恰读满 `maxBytes` 时发 `Range: bytes=maxBytes-(maxBytes+chunk-1)` 缺少精确单字节超限探测与边界单测 | 6f3e4a6b | closed | 已改为 `Range: bytes=${maxBytes}-${maxBytes}` 单字节探测并补齐 2 条 Vitest 边界单测，原 R1 Tech/Sec (`99dce8cf`) 核验关闭 |
+| I01-INT-R1-T05 | R1 integration reviewer Tech/Sec (`99dce8cf`) | minor | 9e5ebcee | `ForkSessionModal.tsx` 未透传 `initialHarnessId`，`boot.platform` 未同步及带行号引用芯片跳转未剥离 `:L..` 后缀 | 6f3e4a6b | closed | 已补齐 `initialHarnessId` 透传、`setPlatform(boot.platform)` 与行号后缀剥离，原 R1 Tech/Sec (`99dce8cf`) 核验关闭 |
+| I01-INT-R1-S01 | R1 integration reviewer Spec/QA (`0d409b3c`) | blocker | 9e5ebcee | `desktop-workbench.spec.ts` Scenario 1 & 3 XSS 测试断言顺序易产生假阳性且缺少 `RawInspectorDrawer` 恶意载荷纯文本检验 | 6f3e4a6b | closed | 调整为先清零 `__aurigaXss` 后注入并显式等待纯文本上屏、校验 `RawInspectorDrawer` 纯文本呈现，原 R1 Spec/QA (`0d409b3c`) 核验关闭 |
+| I01-INT-R1-S02 | R1 integration reviewer Spec/QA (`0d409b3c`) | blocker | 9e5ebcee | `daem_033_real_host_harness_adapter_concurrency_pool_lifecycle` 未实测 3 进程超限拒绝 `InternalUnavailable`、LRU 驱逐及 `codex_pid`/`active_root_processes == 0` 清理 | 6f3e4a6b | closed | 已设为 800ms 池等待并完整闭环超限拒发、LRU 驱逐与全 PID/归零验证，原 R1 Spec/QA (`0d409b3c`) 核验关闭 |
+| I01-INT-R1-S03 | R1 integration reviewer Spec/QA (`0d409b3c`) | major | 9e5ebcee | `desktop-workbench.spec.ts` 缺漏多节点切换、无草稿接管、异构 `agy` Fork、`session_prewarm` 防误触、Steer/取消原文、DOM 零泄密、分级撤销及 `.auribak`/`remote_client` 裁剪断言 | 6f3e4a6b | closed | 补齐全部缺失正向与负向 E2E 闭环并通过 12/12 双内核验收，原 R1 Spec/QA (`0d409b3c`) 核验关闭 |
+| I01-INT-R1-S04 | R1 integration reviewer Spec/QA (`0d409b3c`) | major | 9e5ebcee | `DAEM-028`/`DAEM-033` 缺少 `Cancelled`/竞态单 `TurnFinished`、本机 RPC `CapabilityUnsupported`、Git `HEAD` 基线 Blob、远端文件读取与并发 `Elicitation` 屏障验证 | 6f3e4a6b | closed | 已在 `probe_harness.rs`、`m5_probe_and_cross_client_e2e.rs` 与 `i01_workbench_full_stack_e2e.rs` 全量补齐并通过，原 R1 Spec/QA (`0d409b3c`) 核验关闭 |
+| I01-INT-R1-S05 | R1 integration reviewer Spec/QA (`0d409b3c`) | minor | 9e5ebcee | `boot.platform` 同步、行号芯片跳 `CodeReviewModal` 与 `ForkSessionModal` `initialHarnessId` 透传 | 6f3e4a6b | closed | 已同步修复并补充端到端验证，原 R1 Spec/QA (`0d409b3c`) 核验关闭 |
+| I01-INT-T01 | Independent integration tester (`d36c9aea`) | minor | 9e5ebcee | XSS 断言顺序可巩固、`boot.platform` 未同步写入信号、`ForkSessionModal` 缺少 `initialHarnessId` prop | 6f3e4a6b | closed | 已全量修复并在 `6f3e4a6b` 实跑 E2E 复测全绿，原 `tester` (`d36c9aea`) 核验关闭 |
+| I01-INT-T02 | Independent integration tester (`d36c9aea`) | minor | 9e5ebcee | `daem_033` 未断言 `codex_pid` 纳管及全删会话后 `active_root_processes == 0` | 6f3e4a6b | closed | 已补齐 `codex_pid` 与 `active_root_processes == 0` 断言并实跑通过，原 `tester` (`d36c9aea`) 核验关闭 |
 
 ## Verification Results
 
-- 受测版本：pending
-- 执行者与环境：pending
-- 验证命令及退出码：pending
+- 受测版本：`6f3e4a6bfdad2df2bca650c906d703b96c7d86a5`（基线集成提交 `9e5ebcee0a9665d28e5c6ba8c8ee20b68a94d4a5`；R1 修复收敛提交 `6f3e4a6bfdad2df2bca650c906d703b96c7d86a5`）
+- 执行者与环境：独立 `tester`（`d36c9aea`）、独立 R1 双审阅者（`99dce8cf` / `0d409b3c`）、独立 R2 冷启动收敛审阅者（`430ea762`）；Windows 本机（`$env:CARGO_BUILD_JOBS = "2"`）
+- 验证命令及退出码：
+  - `npm run check`（覆盖 `check:spec`、`check:web`、`check:rust`，于 `6f3e4a6b` 主流程实跑，退出码 `0`）：
+    - `check:spec`（`openspec validate --all --strict` 13/13、`openspec validate --archived --strict` 41/41、`verify-suite.mjs` 12 durable suites / 277 cases / 234/234 scenarios mapped）：退出码 `0`
+    - `check:web`（`check:static`、`test:unit` 21 files / 119/119 passed、`build`、`test:e2e` Playwright `chromium` + `webkit` 全量 44/44 passed 含 `desktop-workbench.spec.ts` 12/12）：退出码 `0`
+    - `check:rust`（`cargo fmt --check`、`cargo clippy --workspace --all-targets --all-features -- -D warnings`、全工作区单测/集成测试/doctests 含 `probe_harness` 6/6、`m5_probe_and_cross_client_e2e` 2/2、`i01_workbench_full_stack_e2e` 2/2、`workspace_dependency_rules` 8/8）：退出码 `0`
+  - `cargo deny --all-features --locked check`（于 `6f3e4a6b` 实跑，`advisories ok, bans ok, licenses ok, sources ok`）：退出码 `0`
+  - 独立 `tester`（`d36c9aea`）在 `6f3e4a6b` 独立复测全部定向前端/后端/规格门禁均退出码 `0`，原始日志存盘于 `testing/runs/workbench-integration-i01/summary.md` 及 `retest_6f3e4a6b_*.log`。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| WKBN-038 | pending | pending | pending | 待实施后验证 |
-| WKBN-039 | pending | pending | pending | 待实施后验证 |
-| DAEM-028 | pending | pending | pending | 待实施后验证 |
-| DAEM-033 | pending | pending | pending | 待实施后验证 |
+| WKBN-038 | `tester` (`d36c9aea`) & R2 (`430ea762`) | 6f3e4a6b | passed | 4 个旧面板物理删除、零死引用、`check:static` 全绿、Vitest `21` 文件 `119/119` 通过、`vite build` 与 7 套独立预览路由双内核全绿；日志见 `testing/runs/workbench-integration-i01/` |
+| WKBN-039 | `tester` (`d36c9aea`) & 全仓 E2E | 6f3e4a6b | passed | `desktop-workbench.spec.ts` 在 Playwright `chromium` + `webkit` 双内核及 `1280×800` / `390×600` 视口 `12/12` 通过，覆盖全部模块交互、XSS 防护、DOM 零泄密、四级权限裁剪与零双轴溢出 |
+| DAEM-028 | `tester` (`d36c9aea`) & R2 (`430ea762`) | 6f3e4a6b | passed | `probe_harness` `6/6` 与 `m5_probe_and_cross_client_e2e` `2/2` 全绿，验证非回环拒斥、8 剧本、能力矩阵与停机隔离目录清理 |
+| DAEM-033 | `tester` (`d36c9aea`) | 6f3e4a6b | passed | `i01_workbench_full_stack_e2e` `2/2` 全绿（`8.60s`），覆盖 `AttachedOwnerPipe` + 多节点模拟网关八大闭环、全局并发池限额/LRU 驱逐及停机进程/锁清零 |
 
-- 未执行项与已知限制：pending
-- 问题关闭依据：none
+- 未执行项与已知限制：`Linux (ubuntu-latest + xvfb-run)`、`macOS (macos-latest)` 三平台 CI 编译与 `SIGTERM` 信号清理，以及 `L6` 真实外部 AI CLI / 物理跨机硬件密钥环因本地物理设备与外部真实凭据边界本次均记为 `not-run`（待 GitHub Actions 三平台 CI 与真实凭据环境执行）。
+- 问题关闭依据：R1 Tech/Sec（`99dce8cf`）`I01-INT-R1-T01..T05`、R1 Spec/QA（`0d409b3c`）`I01-INT-R1-S01..S05` 与独立 `tester`（`d36c9aea`）`I01-INT-T01..T02` 均已于 `6f3e4a6b` 核验闭环；冷启动 R2（`430ea762`）`0 findings / passed`。
