@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（方案与用例靶向审阅） | 独立 `reviewer`（Role=`Independent Pre-Code Reviewer`） | `[Lens-Platform]` `[Lens-Security]`：无 Shell `git` 执行、严格 Ref 白名单（含前导 `-` 与 `..`）、Windows 主仓库 `cwd` 移除与句柄先排空时序、越界防误删、`control.db` v5->v6 只前进迁移、`WorktreePort` 与既有 `C-01` 兼容、测试防假阳性 | `verify-suite.mjs --change git-worktree-isolation` 与 `check:spec` 通过且 R1/R2 收敛零未决高危问题 | passed | R1 -> R2 (clean-pass)：R1 提出的 `PRE-001`~`PRE-007` 全部核验关闭；R2 冷启动收敛审 0 新增发现；`verify-suite.mjs` 与 `openspec validate --strict` 退出码 0 |
-| 集成交付门禁（绑定集成 `commit SHA`） | 独立 `reviewer`（Role=`Independent Delivery Reviewer`） | `[Lens-Platform]` `[Lens-Security]`：集成 `commit SHA` 的 `git diff` 真实实现、受管进程树与 `ExternalReadWarmer` 排空顺序、失败补偿回滚、零 `clients/*` 改动、脱敏 `Debug`、测试断言真伪与 `Verification Results` 证据 | 独立 `tester` 必需用例全通过且 R1/R2 审阅零未决高危问题 | pending | 待锁定受测集成 `commit SHA` 后触发 |
+| 集成交付门禁（绑定集成 `commit SHA`） | 独立 `reviewer`（Role=`Independent Delivery Reviewer`） | `[Lens-Platform]` `[Lens-Security]`：集成 `commit SHA` 的 `git diff` 真实实现、受管进程树与 `ExternalReadWarmer` 排空顺序、失败补偿回滚、零 `clients/*` 改动、脱敏 `Debug`、测试断言真伪与 `Verification Results` 证据 | 独立 `tester` 必需用例全通过且 R1/R2 审阅零未决高危问题 | passed | `commit 804c4a9b98bf60f01af894709147c8b7a3ba804b` 经独立 `tester`（`4a8acf42`，Windows 本机 6 项必需用例全部通过）与独立 `reviewer`（`e017204c`，`[Lens-Platform]` + `[Lens-Security]` 全量只读审阅 `0 findings / clean-pass`）双通过 |
 
 ## Main E2E
 
@@ -78,12 +78,27 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：待锁定受测集成 `commit SHA`
-- 执行者与环境：待执行
-- 验证命令及退出码：待执行
+- 受测版本：`feat/b04-git-worktree`（`804c4a9b98bf60f01af894709147c8b7a3ba804b`，基线 `origin/main` `0d434d0d`）
+- 执行者与环境：独立 `tester`（`4a8acf42`）在 `D:\Project\Auriga\.worktrees\b04-git-worktree`（Windows 11，独立 target 目录 `D:\Project\Auriga\.worktrees\.target-b04`，本机真实 `git` 可执行文件）执行；全工作区基线门禁于交付前完成并在锁定提交复跑全部 6 项用例与依赖规则校验
+- 验证命令及退出码：
+  - `cargo test -p auriga-platform worktree --locked` -> 退出码 `0`（`6 passed; 0 failed; 0 ignored; 32 filtered out`，全量 `auriga-platform` 补充回归 `37 passed; 0 failed; 1 ignored`，忽略项为 TPM 2.0 硬件探针，日志 `testing/runs/git-worktree-isolation/plat-022-023.log`、`testing/runs/git-worktree-isolation/plat-all.log`）
+  - `cargo test -p auriga-host --test workspace_dependency_rules --locked` -> 退出码 `0`（`8 passed; 0 failed; 0 ignored`，日志 `testing/runs/git-worktree-isolation/workspace-rules.log`）
+  - `cargo test -p auriga-control-plane control_plane_internal_directories_enforce_one_way_layering --locked` -> 退出码 `0`（`1 passed; 0 failed; 0 ignored`，日志 `testing/runs/git-worktree-isolation/plat-024-layering.log`）
+  - `cargo test -p auriga-host warmer --locked` -> 退出码 `0`（库单测 `3 passed`，`m2_lifecycle_external_backup` `1 passed`，日志 `testing/runs/git-worktree-isolation/plat-024-warmer.log`）
+  - `cargo test -p auriga-control-plane worktree --locked` 与 `cargo test -p auriga-control-plane --locked` -> 退出码 `0`（`67 passed; 0 failed` + `14 doctests passed`，日志 `testing/runs/git-worktree-isolation/cstr-010-memory.log`、`testing/runs/git-worktree-isolation/sess-025-026-control.log`）
+  - `cargo test -p auriga-host control_store --locked` 与 `cargo test -p auriga-host --test storage_integration --locked` -> 退出码 `0`（`4 passed` + `1 passed` + `6 passed`，日志 `testing/runs/git-worktree-isolation/cstr-010-sqlite.log`、`testing/runs/git-worktree-isolation/cstr-storage-integration.log`）
+  - `cargo test -p auriga-host --test git_worktree_isolation --locked` -> 退出码 `0`（`2 passed; 0 failed; 0 ignored`，日志 `testing/runs/git-worktree-isolation/plat-024-sess-025-026-host-e2e.log`）
+  - `git diff --name-only origin/main -- clients/ crates/contract/` -> 退出码 `0`（输出为空，日志 `testing/runs/git-worktree-isolation/contract-clients-diff.log`）
+  - 全工作区基线验证（受测快照等同代码）：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`、`cargo test --workspace --all-targets --all-features --locked`、`cargo test --workspace --doc --locked` 全部退出码 `0`
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| `PLAT-022` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `crates/platform/src/worktree.rs`：42 个非法分支名 0 进程启动、`build_clean_env` 净化与大小写覆盖、2 MiB 管道读空与超时/孙进程强杀均通过（`plat-022-023.log`、`plat-all.log`）；仅 Windows 本机实测，Unix 分支待 CI 矩阵验证 |
+| `PLAT-023` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | 真实 `git` 仓库探测、受控两级目录创建、同分支/基准分支报错、5 类越界防误删、半残缺目录兜底及 `share_mode(0)` 320 ms 占锁重试计数递增均通过（`plat-022-023.log`）；仅 Windows 本机实测 |
+| `PLAT-024` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | 依赖与分层门禁全绿、`clients/*` 与 `crates/contract` 零改动；`ExternalReadWarmer`/`CodexReadWarmer` 槽锁与在途关闭等待单测通过，真实受管 `codex`+`mock` 双后端 PID 清零与目录移除通过（`workspace-rules.log`、`plat-024-layering.log`、`plat-024-warmer.log`、`plat-024-sess-025-026-host-e2e.log`、`contract-clients-diff.log`） |
+| `CSTR-010` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `control.db` `v5 -> v6` 在线备份升级、失败回滚保 `v5`、`v7`/`v99` 零字节 SHA-256 拒启、双轨一致与跨重启持久化及脱敏 `Debug` 校验全部通过（`cstr-010-memory.log`、`cstr-010-sqlite.log`、`cstr-storage-integration.log`） |
+| `SESS-025` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `UnsupportedWorktreePort` 默认兼容拦截、空/未开标志分支拒收、`fork_thread` 失败回滚、真实 `git` + `HeadlessHost` + `mock_codex_app_server` 创建/自动命名/原生 Fork/冲突与重启持久通过（`sess-025-026-control.log`、`plat-024-sess-025-026-host-e2e.log`）；使用可控测试桩替代外部 CLI |
+| `SESS-026` | Independent `tester` (`4a8acf42`) | `804c4a9b` | passed | `cleanupWorktree: false` 保留、非 Worktree/共享兄弟会话禁删、清理窗口并发阻断、`remove_worktree` 失败中止与全链路排空顺序及 Windows 双后端占锁彻底清除均通过（`sess-025-026-control.log`、`plat-024-sess-025-026-host-e2e.log`）；仅 Windows 本机实测且使用可控测试桩 |
 
-- 未执行项与已知限制：待执行
-- 问题关闭依据：none
+- 未执行项与已知限制：macOS 与 Linux 三平台特定系统路径（如 `-pgid` 进程树强杀、Unix `kill(pid, 0)` 存活检查与 POSIX 符号链接防御）未在本机 Windows 环境运行，需由三平台 CI 矩阵完成覆盖；集成测试调用本机真实 `git` 可执行文件，驱动侧采用仓库内可控 `mock_codex_app_server` 与 `mock_acp_harness` 测试桩。
+- 问题关闭依据：`PRE-001`~`PRE-007` 已于编码前门禁 R1->R2 核验关闭；集成交付审阅（`e017204c`，`[Lens-Platform]` + `[Lens-Security]`）结论为 `0 findings / clean-pass`，无新增未决问题。

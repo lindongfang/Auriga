@@ -9,7 +9,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 WP3 WP4 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成集成验收与靶向收敛检视；完成判据：`tests.md` 必需用例通过、全部有效高危问题完成两步收敛闭环且摘要回填 `plan.md`。
+- [x] 2.1 WP1 WP2 WP3 WP4 固定本地分支受测集成 `commit SHA`，由不继承开发对话的独立 `tester` 与独立 `reviewer` 并行完成集成验收与靶向收敛检视；完成判据：`tests.md` 必需用例通过、全部有效高危问题完成两步收敛闭环且摘要回填 `plan.md`。
 
 ## Workflow follow-up
 
