@@ -1356,10 +1356,7 @@ fn main() {{
                 && let Ok(pid) = pid_s.trim().parse::<u32>()
             {
                 assert!(!reg.is_pid_managed(pid));
-                assert!(
-                    !is_os_pid_alive(pid),
-                    "pid {pid} still alive after timeout kill"
-                );
+                assert_os_pid_dead(pid, &format!("pid {pid} still alive after timeout kill"));
             }
         }
 
@@ -1391,7 +1388,33 @@ fn main() {{
             return false;
         };
         // SAFETY: 信号 0 仅向内核探测 PID 是否存活。
-        unsafe { libc::kill(pid_i32, 0) == 0 }
+        if unsafe { libc::kill(pid_i32, 0) != 0 } {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Linux `/proc/<pid>/stat` 第 3 列为单字符状态，僵尸态 `Z` / 死亡态 `X` 表示已终止等待收割。
+            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return false;
+            };
+            if let Some(after_comm) = stat
+                .rfind(')')
+                .and_then(|idx| stat.get(idx + 1..))
+                .map(str::trim_start)
+                && matches!(after_comm.as_bytes().first().copied(), Some(b'Z' | b'X'))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn assert_os_pid_dead(pid: u32, msg: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while is_os_pid_alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!is_os_pid_alive(pid), "{msg}");
     }
 
     #[test]
@@ -1593,9 +1616,9 @@ fn main() {{
         let gc_pid_text = fs::read_to_string(&pids_file).unwrap_or_default();
         for line in gc_pid_text.lines() {
             if let Ok(pid) = line.trim().parse::<u32>() {
-                assert!(
-                    !is_os_pid_alive(pid),
-                    "grandchild {pid} still alive after pipe drain kill"
+                assert_os_pid_dead(
+                    pid,
+                    &format!("grandchild {pid} still alive after pipe drain kill"),
                 );
             }
         }
