@@ -61,6 +61,10 @@ mode: required
 
 | ID | Source | Severity | Snapshot / SHA | Summary | Fix / Resolution SHA | Status | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| F03-R1-01 | R1 (`[Lens-Frontend]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | 窄视口左栏抽屉内展开本地过滤框后按 `Escape`，被 `WorkbenchShell` 捕获阶段 `EscapeStack` 截胡直接关闭整张抽屉 | pending | open | 待改为 `modal_substate` + `ESCAPE_PASS_THROUGH` 并补 `390×600` 回归 |
+| F03-R1-02 | R1 (`[Lens-Frontend]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | 四类受控弹窗初始化 `createEffect` 过度追踪 `nodesById` / `sessions` 信号，后台推送会重置用户输入与目标驱动 | pending | open | 待改用 `on(..., untrack(...))` 边沿初始化 |
+| F03-R1-03 | R1 (`[Lens-Frontend]` / `[Lens-Security]`) | major | `630457a2d48fa083c03fe533099d40ef183139d5` | `WKBN-023`–`WKBN-025` 对照 `tests.md` 存在命令参数、空白重命名、预设切换、右键菜单、`390×600` 全弹窗与超长文本溢出及 `requestToken` 单测缺口 | pending | open | 待补齐 E2E 断言与纯逻辑竞态单测 |
+| F03-R1-04 | R1 (`[Lens-Frontend]`) | minor | `630457a2d48fa083c03fe533099d40ef183139d5` | `ForkSessionModal` 空串 `baseBranch` 透传与 `SidebarHeader` `Select.Value` 缺省可选链防御 | pending | open | 随上述补丁一并修正 |
 
 ## Verification Results
 

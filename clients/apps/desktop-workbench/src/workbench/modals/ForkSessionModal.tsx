@@ -7,7 +7,7 @@
  */
 
 import { Dialog } from "@kobalte/core/dialog";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import type { SessionSummary } from "@auriga/contract-client";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
@@ -95,29 +95,39 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
     );
   });
 
-  createEffect(() => {
-    if (!props.open || !props.sourceSession) {
-      return;
-    }
-    const src = props.sourceSession;
-    const initialHarness = src.harnessId || "codex";
-    setTargetHarnessId(initialHarness);
-    setBranchCustomized(false);
-    const suggestion = suggestForkBranchName(
-      src.gitBranch?.trim() || src.workspacePath,
-      initialHarness,
-      existingBranchesInSameDir(),
-    );
-    setBranchName(suggestion);
-    setTitle(
-      buildDefaultForkTitle(
-        src.title,
-        src.harnessId,
-        initialHarness,
-        formatCanonicalHarnessName(initialHarness),
-      ),
-    );
-  });
+  createEffect(
+    on(
+      () => [props.open, props.nodeId, props.sourceSession?.sessionId] as const,
+      ([open, , sessionId]) => {
+        if (!open || !sessionId) {
+          return;
+        }
+        untrack(() => {
+          const src = props.sourceSession;
+          if (!src) {
+            return;
+          }
+          const initialHarness = src.harnessId || "codex";
+          setTargetHarnessId(initialHarness);
+          setBranchCustomized(false);
+          const suggestion = suggestForkBranchName(
+            src.gitBranch?.trim() || src.workspacePath,
+            initialHarness,
+            existingBranchesInSameDir(),
+          );
+          setBranchName(suggestion);
+          setTitle(
+            buildDefaultForkTitle(
+              src.title,
+              src.harnessId,
+              initialHarness,
+              formatCanonicalHarnessName(initialHarness),
+            ),
+          );
+        });
+      },
+    ),
+  );
 
   useEscapeHandler(() =>
     props.open && !props.busy
@@ -188,12 +198,13 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
     }
     const mode = resolution().mode;
     const cleanBranch = branchName().trim();
+    const baseBranch = src.gitBranch?.trim() || "main";
     if (mode === "native_fork") {
       void props.onSubmit({
         kind: "native_fork",
         nodeId: nid,
         sourceSessionId: src.sessionId,
-        baseBranch: src.gitBranch ?? "main",
+        baseBranch,
         newBranch: cleanBranch,
       });
       return;
@@ -206,7 +217,7 @@ export function ForkSessionModal(props: ForkSessionModalProps) {
         workspacePath: src.workspacePath,
         harnessId: targetHarnessId(),
         title: cleanTitle.length > 0 ? cleanTitle : null,
-        baseBranch: src.gitBranch ?? "main",
+        baseBranch,
         newBranch: cleanBranch,
       });
     }

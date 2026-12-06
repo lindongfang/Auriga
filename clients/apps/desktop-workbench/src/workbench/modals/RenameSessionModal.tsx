@@ -4,7 +4,7 @@
  */
 
 import { Dialog } from "@kobalte/core/dialog";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, on, untrack } from "solid-js";
 import type { SessionSummary } from "@auriga/contract-client";
 import { Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
@@ -22,15 +22,22 @@ export function RenameSessionModal(props: RenameSessionModalProps) {
   const [draftTitle, setDraftTitle] = createSignal("");
   let inputRef: HTMLInputElement | undefined;
 
-  createEffect(() => {
-    if (props.open && props.session) {
-      setDraftTitle(props.session.title ?? "");
-      queueMicrotask(() => {
-        inputRef?.focus();
-        inputRef?.select();
-      });
-    }
-  });
+  createEffect(
+    on(
+      () => [props.open, props.session?.sessionId] as const,
+      ([open, sessionId]) => {
+        if (!open || !sessionId) {
+          return;
+        }
+        const initialTitle = untrack(() => props.session?.title ?? "");
+        setDraftTitle(initialTitle);
+        queueMicrotask(() => {
+          inputRef?.focus();
+          inputRef?.select();
+        });
+      },
+    ),
+  );
 
   useEscapeHandler(() =>
     props.open && !props.busy

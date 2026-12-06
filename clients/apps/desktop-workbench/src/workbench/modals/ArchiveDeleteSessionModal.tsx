@@ -6,7 +6,7 @@
 
 import { Checkbox } from "@kobalte/core/checkbox";
 import { Dialog } from "@kobalte/core/dialog";
-import { Show, createEffect, createMemo, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import type { SessionSummary } from "@auriga/contract-client";
 import { Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
@@ -33,12 +33,17 @@ export interface ArchiveDeleteSessionModalProps {
 export function ArchiveDeleteSessionModal(props: ArchiveDeleteSessionModalProps) {
   const [cleanupWorktree, setCleanupWorktree] = createSignal(false);
 
-  // 每次打开或切换目标时强制恢复为默认不勾选（false）
-  createEffect(() => {
-    if (props.open && props.session && props.mode) {
-      setCleanupWorktree(false);
-    }
-  });
+  // 每次打开或切换目标会话/模式时强制恢复为默认不勾选（false），不追踪会话对象内部刷新
+  createEffect(
+    on(
+      () => [props.open, props.session?.sessionId, props.mode] as const,
+      ([open, sessionId]) => {
+        if (open && sessionId) {
+          setCleanupWorktree(false);
+        }
+      },
+    ),
+  );
 
   useEscapeHandler(() =>
     props.open && !props.busy

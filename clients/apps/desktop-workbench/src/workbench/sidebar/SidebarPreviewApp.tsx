@@ -39,6 +39,7 @@ export interface SidebarPreviewTestHandle {
   getProbedNodeIds(): readonly string[];
   setExternalListDelayMs(delayMs: number): void;
   setNodeOnline(nodeId: string, connected: boolean): void;
+  triggerBackgroundSessionsRefresh(): void;
   getStoreSnapshot(): {
     readonly activeNodeId: string;
     readonly selectedSessionId: string | null;
@@ -506,6 +507,21 @@ export function SidebarPreviewApp() {
           connectionGeneration: 2,
           pingSentCount: 0,
         });
+      },
+      triggerBackgroundSessionsRefresh: () => {
+        const localId = store.state.localNodeId ?? "auriga-preview";
+        const currentSessions = store.state.nodesById[localId]?.sessions ?? [];
+        mock.host.setSessionsSummary(
+          currentSessions.map((s) => ({
+            ...s,
+            capabilities: {
+              ...s.capabilities,
+              supportedEfforts: [...s.capabilities.supportedEfforts],
+              models: [...s.capabilities.models],
+              permissionModes: [...s.capabilities.permissionModes],
+            },
+          })),
+        );
       },
       getStoreSnapshot: () => ({
         activeNodeId: store.state.activeNodeId,

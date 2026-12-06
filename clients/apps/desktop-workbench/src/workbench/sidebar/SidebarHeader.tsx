@@ -9,7 +9,8 @@
 import { Select } from "@kobalte/core/select";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { Icon } from "../../components/ui/Icon.js";
-import { useEscapeHandler } from "../layout/escape-context.js";
+import { useEscapeHandler, useOptionalEscapeStack } from "../layout/escape-context.js";
+import { ESCAPE_PASS_THROUGH } from "../layout/escape-stack.js";
 import type {
   SidebarNodeScope,
   SidebarStatusFilter,
@@ -43,20 +44,35 @@ export interface SidebarHeaderProps {
 export function SidebarHeader(props: SidebarHeaderProps) {
   const [searchExpanded, setSearchExpanded] = createSignal(false);
   let searchInputRef: HTMLInputElement | undefined;
+  const escapeStack = useOptionalEscapeStack();
 
   const isSearchVisible = createMemo(
     () => searchExpanded() || props.searchQuery.trim().length > 0,
   );
 
-  // 全局 EscapeStack 注册 inline_edit 优先级
+  // 注册为 modal_substate（高于窄视口左栏抽屉的 modal 优先级 3）：
+  // 存在业务弹窗时放行，无业务弹窗（含窄视口抽屉内）时优先收起过滤框而不误关整张抽屉
   useEscapeHandler(() =>
     isSearchVisible()
       ? {
           id: "sidebar-local-filter",
-          tier: "inline_edit",
+          tier: "modal_substate",
           onEscape: () => {
+            const hasBusinessModal =
+              escapeStack
+                ?.snapshot()
+                .some(
+                  (entry) =>
+                    entry.active &&
+                    entry.tier === "modal" &&
+                    entry.id !== "workbench-shell:mobile-sidebar",
+                ) ?? false;
+            if (hasBusinessModal) {
+              return ESCAPE_PASS_THROUGH;
+            }
             props.onSearchQueryChange("");
             setSearchExpanded(false);
+            return undefined;
           },
         }
       : null,
@@ -211,7 +227,7 @@ export function SidebarHeader(props: SidebarHeaderProps) {
               <span class="aw-scope-select-value">
                 <span class={dotClassForOption(selectedScopeOption().statusKind)} />
                 <Select.Value<NodeScopeOption>>
-                  {(sel) => sel.selectedOption().label}
+                  {(sel) => sel.selectedOption()?.label ?? ""}
                 </Select.Value>
               </span>
               <Select.Icon>
@@ -290,15 +306,6 @@ export function SidebarHeader(props: SidebarHeaderProps) {
             placeholder="过滤会话、项目目录或分支…"
             value={props.searchQuery}
             onInput={(e) => props.onSearchQueryChange(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              // 在窄视口抽屉内也优先收起局部过滤框而不误关整个抽屉
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                props.onSearchQueryChange("");
-                setSearchExpanded(false);
-              }
-            }}
           />
           <button
             type="button"

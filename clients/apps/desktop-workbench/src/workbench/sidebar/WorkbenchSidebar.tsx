@@ -30,11 +30,12 @@ import {
 } from "./SessionContextMenu.js";
 import { SidebarHeader } from "./SidebarHeader.js";
 import {
+  applyExternalQueryError,
+  applyExternalQuerySuccess,
   buildSidebarTreeModel,
   createClosedDirectoryExternalState,
   formatCanonicalHarnessName,
   makeDirectoryKey,
-  mergeExternalSessionPage,
   type DirectoryExternalBrowserState,
 } from "./sidebar-model.js";
 
@@ -156,13 +157,13 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
         const current = prev[dirKey] ?? createClosedDirectoryExternalState(harnessId);
         return {
           ...prev,
-          [dirKey]: {
-            ...current,
-            loading: false,
-            loadingMore: false,
-            items: mergeExternalSessionPage(current.items, result.sessions, append),
-            nextCursor: result.nextCursor ?? null,
-          },
+          [dirKey]: applyExternalQuerySuccess(
+            current,
+            nextToken,
+            result.sessions,
+            result.nextCursor,
+            append,
+          ),
         };
       });
     } catch (err) {
@@ -170,33 +171,18 @@ export function WorkbenchSidebar(props: WorkbenchSidebarProps) {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      if (isUnsupportedExternalError(err)) {
-        setExternalBrowsers((prev) => {
-          const current = prev[dirKey] ?? createClosedDirectoryExternalState(harnessId);
-          return {
-            ...prev,
-            [dirKey]: {
-              ...current,
-              loading: false,
-              loadingMore: false,
-              unsupportedMessage: `${formatCanonicalHarnessName(harnessId)} 当前暂不支持枚举外部历史会话（${msg}）。`,
-              items: [],
-              nextCursor: null,
-            },
-          };
-        });
-        return;
-      }
+      const unsupported = isUnsupportedExternalError(err);
       setExternalBrowsers((prev) => {
         const current = prev[dirKey] ?? createClosedDirectoryExternalState(harnessId);
         return {
           ...prev,
-          [dirKey]: {
-            ...current,
-            loading: false,
-            loadingMore: false,
-            errorMessage: msg || "读取外部历史会话失败",
-          },
+          [dirKey]: applyExternalQueryError(
+            current,
+            nextToken,
+            harnessId,
+            unsupported,
+            msg,
+          ),
         };
       });
     }

@@ -39,12 +39,15 @@
   - 若后端/Mock 返回 `capability_unsupported`（或错误消息指示驱动不支持 `session/list`），标记该驱动为 `unsupported` 状态并渲染友好降级说明卡片，不破坏目录其他功能。
   - 已存在于当前节点常规 `sessions` 列表（匹配 `nativeSessionId` 或已被接管映射的记录）从外部未登记列表中过滤隐藏。
 
+- **外部会话状态持久化与乱序防护**：目录外部会话状态字典 `externalBrowsers` 按 `dirKey` 提升由 `WorkbenchSidebar` 持久持有（避免后台 `sessions_summary` 更新重建目录对象时丢失展开态与分页），并通过纯函数 `applyExternalQuerySuccess` / `applyExternalQueryError` 与递增 `requestToken` 严格丢弃过期乱序响应。
+
 ### D4. 四类受控模态框、`EscapeStack` 分层与规则分支名算法（`src/workbench/modals/`）
 - **受控原语选择**：全部弹窗使用 `@kobalte/core/dialog`（配合实色半透明 `.aw-modal-overlay`），节点范围选择使用 `@kobalte/core/select`，Worktree 开关使用 `@kobalte/core/switch`，`cleanupWorktree` 清理勾选使用 `@kobalte/core/checkbox`，**原生 `<select>` 为 0**。
-- **`EscapeStack` 分层协作**：
+- **`EscapeStack` 分层协作与弹窗表单隔离**：
   - 每个打开的模态框注册 `tier: "modal"`（`RenameSessionModal` / `NewSessionModal` / `ForkSessionModal` / `ArchiveDeleteSessionModal`）；
   - 模态框内部打开下拉菜单时由 Kobalte 自身弹出层或 `WorkbenchShell` 的 Popper 放行守卫优先关闭下拉而不连带关掉弹窗；
-  - `SessionContextMenu` 注册 `tier: "floating_menu"`；`SidebarHeader` 展开过滤框注册 `tier: "inline_edit"`；遵守 `floating_menu -> modal -> inline_edit` LIFO 顺序。
+  - 全部弹窗初始化均采用 SolidJS `createEffect(on(..., () => untrack(...)))` 仅追踪打开边沿与目标 ID/模式变化，绝对不追踪 `nodesById` / `sessions` 响应式列表，防止后台 `sessions_summary` 推送静默覆盖或重置用户表单输入；
+  - `SessionContextMenu` 注册 `tier: "floating_menu"`；`SidebarHeader` 展开过滤框注册 `tier: "modal_substate"`（优先级高于 `<768px` 左栏抽屉的 `mobile-sidebar` `modal` 层），并在 `onEscape` 检测到存在其他业务 `modal`（`entry.active && entry.tier === "modal" && entry.id !== "workbench-shell:mobile-sidebar"`）时返回 `ESCAPE_PASS_THROUGH`，从而既保证窄视口抽屉内按 `Escape` 优先收起过滤框，又不拦截真实业务弹窗的 `Escape` 关闭。
 - **新建会话防越界与离线强拦截**：
   - 仅提供手动输入框 + 常用预设芯片（取自当前节点已知会话目录去重集合及调用方注入的预设芯片），严禁触发任何宿主机文件系统目录枚举；
   - 所选节点 `connected === false`（或 `status !== "connected"`）时禁用提交按钮并展示离线告警与「前往环境设置」回调按钮（点击后关闭当前新建弹窗并触发 `onOpenEnvironmentSettings(nodeId)`）。

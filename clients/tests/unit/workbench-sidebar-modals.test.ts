@@ -14,6 +14,8 @@ import type {
 } from "@auriga/contract-client";
 import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
 import {
+  applyExternalQueryError,
+  applyExternalQuerySuccess,
   buildSidebarTreeModel,
   clampContextMenuPosition,
   createClosedDirectoryExternalState,
@@ -251,6 +253,33 @@ describe("F-03 侧栏跨平台路径、同名消歧、三级树分组与防竞�
     );
     expect(unadopted.map((m) => m.nativeSessionId)).toEqual(["ext-3"]);
 
+    // 递增 requestToken 乱序防护：过期慢请求结果与异常不得覆盖当前驱动状态
+    const activeState = {
+      ...createClosedDirectoryExternalState("pi"),
+      open: true,
+      requestToken: 3,
+      unsupportedMessage: "Pi 当前暂不支持枚举外部历史会话",
+    };
+    const staleSuccess = applyExternalQuerySuccess(activeState, 2, page1, "cursor-2", false);
+    expect(staleSuccess).toBe(activeState);
+    const staleError = applyExternalQueryError(
+      activeState,
+      1,
+      "agy",
+      false,
+      "过期网络错误",
+    );
+    expect(staleError).toBe(activeState);
+    const matchedSuccess = applyExternalQuerySuccess(
+      { ...createClosedDirectoryExternalState("codex"), open: true, requestToken: 4 },
+      4,
+      page1,
+      "ext-page-2",
+      false,
+    );
+    expect(matchedSuccess.items.map((x) => x.nativeSessionId)).toEqual(["ext-1", "ext-2"]);
+    expect(matchedSuccess.nextCursor).toBe("ext-page-2");
+
     expect(clampContextMenuPosition(1000, 700, 390, 600)).toEqual({ x: 194, y: 412 });
   });
 });
@@ -319,7 +348,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
     );
   });
 
-  test("WKBN-023: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 Wave 2 未触碰受保护文件", () => {
+  test("WKBN-023: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {
     const appRoot = resolve(import.meta.dirname, "../../apps/desktop-workbench/src");
     const sidebarCss = readFileSync(join(appRoot, "styles", "sidebar.css"), "utf8");
     const strippedCss = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, "");

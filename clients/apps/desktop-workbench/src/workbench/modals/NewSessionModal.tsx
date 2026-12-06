@@ -8,7 +8,7 @@
 import { Dialog } from "@kobalte/core/dialog";
 import { Select } from "@kobalte/core/select";
 import { Switch } from "@kobalte/core/switch";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, untrack } from "solid-js";
 import { DriverIcon, Icon } from "../../components/ui/Icon.js";
 import { useEscapeHandler } from "../layout/escape-context.js";
 import {
@@ -64,33 +64,43 @@ export function NewSessionModal(props: NewSessionModalProps) {
     return out;
   });
 
-  createEffect(() => {
-    if (!props.open) {
-      return;
-    }
-    const nodes = orderedNodes();
-    const preferredNode =
-      (props.initialNodeId && props.nodesById[props.initialNodeId]
-        ? props.initialNodeId
-        : null) ??
-      nodes.find((n) => n.connected)?.nodeId ??
-      nodes[0]?.nodeId ??
-      "";
-    setSelectedNodeId(preferredNode);
+  createEffect(
+    on(
+      () =>
+        [
+          props.open,
+          props.initialNodeId ?? null,
+          props.initialWorkspacePath ?? null,
+        ] as const,
+      ([open, initialNodeId, initialWorkspacePath]) => {
+        if (!open) {
+          return;
+        }
+        untrack(() => {
+          const nodes = orderedNodes();
+          const preferredNode =
+            (initialNodeId && props.nodesById[initialNodeId] ? initialNodeId : null) ??
+            nodes.find((n) => n.connected)?.nodeId ??
+            nodes[0]?.nodeId ??
+            "";
+          setSelectedNodeId(preferredNode);
 
-    const node = preferredNode ? props.nodesById[preferredNode] : undefined;
-    const presets = collectWorkspacePresetsForNode(
-      node?.sessions ?? [],
-      preferredNode ? (props.configuredPresetsByNode?.[preferredNode] ?? []) : [],
-    );
-    setWorkspacePath(props.initialWorkspacePath?.trim() || presets[0]?.path || "");
-    setHarnessId("codex");
-    setTitle("");
-    setUseWorktree(false);
-    setBaseBranch("main");
-    setNewBranch("");
-    setValidationError(null);
-  });
+          const node = preferredNode ? props.nodesById[preferredNode] : undefined;
+          const presets = collectWorkspacePresetsForNode(
+            node?.sessions ?? [],
+            preferredNode ? (props.configuredPresetsByNode?.[preferredNode] ?? []) : [],
+          );
+          setWorkspacePath(initialWorkspacePath?.trim() || presets[0]?.path || "");
+          setHarnessId("codex");
+          setTitle("");
+          setUseWorktree(false);
+          setBaseBranch("main");
+          setNewBranch("");
+          setValidationError(null);
+        });
+      },
+    ),
+  );
 
   useEscapeHandler(() =>
     props.open && !props.busy

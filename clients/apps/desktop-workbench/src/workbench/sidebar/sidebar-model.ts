@@ -544,6 +544,58 @@ export function filterUnadoptedExternalSessions(
   });
 }
 
+/** 归并单驱动外部查询成功响应（若请求序号已过期则返回原状态，防止乱序覆盖）。 */
+export function applyExternalQuerySuccess(
+  current: DirectoryExternalBrowserState,
+  responseToken: number,
+  incoming: readonly ExternalNativeSessionSummary[],
+  nextCursor: string | null | undefined,
+  append: boolean,
+): DirectoryExternalBrowserState {
+  if (current.requestToken !== responseToken) {
+    return current;
+  }
+  return {
+    ...current,
+    loading: false,
+    loadingMore: false,
+    unsupportedMessage: null,
+    errorMessage: null,
+    items: mergeExternalSessionPage(current.items, incoming, append),
+    nextCursor: nextCursor ?? null,
+  };
+}
+
+/** 归并单驱动外部查询异常响应（若请求序号已过期则返回原状态，防止乱序覆盖）。 */
+export function applyExternalQueryError(
+  current: DirectoryExternalBrowserState,
+  responseToken: number,
+  harnessId: string,
+  unsupported: boolean,
+  message: string,
+): DirectoryExternalBrowserState {
+  if (current.requestToken !== responseToken) {
+    return current;
+  }
+  if (unsupported) {
+    return {
+      ...current,
+      loading: false,
+      loadingMore: false,
+      unsupportedMessage: `${formatCanonicalHarnessName(harnessId)} 当前暂不支持枚举外部历史会话（${message}）。`,
+      errorMessage: null,
+      items: [],
+      nextCursor: null,
+    };
+  }
+  return {
+    ...current,
+    loading: false,
+    loadingMore: false,
+    errorMessage: message || "读取外部历史会话失败",
+  };
+}
+
 /** 裁剪上下文菜单坐标，保证弹层完整落在当前视口内。 */
 export function clampContextMenuPosition(
   rawX: number,
