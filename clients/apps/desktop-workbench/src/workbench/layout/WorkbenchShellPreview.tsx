@@ -38,6 +38,12 @@ const SAMPLE_TIMELINE_ITEM: ProjectedTimelineItem = {
   delegation: null,
   approvalCard: null,
   promptStatus: null,
+  fileDiff: null,
+  turnUsage: null,
+  compactedAtMs: null,
+  payloadRawBytes: null,
+  planChecklist: null,
+  elicitationCard: null,
 };
 
 declare global {
