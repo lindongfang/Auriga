@@ -52,7 +52,8 @@ use crate::domain::trust::{
     LocalAdminToken, NodeKeySigner, NotifierWatchToken, PairingPollError, PairingPollOutcome,
     PairingSubmitError, PairingSubmitOutcome, PendingPairingRegistry, SessionWriteToken, TrustGate,
     decode_and_canonicalize_p256_spki_b64, decode_and_validate_p256_hpke_public_key_b64,
-    generate_random_push_target_id, sign_push_target_record, sign_trust_record,
+    generate_random_push_target_id, resolve_pairing_granted_role, sign_push_target_record,
+    sign_trust_record,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort, StagedBlobInfo};
 use crate::ports::control_store::{
@@ -1090,39 +1091,45 @@ impl ControlPlaneApp {
         Ok(PairingRequestsListResult { requests })
     }
 
-    /// 在本机管理端裁决待审在线配对请求（无死锁、先原子写签名信任账本后再移出待审队列）。
+    /// 在本机管理端裁决待审在线配对请求（无死锁、支持单向最小权限降级、先原子写签名信任账本后再移出待审队列）。
     ///
     /// # Errors
     ///
-    /// 请求不存在/已过期返回 [`ContractErrorCategory::InvalidRequest`]；写库失败保持原 `Pending` 状态并返回对应错误。
+    /// 携带 `Unknown`、拒绝配对附带 `granted_role`、尝试 `Notifier -> Client` 越权提级或请求不存在/已过期，
+    /// 返回 [`ContractErrorCategory::InvalidRequest`]；写库失败保持原 `Pending` 状态并返回对应错误。
     pub async fn pairing_request_decide(
         &self,
         admin: &LocalAdminToken,
         params: PairingRequestDecideParams,
     ) -> Result<PairingRequestDecidedResult, ContractErrorCategory> {
-        if matches!(params.granted_role, Some(RemotePeerRole::Unknown)) {
+        // 入口前置失败关闭：Unknown 与拒绝时携带 granted_role 不等待锁、不查询队列，直接拒绝。
+        if matches!(params.granted_role, Some(RemotePeerRole::Unknown))
+            || (!params.approve && params.granted_role.is_some())
+        {
             return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if params.granted_role.is_some() {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         let _write_guard = self.trust_write_lock.lock().await;
         let pending = self
             .pending_pairings
             .get_pending_for_decision(&params.request_id)?;
+        let effective_role_opt =
+            resolve_pairing_granted_role(pending.role, params.approve, params.granted_role)?;
 
         if params.approve {
+            let effective_role = effective_role_opt.ok_or(ContractErrorCategory::InvalidRequest)?;
             let summary = self
                 .device_approve_holding_lock(
                     admin,
                     DeviceApproveParams {
                         device_id: pending.device_id.clone(),
-                        role: pending.role,
+                        role: effective_role,
                         public_key_b64: pending.public_key_b64.clone(),
                     },
                 )
                 .await?;
-            let status = self.pending_pairings.finalize_approved_decision(pending)?;
+            let status = self
+                .pending_pairings
+                .finalize_approved_decision(pending, effective_role)?;
             Ok(PairingRequestDecidedResult {
                 request_id: params.request_id,
                 status,

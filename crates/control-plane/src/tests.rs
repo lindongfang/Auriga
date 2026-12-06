@@ -6330,7 +6330,7 @@ mod c01_contract_stubs_tests {
             .await;
         assert!(matches!(ok_del, CommandOutcome::Ok { .. }));
 
-        // 8. pairing_request_decide 的 granted_role 入口前置失败关闭（含不存在 request_id 与 approve: false）。
+        // 8. pairing_request_decide 的 granted_role 入口前置失败关闭与非法参数校验（含不存在 request_id 与 approve: false）。
         for (idx, approve) in [true, false].into_iter().enumerate() {
             assert!(matches!(
                 app.execute_idempotent_command(
@@ -6364,7 +6364,7 @@ mod c01_contract_stubs_tests {
                     )
                     .await,
                     CommandOutcome::Err {
-                        category: ContractErrorCategory::CapabilityUnsupported,
+                        category: ContractErrorCategory::InvalidRequest,
                         ..
                     }
                 ));

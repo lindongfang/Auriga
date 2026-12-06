@@ -17,17 +17,25 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use auriga_contract::{
     AccessScope, ApprovalCardStatus, ApprovalDecideParams, ClientFrame, ClientKind, CommandOutcome,
     CommandPayload, CommandResponse, ContractErrorCategory, DeviceAssertion, DisconnectReason,
-    EmptyCommandParams, HelloFrame, PairingRequestStatusWire, PermissionDecisionInput,
-    RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole, RemoteTlsProvisioningModeWire,
-    ServerFrame, SessionCreateParams, SessionPromptParams, SubscriptionTarget, TimelineItemKind,
+    EmptyCommandParams, HelloFrame, PairingRequestDecideParams, PairingRequestStatusWire,
+    PermissionDecisionInput, RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole,
+    RemoteTlsProvisioningModeWire, ServerFrame, SessionCreateParams, SessionListParams,
+    SessionPromptParams, SubscriptionTarget, TimelineItemKind,
 };
-use auriga_host::device_cli::{approve_pending_with_terminal, list_pending_pairing_requests};
+use auriga_control_plane::ports::control_store::ControlStore as _;
+use auriga_host::device_cli::{
+    approve_pending_with_role_and_terminal, approve_pending_with_terminal,
+    list_pending_pairing_requests,
+};
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::remote_cli::{
     create_pairing_code, disable_remote, enable_remote_with_terminal, remote_status,
 };
-use auriga_host::{HeadlessHost, HeadlessHostConfig};
+use auriga_host::{
+    HeadlessHost, HeadlessHostConfig, LocalAdminRpcError, execute_local_admin_rpc_detailed,
+};
 use auriga_platform::HostPaths;
+use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_platform::keyvault::KeyVaultPolicy;
 use auriga_remote_gateway::{
     RemoteGatewayConfig, RemotePairingPollOutcome, RemotePairingSubmitOutcome,
@@ -1981,4 +1989,479 @@ async fn daem_018_host_shutdown_drains_remote_wss_and_zero_secret_leakage() {
             "SECRET_BAD_PAIR_TOK_9876",
         ],
     );
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trst_009_host_e2e_pairing_role_downgrade_cli_and_welcome_scope_lock() {
+    let tmp = TempTestDir::new("m42-trst009");
+    let paths = build_test_paths(&tmp);
+    let writer = RotatingLogWriter::new(RotatingLogConfig::for_dir(&paths.log_dir), false);
+    let layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_ansi(false);
+    let subscriber = tracing_subscriber::registry().with(layer);
+    let _dispatch_guard = tracing::subscriber::set_default(subscriber);
+
+    let mut cfg = new_host_config(paths.clone(), "m42-trst009");
+    cfg.min_pairing_ttl_seconds = Some(1);
+    let host = HeadlessHost::start(cfg).expect("start host");
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let (addr, spki, _) = enable_gateway_via_owner(&mut owner, RemoteEnableParams::default()).await;
+
+    let CommandResponse::RemotePairingCode(code) = owner
+        .send_command(CommandPayload::RemotePairingCode(RemotePairingCodeParams {
+            advertise_url: Some(format!("https://{addr}")),
+            ttl_seconds: Some(300),
+        }))
+        .await
+        .expect("pairing code")
+    else {
+        panic!("expected RemotePairingCode");
+    };
+
+    let (dev_a_sign, dev_alpha_pub, _) = generate_p256_device_material(71);
+    let (dev_a_same_sign, dev_a_same_pub, _) = generate_p256_device_material(72);
+    let (_dev_b_sign, dev_beta_pub, _) = generate_p256_device_material(73);
+
+    // 1. 设备 A 提交 client 申请
+    let (st_sub_a, _, pair_alpha_body) = http_remote_call(
+        addr,
+        &spki,
+        Method::POST,
+        "/api/access/v1/pair",
+        &[("Content-Type", "application/json")],
+        serde_json::to_vec(&json!({
+            "pairingToken": code.pairing_token,
+            "deviceId": "dev-a-client",
+            "role": "client",
+            "publicKeyB64": dev_alpha_pub,
+        }))
+        .expect("pair a json"),
+    )
+    .await;
+    assert_eq!(st_sub_a, 202);
+    let sub_a: RemotePairingSubmitOutcome =
+        serde_json::from_slice(&pair_alpha_body).expect("sub_a json");
+    assert_eq!(sub_a.status, PairingRequestStatusWire::Pending);
+
+    let mut collected_outputs = Vec::<String>::new();
+
+    // 1a. 非 TTY 终端拒启
+    let d_non_tty = paths.data_dir.clone();
+    let req_a_id = sub_a.request_id.clone();
+    let non_tty_err = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let res = approve_pending_with_role_and_terminal(
+            &d_non_tty,
+            &req_a_id,
+            Some("notifier"),
+            false,
+            &mut Cursor::new("APPROVE\n"),
+            &mut out,
+        );
+        (res, String::from_utf8_lossy(&out).into_owned())
+    })
+    .await
+    .expect("join")
+    .0
+    .expect_err("non-tty must reject");
+    collected_outputs.push(non_tty_err);
+
+    // 1b. 在 is_terminal = true 下验证非法 --role 参数被拒（覆盖 "", "admin", "unknown"）
+    for bad_role in ["", "admin", "unknown"] {
+        let d_bad_role = paths.data_dir.clone();
+        let req_bad_role = sub_a.request_id.clone();
+        let role_owned = bad_role.to_owned();
+        let err = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            approve_pending_with_role_and_terminal(
+                &d_bad_role,
+                &req_bad_role,
+                Some(&role_owned),
+                true,
+                &mut Cursor::new("APPROVE\n"),
+                &mut out,
+            )
+        })
+        .await
+        .expect("join")
+        .expect_err("invalid --role must reject");
+        assert!(err.contains("非法授权角色"), "unexpected err: {err}");
+        collected_outputs.push(err);
+    }
+
+    // 1c. 错误确认口令（小写 approve）必须中止并保持账本零写入
+    let d_bad_phrase = paths.data_dir.clone();
+    let req_bad_phrase = sub_a.request_id.clone();
+    let bad_phrase_err = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        approve_pending_with_role_and_terminal(
+            &d_bad_phrase,
+            &req_bad_phrase,
+            Some("notifier"),
+            true,
+            &mut Cursor::new("approve\n"),
+            &mut out,
+        )
+    })
+    .await
+    .expect("join")
+    .expect_err("wrong confirmation phrase must abort");
+    collected_outputs.push(bad_phrase_err);
+
+    // 1d. 精确输入 APPROVE 通过 --role notifier 执行最小权限降级批准
+    let d_down = paths.data_dir.clone();
+    let req_down = sub_a.request_id.clone();
+    let (down_res, down_term_out) = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let res = approve_pending_with_role_and_terminal(
+            &d_down,
+            &req_down,
+            Some("notifier"),
+            true,
+            &mut Cursor::new("APPROVE\n"),
+            &mut out,
+        );
+        (res, String::from_utf8_lossy(&out).into_owned())
+    })
+    .await
+    .expect("join");
+    let down_decided = down_res.expect("downgrade approve must succeed");
+    assert_eq!(down_decided.status, PairingRequestStatusWire::Approved);
+    let down_dev = down_decided.approved_device.expect("approved_device");
+    assert_eq!(down_dev.device_id, "dev-a-client");
+    assert_eq!(down_dev.role, RemotePeerRole::Notifier);
+    assert!(down_term_out.contains("申请角色: client"));
+    assert!(down_term_out.contains("授予角色: notifier [最小权限降级]"));
+    collected_outputs.push(down_term_out);
+
+    // 校验真实 SqliteControlStore paired_devices 落库为 notifier 并带节点签名
+    let db_recs = host
+        .control_store()
+        .list_paired_device_records()
+        .expect("list paired records");
+    let rec_a = db_recs
+        .iter()
+        .find(|r| r.device_id == "dev-a-client")
+        .expect("dev-a-client record");
+    assert_eq!(rec_a.role, "notifier");
+    assert!(rec_a.record_signature.is_some());
+
+    // 2. HTTPS 轮询确认状态转为 Approved 且 role == Notifier
+    let (st_poll_a, _, poll_a_body) = http_remote_call(
+        addr,
+        &spki,
+        Method::GET,
+        &format!("/api/access/v1/pair/{}", sub_a.request_id),
+        &[("X-Auriga-Poll-Token", &sub_a.poll_token)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(st_poll_a, 200);
+    let poll_a: RemotePairingPollOutcome =
+        serde_json::from_slice(&poll_a_body).expect("poll_a json");
+    assert_eq!(poll_a.status, PairingRequestStatusWire::Approved);
+    assert_eq!(poll_a.role, RemotePeerRole::Notifier);
+
+    // 3. Direct TLS 1.3 WSS 握手：自报 RemoteSessionClient 被拒；RemoteNotifierRelay 获 RemoteNotifier 且会话读写返 Unauthorized
+    let now_s = current_unix_secs();
+    let jws_a_bad_kind = sign_device_es256_jws(
+        &dev_a_sign,
+        "dev-a-client",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-trst009-cli-0001",
+        "ws",
+    );
+    let mut ws_bad = connect_remote_wss(addr, &spki).await.expect("ws bad");
+    ws_send_frame(
+        &mut ws_bad,
+        &ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::RemoteSessionClient),
+            device_assertion: Some(DeviceAssertion {
+                device_id: "dev-a-client".to_owned(),
+                compact_jws: jws_a_bad_kind.clone(),
+            }),
+        },
+    )
+    .await
+    .expect("send bad hello");
+    let bad_first = ws_recv_server_frame(&mut ws_bad, Duration::from_secs(2)).await;
+    assert!(
+        !matches!(bad_first, Some(ServerFrame::Welcome { .. })),
+        "downgraded device must not be admitted as RemoteSessionClient, got {bad_first:?}"
+    );
+    let _ = ws_bad.close(None).await;
+
+    let jws_a_notif = sign_device_es256_jws(
+        &dev_a_sign,
+        "dev-a-client",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-trst009-not-0001",
+        "ws",
+    );
+    let mut ws_notif = connect_remote_wss(addr, &spki).await.expect("ws notif");
+    ws_send_frame(
+        &mut ws_notif,
+        &ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::RemoteNotifierRelay),
+            device_assertion: Some(DeviceAssertion {
+                device_id: "dev-a-client".to_owned(),
+                compact_jws: jws_a_notif.clone(),
+            }),
+        },
+    )
+    .await
+    .expect("send notif hello");
+    let Some(ServerFrame::Welcome { welcome }) =
+        ws_recv_server_frame(&mut ws_notif, Duration::from_secs(2)).await
+    else {
+        panic!("expected Welcome for downgraded notifier");
+    };
+    assert_eq!(welcome.granted_scope, AccessScope::RemoteNotifier);
+
+    for (req_id, cmd) in [
+        (
+            "req-not-slist",
+            CommandPayload::SessionList(SessionListParams {
+                include_archived: false,
+            }),
+        ),
+        (
+            "req-not-screate",
+            CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: tmp.sub("ws-denied").to_string_lossy().into_owned(),
+                harness_id: "mock".to_owned(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            }),
+        ),
+    ] {
+        ws_send_frame(
+            &mut ws_notif,
+            &ClientFrame::Command {
+                request_id: req_id.to_owned(),
+                command: cmd,
+            },
+        )
+        .await
+        .expect("send denied cmd");
+        let Some(ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        }) = ws_recv_server_frame(&mut ws_notif, Duration::from_secs(2)).await
+        else {
+            panic!("expected CommandResult for {req_id}");
+        };
+        assert_eq!(request_id, req_id);
+        match outcome {
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                message,
+                ..
+            } => collected_outputs.push(message),
+            other => panic!("expected Unauthorized for {req_id}, got {other:?}"),
+        }
+    }
+    let _ = ws_notif.close(None).await;
+
+    // 4. 另测显式 --role client 保持路径（dev-a-same）
+    let (st_sub_same, _, sub_same_body) = http_remote_call(
+        addr,
+        &spki,
+        Method::POST,
+        "/api/access/v1/pair",
+        &[("Content-Type", "application/json")],
+        serde_json::to_vec(&json!({
+            "pairingToken": code.pairing_token,
+            "deviceId": "dev-a-same",
+            "role": "client",
+            "publicKeyB64": dev_a_same_pub,
+        }))
+        .expect("pair same json"),
+    )
+    .await;
+    assert_eq!(st_sub_same, 202);
+    let sub_same: RemotePairingSubmitOutcome =
+        serde_json::from_slice(&sub_same_body).expect("sub_same json");
+    let d_same = paths.data_dir.clone();
+    let req_same = sub_same.request_id.clone();
+    let (same_res, same_term_out) = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let res = approve_pending_with_role_and_terminal(
+            &d_same,
+            &req_same,
+            Some("client"),
+            true,
+            &mut Cursor::new("APPROVE\n"),
+            &mut out,
+        );
+        (res, String::from_utf8_lossy(&out).into_owned())
+    })
+    .await
+    .expect("join");
+    let same_decided = same_res.expect("--role client must succeed");
+    assert_eq!(
+        same_decided.approved_device.expect("same dev").role,
+        RemotePeerRole::Client
+    );
+    assert!(!same_term_out.contains("[最小权限降级]"));
+    collected_outputs.push(same_term_out);
+
+    let jws_same_cli = sign_device_es256_jws(
+        &dev_a_same_sign,
+        "dev-a-same",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-trst009-same-0001",
+        "ws",
+    );
+    let mut ws_same = connect_remote_wss(addr, &spki).await.expect("ws same");
+    ws_send_frame(
+        &mut ws_same,
+        &ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::RemoteSessionClient),
+            device_assertion: Some(DeviceAssertion {
+                device_id: "dev-a-same".to_owned(),
+                compact_jws: jws_same_cli.clone(),
+            }),
+        },
+    )
+    .await
+    .expect("send same hello");
+    assert!(matches!(
+        ws_recv_server_frame(&mut ws_same, Duration::from_secs(2)).await,
+        Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == AccessScope::RemoteClient
+    ));
+    let _ = ws_same.close(None).await;
+
+    // 5. 设备 B 提交 notifier 申请：CLI --role client 与本机 Admin RPC 越权提级均被硬拒，原记录留存后正常批准
+    let (st_sub_b, _, pair_beta_body) = http_remote_call(
+        addr,
+        &spki,
+        Method::POST,
+        "/api/access/v1/pair",
+        &[("Content-Type", "application/json")],
+        serde_json::to_vec(&json!({
+            "pairingToken": code.pairing_token,
+            "deviceId": "dev-b-notifier",
+            "role": "notifier",
+            "publicKeyB64": dev_beta_pub,
+        }))
+        .expect("pair b json"),
+    )
+    .await;
+    assert_eq!(st_sub_b, 202);
+    let sub_b: RemotePairingSubmitOutcome =
+        serde_json::from_slice(&pair_beta_body).expect("sub_b json");
+
+    let d_esc_cli = paths.data_dir.clone();
+    let req_b_cli = sub_b.request_id.clone();
+    let esc_cli_err = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        approve_pending_with_role_and_terminal(
+            &d_esc_cli,
+            &req_b_cli,
+            Some("client"),
+            true,
+            &mut Cursor::new(""),
+            &mut out,
+        )
+    })
+    .await
+    .expect("join")
+    .expect_err("CLI escalation must reject");
+    assert!(esc_cli_err.contains("禁止越权提级"));
+    collected_outputs.push(esc_cli_err);
+
+    let d_esc_rpc = paths.data_dir.clone();
+    let req_b_rpc = sub_b.request_id.clone();
+    let esc_rpc_err = tokio::task::spawn_blocking(move || {
+        let endpoint = LocalOwnerEndpoint::for_data_dir(&d_esc_rpc).expect("endpoint");
+        execute_local_admin_rpc_detailed(
+            &endpoint,
+            CommandPayload::PairingRequestDecide(PairingRequestDecideParams {
+                request_id: req_b_rpc,
+                approve: true,
+                granted_role: Some(RemotePeerRole::Client),
+            }),
+            Duration::from_secs(5),
+        )
+    })
+    .await
+    .expect("join");
+    match esc_rpc_err {
+        Err(LocalAdminRpcError::Command(msg)) => collected_outputs.push(msg),
+        other => panic!("expected LocalAdminRpcError::Command on escalation, got {other:?}"),
+    }
+
+    // 确认设备 B 仍留在待审列表并可正常按 notifier 批准
+    let d_list_b = paths.data_dir.clone();
+    let req_b_check = sub_b.request_id.clone();
+    let still_pending =
+        tokio::task::spawn_blocking(move || list_pending_pairing_requests(&d_list_b))
+            .await
+            .expect("join")
+            .expect("list pending");
+    assert!(
+        still_pending
+            .requests
+            .iter()
+            .any(|item| item.request_id == req_b_check && item.role == RemotePeerRole::Notifier)
+    );
+
+    let d_b_ok = paths.data_dir.clone();
+    let req_b_ok = sub_b.request_id.clone();
+    let b_ok = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        approve_pending_with_role_and_terminal(
+            &d_b_ok,
+            &req_b_ok,
+            Some("notifier"),
+            true,
+            &mut Cursor::new("APPROVE\n"),
+            &mut out,
+        )
+    })
+    .await
+    .expect("join")
+    .expect("notifier approve must succeed");
+    assert_eq!(
+        b_ok.approved_device.expect("dev b").role,
+        RemotePeerRole::Notifier
+    );
+
+    host.shutdown().await;
+
+    // 6. 零泄露校验：auriga.log*、终端输出与错误信息绝不含 pairingToken / pollToken / compact_jws 原文
+    let secrets = [
+        code.pairing_token.as_str(),
+        code.pairing_code.as_str(),
+        sub_a.poll_token.as_str(),
+        sub_same.poll_token.as_str(),
+        sub_b.poll_token.as_str(),
+        jws_a_bad_kind.as_str(),
+        jws_a_notif.as_str(),
+        jws_same_cli.as_str(),
+    ];
+    let joined_outputs = collected_outputs.join("\n");
+    for secret in secrets {
+        assert!(
+            !joined_outputs.contains(secret),
+            "CLI/error output leaked secret"
+        );
+    }
+    assert_dir_zero_secret_occurrences(&paths.log_dir, &secrets);
 }

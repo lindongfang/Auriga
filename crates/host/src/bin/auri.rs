@@ -264,12 +264,11 @@ fn dispatch_device_subcommand(sub: Option<&str>, opts: CliOptions) -> CliAction 
         Some("list") => CliAction::DeviceList(opts),
         Some("pending") => CliAction::DevicePending(opts),
         Some("approve") => {
-            let has_manual =
-                opts.device_id.is_some() || opts.role.is_some() || opts.pubkey.is_some();
+            let has_manual = opts.device_id.is_some() || opts.pubkey.is_some();
             if opts.request_id.is_some() {
                 if has_manual {
                     return CliAction::InvalidUsage(
-                        "device approve 的 --request-id 模式与 --device-id/--role/--pubkey 手动模式互斥，不能混用"
+                        "device approve 的 --request-id 模式与 --device-id/--pubkey 手动模式互斥，不能混用"
                             .to_owned(),
                     );
                 }
@@ -277,7 +276,7 @@ fn dispatch_device_subcommand(sub: Option<&str>, opts: CliOptions) -> CliAction 
             }
             if opts.device_id.is_none() || opts.role.is_none() || opts.pubkey.is_none() {
                 return CliAction::InvalidUsage(
-                    "device approve 缺少必填参数（二选一：--request-id <ID> 或 --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>）"
+                    "device approve 缺少必填参数（二选一：--request-id <ID> [--role <client|notifier>] 或 --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>）"
                         .to_owned(),
                 );
             }
@@ -1634,9 +1633,10 @@ fn run_device_approve_pending(opts: &CliOptions) -> ExitCode {
     let stdout = std::io::stdout();
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
-    match device_cli::approve_pending_with_terminal(
+    match device_cli::approve_pending_with_role_and_terminal(
         &paths.data_dir,
         request_id,
+        opts.role.as_deref(),
         is_tty,
         &mut reader,
         &mut writer,
@@ -1868,7 +1868,7 @@ fn help_text() -> String {
            doctor    离线/在线本机环境、密钥保管、只读存储账单与 Harness 可执行探测摘要（支持 --json）\n  \
            storage   存储拆解账单与无损 L1 冷态瘦身：stats | compact [--archived-days <N>] [--subagent-days <N>]\n  \
            backup    control.db 一致性备份与恢复校验：create --output <P> | verify --input <P> | restore --input <P>\n  \
-           device    本机配对设备治理：list | pending | approve (--request-id <ID> | --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>) | revoke --device-id <ID>\n  \
+           device    本机配对设备治理：list | pending | approve (--request-id <ID> [--role <client|notifier>] | --device-id <ID> --role <client|notifier> --pubkey <SPKI_B64>) | revoke --device-id <ID>\n  \
            remote    远程 Direct TLS 1.3 网关管理：status | enable [--listen <HOST:PORT>] [--tls-cert <P> --tls-key <P>] | disable | pairing-code [--ttl <SEC>] [--advertise-url <URL>]\n\n\
          选项:\n  \
            --data-dir <PATH>               指定宿主数据目录\n  \
@@ -1877,9 +1877,9 @@ fn help_text() -> String {
            --output <PATH>                 配合 backup create 指定导出备份封包路径\n  \
            --input <PATH>                  配合 backup verify / restore 指定备份封包路径\n  \
            --device-id <ID>                配合 device approve / revoke 指定设备标识\n  \
-           --role <client|notifier>        配合 device approve 指定设备授权角色\n  \
+           --role <client|notifier>        配合 device approve 指定设备授权角色（搭配 --request-id 时支持单向降级）\n  \
            --pubkey <SPKI_B64>             配合 device approve 指定 Base64 SPKI 公钥\n  \
-           --request-id <ID>               配合 device approve 批准在线 2A 待审配对请求（与 --device-id 等参数互斥）\n  \
+           --request-id <ID>               配合 device approve 批准在线 2A 待审配对请求（可搭配 --role，与 --device-id/--pubkey 互斥）\n  \
            --listen <HOST:PORT>            配合 remote enable / probe 指定远程网关监听地址（默认 127.0.0.1:0）\n  \
            --allow-non-loopback            配合 probe 显式允许绑定非回环监听地址（存在局域网暴露风险）\n  \
            --tls-cert <PATH>               配合 remote enable 指定自定义 PEM 证书链路径（须与 --tls-key 成对）\n  \
@@ -2116,7 +2116,21 @@ mod tests {
         );
         assert!(matches!(
             parse_args(["device", "approve", "--request-id", "req-123"]),
-            CliAction::DeviceApprovePending(o) if o.request_id.as_deref() == Some("req-123")
+            CliAction::DeviceApprovePending(o)
+                if o.request_id.as_deref() == Some("req-123") && o.role.is_none()
+        ));
+        assert!(matches!(
+            parse_args([
+                "device",
+                "approve",
+                "--request-id",
+                "req-123",
+                "--role",
+                "notifier"
+            ]),
+            CliAction::DeviceApprovePending(o)
+                if o.request_id.as_deref() == Some("req-123")
+                    && o.role.as_deref() == Some("notifier")
         ));
         assert!(matches!(
             parse_args([
@@ -2126,6 +2140,17 @@ mod tests {
                 "req-123",
                 "--device-id",
                 "dev-1"
+            ]),
+            CliAction::InvalidUsage(_)
+        ));
+        assert!(matches!(
+            parse_args([
+                "device",
+                "approve",
+                "--request-id",
+                "req-123",
+                "--pubkey",
+                "cGs="
             ]),
             CliAction::InvalidUsage(_)
         ));
