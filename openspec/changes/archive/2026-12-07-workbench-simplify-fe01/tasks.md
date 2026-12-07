@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP1 WP2 WP3 锁定本地功能分支 `refactor/fe01-workbench-simplify` 受测集成 `commit SHA`，由不继承开发对话的独立 `tester`（执行 `tests.md` 中 `WKBN-031`、`WKBN-034`、`WKBN-036`、`WKBN-038`、`WKBN-039` 并将原始日志保存至 `testing/runs/workbench-simplify-fe01/`）与独立 `reviewer`（按 `[Lens-Frontend]`、`[Lens-Security]`、`[Lens-Governance]` 执行受控两步收敛检视）并行完成集成交付门禁；完成判据：全部适用用例通过、有效高危问题归零闭环，且 `plan.md` `Verification Results` 与 `Code Review` 更新完毕。
+- [x] 2.1 WP1 WP2 WP3 锁定本地功能分支 `refactor/fe01-workbench-simplify` 受测集成 `commit SHA`，由不继承开发对话的独立 `tester`（执行 `tests.md` 中 `WKBN-031`、`WKBN-034`、`WKBN-036`、`WKBN-038`、`WKBN-039` 并将原始日志保存至 `testing/runs/workbench-simplify-fe01/`）与独立 `reviewer`（按 `[Lens-Frontend]`、`[Lens-Security]`、`[Lens-Governance]` 执行受控两步收敛检视）并行完成集成交付门禁；完成判据：全部适用用例通过、有效高危问题归零闭环，且 `plan.md` `Verification Results` 与 `Code Review` 更新完毕。
 
 ## Workflow follow-up
 

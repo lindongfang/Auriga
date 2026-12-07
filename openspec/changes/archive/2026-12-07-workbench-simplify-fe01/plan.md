@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁（`proposal`/`specs`/`design`/`tests`/`plan`/`tasks`） | 独立 `reviewer` 子会话（R1 `3fa6ab00` → R2 `f93ad701`） | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Governance]`：核查 Wave 1 独占写范围与零改 `crates/*`/`contract-client`/`mock-transport` 边界、四要素卡片与 `.cmd`/`.bat` 防注入保留、过渡期 `validateDoctorRedaction` 白名单兼容、7/7 增量场景映射与防假阳性断言 | `verify-suite.mjs --change workbench-simplify-fe01` 与 `npm run check:spec` 全绿，且独立 `reviewer` 达成两步收敛放行判据（0 有效未决高危） | passed | `pre-code` 工作区规划快照；R1 (`3fa6ab00`) 关闭 `FE01-PC-R1-01~03` -> R2 (`f93ad701`) 出口②同会话核验关闭 `FE01-PC-R2-01` -> `passed` |
-| 集成交付门禁（本地分支受测集成 `commit SHA`） | 独立 `reviewer` 子会话 | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Governance]`：核查 `git diff` 严格落入独占写范围、`CircuitBreakerBanner.tsx` 与 `prewarm-controller.ts` 物理清退零残留、零 `session_prewarm` 脉冲、零 `innerHTML`/零 `<select>`/零 `backdrop-filter: blur()` 及双内核验收证据真实性 | 全部有效高危问题达成两步收敛闭环，且与独立 `tester` 共享同一干净 `commit SHA` | pending | 待 `coder` 完成 `WP1..WP3` 后锁定受测集成 `commit SHA` |
+| 集成交付门禁（本地分支受测集成 `commit SHA`） | 独立 `reviewer` 子会话（R1 `fbb2307e`） | `[Lens-Frontend]` `[Lens-Security]` `[Lens-Governance]`：核查 `git diff` 严格落入独占写范围、`CircuitBreakerBanner.tsx` 与 `prewarm-controller.ts` 物理清退零残留、零 `session_prewarm` 脉冲、零 `innerHTML`/零 `<select>`/零 `backdrop-filter: blur()` 及双内核验收证据真实性 | 全部有效高危问题达成两步收敛闭环，且与独立 `tester` 共享同一干净 `commit SHA` | passed | 分支 `refactor/fe01-workbench-simplify` 受测集成提交 `736d74c556d1acebd399aa551727e6660277fcea`；R1（`fbb2307e`）命中出口 ①（0 `[Blocking]` / 0 `[High]` / 0 `[Medium]` / 0 `[Low]`）直接放行，并已只读验证 `check:spec`、`check:static`、`test:unit` 全绿 |
 
 ## Main E2E
 
@@ -73,17 +73,23 @@ mode: required
 
 ## Verification Results
 
-- 受测版本：pending（待 `coder` 完成开发工作包并锁定受测集成 `commit SHA`）
-- 执行者与环境：pending
-- 验证命令及退出码：pending
+- 受测版本：分支 `refactor/fe01-workbench-simplify` 受测集成提交 `736d74c556d1acebd399aa551727e6660277fcea`（基线 `origin/main` `9c13641a`）
+- 执行者与环境：不继承开发对话的独立 `tester` 子会话（`3f309c6e`，Windows 10.0.26300 X64 物理机，Node `v22.20.0`，npm `10.9.3`），原始运行日志留存于 `.gitignore` 忽略目录 `testing/runs/workbench-simplify-fe01/`
+- 验证命令及退出码：
+  - `npm run check:spec` -> exit `0`（1 活动变更 / 5 用例、42 已归档变更、12 长期套件 / 280 用例 / 235/235 场景映射）
+  - `npm --prefix clients run check:static` -> exit `0`（TS 严格构建 / 双 `tsc --noEmit`、`eslint .` 含 `eslint-plugin-solid`、`workspace-boundaries.test.mjs` & `security-boundaries.test.mjs` 10/10 通过）
+  - `npm --prefix clients run test:unit` -> exit `0`（Vitest 21 个文件、116 个测试用例全部通过，0 failed / 0 skipped）
+  - `npm --prefix clients run build` -> exit `0`（Vite 199 modules -> `dist/web/`）
+  - `npm --prefix clients run test:e2e` -> exit `0`（Playwright `chromium` + `webkit` 双内核全量 8 套件、44 个用例全部通过，32.4s，0 failed / 0 skipped）
+  - 物理删除、样式与残留扫描（`residual-scan.log`）-> exit `0`（6 份下线文件确认不存在，源码与 `dist/web/` 零死引用、零触发调用、零 `.skip`/`.only`）
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| WKBN-031 | pending | pending | not-run | 待集成门禁执行 |
-| WKBN-034 | pending | pending | not-run | 待集成门禁执行 |
-| WKBN-036 | pending | pending | not-run | 待集成门禁执行 |
-| WKBN-038 | pending | pending | not-run | 待集成门禁执行 |
-| WKBN-039 | pending | pending | not-run | 待集成门禁执行 |
+| WKBN-031 | 独立 `tester`（`3f309c6e`） | `736d74c5` | passed | `test-unit.log`、`check-static.log`、`check-spec.log`、`residual-scan.log`（Windows 本地全部通过；Linux/macOS CI 矩阵待 CI 执行记为 `not-run`） |
+| WKBN-034 | 独立 `tester`（`3f309c6e`） | `736d74c5` | passed | `test-e2e.log`、`residual-scan.log`（Windows 本地 `chromium`/`webkit` 双视口三主题通过；Mock 传输驱动，Linux/macOS 真机及 CI `not-run`） |
+| WKBN-036 | 独立 `tester`（`3f309c6e`） | `736d74c5` | passed | `check-static.log`、`test-unit.log`、`test-e2e.log`、`residual-scan.log`（Windows 本地通过；Linux/macOS 真机及 CI `not-run`） |
+| WKBN-038 | 独立 `tester`（`3f309c6e`） | `736d74c5` | passed | `check-spec.log`、`check-static.log`、`test-unit.log`、`build.log`、`test-e2e.log`、`residual-scan.log`（Windows 本地通过；Linux/macOS CI `not-run`） |
+| WKBN-039 | 独立 `tester`（`3f309c6e`） | `736d74c5` | passed | `test-e2e.log`（`desktop-workbench.spec.ts` `chromium`+`webkit` 12/12 全绿，日志存 `testing/runs/workbench-simplify-fe01/`；Linux/macOS 真机及 CI `not-run`） |
 
-- 未执行项与已知限制：pending
-- 问题关闭依据：none
+- 未执行项与已知限制：Linux（`ubuntu-latest` + `xvfb-run`）与 macOS（`macos-latest`）双内核 CI 门禁及真机桌面视觉外观、以及真实外部商业 CLI（`codex` / `agy` / `pi`）与真实 Rust/Tauri 桌面壳联调均因 Wave 1 前端独立范围及本机仅具备 Windows 物理环境记为 `not-run`；E2E 均由内存 `createMockWorkbenchTransport` 与 `/__mock_blobs/*` 桩驱动。
+- 问题关闭依据：编码前门禁发现项 `FE01-PC-R1-01~03`（`3fa6ab00`）与 `FE01-PC-R2-01`（`f93ad701`）均已关闭；集成交付门禁 `fbb2307e`（R1）与 `3f309c6e` 均未提出任何有效未决缺陷（0 findings）。
