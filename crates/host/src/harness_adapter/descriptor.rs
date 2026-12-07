@@ -15,9 +15,9 @@ use auriga_platform::env::LoginEnvSnapshot;
 
 use crate::harness_adapter::spi::DriverTrack;
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, parse_env_args};
-use crate::harness_guardrails::{
-    HarnessRuntimeStore, is_windows_batch_extension, validate_configured_program_path,
-};
+#[cfg(windows)]
+use crate::harness_guardrails::is_windows_batch_extension;
+use crate::harness_guardrails::{HarnessRuntimeStore, validate_configured_program_path};
 
 /// 原生协议轨道进程生命周期模型。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
