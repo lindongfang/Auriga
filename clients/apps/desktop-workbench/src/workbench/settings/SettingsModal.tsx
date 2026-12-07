@@ -57,10 +57,7 @@ export interface SettingsModalProps {
   readonly pendingPairingRequests: readonly PendingPairingRequestSummary[];
   readonly pairedDevices: readonly PairedDeviceSummary[];
   readonly harnesses: readonly HarnessRuntimeConfigItem[];
-  readonly globalMaxConcurrentProcesses: number;
-  readonly activeRootProcesses: number;
   readonly harnessBusy: boolean;
-  readonly resettingHarnessId?: string | null | undefined;
   readonly focusHarnessId?: string | null | undefined;
   readonly defaultPermission: DefaultPermissionPreset;
   readonly defaultWorktree: boolean;
@@ -90,13 +87,11 @@ export interface SettingsModalProps {
     grantedRole: RemotePeerRole,
   ) => Promise<void>;
   readonly onRevokeDevice: (deviceId: string) => Promise<void>;
-  readonly onSaveGlobalConcurrency: (nextLimit: number) => Promise<void>;
   readonly onUpdateHarnessConfig: (input: {
     readonly harnessId: string;
     readonly enabled: boolean;
     readonly customProgram: string | null;
   }) => Promise<void>;
-  readonly onResetCircuit: (harnessId: string) => Promise<void>;
   readonly onChangeDefaultPermission: (preset: DefaultPermissionPreset) => void;
   readonly onToggleDefaultWorktree: (next: boolean) => void;
   readonly onChangeTheme: (next: CanonicalThemeScheme) => void;
@@ -305,15 +300,9 @@ export function SettingsModal(props: SettingsModalProps) {
                 <Show when={effectiveTab() === "harnesses" && caps().canManageHarnesses}>
                   <HarnessesTab
                     harnesses={props.harnesses}
-                    globalMaxConcurrentProcesses={props.globalMaxConcurrentProcesses}
-                    activeRootProcesses={props.activeRootProcesses}
-                    remoteGatewayEnabled={props.gatewayStatus?.enabled === true}
                     busy={props.harnessBusy}
-                    resettingHarnessId={props.resettingHarnessId}
                     focusHarnessId={props.focusHarnessId}
-                    onSaveGlobalConcurrency={props.onSaveGlobalConcurrency}
                     onUpdateHarnessConfig={props.onUpdateHarnessConfig}
-                    onResetCircuit={props.onResetCircuit}
                   />
                 </Show>
 
