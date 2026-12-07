@@ -855,7 +855,7 @@ impl ControlPlaneApp {
         Ok(summary)
     }
 
-    /// 查询本机节点内置 Harness 配置与风控熔断状态（需持 [`LocalAdminToken`]）。
+    /// 查询本机节点内置 Harness 配置与能力状态（需持 [`LocalAdminToken`]）。
     ///
     /// # Errors
     ///
@@ -1985,7 +1985,7 @@ impl ControlPlaneApp {
         })
     }
 
-    /// 彻底硬删除指定会话（停用 Actor 与受管进程组、发 `SessionDeleted` 关订阅、排空删快照及 `Blob`、删控制面记录、尽力原生删除；`cleanup_worktree == true` 时先排空全部进程与只读池句柄再移除受管 Worktree）。
+    /// 彻底硬删除指定会话（停用 Actor 与受管进程组、发 `SessionDeleted` 关订阅、排空删快照及 `Blob`、删控制面记录、尽力原生删除；`cleanup_worktree == true` 时先排空全部同路径 Actor 与受管进程句柄再移除受管 Worktree）。
     ///
     /// # Errors
     ///
@@ -2078,7 +2078,7 @@ impl ControlPlaneApp {
 
         let (native_delete_attempted, native_delete_succeeded) = if should_cleanup_wt {
             // 当需移除受管 Worktree 时，先在目录尚存阶段尽力完成原生会话删除（避免 cwd 不存在），
-            // 再紧接着排空全部同路径 Actor 与只读热连接池后执行目录移除。
+            // 再紧接着排空全部同路径 Actor 与受管进程句柄后执行目录移除。
             let native_res = if let Some(native_id) = native_session_id {
                 let spec = HarnessLaunchSpec {
                     harness_id,

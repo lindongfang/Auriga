@@ -610,7 +610,7 @@ impl HeadlessHost {
             .await;
         }
 
-        // Step 3: 收敛全部 SessionActor 并调用各自 HarnessSessionHandle::shutdown() 回收整树进程，同时排空外部只读连接池与多驱动后端缓存。
+        // Step 3: 收敛全部 SessionActor 并调用各自 HarnessSessionHandle::shutdown() 回收整树进程，同时排空多驱动后端缓存与共享守护句柄。
         self.app.shutdown_sessions().await;
         self.harness_adapter.shutdown().await;
 

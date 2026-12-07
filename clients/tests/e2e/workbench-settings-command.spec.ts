@@ -73,7 +73,7 @@ async function assertContainerBoundsAndScrollRegions(
   }
 }
 
-test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅、诊断与 ⌘K 命令中心", () => {
+test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配置、诊断与 ⌘K 命令中心", () => {
   test("WKBN-032: 六标签排序、双视口防溢出、LIFO Escape、环境节点运维与失败关闭配对码擦除", async ({
     page,
   }) => {

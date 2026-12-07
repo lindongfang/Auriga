@@ -2959,7 +2959,7 @@ impl Drop for DeletingSessionGuard {
     }
 }
 
-/// 工作区级 Worktree 清理排他 RAII 守卫，在排空与移除窗口阻断并发恢复、新建或只读预热。
+/// 工作区级 Worktree 清理排他 RAII 守卫，在排空与移除窗口阻断并发恢复、新建与外部接管。
 pub struct WorkspaceCleaningGuard {
     canonical_workspace_path: String,
     cleaning_workspaces: Arc<Mutex<HashSet<String>>>,
@@ -3461,7 +3461,7 @@ impl SessionHub {
     ///
     /// # Errors
     ///
-    /// 参数空白、熔断开启、存储不可用或代际计数耗尽时返回 [`ContractErrorCategory`]。
+    /// 参数空白、目标工作区正清理中、存储不可用或代际计数耗尽时返回 [`ContractErrorCategory`]。
     pub async fn create_session(
         &self,
         workspace_path: String,

@@ -1929,7 +1929,7 @@ fn help_text() -> String {
            --subagent-days <N>             配合 storage compact 指定已完结子代理最小留存天数（默认 0）\n  \
            --advertise-url <URL>           配合 remote pairing-code 指定对外通告的 HTTPS 地址\n  \\
            --harness <BIN>                 配合 doctor 指定要探测的 Harness 可执行名（可重复）\n  \
-           --probe-acp                     配合 doctor 执行有界单次 ACP initialize 握手探针（熔断开启态跳过）\n  \
+           --probe-acp                     配合 doctor 执行有界单次 ACP initialize 握手探针（即用即关）\n  \
            --foreground                    配合 daemon start 在前台阻塞运行\n  \
            --allow-linux-keyfile-fallback  Linux 无可用密钥环时显式允许降级为 0600 本地密钥文件\n  \
            --json                          以结构化 JSON 格式输出诊断、设备或状态\n  \
