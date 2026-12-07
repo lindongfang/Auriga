@@ -6,7 +6,6 @@
 
 import type {
   AccessScope,
-  HarnessRuntimeConfigItem,
   HostDoctorSummary,
   PairedDeviceSummary,
   RemotePeerRole,
@@ -38,12 +37,6 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { id: "shortcuts", group: "会话与偏好", label: "快捷键" },
   { id: "diagnostics", group: "会话与偏好", label: "维护与诊断" },
 ];
-
-/** 全局并发进程池预设与上下界。 */
-export const GLOBAL_CONCURRENCY_PRESETS: readonly number[] = [4, 8, 12, 16];
-export const GLOBAL_CONCURRENCY_DEFAULT = 8;
-export const GLOBAL_CONCURRENCY_MIN = 1;
-export const GLOBAL_CONCURRENCY_MAX = 16;
 
 /** 新建会话默认权限模式选项（严格不硬编码 CLI 标志，仅作 UI 语义标签）。 */
 export type DefaultPermissionPreset =
@@ -284,38 +277,6 @@ export function validatePairingGrantRole(
   return { ok: true, grantedRole };
 }
 
-export type GlobalConcurrencyValidation =
-  | { readonly ok: true; readonly limit: number }
-  | { readonly ok: false; readonly message: string };
-
-/** 校验节点全局并发进程池上限（仅接受 `1..=16` 整数）。 */
-export function validateGlobalConcurrencyLimit(
-  rawLimit: number,
-): GlobalConcurrencyValidation {
-  if (
-    !Number.isInteger(rawLimit) ||
-    rawLimit < GLOBAL_CONCURRENCY_MIN ||
-    rawLimit > GLOBAL_CONCURRENCY_MAX
-  ) {
-    return {
-      ok: false,
-      message: `全局并发进程池上限必须为 ${GLOBAL_CONCURRENCY_MIN}..=${GLOBAL_CONCURRENCY_MAX} 的整数`,
-    };
-  }
-  return { ok: true, limit: rawLimit };
-}
-
-/** 将全局进程池输入框数值钳位至合法整数区间。 */
-export function clampGlobalConcurrencyLimit(value: number): number {
-  if (!Number.isFinite(value)) {
-    return GLOBAL_CONCURRENCY_DEFAULT;
-  }
-  return Math.min(
-    GLOBAL_CONCURRENCY_MAX,
-    Math.max(GLOBAL_CONCURRENCY_MIN, Math.round(value)),
-  );
-}
-
 export type CustomProgramValidation =
   | { readonly ok: true; readonly customProgram: string | null }
   | { readonly ok: false; readonly message: string };
@@ -394,13 +355,6 @@ export function validatePhysicalAbsoluteBackupPath(
     };
   }
   return { ok: true, cleanPath: clean };
-}
-
-/** 筛选当前已启用且处于风控熔断（`circuitState === "open"`）的 Harness 列表。 */
-export function getOpenCircuitHarnesses(
-  items: readonly HarnessRuntimeConfigItem[],
-): readonly HarnessRuntimeConfigItem[] {
-  return items.filter((item) => item.enabled && item.circuitState === "open");
 }
 
 /** 格式化单向脱敏的设备推送绑定摘要（严禁返回原始 HPKE 公钥或 `pt_*`）。 */

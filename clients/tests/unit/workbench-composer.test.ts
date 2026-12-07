@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { HarnessCapabilities, SessionTimelineState, TimelineGenerationToken } from "@auriga/contract-client";
 import {
   FORBIDDEN_HTML_SINKS,
@@ -31,7 +31,6 @@ import {
   validateAttachmentFile,
   type WorkspaceFileCandidate,
 } from "../../apps/desktop-workbench/src/workbench/composer/composer-model.js";
-import { createComposerPrewarmController } from "../../apps/desktop-workbench/src/workbench/composer/prewarm-controller.js";
 
 const APP_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -74,14 +73,23 @@ describe("F-05 源码/样式静态隔离与合规扫描", () => {
     expect(cleaned.toLowerCase()).not.toContain("-webkit-backdrop-filter");
   });
 
-  it("src/workbench/composer/ 全部文件零原生 <select>、零 innerHTML，app.tsx 挂载 ?composer-preview=1", () => {
+  it("src/workbench/composer/ 已物理删除 prewarm-controller 且零残留引用，零原生 <select>、零 innerHTML，app.tsx 挂载 ?composer-preview=1", () => {
     const dir = join(APP_ROOT, "src/workbench/composer");
+    expect(existsSync(join(dir, "prewarm-controller.ts"))).toBe(false);
     const files = readdirSync(dir).filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
     expect(files.length).toBeGreaterThanOrEqual(8);
     for (const file of files) {
       const raw = readFileSync(join(dir, file), "utf8");
       expect(findViolations(raw, FORBIDDEN_NATIVE_SELECT, file)).toEqual([]);
       expect(findViolations(raw, FORBIDDEN_HTML_SINKS, file)).toEqual([]);
+      expect(raw).not.toContain("prewarm-controller");
+      expect(raw).not.toContain("createComposerPrewarmController");
+      expect(raw).not.toContain("onPrewarm");
+      if (file === "ComposerPreview.tsx") {
+        expect(raw).not.toMatch(/sendCommand\([^;]*["']session_prewarm["']/);
+      } else {
+        expect(raw).not.toContain("session_prewarm");
+      }
     }
     const appSource = readFileSync(join(APP_ROOT, "src/app.tsx"), "utf8");
     expect(appSource).toContain('params?.get("composer-preview") === "1"');
@@ -90,7 +98,7 @@ describe("F-05 源码/样式静态隔离与合规扫描", () => {
   });
 });
 
-describe("WKBN-036: HarnessCapabilities 显隐门控、PlanChecklist 与冷预热控制器", () => {
+describe("WKBN-036: HarnessCapabilities 显隐门控与 PlanChecklist 状态提取", () => {
   it("按能力矩阵精确控制模型、推理强度、高危权限档与未知档位保真", () => {
     const codex = resolveCapabilityGateState(makeCaps(), null, undefined, "danger-full-access");
     expect(codex.showModelSelector).toBe(true);
@@ -218,129 +226,6 @@ describe("WKBN-036: HarnessCapabilities 显隐门控、PlanChecklist 与冷预�
     expect(idleCompletedSummary.shouldHide).toBe(true);
 
     expect(computePlanBarSummary(null, true).shouldHide).toBe(true);
-  });
-
-  it("预热控制器严格执行手势/程序自动聚焦/空白/冷却/归档/外部预览拦截，且防抖窗口连击不丢触发", async () => {
-    vi.useFakeTimers();
-    try {
-      let now = 1_000_000;
-      const dispatched: Array<readonly [string, string]> = [];
-      let currentDraft = "";
-
-      const ctrl = createComposerPrewarmController({
-        now: () => now,
-        debounceMs: 120,
-        cooldownMs: 30_000,
-        readLatestContext: () => ({
-          nodeId: "node-1",
-          sessionId: "sess-1",
-          connected: true,
-          canWrite: true,
-          isRunning: false,
-          archived: false,
-          isExternalPreview: false,
-          draftText: currentDraft,
-        }),
-        dispatchPrewarm: async (nid, sid) => {
-          dispatched.push([nid, sid]);
-        },
-      });
-
-      const baseCtx = {
-        nodeId: "node-1",
-        sessionId: "sess-1",
-        connected: true,
-        canWrite: true,
-        isRunning: false,
-        archived: false,
-        isExternalPreview: false,
-        draftText: "",
-      };
-
-      // 程序自动聚焦（无指针/Tab手势）及抑制窗口内均不触发
-      expect(ctrl.handleFocus(baseCtx)).toBe(false);
-      ctrl.suppressFocusWindow(500);
-      ctrl.markPointerGesture();
-      expect(ctrl.handleFocus(baseCtx)).toBe(false);
-
-      // 归档、外部预览、无写权限、离线、运行态与空白输入均禁止预热
-      now += 600;
-      expect(ctrl.handleFocus({ ...baseCtx, archived: true })).toBe(false);
-      expect(ctrl.handleFocus({ ...baseCtx, isExternalPreview: true })).toBe(false);
-      expect(ctrl.handleFocus({ ...baseCtx, canWrite: false })).toBe(false);
-      expect(ctrl.handleFocus({ ...baseCtx, connected: false })).toBe(false);
-      expect(ctrl.handleFocus({ ...baseCtx, isRunning: true })).toBe(false);
-      expect(
-        ctrl.handleDraftInput({ ...baseCtx, prevDraftText: "", nextDraftText: "   " }),
-      ).toBe(false);
-
-      // 防抖窗口内快速连击 "a" -> "ab"：第 2 次按键 prevDraftText 已非空，不得丢掉第 1 次触发
-      currentDraft = "a";
-      expect(
-        ctrl.handleDraftInput({ ...baseCtx, prevDraftText: "", nextDraftText: "a" }),
-      ).toBe(true);
-      currentDraft = "ab";
-      expect(
-        ctrl.handleDraftInput({ ...baseCtx, prevDraftText: "a", nextDraftText: "ab" }),
-      ).toBe(true);
-
-      await vi.advanceTimersByTimeAsync(120);
-      expect(dispatched).toEqual([["node-1", "sess-1"]]);
-
-      // 冷却期内（<30s）不再重复触发，超过 30s 后重新标记用户手势可再次触发
-      now += 5_000;
-      ctrl.markPointerGesture();
-      expect(ctrl.handleFocus(baseCtx)).toBe(false);
-      now += 31_000;
-      ctrl.markPointerGesture();
-      expect(ctrl.handleFocus(baseCtx)).toBe(true);
-      await vi.advanceTimersByTimeAsync(120);
-      expect(dispatched).toHaveLength(2);
-
-      // dispose 立即清理未到期定时器
-      now += 35_000;
-      ctrl.markPointerGesture();
-      expect(ctrl.handleFocus(baseCtx)).toBe(true);
-      ctrl.dispose();
-      await vi.advanceTimersByTimeAsync(200);
-      expect(dispatched).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("预热失败吞错清理在途状态并允许后续重试", async () => {
-    let shouldFail = true;
-    const ctrl = createComposerPrewarmController({
-      debounceMs: 0,
-      dispatchPrewarm: async () => {
-        if (shouldFail) {
-          throw new Error("prewarm transient error");
-        }
-      },
-    });
-    const ctx = {
-      nodeId: "n1",
-      sessionId: "s1",
-      connected: true,
-      canWrite: true,
-      isRunning: false,
-      archived: false,
-      isExternalPreview: false,
-      draftText: "hi",
-    };
-    expect(ctrl.triggerPostCreate(ctx)).toBe(true);
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(ctrl.isInFlight("n1", "s1")).toBe(false);
-    expect(ctrl.getWarmedAt("n1", "s1")).toBeUndefined();
-
-    shouldFail = false;
-    expect(ctrl.triggerPostCreate(ctx)).toBe(true);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(ctrl.getWarmedAt("n1", "s1")).toBeTypeOf("number");
   });
 });
 

@@ -29,7 +29,9 @@ use crate::domain::elicitation::{
     ElicitationTracker, PendingElicitation, build_elicitation_timeline_delta,
 };
 use crate::domain::session_config::{
-    validate_session_config_syntax, validate_session_config_update,
+    is_unprobed_standard_acp, validate_configured_against_capabilities,
+    validate_initial_session_config, validate_session_config_syntax,
+    validate_session_config_update,
 };
 use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
 use crate::ports::control_store::{
@@ -68,8 +70,8 @@ pub const MAX_PLAN_CHECKLIST_ITEM_TEXT_BYTES: usize = 512;
 /// 单个 `PlanChecklistPayload` JSON 序列化最大字节上限（`16 KiB`），防击穿控制帧预算。
 pub const MAX_PLAN_CHECKLIST_PAYLOAD_BYTES: usize = 16 * 1024;
 
-/// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（1 小时，`0` 表示关闭自动空闲卸载）。
-pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 60 * 60;
+/// 人工交互主会话连续无活动自动卸载底层进程的默认阈值（10 分钟，`0` 表示关闭自动空闲卸载）。
+pub const DEFAULT_IDLE_RECLAIM_SECONDS: u64 = 10 * 60;
 
 /// 仅由后台预热唤醒但尚未受理任何提示词的空会话空闲自动卸载默认阈值（3 分钟，`0` 表示禁用短阈值并回退标准阈值）。
 pub const DEFAULT_PREWARM_IDLE_RECLAIM_SECONDS: u64 = 180;
@@ -1200,8 +1202,26 @@ impl ActorContext {
     async fn ensure_harness_ready(
         &mut self,
     ) -> Result<Arc<dyn HarnessSessionHandle>, ContractErrorCategory> {
+        let target_model = self.configured_model.clone();
+        let target_permission_mode = self.configured_permission_mode.clone();
+        let (handle, _) = self
+            .ensure_harness_ready_with_target_config(
+                target_model.as_deref(),
+                target_permission_mode.as_deref(),
+                true,
+            )
+            .await?;
+        Ok(handle)
+    }
+
+    async fn ensure_harness_ready_with_target_config(
+        &mut self,
+        target_model: Option<&str>,
+        target_permission_mode: Option<&str>,
+        emit_watch_snapshot: bool,
+    ) -> Result<(Arc<dyn HarnessSessionHandle>, bool), ContractErrorCategory> {
         if let Some(existing) = &self.harness {
-            return Ok(Arc::clone(existing));
+            return Ok((Arc::clone(existing), false));
         }
 
         let spec = HarnessLaunchSpec {
@@ -1216,6 +1236,39 @@ impl ActorContext {
         } else {
             self.harness_port.start_session(spec).await?
         };
+
+        let effective_caps = if let Some(caps) = opened.session_capabilities.clone() {
+            caps
+        } else if is_unprobed_standard_acp(&self.capabilities) {
+            self.harness_port.capabilities(&self.harness_id).await
+        } else {
+            self.capabilities.clone()
+        };
+
+        let has_target_config = target_model.is_some() || target_permission_mode.is_some();
+        if has_target_config {
+            // 创建期未探测能力的 StandardAcp 会话，必须在绑定 native_session_id 前完成握手能力复核。
+            if (is_unprobed_standard_acp(&self.capabilities)
+                || opened.session_capabilities.is_some())
+                && let Err(err) = validate_configured_against_capabilities(
+                    target_model,
+                    target_permission_mode,
+                    &effective_caps,
+                )
+            {
+                let _ = opened.handle.shutdown().await;
+                return Err(err);
+            }
+            // 先于持久绑定 native_session_id 下发显式配置，失败立即原子回收受管进程句柄。
+            if let Err(err) = opened
+                .handle
+                .set_session_config(target_model, target_permission_mode)
+                .await
+            {
+                let _ = opened.handle.shutdown().await;
+                return Err(err);
+            }
+        }
 
         let mut bound_native_id: Option<String> = None;
         if let Some(new_native_id) = opened.native_session_id {
@@ -1237,44 +1290,31 @@ impl ActorContext {
             bound_native_id = Some(new_native_id);
         }
 
-        // 仅对用户经 session_config_update 显式配置过的维度同步下发，绝不对纯 initial_* 回填值误发。
-        if (self.configured_model.is_some() || self.configured_permission_mode.is_some())
-            && let Err(err) = opened
-                .handle
-                .set_session_config(
-                    self.configured_model.as_deref(),
-                    self.configured_permission_mode.as_deref(),
-                )
-                .await
-        {
-            let _ = opened.handle.shutdown().await;
-            return Err(err);
-        }
-
         if let Some(new_native_id) = bound_native_id {
             self.native_session_id = Some(new_native_id);
         }
-        if let Some(caps) = opened.session_capabilities {
-            self.capabilities = caps;
-        }
-        if self.display_model.is_none() {
+        self.capabilities = effective_caps;
+        if self.display_model.is_none() && target_model.is_none() {
             self.display_model = opened
                 .initial_model
                 .or_else(|| self.capabilities.default_model.clone());
         }
-        if self.display_permission_mode.is_none() {
+        if self.display_permission_mode.is_none() && target_permission_mode.is_none() {
             self.display_permission_mode = opened
                 .initial_permission_mode
                 .or_else(|| self.capabilities.default_permission_mode.clone());
         }
-        self.persist_session_config_snapshot();
-        self.sync_live_state_and_bump_watch();
 
         let handle = Arc::clone(&opened.handle);
         self.harness = Some(opened.handle);
         self.harness_events = Some(opened.events);
-        self.sync_warm_state();
-        Ok(handle)
+        if emit_watch_snapshot {
+            self.persist_session_config_snapshot();
+            self.sync_live_state_and_bump_watch();
+        } else {
+            self.sync_warm_state();
+        }
+        Ok((handle, has_target_config))
     }
 
     fn sync_warm_state(&self) {
@@ -2818,6 +2858,7 @@ impl ActorContext {
     ) -> Result<(), ContractErrorCategory> {
         let syntax = validate_session_config_syntax(&params)?;
 
+        let mut applied_on_open = false;
         if self.harness.is_none() {
             let missing_models = syntax.model.is_some() && self.capabilities.models.is_empty();
             let missing_permission_modes =
@@ -2832,14 +2873,30 @@ impl ActorContext {
                     if let Some(err) = self.harness_port.circuit_open_error(&self.harness_id) {
                         return Err(err);
                     }
-                    let _ = self.ensure_harness_ready().await?;
+                    let eff_model = syntax
+                        .model
+                        .clone()
+                        .or_else(|| self.configured_model.clone());
+                    let eff_mode = syntax
+                        .permission_mode
+                        .clone()
+                        .or_else(|| self.configured_permission_mode.clone());
+                    // 跳过建连中间 Watch 脉冲并在成功下发合并目标配置后免除二次重复 RPC。
+                    let (_, applied) = self
+                        .ensure_harness_ready_with_target_config(
+                            eff_model.as_deref(),
+                            eff_mode.as_deref(),
+                            false,
+                        )
+                        .await?;
+                    applied_on_open = applied;
                 }
             }
         }
 
         let patch = validate_session_config_update(&params, &self.capabilities)?;
 
-        if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
+        if !applied_on_open && let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             handle
                 .set_session_config(patch.model.as_deref(), patch.permission_mode.as_deref())
                 .await?;
@@ -3701,12 +3758,42 @@ impl SessionHub {
     ///
     /// 参数非法、分支名冲突/不合规、Worktree 未启用、存储故障或后续启动失败时返回 [`ContractErrorCategory`]
     /// （创建 Worktree 后若落库或启动失败会自动补偿移除新建工作树）。
-    #[allow(clippy::too_many_lines)]
     pub async fn create_session_with_worktree(
         &self,
         workspace_path: String,
         harness_id: String,
         title: Option<String>,
+        use_worktree: Option<bool>,
+        base_branch: Option<String>,
+        new_branch: Option<String>,
+    ) -> Result<SessionCreatedResult, ContractErrorCategory> {
+        self.create_session_with_options(
+            workspace_path,
+            harness_id,
+            title,
+            None,
+            None,
+            use_worktree,
+            base_branch,
+            new_branch,
+        )
+        .await
+    }
+
+    /// 在 `ControlStore` 登记工作区并创建主会话记录（支持初始模型/权限模式前置校验与可选隔离 Git Worktree）。
+    ///
+    /// # Errors
+    ///
+    /// 参数非法、驱动不支持所选配置维度、分支名冲突/不合规、Worktree 未启用、存储故障或后续启动失败时
+    /// 返回 [`ContractErrorCategory`]（创建前完成配置校验，绝不提前创建 Worktree 或拉起子进程）。
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub async fn create_session_with_options(
+        &self,
+        workspace_path: String,
+        harness_id: String,
+        title: Option<String>,
+        model: Option<String>,
+        permission_mode: Option<String>,
         use_worktree: Option<bool>,
         base_branch: Option<String>,
         new_branch: Option<String>,
@@ -3741,6 +3828,22 @@ impl SessionHub {
         if self.is_cleaning_workspace(&canonical_ws)? {
             return Err(ContractErrorCategory::InvalidRequest);
         }
+
+        // 若传入初始配置，在创建磁盘 Worktree 与写控制库之前完成零子进程校验并复用能力快照。
+        let has_explicit_init_cfg = model.is_some() || permission_mode.is_some();
+        let mut cached_caps: Option<HarnessCapabilities> = None;
+        let initial_cfg = if has_explicit_init_cfg {
+            let caps = self.harness_port.capabilities(&harness_id).await;
+            let patch = validate_initial_session_config(
+                model.as_deref(),
+                permission_mode.as_deref(),
+                &caps,
+            )?;
+            cached_caps = Some(caps);
+            patch
+        } else {
+            validate_initial_session_config(None, None, &HarnessCapabilities::default())?
+        };
 
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
         let now_ms = current_unix_ms();
@@ -3830,7 +3933,22 @@ impl SessionHub {
             }
         };
 
-        let capabilities = self.harness_port.capabilities(&harness_id).await;
+        let capabilities = match cached_caps {
+            Some(caps) => caps,
+            None => self.harness_port.capabilities(&harness_id).await,
+        };
+        if initial_cfg.model.is_some() || initial_cfg.permission_mode.is_some() {
+            let snap = SessionConfigSnapshot {
+                display_model: initial_cfg.model.clone(),
+                display_permission_mode: initial_cfg.permission_mode.clone(),
+                configured_model: initial_cfg.model,
+                configured_permission_mode: initial_cfg.permission_mode,
+                capabilities: Some(capabilities.clone()),
+            };
+            if let Ok(mut guard) = self.session_configs.lock() {
+                guard.insert(session_id.clone(), snap);
+            }
+        }
         let handle = match self.ensure_actor_for_record(stored, bound_ws_path).await {
             Ok(h) => h,
             Err(err) => {

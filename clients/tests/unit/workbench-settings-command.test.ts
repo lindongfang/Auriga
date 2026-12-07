@@ -1,25 +1,21 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
-import type {
-  HarnessRuntimeConfigItem,
-  PairedDeviceSummary,
-} from "@auriga/contract-client";
+import type { PairedDeviceSummary } from "@auriga/contract-client";
+import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
+import * as settingsHelpers from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
 import {
   DEFAULT_PERMISSION_PRESETS,
-  GLOBAL_CONCURRENCY_MAX,
-  GLOBAL_CONCURRENCY_MIN,
-  GLOBAL_CONCURRENCY_PRESETS,
   SETTINGS_TABS,
-  clampGlobalConcurrencyLimit,
   describeSettingsDeviceRevokePrompt,
   formatDesensitizedPushBindingSummary,
   getAllowedGrantRoles,
-  getOpenCircuitHarnesses,
   hasPairingCodePrefix,
   parseFailClosedPairingCode,
   resolveOfficialHarnessInstallHint,
   resolveSettingsCapabilities,
   validateCustomProgramPath,
-  validateGlobalConcurrencyLimit,
   validatePairingGrantRole,
   validatePhysicalAbsoluteBackupPath,
 } from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
@@ -50,7 +46,7 @@ function makePairingCode(overrides?: Partial<Record<string, unknown>>): string {
 }
 
 describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", () => {
-  test("设置中心严格遵循六标签顺序与全局并发池预设", () => {
+  test("设置中心严格遵循六标签顺序与默认权限预设，并移除已下线并发池/熔断导出", () => {
     expect(SETTINGS_TABS.map((t) => t.id)).toEqual([
       "environments",
       "harnesses",
@@ -59,10 +55,17 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
       "shortcuts",
       "diagnostics",
     ]);
-    expect(GLOBAL_CONCURRENCY_PRESETS).toEqual([4, 8, 12, 16]);
-    expect(GLOBAL_CONCURRENCY_MIN).toBe(1);
-    expect(GLOBAL_CONCURRENCY_MAX).toBe(16);
     expect(DEFAULT_PERMISSION_PRESETS.length).toBe(4);
+    expect("GLOBAL_CONCURRENCY_PRESETS" in settingsHelpers).toBe(false);
+    expect("GLOBAL_CONCURRENCY_DEFAULT" in settingsHelpers).toBe(false);
+    expect("GLOBAL_CONCURRENCY_MIN" in settingsHelpers).toBe(false);
+    expect("GLOBAL_CONCURRENCY_MAX" in settingsHelpers).toBe(false);
+    expect("validateGlobalConcurrencyLimit" in settingsHelpers).toBe(false);
+    expect("clampGlobalConcurrencyLimit" in settingsHelpers).toBe(false);
+    expect("getOpenCircuitHarnesses" in settingsHelpers).toBe(false);
+    expect("DEFAULT_PREWARM_COOLDOWN_MS" in opsHelpers).toBe(false);
+    expect("buildPrewarmScopeKey" in opsHelpers).toBe(false);
+    expect("shouldTriggerSessionPrewarm" in opsHelpers).toBe(false);
   });
 
   test("parseFailClosedPairingCode: 合法 https/wss 校验通过且完全剔除 pairingToken，非法格式失败关闭", () => {
@@ -158,17 +161,53 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(validateCustomProgramPath("codex.exe\0").ok).toBe(false);
   });
 
-  test("validateGlobalConcurrencyLimit 与 clampGlobalConcurrencyLimit 边界控制", () => {
-    expect(validateGlobalConcurrencyLimit(1).ok).toBe(true);
-    expect(validateGlobalConcurrencyLimit(8).ok).toBe(true);
-    expect(validateGlobalConcurrencyLimit(16).ok).toBe(true);
-    expect(validateGlobalConcurrencyLimit(0).ok).toBe(false);
-    expect(validateGlobalConcurrencyLimit(17).ok).toBe(false);
-    expect(validateGlobalConcurrencyLimit(3.5).ok).toBe(false);
-    expect(validateGlobalConcurrencyLimit(Number.NaN).ok).toBe(false);
-    expect(clampGlobalConcurrencyLimit(0)).toBe(1);
-    expect(clampGlobalConcurrencyLimit(99)).toBe(16);
-    expect(clampGlobalConcurrencyLimit(Number.NaN)).toBe(8);
+  test("CircuitBreakerBanner 与 prewarm-controller 物理删除且业务源码零残留，settings.css 样式收敛为 .aw-top-banner*", () => {
+    const appRoot = join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../apps/desktop-workbench",
+    );
+    expect(
+      existsSync(join(appRoot, "src/workbench/settings/CircuitBreakerBanner.tsx")),
+    ).toBe(false);
+    expect(
+      existsSync(join(appRoot, "src/workbench/composer/prewarm-controller.ts")),
+    ).toBe(false);
+
+    const srcRoot = join(appRoot, "src");
+    const walkSrc = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          out.push(...walkSrc(full));
+        } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+          out.push(full);
+        }
+      }
+      return out;
+    };
+
+    for (const filePath of walkSrc(srcRoot)) {
+      if (filePath.endsWith("mock-transport.ts")) continue;
+      const content = readFileSync(filePath, "utf8");
+      expect(content, filePath).not.toContain("CircuitBreakerBanner");
+      expect(content, filePath).not.toContain("prewarm-controller");
+      expect(content, filePath).not.toContain("createComposerPrewarmController");
+      expect(content, filePath).not.toContain("host_concurrency_update");
+      expect(content, filePath).not.toContain("harness_circuit_reset");
+      if (filePath.endsWith("ComposerPreview.tsx")) {
+        expect(content, filePath).not.toMatch(/sendCommand\([^;]*["']session_prewarm["']/);
+      } else {
+        expect(content, filePath).not.toContain("session_prewarm");
+      }
+    }
+
+    const rawCss = readFileSync(join(appRoot, "src/styles/settings.css"), "utf8");
+    const cleanedCss = rawCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(cleanedCss).toContain(".aw-top-banner");
+    expect(cleanedCss).not.toContain(".aw-stepper");
+    expect(cleanedCss).not.toContain(".aw-circuit-banner");
+    expect(cleanedCss.toLowerCase()).not.toContain("backdrop-filter");
   });
 
   test("validatePairingGrantRole: 允许 client 单向降级为 notifier，严禁 notifier 越权提级为 client", () => {
@@ -241,39 +280,11 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
     expect(notifier.visibleTabs).toEqual(["appearance", "shortcuts"]);
   });
 
-  test("getOpenCircuitHarnesses / 官方只读安装指引 / 设备脱敏摘要与分级撤销提示", () => {
-    const harnesses: HarnessRuntimeConfigItem[] = [
-      {
-        harnessId: "codex",
-        enabled: true,
-        customProgram: null,
-        detectedProgram: "/usr/bin/codex",
-        maxConcurrentProcesses: 4,
-        minConcurrentProcesses: 1,
-        maxConcurrentProcessesLimit: 8,
-        circuitState: "open",
-        circuitReason: "quota_exhausted",
-        circuitOpenedAtMs: 1000,
-        circuitDetail: "额度受限",
-        deploymentAdvisory: "local_single_tenant",
-      },
-      {
-        harnessId: "pi",
-        enabled: false,
-        customProgram: null,
-        detectedProgram: null,
-        maxConcurrentProcesses: 2,
-        minConcurrentProcesses: 1,
-        maxConcurrentProcessesLimit: 8,
-        circuitState: "open",
-        circuitReason: "auth_required",
-        circuitOpenedAtMs: 1000,
-        circuitDetail: "未启用不应触发顶栏熔断横幅",
-        deploymentAdvisory: "local_single_tenant",
-      },
-    ];
-    expect(getOpenCircuitHarnesses(harnesses).map((h) => h.harnessId)).toEqual(["codex"]);
+  test("官方只读安装指引 / 设备脱敏摘要与分级撤销提示", () => {
+    expect(resolveOfficialHarnessInstallHint("codex").command).toContain("codex");
     expect(resolveOfficialHarnessInstallHint("agy").command).toContain("agy");
+    expect(resolveOfficialHarnessInstallHint("pi").command).toContain("pi");
+    expect(resolveOfficialHarnessInstallHint("custom-agent").command).toContain("custom-agent");
 
     const notifierDev: PairedDeviceSummary = {
       deviceId: "dev-notify-1",

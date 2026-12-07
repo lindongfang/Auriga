@@ -474,13 +474,6 @@ export function ComposerPreview() {
     return chip;
   };
 
-  const handlePrewarm = async (_nid: string, sid: string) => {
-    await mock.transport.sendCommand(nextRequestId(), "session_prewarm", {
-      sessionId: sid,
-    });
-    appendLog("session_prewarm", { sessionId: sid });
-  };
-
   const handleChangeModel = async (nextModel: string) => {
     const sid = untrack(() => activeSession()?.sessionId);
     if (!sid) return;
@@ -840,8 +833,6 @@ export function ComposerPreview() {
             onRemoveMention={(path) => store.removeMentionChip(path, activeScopeKey())}
             onUploadAttachment={handleUploadAttachment}
             onRemoveAttachment={(blobId) => store.removePendingAttachment(blobId, activeScopeKey())}
-            prewarmDebounceMs={0}
-            onPrewarm={handlePrewarm}
             onChangeModel={handleChangeModel}
             onChangePermissionMode={handleChangePermissionMode}
             onSendPrompt={handleSendPrompt}

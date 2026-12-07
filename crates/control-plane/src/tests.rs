@@ -343,7 +343,7 @@ fn trust_gate_admits_local_owner_only_with_owner_evidence_and_local_client_kind(
     );
 
     let policy = session_hub::SessionResourcePolicy::default();
-    assert_eq!(policy.idle_reclaim_seconds, 3600);
+    assert_eq!(policy.idle_reclaim_seconds, 600);
     assert_eq!(policy.prewarm_idle_reclaim_seconds, 180);
     assert_eq!(
         session_hub::SessionResourcePolicy {
@@ -6276,7 +6276,7 @@ mod c01_contract_stubs_tests {
             other => panic!("expected SessionCreate Ok, got {other:?}"),
         };
 
-        // 7. session_create / session_fork / session_archive / session_delete_hard 入口前置非静默拒绝。
+        // 7. session_create 权限矩阵、空白拦截及默认未声明能力窄端口兜底拒绝；fork/archive/delete_hard 未实现 Worktree 守卫。
         for (idx, bad_create) in [
             SessionCreateParams {
                 workspace_path: "D:/repo-c01".to_owned(),
@@ -6312,6 +6312,20 @@ mod c01_contract_stubs_tests {
         .into_iter()
         .enumerate()
         {
+            for (tag, g) in [("adm", &admin_grant), ("not", &notifier_grant)] {
+                assert!(matches!(
+                    app.execute_idempotent_command(
+                        g,
+                        &format!("create-unauth-{tag}-{idx}"),
+                        CommandPayload::SessionCreate(bad_create.clone()),
+                    )
+                    .await,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::Unauthorized,
+                        ..
+                    }
+                ));
+            }
             assert!(matches!(
                 app.execute_idempotent_command(
                     &owner_grant,
@@ -6325,6 +6339,27 @@ mod c01_contract_stubs_tests {
                 }
             ));
         }
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "create-blank-model",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-c01".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: Some("   ".to_owned()),
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
 
         // 不存在 session_id 与存在 real_sid 下，fork/archive/delete_hard 的未实现 Worktree 参数均前置拒收。
         for sid in [real_sid.as_str(), "missing-session-id"] {
@@ -10572,6 +10607,1712 @@ mod b07_workspace_fs_tests {
                 "/trusted/workspace/b07-alpha"
             );
         }
+
+        app.shutdown_sessions().await;
+    }
+}
+
+mod cp01_session_init_config_tests {
+    use std::collections::{HashMap, HashSet};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use auriga_contract::{
+        ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
+        ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessCapabilities,
+        HarnessPermissionModeWire, HelloFrame, ServerFrame, SessionConfigUpdateParams,
+        SessionCreateParams, SessionListParams, SessionPromptParams, SubscriptionTarget,
+        TimelineDelta, TimelineEventStamp, WatchState, WatchTopic,
+    };
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind, TrustGate};
+    use crate::ingress::{
+        ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
+    };
+    use crate::ports::control_store::{
+        ApprovalAuditRecord, ControlBackupMetadata, ControlStore, ControlStoreError,
+        InMemoryControlStore, NodeIdentityRecord, PairedDeviceRecord, PairedDeviceWrite,
+        PersistentIdempotencyEntry, PersistentIdempotencyLookup, PushTargetRecord, SessionRecord,
+        StoreReadiness, TrustRecordSignFn, WorkspaceRecord,
+    };
+    use crate::ports::harness::{
+        BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
+        HarnessStreamEvent, OpenedHarnessSession,
+    };
+    use crate::ports::snapshot::{
+        SnapshotRecoverySource, SnapshotRecoveryState, SnapshotWriteSink,
+    };
+    use crate::ports::worktree::{WorktreeCreateRequest, WorktreePort, WorktreePrepared};
+
+    #[derive(Default)]
+    struct SharedControlStore {
+        inner: InMemoryControlStore,
+        create_session_calls: AtomicUsize,
+    }
+
+    impl ControlStore for SharedControlStore {
+        fn readiness(&self) -> Result<StoreReadiness, ContractErrorCategory> {
+            self.inner.readiness()
+        }
+
+        fn register_workspace(
+            &self,
+            record: WorkspaceRecord,
+        ) -> Result<WorkspaceRecord, ControlStoreError> {
+            self.inner.register_workspace(record)
+        }
+
+        fn get_workspace(
+            &self,
+            workspace_id: &str,
+        ) -> Result<Option<WorkspaceRecord>, ControlStoreError> {
+            self.inner.get_workspace(workspace_id)
+        }
+
+        fn list_workspaces(&self) -> Result<Vec<WorkspaceRecord>, ControlStoreError> {
+            self.inner.list_workspaces()
+        }
+
+        fn create_session(
+            &self,
+            record: SessionRecord,
+        ) -> Result<SessionRecord, ControlStoreError> {
+            self.create_session_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.create_session(record)
+        }
+
+        fn get_session(
+            &self,
+            session_id: &str,
+        ) -> Result<Option<SessionRecord>, ControlStoreError> {
+            self.inner.get_session(session_id)
+        }
+
+        fn list_sessions(
+            &self,
+            include_archived: bool,
+        ) -> Result<Vec<SessionRecord>, ControlStoreError> {
+            self.inner.list_sessions(include_archived)
+        }
+
+        fn update_session_title(
+            &self,
+            session_id: &str,
+            title: Option<String>,
+            updated_at_ms: i64,
+        ) -> Result<SessionRecord, ControlStoreError> {
+            self.inner
+                .update_session_title(session_id, title, updated_at_ms)
+        }
+
+        fn bind_native_session_id(
+            &self,
+            session_id: &str,
+            native_session_id: &str,
+            updated_at_ms: i64,
+        ) -> Result<SessionRecord, ControlStoreError> {
+            self.inner
+                .bind_native_session_id(session_id, native_session_id, updated_at_ms)
+        }
+
+        fn check_persistent_idempotency(
+            &self,
+            client_id: &str,
+            request_id: &str,
+            fingerprint: &str,
+            now_ms: i64,
+            window_ms: i64,
+        ) -> Result<PersistentIdempotencyLookup, ControlStoreError> {
+            self.inner.check_persistent_idempotency(
+                client_id,
+                request_id,
+                fingerprint,
+                now_ms,
+                window_ms,
+            )
+        }
+
+        fn record_persistent_idempotency(
+            &self,
+            entry: PersistentIdempotencyEntry,
+            max_per_client: usize,
+            prune_before_ms: i64,
+        ) -> Result<(), ControlStoreError> {
+            self.inner
+                .record_persistent_idempotency(entry, max_per_client, prune_before_ms)
+        }
+
+        fn record_approval_audit(
+            &self,
+            record: ApprovalAuditRecord,
+        ) -> Result<(), ControlStoreError> {
+            self.inner.record_approval_audit(record)
+        }
+
+        fn finalize_approval_audit(
+            &self,
+            session_id: &str,
+            approval_id: &str,
+            committed: bool,
+        ) -> Result<(), ControlStoreError> {
+            self.inner
+                .finalize_approval_audit(session_id, approval_id, committed)
+        }
+
+        fn list_approval_audits(
+            &self,
+            session_id: &str,
+        ) -> Result<Vec<ApprovalAuditRecord>, ControlStoreError> {
+            self.inner.list_approval_audits(session_id)
+        }
+
+        fn set_session_archived(
+            &self,
+            session_id: &str,
+            archived: bool,
+            updated_at_ms: i64,
+        ) -> Result<SessionRecord, ControlStoreError> {
+            self.inner
+                .set_session_archived(session_id, archived, updated_at_ms)
+        }
+
+        fn mark_session_worktree_cleaned(
+            &self,
+            session_id: &str,
+            cleaned: bool,
+            updated_at_ms: i64,
+        ) -> Result<SessionRecord, ControlStoreError> {
+            self.inner
+                .mark_session_worktree_cleaned(session_id, cleaned, updated_at_ms)
+        }
+
+        fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
+            self.inner.delete_session_hard(session_id)
+        }
+
+        fn find_session_by_native_id(
+            &self,
+            workspace_id: &str,
+            harness_id: &str,
+            native_session_id: &str,
+        ) -> Result<Option<SessionRecord>, ControlStoreError> {
+            self.inner
+                .find_session_by_native_id(workspace_id, harness_id, native_session_id)
+        }
+
+        fn get_or_init_node_identity(
+            &self,
+            default_node_id: &str,
+            default_fingerprint: &str,
+            now_ms: i64,
+        ) -> Result<NodeIdentityRecord, ControlStoreError> {
+            self.inner
+                .get_or_init_node_identity(default_node_id, default_fingerprint, now_ms)
+        }
+
+        fn rotate_node_identity_and_clear_paired_devices(
+            &self,
+            new_node_id: &str,
+            new_fingerprint: &str,
+            now_ms: i64,
+        ) -> Result<NodeIdentityRecord, ControlStoreError> {
+            self.inner.rotate_node_identity_and_clear_paired_devices(
+                new_node_id,
+                new_fingerprint,
+                now_ms,
+            )
+        }
+
+        fn upsert_paired_device_record(
+            &self,
+            record: PairedDeviceRecord,
+        ) -> Result<(), ControlStoreError> {
+            self.inner.upsert_paired_device_record(record)
+        }
+
+        fn list_paired_device_records(&self) -> Result<Vec<PairedDeviceRecord>, ControlStoreError> {
+            self.inner.list_paired_device_records()
+        }
+
+        fn approve_or_repair_device_record(
+            &self,
+            write: PairedDeviceWrite,
+            sign_fn: TrustRecordSignFn,
+        ) -> Result<PairedDeviceRecord, ControlStoreError> {
+            self.inner.approve_or_repair_device_record(write, sign_fn)
+        }
+
+        fn revoke_paired_device_record(
+            &self,
+            device_id: &str,
+            updated_at_ms: i64,
+            sign_fn: TrustRecordSignFn,
+        ) -> Result<Option<PairedDeviceRecord>, ControlStoreError> {
+            self.inner
+                .revoke_paired_device_record(device_id, updated_at_ms, sign_fn)
+        }
+
+        fn backup_online_to_path(
+            &self,
+            dest_sqlite_path: &Path,
+        ) -> Result<ControlBackupMetadata, ControlStoreError> {
+            self.inner.backup_online_to_path(dest_sqlite_path)
+        }
+
+        fn upsert_push_target_record(
+            &self,
+            record: PushTargetRecord,
+        ) -> Result<PushTargetRecord, ControlStoreError> {
+            self.inner.upsert_push_target_record(record)
+        }
+
+        fn delete_push_target_for_client(
+            &self,
+            client_device_id: &str,
+        ) -> Result<Option<String>, ControlStoreError> {
+            self.inner.delete_push_target_for_client(client_device_id)
+        }
+
+        fn list_push_target_records(&self) -> Result<Vec<PushTargetRecord>, ControlStoreError> {
+            self.inner.list_push_target_records()
+        }
+    }
+
+    #[derive(Default)]
+    struct TrackingSnapshotSink {
+        dirty_sessions: Mutex<HashSet<String>>,
+    }
+
+    impl TrackingSnapshotSink {
+        fn is_dirty(&self, sid: &str) -> bool {
+            self.dirty_sessions.lock().is_ok_and(|g| g.contains(sid))
+        }
+    }
+
+    impl SnapshotWriteSink for TrackingSnapshotSink {
+        fn mark_session_active(&self, root_session_id: &str) {
+            if let Ok(mut guard) = self.dirty_sessions.lock() {
+                guard.insert(root_session_id.to_owned());
+            }
+        }
+
+        fn append_delta(
+            &self,
+            _root_session_id: &str,
+            _stamp: TimelineEventStamp,
+            _merge_mode: DeltaMergeMode,
+            _delta: TimelineDelta,
+        ) {
+        }
+
+        fn flush_session_clean(&self, root_session_id: &str) {
+            if let Ok(mut guard) = self.dirty_sessions.lock() {
+                guard.remove(root_session_id);
+            }
+        }
+    }
+
+    struct StubRecovery(SnapshotRecoveryState);
+    impl SnapshotRecoverySource for StubRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            self.0
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingWorktreePort {
+        prepare_calls: AtomicUsize,
+        remove_calls: AtomicUsize,
+    }
+
+    impl WorktreePort for CountingWorktreePort {
+        fn is_enabled(&self) -> bool {
+            true
+        }
+
+        fn probe_git_branch<'a>(
+            &'a self,
+            _workspace_path: &'a str,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { Some("main".to_owned()) })
+        }
+
+        fn prepare_worktree(
+            &self,
+            req: WorktreeCreateRequest,
+        ) -> BoxFuture<'_, Result<WorktreePrepared, ContractErrorCategory>> {
+            let n = self.prepare_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move {
+                Ok(WorktreePrepared {
+                    canonical_worktree_path: format!("{}/__cp01_wt_{n}", req.source_workspace_path),
+                    git_branch: req.new_branch,
+                    worktree_display_path: format!("worktrees/cp01/{n}"),
+                })
+            })
+        }
+
+        fn remove_worktree<'a>(
+            &'a self,
+            _canonical_worktree_path: &'a str,
+        ) -> BoxFuture<'a, Result<bool, ContractErrorCategory>> {
+            self.remove_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    #[derive(Default)]
+    struct Cp01StubHarnessState {
+        caps_by_harness: Mutex<HashMap<String, HarnessCapabilities>>,
+        opened_caps_by_harness: Mutex<HashMap<String, HarnessCapabilities>>,
+        refresh_caps_on_open: AtomicBool,
+        opened_initial_model: Mutex<Option<String>>,
+        opened_initial_mode: Mutex<Option<String>>,
+        fail_set_config_with: Mutex<Option<ContractErrorCategory>>,
+        start_calls: AtomicUsize,
+        resume_calls: AtomicUsize,
+        set_config_calls: AtomicUsize,
+        prompt_calls: AtomicUsize,
+        shutdown_calls: AtomicUsize,
+        applied_configs: Mutex<Vec<(Option<String>, Option<String>)>>,
+    }
+
+    struct Cp01StubHarnessPort {
+        state: Arc<Cp01StubHarnessState>,
+    }
+
+    struct Cp01StubSession {
+        state: Arc<Cp01StubHarnessState>,
+        events_tx: mpsc::Sender<HarnessStreamEvent>,
+    }
+
+    impl HarnessSessionHandle for Cp01StubSession {
+        fn prompt(
+            &self,
+            _text: &str,
+            _attachment_blob_ids: &[String],
+        ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.state.prompt_calls.fetch_add(1, Ordering::SeqCst);
+            let tx = self.events_tx.clone();
+            Box::pin(async move {
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnStarted {
+                        native_turn_id: "nt-cp01".to_owned(),
+                    })
+                    .await;
+                let _ = tx
+                    .send(HarnessStreamEvent::TurnFinished {
+                        stop_reason: "end_turn".to_owned(),
+                    })
+                    .await;
+                Ok(())
+            })
+        }
+
+        fn set_session_config<'a>(
+            &'a self,
+            model: Option<&'a str>,
+            permission_mode: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<(), ContractErrorCategory>> {
+            self.state.set_config_calls.fetch_add(1, Ordering::SeqCst);
+            let m = model.map(str::to_owned);
+            let pm = permission_mode.map(str::to_owned);
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                if let Some(err) = state.fail_set_config_with.lock().ok().and_then(|g| *g) {
+                    return Err(err);
+                }
+                if let Ok(mut applied) = state.applied_configs.lock() {
+                    applied.push((m, pm));
+                }
+                Ok(())
+            })
+        }
+
+        fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
+            self.state.shutdown_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl HarnessPort for Cp01StubHarnessPort {
+        fn connection_health(
+            &self,
+            _connection_id: &str,
+        ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+
+        fn capabilities(&self, harness_id: &str) -> BoxFuture<'_, HarnessCapabilities> {
+            let caps = self
+                .state
+                .caps_by_harness
+                .lock()
+                .ok()
+                .and_then(|m| m.get(harness_id).cloned())
+                .unwrap_or_default();
+            Box::pin(async move { caps })
+        }
+
+        fn start_session(
+            &self,
+            spec: HarnessLaunchSpec,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            let n = self.state.start_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(32);
+                let session_capabilities = state
+                    .opened_caps_by_harness
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&spec.harness_id).cloned());
+                if state.refresh_caps_on_open.load(Ordering::SeqCst)
+                    && let Some(ref discovered) = session_capabilities
+                    && let Ok(mut guard) = state.caps_by_harness.lock()
+                {
+                    guard.insert(spec.harness_id.clone(), discovered.clone());
+                }
+                let initial_model = state
+                    .opened_initial_model
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let initial_permission_mode = state
+                    .opened_initial_mode
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(format!("nat-cp01-{n}")),
+                    handle: Arc::new(Cp01StubSession {
+                        state,
+                        events_tx: tx,
+                    }),
+                    events: rx,
+                    session_capabilities,
+                    initial_model,
+                    initial_permission_mode,
+                })
+            })
+        }
+
+        fn resume_session(
+            &self,
+            spec: HarnessLaunchSpec,
+            native_session_id: String,
+        ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+            self.state.resume_calls.fetch_add(1, Ordering::SeqCst);
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(32);
+                let session_capabilities = state
+                    .opened_caps_by_harness
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&spec.harness_id).cloned());
+                let initial_model = state
+                    .opened_initial_model
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                let initial_permission_mode = state
+                    .opened_initial_mode
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                Ok(OpenedHarnessSession {
+                    native_session_id: Some(native_session_id),
+                    handle: Arc::new(Cp01StubSession {
+                        state,
+                        events_tx: tx,
+                    }),
+                    events: rx,
+                    session_capabilities,
+                    initial_model,
+                    initial_permission_mode,
+                })
+            })
+        }
+    }
+
+    struct IngressTestClient {
+        tx: mpsc::Sender<ClientFrame>,
+        rx: mpsc::Receiver<ServerFrame>,
+        buffered_watch_sessions: Vec<(u64, Vec<auriga_contract::SessionSummary>)>,
+    }
+
+    impl IngressTestClient {
+        async fn connect_local(
+            app: Arc<ControlPlaneApp>,
+            registry: Arc<ConnectionRegistry>,
+            shutdown: CancellationToken,
+            client_kind: ClientKind,
+        ) -> Self {
+            let (tx, mut rx) = if client_kind == ClientKind::LocalWorkbench {
+                open_in_process_channel(app, registry, shutdown)
+            } else {
+                let (client_tx, server_rx) = mpsc::channel(64);
+                let (server_tx, client_rx) = mpsc::channel(64);
+                tokio::spawn(serve_connection(
+                    app,
+                    registry,
+                    IngressPeerAuth::Local(LocalPeerEvidence::OsPeerCredential(super::owner())),
+                    server_rx,
+                    server_tx,
+                    shutdown,
+                ));
+                (client_tx, client_rx)
+            };
+            let _ = tx
+                .send(ClientFrame::Hello {
+                    hello: HelloFrame::current(client_kind),
+                    device_assertion: None,
+                })
+                .await;
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(2), rx.recv()).await,
+                Ok(Some(ServerFrame::Welcome { .. }))
+            ));
+            Self {
+                tx,
+                rx,
+                buffered_watch_sessions: Vec::new(),
+            }
+        }
+
+        async fn connect_remote(
+            app: Arc<ControlPlaneApp>,
+            registry: Arc<ConnectionRegistry>,
+            trust: &TrustGate,
+            shutdown: CancellationToken,
+            client_kind: ClientKind,
+            device_id: &str,
+        ) -> Self {
+            let hello = HelloFrame::current(client_kind);
+            let grant = trust
+                .admit_remote(&hello, &super::assertion(device_id, "valid-jws"))
+                .expect("admit remote");
+            let (tx, server_rx) = mpsc::channel(64);
+            let (server_tx, mut rx) = mpsc::channel(64);
+            tokio::spawn(serve_connection(
+                app,
+                registry,
+                IngressPeerAuth::PreAuthorized(grant),
+                server_rx,
+                server_tx,
+                shutdown,
+            ));
+            let _ = tx
+                .send(ClientFrame::Hello {
+                    hello,
+                    device_assertion: None,
+                })
+                .await;
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(2), rx.recv()).await,
+                Ok(Some(ServerFrame::Welcome { .. }))
+            ));
+            Self {
+                tx,
+                rx,
+                buffered_watch_sessions: Vec::new(),
+            }
+        }
+
+        async fn command(&mut self, request_id: &str, command: CommandPayload) -> CommandOutcome {
+            self.tx
+                .send(ClientFrame::Command {
+                    request_id: request_id.to_owned(),
+                    command,
+                })
+                .await
+                .expect("send command");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                if let Ok(Some(frame)) =
+                    tokio::time::timeout(Duration::from_secs(2), self.rx.recv()).await
+                {
+                    match frame {
+                        ServerFrame::CommandResult {
+                            request_id: id,
+                            outcome,
+                        } if id == request_id => return outcome,
+                        ServerFrame::WatchUpdate {
+                            revision,
+                            state: WatchState::SessionsSummary(items),
+                            ..
+                        } => {
+                            self.buffered_watch_sessions.push((revision, items));
+                        }
+                        _ => {}
+                    }
+                } else {
+                    break;
+                }
+            }
+            panic!("timed out waiting for command result {request_id}");
+        }
+
+        async fn subscribe_sessions_summary(&mut self, sub_id: &str) {
+            self.tx
+                .send(ClientFrame::Subscribe {
+                    subscription_id: sub_id.to_owned(),
+                    target: SubscriptionTarget::Watch {
+                        topic: WatchTopic::SessionsSummary,
+                    },
+                })
+                .await
+                .expect("send subscribe");
+            let _ = self
+                .wait_watch_sessions(|_| true, Duration::from_secs(2))
+                .await;
+        }
+
+        async fn wait_watch_sessions<F>(
+            &mut self,
+            mut predicate: F,
+            timeout: Duration,
+        ) -> (u64, Vec<auriga_contract::SessionSummary>)
+        where
+            F: FnMut(&[auriga_contract::SessionSummary]) -> bool,
+        {
+            if let Some(pos) = self
+                .buffered_watch_sessions
+                .iter()
+                .position(|(_, items)| predicate(items))
+            {
+                return self.buffered_watch_sessions.remove(pos);
+            }
+            let deadline = tokio::time::Instant::now() + timeout;
+            while tokio::time::Instant::now() < deadline {
+                let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if let Ok(Some(frame)) = tokio::time::timeout(remain, self.rx.recv()).await
+                    && let ServerFrame::WatchUpdate {
+                        revision,
+                        state: WatchState::SessionsSummary(items),
+                        ..
+                    } = frame
+                {
+                    if predicate(&items) {
+                        return (revision, items);
+                    }
+                    self.buffered_watch_sessions.push((revision, items));
+                }
+            }
+            panic!("timed out waiting for matching WatchTopic::SessionsSummary");
+        }
+
+        async fn drain_pending_watch_sessions(&mut self) {
+            self.buffered_watch_sessions.clear();
+            while let Ok(Some(_frame)) =
+                tokio::time::timeout(Duration::from_millis(30), self.rx.recv()).await
+            {}
+        }
+    }
+
+    fn native_codex_caps() -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            models: vec!["gpt-5.4".to_owned(), "gpt-5.4-mini".to_owned()],
+            default_model: Some("gpt-5.4".to_owned()),
+            permission_modes: vec![
+                HarnessPermissionModeWire {
+                    id: "read-only".to_owned(),
+                    label: "只读".to_owned(),
+                    description: None,
+                    dangerous: false,
+                },
+                HarnessPermissionModeWire {
+                    id: "workspace-write".to_owned(),
+                    label: "受控写入".to_owned(),
+                    description: None,
+                    dangerous: false,
+                },
+            ],
+            default_permission_mode: Some("workspace-write".to_owned()),
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn probed_pi_caps() -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            models: vec!["claude-sonnet-4".to_owned()],
+            default_model: Some("claude-sonnet-4".to_owned()),
+            permission_modes: Vec::new(),
+            default_permission_mode: None,
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn unprobed_acp_caps() -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn full_acp_caps() -> HarnessCapabilities {
+        HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            models: vec!["gemini-2.5-pro".to_owned(), "gemini-2.5-flash".to_owned()],
+            default_model: Some("gemini-2.5-pro".to_owned()),
+            permission_modes: vec![
+                HarnessPermissionModeWire {
+                    id: "ask".to_owned(),
+                    label: "询问".to_owned(),
+                    description: None,
+                    dangerous: false,
+                },
+                HarnessPermissionModeWire {
+                    id: "auto".to_owned(),
+                    label: "自动".to_owned(),
+                    description: None,
+                    dangerous: true,
+                },
+            ],
+            default_permission_mode: Some("ask".to_owned()),
+            ..HarnessCapabilities::default()
+        }
+    }
+
+    fn setup_app(
+        store: Arc<SharedControlStore>,
+        sink: Arc<TrackingSnapshotSink>,
+        state: Arc<Cp01StubHarnessState>,
+        wt_port: Arc<CountingWorktreePort>,
+    ) -> (
+        Arc<ControlPlaneApp>,
+        Arc<TrustGate>,
+        Arc<ConnectionRegistry>,
+    ) {
+        let trust = Arc::new(TrustGate::new(
+            0xC901_u64,
+            super::owner(),
+            Box::new(super::FixedJwsVerifier),
+        ));
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let adm_tok = owner_grant.admin_token().unwrap_or_else(|| unreachable!());
+        trust
+            .approve_pairing(
+                adm_tok,
+                PairedDevice {
+                    device_id: "cp01-remote-client".to_owned(),
+                    kind: PairedDeviceKind::Client,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        trust
+            .approve_pairing(
+                adm_tok,
+                PairedDevice {
+                    device_id: "cp01-remote-notifier".to_owned(),
+                    kind: PairedDeviceKind::Notifier {
+                        notifier_scope_id: 9,
+                    },
+                    public_key: vec![4, 5, 6],
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        let mut cfg = AppConfig::new("cp01-node");
+        cfg.worktree_port = wt_port;
+        let app = Arc::new(ControlPlaneApp::new(
+            cfg,
+            Arc::clone(&trust),
+            store,
+            Arc::new(StubRecovery(super::fresh_session())),
+            sink,
+            Arc::new(Cp01StubHarnessPort { state }),
+        ));
+        let registry = ConnectionRegistry::new();
+        (app, trust, registry)
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn sess_033_create_init_config_rbac_zero_spawn_cold_echo_and_idempotency() {
+        let store = Arc::new(SharedControlStore::default());
+        let sink = Arc::new(TrackingSnapshotSink::default());
+        let state = Arc::new(Cp01StubHarnessState::default());
+        {
+            let mut map = state.caps_by_harness.lock().expect("caps");
+            map.insert("codex".to_owned(), native_codex_caps());
+            map.insert("pi".to_owned(), probed_pi_caps());
+            map.insert("agy".to_owned(), unprobed_acp_caps());
+        }
+        let wt_port = Arc::new(CountingWorktreePort::default());
+        let (app, trust, registry) = setup_app(
+            Arc::clone(&store),
+            Arc::clone(&sink),
+            Arc::clone(&state),
+            Arc::clone(&wt_port),
+        );
+        let shutdown = CancellationToken::new();
+
+        let mut owner = IngressTestClient::connect_local(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.clone(),
+            ClientKind::LocalWorkbench,
+        )
+        .await;
+        let mut observer = IngressTestClient::connect_local(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.clone(),
+            ClientKind::LocalWorkbench,
+        )
+        .await;
+        let mut admin = IngressTestClient::connect_local(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.clone(),
+            ClientKind::LocalAdminCli,
+        )
+        .await;
+        let mut remote = IngressTestClient::connect_remote(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            &trust,
+            shutdown.clone(),
+            ClientKind::RemoteSessionClient,
+            "cp01-remote-client",
+        )
+        .await;
+        let mut notifier = IngressTestClient::connect_remote(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            &trust,
+            shutdown.clone(),
+            ClientKind::RemoteNotifierRelay,
+            "cp01-remote-notifier",
+        )
+        .await;
+
+        observer.subscribe_sessions_summary("watch-s33").await;
+
+        // 1. 权限矩阵：LocalAdmin 与 RemoteNotifier 一律返回 Unauthorized 且零落库/零 Worktree/零进程。
+        let unauth_cmd = CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: "D:/repo-cp01".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: None,
+            model: Some("gpt-5.4-mini".to_owned()),
+            permission_mode: Some("read-only".to_owned()),
+            use_worktree: Some(true),
+            base_branch: None,
+            new_branch: Some("feat/unauth".to_owned()),
+        });
+        assert!(matches!(
+            admin.command("s33-unauth-adm", unauth_cmd.clone()).await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+        assert!(matches!(
+            notifier.command("s33-unauth-not", unauth_cmd).await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                ..
+            }
+        ));
+        assert_eq!(store.create_session_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(wt_port.prepare_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(state.start_calls.load(Ordering::SeqCst), 0);
+
+        // 2. 失败前置校验（含 use_worktree: Some(true) 防假阳性）：零落库、零创建 Worktree、零启子进程。
+        for (req_id, params, expected_err) in [
+            (
+                "bad-blank-model-codex",
+                SessionCreateParams {
+                    workspace_path: "D:/repo-cp01".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: Some("  \t ".to_owned()),
+                    permission_mode: None,
+                    use_worktree: Some(true),
+                    base_branch: None,
+                    new_branch: Some("feat/bad-1".to_owned()),
+                },
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                "bad-blank-mode-acp",
+                SessionCreateParams {
+                    workspace_path: "D:/repo-cp01".to_owned(),
+                    harness_id: "agy".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: Some(String::new()),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                },
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                "bad-oob-model-codex",
+                SessionCreateParams {
+                    workspace_path: "D:/repo-cp01".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: Some("nonexistent-model".to_owned()),
+                    permission_mode: None,
+                    use_worktree: Some(true),
+                    base_branch: None,
+                    new_branch: Some("feat/bad-2".to_owned()),
+                },
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                "bad-oob-mode-codex",
+                SessionCreateParams {
+                    workspace_path: "D:/repo-cp01".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: None,
+                    permission_mode: Some("--yolo".to_owned()),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                },
+                ContractErrorCategory::InvalidRequest,
+            ),
+            (
+                "bad-unsupported-pi-mode",
+                SessionCreateParams {
+                    workspace_path: "D:/repo-cp01".to_owned(),
+                    harness_id: "pi".to_owned(),
+                    title: None,
+                    model: Some("claude-sonnet-4".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                    use_worktree: Some(true),
+                    base_branch: None,
+                    new_branch: Some("feat/bad-3".to_owned()),
+                },
+                ContractErrorCategory::CapabilityUnsupported,
+            ),
+            (
+                "bad-unsupported-unknown-driver",
+                SessionCreateParams {
+                    workspace_path: "D:/repo-cp01".to_owned(),
+                    harness_id: "unknown-drv".to_owned(),
+                    title: None,
+                    model: Some("m1".to_owned()),
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                },
+                ContractErrorCategory::CapabilityUnsupported,
+            ),
+        ] {
+            let outcome = owner
+                .command(req_id, CommandPayload::SessionCreate(params))
+                .await;
+            assert!(
+                matches!(outcome, CommandOutcome::Err { category, .. } if category == expected_err),
+                "{req_id} got {outcome:?}"
+            );
+        }
+        assert_eq!(store.create_session_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(wt_port.prepare_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(state.start_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(state.resume_calls.load(Ordering::SeqCst), 0);
+
+        // 3. 合法创建：Codex（仅传 model 带首尾空白，permissionMode 回退默认）与未探测 StandardAcp（传双字段带空白）。
+        let codex_create_cmd = CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: "D:/repo-cp01".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("Codex Init".to_owned()),
+            model: Some(" gpt-5.4-mini ".to_owned()),
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        });
+        let first_codex_outcome = owner
+            .command("s33-ok-codex", codex_create_cmd.clone())
+            .await;
+        let codex_sid = match &first_codex_outcome {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id.clone(),
+            other => panic!("codex create failed: {other:?}"),
+        };
+
+        let (_, watch_after_codex) = observer
+            .wait_watch_sessions(
+                |items| {
+                    items.iter().any(|s| {
+                        s.session_id == codex_sid
+                            && s.model.as_deref() == Some("gpt-5.4-mini")
+                            && s.permission_mode.as_deref() == Some("workspace-write")
+                    })
+                },
+                Duration::from_secs(2),
+            )
+            .await;
+        assert!(watch_after_codex.iter().any(|s| s.session_id == codex_sid));
+
+        let agy_create_cmd = CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: "D:/repo-cp01".to_owned(),
+            harness_id: "agy".to_owned(),
+            title: Some("Agy Init".to_owned()),
+            model: Some(" gemini-2.5-pro ".to_owned()),
+            permission_mode: Some(" ask ".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        });
+        let agy_sid = match remote.command("s33-ok-agy", agy_create_cmd).await {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("agy create failed: {other:?}"),
+        };
+        let _ = observer
+            .wait_watch_sessions(
+                |items| {
+                    items.iter().any(|s| {
+                        s.session_id == agy_sid
+                            && s.model.as_deref() == Some("gemini-2.5-pro")
+                            && s.permission_mode.as_deref() == Some("ask")
+                    })
+                },
+                Duration::from_secs(2),
+            )
+            .await;
+
+        // 全程零子进程拉起，且冷态与显式卸载 Actor 后 SessionList 均即时准确回显。
+        assert_eq!(state.start_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(state.resume_calls.load(Ordering::SeqCst), 0);
+        app.unload_session(&codex_sid).await;
+        app.unload_session(&agy_sid).await;
+        assert_eq!(app.active_session_count().await, 0);
+
+        let CommandOutcome::Ok {
+            response: CommandResponse::SessionList(listed),
+        } = owner
+            .command(
+                "s33-list-unloaded",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        else {
+            panic!("expected SessionList ok");
+        };
+        let codex_sum = listed
+            .sessions
+            .iter()
+            .find(|s| s.session_id == codex_sid)
+            .expect("codex summary");
+        assert_eq!(codex_sum.model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(
+            codex_sum.permission_mode.as_deref(),
+            Some("workspace-write")
+        );
+        let agy_sum = listed
+            .sessions
+            .iter()
+            .find(|s| s.session_id == agy_sid)
+            .expect("agy summary");
+        assert_eq!(agy_sum.model.as_deref(), Some("gemini-2.5-pro"));
+        assert_eq!(agy_sum.permission_mode.as_deref(), Some("ask"));
+
+        // 4. Persistent 幂等重放（含共享持久 ControlStore 重建新 ControlPlaneApp）与同键异参冲突。
+        let creates_before_replay = store.create_session_calls.load(Ordering::SeqCst);
+        let replay_same = owner
+            .command("s33-ok-codex", codex_create_cmd.clone())
+            .await;
+        assert_eq!(replay_same, first_codex_outcome);
+        assert_eq!(
+            store.create_session_calls.load(Ordering::SeqCst),
+            creates_before_replay
+        );
+
+        let CommandPayload::SessionCreate(mut conflict_params) = codex_create_cmd else {
+            unreachable!()
+        };
+        conflict_params.model = Some("gpt-5.4".to_owned());
+        assert!(matches!(
+            owner
+                .command(
+                    "s33-ok-codex",
+                    CommandPayload::SessionCreate(conflict_params)
+                )
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        shutdown.cancel();
+        app.shutdown_sessions().await;
+
+        // 跨控制面实例重建验证持久幂等重放仍命中且不二次建表。
+        let (app2, _trust2, registry2) = setup_app(
+            Arc::clone(&store),
+            Arc::clone(&sink),
+            Arc::clone(&state),
+            Arc::clone(&wt_port),
+        );
+        let shutdown2 = CancellationToken::new();
+        let mut owner2 = IngressTestClient::connect_local(
+            Arc::clone(&app2),
+            Arc::clone(&registry2),
+            shutdown2.clone(),
+            ClientKind::LocalWorkbench,
+        )
+        .await;
+        let replay_restart = owner2
+            .command(
+                "s33-ok-codex",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-cp01".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: Some("Codex Init".to_owned()),
+                    model: Some(" gpt-5.4-mini ".to_owned()),
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await;
+        assert_eq!(replay_restart, first_codex_outcome);
+        assert_eq!(
+            store.create_session_calls.load(Ordering::SeqCst),
+            creates_before_replay
+        );
+        shutdown2.cancel();
+        app2.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn sess_034_first_wake_config_sync_unprobed_acp_recheck_and_atomic_cleanup() {
+        let store = Arc::new(SharedControlStore::default());
+        let sink = Arc::new(TrackingSnapshotSink::default());
+        let state = Arc::new(Cp01StubHarnessState::default());
+        {
+            let mut map = state.caps_by_harness.lock().expect("caps");
+            map.insert("codex".to_owned(), native_codex_caps());
+            map.insert("acp-ok".to_owned(), unprobed_acp_caps());
+            map.insert("acp-nomode".to_owned(), unprobed_acp_caps());
+            map.insert("acp-badmodel".to_owned(), unprobed_acp_caps());
+            let mut opened_map = state.opened_caps_by_harness.lock().expect("opened");
+            opened_map.insert("acp-ok".to_owned(), full_acp_caps());
+            opened_map.insert("acp-nomode".to_owned(), probed_pi_caps());
+            opened_map.insert("acp-badmodel".to_owned(), full_acp_caps());
+        }
+        let wt_port = Arc::new(CountingWorktreePort::default());
+        let (app, _trust, registry) = setup_app(
+            Arc::clone(&store),
+            Arc::clone(&sink),
+            Arc::clone(&state),
+            Arc::clone(&wt_port),
+        );
+        let shutdown = CancellationToken::new();
+        let mut owner = IngressTestClient::connect_local(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.clone(),
+            ClientKind::LocalWorkbench,
+        )
+        .await;
+        let mut observer = IngressTestClient::connect_local(
+            Arc::clone(&app),
+            Arc::clone(&registry),
+            shutdown.clone(),
+            ClientKind::LocalWorkbench,
+        )
+        .await;
+        observer.subscribe_sessions_summary("watch-s34").await;
+
+        // 1. 首轮唤醒自动下发配置且 opened.initial_* 不覆写已选值（未选维度自然回填）。
+        *state.opened_initial_model.lock().expect("im") = Some("gemini-2.5-pro".to_owned());
+        *state.opened_initial_mode.lock().expect("ipm") = Some("auto".to_owned());
+        let ok_sid = match owner
+            .command(
+                "s34-mk-ok",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-cp01-34".to_owned(),
+                    harness_id: "acp-ok".to_owned(),
+                    title: None,
+                    model: Some("gemini-2.5-flash".to_owned()),
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("create acp-ok failed: {other:?}"),
+        };
+        assert!(matches!(
+            owner
+                .command(
+                    "s34-wake-ok",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: ok_sid.clone(),
+                        text: "hello".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                    }),
+                )
+                .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(
+            state.applied_configs.lock().expect("app").as_slice(),
+            &[(Some("gemini-2.5-flash".to_owned()), None)]
+        );
+        let CommandOutcome::Ok {
+            response: CommandResponse::SessionList(list_ok),
+        } = owner
+            .command(
+                "s34-list-ok",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        else {
+            panic!("expected SessionList");
+        };
+        let ok_item = list_ok
+            .sessions
+            .iter()
+            .find(|s| s.session_id == ok_sid)
+            .expect("ok item");
+        assert_eq!(ok_item.model.as_deref(), Some("gemini-2.5-flash"));
+        assert_eq!(ok_item.permission_mode.as_deref(), Some("auto"));
+
+        // 2(a). 未探测 StandardAcp 握手后发现 permission_modes 为空 -> CapabilityUnsupported + 原子回收 + 零脏绑/零脏写。
+        let nomode_sid = match owner
+            .command(
+                "s34-mk-nomode",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-cp01-34".to_owned(),
+                    harness_id: "acp-nomode".to_owned(),
+                    title: None,
+                    model: Some("claude-sonnet-4".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("create nomode failed: {other:?}"),
+        };
+        let prompts_before = state.prompt_calls.load(Ordering::SeqCst);
+        let shutdowns_before = state.shutdown_calls.load(Ordering::SeqCst);
+        let set_calls_before = state.set_config_calls.load(Ordering::SeqCst);
+        assert!(matches!(
+            owner
+                .command(
+                    "s34-wake-nomode",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: nomode_sid.clone(),
+                        text: "must-fail".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                    }),
+                )
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        assert_eq!(
+            state.shutdown_calls.load(Ordering::SeqCst),
+            shutdowns_before + 1
+        );
+        assert_eq!(state.prompt_calls.load(Ordering::SeqCst), prompts_before);
+        assert_eq!(
+            state.set_config_calls.load(Ordering::SeqCst),
+            set_calls_before
+        );
+        assert_eq!(
+            store
+                .get_session(&nomode_sid)
+                .expect("get")
+                .and_then(|r| r.native_session_id),
+            None
+        );
+        assert!(!sink.is_dirty(&nomode_sid));
+
+        // 2(b). 未探测 StandardAcp 握手后发现所选 model 越界 -> InvalidRequest + 原子回收 + 零脏绑，随后用 session_config_update 修复无死锁。
+        let badmodel_sid = match owner
+            .command(
+                "s34-mk-badmodel",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-cp01-34".to_owned(),
+                    harness_id: "acp-badmodel".to_owned(),
+                    title: None,
+                    model: Some("invalid-acp-model".to_owned()),
+                    permission_mode: Some("ask".to_owned()),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("create badmodel failed: {other:?}"),
+        };
+        let starts_before = state.start_calls.load(Ordering::SeqCst);
+        let shutdowns_before_bad = state.shutdown_calls.load(Ordering::SeqCst);
+        assert!(matches!(
+            owner
+                .command(
+                    "s34-wake-badmodel",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: badmodel_sid.clone(),
+                        text: "must-fail-oob".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                    }),
+                )
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        assert_eq!(state.start_calls.load(Ordering::SeqCst), starts_before + 1);
+        assert_eq!(
+            state.shutdown_calls.load(Ordering::SeqCst),
+            shutdowns_before_bad + 1
+        );
+        assert_eq!(state.prompt_calls.load(Ordering::SeqCst), prompts_before);
+        assert_eq!(
+            store
+                .get_session(&badmodel_sid)
+                .expect("get")
+                .and_then(|r| r.native_session_id),
+            None
+        );
+        assert!(!sink.is_dirty(&badmodel_sid));
+
+        // 验证未残留半初始化句柄：先消耗之前创建时发出的旧快照，再通过 session_config_update
+        // 修复为合法新模型，验证重新 start_session 且仅调用一次 set_session_config，
+        // 期间收到的 WatchTopic::SessionsSummary 无旧坏值中间脉冲。
+        let _ = observer
+            .wait_watch_sessions(
+                |items| {
+                    items.iter().any(|s| {
+                        s.session_id == badmodel_sid
+                            && s.model.as_deref() == Some("invalid-acp-model")
+                    })
+                },
+                Duration::from_secs(2),
+            )
+            .await;
+        observer.drain_pending_watch_sessions().await;
+        state.applied_configs.lock().expect("app").clear();
+        let set_calls_before_fix = state.set_config_calls.load(Ordering::SeqCst);
+        let fix_outcome = owner
+            .command(
+                "s34-fix-badmodel",
+                CommandPayload::SessionConfigUpdate(SessionConfigUpdateParams {
+                    session_id: badmodel_sid.clone(),
+                    model: Some("gemini-2.5-pro".to_owned()),
+                    permission_mode: None,
+                }),
+            )
+            .await;
+        match fix_outcome {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionConfigUpdate(sum),
+            } => {
+                assert_eq!(sum.model.as_deref(), Some("gemini-2.5-pro"));
+                assert_eq!(sum.permission_mode.as_deref(), Some("ask"));
+            }
+            other => panic!("expected fix SessionConfigUpdate ok, got {other:?}"),
+        }
+        assert_eq!(state.start_calls.load(Ordering::SeqCst), starts_before + 2);
+        assert_eq!(
+            state.set_config_calls.load(Ordering::SeqCst),
+            set_calls_before_fix + 1
+        );
+        assert_eq!(
+            state.applied_configs.lock().expect("app").as_slice(),
+            &[(Some("gemini-2.5-pro".to_owned()), Some("ask".to_owned()))]
+        );
+        // 检查期间收到的 WatchUpdate，绝不能出现带旧坏值 invalid-acp-model 的中间脉冲。
+        let (_, watch_fixed) = observer
+            .wait_watch_sessions(
+                |items| {
+                    items.iter().any(|s| {
+                        s.session_id == badmodel_sid && s.model.as_deref() == Some("gemini-2.5-pro")
+                    })
+                },
+                Duration::from_secs(2),
+            )
+            .await;
+        assert!(watch_fixed.iter().any(|s| s.session_id == badmodel_sid));
+        assert!(
+            !observer.buffered_watch_sessions.iter().any(|(_, items)| {
+                items.iter().any(|s| {
+                    s.session_id == badmodel_sid && s.model.as_deref() == Some("invalid-acp-model")
+                })
+            }),
+            "must not emit intermediate WatchUpdate with stale invalid model"
+        );
+        assert!(matches!(
+            owner
+                .command(
+                    "s34-wake-fixed",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: badmodel_sid.clone(),
+                        text: "now-works".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                    }),
+                )
+                .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(
+            state.prompt_calls.load(Ordering::SeqCst),
+            prompts_before + 1
+        );
+
+        // 2(c). set_session_config 下发失败时同样原子回收句柄、零脏绑与零脏写。
+        *state.fail_set_config_with.lock().expect("fail") =
+            Some(ContractErrorCategory::InternalUnavailable);
+        let codex_fail_sid = match owner
+            .command(
+                "s34-mk-setfail",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-cp01-34".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: Some("gpt-5.4-mini".to_owned()),
+                    permission_mode: Some("read-only".to_owned()),
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await
+        {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("create setfail failed: {other:?}"),
+        };
+        let shutdowns_before_setfail = state.shutdown_calls.load(Ordering::SeqCst);
+        let prompts_before_setfail = state.prompt_calls.load(Ordering::SeqCst);
+        assert!(matches!(
+            owner
+                .command(
+                    "s34-wake-setfail",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: codex_fail_sid.clone(),
+                        text: "must-not-run".to_owned(),
+                        attachment_blob_ids: Vec::new(),
+                        effort: None,
+                    }),
+                )
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InternalUnavailable,
+                ..
+            }
+        ));
+        assert_eq!(
+            state.shutdown_calls.load(Ordering::SeqCst),
+            shutdowns_before_setfail + 1
+        );
+        assert_eq!(
+            state.prompt_calls.load(Ordering::SeqCst),
+            prompts_before_setfail
+        );
+        assert_eq!(
+            store
+                .get_session(&codex_fail_sid)
+                .expect("get")
+                .and_then(|r| r.native_session_id),
+            None
+        );
+        assert!(!sink.is_dirty(&codex_fail_sid));
+
+        shutdown.cancel();
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn prot_037_session_create_init_config_auth_validation_and_stub_fallback() {
+        let store = Arc::new(SharedControlStore::default());
+        let sink = Arc::new(TrackingSnapshotSink::default());
+        let state = Arc::new(Cp01StubHarnessState::default());
+        // 显式置入 Native（已知候选）与 default 空能力（未声明能力窄端口兜底）。
+        state
+            .caps_by_harness
+            .lock()
+            .expect("caps")
+            .insert("codex".to_owned(), native_codex_caps());
+        let wt_port = Arc::new(CountingWorktreePort::default());
+        let (app, trust, _registry) = setup_app(store, sink, state, wt_port);
+
+        let owner_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalWorkbench),
+                &LocalPeerEvidence::InProcessChannel,
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let admin_grant = trust
+            .admit_local(
+                &HelloFrame::current(ClientKind::LocalAdminCli),
+                &LocalPeerEvidence::OsPeerCredential(super::owner()),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let remote_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &super::assertion("cp01-remote-client", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let notifier_grant = trust
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteNotifierRelay),
+                &super::assertion("cp01-remote-notifier", "valid-jws"),
+            )
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+
+        // 1. 越权角色拦截。
+        let init_cmd = CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: "D:/repo-p37".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("秘密标题_SENTINEL".to_owned()),
+            model: Some(" gpt-5.4-mini ".to_owned()),
+            permission_mode: Some(" read-only ".to_owned()),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        });
+        for (tag, g) in [("adm", &admin_grant), ("not", &notifier_grant)] {
+            assert!(matches!(
+                app.execute_idempotent_command(g, &format!("p37-unauth-{tag}"), init_cmd.clone())
+                    .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::Unauthorized,
+                    ..
+                }
+            ));
+        }
+
+        // 2. 默认空能力窄端口精确兜底返回 CapabilityUnsupported，空白参数返回 InvalidRequest。
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "p37-stub-unsup",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-p37".to_owned(),
+                    harness_id: "stub-unknown".to_owned(),
+                    title: None,
+                    model: Some("m1".to_owned()),
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::CapabilityUnsupported,
+                ..
+            }
+        ));
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "p37-blank",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-p37".to_owned(),
+                    harness_id: "codex".to_owned(),
+                    title: None,
+                    model: Some("  ".to_owned()),
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                }),
+            )
+            .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+
+        // 3. RemoteClient 合法携带初始配置创建并验证 SessionSummary 精确回显。
+        let ok = app
+            .execute_idempotent_command(&remote_grant, "p37-rem-ok", init_cmd)
+            .await;
+        let sid = match ok {
+            CommandOutcome::Ok {
+                response: CommandResponse::SessionCreate(res),
+            } => res.session_id,
+            other => panic!("remote create failed: {other:?}"),
+        };
+        let CommandOutcome::Ok {
+            response: CommandResponse::SessionList(list),
+        } = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "p37-list",
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: false,
+                }),
+            )
+            .await
+        else {
+            panic!("expected SessionList");
+        };
+        let summary = list
+            .sessions
+            .iter()
+            .find(|s| s.session_id == sid)
+            .expect("summary");
+        assert_eq!(summary.model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(summary.permission_mode.as_deref(), Some("read-only"));
 
         app.shutdown_sessions().await;
     }

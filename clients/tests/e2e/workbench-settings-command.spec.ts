@@ -313,37 +313,78 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
     guards.assertZeroErrors();
   });
 
-  test("WKBN-034: Harness 全局进程池、只读指引、.cmd/.bat 拦截、熔断横幅闭环与维护诊断三卡片", async ({
+  test("WKBN-034: 极简四要素 Harness 配置、只读安装指引、.cmd/.bat 拦截与维护诊断三卡片", async ({
     page,
   }) => {
     const guards = attachErrorGuards(page);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            (window as unknown as { __aurigaCopiedText?: string }).__aurigaCopiedText = text;
+          },
+        },
+      });
+    });
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?settings-preview=1");
 
-    // 1. 停用驱动 pi 置为 open 不应显示顶栏熔断横幅；启用驱动 codex 置为 open 应双处显示
-    await page.getByTestId("preview-inject-circuit-disabled-pi-btn").click();
+    // 1. 先开启远程网关并注入旧熔断态刷新，核查顶栏零熔断横幅
+    await page.getByTestId("preview-open-settings-btn").click();
+    await page.getByTestId("gateway-prepare-enable-btn").click();
+    await page.getByTestId("gateway-enable-confirm-btn").click();
+    await page.getByTestId("settings-close-btn").click();
+
+    await page.getByTestId("preview-toggle-missing-pi-btn").click();
+    await page.getByTestId("preview-inject-circuit-codex-btn").click();
     await expect(page.getByTestId("circuit-breaker-banner")).toHaveCount(0);
 
-    await page.getByTestId("preview-inject-circuit-codex-btn").click();
-    const banner = page.getByTestId("circuit-breaker-banner");
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText("codex");
-
-    // 从顶栏横幅直达 Harness 设置
-    await page.getByTestId("circuit-banner-open-settings").click();
+    // 2. 打开 Harness 标签页：验证四要素卡片、零并发池、零合规说教与零行内熔断框
+    await page.getByTestId("preview-open-settings-btn").click();
+    await page.getByTestId("settings-nav-harnesses").click();
     await expect(page.getByTestId("settings-tab-harnesses")).toBeVisible();
-    await expect(page.getByTestId("harness-inline-circuit-codex")).toBeVisible();
 
-    // 2. 全局并发进程池预设与步进器保存
-    await expect(page.getByTestId("global-pool-usage")).toContainText("0 / 8");
-    await page.getByTestId("pool-preset-16").click();
-    await page.getByTestId("pool-stepper-dec").click();
-    await expect(page.getByTestId("pool-stepper-value")).toHaveText("15");
-    await page.getByTestId("pool-save-btn").click();
-    await expect(page.getByTestId("preview-action-log")).toContainText("host_concurrency_update:15");
-    await expect(page.getByTestId("global-pool-usage")).toContainText("0 / 15");
+    await expect(page.getByTestId("global-concurrency-card")).toHaveCount(0);
+    await expect(page.getByTestId("pool-stepper")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="pool-preset-"]')).toHaveCount(0);
+    await expect(page.getByTestId("agy-single-tenant-advisory")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="harness-circuit-badge-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="harness-inline-circuit-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="harness-inline-reset-"]')).toHaveCount(0);
 
-    // 3. 零内置安装按钮/凭证表单、未检测驱动只读命令、.cmd/.bat 拦截与网关下 agy 单租户提醒
+    // 切换驱动开关并确认 harness_config_update 仅携带 { harnessId, enabled, customProgram }
+    await page.getByTestId("harness-toggle-pi").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+          return calls.filter((c) => c.action === "harness_config_update").length;
+        }),
+      )
+      .toBeGreaterThanOrEqual(2);
+    const updatePayload = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      const last = [...calls].reverse().find((c) => c.action === "harness_config_update");
+      return last?.payload as Record<string, unknown> | undefined;
+    });
+    expect(updatePayload).toEqual({
+      harnessId: "pi",
+      enabled: false,
+      customProgram: null,
+    });
+
+    // 3. 未检测驱动展示只读安装命令复制框（点击写入剪贴板且按钮态切换）
+    await expect(page.getByTestId("harness-install-guide-pi")).toBeVisible();
+    await page.getByTestId("harness-copy-install-pi").click();
+    await expect(page.getByTestId("harness-copy-install-pi")).toContainText("已复制");
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __aurigaCopiedText?: string }).__aurigaCopiedText ?? "",
+      ),
+    ).toContain("pi-coding-agent");
+
+    // 零内置安装按钮与自定义密码凭证表单
     const forbiddenHarnessControls = await page
       .locator('[data-testid="settings-tab-harnesses"]')
       .evaluate((root) => {
@@ -357,35 +398,40 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
     expect(forbiddenHarnessControls.hasInstallBtn).toBe(false);
     expect(forbiddenHarnessControls.pwdCount).toBe(0);
 
-    // 展开 codex 配置测试 .cmd/.bat 拦截
+    // 4. 展开 codex 配置测试 .cmd/.bat/引号拦截与合法原生路径保存
     const codexInput = page.getByTestId("harness-custom-program-codex");
     await codexInput.fill("C:\\tools\\codex.cmd");
     await expect(page.getByTestId("harness-program-error-codex")).toContainText(".cmd / .bat");
     await expect(page.getByTestId("harness-save-program-codex")).toBeDisabled();
 
-    await codexInput.fill("C:\\tools\\codex.BAT");
+    await codexInput.fill('"C:\\tools\\codex.BAT"');
     await expect(page.getByTestId("harness-program-error-codex")).toBeVisible();
+
+    await codexInput.fill("C:\\tools\\codex.exe");
+    await expect(page.getByTestId("harness-save-program-codex")).toBeEnabled();
+    await page.getByTestId("harness-save-program-codex").click();
 
     await codexInput.fill("");
     await expect(page.getByTestId("harness-save-program-codex")).toBeEnabled();
     await page.getByTestId("harness-save-program-codex").click();
 
-    // 验证开启网关后 Antigravity 单租户提醒
-    await page.getByTestId("settings-nav-environments").click();
-    await page.getByTestId("gateway-prepare-enable-btn").click();
-    await page.getByTestId("gateway-enable-confirm-btn").click();
-    await page.getByTestId("settings-nav-harnesses").click();
-    await expect(page.getByTestId("agy-single-tenant-advisory")).toBeVisible();
+    const bannedCalls = await page.evaluate(() => {
+      const calls = window.__aurigaMockHost?.getCommandCalls() ?? [];
+      return calls.filter(
+        (c) => c.action === "host_concurrency_update" || c.action === "harness_circuit_reset",
+      ).length;
+    });
+    expect(bannedCalls).toBe(0);
 
-    // 4. 手动重置熔断后，顶栏横幅与行内横幅同步消失
-    await page.getByTestId("harness-inline-reset-codex").click();
-    await expect(page.getByTestId("harness-inline-circuit-codex")).toHaveCount(0);
-    await expect(page.getByTestId("circuit-breaker-banner")).toHaveCount(0);
-
-    // 5. 维护与诊断三卡片
+    // 5. 维护与诊断三卡片（精简 host_doctor 报告不含 concurrency/circuit/advisory）
     await page.getByTestId("settings-nav-diagnostics").click();
     await page.getByTestId("diag-run-doctor-btn").click();
-    await expect(page.getByTestId("diag-doctor-report")).toContainText("OS:");
+    const doctorText = await page.getByTestId("diag-doctor-report").innerText();
+    expect(doctorText).toContain("OS:");
+    expect(doctorText).toContain("Harness[codex]: enabled=");
+    expect(doctorText).not.toContain("concurrency=");
+    expect(doctorText).not.toContain("circuit=");
+    expect(doctorText).not.toContain("advisory=");
 
     // 本机与远程存储切换及二次确认冷态瘦身
     await expect(page.getByTestId("diag-storage-metrics")).toBeVisible();
@@ -418,16 +464,37 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 熔断横幅
       "auri backup restore --input",
     );
 
-    // 6. remote_client 保留存储账单，但隐匿物理路径、doctor 与备份卡
+    // 双视口三主题零双轴溢出校验（含窄视口下的 Harness 标签页）
+    await page.getByTestId("settings-nav-harnesses").click();
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+    await page.setViewportSize({ width: 390, height: 600 });
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+    for (const theme of ["obsidian", "slate", "daylight"] as const) {
+      await page.getByTestId("settings-mobile-tab-appearance").click();
+      await page.getByTestId(`appearance-theme-${theme}`).click();
+      await page.getByTestId("settings-mobile-tab-harnesses").click();
+      await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
+    }
+
+    // 6. remote_client 与 remote_notifier 隐藏 Harness 标签页；remote_client 保留脱敏存储账单
     await page.getByTestId("settings-close-btn").click();
     await page.getByTestId("preview-scope-remote_client").click();
     await page.getByTestId("preview-open-settings-btn").click();
-    await page.getByTestId("settings-nav-diagnostics").click();
+    await expect(page.getByTestId("settings-mobile-tab-harnesses")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="harness-card-"]')).toHaveCount(0);
+    await page.getByTestId("settings-mobile-tab-diagnostics").click();
     await expect(page.getByTestId("diag-storage-card")).toBeVisible();
     await expect(page.getByTestId("diag-storage-path-hidden")).toBeVisible();
     await expect(page.getByTestId("diag-doctor-card")).toHaveCount(0);
     await expect(page.getByTestId("diag-backup-card")).toHaveCount(0);
 
+    await page.getByTestId("settings-close-btn").click();
+    await page.getByTestId("preview-scope-remote_notifier").click();
+    await page.getByTestId("restricted-open-settings-btn").click();
+    await expect(page.getByTestId("settings-mobile-tab-harnesses")).toHaveCount(0);
+    await expect(page.locator('[data-testid^="harness-card-"]')).toHaveCount(0);
+
+    await expect(page.locator("select")).toHaveCount(0);
     guards.assertZeroErrors();
   });
 

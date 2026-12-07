@@ -6,8 +6,8 @@
    - 保障 1280x800 与 390x600 双视口零横向溢出。
    ========================================================================== */
 
-/* 顶栏下方脱敏风控熔断告警横幅 */
-.aw-circuit-banner {
+/* 顶栏下方通知、只读与断连重连横幅 */
+.aw-top-banner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -21,7 +21,7 @@
   min-width: 0;
 }
 
-.aw-circuit-banner-main {
+.aw-top-banner-text {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -29,12 +29,7 @@
   flex: 1 1 220px;
 }
 
-.aw-circuit-banner-icon {
-  color: var(--rose);
-  flex-shrink: 0;
-}
-
-.aw-circuit-banner-actions {
+.aw-top-banner-actions {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -497,34 +492,6 @@
   color: var(--text-primary);
   overflow-wrap: anywhere;
   word-break: break-all;
-}
-
-/* 步进器 */
-.aw-stepper {
-  display: inline-flex;
-  align-items: center;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-chrome);
-  overflow: hidden;
-}
-
-.aw-stepper-btn {
-  width: 30px;
-  height: 30px;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.aw-stepper-value {
-  min-width: 36px;
-  text-align: center;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text-primary);
 }
 
 /* ⌘K 全局命令中心 */
