@@ -450,6 +450,9 @@ pub fn find_preferred_binary_in_env(bin: &str, login_env: &LoginEnvSnapshot) -> 
     let exts: &[&str] = &[""];
 
     for dir in path_entries {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
         for ext in exts {
             let file_name = if ext.is_empty()
                 || trimmed
@@ -670,5 +673,16 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_path_segments_never_probe_cwd() {
+        let empty_path_val = if cfg!(windows) { ";;" } else { "::" };
+        let empty_seg_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::from([(
+            "PATH".to_owned(),
+            empty_path_val.to_owned(),
+        )]));
+        let cwd_probe = GenericAcpDescriptor::new("Cargo.toml");
+        assert_eq!(cwd_probe.detect_binary_in_env(&empty_seg_env), None);
     }
 }

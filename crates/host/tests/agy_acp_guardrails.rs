@@ -1097,9 +1097,14 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
 
     // 5. 停机取消场景下 Singleflight Leader 与 Follower 同步唤醒且子进程回收
     let tmp_hold = TempTestDir::new("acp032-sf-cancel");
+    let hold_pid_log = tmp_hold.sub("hold_pids.log");
     let mut hold_env = BTreeMap::new();
     hold_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
     hold_env.insert("MOCK_ACP_PREVIEW_HOLD".to_owned(), "1".to_owned());
+    hold_env.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        hold_pid_log.to_string_lossy().into_owned(),
+    );
     let (_p3, ws3, mut cfg3) = build_isolated_host_config(
         &tmp_hold,
         build_mock_agy_registry(hold_env),
@@ -1128,7 +1133,14 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
         }),
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    let hold_spawn_dl = Instant::now() + Duration::from_secs(3);
+    while read_pid_lines(&hold_pid_log).is_empty() && Instant::now() < hold_spawn_dl {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !read_pid_lines(&hold_pid_log).is_empty(),
+        "挂起预览命令应已启动受管子进程"
+    );
     host3.shutdown().await;
     let r1 = tokio::time::timeout(Duration::from_secs(3), c3_a.recv_frame())
         .await
@@ -1152,6 +1164,11 @@ async fn acp_032_unbounded_passthrough_lean_persistence_and_singleflight_ephemer
         ),
         "停机取消应立刻解除 Leader 与 Follower 而不返回成功"
     );
+    assert_all_logged_pids_dead(
+        &hold_pid_log,
+        "停机取消 Singleflight 后挂起子进程必须全部退出",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1198,11 +1215,20 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
     let raw_secret_403 = "ANTIGRAVITY_RAW_SECRET_403_UNPREFIXED";
     let raw_secret_429 = "ANTIGRAVITY_RAW_SECRET_429_UNPREFIXED";
 
-    // 1. 触发 401 / 403 ToS / 429：均当次脱敏返回，全程无需任何重置即立即允许后续新建与外部只读查询
-    for (idx, prompt_cmd) in [
-        format!("[RPC_ERR:401:Unauthorized {raw_secret_401}]"),
-        format!("[STDERR_EXIT:403 Terms of Service restricted {raw_secret_403}]"),
-        format!("[RPC_ERR:429:Quota exhausted rate limit {raw_secret_429}]"),
+    // 1. 触发 401 / 403 ToS / 429：均当次脱敏返回（校验安全提示标签），全程无需任何重置即立即允许后续新建与外部只读查询
+    for (idx, (prompt_cmd, expected_notice_tag)) in [
+        (
+            format!("[RPC_ERR:401:Unauthorized {raw_secret_401}]"),
+            "(401)",
+        ),
+        (
+            format!("[STDERR_EXIT:403 Terms of Service restricted {raw_secret_403}]"),
+            "(403/ToS)",
+        ),
+        (
+            format!("[RPC_ERR:429:Quota exhausted rate limit {raw_secret_429}]"),
+            "(429)",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -1213,6 +1239,11 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
         let err = run_prompt_until_terminal(&mut owner, &sub_name, &sid_fail, &prompt_cmd, false)
             .await
             .expect_err("must trigger risk error");
+        assert!(
+            err.1.contains(expected_notice_tag),
+            "上行错误消息必须包含脱敏分类提示 {expected_notice_tag}：{}",
+            err.1
+        );
         assert!(
             !err.1.contains(raw_secret_401)
                 && !err.1.contains(raw_secret_403)
@@ -1267,13 +1298,13 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
         assert_eq!(page.sessions.len(), 2);
     }
 
-    // 2. 验证启动阶段瞬态 stderr 401/403/429 精确分类映射，且之后依然零跨会话锁死
+    // 2. 验证启动阶段瞬态 stderr 403/401/429 精确 ContractErrorCategory 分类映射，且之后依然零跨会话锁死
     let tmp_boot = TempTestDir::new("acp033-boot-stderr");
     let mut boot_env = BTreeMap::new();
     boot_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
     boot_env.insert(
         "MOCK_ACP_EXIT_STDERR".to_owned(),
-        "403 Terms of Service suspended ANTIGRAVITY_RAW_SECRET_BOOT".to_owned(),
+        "403 Terms of Service suspended ANTIGRAVITY_RAW_SECRET_BOOT_403".to_owned(),
     );
     let (_pb, ws_boot, cfg_boot) = build_isolated_host_config(
         &tmp_boot,
@@ -1282,18 +1313,54 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
     );
     let host_boot = HeadlessHost::start(cfg_boot).expect("start host_boot");
     let mut owner_boot = InProcessProtocolClient::connect_local_owner(&host_boot).await;
-    let s_boot = create_test_session(&mut owner_boot, &ws_boot, "agy", "boot-stderr").await;
-    let boot_err = owner_boot
-        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-            session_id: s_boot,
-            text: "trigger boot stderr".to_owned(),
-            attachment_blob_ids: Vec::new(),
-            effort: None,
-        }))
-        .await
-        .expect_err("启动瞬态 stderr 必须返回 HarnessTosRestricted");
-    assert_eq!(boot_err.0, ContractErrorCategory::HarnessTosRestricted);
-    assert!(!boot_err.1.contains("ANTIGRAVITY_RAW_SECRET_BOOT"));
+
+    for (idx, (stderr_msg, secret_sentinel, expected_cat)) in [
+        (
+            "403 Terms of Service suspended ANTIGRAVITY_RAW_SECRET_BOOT_403",
+            "ANTIGRAVITY_RAW_SECRET_BOOT_403",
+            ContractErrorCategory::HarnessTosRestricted,
+        ),
+        (
+            "401 Unauthorized invalid credentials ANTIGRAVITY_RAW_SECRET_BOOT_401",
+            "ANTIGRAVITY_RAW_SECRET_BOOT_401",
+            ContractErrorCategory::HarnessAuthRequired,
+        ),
+        (
+            "429 Quota exhausted rate limit ANTIGRAVITY_RAW_SECRET_BOOT_429",
+            "ANTIGRAVITY_RAW_SECRET_BOOT_429",
+            ContractErrorCategory::HarnessQuotaExhausted,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if idx > 0 {
+            let mut next_env = BTreeMap::new();
+            next_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+            next_env.insert("MOCK_ACP_EXIT_STDERR".to_owned(), stderr_msg.to_owned());
+            host_boot.harness_adapter().set_command(
+                "agy",
+                HarnessCommandSpec {
+                    program: find_mock_acp_exe(),
+                    args: vec![OsString::from("acp")],
+                    env_overrides: next_env,
+                },
+            );
+        }
+        let s_boot =
+            create_test_session(&mut owner_boot, &ws_boot, "agy", &format!("boot-err-{idx}")).await;
+        let boot_err = owner_boot
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: s_boot,
+                text: "trigger boot stderr".to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+            }))
+            .await
+            .expect_err("启动瞬态 stderr 必须返回精确风控分类");
+        assert_eq!(boot_err.0, expected_cat, "stderr={stderr_msg}");
+        assert!(!boot_err.1.contains(secret_sentinel));
+    }
 
     // 切换模拟桩恢复正常后（无任何重置），同一宿主立即允许新建会话跑通
     let mut ok_env = BTreeMap::new();
