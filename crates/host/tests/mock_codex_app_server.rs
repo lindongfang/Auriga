@@ -2,14 +2,18 @@
 //!
 //! 本目标设置 `harness = false`，绝不向 stdout 输出测试框架文本。
 
+use std::collections::HashMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+type StdoutWriter = Arc<Mutex<std::io::Stdout>>;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -25,7 +29,7 @@ fn main() {
         println!("mock_codex_app_server: standby (requires AURIGA_HOST_TEST_MOCK_CODEX=1)");
         return;
     }
-    run_mock_codex_app_server();
+    run_mock_codex_app_server(&args);
 }
 
 fn append_log(path: Option<&PathBuf>, line: &str) {
@@ -36,10 +40,19 @@ fn append_log(path: Option<&PathBuf>, line: &str) {
     }
 }
 
-fn write_frame(stdout: &mut impl Write, val: &Value) {
+fn write_frame(stdout: &StdoutWriter, val: &Value) {
     let line = serde_json::to_string(val).expect("serialize frame");
-    let _ = writeln!(stdout, "{line}");
-    let _ = stdout.flush();
+    if let Ok(mut guard) = stdout.lock() {
+        let _ = writeln!(guard, "{line}");
+        let _ = guard.flush();
+    }
+}
+
+fn write_raw_line(stdout: &StdoutWriter, raw: &str) {
+    if let Ok(mut guard) = stdout.lock() {
+        let _ = writeln!(guard, "{raw}");
+        let _ = guard.flush();
+    }
 }
 
 fn spawn_grandchild_if_configured() {
@@ -56,21 +69,56 @@ fn spawn_grandchild_if_configured() {
     }
 }
 
+fn extract_prompt_text(msg: &Value) -> String {
+    msg["params"]["input"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|item| item["text"].as_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn maybe_crash_once_after_turn() {
+    let Some(marker) = env::var_os("AURIGA_MOCK_CODEX_CRASH_ONCE_MARKER") else {
+        return;
+    };
+    let marker_path = PathBuf::from(marker);
+    if !marker_path.exists() {
+        let _ = fs::write(&marker_path, format!("{}", std::process::id()));
+        std::process::exit(1);
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-fn run_mock_codex_app_server() {
+fn run_mock_codex_app_server(args: &[String]) {
     if let Some(pid_path) = env::var_os("AURIGA_MOCK_CODEX_PID_FILE") {
         let _ = fs::write(pid_path, std::process::id().to_string());
     }
+    if let Some(meta_path) = env::var_os("AURIGA_MOCK_CODEX_META_LOG").map(PathBuf::from) {
+        let cwd = env::current_dir().map_or_else(|_| String::new(), |p| p.display().to_string());
+        let args_json = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_owned());
+        append_log(Some(&meta_path), &format!("PID={}", std::process::id()));
+        append_log(Some(&meta_path), &format!("CWD={cwd}"));
+        append_log(Some(&meta_path), &format!("ARGS={args_json}"));
+    }
+
     let mode = env::var("AURIGA_MOCK_CODEX_MODE").unwrap_or_else(|_| "normal".to_owned());
     let delete_mode = env::var("AURIGA_MOCK_DELETE_MODE").unwrap_or_else(|_| "delete".to_owned());
+    let unsubscribe_mode =
+        env::var("AURIGA_MOCK_UNSUBSCRIBE_MODE").unwrap_or_else(|_| "ok".to_owned());
     let log_path = env::var_os("AURIGA_MOCK_CODEX_LOG").map(PathBuf::from);
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
+    let stdout: StdoutWriter = Arc::new(Mutex::new(std::io::stdout()));
     let mut lines = BufReader::new(stdin.lock()).lines();
 
     let mut initialize_done = false;
     let mut initialized_notified = false;
+    let mut thread_seq: u64 = 0;
     let mut turn_seq: u64 = 0;
+    let mut thread_cwds: HashMap<String, String> = HashMap::new();
+    let mut pending_multi_requests: HashMap<String, (String, String, String)> = HashMap::new();
+    let mut pending_swap_requests: HashMap<String, (String, String)> = HashMap::new();
+    let mut fault_hanging_threads: HashMap<String, bool> = HashMap::new();
 
     while let Some(Ok(raw_line)) = lines.next() {
         let trimmed = raw_line.trim();
@@ -114,7 +162,7 @@ fn run_mock_codex_app_server() {
                 }
                 if mode == "handshake_reject" {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "error": { "code": -32000, "message": "handshake rejected sk-secret-xyz /etc/passwd" }
@@ -124,17 +172,19 @@ fn run_mock_codex_app_server() {
                 }
                 if mode == "oversize_line" {
                     let huge = "X".repeat(4 * 1024 * 1024 + 512);
-                    let _ = stdout.write_all(huge.as_bytes());
-                    let _ = stdout.flush();
+                    if let Ok(mut guard) = stdout.lock() {
+                        let _ = guard.write_all(huge.as_bytes());
+                        let _ = guard.flush();
+                    }
                     std::thread::sleep(Duration::from_secs(10));
                     return;
                 }
                 initialize_done = true;
                 // 故意混入空行心跳与大整数扩展字段验证 Headerless + 容错。
-                let _ = writeln!(stdout);
-                let _ = writeln!(stdout, "   ");
+                write_raw_line(&stdout, "");
+                write_raw_line(&stdout, "   ");
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {
@@ -145,11 +195,10 @@ fn run_mock_codex_app_server() {
                         }
                     }),
                 );
-                let _ = stdout.flush();
             }
             _ if !initialized_notified => {
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "error": { "code": -32600, "message": "not initialized: initialized notification missing" }
@@ -159,7 +208,7 @@ fn run_mock_codex_app_server() {
             "thread/start" => {
                 if mode == "error_on_thread_start" {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "error": { "code": 429, "message": "rate limit exceeded" }
@@ -167,9 +216,12 @@ fn run_mock_codex_app_server() {
                     );
                     continue;
                 }
-                let root_id = "codex-raw-root-1";
+                thread_seq += 1;
+                let root_id = format!("codex-raw-root-{thread_seq}");
+                let req_cwd = msg["params"]["cwd"].as_str().unwrap_or("").to_owned();
+                thread_cwds.insert(root_id.clone(), req_cwd);
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {
@@ -185,7 +237,7 @@ fn run_mock_codex_app_server() {
                 if mode == "adjacent_approval" {
                     // 先发一条未绑定线程的越权审批，再发一条绑定根线程的紧邻审批。
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": "rogue-req-1",
                             "method": "item/commandExecution/requestApproval",
@@ -199,7 +251,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": 9901,
                             "method": "item/fileChange/requestApproval",
@@ -217,9 +269,12 @@ fn run_mock_codex_app_server() {
             "thread/resume" => {
                 let tid = msg["params"]["threadId"]
                     .as_str()
-                    .unwrap_or("codex-raw-root-1");
+                    .unwrap_or("codex-raw-root-1")
+                    .to_owned();
+                let req_cwd = msg["params"]["cwd"].as_str().unwrap_or("").to_owned();
+                thread_cwds.insert(tid.clone(), req_cwd);
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {
@@ -228,11 +283,45 @@ fn run_mock_codex_app_server() {
                     }),
                 );
             }
+            "thread/unsubscribe" => {
+                let tid = msg["params"]["threadId"].as_str().unwrap_or("").to_owned();
+                append_log(log_path.as_ref(), &format!("UNSUBSCRIBED={tid}"));
+                match unsubscribe_mode.as_str() {
+                    "unsupported" => write_frame(
+                        &stdout,
+                        &json!({
+                            "id": req_id,
+                            "error": { "code": -32601, "message": "method not found: thread/unsubscribe" }
+                        }),
+                    ),
+                    "hang" => {
+                        let out = Arc::clone(&stdout);
+                        let rid = req_id.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(10));
+                            write_frame(
+                                &out,
+                                &json!({
+                                    "id": rid,
+                                    "result": { "status": "unsubscribed" }
+                                }),
+                            );
+                        });
+                    }
+                    _ => write_frame(
+                        &stdout,
+                        &json!({
+                            "id": req_id,
+                            "result": { "status": "unsubscribed" }
+                        }),
+                    ),
+                }
+            }
             "thread/list" => {
                 let cursor = msg["params"]["cursor"].as_str();
                 if cursor.is_none() {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "result": {
@@ -251,7 +340,7 @@ fn run_mock_codex_app_server() {
                     );
                 } else {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "result": {
@@ -275,7 +364,7 @@ fn run_mock_codex_app_server() {
                 let include_turns = msg["params"]["includeTurns"].as_bool().unwrap_or(false);
                 if !include_turns {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "error": { "code": -32602, "message": "expected includeTurns=true" }
@@ -284,7 +373,7 @@ fn run_mock_codex_app_server() {
                     continue;
                 }
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {
@@ -307,16 +396,16 @@ fn run_mock_codex_app_server() {
                 );
             }
             "thread/delete" => match delete_mode.as_str() {
-                "delete" => write_frame(&mut stdout, &json!({ "id": req_id, "result": {} })),
+                "delete" => write_frame(&stdout, &json!({ "id": req_id, "result": {} })),
                 "archive_only" | "none" => write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "error": { "code": -32601, "message": "method not found: thread/delete" }
                     }),
                 ),
                 _ => write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "error": { "code": -32010, "message": "permission denied" }
@@ -326,14 +415,14 @@ fn run_mock_codex_app_server() {
             "thread/archive" => {
                 if delete_mode == "none" {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "error": { "code": -32601, "message": "method not found: thread/archive" }
                         }),
                     );
                 } else {
-                    write_frame(&mut stdout, &json!({ "id": req_id, "result": {} }));
+                    write_frame(&stdout, &json!({ "id": req_id, "result": {} }));
                 }
             }
             "model/list" => {
@@ -380,7 +469,7 @@ fn run_mock_codex_app_server() {
                         ])
                     };
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "result": {
@@ -391,7 +480,7 @@ fn run_mock_codex_app_server() {
                     );
                 } else {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "error": { "code": -32601, "message": format!("unknown method: {method}") }
@@ -406,6 +495,8 @@ fn run_mock_codex_app_server() {
                     .unwrap_or("codex-raw-root-1")
                     .to_owned();
                 let turn_id = format!("turn-{turn_seq}");
+                let prompt_text = extract_prompt_text(&msg);
+
                 let effort = msg["params"]["effort"].as_str().unwrap_or("");
                 if !effort.is_empty() {
                     append_log(log_path.as_ref(), &format!("OBSERVED_EFFORT={effort}"));
@@ -424,7 +515,7 @@ fn run_mock_codex_app_server() {
                     continue;
                 }
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {
@@ -432,9 +523,9 @@ fn run_mock_codex_app_server() {
                         }
                     }),
                 );
-                let _ = writeln!(stdout);
+                write_raw_line(&stdout, "");
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "method": "turn/started",
                         "params": {
@@ -445,30 +536,278 @@ fn run_mock_codex_app_server() {
                 );
 
                 match mode.as_str() {
-                    "unbound_noise_only" => {
-                        for idx in 0..8 {
+                    "shared_multi_tenant" => {
+                        let cwd_val = thread_cwds.get(&tid).cloned().unwrap_or_default();
+                        if prompt_text.contains("multi_concurrent") {
+                            let appr_id = format!("multi-appr-{tid}");
+                            let ui_id = format!("multi-ui-{tid}");
+                            let child_id = format!("sub-{tid}");
+                            pending_multi_requests.insert(
+                                appr_id.clone(),
+                                (tid.clone(), turn_id.clone(), "appr".to_owned()),
+                            );
+                            pending_multi_requests.insert(
+                                ui_id.clone(),
+                                (tid.clone(), turn_id.clone(), "ui".to_owned()),
+                            );
+                            let out = Arc::clone(&stdout);
+                            let tid_bg = tid.clone();
+                            let turn_bg = turn_id.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(30));
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "item/started",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "turnId": turn_bg,
+                                            "item": {
+                                                "type": "collabAgentToolCall",
+                                                "id": format!("collab-{tid_bg}"),
+                                                "tool": "spawnAgent",
+                                                "status": "inProgress",
+                                                "senderThreadId": tid_bg,
+                                                "receiverThreadIds": [child_id],
+                                                "prompt": format!("subtask for {tid_bg}"),
+                                                "agentsStates": {
+                                                    child_id.clone(): { "status": "running" }
+                                                }
+                                            }
+                                        }
+                                    }),
+                                );
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "item/agentMessage/delta",
+                                        "params": {
+                                            "threadId": child_id,
+                                            "turnId": format!("child-turn-{tid_bg}"),
+                                            "itemId": format!("child-msg-{tid_bg}"),
+                                            "delta": format!("child-delta-for:{tid_bg}")
+                                        }
+                                    }),
+                                );
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "turn/completed",
+                                        "params": {
+                                            "threadId": child_id,
+                                            "turn": { "id": format!("child-turn-{tid_bg}"), "status": "completed" }
+                                        }
+                                    }),
+                                );
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "item/agentMessage/delta",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "turnId": turn_bg,
+                                            "itemId": format!("msg-{tid_bg}"),
+                                            "delta": format!("pid={};tid={tid_bg};cwd={cwd_val};", std::process::id())
+                                        }
+                                    }),
+                                );
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "id": appr_id,
+                                        "method": "item/commandExecution/requestApproval",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "turnId": turn_bg,
+                                            "itemId": format!("cmd-{tid_bg}"),
+                                            "startedAtMs": 1
+                                        }
+                                    }),
+                                );
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "id": ui_id,
+                                        "method": "item/tool/requestUserInput",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "turnId": turn_bg,
+                                            "itemId": format!("ui-{tid_bg}"),
+                                            "questions": [{
+                                                "id": "ws_choice",
+                                                "header": "确认",
+                                                "question": format!("确认 {tid_bg}"),
+                                                "isOther": true,
+                                                "options": [
+                                                    { "id": "ans-A", "label": "ans-A" },
+                                                    { "id": "ans-B", "label": "ans-B" },
+                                                    { "id": "ans-C", "label": "ans-C" }
+                                                ]
+                                            }]
+                                        }
+                                    }),
+                                );
+                            });
+                        } else {
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/agentMessage/delta",
                                     "params": {
-                                        "threadId": "noise-external-thread",
+                                        "threadId": tid,
                                         "turnId": turn_id,
-                                        "itemId": format!("noise-{idx}"),
-                                        "delta": "should be ignored"
+                                        "itemId": format!("msg-{turn_seq}"),
+                                        "delta": format!("pid={};tid={tid};cwd={cwd_val}", std::process::id())
                                     }
                                 }),
                             );
-                            std::thread::sleep(Duration::from_millis(80));
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": { "id": turn_id, "status": "completed" }
+                                    }
+                                }),
+                            );
+                            maybe_crash_once_after_turn();
                         }
                     }
+                    "shared_cancel_isolation" => {
+                        if prompt_text.contains("hang_fault") {
+                            fault_hanging_threads.insert(tid.clone(), true);
+                            spawn_grandchild_if_configured();
+                        } else if prompt_text.contains("healthy_stream") {
+                            let out = Arc::clone(&stdout);
+                            let tid_bg = tid.clone();
+                            let turn_bg = turn_id.clone();
+                            std::thread::spawn(move || {
+                                for step in 0..8 {
+                                    std::thread::sleep(Duration::from_millis(60));
+                                    write_frame(
+                                        &out,
+                                        &json!({
+                                            "method": "item/agentMessage/delta",
+                                            "params": {
+                                                "threadId": tid_bg,
+                                                "turnId": turn_bg,
+                                                "itemId": "healthy-msg",
+                                                "delta": format!("h{step}-")
+                                            }
+                                        }),
+                                    );
+                                }
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "turn/completed",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "turn": { "id": turn_bg, "status": "completed" }
+                                        }
+                                    }),
+                                );
+                            });
+                        } else {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "item/agentMessage/delta",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": format!("msg-iso-{turn_seq}"),
+                                        "delta": format!("iso-pid={}", std::process::id())
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": { "id": turn_id, "status": "completed" }
+                                    }
+                                }),
+                            );
+                        }
+                    }
+                    "shared_draining_swap" => {
+                        let gen_tag =
+                            env::var("AURIGA_MOCK_CODEX_GEN").unwrap_or_else(|_| "gen1".to_owned());
+                        if prompt_text.contains("hold_in_flight") {
+                            let req_key = format!("swap-appr-{tid}-{turn_seq}");
+                            pending_swap_requests
+                                .insert(req_key.clone(), (tid.clone(), turn_id.clone()));
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "id": req_key,
+                                    "method": "item/commandExecution/requestApproval",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": "swap-hold-item",
+                                        "startedAtMs": 1
+                                    }
+                                }),
+                            );
+                        } else {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "item/agentMessage/delta",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": format!("msg-swap-{turn_seq}"),
+                                        "delta": format!("swap-pid={};gen={gen_tag}", std::process::id())
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": { "id": turn_id, "status": "completed" }
+                                    }
+                                }),
+                            );
+                        }
+                    }
+                    "unbound_noise_only" => {
+                        let out = Arc::clone(&stdout);
+                        let turn_bg = turn_id.clone();
+                        std::thread::spawn(move || {
+                            for idx in 0..8 {
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "item/agentMessage/delta",
+                                        "params": {
+                                            "threadId": "noise-external-thread",
+                                            "turnId": turn_bg,
+                                            "itemId": format!("noise-{idx}"),
+                                            "delta": "should be ignored"
+                                        }
+                                    }),
+                                );
+                                std::thread::sleep(Duration::from_millis(80));
+                            }
+                        });
+                    }
                     "hang_ignore_interrupt" => {
+                        fault_hanging_threads.insert(tid.clone(), true);
                         spawn_grandchild_if_configured();
                     }
                     "soft_cancel_reuse" => {
                         if turn_seq == 1 {
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/agentMessage/delta",
                                     "params": {
@@ -481,7 +820,7 @@ fn run_mock_codex_app_server() {
                             );
                         } else {
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/agentMessage/delta",
                                     "params": {
@@ -493,7 +832,7 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/completed",
                                     "params": {
@@ -505,9 +844,8 @@ fn run_mock_codex_app_server() {
                         }
                     }
                     "approval_matrix" => {
-                        // 1) 未绑定审批（立即 cancel）
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": "rogue-99",
                                 "method": "item/commandExecution/requestApproval",
@@ -519,18 +857,16 @@ fn run_mock_codex_app_server() {
                                 }
                             }),
                         );
-                        // 2) 未知反向请求（立即 -32601）
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": 7701,
                                 "method": "experimental/clientQuery",
                                 "params": { "threadId": tid }
                             }),
                         );
-                        // 3) 第一笔合法审批，紧接着发送 serverRequest/resolved 撤回
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": "req-str-resolve",
                                 "method": "item/commandExecution/requestApproval",
@@ -545,7 +881,7 @@ fn run_mock_codex_app_server() {
                         );
                         std::thread::sleep(Duration::from_millis(250));
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "serverRequest/resolved",
                                 "params": {
@@ -554,9 +890,8 @@ fn run_mock_codex_app_server() {
                                 }
                             }),
                         );
-                        // 4) 第二笔合法审批（int64 ID），等待决策回包后完成回合
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": 7702,
                                 "method": "item/fileChange/requestApproval",
@@ -571,7 +906,7 @@ fn run_mock_codex_app_server() {
                     }
                     "approval_suspend" => {
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": 8801,
                                 "method": "item/commandExecution/requestApproval",
@@ -587,7 +922,7 @@ fn run_mock_codex_app_server() {
                     "collab_subagent" => {
                         let child_id = "codex-child-thread-1";
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "item/started",
                                 "params": {
@@ -609,7 +944,7 @@ fn run_mock_codex_app_server() {
                             }),
                         );
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "item/agentMessage/delta",
                                 "params": {
@@ -621,7 +956,7 @@ fn run_mock_codex_app_server() {
                             }),
                         );
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": "child-appr-1",
                                 "method": "item/commandExecution/requestApproval",
@@ -634,12 +969,10 @@ fn run_mock_codex_app_server() {
                             }),
                         );
                     }
-                    "adjacent_approval" => {
-                        // 等待 9901 紧邻审批决策回包后再完成回合，消除并发竞态。
-                    }
+                    "adjacent_approval" => {}
                     "elicit_happy" => {
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": 9101,
                                 "method": "item/tool/requestUserInput",
@@ -674,9 +1007,8 @@ fn run_mock_codex_app_server() {
                         );
                     }
                     "elicit_subagent_and_unbound_and_resolved" => {
-                        // 1) 未登记线程应立即返回空答案
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": "rogue-ui-1",
                                 "method": "item/tool/requestUserInput",
@@ -692,10 +1024,9 @@ fn run_mock_codex_app_server() {
                                 }
                             }),
                         );
-                        // 2) 建立 collab subagent 后派发两条子线程提问，其中一条由 serverRequest/resolved 撤回
                         let child_id = "codex-elicit-child-1";
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "item/started",
                                 "params": {
@@ -714,7 +1045,7 @@ fn run_mock_codex_app_server() {
                             }),
                         );
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": "child-ui-resolved",
                                 "method": "item/tool/requestUserInput",
@@ -732,7 +1063,7 @@ fn run_mock_codex_app_server() {
                         );
                         std::thread::sleep(Duration::from_millis(250));
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "serverRequest/resolved",
                                 "params": {
@@ -742,7 +1073,7 @@ fn run_mock_codex_app_server() {
                             }),
                         );
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": "child-ui-live",
                                 "method": "item/tool/requestUserInput",
@@ -763,7 +1094,7 @@ fn run_mock_codex_app_server() {
                     "elicit_suspend_grandchild" => {
                         spawn_grandchild_if_configured();
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "id": 9201,
                                 "method": "item/tool/requestUserInput",
@@ -784,7 +1115,7 @@ fn run_mock_codex_app_server() {
                     "superset_e2e" => {
                         if turn_seq == 1 {
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/diff/updated",
                                     "params": {
@@ -796,7 +1127,7 @@ fn run_mock_codex_app_server() {
                             );
                             let huge_patch = "+".to_owned() + &"x".repeat(20_000);
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/fileChange/patchUpdated",
                                     "params": {
@@ -814,7 +1145,7 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "thread/tokenUsage/updated",
                                     "params": {
@@ -841,10 +1172,9 @@ fn run_mock_codex_app_server() {
                                     }
                                 }),
                             );
-                            // 等待 turn/steer 到来后才结束第一回合！
                         } else {
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/agentMessage/delta",
                                     "params": {
@@ -856,7 +1186,7 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/completed",
                                     "params": {
@@ -868,30 +1198,32 @@ fn run_mock_codex_app_server() {
                         }
                     }
                     "plan_checklist_unbound_watchdog" => {
-                        // 持续仅发送未绑定外部 threadId 的 turn/plan/updated，验证不得重设看门狗且绝不入库。
-                        for idx in 0..8 {
-                            write_frame(
-                                &mut stdout,
-                                &json!({
-                                    "method": "turn/plan/updated",
-                                    "params": {
-                                        "threadId": "external-rogue-thread",
-                                        "turnId": turn_id,
-                                        "explanation": "ROGUE_WATCHDOG_SENTINEL",
-                                        "plan": [
-                                            { "step": format!("ROGUE_STEP_{idx}"), "status": "inProgress" }
-                                        ]
-                                    }
-                                }),
-                            );
-                            std::thread::sleep(Duration::from_millis(80));
-                        }
+                        let out = Arc::clone(&stdout);
+                        let turn_bg = turn_id.clone();
+                        std::thread::spawn(move || {
+                            for idx in 0..8 {
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "turn/plan/updated",
+                                        "params": {
+                                            "threadId": "external-rogue-thread",
+                                            "turnId": turn_bg,
+                                            "explanation": "ROGUE_WATCHDOG_SENTINEL",
+                                            "plan": [
+                                                { "step": format!("ROGUE_STEP_{idx}"), "status": "inProgress" }
+                                            ]
+                                        }
+                                    }),
+                                );
+                                std::thread::sleep(Duration::from_millis(80));
+                            }
+                        });
                     }
                     "plan_checklist_e2e" => {
                         if turn_seq == 1 {
-                            // 1) 未绑定外部 threadId 噪声必须被直接丢弃
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/plan/updated",
                                     "params": {
@@ -904,9 +1236,8 @@ fn run_mock_codex_app_server() {
                                     }
                                 }),
                             );
-                            // 2) 根回合首次计划更新（含空白条目过滤、inProgress 与未知未来状态）
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/plan/updated",
                                     "params": {
@@ -921,9 +1252,8 @@ fn run_mock_codex_app_server() {
                                     }
                                 }),
                             );
-                            // 3) 根回合第二次原位覆写（含未知状态与 null 兼容测试）
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/plan/updated",
                                     "params": {
@@ -937,9 +1267,8 @@ fn run_mock_codex_app_server() {
                                     }
                                 }),
                             );
-                            // 4) 注册并推送子线程计划清单
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/started",
                                     "params": {
@@ -961,7 +1290,7 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/plan/updated",
                                     "params": {
@@ -975,7 +1304,7 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/completed",
                                     "params": {
@@ -984,9 +1313,8 @@ fn run_mock_codex_app_server() {
                                     }
                                 }),
                             );
-                            // 5) 对照保留 CodexThreadItem::Plan 原有 ToolCall 映射兼容
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/completed",
                                     "params": {
@@ -1001,7 +1329,7 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/completed",
                                     "params": {
@@ -1011,9 +1339,8 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                         } else {
-                            // 第二回合独立生成新 PlanChecklist 条目
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/plan/updated",
                                     "params": {
@@ -1027,7 +1354,7 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "turn/completed",
                                     "params": {
@@ -1040,7 +1367,7 @@ fn run_mock_codex_app_server() {
                     }
                     "steer_not_steerable" => {
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "item/agentMessage/delta",
                                 "params": {
@@ -1051,10 +1378,8 @@ fn run_mock_codex_app_server() {
                                 }
                             }),
                         );
-                        // 等待 turn/steer 返回 activeTurnNotSteerable 后再继续输出并完成回合。
                     }
                     _ => {
-                        // 可选按轮次注入超大 Diff 用于触发 df- CAS 落盘与回退清理测试。
                         let emit_big_diff = env::var("AURIGA_MOCK_EMIT_BIG_DIFF_ON_TURN")
                             .is_ok_and(|v| {
                                 v.split(',')
@@ -1064,7 +1389,7 @@ fn run_mock_codex_app_server() {
                         if emit_big_diff {
                             let huge_patch = "+".to_owned() + &"y".repeat(20_000);
                             write_frame(
-                                &mut stdout,
+                                &stdout,
                                 &json!({
                                     "method": "item/fileChange/patchUpdated",
                                     "params": {
@@ -1082,16 +1407,15 @@ fn run_mock_codex_app_server() {
                                 }),
                             );
                         }
-                        // 默认发射未知通知、未知 ThreadItem、U+2028/U+2029 与正常增量后结束。
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "experimental/telemetry",
                                 "params": { "threadId": tid, "metric": 42 }
                             }),
                         );
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "item/started",
                                 "params": {
@@ -1106,7 +1430,7 @@ fn run_mock_codex_app_server() {
                             }),
                         );
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "item/agentMessage/delta",
                                 "params": {
@@ -1118,7 +1442,7 @@ fn run_mock_codex_app_server() {
                             }),
                         );
                         write_frame(
-                            &mut stdout,
+                            &stdout,
                             &json!({
                                 "method": "turn/completed",
                                 "params": {
@@ -1127,26 +1451,29 @@ fn run_mock_codex_app_server() {
                                 }
                             }),
                         );
+                        maybe_crash_once_after_turn();
                     }
                 }
             }
             "turn/interrupt" => {
-                if mode == "hang_ignore_interrupt" {
-                    continue;
-                }
                 let tid = msg["params"]["threadId"]
                     .as_str()
                     .unwrap_or("codex-raw-root-1");
+                if mode == "hang_ignore_interrupt"
+                    || fault_hanging_threads.get(tid).copied().unwrap_or(false)
+                {
+                    continue;
+                }
                 let turn_id = msg["params"]["turnId"].as_str().unwrap_or("turn-1");
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {}
                     }),
                 );
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "method": "turn/completed",
                         "params": {
@@ -1167,7 +1494,7 @@ fn run_mock_codex_app_server() {
                     .to_owned();
                 if mode == "steer_not_steerable" {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "error": {
@@ -1178,7 +1505,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "item/agentMessage/delta",
                             "params": {
@@ -1190,7 +1517,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1201,14 +1528,14 @@ fn run_mock_codex_app_server() {
                     );
                 } else {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "result": { "turnId": expected }
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "item/agentMessage/delta",
                             "params": {
@@ -1220,7 +1547,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1233,7 +1560,7 @@ fn run_mock_codex_app_server() {
             }
             "thread/fork" => {
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {
@@ -1250,7 +1577,7 @@ fn run_mock_codex_app_server() {
                     || env::var("AURIGA_MOCK_REVERT_UNSUPPORTED").as_deref() == Ok("1")
                 {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "error": { "code": -32601, "message": "method not found: thread/revert" }
@@ -1262,7 +1589,7 @@ fn run_mock_codex_app_server() {
                         .unwrap_or("codex-raw-root-1")
                         .to_owned();
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": req_id,
                             "result": {
@@ -1271,7 +1598,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "thread/reverted",
                             "params": {
@@ -1290,7 +1617,7 @@ fn run_mock_codex_app_server() {
                     .to_owned();
                 let turn_id = format!("review-turn-{turn_seq}");
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "result": {
@@ -1300,7 +1627,7 @@ fn run_mock_codex_app_server() {
                     }),
                 );
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "method": "item/agentMessage/delta",
                         "params": {
@@ -1312,7 +1639,7 @@ fn run_mock_codex_app_server() {
                     }),
                 );
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "method": "turn/completed",
                         "params": {
@@ -1323,11 +1650,89 @@ fn run_mock_codex_app_server() {
                 );
             }
             "" => {
-                // 对端对我们发起的反向请求发回了响应！
                 let resp_id = req_id.clone();
+                if let Some(id_str) = resp_id.as_str()
+                    && let Some((tid, t_id, kind)) = pending_multi_requests.remove(id_str)
+                {
+                    if kind == "appr" {
+                        let decision = msg["result"]["decision"].as_str().unwrap_or("");
+                        write_frame(
+                            &stdout,
+                            &json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": tid,
+                                    "turnId": t_id,
+                                    "itemId": format!("appr-ack-{tid}"),
+                                    "delta": format!("appr={decision};")
+                                }
+                            }),
+                        );
+                    } else if kind == "ui" {
+                        let ans = msg["result"]["answers"]["ws_choice"]["answers"]
+                            .as_array()
+                            .and_then(|a| a.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        write_frame(
+                            &stdout,
+                            &json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": tid,
+                                    "turnId": t_id,
+                                    "itemId": format!("ui-ack-{tid}"),
+                                    "delta": format!("ui={ans};")
+                                }
+                            }),
+                        );
+                        write_frame(
+                            &stdout,
+                            &json!({
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": tid,
+                                    "turn": { "id": t_id, "status": "completed" }
+                                }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                if let Some(id_str) = resp_id.as_str()
+                    && let Some((tid, t_id)) = pending_swap_requests.remove(id_str)
+                {
+                    let gen_tag =
+                        env::var("AURIGA_MOCK_CODEX_GEN").unwrap_or_else(|_| "gen1".to_owned());
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": tid,
+                                "turnId": t_id,
+                                "itemId": format!("swap-done-{tid}"),
+                                "delta": format!("in-flight-finished-pid={};gen={gen_tag}", std::process::id())
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": tid,
+                                "turn": { "id": t_id, "status": "completed" }
+                            }
+                        }),
+                    );
+                    continue;
+                }
+
                 if mode == "approval_matrix" && resp_id == json!(7702) {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1338,7 +1743,7 @@ fn run_mock_codex_app_server() {
                     );
                 } else if mode == "approval_suspend" && resp_id == json!(8801) {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "item/agentMessage/delta",
                             "params": {
@@ -1350,7 +1755,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1361,7 +1766,7 @@ fn run_mock_codex_app_server() {
                     );
                 } else if mode == "adjacent_approval" && resp_id == json!(9901) {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1372,7 +1777,7 @@ fn run_mock_codex_app_server() {
                     );
                 } else if mode == "elicit_happy" && resp_id == json!(9101) {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "item/agentMessage/delta",
                             "params": {
@@ -1384,7 +1789,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "id": 9102,
                             "method": "item/commandExecution/requestApproval",
@@ -1398,7 +1803,7 @@ fn run_mock_codex_app_server() {
                     );
                 } else if mode == "elicit_happy" && resp_id == json!(9102) {
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1412,7 +1817,7 @@ fn run_mock_codex_app_server() {
                 {
                     let child_id = "codex-elicit-child-1";
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1422,7 +1827,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "item/agentMessage/delta",
                             "params": {
@@ -1434,7 +1839,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1446,7 +1851,7 @@ fn run_mock_codex_app_server() {
                 } else if mode == "collab_subagent" && resp_id == json!("child-appr-1") {
                     let child_id = "codex-child-thread-1";
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1456,7 +1861,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "item/agentMessage/delta",
                             "params": {
@@ -1468,7 +1873,7 @@ fn run_mock_codex_app_server() {
                         }),
                     );
                     write_frame(
-                        &mut stdout,
+                        &stdout,
                         &json!({
                             "method": "turn/completed",
                             "params": {
@@ -1481,7 +1886,7 @@ fn run_mock_codex_app_server() {
             }
             _ => {
                 write_frame(
-                    &mut stdout,
+                    &stdout,
                     &json!({
                         "id": req_id,
                         "error": { "code": -32601, "message": format!("unknown method: {method}") }
