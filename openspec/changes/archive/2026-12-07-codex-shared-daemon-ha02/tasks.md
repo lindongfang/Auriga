@@ -7,7 +7,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP3 基于受测集成 `commit SHA`，委派不继承开发对话的独立 `tester`（执行 `tests.md` 全部必需用例及本机就绪 L6 探针并将原始日志存入 `testing/runs/codex-shared-daemon-ha02/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛交付检视），回填 `plan.md` `Verification Results` 与 `Code Review` 状态为 `passed`；完成判据：全部必需用例通过、L6 探针按真实前提如实执行或记 `not-run`、所有有效高危问题闭环。
+- [x] 2.1 WP3 基于受测集成 `commit SHA`，委派不继承开发对话的独立 `tester`（执行 `tests.md` 全部必需用例及本机就绪 L6 探针并将原始日志存入 `testing/runs/codex-shared-daemon-ha02/`）与独立 `reviewer`（按绑定 `[Lens-*]` 执行两步收敛交付检视），回填 `plan.md` `Verification Results` 与 `Code Review` 状态为 `passed`；完成判据：全部必需用例通过、L6 探针按真实前提如实执行或记 `not-run`、所有有效高危问题闭环。
 
 ## Workflow follow-up
 

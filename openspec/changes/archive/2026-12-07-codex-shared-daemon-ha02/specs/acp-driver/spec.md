@@ -2,7 +2,7 @@
 
 ### Requirement: Codex 原生线程生命周期、无重放同步预览与降级删除
 
-原生 Codex 驱动暴露给控制面的原生会话标识 MUST 幂等冠以保留前缀 `codex-thread:`，发往下行前剥离还原 `threadId`；`start_session` 与 `resume_session` 分别映射 `thread/start` 与 `thread/resume` 并在读线程收到 `thread.id` 当场原子绑定根路由；外部列举与预览 MUST 分别对接 `thread/list` 与一元 `thread/read(includeTurns: true)`（严禁流式重放），且外部列举、预览、删除、派生（`fork_thread`）、回退（`revert_thread`）与模型列举（`model/list`）均 MUST 直接复用节点级唯一常驻共享守护连接执行一元 RPC（未启动时按需懒启动同一共享实例，零独立 `CodexReadWarmer` 只读连接池）；会话卸载、归档或硬删除触发停机时，MUST 先注销本地路由句柄、向共享守护发送有界超时的 `thread/unsubscribe { threadId }`（对端返回 `-32601` 或已断连时安全忽略）并清理会话独占临时附件目录，绝不关闭共享守护进程；删除 MUST 优先调用 `thread/delete`，仅当返回 `-32601` 时降级调用 `thread/archive`。
+原生 Codex 驱动暴露给控制面的原生会话标识 MUST 幂等冠以 `codex-thread:` 前缀并在下行前还原 `threadId`；`start_session`/`resume_session` 分别映射 `thread/start`/`thread/resume` 并原子绑定根路由；外部列举、无重放同步预览（`thread/list`、`thread/read(includeTurns: true)`）、删除、派生、回退与模型列举均 MUST 直接复用节点级唯一共享守护执行一元 RPC（零 `CodexReadWarmer` 读池）。会话停机卸载时 MUST 先注销本地路由再发送有界超时 `thread/unsubscribe`（`-32601`/断连忽略）并清理临时目录，绝不关闭共享守护；删除 MUST 优先调 `thread/delete`，仅 `-32601` 时降级 `thread/archive`。
 
 #### Scenario: 原生会话创建/恢复、无重放预览与 delete 优先降级 archive
 

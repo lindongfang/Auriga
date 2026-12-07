@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 审阅 `proposal`/`specs`/`design`/`tests`/`plan`/`tasks`、中立空目录/句柄释放、`DaemonOpLease` 与排空竞态、崩溃静默与写范围边界 | `verify-suite.mjs` 与 `npm run check:spec` 通过且无有效 `blocker`/`major` 遗留 | passed | R1（1 Blocker `F1` / 2 Major `F2`,`F3` / 4 Minor）-> 修复 `design.md` 并经 R1 增量销单 -> R2 冷启动收敛审（0 Blocker / 1 Major `F4` / 1 Minor）-> 修复 `D4` 租约前置并经 R2 增量核验关闭，R1 -> R2 (clean-pass) |
-| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 核查集成 `commit SHA` diff、零越界修改、单 PID 共享与进程树归零、脱敏及测试防假阳性 | 全部有效高危问题达成两步收敛闭环 | blocked | 已针对 `b6c891de` 完成独立 R1 重点审（`0 blocker / 2 major / 2 minor`）与独立 `tester`（PV5 `acp_053` 失败 `T1`/`T2`）；修复已落地并本机自测通过，待原 R1/`tester` 核验后进 R2 收敛审 |
+| 集成交付门禁 | 独立 `reviewer` 子会话 | `[Lens-Platform] [Lens-Contract] [Lens-Security]` 核查集成 `commit SHA` diff、零越界修改、单 PID 共享与进程树归零、脱敏及测试防假阳性 | 全部有效高危问题达成两步收敛闭环 | passed | 绑定受测 SHA `b6a20c4d`；R1（0 blocker / 2 major `F6`,`F7` / 2 minor `F8`,`F9`，另 `tester` `F5`）-> 修复提交 `b6a20c4d` 并经原 `tester` 与 R1 复验销单关闭 -> R2 冷启动收敛审（`0 findings / passed`），R1 -> R2 (clean-pass) |
 
 ## Main E2E
 
@@ -71,12 +71,29 @@ mode: required
 | F2 | 独立 `reviewer` (`R1` 编码前) | major | `design-draft` | `D6` 未过滤非 `codex` 的 `bump_harness_generation` 会误踢共享守护；`D1` `drain_tasks` 用 `tokio::sync::Mutex` 与同步登记冲突 | `docs-fix` | closed | 已加 `harness_id != "codex"` 过滤并将 `drain_tasks` 改为 `std::sync::Mutex`；R1 增量核验关闭，待 R2 收敛审 |
 | F3 | 独立 `reviewer` (`R1` 编码前) | major | `design-draft` | `D1` `drain_instance` 未先注册 `Notify::notified()` 存在丢唤醒挂死竞态且缺少停机取消分支 | `docs-fix` | closed | 已改先注册 `Notify::notified()` + `borrow_and_update()` 后检查并加停机取消分支；R1 增量核验关闭，待 R2 收敛审 |
 | F4 | 独立 `reviewer` (`R2` 编码前) | major | `design-draft` | `D4` `shutdown()` 在 `await pump_task` 后才获取 `DaemonOpLease`，`pump_task` 提前 `unregister()` 会触发 `Draining` 提前强杀 | `docs-fix` | closed | 已将 `DaemonOpLease::acquire_existing(&self.instance)` 提前至步骤 1 并验证无反向死锁；R2 增量核验关闭 |
-| F5 | 独立 `tester` (集成验收 `T1`) | major | `b6c891de` | `acp_053` 将 Job 内包含 Codex 派生 MCP/helper 的全进程树总数等同于根 `codex` 守护 PID 数，本机实测 `left: 9, right: 1` 失败 | 待填修复 SHA | open | 已改用 `managed_codex_app_server_roots` 筛选 `app-server --stdio` 根进程唯一性并在停机后全树归零，待原 `tester` 复验 |
-| F6 | 独立 `tester` (`T2`) + 独立 `reviewer` (`R1-M1`) | major | `b6c891de` | `acp_053` 对并发双会话串行调用 `collect_until_turn_end` 导致先完成会话帧被丢弃超时，且 `let _ =` 忽略终态 `:turn_end` 与非空文本输出存在假阳性 | 待填修复 SHA | open | 已改为单循环并发收集双会话文本与 `:turn_end` 并校验非空响应及续聊收尾，待原 `tester` 与 R1 复验 |
-| F7 | 独立 `reviewer` (`R1-M2`) | major | `b6c891de` | `verify_acp052_reused_transport_closed_retry_boundary` 经 `start_session` 可能因 `CodexSessionPump` 抢先退役跳过 `reused == true` 重试分支；单测 `daemon_op_lease_blocks_premature_drain_and_wakes_without_lost_wakeup` 未直接调用生产 `DaemonOpLease` | 待填修复 SHA | open | 集成测试已改由无会话泵 `list_external_sessions` 触发死实例复用与 `initialize == 2`；生产代码已抽出 `InFlightOpGate` 供 `DaemonOpLease` 与该单测直接实测，待 R1 核验 |
-| F8 | 独立 `reviewer` (`R1-m1`) | minor | `b6c891de` | `run_with_shared_instance` 在非 `reused` 或重试后遇 `DriverError::TransportClosed` 未顺手释放租约并退役死实例 | 待填修复 SHA | open | 已在两条错误分支补充 `TransportClosed` 时 `drop(lease)` 并调用 `retire_dead_instance`，待 R1 核验 |
-| F9 | 独立 `reviewer` (`R1-m2`) | minor | `b6c891de` | `ensure_default_thread_unload_delay_arg` 未对 `-c` 紧邻参数剥离前导 `=`，遗漏 `-c=thread_unload_delay_secs=...` 覆盖形式 | 待填修复 SHA | open | 已补充 `.trim_start_matches('=')` 并新增单测断言，待 R1 核验 |
+| F5 | 独立 `tester` (集成验收 `T1`) | major | `b6c891de` | `acp_053` 将 Job 内包含 Codex 派生 MCP/helper 的全进程树总数等同于根 `codex` 守护 PID 数，本机实测 `left: 9, right: 1` 失败 | `b6a20c4d` | closed | 原独立 `tester` 基于 `b6a20c4d` 实机复跑 `ACP-053`（27.85s, rc=0）通过并关闭；R2 clean-pass |
+| F6 | 独立 `tester` (`T2`) + 独立 `reviewer` (`R1-M1`) | major | `b6c891de` | `acp_053` 对并发双会话串行调用 `collect_until_turn_end` 导致先完成会话帧被丢弃超时，且 `let _ =` 忽略终态 `:turn_end` 与非空文本输出存在假阳性 | `b6a20c4d` | closed | 原独立 `tester` 与原独立 `reviewer` R1 基于 `b6a20c4d` 复验关闭；R2 clean-pass |
+| F7 | 独立 `reviewer` (`R1-M2`) | major | `b6c891de` | `verify_acp052_reused_transport_closed_retry_boundary` 经 `start_session` 可能因 `CodexSessionPump` 抢先退役跳过 `reused == true` 重试分支；单测 `daemon_op_lease_blocks_premature_drain_and_wakes_without_lost_wakeup` 未直接调用生产 `DaemonOpLease` | `b6a20c4d` | closed | 原独立 `reviewer` R1 基于 `b6a20c4d` 复验关闭；R2 clean-pass |
+| F8 | 独立 `reviewer` (`R1-m1`) | minor | `b6c891de` | `run_with_shared_instance` 在非 `reused` 或重试后遇 `DriverError::TransportClosed` 未顺手释放租约并退役死实例 | `b6a20c4d` | closed | 原独立 `reviewer` R1 基于 `b6a20c4d` 复验关闭；R2 clean-pass |
+| F9 | 独立 `reviewer` (`R1-m2`) | minor | `b6c891de` | `ensure_default_thread_unload_delay_arg` 未对 `-c` 紧邻参数剥离前导 `=`，遗漏 `-c=thread_unload_delay_secs=...` 覆盖形式 | `b6a20c4d` | closed | 原独立 `reviewer` R1 基于 `b6a20c4d` 复验关闭；R2 clean-pass |
 
 ## Verification Results
 
-- 待集成交付门禁执行后由独立 `tester` 与 `reviewer` 回填精简结果，原始运行产物存 `.gitignore` 忽略目录 `testing/runs/codex-shared-daemon-ha02/`。
+- 受测集成 `commit SHA`：`b6a20c4df8e26b43d520a9001a4225afe87b317f`（环境：Windows PowerShell 5.1，`codex-cli 0.172.0` 已登录 `Logged in using ChatGPT`）。
+- 开发期全工作区检查 `cargo test --workspace --locked -j 2` 全部通过（0 failed），两项 Red Check（注释非 `codex` 代际隔离守卫与注释 `thread/unsubscribe` 调用）均已确认触发对应测试失败并还原通过；原始运行日志均隔离写入 `.gitignore` 忽略目录 `testing/runs/codex-shared-daemon-ha02/`。
+
+| 验收项 | 覆盖范围 / 测试入口 | 执行数量 | 退出码 | 结果 | 日志路径 |
+| --- | --- | --- | --- | --- | --- |
+| `PV1` | `verify-suite.mjs --change codex-shared-daemon-ha02` & `npm run check:spec` | 6 change cases + 13 active + 46 archived + 12 suites (279 cases, 237/237 scenarios) | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv1-spec.log` |
+| `PV2` | `cargo fmt --all --check` & `cargo clippy --workspace --all-targets -- -D warnings` | 全工作区全部 targets | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv2-lint.log` |
+| `PV3` | `cargo test -p auriga-host --test workspace_dependency_rules --locked` | 8 passed, 0 failed | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `PV4`（单测） | `cargo test -p auriga-host --lib --locked codex_app_server_backend` | 6 passed, 0 failed | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `PV4`（集成） | `cargo test -p auriga-host --test codex_app_server_interop --test git_worktree_isolation --locked` | interop 10 passed / 5 ignored；worktree 2 passed | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `PV5`（L6 实机） | `cargo test -p auriga-host --locked --test codex_app_server_interop -- --ignored acp_053 --nocapture` | 1 passed, 0 failed (27.85s) | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv5-l6-acp053.log` |
+| `ACP-035` | `acp_035_native_lifecycle_sync_preview_delete_fallback_and_read_pool` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `ACP-036` | `acp_036_turn_watchdog_interrupt_keepalive_approvals_and_collab_tree` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `ACP-050` | `acp_050_shared_daemon_multi_workspace_single_pid_singleflight_and_zero_crosstalk` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `ACP-051` | `acp_051_worktree_unsubscribe_and_delete_while_shared_daemon_alive` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `ACP-052` | `acp_052_draining_swap_idle_crash_silent_resume_and_shutdown_zero_processes` | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
+| `ACP-053` | `acp_053_real_codex_shared_daemon_probe`（真实 `codex-cli 0.172.0`） | 1/1 | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv5-l6-acp053.log` |
+| `git_worktree_isolation` | `sess_027_*` & `sess_028_plat_024_*` | 2/2 | `0` | `passed` | `testing/runs/codex-shared-daemon-ha02/retest-pv4-host.log` |
