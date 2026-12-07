@@ -32,8 +32,9 @@ use crate::engines::codex_app_server::protocol::{
     ReviewStartResult, ThreadArchiveParams, ThreadDeleteParams, ThreadForkParams, ThreadForkResult,
     ThreadListParams, ThreadListResult, ThreadReadParams, ThreadReadResult, ThreadResumeParams,
     ThreadResumeResult, ThreadRevertParams, ThreadRevertResult, ThreadStartParams,
-    ThreadStartResult, TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams,
-    TurnSteerResult, sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
+    ThreadStartResult, ThreadUnsubscribeParams, ThreadUnsubscribeResult, TurnInterruptParams,
+    TurnStartParams, TurnStartResult, TurnSteerParams, TurnSteerResult, sanitize_codex_rpc_error,
+    sanitize_codex_rpc_error_with_data,
 };
 use crate::error::DriverError;
 use crate::transport::framing::read_jsonl_stream;
@@ -185,6 +186,38 @@ impl LiveResources {
     }
 }
 
+/// 单次 `thread/start` 或 `thread/resume` 请求专属的读线程根 `threadId` 同步钩子。
+pub(crate) type PerCallThreadEstablishedHook = Box<dyn FnOnce(&str) + Send>;
+
+/// 连接层通用基础启动参数（供单会话连接与多路复用分流器共享底层进程与握手编排）。
+pub(crate) struct CodexConnectionCoreConfig {
+    pub spec: ManagedProcessSpec,
+    pub request_timeout: Duration,
+    pub shutdown_grace_timeout: Duration,
+    pub shutdown_force_timeout: Duration,
+    pub thread_established_observer: Option<CodexThreadEstablishedObserver>,
+    pub client_version: String,
+    pub experimental_api: bool,
+}
+
+/// `stdout` 同步读线程入站帧分发策略（供单会话通道与多路分流器各自实现）。
+pub(crate) trait CodexInboundDispatcher: Send + 'static {
+    /// 处理已解析的结构化服务端通知。
+    fn on_notification(&mut self, notif: CodexServerNotification);
+
+    /// 处理服务端发起的反向请求。
+    fn on_server_request(
+        &mut self,
+        raw_id: Box<RawValue>,
+        id: RpcCorrelationId,
+        method: &str,
+        params: Option<&RawValue>,
+    );
+
+    /// 当底层 `stdout` 读线程因 EOF、超限帧、畸形载荷或取消退出时触发一次。
+    fn on_transport_closed(&mut self, error: &DriverError);
+}
+
 /// 拉起受管 `codex app-server` 子进程组并完成 `initialize` + `initialized` 双阶段握手。
 ///
 /// # Errors
@@ -192,7 +225,7 @@ impl LiveResources {
 /// 拉起失败、协议握手拒绝/超时或帧格式错误时自动强杀整棵受管进程组并返回 [`DriverError`]。
 pub async fn connect_codex_app_server(
     registry: Arc<ManagedProcessRegistry>,
-    mut config: CodexAppServerLaunchConfig,
+    config: CodexAppServerLaunchConfig,
 ) -> Result<
     (
         CodexAppServerConnection,
@@ -200,6 +233,52 @@ pub async fn connect_codex_app_server(
     ),
     DriverError,
 > {
+    let (notification_tx, notification_rx) = mpsc::channel(config.event_channel_capacity.max(16));
+    let approval_handler = config.approval_handler;
+    let notification_observer = config.notification_observer;
+    let approval_router = config.approval_router;
+    let user_input_handler = config.user_input_handler;
+    let user_input_router = config.user_input_router;
+
+    let core_config = CodexConnectionCoreConfig {
+        spec: config.spec,
+        request_timeout: config.request_timeout,
+        shutdown_grace_timeout: config.shutdown_grace_timeout,
+        shutdown_force_timeout: config.shutdown_force_timeout,
+        thread_established_observer: config.thread_established_observer,
+        client_version: config.client_version,
+        experimental_api: config.experimental_api,
+    };
+
+    let conn = connect_codex_app_server_with_dispatcher(
+        registry,
+        core_config,
+        move |runtime_handle, router| SingleSessionDispatcher {
+            runtime_handle,
+            pending_permissions: Arc::clone(router.pending_permissions()),
+            stdin_queue: router.stdin_queue().clone(),
+            conn_cancel: router.cancel_token().clone(),
+            notification_tx,
+            approval_handler,
+            notification_observer,
+            approval_router,
+            user_input_handler,
+            user_input_router,
+        },
+    )
+    .await?;
+    Ok((conn, notification_rx))
+}
+
+pub(crate) async fn connect_codex_app_server_with_dispatcher<F, D>(
+    registry: Arc<ManagedProcessRegistry>,
+    mut config: CodexConnectionCoreConfig,
+    build_dispatcher: F,
+) -> Result<CodexAppServerConnection, DriverError>
+where
+    F: FnOnce(Handle, Arc<RpcRouter>) -> D,
+    D: CodexInboundDispatcher,
+{
     config.spec.stdin = ProcessStdio::Piped;
     config.spec.stdout = ProcessStdio::Piped;
     config.spec.stderr = ProcessStdio::Piped;
@@ -225,26 +304,12 @@ pub async fn connect_codex_app_server(
     let runtime_handle = Handle::current();
     let cancel = CancellationToken::new();
     let router = Arc::new(RpcRouter::new(STDIN_QUEUE_CAPACITY, cancel));
-    let (notification_tx, notification_rx) = mpsc::channel(config.event_channel_capacity.max(16));
+    let dispatcher = build_dispatcher(runtime_handle, Arc::clone(&router));
 
     let stderr_thread = stderr_file
         .map(|f| spawn_stderr_reader_thread(f, Arc::clone(&router)))
         .transpose()?;
-    let stdout_thread = spawn_stdout_reader_thread(
-        stdout_file,
-        StdoutDispatchContext {
-            runtime_handle,
-            router: Arc::clone(&router),
-            sync_state: ReaderSyncState::default(),
-            pending_permissions: Arc::clone(router.pending_permissions()),
-            notification_tx,
-            approval_handler: config.approval_handler,
-            notification_observer: config.notification_observer,
-            approval_router: config.approval_router,
-            user_input_handler: config.user_input_handler,
-            user_input_router: config.user_input_router,
-        },
-    )?;
+    let stdout_thread = spawn_stdout_reader_thread(stdout_file, Arc::clone(&router), dispatcher)?;
 
     let writer_thread = spawn_stdin_writer_thread(
         stdin_file,
@@ -280,13 +345,10 @@ pub async fn connect_codex_app_server(
     };
 
     match io.perform_handshake(&init_params).await {
-        Ok(initialize_result) => Ok((
-            CodexAppServerConnection {
-                initialize_result,
-                io,
-            },
-            notification_rx,
-        )),
+        Ok(initialize_result) => Ok(CodexAppServerConnection {
+            initialize_result,
+            io,
+        }),
         Err(err) => {
             let _ = io.shutdown().await;
             Err(err)
@@ -301,6 +363,16 @@ impl CodexAppServerConnection {
         &self.initialize_result
     }
 
+    /// 返回当前存活受管 `codex app-server` 根子进程的操作系统 PID（停机回收后返回 `None`）。
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.io
+            .state
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|live| live.group.pid()))
+    }
+
     /// 订阅当前在途合法反向权限审批数量变化（供看门狗挂起/有限超时同步）。
     #[must_use]
     pub fn subscribe_pending_approvals(&self) -> watch::Receiver<usize> {
@@ -313,6 +385,10 @@ impl CodexAppServerConnection {
         self.io.router.transport_error()
     }
 
+    pub(crate) fn router(&self) -> &Arc<RpcRouter> {
+        &self.io.router
+    }
+
     /// 发起 `thread/start` 并通过读线程钩子在响应瞬间原子绑定原生根 `threadId`。
     ///
     /// # Errors
@@ -322,7 +398,22 @@ impl CodexAppServerConnection {
         &self,
         params: &ThreadStartParams,
     ) -> Result<ThreadStartResult, DriverError> {
-        self.io.call_thread_establish("thread/start", params).await
+        self.io
+            .call_thread_establish("thread/start", params, None, None)
+            .await
+    }
+
+    pub(crate) async fn thread_start_with_hook<F>(
+        &self,
+        params: &ThreadStartParams,
+        per_call_hook: F,
+    ) -> Result<ThreadStartResult, DriverError>
+    where
+        F: FnOnce(&str) + Send + 'static,
+    {
+        self.io
+            .call_thread_establish("thread/start", params, None, Some(Box::new(per_call_hook)))
+            .await
     }
 
     /// 发起 `thread/resume` 并通过读线程钩子在响应瞬间原子绑定原生根 `threadId`。
@@ -334,7 +425,28 @@ impl CodexAppServerConnection {
         &self,
         params: &ThreadResumeParams,
     ) -> Result<ThreadResumeResult, DriverError> {
-        self.io.call_thread_establish("thread/resume", params).await
+        self.io
+            .call_thread_establish("thread/resume", params, None, None)
+            .await
+    }
+
+    pub(crate) async fn thread_resume_with_hook<F>(
+        &self,
+        params: &ThreadResumeParams,
+        per_call_hook: F,
+    ) -> Result<ThreadResumeResult, DriverError>
+    where
+        F: FnOnce(&str) + Send + 'static,
+    {
+        let fallback_id = params.thread_id.trim().to_owned();
+        self.io
+            .call_thread_establish(
+                "thread/resume",
+                params,
+                Some(fallback_id),
+                Some(Box::new(per_call_hook)),
+            )
+            .await
     }
 
     /// 发起 `thread/list` 分页列举历史线程。
@@ -413,6 +525,27 @@ impl CodexAppServerConnection {
             )
             .await?;
         Ok(())
+    }
+
+    /// 发起 `thread/unsubscribe` 卸载当前连接对指定原生线程的订阅（遇 `-32601` 精确映射为 [`DriverError::CapabilityUnsupported`]）。
+    ///
+    /// # Errors
+    ///
+    /// 对端不支持（`-32601`）、拒绝、载荷无效或超时时返回 [`DriverError`]。
+    pub async fn thread_unsubscribe(
+        &self,
+        params: &ThreadUnsubscribeParams,
+    ) -> Result<ThreadUnsubscribeResult, DriverError> {
+        let raw = self
+            .io
+            .call_rpc(
+                "thread/unsubscribe",
+                params,
+                RpcTimeout::Bounded(self.io.request_timeout),
+                None,
+            )
+            .await?;
+        decode_rpc_result(&raw)
     }
 
     /// 发起 `model/list` 查询当前受管实例支持的模型清单（遇 `-32601` 精确映射 `CapabilityUnsupported`）。
@@ -604,6 +737,8 @@ impl CodexConnectionIo {
         &self,
         method: &'static str,
         params: &P,
+        fallback_thread_id: Option<String>,
+        per_call_hook: Option<PerCallThreadEstablishedHook>,
     ) -> Result<R, DriverError>
     where
         P: Serialize + Sync,
@@ -612,11 +747,18 @@ impl CodexConnectionIo {
         let observer = self.thread_established_observer.clone();
         let sync_hook: OnResponseSync = Box::new(move |raw, state| {
             state.after_session_established = true;
-            if let Some(cb) = observer
-                && let Ok(probe) = serde_json::from_str::<ThreadIdOnlyProbe>(raw.get())
-                && !probe.thread.id.trim().is_empty()
-            {
-                cb(&probe.thread.id);
+            let parsed_id = serde_json::from_str::<ThreadIdOnlyProbe>(raw.get())
+                .ok()
+                .map(|probe| probe.thread.id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .or_else(|| fallback_thread_id.filter(|id| !id.is_empty()));
+            if let Some(id) = parsed_id {
+                if let Some(hook) = per_call_hook {
+                    hook(&id);
+                }
+                if let Some(cb) = observer {
+                    cb(&id);
+                }
             }
         });
         let raw = self
@@ -739,17 +881,45 @@ impl Drop for CodexConnectionIo {
     }
 }
 
-struct StdoutDispatchContext {
+struct SingleSessionDispatcher {
     runtime_handle: Handle,
-    router: Arc<RpcRouter>,
-    sync_state: ReaderSyncState,
     pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
+    stdin_queue: StdinWriterQueue,
+    conn_cancel: CancellationToken,
     notification_tx: mpsc::Sender<CodexServerNotification>,
     approval_handler: Option<CodexApprovalCallback>,
     notification_observer: Option<CodexNotificationObserver>,
     approval_router: Option<CodexApprovalRouter>,
     user_input_handler: Option<CodexUserInputCallback>,
     user_input_router: Option<CodexUserInputRouter>,
+}
+
+impl CodexInboundDispatcher for SingleSessionDispatcher {
+    fn on_notification(&mut self, notif: CodexServerNotification) {
+        if let CodexServerNotification::ServerRequestResolved { request_id, .. } = &notif
+            && let Some(token) = self.pending_permissions.remove_by_peer_cancel(request_id)
+        {
+            token.cancel();
+        }
+        if let Some(observer) = &self.notification_observer {
+            observer(&notif);
+        }
+        if self.notification_tx.blocking_send(notif).is_err() {
+            // 接收端已关闭时不阻塞读线程继续服务或回收。
+        }
+    }
+
+    fn on_server_request(
+        &mut self,
+        raw_id: Box<RawValue>,
+        id: RpcCorrelationId,
+        method: &str,
+        params: Option<&RawValue>,
+    ) {
+        handle_single_session_server_request(raw_id, id, method, params, self);
+    }
+
+    fn on_transport_closed(&mut self, _error: &DriverError) {}
 }
 
 fn spawn_stdin_writer_thread(
@@ -798,79 +968,69 @@ fn spawn_stderr_reader_thread(
         })
 }
 
-fn spawn_stdout_reader_thread(
+fn spawn_stdout_reader_thread<D: CodexInboundDispatcher>(
     mut stdout_file: File,
-    mut ctx: StdoutDispatchContext,
+    router: Arc<RpcRouter>,
+    mut dispatcher: D,
 ) -> Result<JoinHandle<()>, DriverError> {
     std::thread::Builder::new()
         .name("auriga-codex-stdout".to_owned())
         .spawn(move || {
-            let cancel = ctx.router.cancel_token().clone();
+            let cancel = router.cancel_token().clone();
+            let mut sync_state = ReaderSyncState::default();
             let outcome = read_jsonl_stream(
                 &mut stdout_file,
                 &cancel,
                 CodexAppServerCodec::ALLOW_BLANK_LINES,
                 |frame| {
                     let msg = CodexAppServerCodec::parse_line(frame)?;
-                    dispatch_incoming_message(msg, &mut ctx);
-                    Ok(())
+                    dispatch_incoming_message(msg, &router, &mut sync_state, &mut dispatcher)
                 },
             );
             if let Err(err) = outcome {
-                ctx.router.set_fatal_error(err);
+                router.set_fatal_error(err);
+                cancel.cancel();
             }
-            ctx.router.wait_stderr_drained();
-            ctx.router.stdin_queue().close();
-            ctx.router.fail_pending();
+            router.wait_stderr_drained();
+            router.stdin_queue().close();
+            router.fail_pending();
+            let closed_err = router.transport_error();
+            dispatcher.on_transport_closed(&closed_err);
         })
         .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("创建 Codex App Server stdout 读线程失败：{err}"),
         })
 }
 
-fn dispatch_incoming_message(msg: IncomingCodexMessage, ctx: &mut StdoutDispatchContext) {
+fn dispatch_incoming_message<D: CodexInboundDispatcher>(
+    msg: IncomingCodexMessage,
+    router: &RpcRouter,
+    sync_state: &mut ReaderSyncState,
+    dispatcher: &mut D,
+) -> Result<(), DriverError> {
     match msg {
         IncomingCodexMessage::Response { id, result } => {
-            ctx.router.complete_response(
-                &id,
-                Ok(result),
-                Some(&mut ctx.sync_state),
-                |code, msg, op| sanitize_codex_rpc_error(code, &msg, op),
-            );
+            router.complete_response(&id, Ok(result), Some(sync_state), |code, msg, op| {
+                sanitize_codex_rpc_error(code, &msg, op)
+            });
+            Ok(())
         }
         IncomingCodexMessage::ErrorResponse { id, error } => {
             let error_data = error.data;
-            ctx.router.complete_response(
+            router.complete_response(
                 &id,
                 Err((error.code, error.message, "codex_rpc")),
-                Some(&mut ctx.sync_state),
+                Some(sync_state),
                 move |code, msg, op| {
                     sanitize_codex_rpc_error_with_data(code, &msg, error_data.as_deref(), op)
                 },
             );
+            Ok(())
         }
         IncomingCodexMessage::Notification { method, params } => {
-            match CodexServerNotification::parse(&method, params.as_deref()) {
-                Ok(notif) => {
-                    if let CodexServerNotification::ServerRequestResolved { request_id, .. } =
-                        &notif
-                        && let Some(token) =
-                            ctx.pending_permissions.remove_by_peer_cancel(request_id)
-                    {
-                        token.cancel();
-                    }
-                    if let Some(observer) = &ctx.notification_observer {
-                        observer(&notif);
-                    }
-                    if ctx.notification_tx.blocking_send(notif).is_err() {
-                        // 接收端已关闭时不阻塞读线程继续服务或回收。
-                    }
-                }
-                Err(err) => {
-                    ctx.router.set_fatal_error(err);
-                    ctx.router.cancel_token().cancel();
-                }
-            }
+            let notif = CodexServerNotification::parse(&method, params.as_deref())?;
+            dispatcher.on_notification(notif);
+            Ok(())
         }
         IncomingCodexMessage::ServerRequest {
             raw_id,
@@ -878,12 +1038,13 @@ fn dispatch_incoming_message(msg: IncomingCodexMessage, ctx: &mut StdoutDispatch
             method,
             params,
         } => {
-            handle_server_request(raw_id, id, &method, params.as_deref(), ctx);
+            dispatcher.on_server_request(raw_id, id, &method, params.as_deref());
+            Ok(())
         }
     }
 }
 
-fn parse_approval_params(
+pub(crate) fn parse_approval_params(
     kind: CodexApprovalKind,
     raw_params: &RawValue,
 ) -> Option<(String, String, String, Option<String>)> {
@@ -915,15 +1076,15 @@ fn parse_approval_params(
     }
 }
 
-fn handle_server_request(
+fn handle_single_session_server_request(
     raw_id: Box<RawValue>,
     id: RpcCorrelationId,
     method: &str,
     params: Option<&RawValue>,
-    ctx: &StdoutDispatchContext,
+    ctx: &SingleSessionDispatcher,
 ) {
     if method == "item/tool/requestUserInput" {
-        handle_user_input_request(raw_id, id, params, ctx);
+        handle_single_session_user_input_request(raw_id, id, params, ctx);
         return;
     }
     let kind = match method {
@@ -931,7 +1092,7 @@ fn handle_server_request(
         "item/fileChange/requestApproval" => CodexApprovalKind::FileChange,
         _ => {
             send_error_response(
-                ctx.router.stdin_queue(),
+                &ctx.stdin_queue,
                 &raw_id,
                 JSONRPC_METHOD_NOT_FOUND,
                 "method not supported by Auriga client",
@@ -943,11 +1104,7 @@ fn handle_server_request(
     let Some((thread_id, turn_id, item_id, safe_reason)) =
         params.and_then(|raw| parse_approval_params(kind, raw))
     else {
-        send_approval_response(
-            ctx.router.stdin_queue(),
-            &raw_id,
-            CodexApprovalDecision::Cancel,
-        );
+        send_approval_response(&ctx.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
         return;
     };
 
@@ -969,22 +1126,14 @@ fn handle_server_request(
 
     let Some(callback) = callback else {
         // 未绑定来源或无审批处理程序时立即直接回传 cancel，严禁登记进 PendingPermissionRegistry 污染看门狗。
-        send_approval_response(
-            ctx.router.stdin_queue(),
-            &raw_id,
-            CodexApprovalDecision::Cancel,
-        );
+        send_approval_response(&ctx.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
         return;
     };
 
     let req_cancel = CancellationToken::new();
     let Some(seq) = ctx.pending_permissions.try_insert(&id, &req_cancel) else {
         // 相同 requestId 在途重复到达时拒绝并保持既有槽位完整。
-        send_approval_response(
-            ctx.router.stdin_queue(),
-            &raw_id,
-            CodexApprovalDecision::Cancel,
-        );
+        send_approval_response(&ctx.stdin_queue, &raw_id, CodexApprovalDecision::Cancel);
         return;
     };
 
@@ -996,8 +1145,8 @@ fn handle_server_request(
     };
 
     let pending_permissions = Arc::clone(&ctx.pending_permissions);
-    let stdin_queue = ctx.router.stdin_queue().clone();
-    let conn_cancel = ctx.router.cancel_token().clone();
+    let stdin_queue = ctx.stdin_queue.clone();
+    let conn_cancel = ctx.conn_cancel.clone();
     ctx.runtime_handle.spawn(async move {
         let mut guard = PendingPermissionGuard::new(
             Arc::clone(&pending_permissions),
@@ -1023,18 +1172,18 @@ fn handle_server_request(
     });
 }
 
-fn handle_user_input_request(
+fn handle_single_session_user_input_request(
     raw_id: Box<RawValue>,
     id: RpcCorrelationId,
     params: Option<&RawValue>,
-    ctx: &StdoutDispatchContext,
+    ctx: &SingleSessionDispatcher,
 ) {
     let Some((wire_params, questions, allow_custom_input)) =
         params.and_then(|raw| parse_codex_user_input_params(raw).ok())
     else {
         let cancel_val =
             build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
-        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        let _ = send_user_input_response(&ctx.stdin_queue, &raw_id, &cancel_val);
         return;
     };
 
@@ -1048,7 +1197,7 @@ fn handle_user_input_request(
         // 未绑定来源或无结构化提问处理器时立即直接回传空答案，严禁登记进 PendingPermissionRegistry 污染看门狗。
         let cancel_val =
             build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
-        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        let _ = send_user_input_response(&ctx.stdin_queue, &raw_id, &cancel_val);
         return;
     };
 
@@ -1056,7 +1205,7 @@ fn handle_user_input_request(
     let Some(seq) = ctx.pending_permissions.try_insert(&id, &req_cancel) else {
         let cancel_val =
             build_codex_user_input_response_value(&[], &DriverElicitationDecision::Cancelled);
-        let _ = send_user_input_response(ctx.router.stdin_queue(), &raw_id, &cancel_val);
+        let _ = send_user_input_response(&ctx.stdin_queue, &raw_id, &cancel_val);
         return;
     };
 
@@ -1074,8 +1223,8 @@ fn handle_user_input_request(
     };
 
     let pending_permissions = Arc::clone(&ctx.pending_permissions);
-    let stdin_queue = ctx.router.stdin_queue().clone();
-    let conn_cancel = ctx.router.cancel_token().clone();
+    let stdin_queue = ctx.stdin_queue.clone();
+    let conn_cancel = ctx.conn_cancel.clone();
     ctx.runtime_handle.spawn(async move {
         let mut guard = PendingPermissionGuard::new(
             Arc::clone(&pending_permissions),
@@ -1104,7 +1253,7 @@ fn handle_user_input_request(
     });
 }
 
-fn send_user_input_response(
+pub(crate) fn send_user_input_response(
     stdin_queue: &StdinWriterQueue,
     raw_id: &RawValue,
     result_val: &serde_json::Value,
@@ -1122,7 +1271,7 @@ fn send_user_input_response(
     stdin_queue.push_line(bytes).is_ok()
 }
 
-fn send_approval_response(
+pub(crate) fn send_approval_response(
     stdin_queue: &StdinWriterQueue,
     raw_id: &RawValue,
     decision: CodexApprovalDecision,
@@ -1142,7 +1291,7 @@ fn send_approval_response(
     stdin_queue.push_line(bytes).is_ok()
 }
 
-fn send_error_response(
+pub(crate) fn send_error_response(
     stdin_queue: &StdinWriterQueue,
     raw_id: &RawValue,
     code: i64,

@@ -114,6 +114,12 @@ impl CodexJsonFieldEq for CodexModelEntry {
     }
 }
 
+impl CodexJsonFieldEq for ThreadUnsubscribeStatus {
+    fn field_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 impl CodexJsonFieldEq for Box<RawValue> {
     fn field_eq(&self, other: &Self) -> bool {
         self.get() == other.get()
@@ -479,6 +485,46 @@ impl_codex_extensible_struct! {
     pub struct ThreadDeleteParams {
         required {
             thread_id: String = "threadId";
+        }
+        optional {}
+    }
+}
+
+/// `thread/unsubscribe` 原生线程卸载状态枚举（带未知变体前向兼容兜底）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadUnsubscribeStatus {
+    /// 已成功取消订阅（最后订阅者离开后将触发服务端卸载与单写者锁释放）。
+    Unsubscribed,
+    /// 当前连接原本未订阅目标线程。
+    NotSubscribed,
+    /// 目标线程当前未在服务端内存中加载。
+    NotLoaded,
+    /// 未来新增未知卸载状态安全兜底。
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/unsubscribe` 原生线程卸载请求参数。
+    #[derive(Debug)]
+    pub struct ThreadUnsubscribeParams {
+        required {
+            /// 目标原生线程 ID。
+            thread_id: String = "threadId";
+        }
+        optional {}
+    }
+}
+
+impl_codex_extensible_struct! {
+    /// `thread/unsubscribe` 成功响应。
+    #[derive(Debug)]
+    pub struct ThreadUnsubscribeResult {
+        required {
+            /// 卸载执行结果状态。
+            status: ThreadUnsubscribeStatus = "status";
         }
         optional {}
     }
@@ -2812,6 +2858,99 @@ mod tests {
                 assert!(plan.is_empty());
             }
             other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cmux_002_thread_unsubscribe_wire_format_unknown_status_big_int_and_error_redaction() {
+        let mut req_extra = BTreeMap::new();
+        req_extra.insert(
+            "futureHint".to_owned(),
+            RawValue::from_string(r#"{"keep":true,"seq":900719925474099312345}"#.to_owned())
+                .expect("raw extra"),
+        );
+        let req_params = ThreadUnsubscribeParams {
+            thread_id: "thr_unsub_1".to_owned(),
+            extra: req_extra,
+        };
+        let wire_req = serde_json::to_string(&OutgoingCodexRequest {
+            id: 42,
+            method: "thread/unsubscribe",
+            params: &req_params,
+        })
+        .expect("serialize thread/unsubscribe request");
+        assert!(!wire_req.contains("\"jsonrpc\""));
+        let wire_val: serde_json::Value = serde_json::from_str(&wire_req).expect("valid json");
+        assert_eq!(wire_val["id"], 42);
+        assert_eq!(wire_val["method"], "thread/unsubscribe");
+        assert_eq!(wire_val["params"]["threadId"], "thr_unsub_1");
+        assert!(wire_req.contains("900719925474099312345"));
+
+        for (raw_status, expected) in [
+            ("unsubscribed", ThreadUnsubscribeStatus::Unsubscribed),
+            ("notSubscribed", ThreadUnsubscribeStatus::NotSubscribed),
+            ("notLoaded", ThreadUnsubscribeStatus::NotLoaded),
+            ("futurePendingUnload", ThreadUnsubscribeStatus::Unknown),
+        ] {
+            let raw_resp = format!(
+                r#"{{"status":"{raw_status}","bigSeq":900719925474099312345,"xMeta":{{"v":2}}}}"#
+            );
+            let parsed: ThreadUnsubscribeResult =
+                serde_json::from_str(&raw_resp).expect("parse ThreadUnsubscribeResult");
+            assert_eq!(parsed.status, expected);
+            assert_eq!(
+                parsed.extra.get("bigSeq").map(|v| v.get()),
+                Some("900719925474099312345")
+            );
+            let cloned = parsed.clone();
+            assert_eq!(parsed, cloned);
+            let re_encoded = serde_json::to_string(&parsed).expect("re-encode result");
+            assert!(re_encoded.contains("900719925474099312345"));
+            assert!(re_encoded.contains("\"xMeta\":{\"v\":2}"));
+        }
+
+        // 缺失必填 status 字段必须拒绝反序列化。
+        assert!(serde_json::from_str::<ThreadUnsubscribeResult>(r#"{"extraOnly":1}"#).is_err());
+
+        // -32601 精确映射为 CapabilityUnsupported("thread/unsubscribe")。
+        let unsupported = sanitize_codex_rpc_error_with_data(
+            -32601,
+            "Method not found: thread/unsubscribe",
+            None,
+            "thread/unsubscribe",
+        );
+        assert_eq!(
+            unsupported,
+            DriverError::CapabilityUnsupported {
+                capability: "thread/unsubscribe".to_owned(),
+            }
+        );
+
+        // 非 -32601 错误保留风控分类且完全脱敏密钥、本机路径、控制字符与提示词哨兵。
+        for (code, raw_msg, expected_hint) in [
+            (
+                401,
+                "401 unauthorized sk-secret-unsub-9981 at /Users/alice/.codex/auth.json\u{0007} SECRET_UNSUB_PROMPT",
+                DriverErrorHint::AuthInvalid,
+            ),
+            (
+                429,
+                "429 rate limit sk-secret-unsub-9981 /Users/alice/.codex/auth.json\nSECRET_UNSUB_PROMPT",
+                DriverErrorHint::RateLimited,
+            ),
+            (
+                -32000,
+                "internal failure sk-secret-unsub-9981 /Users/alice/.codex/session_state.json\r\nSECRET_UNSUB_PROMPT",
+                DriverErrorHint::None,
+            ),
+        ] {
+            let err = sanitize_codex_rpc_error_with_data(code, raw_msg, None, "thread/unsubscribe");
+            assert_eq!(err.risk_hint(), expected_hint);
+            let rendered = format!("{err} {err:?}");
+            assert!(!rendered.contains("sk-secret-unsub-9981"));
+            assert!(!rendered.contains("/Users/alice"));
+            assert!(!rendered.contains("SECRET_UNSUB_PROMPT"));
+            assert!(!rendered.contains('\u{0007}'));
         }
     }
 }
