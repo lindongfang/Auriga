@@ -837,6 +837,71 @@
 .tok-num { color: var(--tok-num); }
 .tok-prop { color: var(--tok-prop); }
 
+.md-table-scroll {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-default) transparent;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-table th,
+.md-table td {
+  padding: 7px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.md-table th {
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-chrome);
+  white-space: nowrap;
+}
+
+.md-table td {
+  color: var(--text-primary);
+  border-top: 1px solid var(--border-subtle);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.md-table th[data-align="left"],
+.md-table td[data-align="left"] {
+  text-align: left;
+}
+
+.md-table th[data-align="center"],
+.md-table td[data-align="center"] {
+  text-align: center;
+}
+
+.md-table th[data-align="right"],
+.md-table td[data-align="right"] {
+  text-align: right;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .md-table tbody tr:hover td {
+    background: var(--bg-surface-hover);
+  }
+}
+
 /* --------------------------------------------------------------------------
    消息底部操作栏与内联编辑回退确认
    -------------------------------------------------------------------------- */
