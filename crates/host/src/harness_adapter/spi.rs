@@ -18,6 +18,7 @@ use auriga_platform::process::ManagedProcessRegistry;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness_adapter::blob_bridge::{AttachmentAccessGuard, BlobPromptBudget};
+use crate::harness_adapter::descriptor::NativeLifecycle;
 use crate::harness_guardrails::HarnessRuntimeStore;
 use crate::login_env::LoginEnvProvider;
 
@@ -119,15 +120,39 @@ pub trait HarnessDriverBackend: Send + Sync {
         self.capabilities()
     }
 
-    /// 查询指定连接实例的健康状态。
+    /// 查询指定连接实例的健康状态（保守默认返回 [`HarnessConnectionHealth::Ready`]）。
     ///
     /// # Errors
     ///
     /// 无法查询时返回 [`ContractErrorCategory::InternalUnavailable`]。
     fn connection_health(
         &self,
-        connection_id: &str,
-    ) -> Result<HarnessConnectionHealth, ContractErrorCategory>;
+        _connection_id: &str,
+    ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
+        Ok(HarnessConnectionHealth::Ready)
+    }
+
+    /// 返回该后端显式声明的原生进程生命周期模型（默认 `None`，由对应 [`HarnessDescriptor::native_lifecycle`] 决定）。
+    fn native_lifecycle(&self) -> Option<NativeLifecycle> {
+        None
+    }
+
+    /// 当指定 `harness_id` 的命令路径或运行配置发生变更时递增世代并淘汰缓存（默认空操作）。
+    fn bump_harness_generation(&self, _harness_id: &str) {}
+
+    /// 对指定 `harness_id` 执行单次受控初始化握手探针并返回脱敏版本摘要（供 `auri doctor --probe-acp` 使用）。
+    ///
+    /// 默认返回 [`ContractErrorCategory::CapabilityUnsupported`]。
+    fn probe_handshake<'a>(
+        &'a self,
+        _harness_id: &'a str,
+        _runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+        Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+    }
+
+    /// 同步取消该后端持有的后台共享守护任务（供宿主未显式 `shutdown` 直接 `Drop` 时兜底调用，默认空操作）。
+    fn cancel_now(&self) {}
 
     /// 拉起并新建下行会话。
     fn start_session(

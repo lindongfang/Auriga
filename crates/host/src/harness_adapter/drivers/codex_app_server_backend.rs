@@ -55,7 +55,9 @@ use crate::harness_adapter::blob_bridge::{
     AttachmentAccessGuard, BlobPromptBudget, CodexAttachmentTempDir,
     build_codex_turn_inputs_with_attachments,
 };
-use crate::harness_adapter::descriptor::{descriptor_for, find_preferred_binary_in_env};
+use crate::harness_adapter::descriptor::{
+    NativeLifecycle, descriptor_for, find_preferred_binary_in_env,
+};
 use crate::harness_adapter::spi::{
     DriverRuntimeConfig, DriverTrack, HarnessDriverBackend, driver_questions_to_wire,
     harness_decision_to_driver,
@@ -448,6 +450,10 @@ impl SharedCodexDaemon {
             shutdown_cancel: CancellationToken::new(),
             fallback_empty_cwd: OnceLock::new(),
         }
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.shutdown_cancel.is_cancelled() || self.inner.lock().map_or(true, |g| g.shutting_down)
     }
 
     fn cancel_now(&self) {
@@ -874,22 +880,6 @@ impl CodexAppServerBackend {
         }
     }
 
-    /// 同步取消共享守护后台任务（供宿主 `Drop` 兜底调用）。
-    pub fn cancel_shared_daemon_now(&self) {
-        self.daemon.cancel_now();
-    }
-
-    /// 命令配置变更时递增世代以触发 `"codex"` 双代平滑换血并清空模型缓存。
-    pub fn bump_harness_generation(&self, harness_id: &str) {
-        if harness_id.trim() != "codex" {
-            return;
-        }
-        self.daemon.bump_codex_generation();
-        if let Ok(mut guard) = self.discovered_models.write() {
-            *guard = None;
-        }
-    }
-
     async fn refresh_discovered_models_nonblocking(
         &self,
         client: &CodexMultiplexClient,
@@ -959,7 +949,7 @@ impl CodexAppServerBackend {
     /// # Errors
     ///
     /// 命令不可用、握手超时或协议不兼容时返回 [`ContractErrorCategory`]。
-    pub(crate) async fn probe_single_initialize_handshake(
+    async fn probe_single_initialize_handshake(
         &self,
         harness_id: &str,
         runtime: &DriverRuntimeConfig,
@@ -1391,11 +1381,44 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         }
     }
 
+    fn native_lifecycle(&self) -> Option<NativeLifecycle> {
+        Some(NativeLifecycle::SharedServer)
+    }
+
     fn connection_health(
         &self,
         _connection_id: &str,
     ) -> Result<HarnessConnectionHealth, ContractErrorCategory> {
-        Ok(HarnessConnectionHealth::Ready)
+        if self.daemon.is_shutting_down() {
+            Ok(HarnessConnectionHealth::Disconnected)
+        } else {
+            Ok(HarnessConnectionHealth::Ready)
+        }
+    }
+
+    fn bump_harness_generation(&self, harness_id: &str) {
+        if harness_id.trim() != "codex" {
+            return;
+        }
+        self.daemon.bump_codex_generation();
+        if let Ok(mut guard) = self.discovered_models.write() {
+            *guard = None;
+        }
+    }
+
+    fn probe_handshake<'a>(
+        &'a self,
+        harness_id: &'a str,
+        runtime: &'a DriverRuntimeConfig,
+    ) -> BoxFuture<'a, Result<Option<String>, ContractErrorCategory>> {
+        Box::pin(async move {
+            self.probe_single_initialize_handshake(harness_id, runtime)
+                .await
+        })
+    }
+
+    fn cancel_now(&self) {
+        self.daemon.cancel_now();
     }
 
     fn start_session(
