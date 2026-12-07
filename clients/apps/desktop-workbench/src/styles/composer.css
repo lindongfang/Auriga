@@ -16,7 +16,7 @@
 .awc-wrapper {
   position: relative;
   width: 100%;
-  max-width: 760px;
+  max-width: var(--aw-reading-max-width, 780px);
   margin: 0 auto;
   min-width: 0;
 }

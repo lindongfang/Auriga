@@ -102,6 +102,13 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     ]);
     await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
 
+    // 1b. 验证 ⌘, / Ctrl+, 可关闭再打开设置中心
+    const modComma = process.platform === "darwin" ? "Meta+," : "Control+,";
+    await page.keyboard.press(modComma);
+    await expect(modal).toHaveCount(0);
+    await page.keyboard.press(modComma);
+    await expect(modal).toBeVisible();
+
     // 2. 打开内嵌配对抽屉，验证 LIFO Escape 逐层剥离且不中断运行回合
     await page.getByTestId("env-open-pairing-btn").click();
     await expect(page.getByTestId("settings-pairing-drawer")).toBeVisible();
@@ -470,10 +477,31 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
     for (const theme of ["obsidian", "slate", "daylight"] as const) {
       await page.getByTestId("settings-mobile-tab-appearance").click();
+      await expect(page.getByTestId(`appearance-theme-swatches-${theme}`)).toBeVisible();
       await page.getByTestId(`appearance-theme-${theme}`).click();
       await page.getByTestId("settings-mobile-tab-harnesses").click();
       await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
     }
+
+    // 外观页 4 档过程展示密度（含 zen）与阅读列宽（720/780/920）更新 CSS 变量
+    await page.getByTestId("settings-mobile-tab-appearance").click();
+    await expect(page.getByTestId("appearance-density-expanded")).toBeVisible();
+    await expect(page.getByTestId("appearance-density-all")).toBeVisible();
+    await expect(page.getByTestId("appearance-density-compact")).toBeVisible();
+    await expect(page.getByTestId("appearance-density-zen")).toBeVisible();
+    await page.getByTestId("appearance-density-zen").click();
+    await expect(page.getByTestId("preview-density-value")).toHaveText("zen");
+
+    await page.getByTestId("appearance-width-920").click();
+    await expect(page.getByTestId("preview-width-value")).toHaveText("920px");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue("--aw-reading-max-width"),
+        ),
+      )
+      .toBe("920px");
+    await assertContainerBoundsAndScrollRegions(page, '[data-testid="settings-modal"]');
 
     // 6. remote_client 与 remote_notifier 隐藏 Harness 标签页；remote_client 保留脱敏存储账单
     await page.getByTestId("settings-close-btn").click();
@@ -504,10 +532,15 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?settings-preview=1");
 
-    // 1. 快捷键 / 顶栏按钮打开命令中心，校验零 backdrop-filter 与键盘上下导航
+    // 1. 快捷键 / 顶栏按钮打开命令中心，校验零 backdrop-filter、底部状态栏、新增动作与键盘上下导航
     await page.keyboard.press("Meta+k");
     const cmdModal = page.getByTestId("command-center-modal");
     await expect(cmdModal).toBeVisible();
+    await expect(page.getByTestId("command-center-footer")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:new")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:fork")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-act:toggle-right")).toBeVisible();
+    await expect(page.getByTestId("cmd-item-density:zen")).toBeVisible();
     const backdropFilter = await page
       .getByTestId("command-center-backdrop")
       .evaluate((el) => getComputedStyle(el).backdropFilter);
@@ -549,12 +582,22 @@ test.describe("F-07: 双栏设置中心、2A 降级治理、Harness 四要素配
     await expect(page.locator("html")).toHaveAttribute("data-theme", "slate");
 
     await page.getByTestId("preview-open-command-btn").click();
-    await page.getByTestId("command-center-input").fill("紧凑总览");
+    await page.getByTestId("command-center-input").fill("隐藏工具调用");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("preview-density-value")).toHaveText("compact");
 
     await page.getByTestId("preview-open-command-btn").click();
-    await page.getByTestId("command-center-input").fill("快捷键");
+    await page.getByTestId("command-center-input").fill("极简对话");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("preview-density-value")).toHaveText("zen");
+
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("新建项目会话");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("preview-action-log")).toContainText("cmd:new_session");
+
+    await page.getByTestId("preview-open-command-btn").click();
+    await page.getByTestId("command-center-input").fill("打开设置：快捷键");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("settings-tab-shortcuts")).toBeVisible();
     await page.keyboard.press("Escape");

@@ -12,6 +12,7 @@
 
 import {
   Show,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -86,6 +87,7 @@ import {
 import { CommandCenterModal } from "./modals/CommandCenterModal.js";
 import {
   isBinaryWorkspaceFile,
+  resolveJumpSessionSidebarFilter,
   type CommandCenterSessionEntry,
   type CommandCenterWorkspaceFile,
 } from "./modals/command-center-model.js";
@@ -110,9 +112,13 @@ import {
 } from "./platform-port.js";
 import {
   SettingsModal,
+  applyReadingWidthCssVariable,
+  loadPersistedReadingWidth,
+  resolveEffectiveSettingsScope,
   resolveSettingsCapabilities,
-  type ChatDisplayDensity,
+  savePersistedReadingWidth,
   type DefaultPermissionPreset,
+  type ReadingWidthPx,
   type SettingsEnvironmentNode,
   type SettingsTabId,
 } from "./settings/index.js";
@@ -134,31 +140,6 @@ function makeSafeBlobId(seq: number): string {
   const stamp = Date.now().toString(36);
   const tail = `00000000${seq.toString(36)}`.slice(-8);
   return `up-${stamp}-${tail}`.toLowerCase().replace(/[^a-z0-9-]/g, "0");
-}
-
-function displayModeToDensity(mode: ChatDisplayMode): ChatDisplayDensity {
-  switch (mode) {
-    case "expanded":
-      return "detailed";
-    case "compact":
-    case "zen":
-      return "compact";
-    case "all":
-    default:
-      return "standard";
-  }
-}
-
-function densityToDisplayMode(density: ChatDisplayDensity): ChatDisplayMode {
-  switch (density) {
-    case "detailed":
-      return "expanded";
-    case "compact":
-      return "compact";
-    case "standard":
-    default:
-      return "all";
-  }
 }
 
 function copyTextToClipboard(text: string): void {
@@ -269,7 +250,24 @@ export function DesktopWorkbenchApp() {
   const [backupError, setBackupError] = createSignal<string | null>(null);
 
   const storagePort = typeof window !== "undefined" ? window.localStorage : null;
+  const [readingWidth, setReadingWidth] = createSignal<ReadingWidthPx>(
+    loadPersistedReadingWidth(storagePort),
+  );
+  const [rightPanelOpen, setRightPanelOpen] = createSignal(
+    typeof window !== "undefined" ? window.innerWidth >= 1140 : true,
+  );
   const [presets] = createSignal<readonly WorkspacePreset[]>(loadWorkspacePresets(storagePort));
+
+  createEffect(() => {
+    if (typeof document !== "undefined") {
+      applyReadingWidthCssVariable(document.documentElement, readingWidth());
+    }
+  });
+
+  const handleChangeReadingWidth = (next: ReadingWidthPx) => {
+    setReadingWidth(next);
+    savePersistedReadingWidth(storagePort, next);
+  };
 
   const mockScope =
     typeof window !== "undefined"
@@ -369,12 +367,27 @@ export function DesktopWorkbenchApp() {
     store.state.localNodeId ? (store.state.nodesById[store.state.localNodeId] ?? null) : null,
   );
 
+  const settingsScope = createMemo<AccessScope>(() =>
+    resolveEffectiveSettingsScope({
+      startupMode: store.state.startupMode,
+      activeNodeScope: store.state.grantedScope,
+      localHostScope: localHostEntry()?.grantedScope ?? null,
+    }),
+  );
+
   const canRead = createMemo(() => canReadSessions(store.state.grantedScope));
   const canWrite = createMemo(() => canWriteSessions(store.state.grantedScope));
   const canManage = createMemo(
-    () => store.state.startupMode !== "remote_only" && canManageHost(store.state.grantedScope),
+    () => store.state.startupMode !== "remote_only" && canManageHost(settingsScope()),
   );
-  const settingsCaps = createMemo(() => resolveSettingsCapabilities(store.state.grantedScope));
+  const settingsCaps = createMemo(() => resolveSettingsCapabilities(settingsScope()));
+
+  const hasWritableOnlineNode = createMemo(() =>
+    store.state.nodeOrder.some((nid) => {
+      const entry = store.state.nodesById[nid];
+      return Boolean(entry && entry.connected && canWriteSessions(entry.grantedScope));
+    }),
+  );
 
   const selectedSummary = createMemo(
     () => store.state.sessions.find((s) => s.sessionId === store.state.selectedSessionId) ?? null,
@@ -550,6 +563,7 @@ export function DesktopWorkbenchApp() {
         nodeId: e.nodeId,
         label: e.label,
         kind: e.kind,
+        grantedScope: e.grantedScope,
         url: e.url || (e.kind === "local" ? "local://attached-owner-pipe" : ""),
         spkiGroupedFingerprint:
           e.spkiGroupedFingerprint ||
@@ -2171,7 +2185,7 @@ export function DesktopWorkbenchApp() {
         <div class="aw-settings-card-sub" data-testid="readonly-scope-notice">
           <span>
             当前授权范围（{store.state.grantedScope}）已禁用会话写入与审批交互
-            {canManage() ? "（仅开放宿主设置运维与诊断）" : "（只读/受限模式）"}。
+            {canManageHost(store.state.grantedScope) ? "（仅开放宿主设置运维与诊断）" : "（只读/受限模式）"}。
           </span>
         </div>
       </Show>
@@ -2497,14 +2511,26 @@ export function DesktopWorkbenchApp() {
     </Show>
   );
 
+  const canForkActiveSession = createMemo(() =>
+    Boolean(
+      selectedSummary() &&
+        !selectedSummary()!.archived &&
+        store.state.externalPreviewThread === null &&
+        canWrite() &&
+        activeCapabilities().supportsFork,
+    ),
+  );
+
   return (
     <WorkbenchShell
       platform={platform()}
       theme={theme()}
-      grantedScope={store.state.grantedScope}
+      grantedScope={settingsScope()}
       escapeStack={escapeStack}
+      rightOpen={rightPanelOpen()}
+      onRightOpenChange={setRightPanelOpen}
       onOpenCommandPalette={() => {
-        if (store.state.grantedScope !== "remote_notifier") {
+        if (settingsScope() !== "remote_notifier") {
           setCommandOpen(true);
           // 按需补拉全部已归档会话，使全局命令中心可跨筛选直接检索并跳转归档历史
           if (!store.state.includeArchived) {
@@ -2514,6 +2540,18 @@ export function DesktopWorkbenchApp() {
             }
           }
         }
+      }}
+      onToggleSettings={() => {
+        if (settingsOpen()) {
+          setSettingsOpen(false);
+          return;
+        }
+        setCommandOpen(false);
+        const allowed = settingsCaps().visibleTabs;
+        const targetTab = allowed.includes(settingsTab())
+          ? settingsTab()
+          : (allowed[0] ?? "appearance");
+        openSettingsAt(targetTab);
       }}
       topBanner={renderTopBanners()}
       startupModeDialog={{
@@ -2740,7 +2778,7 @@ export function DesktopWorkbenchApp() {
             activeTab={settingsTab()}
             onChangeTab={setSettingsTab}
             onClose={() => setSettingsOpen(false)}
-            grantedScope={store.state.grantedScope}
+            grantedScope={settingsScope()}
             platform={platform()}
             startupMode={store.state.startupMode}
             nodes={settingsEnvironmentNodes()}
@@ -2763,7 +2801,8 @@ export function DesktopWorkbenchApp() {
             defaultPermission={defaultPermission()}
             defaultWorktree={defaultWorktree()}
             theme={theme()}
-            density={displayModeToDensity(displayMode())}
+            density={displayMode()}
+            readingWidth={readingWidth()}
             activeStorageNodeId={
               activeStorageNodeId() || store.state.activeNodeId || store.state.nodeId
             }
@@ -2790,7 +2829,8 @@ export function DesktopWorkbenchApp() {
             onChangeDefaultPermission={setDefaultPermission}
             onToggleDefaultWorktree={setDefaultWorktree}
             onChangeTheme={(next) => setTheme(normalizeThemeScheme(next))}
-            onChangeDensity={(next) => setDisplayMode(densityToDisplayMode(next))}
+            onChangeDensity={setDisplayMode}
+            onChangeReadingWidth={handleChangeReadingWidth}
             onSelectStorageNode={(nid) => {
               setActiveStorageNodeId(nid);
               void handleRefreshStorage(nid);
@@ -2803,24 +2843,48 @@ export function DesktopWorkbenchApp() {
 
           <CommandCenterModal
             open={commandOpen()}
-            grantedScope={store.state.grantedScope}
+            grantedScope={settingsScope()}
+            platform={platform()}
+            canCreateSession={hasWritableOnlineNode()}
+            canForkActiveSession={canForkActiveSession()}
+            canToggleRightPanel={hasRightPanel()}
             sessions={commandCenterSessions()}
             workspaceFiles={commandCenterFiles()}
             nodeLabelsById={nodeLabelsById()}
             onClose={() => setCommandOpen(false)}
+            onNewSession={() =>
+              setNewModalState({
+                open: true,
+                initialNodeId: store.state.activeNodeId || null,
+                initialDir: null,
+              })
+            }
+            onForkSession={() => {
+              const sess = selectedSummary();
+              if (sess) {
+                setForkTarget({ nodeId: store.state.nodeId, session: sess });
+              }
+            }}
+            onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
             onJumpSession={(input) => {
-              if (input.autoSwitchToArchived) {
-                store.applySidebarFilter("archived", store.state.sidebarNodeScope);
-                if (!store.state.includeArchived) {
-                  store.setIncludeArchived(true);
-                  void refreshSessionsForNode(input.nodeId, true);
-                }
+              if (input.archived && !store.state.includeArchived) {
+                store.setIncludeArchived(true);
+                void refreshSessionsForNode(input.nodeId, true);
+              }
+              const nextFilter = resolveJumpSessionSidebarFilter({
+                currentStatusFilter: store.state.sidebarStatusFilter,
+                currentNodeScope: store.state.sidebarNodeScope,
+                targetNodeId: input.nodeId,
+                targetArchived: input.archived,
+              });
+              if (nextFilter.changed) {
+                store.applySidebarFilter(nextFilter.statusFilter, nextFilter.nodeScope);
               }
               handleSelectSession(input.nodeId, input.sessionId);
             }}
             onOpenWorkspaceFile={(path, openMode) => openLiveCodeModal(path, openMode, null)}
             onSetTheme={(next) => setTheme(normalizeThemeScheme(next))}
-            onSetDensity={(next) => setDisplayMode(densityToDisplayMode(next))}
+            onSetDensity={setDisplayMode}
             onOpenSettings={(tab) => {
               if (settingsCaps().visibleTabs.includes(tab)) {
                 openSettingsAt(tab);

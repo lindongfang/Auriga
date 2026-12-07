@@ -445,6 +445,14 @@
   gap: 12px;
 }
 
+.conv-scroll-viewport > .conv-history-pager,
+.conv-scroll-viewport > .tl-list,
+.conv-scroll-viewport > .conv-empty-state {
+  width: 100%;
+  max-width: var(--aw-reading-max-width, 780px);
+  margin-inline: auto;
+}
+
 .conv-history-pager {
   display: flex;
   justify-content: center;
