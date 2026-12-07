@@ -1442,20 +1442,19 @@ impl ControlPlaneApp {
     ///
     /// # Errors
     ///
-    /// 参数非法、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
+    /// 参数非法、驱动不支持所选初始配置维度、存储失败或定序器溢出时返回 [`ContractErrorCategory`]。
     pub async fn session_create(
         &self,
         _write: &SessionWriteToken,
         params: SessionCreateParams,
     ) -> Result<SessionCreatedResult, ContractErrorCategory> {
-        if params.model.is_some() || params.permission_mode.is_some() {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
         self.session_hub
-            .create_session_with_worktree(
+            .create_session_with_options(
                 params.workspace_path,
                 params.harness_id,
                 params.title,
+                params.model,
+                params.permission_mode,
                 params.use_worktree,
                 params.base_branch,
                 params.new_branch,

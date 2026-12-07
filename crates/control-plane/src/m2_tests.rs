@@ -4500,10 +4500,10 @@ mod m2_3_tests {
     async fn sess_014_default_idle_policy_disabled_and_active_protection() {
         let standard = SessionResourcePolicy::standard();
         assert_eq!(standard.idle_reclaim_seconds, DEFAULT_IDLE_RECLAIM_SECONDS);
-        assert_eq!(DEFAULT_IDLE_RECLAIM_SECONDS, 3600);
+        assert_eq!(DEFAULT_IDLE_RECLAIM_SECONDS, 600);
         assert_eq!(
             standard.effective_idle_timeout(None),
-            Some(Duration::from_secs(3600))
+            Some(Duration::from_secs(600))
         );
         let disabled = SessionResourcePolicy {
             idle_reclaim_seconds: 0,
@@ -4597,7 +4597,73 @@ mod m2_3_tests {
                     stop_reason: "end_turn".to_owned(),
                 })
                 .await;
+
+            // 仅剩待决结构化提问（active_run_id / pending_approvals / queued_prompts 均已归零）同样阻止空闲卸载。
+            let (el_tx, el_rx) = tokio::sync::oneshot::channel();
+            let (el_commit_tx, el_commit_rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                if el_rx.await.is_ok() {
+                    let _ = el_commit_tx.send(true);
+                }
+            });
+            let _ = ev_tx
+                .send(HarnessStreamEvent::ElicitationRequested(
+                    crate::ports::harness::HarnessElicitationRequest {
+                        elicitation_id: "elicit-m23-14".to_owned(),
+                        subagent_session_id: None,
+                        questions: vec![auriga_contract::ElicitationQuestionWire {
+                            id: "q1".to_owned(),
+                            short_stem: Some("确认".to_owned()),
+                            prompt: "是否继续".to_owned(),
+                            multi_select: false,
+                            options: vec![auriga_contract::ElicitationOptionWire {
+                                id: "yes".to_owned(),
+                                label: "是".to_owned(),
+                                description: None,
+                                recommended: true,
+                            }],
+                        }],
+                        allow_custom_input: false,
+                        responder: el_tx,
+                        response_committed: el_commit_rx,
+                    },
+                ))
+                .await;
         }
+
+        let wait_elicit = tokio::time::Instant::now() + Duration::from_secs(2);
+        while env.app.attention_tracker().current_snapshot().total_count == 0
+            && tokio::time::Instant::now() < wait_elicit
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(env.app.attention_tracker().current_snapshot().total_count >= 1);
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(query_active_sessions(&tx, &mut rx, "hs-3").await, 1);
+        assert_eq!(env.harness_state.shutdown_calls.load(Ordering::SeqCst), 0);
+
+        let _ = tx
+            .send(ClientFrame::Command {
+                request_id: "elicit-dec-14".to_owned(),
+                command: CommandPayload::ElicitationRespond(
+                    auriga_contract::ElicitationRespondParams {
+                        session_id: sid.clone(),
+                        elicitation_id: "elicit-m23-14".to_owned(),
+                        decision: auriga_contract::ElicitationDecisionInput::Submit {
+                            answers: vec![auriga_contract::ElicitationQuestionAnswerWire {
+                                question_id: "q1".to_owned(),
+                                selected_option_ids: vec!["yes".to_owned()],
+                            }],
+                            custom_note: None,
+                        },
+                    },
+                ),
+            })
+            .await;
+        assert!(matches!(
+            recv_cmd_outcome(&mut rx, "elicit-dec-14").await,
+            CommandOutcome::Ok { .. }
+        ));
 
         let wait_reclaim = tokio::time::Instant::now() + Duration::from_secs(2);
         let mut active = 1;
@@ -5652,7 +5718,7 @@ mod m2_3_tests {
         );
         assert_eq!(
             standard.effective_prewarm_idle_timeout(None, Some(Duration::ZERO)),
-            Some(Duration::from_secs(3600))
+            Some(Duration::from_secs(600))
         );
         let prewarm_disabled = SessionResourcePolicy {
             prewarm_idle_reclaim_seconds: 0,
@@ -5660,7 +5726,7 @@ mod m2_3_tests {
         };
         assert_eq!(
             prewarm_disabled.effective_prewarm_idle_timeout(None, None),
-            Some(Duration::from_secs(3600))
+            Some(Duration::from_secs(600))
         );
         // 标准阈值更短时不得被空预热窗口拉长。
         assert_eq!(

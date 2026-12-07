@@ -1,14 +1,42 @@
-//! 会话级模型与受控权限模式配置更新校验辅助模块（SESS-025）。
+//! 会话级模型与受控权限模式配置校验辅助模块（SESS-025、SESS-033）。
 
-use auriga_contract::{ContractErrorCategory, HarnessCapabilities, SessionConfigUpdateParams};
+use auriga_contract::{
+    ContractErrorCategory, DriverTrackWire, HarnessCapabilities, SessionConfigUpdateParams,
+};
 
-/// 经语法与权威能力校验后的归一化会话配置更新补丁。
+/// 经语法与权威能力校验后的归一化会话配置补丁。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NormalizedSessionConfigPatch {
     /// 待更新的目标模型标识（未请求更新时为 `None`）。
     pub model: Option<String>,
     /// 待更新的目标权限模式标识（未请求更新时为 `None`）。
     pub permission_mode: Option<String>,
+}
+
+fn normalize_optional_value(raw: Option<&str>) -> Result<Option<String>, ContractErrorCategory> {
+    match raw {
+        Some(val) => {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+/// 判断给定驱动能力快照是否属于“尚未经历任何 ACP 握手探测的标准 ACP 冷态基线”。
+///
+/// 仅当轨道为 [`DriverTrackWire::StandardAcp`] 且模型/权限列表及默认值全为空时返回 `true`，
+/// 允许创建期在不拉起子进程的前提下先行登记语法合法的初始配置，待首轮唤醒握手后复核。
+#[must_use]
+pub fn is_unprobed_standard_acp(caps: &HarnessCapabilities) -> bool {
+    caps.driver_track == DriverTrackWire::StandardAcp
+        && caps.models.is_empty()
+        && caps.permission_modes.is_empty()
+        && caps.default_model.is_none()
+        && caps.default_permission_mode.is_none()
 }
 
 /// 仅执行基础输入语法检查（空白 ID、全空载荷、空白字段值），不依赖驱动能力枚举。
@@ -25,30 +53,48 @@ pub fn validate_session_config_syntax(
     if params.model.is_none() && params.permission_mode.is_none() {
         return Err(ContractErrorCategory::InvalidRequest);
     }
-    let model = match params.model.as_deref() {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(ContractErrorCategory::InvalidRequest);
-            }
-            Some(trimmed.to_owned())
-        }
-        None => None,
-    };
-    let permission_mode = match params.permission_mode.as_deref() {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(ContractErrorCategory::InvalidRequest);
-            }
-            Some(trimmed.to_owned())
-        }
-        None => None,
-    };
+    let model = normalize_optional_value(params.model.as_deref())?;
+    let permission_mode = normalize_optional_value(params.permission_mode.as_deref())?;
     Ok(NormalizedSessionConfigPatch {
         model,
         permission_mode,
     })
+}
+
+/// 对照给定权威 [`HarnessCapabilities`] 校验已归一化配置值是否被支持且未越界。
+///
+/// # Errors
+///
+/// - 请求维度对应的枚举在当前驱动上为空（明确不支持）：返回 [`ContractErrorCategory::CapabilityUnsupported`]；
+/// - 目标值不在当前驱动声明的候选枚举集合内：返回 [`ContractErrorCategory::InvalidRequest`]。
+pub fn validate_configured_against_capabilities(
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    caps: &HarnessCapabilities,
+) -> Result<(), ContractErrorCategory> {
+    if let Some(model_id) = model {
+        if caps.models.is_empty() {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        if !caps.models.iter().any(|candidate| candidate == model_id) {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+    }
+
+    if let Some(mode_id) = permission_mode {
+        if caps.permission_modes.is_empty() {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        if !caps
+            .permission_modes
+            .iter()
+            .any(|candidate| candidate.id == mode_id)
+        {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+    }
+
+    Ok(())
 }
 
 /// 对照当前会话权威 [`HarnessCapabilities`] 校验并归一化 [`SessionConfigUpdateParams`]。
@@ -62,30 +108,51 @@ pub fn validate_session_config_update(
     caps: &HarnessCapabilities,
 ) -> Result<NormalizedSessionConfigPatch, ContractErrorCategory> {
     let patch = validate_session_config_syntax(params)?;
-
-    if let Some(ref model_id) = patch.model {
-        if caps.models.is_empty() {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        if !caps.models.iter().any(|candidate| candidate == model_id) {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-    }
-
-    if let Some(ref mode_id) = patch.permission_mode {
-        if caps.permission_modes.is_empty() {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        if !caps
-            .permission_modes
-            .iter()
-            .any(|candidate| &candidate.id == mode_id)
-        {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-    }
-
+    validate_configured_against_capabilities(
+        patch.model.as_deref(),
+        patch.permission_mode.as_deref(),
+        caps,
+    )?;
     Ok(patch)
+}
+
+/// 在 `session_create` 阶段执行零子进程初始 `model` 与 `permission_mode` 前置校验并归一化。
+///
+/// 规则如下：
+/// 1. 两字段均为 `None` 时直接返回空补丁，保持缺省创建兼容；
+/// 2. 任一传入字段裁剪后为空白串，优先返回 [`ContractErrorCategory::InvalidRequest`]；
+/// 3. 若驱动已具备已知能力（`Native`、`Unknown` 兜底或已完成过握手发现的 `StandardAcp`），
+///    立即对照候选枚举校验（空维度返回 `CapabilityUnsupported`，越界返回 `InvalidRequest`）；
+/// 4. 仅当目标驱动处于尚未握手探测的 `StandardAcp` 冷态基线时，先行放行语法合法值待首轮唤醒复核。
+///
+/// # Errors
+///
+/// 空白字符串或已知枚举越界返回 [`ContractErrorCategory::InvalidRequest`]；明确不支持的维度返回
+/// [`ContractErrorCategory::CapabilityUnsupported`]。
+pub fn validate_initial_session_config(
+    model: Option<&str>,
+    permission_mode: Option<&str>,
+    caps: &HarnessCapabilities,
+) -> Result<NormalizedSessionConfigPatch, ContractErrorCategory> {
+    let norm_model = normalize_optional_value(model)?;
+    let norm_mode = normalize_optional_value(permission_mode)?;
+    if norm_model.is_none() && norm_mode.is_none() {
+        return Ok(NormalizedSessionConfigPatch {
+            model: None,
+            permission_mode: None,
+        });
+    }
+    if !is_unprobed_standard_acp(caps) {
+        validate_configured_against_capabilities(
+            norm_model.as_deref(),
+            norm_mode.as_deref(),
+            caps,
+        )?;
+    }
+    Ok(NormalizedSessionConfigPatch {
+        model: norm_model,
+        permission_mode: norm_mode,
+    })
 }
 
 #[cfg(test)]
@@ -222,6 +289,108 @@ mod tests {
                 &HarnessCapabilities::default(),
             ),
             Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+    }
+
+    #[test]
+    fn validates_initial_session_config_tri_state_matrix() {
+        let caps = sample_caps();
+
+        // 1. 全 None 即使对默认未知空能力也直接放行，保持缺省创建兼容。
+        assert_eq!(
+            validate_initial_session_config(None, None, &HarnessCapabilities::default()),
+            Ok(NormalizedSessionConfigPatch {
+                model: None,
+                permission_mode: None,
+            })
+        );
+
+        // 2. 空白字符串优先拦截为 InvalidRequest（即使驱动为空/未探测/不支持）。
+        let unprobed_acp = HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            ..HarnessCapabilities::default()
+        };
+        assert!(is_unprobed_standard_acp(&unprobed_acp));
+        assert!(!is_unprobed_standard_acp(&HarnessCapabilities::default()));
+        assert!(!is_unprobed_standard_acp(&caps));
+
+        for cap_case in [&caps, &unprobed_acp, &HarnessCapabilities::default()] {
+            assert_eq!(
+                validate_initial_session_config(Some("  \t "), None, cap_case),
+                Err(ContractErrorCategory::InvalidRequest)
+            );
+            assert_eq!(
+                validate_initial_session_config(None, Some(""), cap_case),
+                Err(ContractErrorCategory::InvalidRequest)
+            );
+        }
+
+        // 3. Native 已知候选值（带空白裁剪）放行，越界返回 InvalidRequest，空维度返回 CapabilityUnsupported。
+        assert_eq!(
+            validate_initial_session_config(Some(" gpt-5.4-mini "), Some(" read-only "), &caps,),
+            Ok(NormalizedSessionConfigPatch {
+                model: Some("gpt-5.4-mini".to_owned()),
+                permission_mode: Some("read-only".to_owned()),
+            })
+        );
+        assert_eq!(
+            validate_initial_session_config(Some("unknown-model"), None, &caps),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            validate_initial_session_config(None, Some("--yolo"), &caps),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+        let native_no_modes = HarnessCapabilities {
+            driver_track: DriverTrackWire::Native,
+            models: vec!["gpt-5.4".to_owned()],
+            ..HarnessCapabilities::default()
+        };
+        assert_eq!(
+            validate_initial_session_config(None, Some("read-only"), &native_no_modes),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            validate_initial_session_config(Some("gpt-5.4"), None, &HarnessCapabilities::default(),),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        // 4. 已完成过握手发现的标准 ACP（如 Pi 有模型无权限模式）：不再视作未探测。
+        let probed_pi = HarnessCapabilities {
+            driver_track: DriverTrackWire::StandardAcp,
+            models: vec!["claude-sonnet-4".to_owned()],
+            default_model: Some("claude-sonnet-4".to_owned()),
+            permission_modes: Vec::new(),
+            ..HarnessCapabilities::default()
+        };
+        assert!(!is_unprobed_standard_acp(&probed_pi));
+        assert_eq!(
+            validate_initial_session_config(Some(" claude-sonnet-4 "), None, &probed_pi),
+            Ok(NormalizedSessionConfigPatch {
+                model: Some("claude-sonnet-4".to_owned()),
+                permission_mode: None,
+            })
+        );
+        assert_eq!(
+            validate_initial_session_config(Some("bad-model"), None, &probed_pi),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            validate_initial_session_config(None, Some("read-only"), &probed_pi),
+            Err(ContractErrorCategory::CapabilityUnsupported)
+        );
+
+        // 5. 未探测过的 StandardAcp 先行放行语法合法配置待唤醒复核。
+        assert_eq!(
+            validate_initial_session_config(
+                Some("  gemini-2.5-pro "),
+                Some(" ask "),
+                &unprobed_acp,
+            ),
+            Ok(NormalizedSessionConfigPatch {
+                model: Some("gemini-2.5-pro".to_owned()),
+                permission_mode: Some("ask".to_owned()),
+            })
         );
     }
 }
